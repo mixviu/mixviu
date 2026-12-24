@@ -812,7 +812,35 @@ mod tests {
             check(false, &mut |ui| {
                 ui.add(toolkit::slider::Slider::new(&mut value, 0.0..=100.0))
             });
-            check(false, &mut |ui| ui.add(egui::DragValue::new(&mut value)));
+            // Tab itself opens DragValue's editor. Check before the press
+            // and on the following frame so a newly opened editor is visible.
+            let ctx = egui::Context::default();
+            key_focus(&ctx, false);
+            for press in [Some(egui::Key::Tab), Some(key), None] {
+                let input = egui::RawInput {
+                    events: press
+                        .map(|k| key_event(k, true, egui::Modifiers::NONE))
+                        .into_iter()
+                        .collect(),
+                    ..Default::default()
+                };
+                ctx.run_ui(input, |ui| {
+                    let response = ui.add(egui::DragValue::new(&mut value));
+                    assert!(!response.changed());
+                    let editing = press == Some(egui::Key::Tab) || key == egui::Key::Space;
+                    assert_eq!(response.has_focus(), editing);
+                    if editing {
+                        assert!(egui::TextEdit::load_state(ui.ctx(), response.id).is_some());
+                    }
+                    let sent = scene_events(ui.ctx(), true, false, false);
+                    if press == Some(key) {
+                        assert_eq!(sent.len(), 1);
+                        assert_eq!(sent[0].0, "viu.key");
+                        assert_eq!(sent[0].1["key"], key_name(key));
+                    }
+                })
+                .drop_without_applying_deltas();
+            }
             assert_eq!(value, 50.);
         }
     }
@@ -843,8 +871,13 @@ mod tests {
 
     #[test]
     fn host_activation_includes_modified_enter() {
-        for modifiers in [egui::Modifiers::CTRL, egui::Modifiers::ALT] {
+        for (app, modifiers) in [
+            (false, egui::Modifiers::CTRL),
+            (false, egui::Modifiers::ALT),
+            (true, egui::Modifiers::CTRL),
+        ] {
             let (ctx, _) = button_focused_between_passes();
+            key_focus(&ctx, app);
             let input = egui::RawInput {
                 events: vec![key_event(egui::Key::Enter, true, modifiers)],
                 ..Default::default()
@@ -855,6 +888,27 @@ mod tests {
             })
             .drop_without_applying_deltas();
         }
+    }
+
+    #[test]
+    fn app_focus_keeps_reserved_space_when_ctrl_enter_clicks_a_button() {
+        let (ctx, _) = button_focused_between_passes();
+        key_focus(&ctx, true);
+        let input = egui::RawInput {
+            events: vec![
+                key_event(egui::Key::Space, true, egui::Modifiers::NONE),
+                key_event(egui::Key::Enter, true, egui::Modifiers::CTRL),
+            ],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            assert!(ui.button("Open").clicked());
+            let sent = scene_events(ui.ctx(), true, false, false);
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert_eq!(sent[0].0, "viu.key");
+            assert_eq!(sent[0].1["key"], "Space");
+        })
+        .drop_without_applying_deltas();
     }
 
     #[test]
@@ -971,13 +1025,13 @@ mod tests {
 
     #[test]
     fn host_activation_alt_space_opens_window_menu_or_clicks_button() {
-        for available in [true, false] {
+        for (app, available) in [(false, true), (false, false), (true, true), (true, false)] {
             let ctx = if available {
                 menu_context()
             } else {
                 egui::Context::default()
             };
-            key_focus(&ctx, false);
+            key_focus(&ctx, app);
             ctx.run_ui(Default::default(), |ui| ui.button("Open").request_focus())
                 .drop_without_applying_deltas();
             let input = egui::RawInput {
@@ -993,6 +1047,20 @@ mod tests {
                 toolkit::titlebar::window_menu_open(&ctx, ctx.viewport_id()),
                 available
             );
+            if available {
+                // The native window menu handles input before scene capture.
+                for (key, modifiers) in [
+                    (egui::Key::Enter, egui::Modifiers::CTRL),
+                    (egui::Key::ArrowDown, egui::Modifiers::NONE),
+                    (egui::Key::Enter, egui::Modifiers::NONE),
+                ] {
+                    assert!(toolkit::titlebar::window_menu_open(&ctx, ctx.viewport_id()));
+                    let press = key_event(key, true, modifiers);
+                    let release = key_event(key, false, modifiers);
+                    assert!(menu_frame(&ctx, vec![press, release], !app).is_empty());
+                }
+                assert!(!toolkit::titlebar::window_menu_open(&ctx, ctx.viewport_id()));
+            }
         }
     }
 
@@ -1003,10 +1071,14 @@ mod tests {
             title: "File".into(),
             entries: vec![Entry::Row(Row::command("open", "Open", None, true))],
         }];
-        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::CTRL] {
+        for (app, modifiers) in [
+            (false, egui::Modifiers::NONE),
+            (false, egui::Modifiers::CTRL),
+            (true, egui::Modifiers::CTRL),
+        ] {
             let ctx = egui::Context::default();
             toolkit::install(&ctx, &toolkit::Theme::embedded());
-            key_focus(&ctx, false);
+            key_focus(&ctx, app);
             let frame = |events| {
                 let mut picks = Vec::new();
                 let mut sent = Vec::new();
@@ -1024,16 +1096,11 @@ mod tests {
             frame(vec![]);
             menu::open_path(&ctx, &["File".into(), "Open".into()]).unwrap();
             frame(vec![]);
-            let row = ctx.viewport(|v| {
-                v.prev_pass
-                    .widgets
-                    .layers()
-                    .filter(|(layer, _)| layer.order == egui::Order::Foreground)
-                    .flat_map(|(_, widgets)| widgets)
-                    .find(|w| w.sense.senses_click() && w.sense.is_focusable())
-                    .expect("focusable menu row")
-                    .id
-            });
+            // toolkit::menu::show_level and level_rows use level and row indices.
+            let row = egui::Id::unique((ctx.viewport_id(), "toolkit.menu"))
+                .with(0usize)
+                .with(0usize);
+            assert!(ctx.viewport(|v| v.prev_pass.widgets.get(row).is_some()));
             ctx.memory_mut(|m| m.request_focus(row));
             assert!(menu::is_open(&ctx));
             let (picks, sent) = frame(vec![key_event(egui::Key::Enter, true, modifiers)]);
