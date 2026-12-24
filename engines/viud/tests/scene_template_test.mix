@@ -42,7 +42,9 @@ fn rpc($t,$c,$a)
 end
 ' .. $lifecycle .. $button .. $activity_read .. $activity_change .. '
 $NODED="noded"
-$r={call:fn($t,$c,$a)=rpc($t,$c,$a),event_args:fn($event)=$event.args}
+$APPS="apps"
+$r=require("' .. $root .. '/share/scenes/lib/runtime.mix")
+$r.call=fn($t,$c,$a)=rpc($t,$c,$a)
 fn push_model()
   $state.activity_updates=($state.activity_updates ?? 0)+1
 end
