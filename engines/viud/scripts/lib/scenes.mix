@@ -3044,6 +3044,7 @@ fn boot_unchanged($s, $name, $origin, $proof)
   try
     -- stage_from rewrites the header even for an unrenamed install.
     $dir = $s.templates .. "/" .. $origin
+    if stat($dir, {follow_symlinks:false}).is_symlink then return false end
     $new = template_record($dir, $origin)
     $new.digest = hash_sha256(rewrite_install(bounded_read($dir .. "/scene.mix", 262144), $name, nil))
     $new.files["scene.mix"] = $new.digest

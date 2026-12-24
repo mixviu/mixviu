@@ -479,6 +479,34 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
       check(contains($staged, "steady"), "a library edit after the plan invalidates validation")
     end
   end
+  -- A command starts its replacement now. Retiring the boot plan later
+  -- must neither reapply the template nor launch a second child.
+  install_fixture($catalogue, "claimed", true)
+  for $action in ["enable", "reset", "reload", "install", "upgrade", "all"]
+    $claim = se_fresh("claim-" .. $action, $catalogue)
+    if $action != "install" then
+      $claim = $l.request($claim, "install", {template:"claimed", enable:true})
+      $claim = $l.initial($claim.root, $catalogue, "test-shell", "test-scenes", $io)
+      $claim.first_run_enabled = false
+    end
+    $claim.upgrade_boot = true
+    $claim = $l.services($claim, ["test-shell"], true)
+    if $action == "install" then $claim.boot_held = {claimed:true} end
+    check($claim.boot_held.claimed == true, "hold before " .. $action)
+    $mark = log_mark()
+    $args = $action == "install" ? {template:"claimed", enable:true} : {name:"claimed"}
+    if $action == "all" then
+      $claim = $l.request($claim, "upgrade", {})
+    else
+      $claim = $l.request($claim, $action, $args)
+    end
+    check($claim.rc == 0 and len(since($mark,"launch")) == 1, "immediate start for " .. $action .. ": " .. json_encode($claim.response))
+    if $claim.upgrade_boot then
+      $claim.upgrade_boot = false
+      $claim = $l.upgrade($claim)
+    end
+    check($claim.boot_held == nil and len(since($mark,"launch")) == 1 and len(since($mark,"stop")) == 0, "single start for " .. $action)
+  end
   write_file($log, "")
   -- All shipped templates use the desk loader's admission. The host RPC is
   -- injected above; the Rust store tests independently exercise its real port.
@@ -1103,6 +1131,13 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   tpl_fixture($tpl, "gamma", "{title: \"Gamma\"}\n", false, "{\"kind\":\"edge\",\"edge\":\"right\",\"panel\":\"custom.page\"}")
   mkdir($tpl .. "/lib")
   $shipped_digest = tree_digest($tpl .. "/editor")
+
+  $held_editor = se_fresh("held-editor", $tpl)
+  $held_editor.boot_held = {editor:true}
+  $m = log_mark()
+  $held_editor = $l.request($held_editor, "editor.open", {safe:true})
+  $held_editor = $l.release_boot($held_editor)
+  check($held_editor.rc == 0 and len(since($m, "launch")) == 1 and $held_editor.scenes.editor.safe, "safe editor wins over a boot hold")
 
   -- E1: no user copy -> shipped, a pre-empting dialog load, behaviour in place.
   $s = se_fresh("e1", $tpl)

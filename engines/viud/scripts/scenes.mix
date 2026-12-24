@@ -39,6 +39,9 @@ $state.editor_activation_seq = 0
 $state = $loader.panel_retry_reset($state)
 
 fn panel_progress($s)
+  -- Any writer can retire the last unconfirmed child, including a disable
+  -- or filesystem reconciliation. Reconsider the boot task at publication.
+  if $s.upgrade_boot and $s.host_live and not $s.upgrade_armed then $s = schedule_upgrade($s) end
   if not $loader.panel_pending($s) then
     $s = $loader.panel_retry_quiet($s)
     if $s.panel_retry_timer != nil then cancel_timer($s.panel_retry_timer) end
@@ -394,7 +397,6 @@ on proc.exited
   $name = ($exit.tag ?? {}).name
   $e = $state.scenes[$name]
   $state = panel_progress($state)
-  if $state.upgrade_boot then $state = schedule_upgrade($state) end
   if $e != nil and $e.enabled and contains(["backoff", "handover"], $e.status) then
     task_start("scenes.restart", json_encode({name:$name, generation:$e.generation}))
   end
@@ -439,6 +441,14 @@ on lifecycle.commit
     $state = refresh_services($state, true)
   catch $message, $error
     $state = upgrade_aborted($state, $message, $error)
+    -- A fresh evaluator may not yet have taken its first host snapshot.
+    if not $state.host_live then
+      try
+        $state = refresh_services($state, false)
+      catch $unavailable
+        eprint("scenes commit service snapshot: " .. $unavailable)
+      end
+    end
   end
   $state = panel_progress($state)
 end
@@ -467,7 +477,6 @@ on scenes.restart
     end
   end
   $state = panel_progress($state)
-  if $state.upgrade_boot then $state = schedule_upgrade($state) end
 end
 
 on scenes.handover async
@@ -568,21 +577,18 @@ end
 on scenes.ready desc "Behaviour ready {name,generation}; reply requests complete model publication"
   $state = $loader.request($state, "ready", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
-  if $state.upgrade_boot then $state = schedule_upgrade($state) end
   $state = panel_progress($state)
 end
 
 on scenes.confirm desc "Child received a successful ready reply {name,generation}; also valid for idle model-less scenes"
   $state = $loader.request($state, "confirm", $event.args ?? {})
   if $event.headers.type == "request" then reply($state.rc, json_encode($state.response)) end
-  if $state.upgrade_boot then $state = schedule_upgrade($state) end
   $state = panel_progress($state)
 end
 
 on scenes.model desc "Publish complete runtime model {name,generation,value}; reject stale generations"
   $state = $loader.request($state, "model", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
-  if $state.upgrade_boot then $state = schedule_upgrade($state) end
   $state = panel_progress($state)
 end
 
