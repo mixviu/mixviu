@@ -87,8 +87,8 @@ $LAUNCH_WAIT_S = 30
 -- How long a refusal, or a sent action, stays on the bar.
 $NOTICE_S = 30
 
-$state = {ready: false, clock_armed: false, ticking: false, themed: {"start-here": "brand:cyclops", "start-here-kde": ""}, icon_due: true, icon_owed: 3,
-  waiting: {}, arrivals: 0, hosts: {}, armed: nil, armed_at: 0,
+$state = {ready: false, clock_armed: false, ticking: false, themed: {"start-here": "brand:cyclops", "start-here-kde": ""}, icon_due: true, icon_owed: 3, icon_asks: 0,
+  waiting: {}, opened: {}, arrivals: 0, hosts: {}, armed: nil, armed_at: 0,
   notice: {}, bus_activity: {}, clock: $r.CLOCK}
 
 -- Topbar lifetime: application policy, not a settingsd top-record revival.
@@ -144,7 +144,10 @@ fn apps_icon($name, $size)
   $req = {name: $name, size: $size}
   if $ICON_THEME != "" then $req.theme = $ICON_THEME end
   $hit = $r.call($APPS, "apps.icon", $req)
-  if not $hit.ok then return nil end
+  if not $hit.ok then
+    $why = $hit.value.context ?? {}
+    return $why.rc == 14 and type($why.reply) == "map" and $why.reply.error == "not_found" ? "" : nil
+  end
   return type($hit.value) == "map" and type($hit.value.path) == "string" ? $hit.value.path : ""
 end
 
@@ -155,8 +158,11 @@ end
 fn launcher_themed()
   if $state.icon_due then
     $state.icon_due = false
+    $ask = $state.icon_asks
     $path = apps_icon("start-here-kde", $models.LAUNCHER_ICON_SIZE)
-    if $path == nil then
+    if $state.icon_asks != $ask then
+      -- renew_icons() ran meanwhile: this answer is old, and its own ask follows.
+    elif $path == nil then
       $state.icon_owed = $state.icon_owed - 1
     else
       $state.icon_owed = 0
@@ -170,6 +176,7 @@ end
 -- a reconnect. The mark on show stays until apps answers. An unanswered ask is
 -- owed at the next minutes, as the clock setting is, and then stops.
 fn renew_icons()
+  $state.icon_asks = $state.icon_asks + 1
   $state.icon_due = true
   $state.icon_owed = 3
 end
@@ -224,23 +231,43 @@ fn push_model()
   if not $out.ok then eprint("topbar model refused: " .. json_encode($out.value)) end
 end
 
-fn launch($key, $since = monotonic())
+fn launch($key)
+  if has_key($state.waiting, $key) then
+    -- Another click on a button that waits: the same request, try it now.
+    $state.waiting[$key] = merge($state.waiting[$key], {since: monotonic()})
+    open_waiting()
+    return click_waits()
+  end
   $arrivals = $state.arrivals
+  $opened = $state.opened[$key] ?? 0
   $out = $r.call($APPS, "apps.launch", {id: $LAUNCH[$key].app})
-  -- The bar can be up before apps is. Only a call that never reached apps may
-  -- wait: after a disconnect or a timeout the app may be opening already.
-  if $out.ok or type($out.value.context) != "map" or $out.value.context.reply != "Service '" .. $APPS .. "' not found" then return $out end
-  -- One entry per button, so two clicks open one app.
-  $state.waiting[$key] = $since
+  if $out.ok then $state.opened[$key] = ($state.opened[$key] ?? 0) + 1 end
+  if not unreached($out) then return $out end
+  -- A later click opened it while this refusal was on its way.
+  if ($state.opened[$key] ?? 0) != $opened then return {ok: true, rc: 0, value: {opened: true}} end
+  $state.waiting[$key] = {since: monotonic(), asking: false}
   -- apps registered while the refusal was on its way: that event is spent.
   if $state.arrivals != $arrivals then open_waiting() end
-  return {ok: true, rc: 0, value: {waiting: $APPS, seconds: $LAUNCH_WAIT_S}}
+  return click_waits()
 end
+
+-- The bar can be up before apps is. Only a call that never reached apps may
+-- wait: after a disconnect or a timeout the app may be opening already.
+fn unreached($out)
+  if $out.ok or type($out.value.context) != "map" then return false end
+  return $out.value.context.reply == "Service '" .. $APPS .. "' not found"
+end
+
+fn click_waits() = {ok: true, rc: 0, value: {waiting: $APPS, seconds: $LAUNCH_WAIT_S}}
 
 -- apps is there, or may be (a gap, a reconnect).
 fn apps_here()
-  $state.arrivals = $state.arrivals + 1
   renew_icons()
+  retry_clicks()
+end
+
+fn retry_clicks()
+  $state.arrivals = $state.arrivals + 1
   open_waiting()
 end
 
@@ -253,6 +280,27 @@ fn open_waiting()
   catch $message
     eprint("topbar launch: waiting clicks not scheduled: " .. to_string($message))
   end
+end
+
+fn retry($key)
+  $row = $state.waiting[$key]
+  if $row == nil or $row.asking then return end
+  if monotonic() - $row.since > $LAUNCH_WAIT_S then
+    $state.waiting = delete($state.waiting, $key)
+    eprint("topbar launch: " .. $LAUNCH[$key].app .. " not opened, " .. $APPS .. " came too late")
+    return
+  end
+  -- The entry stays while the call is out, so a click now is still this one.
+  $state.waiting[$key] = merge($row, {asking: true})
+  $arrivals = $state.arrivals
+  $out = $r.call($APPS, "apps.launch", {id: $LAUNCH[$key].app})
+  if unreached($out) then
+    $state.waiting[$key] = merge($state.waiting[$key], {asking: false})
+    if $state.arrivals != $arrivals then open_waiting() end
+    return
+  end
+  $state.waiting = delete($state.waiting, $key)
+  if not $out.ok then eprint("topbar launch: " .. $LAUNCH[$key].app .. " refused: " .. json_encode($out.value)) end
 end
 
 fn read_bus_activity()
@@ -347,16 +395,7 @@ end
 
 on launch.waiting async
   if len(keys($event.headers)) != 0 then return end
-  $due = $state.waiting
-  $state.waiting = {}
-  for $key in keys($due)
-    if monotonic() - $due[$key] > $LAUNCH_WAIT_S then
-      eprint("topbar launch: " .. $LAUNCH[$key].app .. " not opened, " .. $APPS .. " came too late")
-    else
-      $out = launch($key, $due[$key])
-      if not $out.ok then eprint("topbar launch: " .. $LAUNCH[$key].app .. " refused: " .. json_encode($out.value)) end
-    end
-  end
+  for $key in keys($state.waiting) retry($key) end
 end
 
 on apps.changed
@@ -383,7 +422,12 @@ on props.changed
   $gap = $event.headers.gap == "true" or $a.gap == true
   $registered = $a.path == "services.registered"
   $arrived = $r.arrived($a, $APPS)
-  if $gap or $arrived then apps_here() end
+  if $gap or $arrived then
+    apps_here()
+  elif $registered and type($a.new) == "list" and contains($a.new, $APPS) then
+    -- A quick restart: apps is in both lists, but a click may have missed it.
+    retry_clicks()
+  end
   -- A gap can hide settingsd arriving, whatever path it came with.
   $clock = $gap or $r.arrived($a, "settingsd")
   if $clock then $state.clock = $r.read_clock($state.clock) end
@@ -455,7 +499,12 @@ on clock.deadline async
     while true
       sleep($p.seconds_to_next_minute(time()))
       try
-        if $state.clock.owed > 0 then $state.clock = $r.read_clock($state.clock, true) end
+        if $state.clock.owed > 0 then
+          $was = $state.clock
+          $clock = $r.read_clock($was, true)
+          -- An event may have read it while this answer was on its way.
+          if deep_eq($state.clock, $was) then $state.clock = $clock end
+        end
         if $state.icon_owed > 0 then $state.icon_due = true end
         push_model()
       catch $message
