@@ -49,6 +49,31 @@ struct FollowerOwner {
 }
 
 impl FollowerOwner {
+    // The backstop reads window rows once per second. Only a change needs
+    // a second Bus round trip to verify the display before publishing it.
+    async fn change(
+        &self,
+        surface: u32,
+        rows: Option<Value>,
+        server_pid: u32,
+        info: impl Future<Output = Option<Value>>,
+    ) -> Option<Decision> {
+        // An empty map confirms an unknown surface. A failed or malformed
+        // read tells us nothing, so leave the previous decision alone.
+        let rows = rows.filter(Value::is_object)?;
+        let next = decision(&rows, std::process::id(), surface);
+        let clip = egui::Id::unique(("toolkit.viud-content-clip", self.viewport));
+        let hidden = compositor_hidden::key(self.viewport);
+        let unchanged = self.ctx.data(|d| {
+            next.clipped == d.get_temp::<bool>(clip).unwrap_or(false)
+                && next.hidden == d.get_temp::<bool>(hidden).unwrap_or(false)
+        });
+        if unchanged || info.await?.as_u64()? != u64::from(server_pid) {
+            return None;
+        }
+        Some(next)
+    }
+
     fn publish(&self, decision: Decision) {
         let key = egui::Id::unique(("toolkit.viud-content-clip", self.viewport));
         let follow = egui::Id::unique(("toolkit.follow-occlusion", self.viewport));
@@ -105,21 +130,6 @@ fn decision(windows: &Value, pid: u32, surface: u32) -> Decision {
             hidden: a.hidden && b.hidden,
         })
         .unwrap_or_default()
-}
-
-// An empty windows map is authoritative. A missing or malformed reply, or
-// one from another display, tells us nothing about this surface.
-fn snapshot(
-    server_pid: u32,
-    surface: u32,
-    info: Option<Value>,
-    rows: Option<Value>,
-) -> Option<Decision> {
-    if info?.as_u64()? != u64::from(server_pid) {
-        return None;
-    }
-    let rows = rows.filter(Value::is_object)?;
-    Some(decision(&rows, std::process::id(), surface))
 }
 
 async fn follow(
@@ -253,10 +263,12 @@ fn bind(
                         .ok()
                         .and_then(Result::ok)
                     };
-                    let (info, rows) = tokio::join!(get("info.wayland_server_pid"), get("windows"));
+                    let rows = get("windows").await;
+                    let info = get("info.wayland_server_pid");
+                    let change = owner.change(surface, rows, server_pid, info).await;
                     if !client.is_connected() || client.connection_generation() != current {
                         owner.clear();
-                    } else if let Some(state) = snapshot(server_pid, surface, info, rows) {
+                    } else if let Some(state) = change {
                         owner.publish(state);
                     }
                 })
@@ -292,7 +304,8 @@ mod tests {
         follow(&running, &mut incoming, async || {
             let rows =
                 json!({"a":{"pid":std::process::id(),"wayland_surface_id":9,"visible":!first}});
-            owner.publish(snapshot(42, 9, Some(json!(42)), Some(rows)).unwrap());
+            let info = std::future::ready(Some(json!(42)));
+            owner.publish(owner.change(9, Some(rows), 42, info).await.unwrap());
             assert_eq!(ctx.data(|d| d.get_temp::<bool>(hidden)), Some(first));
             if !first {
                 running.store(false, Ordering::Release);
@@ -303,13 +316,24 @@ mod tests {
         assert_eq!(start.elapsed(), Duration::from_secs(1));
     }
 
-    #[test]
-    fn only_an_authoritative_snapshot_can_clear_a_hidden_surface() {
-        assert!(snapshot(42, 9, None, Some(json!({}))).is_none());
-        assert!(snapshot(42, 9, Some(json!(41)), Some(json!({}))).is_none());
-        assert!(snapshot(42, 9, Some(json!(42)), None).is_none());
-        assert!(snapshot(42, 9, Some(json!(42)), Some(Value::Null)).is_none());
-        let unknown = snapshot(42, 9, Some(json!(42)), Some(json!({}))).unwrap();
+    #[tokio::test]
+    async fn only_an_authoritative_snapshot_can_clear_a_hidden_surface() {
+        let owner = FollowerOwner {
+            ctx: egui::Context::default(),
+            viewport: egui::ViewportId::ROOT,
+        };
+        crate::decorations::follow_occlusion(&owner.ctx);
+        let hidden = json!({"a":{"pid":std::process::id(),"wayland_surface_id":9,"visible":false}});
+        owner.publish(decision(&hidden, std::process::id(), 9));
+        let unexpected = async { panic!("unchanged rows need no display lookup") };
+        let same = owner.change(9, Some(hidden), 42, unexpected).await;
+        assert!(same.is_none());
+        let poll = |rows, info| owner.change(9, rows, 42, std::future::ready(info));
+        assert!(poll(Some(json!({})), None).await.is_none());
+        assert!(poll(Some(json!({})), Some(json!(41))).await.is_none());
+        assert!(poll(None, Some(json!(42))).await.is_none());
+        assert!(poll(Some(Value::Null), Some(json!(42))).await.is_none());
+        let unknown = poll(Some(json!({})), Some(json!(42))).await.unwrap();
         assert!(!unknown.hidden && !unknown.clipped);
     }
 
