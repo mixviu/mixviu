@@ -331,6 +331,10 @@ on fixture.pending
   filesystem_notice({overflow:true,changes:[]})
   reply(0,json_encode({seen:$state.scenes.named != nil}))
 end
+if is_file(dirname($ROOT) .. "/arm-on-load") then
+  $state.fixture_delay = 60
+  filesystem_notice({overflow:true,changes:[]})
+end
 on fixture.arm
   $state.fixture_delay = 60
   filesystem_notice({overflow:true,changes:[]})
@@ -378,6 +382,14 @@ end
   check(call("scenes","fixture.armed").value.armed, "scenes.list leaves the scan pending")
   $refused = call("scenes","fixture.refused").value
   check($refused.raised and $refused.kept, "a refused follow-up keeps the finished scan")
+  -- A scan armed by a reload candidate must not outlive the commit, or later
+  -- overflows would wait for a timer that belongs to the past.
+  write_file($tmp .. "/arm-on-load", "")
+  check(call("scenes","RELOAD").rc == 0, "burst loader reload accepted")
+  $deadline = monotonic() + 5
+  while monotonic() < $deadline and call("scenes","fixture.armed").value.armed sleep(0.05) end
+  check(not call("scenes","fixture.armed").value.armed, "a reload commit clears the pending scan")
+  run_argv_must(["rm", $tmp .. "/arm-on-load"])
   stop($children.loader)
   for $n in ["early-one", "late-one", "early-two", "late-two", "named", "kept"] remove_dir($tmp .. "/scenes/" .. $n) end
   print("PASS overflow burst and late edit")

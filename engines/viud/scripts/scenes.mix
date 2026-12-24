@@ -463,6 +463,9 @@ end
 on lifecycle.commit
   if len(keys($event.headers)) != 0 then return end
   $state.reload_generation = ($event.args ?? {}).generation
+  -- The full scan below replaces one armed while this was a candidate.
+  if $state.rescan_timer != nil then cancel_timer($state.rescan_timer) end
+  $state.rescan_timer = nil
   try
     -- A full reconcile from durable desired state, then the boot path's
     -- service reconciliation: mount accepted content, start each enabled
