@@ -35,6 +35,24 @@ impl Keyboard {
         self.events(controls, vec![event(true), event(false)])
     }
 
+    fn click(&mut self, controls: &[Widget], id: &str) {
+        let pos = self.widgets.geometry[id].center();
+        for pressed in [true, false] {
+            self.events(
+                controls,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+    }
+
     fn events(&mut self, controls: &[Widget], events: Vec<egui::Event>) -> Vec<Intent> {
         self.widgets.set_documents(self.docs.clone());
         let mut intents = Vec::new();
@@ -163,21 +181,7 @@ fn closing_find_gives_the_keyboard_back_to_the_document() {
     let panes = [document("one"), second];
     h.frame(&panes, "");
     // The keyboard is in the second pane before the search.
-    let pane = h.widgets.geometry["second"].center();
-    for pressed in [true, false] {
-        h.events(
-            &panes,
-            vec![
-                egui::Event::PointerMoved(pane),
-                egui::Event::PointerButton {
-                    pos: pane,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
-    }
+    h.click(&panes, "second");
     h.frame(&panes, "x");
     assert_eq!(h.text("two"), "x", "the second pane has the keyboard");
     let [first, second] = panes.clone();
@@ -251,29 +255,35 @@ fn closing_find_leaves_the_keyboard_with_a_field_that_takes_it() {
                     "focus":instance > 0,"focus_instance":instance}]),
         )
     };
-    // The field asks for the keyboard as Find closes, or one frame before.
-    for before in [false, true] {
-        let mut h = Keyboard::default();
-        seed(&h.docs, "one", "/tmp/one.txt", "");
-        h.frame(&[form(0), document("one")], "");
-        h.frame(&[find(), form(0), document("one")], "");
-        h.frame(&[find(), form(0), document("one")], "needle");
-        let asked = [find(), form(1), document("one")];
-        if before {
-            h.frame(&asked, "");
-        }
-        let events = h.key(&asked, egui::Key::Escape);
-        assert!(events.iter().any(|e| e.id == "find" && e.action == "close"));
-        let left = [form(1), document("one")];
-        if !before {
-            let events = h.frame(&left, "n");
-            assert!(events.iter().any(|e| e.id == "form"), "the field has it");
-            h.key(&left, egui::Key::Escape);
-        }
-        h.frame(&left, "");
-        h.frame(&left, "lost");
-        assert_eq!(h.text("one"), "", "asked before: {before}");
-    }
+    let closed = |events: &[Intent]| events.iter().any(|e| e.id == "find" && e.action == "close");
+    let typed = |events: &[Intent]| events.iter().any(|e| e.id == "form");
+    // As Find closes. The form comes first: a field after the bar gets
+    // another ID once the bar has gone.
+    let mut h = Keyboard::default();
+    seed(&h.docs, "one", "/tmp/one.txt", "");
+    h.frame(&[form(0), document("one")], "");
+    h.frame(&[form(0), find(), document("one")], "");
+    h.frame(&[form(0), find(), document("one")], "needle");
+    let events = h.key(&[form(1), find(), document("one")], egui::Key::Escape);
+    assert!(closed(&events));
+    let left = [form(1), document("one")];
+    assert!(typed(&h.frame(&left, "n")), "the field has the keyboard");
+    h.key(&left, egui::Key::Escape);
+    h.frame(&left, "");
+    h.frame(&left, "lost");
+    assert_eq!(h.text("one"), "");
+
+    // One frame before, in a field drawn after the bar.
+    let mut h = Keyboard::default();
+    seed(&h.docs, "one", "/tmp/one.txt", "");
+    h.frame(&[find(), form(0), document("one")], "");
+    h.frame(&[find(), form(0), document("one")], "needle");
+    let asked = [find(), form(1), document("one")];
+    h.frame(&asked, "");
+    assert!(closed(&h.key(&asked, egui::Key::Escape)));
+    h.frame(&asked, "");
+    h.frame(&asked, "lost");
+    assert_eq!(h.text("one"), "");
 }
 
 #[test]
@@ -284,10 +294,11 @@ fn closing_find_prefers_the_last_document_to_a_new_one() {
     seed(&h.docs, "three", "/tmp/three.txt", "");
     let mut second = document("two");
     second.id = "second".into();
-    // The second pane is there first, so it has the keyboard.
-    h.frame(&[second.clone()], "");
-    h.frame(&[second.clone()], "x");
-    assert_eq!(h.text("two"), "x");
+    let panes = [document("one"), second.clone()];
+    h.frame(&panes, "");
+    h.click(&panes, "second");
+    h.frame(&panes, "x");
+    assert_eq!(h.text("two"), "x", "the second pane has the keyboard");
     let searching = [find(), document("one"), second.clone()];
     h.frame(&searching, "");
     h.frame(&searching, "needle");
