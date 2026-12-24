@@ -936,6 +936,27 @@ impl Sessions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screen_damage_only_notifies_mix_when_pane_state_changes() {
+        let sessions = Sessions::fixture();
+        let dirty = || {
+            sessions.changed.lock().unwrap().insert("vt-1".into());
+            sessions.take_changes().contains("vt-1")
+        };
+        assert!(dirty());
+        sessions.call("state", "vt-1", json!({"track":true})).unwrap();
+        assert!(!dirty());
+        sessions.fixture_pane("vt-1", b"new output");
+        assert!(!dirty());
+        sessions.fixture_pane("vt-1", b"\x1b]2;new title\x07");
+        assert!(dirty());
+        sessions.call("state", "vt-1", json!({})).unwrap();
+        assert!(dirty(), "a diagnostic read cannot acknowledge a change");
+        sessions.call("state", "vt-1", json!({"track":true})).unwrap();
+        assert!(!dirty());
+    }
+
     #[test]
     fn stalled_rebind_deadline_is_final_and_close_shutdown_join() {
         for mode in ["deadline", "close", "shutdown"] {
