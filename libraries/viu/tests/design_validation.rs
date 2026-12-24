@@ -142,6 +142,8 @@ fn startup_fallback_surfaces_in_app_info_and_painted_notice() {
     });
     let fallback = toolkit::Theme::embedded();
     for context in [&host.active_context(), &host.design_info()["file_context"]] {
+        assert_ne!(context["scheme"], "ocean");
+        assert_ne!(context["mode"], "light");
         assert_eq!(context["scheme"], fallback.scheme().name());
         assert_eq!(context["mode"], fallback.mode().name());
     }
