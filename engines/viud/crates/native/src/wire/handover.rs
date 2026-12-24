@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Synchronous, best-effort crash evidence. Pause defers all trail I/O until
 //! display and input have stopped; every other start is durable before work.
 use kms::scanout::surface::output::FrameUserData;
@@ -24,6 +24,7 @@ struct Trail {
     file: Option<File>,
     disabled: bool,
     warnings: usize,
+    warned_oversize: bool,
     seq: u64,
     pending: Option<Vec<Value>>,
 }
@@ -35,6 +36,7 @@ impl Trail {
             file: None,
             disabled: false,
             warnings: 0,
+            warned_oversize: false,
             seq: 0,
             pending: None,
         }
@@ -64,10 +66,11 @@ impl Trail {
         let mut bytes = serde_json::to_vec(row)?;
         bytes.push(b'\n');
         if bytes.len() as u64 > LIMIT {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "oversize trail row",
-            ));
+            if !self.warned_oversize {
+                warn!("handover trail skipped an oversized row");
+                self.warned_oversize = true;
+            }
+            return Ok(());
         }
         if self.file.is_none() {
             std::fs::create_dir_all(self.path.parent().unwrap())?;
@@ -80,7 +83,13 @@ impl Trail {
             // Make a new directory entry durable as well as its contents.
             File::open(self.path.parent().unwrap())?.sync_all()?;
         }
-        if self.file.as_ref().unwrap().metadata()?.len() + bytes.len() as u64 > LIMIT {
+        let file = self.file.as_ref().unwrap();
+        let len = file.metadata()?.len();
+        if len > LIMIT {
+            // Keep any previous rotation instead of replacing it with an
+            // over-cap file left by an earlier writer.
+            file.set_len(0)?;
+        } else if len + bytes.len() as u64 > LIMIT {
             self.file.take();
             std::fs::rename(&self.path, self.path.with_extension("jsonl.1"))?;
             self.file = Some(
@@ -231,18 +240,28 @@ struct Attempt {
     row: Value,
     started: Instant,
     queued: bool,
+    deferred_error: Option<String>,
+    retry_count: u64,
+    last_ts: Value,
 }
 
 impl Attempt {
     fn record(&self, phase: &str, error: Option<&str>) {
         record_result(self.row.clone(), self.started, phase, error);
     }
+
+    fn finish(mut self, error: Option<&str>) {
+        self.row["retry_count"] = json!(self.retry_count);
+        self.row["first_ts"] = self.row["ts"].clone();
+        self.row["last_ts"] = self.last_ts;
+        record_result(self.row, self.started, "end", error);
+    }
 }
 
 impl Submission {
     pub fn cancel(&mut self, reason: &str) {
         if let Some(attempt) = self.0.take() {
-            attempt.record("end", Some(reason));
+            attempt.finish(Some(reason));
         }
     }
 
@@ -260,29 +279,43 @@ impl Submission {
         }
         let modeset = row.is_some();
         if let Some(attempt) = &mut self.0 {
-            restamp(&mut attempt.row);
+            attempt.retry_count += 1;
+            attempt.last_ts = Value::String(timestamp().0);
         } else {
             let Some(mut row) = row else {
                 return work(None);
             };
             row["submission_ns"] = row["boot_ns"].clone();
+            row["commit_pending"] = json!(modeset);
+            row["phase"] = json!("start");
+            let started = Instant::now();
+            emit(row.clone());
             self.0 = Some(Attempt {
+                last_ts: row["ts"].clone(),
                 row,
-                started: Instant::now(),
+                started,
                 queued: false,
+                deferred_error: None,
+                retry_count: 0,
             });
         }
         let attempt = self.0.as_mut().unwrap();
-        attempt.row["commit_pending"] = json!(modeset);
-        attempt.row["phase"] = json!("start");
-        emit(attempt.row.clone());
+        let pending_changed = attempt.row["commit_pending"] != modeset;
+        if pending_changed {
+            attempt.row["commit_pending"] = json!(modeset);
+        }
         let outcome = work(attempt.row["submission_ns"].as_u64());
         match &outcome {
             QueueOutcome::Queued => {
                 attempt.queued = true;
                 attempt.record("queued", None);
             }
-            QueueOutcome::DeferredToWatchdog(e) => attempt.record("deferred", Some(e)),
+            QueueOutcome::DeferredToWatchdog(e) => {
+                if pending_changed || attempt.deferred_error.as_deref() != Some(e.as_str()) {
+                    attempt.record("deferred", Some(e));
+                    attempt.deferred_error = Some(e.clone());
+                }
+            }
             QueueOutcome::Failed(e) => self.cancel(e),
         }
         outcome
@@ -311,7 +344,7 @@ impl Submission {
             Ok(Some(_)) if rescued => Some("lost flip event, retired by idle watchdog"),
             Ok(Some(_)) => None,
         };
-        attempt.record("end", error);
+        attempt.finish(error);
     }
 }
 

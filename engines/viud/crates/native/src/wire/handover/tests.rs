@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use super::*;
 
 use kms::scanout::flip::queue::QueueOutcome;
@@ -38,27 +38,76 @@ fn deferred_modeset_tracks_retry_and_real_completion_on_its_own_pipe() {
     b.complete(&flipped(id), false);
     a.submit(None, |tag| {
         assert_eq!(tag, rows(&dir)[0]["boot_ns"].as_u64());
-        assert_eq!(rows(&dir)[5]["phase"], "start");
+        assert_eq!(rows(&dir).len(), 5);
         QueueOutcome::Queued
     });
     a.complete(&Err("late commit failure".into()), false);
     a.submit(None, |_| QueueOutcome::Queued);
     a.complete(&flipped(None), false);
     let r = rows(&dir);
-    assert_eq!(r.len(), 8);
+    assert_eq!(r.len(), 7);
     assert_eq!(r[1]["phase"], "deferred");
     assert_eq!(r[1]["ok"], false);
     assert_eq!(r[1]["error"], "resume: busy");
     assert_eq!(r[4]["crtc"], 35);
     assert_eq!(r[4]["ok"], true);
     assert_eq!(r[5]["commit_pending"], false);
-    assert_eq!(r[6]["phase"], "queued");
-    assert_eq!(r[7]["submission_ns"], r[0]["boot_ns"]);
-    assert_eq!(r[7]["crtc"], 34);
-    assert_eq!(r[7]["phase"], "end");
-    assert_eq!(r[7]["ok"], false);
-    assert_eq!(r[7]["error"], "late commit failure");
-    assert!(r[7]["elapsed_ms"].is_number());
+    assert_eq!(r[5]["phase"], "queued");
+    assert_eq!(r[6]["submission_ns"], r[0]["boot_ns"]);
+    assert_eq!(r[6]["crtc"], 34);
+    assert_eq!(r[6]["phase"], "end");
+    assert_eq!(r[6]["ok"], false);
+    assert_eq!(r[6]["error"], "late commit failure");
+    assert_eq!(r[6]["retry_count"], 1);
+    assert!(r[6]["elapsed_ms"].is_number());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn watchdog_rekicks_keep_activate_session_in_the_trail() {
+    let dir = fixture();
+    point("ActivateSession");
+    let mut s = Submission::default();
+    let deferred = |_| QueueOutcome::DeferredToWatchdog("resume: busy".into());
+    s.submit(modeset(34), deferred);
+    for _ in 0..1_000 {
+        s.submit(modeset(34), deferred);
+    }
+    let r = rows(&dir);
+    assert!(r.len() <= 3, "expected at most three rows, got {}", r.len());
+    assert!(r.iter().any(|r| r["event"] == "ActivateSession"));
+    assert_eq!(r[1]["phase"], "start");
+    assert_eq!(r[2]["phase"], "deferred");
+    assert!(r.iter().all(|r| r.get("retry_count").is_none()));
+
+    s.cancel("session paused");
+    let r = rows(&dir);
+    assert_eq!(r.len(), 4);
+    assert_eq!(r[3]["phase"], "end");
+    assert_eq!(r[3]["retry_count"], 1_000);
+    assert_eq!(r[3]["first_ts"], r[1]["ts"]);
+    assert!(r[3]["last_ts"].is_string());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn deferred_retry_records_changes_to_commit_pending_and_error() {
+    let dir = fixture();
+    let mut s = Submission::default();
+    let busy = |_| QueueOutcome::DeferredToWatchdog("busy".into());
+    s.submit(modeset(34), busy);
+    s.submit(None, busy);
+    s.submit(None, busy);
+    s.submit(None, |_| QueueOutcome::DeferredToWatchdog("master".into()));
+    let r = rows(&dir);
+    assert_eq!(r.len(), 4);
+    assert_eq!(r[1]["phase"], "deferred");
+    assert_eq!(r[1]["commit_pending"], true);
+    assert_eq!(r[2]["phase"], "deferred");
+    assert_eq!(r[2]["commit_pending"], false);
+    assert_eq!(r[2]["error"], "busy");
+    assert_eq!(r[3]["phase"], "deferred");
+    assert_eq!(r[3]["error"], "master");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -205,8 +254,29 @@ fn rotation_keeps_one_previous_file() {
     r["data"] = json!("x".repeat(LIMIT as usize));
     emit(r);
     assert_eq!(rows(&dir).len(), 1);
+    point("ActivateSession");
+    let r = rows(&dir);
+    assert_eq!(r.len(), 2);
+    assert_eq!(r[1]["event"], "ActivateSession");
     assert!(std::fs::metadata(path(&dir)).unwrap().len() <= LIMIT);
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn oversized_live_file_is_truncated_without_rotating_it() {
+    let dir = fixture();
+    let live = path(&dir);
+    let previous = live.with_extension("jsonl.1");
+    let original = b"{\"event\":\"VtWatch\"}\n";
+    std::fs::write(&previous, original).unwrap();
+    std::fs::write(&live, vec![b'x'; LIMIT as usize + 1]).unwrap();
+    point("ActivateSession");
+    let r = rows(&dir);
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0]["event"], "ActivateSession");
+    assert!(std::fs::metadata(&live).unwrap().len() <= LIMIT);
+    assert_eq!(std::fs::read(&previous).unwrap().as_slice(), original);
     std::fs::remove_dir_all(dir).unwrap();
 }
 #[test]

@@ -60,12 +60,15 @@ or `/home/user/.local/state/mix/viud` with the default environment. The socket
 separates instances sharing a home. No configuration is required. Rows use
 `write_all` and `sync_data` because a host reset can lose the page cache.
 The directory is synced on open and rotation to preserve the file names.
-Rotation at 1 MiB keeps one `.jsonl.1` file of at most 1 MiB.
-An I/O failure warns once and disables the trail for that instance.
+Rotation at 1 MiB keeps one `.jsonl.1` file of at most 1 MiB. A live file
+already over the cap is truncated before appending. Oversized rows are
+skipped with one warning per instance. A returned I/O error warns once and
+disables the trail. A hung disk stalls viud during a synchronous trail write.
 
 Rows contain `ts` (UTC RFC 3339 milliseconds), `boot_ns` (CLOCK_BOOTTIME),
 `pid`, `socket`, `seq`, `event`, `phase`, nullable `connector`, `crtc`, `mode`
-(`WxH@Hz`), and `ok`, `error`, `elapsed_ms` on end rows. History envelope
+(`WxH@Hz`), and `ok`, `error`, `elapsed_ms` on `deferred`, `queued`,
+`submitted` and `end` rows. History envelope
 fields are included (`ts_utc`, `source`, `kind`, `class`, `ref`, `data`);
 `node` is null until a history reader supplies node provenance. Sequence
 numbers restart per process. Recorded rows are private operator data.
@@ -95,14 +98,17 @@ including cleanup and restoration.
 transactions using `ALLOW_MODESET`.
 
 For `SubmitModeset`, group attempts on a pipe by `submission_ns` (the first
-start's boot time). Each queue attempt starts with `start`. A rejected
-attempt awaiting recovery records `deferred` and the error. A retry records
-whether a modeset is still pending in `commit_pending`. A `queued` row means
-the queue accepted the frame. An older flip that triggers a delayed submit
-records `submitted`. Only a vblank returning the matching frame ID
-ends it successfully. Queue failure, missing feedback frame, completion
-error, lost flip rescued by the idle watchdog or cancellation ends it with
-`ok: false` and a reason. Ordinary flips and timer ticks produce no rows.
+start's boot time). An attempt writes one `start` before queueing. A rejection
+awaiting recovery records `deferred` with the error and `commit_pending`.
+Watchdog re-kicks write a row only when the error, `commit_pending` or outcome
+changes. A `queued` row means the queue accepted the frame. An older flip that
+triggers a delayed submit records `submitted`. Only a vblank returning the
+matching frame ID ends the attempt successfully. Queue failure, missing
+feedback frame, completion error, lost flip rescued by the idle watchdog or
+cancellation ends it with `ok: false` and a reason. The `end` row includes
+`retry_count` and the UTC timestamps of the first and last queue calls
+(`first_ts` and `last_ts`). Ordinary flips and timer ticks in themselves
+produce no rows.
 
 After a crash, preserve both files before restarting repeatedly. Read `.1`
 then `.jsonl`; group by socket and PID, and compare `boot_ns` within the same
