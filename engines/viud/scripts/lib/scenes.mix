@@ -369,6 +369,9 @@ end
 
 fn inventory($s)
   $rows = []
+  -- A single directory snapshot for this publication only. Admission
+  -- and the next inventory still read the live recovery directory.
+  $reviews = review_index($s)
   for each $name in sort(keys($s.scenes))
     $e = $s.scenes[$name]
     if $e.reserved == true or (not $e.installed and orphaned_scene($s, $name, scene_dir($s, $name))) then continue end
@@ -392,12 +395,15 @@ fn inventory($s)
     end
     $shown = $e.shown ?? {}
     $fork = ($s.desired.forks ?? {})[$name]
+    $paths = live_review_paths($s, $name, $reviews)
+    $usage = review_totals($paths)
+    $notice = upgrade_notice($s, $name, $paths, $usage)
     push($rows, {name:$name, installed:$e.installed, enabled:$e.enabled, mounted:$e.mounted,
       revision:$e.revision, generation:$e.generation, behaviour:$e.status, ready:$e.ready, converged:$e.converged == true,
-      template:$s.desired.origins[$name], stale:upgrade_notice($s, $name) != nil,
+      template:$s.desired.origins[$name], stale:$notice != nil,
       template_retired:has_key($s.retired_templates ?? {}, $s.desired.origins[$name] ?? ""),
-      review_usage:review_usage($s, $name),
-      upgrade:upgrade_summary(upgrade_notice($s, $name)), diagnostic:$diagnostic, load_diagnostic:$e.load_diagnostic, diagnostics:$diagnostics, exit:$e.exit,
+      review_usage:$usage,
+      upgrade:upgrade_summary($notice), diagnostic:$diagnostic, load_diagnostic:$e.load_diagnostic, diagnostics:$diagnostics, exit:$e.exit,
       attempted_digest:$e.attempted, accepted_digest:$e.digest,
       journal:"journalctl -u mix-desk-scenes.service", open:$s.open == $name, pending:$e.pending,
       title:$shown.title ?? $name, edge:if $e.enabled then $e.edge ?? $shown.edge else $shown.edge end, page:$e.page ?? $shown.page,
@@ -409,10 +415,11 @@ fn inventory($s)
     panel_retry_reads:$s.panel_retry_reads ?? 0,
     editor:editor_record($s), scenes:$rows, diagnostic:$s.diagnostic, recovery_prune_error:$s.recovery_prune_error,
     retired:retired_rows($s), retired_list_error:$s.retired_list_error,
-    review_usage:review_usage($s, nil)}
+    review_usage:review_totals($reviews.all)}
 end
 
 fn field_changes($before, $after)
+  if deep_eq($before, $after) then return {} end
   $delta = {}
   for $key in unique(concat(keys($before), keys($after)))
     if not deep_eq($before[$key], $after[$key]) then $delta[$key] = $after[$key] end
@@ -1862,12 +1869,10 @@ fn remember_reviews($s, $name, $copies)
   return persist($s)
 end
 
-fn upgrade_notice($s, $name)
+fn upgrade_notice($s, $name, $paths, $usage)
   $notice = ($s.upgrades ?? {})[$name]
-  $paths = live_review_paths($s, $name)
   if len($paths) == 0 then return $notice end
   $reason = review_reason($s.root .. "/" .. $name, $paths)
-  $usage = review_usage($s, $name)
   if $usage.blocked then $reason = "review storage limit reached; saved copies retained; " .. $reason end
   if $notice == nil then return {error_code:$usage.blocked ? "SCENES_REVIEW_LIMIT" : "SCENES_EDITED", reason:$reason} end
   if contains($notice.reason ?? "", "replacement copies retained for review") then $notice.reason = $reason
@@ -1900,25 +1905,35 @@ end
 
 -- Review names carry the scene and two transaction UUIDs. Rebuild from disk
 -- as well as state: a successful rename must survive a failed state write.
-fn live_review_paths($s, $name)
-  $paths = []
+fn review_index($s)
+  $index = {valid:false, all:[], owners:{}}
   $dir = $s.root .. "/.recovery"
-  if not exists($dir, {follow_symlinks:false}) or not stat($dir, {follow_symlinks:false}).is_dir or realpath($dir) != $dir then return [] end
-  if $name != nil then
-    $paths = map(($s.desired.reviews ?? {})[$name] ?? [], fn($p) = $s.root .. "/" .. $p)
-  end
-  $paths = filter($paths, fn($p) = exists($p, {follow_symlinks:false}))
+  if not exists($dir, {follow_symlinks:false}) or not stat($dir, {follow_symlinks:false}).is_dir or realpath($dir) != $dir then return $index end
+  $index.valid = true
   for $base in ls($dir)
     if not starts_with($base, "review-") then continue end
-    if $name != nil and review_owner($base) != $name then continue end
     $path = $dir .. "/" .. $base
-    if not contains($paths, $path) then push($paths, $path) end
+    $index.all = push($index.all, $path)
+    $owner = review_owner($base)
+    if $owner != nil then $index.owners[$owner] = push($index.owners[$owner] ?? [], $path) end
   end
-  return sort($paths)
+  return $index
+end
+
+fn live_review_paths($s, $name, $index = nil)
+  if $index == nil then $index = review_index($s) end
+  if not $index.valid then return [] end
+  if $name == nil then return sort($index.all) end
+  $paths = map(($s.desired.reviews ?? {})[$name] ?? [], fn($p) = $s.root .. "/" .. $p)
+  $paths = filter($paths, fn($p) = exists($p, {follow_symlinks:false}))
+  return sort(unique(concat($paths, $index.owners[$name] ?? [])))
 end
 
 fn review_usage($s, $name)
-  $paths = live_review_paths($s, $name)
+  return review_totals(live_review_paths($s, $name))
+end
+
+fn review_totals($paths)
   $total = 0
   $copies = 0
   for $p in $paths
