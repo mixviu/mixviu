@@ -104,7 +104,9 @@ impl egui::Plugin for AppKeyFocus {
             let id = focus_id(ui.ctx(), "owner");
             ui.memory_mut(|m| {
                 let focused = m.focused();
-                m.data.get_temp_mut_or_default::<FocusOwner>(id).initial_focus = focused;
+                m.data
+                    .get_temp_mut_or_default::<FocusOwner>(id)
+                    .initial_focus = focused;
             });
         }
     }
