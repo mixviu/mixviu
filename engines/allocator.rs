@@ -17,8 +17,9 @@ static ARENA_DEFAULT: extern "C" fn() = {
         }
 
         // Eager commit backs a small script with huge pages it never uses.
-        // On demand costs a first pass over a very large heap about a third
-        // more time; typical scripts and the broker do not slow down.
+        // On demand is no slower for small scripts or the broker. A script
+        // that fills tens of megabytes takes about a tenth longer, and a
+        // first pass over 128 MiB about a third.
         //
         // The crate exports no name for this option. mimalloc.h in
         // libmimalloc-sys 0.1.49 (mimalloc 3.3.2) gives it index 4;
