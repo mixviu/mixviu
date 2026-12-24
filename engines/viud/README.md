@@ -35,9 +35,20 @@ workspace until the client presents a valid launch activation token or
 the user switches workspaces. Local `apps.launch` calls can pass
 `activation_token` to the client as `XDG_ACTIVATION_TOKEN`.
 
-Settings changes apply on subsequent first maps. Existing windows keep
-their placement. Invalid entries are logged and skipped individually.
-Use `comp.rules.list` to inspect the live rules and validation errors.
+Rules shape a window's first configure, so it opens in place without a
+resize (X11 windows are placed as they first map). They never move dialogs
+(an xdg parent, or an X11 transient or ephemeral window) or a tab torn off
+in a drag. A client that sets its `app_id` only after its first commit is
+not matched.
+
+Settings changes apply to windows opened afterwards. Existing windows keep
+their placement, including when hidden and shown again. Invalid entries are
+logged and skipped individually. Only the first rule for an `app_id` applies;
+later ones are listed as skipped. An `output` that does not exist is logged
+once and the default output is used.
+
+Use `comp.rules.list` to inspect the live rules and validation errors. It
+refuses with `rules_not_loaded` until settingsd has delivered the setting.
 
 `comp.window.place` accepts persistent visual attributes alongside geometry:
 `opacity` (number 0–1), `z` (signed 32-bit integer), `visible` (boolean), and

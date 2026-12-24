@@ -99,6 +99,8 @@ pub struct State {
     pub keyboard_enters: u64,
     pub keyboard_focus: Option<WlSurface>,
     pub activated: bool,
+    /// Every toplevel configure as `(width, height, maximized)`.
+    pub configures: Vec<(i32, i32, bool)>,
     pub popup_done: u64,
     last_press: Option<(u32, WlSeat)>,
     last_enter: Option<(u32, WlPointer)>,
@@ -935,6 +937,11 @@ impl Pattern {
         self.activation(None, None);
     }
 
+    #[allow(dead_code)] // Shared client; only the window-rules proof reads these.
+    pub fn configures(&self) -> &[(i32, i32, bool)] {
+        &self.state.configures
+    }
+
     pub fn launch_token(&mut self) -> String {
         let input = self
             .state
@@ -1153,6 +1160,10 @@ impl Dispatch<XdgToplevel, ()> for State {
                 states.as_chunks::<4>().0.iter().any(|bytes| {
                     u32::from_ne_bytes(*bytes) == xdg_toplevel::State::Activated as u32
                 });
+            let maximized = states.as_chunks::<4>().0.iter().any(|bytes| {
+                u32::from_ne_bytes(*bytes) == xdg_toplevel::State::Maximized as u32
+            });
+            state.configures.push((width, height, maximized));
             state.log_scale(ScaleEvent::Configure(
                 width,
                 height,

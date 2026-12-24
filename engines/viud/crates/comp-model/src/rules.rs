@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Persistent first-map placement, using the one-shot launch placement payload.
-use std::cell::RefCell;
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use serde_json::{Value, json};
 
@@ -10,6 +13,8 @@ use crate::{
     request::{ExpectPlacement, WindowCommand, WindowOp, parse_window_command},
 };
 
+const HINT: &str = "Correct windows.rules in settingsd, for example [{\"app_id\":\"example.mail\",\"workspace\":1}].";
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Rules {
     valid: Vec<(Value, ExpectPlacement)>,
@@ -18,20 +23,37 @@ pub struct Rules {
 
 thread_local! {
     // Installed by the compositor's settings consumer on the engine thread.
-    static CURRENT: RefCell<Rules> = RefCell::default();
+    // `None` until the first settings snapshot has arrived.
+    static CURRENT: RefCell<Option<Rules>> = RefCell::default();
+    // Rule outputs already reported as missing, until the rules change.
+    static MISSING_OUTPUTS: RefCell<BTreeSet<String>> = RefCell::default();
 }
 
 impl Rules {
     pub fn parse(value: &Value) -> Self {
         let mut rules = Self::default();
+        let mut first = BTreeMap::new();
         for (index, entry) in value.as_array().into_iter().flatten().enumerate() {
+            let app_id = entry.get("app_id").and_then(Value::as_str);
+            let mut skip = |field: String, reason: String, hint: &str| {
+                rules.skipped.push(json!({
+                    "index": index, "app_id": app_id,
+                    "field": field, "reason": reason, "hint": hint,
+                }));
+            };
             match parse_rule(entry) {
-                Ok(spec) => rules.valid.push((entry.clone(), spec)),
-                Err((field, reason)) => rules.skipped.push(json!({
-                    "index": index, "app_id": entry.get("app_id").and_then(Value::as_str),
-                    "field": field, "reason": reason,
-                    "hint": "Correct windows.rules in settingsd, for example [{\"app_id\":\"example.mail\",\"workspace\":1}].",
-                })),
+                Ok(spec) => match first.get(&spec.app_id) {
+                    Some(winner) => skip(
+                        "app_id".into(),
+                        format!("duplicate: rule {winner} already matches this app_id"),
+                        "Only the first rule for an app_id applies. Merge this one into it or remove it from windows.rules.",
+                    ),
+                    None => {
+                        first.insert(spec.app_id.clone(), index);
+                        rules.valid.push((entry.clone(), spec));
+                    }
+                },
+                Err((field, reason)) => skip(field, reason.to_owned(), HINT),
             }
         }
         rules
@@ -39,24 +61,33 @@ impl Rules {
 
     pub fn install(self, mut warn: impl FnMut(&Value)) {
         CURRENT.with_borrow_mut(|current| {
-            if *current != self {
+            if current.as_ref() != Some(&self) {
                 self.skipped.iter().for_each(&mut warn);
-                *current = self;
+                MISSING_OUTPUTS.with_borrow_mut(BTreeSet::clear);
+                *current = Some(self);
             }
         });
     }
 }
 
-pub fn list() -> Value {
+/// The `comp.rules.list` reply.
+pub fn list() -> ControlReply {
     CURRENT.with_borrow(|rules| {
+        let Some(rules) = rules else {
+            return ControlReply::refused(
+                "rules_not_loaded",
+                json!({"hint":"windows.rules has not arrived from settingsd yet. Check that settingsd is running, then call comp.rules.list again; settings.get reads the stored value."}),
+            );
+        };
         let valid: Vec<_> = rules.valid.iter().map(|(entry, _)| entry).collect();
-        json!({"rules": valid, "skipped": rules.skipped})
+        ControlReply::Body(json!({"rules": valid, "skipped": rules.skipped}))
     })
 }
 
 pub fn matching(app_id: &str, count: u32) -> Option<ExpectPlacement> {
     CURRENT.with_borrow(|rules| {
         let (entry, spec) = rules
+            .as_ref()?
             .valid
             .iter()
             .find(|(_, spec)| spec.app_id.as_deref() == Some(app_id))?;
@@ -68,6 +99,12 @@ pub fn matching(app_id: &str, count: u32) -> Option<ExpectPlacement> {
         });
         Some(spec)
     })
+}
+
+/// True the first time a rule's `output` matches no output, so it is logged
+/// once rather than at every new window.
+pub fn first_missing_output(name: &str) -> bool {
+    MISSING_OUTPUTS.with_borrow_mut(|seen| seen.insert(name.to_owned()))
 }
 
 fn parse_rule(entry: &Value) -> Result<ExpectPlacement, (String, &'static str)> {
@@ -87,6 +124,14 @@ fn parse_rule(entry: &Value) -> Result<ExpectPlacement, (String, &'static str)> 
     ];
     if let Some(field) = hint.keys().find(|field| !allowed.contains(&field.as_str())) {
         return Err(bad(field, "unknown field"));
+    }
+    // The launch parser also accepts a pid alone, which a rule cannot match.
+    if hint
+        .get("app_id")
+        .and_then(Value::as_str)
+        .is_none_or(str::is_empty)
+    {
+        return Err(bad("app_id", "expected a non-empty string"));
     }
     if let Some(ws) = hint.remove("workspace")
         && ws.as_str() != Some("last")
@@ -131,18 +176,126 @@ fn parse_rule(entry: &Value) -> Result<ExpectPlacement, (String, &'static str)> 
 mod tests {
     use super::*;
 
+    fn listed() -> Value {
+        list().wire_json()
+    }
+
+    fn load(value: Value) -> Value {
+        Rules::parse(&value).install(|_| {});
+        listed()
+    }
+
     #[test]
-    fn rules_query_names_the_working_call_on_refusal() {
-        for args in [json!({"path":"windows.rules"}), json!([])] {
+    fn rules_query_names_the_refused_key_and_the_working_call() {
+        for (args, field) in [(json!({"path":"windows.rules"}), "path"), (json!([]), "args")] {
             let reply = parse_window_command("comp.rules.list", &args)
                 .unwrap_err()
                 .wire_json();
+            assert_eq!(reply["error"], "invalid_args", "{reply}");
+            assert_eq!(reply["field"], field, "{reply}");
             let hint = reply["hint"].as_str().unwrap();
-            assert!(hint.contains("comp.rules.list with {}"));
+            assert!(hint.contains(field), "{hint}");
+            assert!(hint.contains("comp.rules.list with {}"), "{hint}");
         }
         assert!(matches!(
             parse_window_command("comp.rules.list", &json!({})),
             Ok(WindowCommand::Op(WindowOp::ListRules))
         ));
+    }
+
+    #[test]
+    fn unloaded_rules_are_not_reported_as_no_rules() {
+        let reply = listed();
+        assert_eq!(reply["error"], "rules_not_loaded", "{reply}");
+        assert!(reply["hint"].as_str().unwrap().contains("comp.rules.list"));
+        assert!(reply.get("rules").is_none(), "{reply}");
+        assert_eq!(load(json!([])), json!({"rules":[],"skipped":[]}));
+    }
+
+    #[test]
+    fn a_bad_entry_is_skipped_by_field_and_the_rest_apply() {
+        let geometry = |x: Value, y: Value, width: Value, height: Value| {
+            json!({"app_id":"bad","geometry":{"x":x,"y":y,"width":width,"height":height}})
+        };
+        let cases = [
+            (json!("bad"), "entry"),
+            (json!({"workspace":2}), "app_id"),
+            (json!({"app_id":null}), "app_id"),
+            (json!({"app_id":""}), "app_id"),
+            (json!({"app_id":7}), "app_id"),
+            (json!({"app_id":"x".repeat(257)}), "app_id"),
+            (json!({"app_id":"bad","pid":1}), "pid"),
+            (json!({"app_id":"bad","workspace":0}), "workspace"),
+            (json!({"app_id":"bad","workspace":-1}), "workspace"),
+            (json!({"app_id":"bad","workspace":1.5}), "workspace"),
+            (json!({"app_id":"bad","workspace":"2"}), "workspace"),
+            (json!({"app_id":"bad","placement":"tiled"}), "placement"),
+            (json!({"app_id":"bad","placement":true}), "placement"),
+            (json!({"app_id":"bad","geometry":[1,2,3,4]}), "geometry"),
+            (json!({"app_id":"bad","geometry":{"x":1,"y":2,"w":3,"h":4}}), "geometry"),
+            (json!({"app_id":"bad","geometry":{"x":1,"y":2,"width":3}}), "geometry"),
+            (geometry(json!(0), json!(0), json!(0), json!(100)), "geometry"),
+            (geometry(json!(0), json!(0), json!(100), json!(-1)), "geometry"),
+            (geometry(json!("0"), json!(0), json!(100), json!(100)), "geometry"),
+            (geometry(json!(0), json!(0), json!(10.5), json!(100)), "geometry"),
+            (geometry(json!(0), json!(0), json!(1u64 << 40), json!(100)), "geometry"),
+            (
+                json!({"app_id":"bad","placement":"maximized","geometry":{"x":0,"y":0,"width":1,"height":1}}),
+                "geometry",
+            ),
+            (json!({"app_id":"bad","output":5}), "output"),
+            (json!({"app_id":"bad","output":null}), "output"),
+            (json!({"app_id":"bad","keep_above":"yes"}), "keep_above"),
+            (json!({"app_id":"bad","all_workspaces":1}), "all_workspaces"),
+        ];
+        for (entry, field) in cases {
+            let reply = load(json!([entry, {"app_id":"good","workspace":2}]));
+            assert_eq!(reply["skipped"].as_array().unwrap().len(), 1, "{entry}");
+            assert_eq!(reply["skipped"][0]["index"], 0, "{entry}");
+            assert_eq!(reply["skipped"][0]["field"], field, "{entry} {reply}");
+            assert!(reply["skipped"][0]["hint"].is_string(), "{entry}");
+            assert_eq!(
+                reply["rules"],
+                json!([{"app_id":"good","workspace":2}]),
+                "{entry}"
+            );
+            assert!(matching("bad", 4).is_none(), "{entry}");
+            assert_eq!(matching("good", 4).unwrap().workspace, Some(2));
+        }
+    }
+
+    #[test]
+    fn a_later_duplicate_is_listed_as_skipped() {
+        let reply = load(json!([
+            {"app_id":"app","workspace":0},
+            {"app_id":"app","workspace":2},
+            {"app_id":"app","workspace":3}
+        ]));
+        assert_eq!(reply["rules"], json!([{"app_id":"app","workspace":2}]));
+        assert_eq!(reply["skipped"][1]["index"], 2);
+        assert_eq!(reply["skipped"][1]["field"], "app_id");
+        assert_eq!(
+            reply["skipped"][1]["reason"],
+            "duplicate: rule 1 already matches this app_id"
+        );
+        assert_eq!(matching("app", 4).unwrap().workspace, Some(2));
+    }
+
+    #[test]
+    fn an_unknown_output_is_kept_and_reported_once_per_rule_set() {
+        let rules = json!([{"app_id":"app","output":"example-gone"}]);
+        let reply = load(rules.clone());
+        assert_eq!(reply["rules"], rules);
+        assert_eq!(
+            matching("app", 4).unwrap().output.as_deref(),
+            Some("example-gone")
+        );
+        assert!(first_missing_output("example-gone"));
+        assert!(!first_missing_output("example-gone"));
+        // An identical snapshot changes nothing.
+        load(rules);
+        assert!(!first_missing_output("example-gone"));
+        load(json!([]));
+        assert!(first_missing_output("example-gone"));
     }
 }

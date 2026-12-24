@@ -957,10 +957,17 @@ pub fn parse_window_command(
     let empty = serde_json::Map::new();
     match command_name {
         "comp.rules.list" => {
-            args_object(args, &empty, &[]).map_err(|_| {
+            args_object(args, &empty, &[]).map_err(|refusal| {
+                let field = match refusal {
+                    ControlReply::InvalidArgs { field, .. } => field,
+                    _ => "args".to_owned(),
+                };
+                let hint = format!(
+                    "{field} is not supported. Call comp.rules.list with {{}} to read the active window rules."
+                );
                 ControlReply::refused(
                     "invalid_args",
-                    json!({"hint":"Call comp.rules.list with {} to read the active window rules."}),
+                    json!({"field":field,"allowed":[],"hint":hint}),
                 )
             })?;
             Ok(WindowCommand::Op(WindowOp::ListRules))

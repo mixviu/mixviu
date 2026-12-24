@@ -16,8 +16,13 @@ use wayland_client::protocol::{
     wl_data_device_manager::WlDataDeviceManager,
     wl_data_offer::{self, WlDataOffer},
     wl_data_source::{self, WlDataSource},
+    wl_surface::WlSurface,
 };
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
+use wayland_protocols::xdg::toplevel_drag::v1::client::{
+    xdg_toplevel_drag_manager_v1::XdgToplevelDragManagerV1,
+    xdg_toplevel_drag_v1::XdgToplevelDragV1,
+};
 use wayland_protocols::wp::primary_selection::zv1::client::{
     zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1,
     zwp_primary_selection_device_v1::{self, ZwpPrimarySelectionDeviceV1},
@@ -124,6 +129,26 @@ impl TestClient {
         source
     }
 
+    /// Start a tab drag on seat `seat`: a data drag from `origin` carrying an
+    /// `xdg_toplevel_drag_v1`, as a browser does before it creates the torn-off
+    /// window. `serial` is the button press that began it.
+    pub fn start_toplevel_drag(
+        &mut self,
+        seat: usize,
+        origin: &WlSurface,
+        serial: u32,
+    ) -> (WlDataSource, XdgToplevelDragV1) {
+        let (name, _) =
+            crate::client::find_in(&self.state.globals, "xdg_toplevel_drag_manager_v1");
+        let drags: XdgToplevelDragManagerV1 = self.registry().bind(name, 1, self.qh(), ());
+        let manager = self.data_manager.as_ref().expect("bind_data_devices first");
+        let source = manager.create_data_source(self.qh(), Vec::new());
+        source.offer("application/x-tab".to_owned());
+        let drag = drags.get_xdg_toplevel_drag(&source, self.qh(), ());
+        self.data_devices[seat].start_drag(Some(&source), origin, None, serial);
+        (source, drag)
+    }
+
     /// The flavors of the clipboard currently offered on seat `seat`, if any.
     pub fn selection_mimes(&self, seat: usize) -> Option<Vec<String>> {
         let offer = self.state.clipboard.selections.get(&seat)?.as_ref()?;
@@ -181,6 +206,30 @@ pub(crate) fn primary_middle_press(state: &mut ClientState, serial: u32, seat: u
             })
         });
     state.clipboard.primary_pastes.push((serial, seat, read));
+}
+
+impl Dispatch<XdgToplevelDragManagerV1, ()> for ClientState {
+    fn event(
+        _: &mut Self,
+        _: &XdgToplevelDragManagerV1,
+        _: <XdgToplevelDragManagerV1 as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<XdgToplevelDragV1, ()> for ClientState {
+    fn event(
+        _: &mut Self,
+        _: &XdgToplevelDragV1,
+        _: <XdgToplevelDragV1 as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
 }
 
 impl Dispatch<ZwpPrimarySelectionDeviceManagerV1, ()> for ClientState {

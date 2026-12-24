@@ -351,8 +351,8 @@ impl WireTrait for TestHost {
             }
         }
     }
-    fn prepare_initial_placement(&mut self, window: &Window) {
-        world::comp::expected::prepare(&mut self.comp, &self.space.state, window, None);
+    fn prepare_initial_placement(&mut self, window: &Window, dragged: bool) {
+        world::comp::expected::prepare(&mut self.comp, &self.space.state, window, None, dragged);
     }
     fn session_restore_size(&self, _surface: &WlSurface) -> Option<Size<i32, Logical>> {
         None

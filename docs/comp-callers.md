@@ -5,8 +5,10 @@
 It returns `{rules, skipped}`. Valid rules retain their settings order
 and workspace expressions. Skipped entries report a zero-based `index`,
 `app_id` when available, the invalid `field`, a `reason` and a corrective `hint`.
-The query takes no arguments. An invalid request returns a `hint` with the
-working call.
+A second rule for one `app_id` is listed as skipped. Until the first settings
+snapshot arrives the query refuses with `rules_not_loaded`. It takes no
+arguments: an invalid request names the unsupported `field` and returns a
+`hint` with the working call.
 
 Window motion extends `comp.motion.run`; one call still targets one window
 and waits for completion. Existing `to:{x?,y?,w?,h?}`, `duration_ms` and

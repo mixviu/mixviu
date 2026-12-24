@@ -91,6 +91,20 @@ fn placement_window_rules() {
     let mut f = Fixture::new("window-rules", false, 0, "titlebar");
     let current =
         |f: &Fixture| f.bus.call(COMP, "comp.workspaces.list", json!({}))["current"].clone();
+    // A window is shaped by its first configure and never resized after it.
+    let in_place = |f: &mut Fixture, client: &mut Pattern, maximized: bool| {
+        f.pump_for(100);
+        client.pump();
+        let configures = client.configures().to_vec();
+        let (w, h, first) = configures[0];
+        assert_eq!(first, maximized, "first configure: {configures:?}");
+        assert!(w > 0 && h > 0, "first configure: {configures:?}");
+        assert!(
+            configures.iter().all(|c| *c == (w, h, first)),
+            "resized after the first configure: {configures:?}"
+        );
+        (w, h)
+    };
     let set_rules = |f: &mut Fixture, rules: Value, valid: Value| {
         Fixture::set(&f.bus, json!({"windows.rules": rules}));
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -122,11 +136,12 @@ fn placement_window_rules() {
     };
     let good = json!([
         {"app_id":"example.mail","workspace":2,"placement":"maximized"},
-        {"app_id":"example.mail","workspace":1},
         {"app_id":"example.browser","workspace":"last"},
         {"app_id":"example.browser2","workspace":"last"},
         {"app_id":"example.clamp","workspace":99},
-        {"app_id":"example.restore","workspace":2}
+        {"app_id":"example.restore","workspace":2},
+        {"app_id":"example.sized","geometry":{"x":96,"y":88,"width":420,"height":300}},
+        {"app_id":"example.editor","workspace":"last","placement":"maximized"}
     ]);
     let mut entries = good.as_array().unwrap().clone();
     entries.insert(0, json!({"app_id":"example.mail","workspace":0}));
@@ -158,6 +173,7 @@ fn placement_window_rules() {
     );
     assert_eq!(row["placement"], "maximized", "{row}");
     assert_eq!(current(&f), 1);
+    in_place(&mut f, &mut mail, true);
 
     mail.present_launch_token(token);
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -169,10 +185,14 @@ fn placement_window_rules() {
     f.bus.call(
         COMP,
         "comp.window.expect",
-        json!({"app_id":"example.saved","workspace":1,"remembered":true}),
+        json!({"app_id":"example.saved","workspace":1,"remembered":true,
+            "geometry":{"x":40,"y":60,"w":440,"h":320}}),
     );
-    let (_saved, row) = map(&mut f, "example.saved");
+    let (mut saved, row) = map(&mut f, "example.saved");
     assert_eq!(row["workspace"], 1, "saved place beats current workspace");
+    assert_eq!(in_place(&mut f, &mut saved, false), (440, 320));
+    let (mut sized, row) = map(&mut f, "example.sized");
+    assert_eq!(in_place(&mut f, &mut sized, false), (420, 300), "{row}");
     let (_unmatched, row) = map(&mut f, "Example.Mail");
     assert_eq!(
         row["workspace"], 2,
@@ -203,6 +223,30 @@ fn placement_window_rules() {
     let (_restored, row) = map(&mut f, "example.restore");
     assert_eq!(row["workspace"], 1, "pending expect wins");
     assert_eq!(row["placement"], "floating");
+
+    // The rule moves the application, not its dialogs.
+    let (mut editor, row) = map(&mut f, "example.editor");
+    let parent = row["id"].clone();
+    assert_eq!(row["placement"], "maximized", "{row}");
+    let _dialog = editor.dialog("example.editor", 0xffaa3377);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let dialog = loop {
+        let rows = f.rows();
+        let found = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["app_id"] == "example.editor" && r["id"] != parent);
+        if let Some(row) = found {
+            break row.clone();
+        }
+        assert!(Instant::now() < deadline, "dialog did not map");
+        editor.pump();
+        f.pump_for(20);
+    };
+    assert_eq!(dialog["placement"], "floating", "{dialog}");
+    assert_eq!(dialog["workspace"], current(&f), "{dialog}");
+    assert_eq!((&dialog["width"], &dialog["height"]), (&json!(200), &json!(160)));
 
     let updated = json!([{"app_id":"example.mail","workspace":1}]);
     set_rules(&mut f, updated.clone(), updated);

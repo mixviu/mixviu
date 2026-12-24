@@ -8,6 +8,7 @@ use comp_model::{
 use protocols::window::{ident, shell};
 use smithay::{
     desktop::{Space, Window},
+    output::Output,
     utils::{Logical, Rectangle},
 };
 use std::time::{Duration, Instant};
@@ -55,31 +56,39 @@ impl Pending {
 /// Geometry retained until initial map; the frame hook must not centre it again.
 pub struct InitialArea(pub std::sync::Mutex<Option<Rectangle<i32, Logical>>>);
 
-struct Expected;
-struct Remembered(ExpectPlacement);
+/// Set at a Wayland window's first placement. A re-shown window takes its
+/// initial commit again, and rules only place new windows.
+struct Offered;
 
-pub fn prepare(comp: &mut CompState, space: &Space<Window>, window: &Window, pid: Option<u32>) {
+/// Decide where a Wayland window opens, before its first configure: an explicit
+/// expect, else a matching rule, else the saved session place, else the normal
+/// default. `dragged` says the window's client is dragging a tab.
+pub fn prepare(
+    comp: &mut CompState,
+    space: &Space<Window>,
+    window: &Window,
+    pid: Option<u32>,
+    dragged: bool,
+) {
     let Some(id) = window_id(comp, window) else {
         return;
     };
+    let new = window.user_data().insert_if_missing(|| Offered);
     let names = ident::names(window);
-    let Some(spec) = comp.expected.take(pid, names.app_id.as_deref()) else {
-        return;
-    };
-    // Keep the saved place until first map. Applying it now would leak its
-    // size or workspace into a rule which only sets other fields.
-    if spec.remembered {
-        window.user_data().insert_if_missing(|| Remembered(spec));
-        return;
+    let app = names.app_id.as_deref();
+    let hint = comp.expected.take(pid, app);
+    let rule = (new && !dragged)
+        .then(|| rule_for(comp, space, window, app))
+        .flatten();
+    if let Some(spec) = initial_placement(hint, rule) {
+        apply(comp, space, id, window, &spec);
     }
-    window.user_data().insert_if_missing(|| Expected);
-    apply(comp, space, id, window, &spec);
 }
 
-/// Read the current rules at the actual first map, after any launch hint
-/// was offered in the initial xdg configure.
+/// X11 has no initial configure, so its placement is decided at first map, in
+/// the same order.
 pub fn prepare_map(comp: &mut CompState, space: &Space<Window>, window: &Window) {
-    if window.user_data().get::<Expected>().is_some() {
+    if !window.is_x11() {
         return;
     }
     let Some(id) = window_id(comp, window) else {
@@ -95,30 +104,50 @@ pub fn prepare_map(comp: &mut CompState, space: &Space<Window>, window: &Window)
     if comp.placed.contains(&id) {
         return;
     }
+    let pid = row.pid().and_then(|pid| pid.try_into().ok());
     let names = ident::names(window);
     let app = names.app_id.as_deref();
-    // X11 has no initial xdg configure, so consume its launch hint here.
-    let expected = if window.is_x11() {
-        comp.expected
-            .take(row.pid().and_then(|pid| pid.try_into().ok()), app)
-    } else {
-        window.user_data().get::<Remembered>().map(|r| r.0.clone())
-    };
-    if let Some(spec) = initial_placement(expected, app, comp.workspaces.count) {
+    let hint = comp.expected.take(pid, app);
+    if let Some(spec) = initial_placement(hint, rule_for(comp, space, window, app)) {
         apply(comp, space, id, window, &spec);
     }
 }
 
+/// The rule for an application's own new window. A dialog (xdg parent, X11
+/// transient or ephemeral window) opens where it would without one.
+fn rule_for(
+    comp: &CompState,
+    space: &Space<Window>,
+    window: &Window,
+    app: Option<&str>,
+) -> Option<ExpectPlacement> {
+    if shell::has_parent(window) || ident::is_ephemeral_x11(window) {
+        return None;
+    }
+    let spec = comp_model::rules::matching(app?, comp.workspaces.count)?;
+    if let Some(name) = &spec.output
+        && named_output(space, name).is_none()
+        && comp_model::rules::first_missing_output(name)
+    {
+        logging::warn!(output = %name, app_id = ?app, "windows.rules output not found; using the default output");
+    }
+    Some(spec)
+}
+
 fn initial_placement(
     hint: Option<ExpectPlacement>,
-    app: Option<&str>,
-    count: u32,
+    rule: Option<ExpectPlacement>,
 ) -> Option<ExpectPlacement> {
     if hint.as_ref().is_some_and(|s| !s.remembered) {
         return hint;
     }
-    app.and_then(|id| comp_model::rules::matching(id, count))
-        .or(hint)
+    rule.or(hint)
+}
+
+fn named_output<'a>(space: &'a Space<Window>, name: &str) -> Option<&'a Output> {
+    space
+        .outputs()
+        .find(|o| o.name() == name || comp_model::snapshot::output_key(&o.name()) == name)
 }
 
 fn window_id(comp: &CompState, window: &Window) -> Option<SurfaceId> {
@@ -139,11 +168,10 @@ fn apply(
         comp.expected_workspaces.insert(id, ws);
         let _ = comp.registry.set_workspace(id, ws);
     }
-    let output = space.outputs().find(|o| {
-        spec.output.as_ref().is_none_or(|name| {
-            o.name() == *name || comp_model::snapshot::output_key(&o.name()) == *name
-        })
-    });
+    let output = match &spec.output {
+        Some(name) => named_output(space, name),
+        None => space.outputs().next(),
+    };
     let output = output
         .or_else(|| {
             space.outputs().find(|o| {
@@ -220,46 +248,42 @@ mod tests {
             ordinal: None,
         }
     }
+    fn rule() -> ExpectPlacement {
+        let mut rule = spec();
+        rule.pid = None;
+        rule.workspace = Some(2);
+        rule
+    }
+
+    fn saved() -> ExpectPlacement {
+        let mut saved = spec();
+        saved.remembered = true;
+        saved.workspace = Some(3);
+        saved
+    }
+
     #[test]
     fn explicit_expect_beats_rule_and_saved_place() {
         let mut pending = Pending::default();
-        let mut saved = spec();
-        saved.remembered = true;
-        pending.admit(saved);
+        pending.admit(saved());
         pending.admit(spec());
-        install_rule();
         let hint = pending.take(Some(1), Some("app"));
-        assert_eq!(initial_placement(hint, Some("app"), 4), Some(spec()));
-    }
-
-    fn install_rule() {
-        comp_model::rules::Rules::parse(&serde_json::json!([{"app_id":"app","workspace":2}]))
-            .install(|e| panic!("{e}"));
+        assert_eq!(initial_placement(hint, Some(rule())), Some(spec()));
     }
 
     #[test]
     fn rule_beats_saved_place() {
-        install_rule();
-        let mut saved = spec();
-        saved.remembered = true;
-        saved.workspace = Some(3);
-        let chosen = initial_placement(Some(saved), Some("app"), 4).unwrap();
-        assert_eq!(chosen.workspace, Some(2));
+        assert_eq!(initial_placement(Some(saved()), Some(rule())), Some(rule()));
     }
 
     #[test]
     fn saved_place_beats_default() {
-        let mut saved = spec();
-        saved.remembered = true;
-        saved.workspace = Some(3);
-        let chosen = initial_placement(Some(saved.clone()), Some("app"), 4);
-        assert_eq!(chosen, Some(saved));
+        assert_eq!(initial_placement(Some(saved()), None), Some(saved()));
     }
 
     #[test]
-    fn no_match_leaves_default_placement() {
-        install_rule();
-        assert_eq!(initial_placement(None, Some("other"), 4), None);
+    fn nothing_leaves_default_placement() {
+        assert_eq!(initial_placement(None, None), None);
     }
 
     #[test]
