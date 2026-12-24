@@ -4,7 +4,7 @@
 use std::io::Write;
 use std::os::fd::AsFd;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use wayland_client::protocol::{
@@ -32,6 +32,20 @@ struct Globals {
     manager: Option<OrgKdeKwinShadowManager>,
     shm: Option<wl_shm::WlShm>,
     done: bool,
+    retry: Duration,
+}
+
+impl Globals {
+    // Winit reads the socket, but only a pass dispatches our guest queue.
+    // Back off during a slow startup without stranding the final sync.
+    fn ready(&mut self, ctx: &egui::Context) -> bool {
+        if !self.done {
+            self.retry =
+                (self.retry * 2).clamp(Duration::from_millis(16), Duration::from_millis(250));
+            ctx.request_repaint_after(self.retry);
+        }
+        self.done
+    }
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for Globals {
@@ -169,15 +183,23 @@ impl Drop for Attached {
     }
 }
 
+type RegionKey = ([u32; 2], f32, f32);
+
+fn needs_region(ctx: &egui::Context, cached: Option<RegionKey>, key: RegionKey) -> bool {
+    // Winit clears the hint on state-only resizes too. Consume the flag
+    // even on a cache miss so coalesced resizes cost just one update.
+    let resized = egui::Id::unique(("egui-wgpu.resized", egui::ViewportId::ROOT));
+    ctx.data_mut(|d| d.remove_temp::<bool>(resized)) == Some(true) || cached != Some(key)
+}
+
 struct NativeShadow {
-    opaque: Option<([u32; 2], f32, f32)>,
+    opaque: Option<RegionKey>,
     attached: Option<Attached>,
     globals: Globals,
     surface: wl_surface::WlSurface,
     registry: wl_registry::WlRegistry,
     queue: EventQueue<Globals>,
     connection: Connection,
-    deadline: Instant,
     // Drop last: the foreign display and surface stay live through cleanup,
     // including when an egui Context outlives the eframe integration.
     _owner: Arc<winit::window::Window>,
@@ -244,7 +266,6 @@ impl NativeShadow {
             registry,
             queue,
             connection,
-            deadline: Instant::now() + Duration::from_millis(250),
             _owner: window,
         })
     }
@@ -330,10 +351,7 @@ impl egui::Plugin for NativeShadow {
         if self.queue.dispatch_pending(&mut self.globals).is_err() {
             return;
         }
-        if !self.globals.done {
-            if Instant::now() < self.deadline {
-                ui.ctx().request_repaint_after(Duration::from_millis(16));
-            }
+        if !self.globals.ready(ui.ctx()) {
             return;
         }
         let visible = ui.input(|i| {
@@ -364,7 +382,7 @@ impl egui::Plugin for NativeShadow {
             if self.opaque.take().is_some() {
                 self.surface.set_opaque_region(None);
             }
-        } else if self.opaque != Some(key)
+        } else if needs_region(ui.ctx(), self.opaque, key)
             && let Some(compositor) = &self.globals.compositor
         {
             let region = compositor.create_region(&self.queue.handle(), ());
@@ -417,6 +435,44 @@ impl Drop for NativeShadow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_size_configure_restores_opaque_region_once() {
+        let ctx = egui::Context::default();
+        let key = ([1920, 1080], 1.0, 0.0);
+        let cached = Some(key);
+        assert!(!needs_region(&ctx, cached, key));
+        // Winit emits Resized even when only RESIZING changed.
+        let resized = egui::Id::unique(("egui-wgpu.resized", egui::ViewportId::ROOT));
+        ctx.data_mut(|d| d.insert_temp(resized, true));
+        assert!(needs_region(&ctx, cached, key));
+        assert!(!needs_region(&ctx, cached, key));
+    }
+
+    #[test]
+    fn late_sync_keeps_scheduling_until_region_can_be_sent() {
+        let ctx = egui::Context::default();
+        let mut globals = Globals::default();
+        let mut elapsed = Duration::ZERO;
+        let mut sent = false;
+        for _ in 0..32 {
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                if globals.ready(ui.ctx()) {
+                    sent = needs_region(ui.ctx(), None, ([1920, 1080], 1.0, 0.0));
+                }
+            });
+            let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            out.drop_without_applying_deltas();
+            if sent {
+                assert_eq!(delay, Duration::MAX);
+                break;
+            }
+            assert!(delay <= Duration::from_millis(250));
+            elapsed += delay;
+            globals.done = elapsed > Duration::from_millis(500);
+        }
+        assert!(sent);
+    }
 
     #[test]
     fn opaque_frame_excludes_corners_and_covers_square_windows() {
