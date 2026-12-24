@@ -134,6 +134,10 @@ struct State {
     next: u64,
     sessions: BTreeMap<String, Arc<Mutex<Terminal>>>,
     placements: BTreeMap<String, Placement>,
+    // Only the single Mix evaluator stages reads. A failed refresh leaves
+    // tracked intact and the next pass overwrites each staged snapshot.
+    staged: BTreeMap<String, Value>,
+    tracked: BTreeMap<String, Value>,
     pane_ids: BTreeMap<String, u64>,
     metadata: super::metadata::Metadata,
     clipboard_cursor: usize,
@@ -223,6 +227,8 @@ impl Sessions {
                 next: 0,
                 sessions: BTreeMap::new(),
                 placements: BTreeMap::new(),
+                staged: BTreeMap::new(),
+                tracked: BTreeMap::new(),
                 pane_ids: BTreeMap::new(),
                 metadata: super::metadata::Metadata::default(),
                 clipboard_cursor: 0,
@@ -254,6 +260,8 @@ impl Sessions {
         let removed = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.closing = true;
+            state.staged.clear();
+            state.tracked.clear();
             if !state.sessions.is_empty() && state.cleanup.start().is_err() {
                 return;
             }
@@ -340,7 +348,32 @@ impl Sessions {
     }
 
     pub(crate) fn take_changes(&self) -> BTreeSet<String> {
-        std::mem::take(&mut *self.changed.lock().unwrap())
+        // Damage has already woken the renderer. Only wake Mix too if
+        // something it observes changed since its last layout refresh.
+        // Release the dirty set before touching the pane or session locks.
+        let mut handles = std::mem::take(&mut *self.changed.lock().unwrap());
+        let mut busy = BTreeSet::new();
+        handles.retain(|handle| {
+            let Ok(pane) = self.get(handle) else {
+                return true;
+            };
+            let pane = match pane.try_lock() {
+                Ok(pane) => pane,
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    busy.insert(handle.clone());
+                    return false;
+                }
+                Err(std::sync::TryLockError::Poisoned(_)) => return true,
+            };
+            let Ok(now) = self.pane_state(handle, &pane) else {
+                return true;
+            };
+            now["exited"] == true || self.state.lock().unwrap().tracked.get(handle) != Some(&now)
+        });
+        if !busy.is_empty() {
+            self.retry_changes(busy);
+        }
+        handles
     }
     pub(crate) fn layout_bridge(&self) -> super::layout_control::Bridge {
         self.layout.clone()
@@ -431,6 +464,43 @@ impl Sessions {
             .get(handle)
             .cloned()
             .ok_or("stale terminal handle".into())
+    }
+
+    fn pane_state(&self, handle: &str, t: &Terminal) -> Result<Value, String> {
+        let (cols, rows) = t.dimensions();
+        let (placement, pane_id) = {
+            let state = self.state.lock().map_err(|_| "terminal owner poisoned")?;
+            (
+                state.placements.get(handle).copied(),
+                state.pane_ids.get(handle).copied(),
+            )
+        };
+        let binding = if t.launching() {
+            "pending"
+        } else if t.pid == 0 && t.listener.quit.load(Ordering::Acquire) {
+            "failed"
+        } else {
+            self.native
+                .lock()
+                .unwrap()
+                .supervisor
+                .as_ref()
+                .map_or("unavailable", |s| {
+                    if pane_id.is_some_and(|id| s.handle.launched(id)) {
+                        "granted"
+                    } else {
+                        "graphics-only"
+                    }
+                })
+        };
+        let g = placement.map_or([0.0; 4], |p| p.rect);
+        let w = placement.map_or([0.0; 4], |p| p.window_rect);
+        let snapshot = json!({"pid":if t.pid == 0 { Value::Null } else { json!(t.pid) },"binding_reason":t.launch_notice,"rebind":if t.rebind_attempted { if t.launching() { "pending" } else if t.launch_notice.is_none() { "granted" } else { "failed" } } else { "none" },"title":t.listener.title(),"cols":cols,"rows":rows,
+            "geometry":{"x":g[0],"y":g[1],"w":g[2],"h":g[3]},
+            "window_geometry":{"x":w[0],"y":w[1],"w":w[2],"h":w[3]},
+            "cell":placement.map(|p|p.cell),"scale":placement.map(|p|p.scale),"font_px":placement.map(|p|p.font_px),
+            "exited":t.listener.quit.load(Ordering::Acquire),"display_offset":t.display_offset(),"alternate":t.alternate_screen(),"binding":binding,"native_id":pane_id});
+        Ok(snapshot)
     }
 
     pub fn call(&self, op: &str, handle: &str, a: Value) -> Result<Value, String> {
@@ -780,6 +850,17 @@ impl Sessions {
             state.sessions.insert(handle, Arc::new(Mutex::new(t)));
             return Ok(answer);
         }
+        if op == "ack" {
+            let handles: Vec<String> = serde_json::from_value(a["handles"].clone())
+                .map_err(|_| "terminal handles required")?;
+            let mut state = self.state.lock().map_err(|_| "terminal owner poisoned")?;
+            for handle in handles {
+                if let Some(snapshot) = state.staged.remove(&handle) {
+                    state.tracked.insert(handle, snapshot);
+                }
+            }
+            return Ok(Value::Null);
+        }
         if op == "close" {
             let t = {
                 let mut state = self.state.lock().map_err(|_| "terminal owner poisoned")?;
@@ -789,6 +870,8 @@ impl Sessions {
                     .remove(handle)
                     .ok_or("stale terminal handle")?;
                 state.placements.remove(handle);
+                state.staged.remove(handle);
+                state.tracked.remove(handle);
                 state.pane_ids.remove(handle);
                 state.cleanup.reserve();
                 t
@@ -813,41 +896,14 @@ impl Sessions {
                 Ok(json!({"foreground_generation":t.listener.foreground_generation()}))
             }
             "state" => {
-                let (cols, rows) = t.dimensions();
-                let (placement, pane_id) = {
-                    let state = self.state.lock().map_err(|_| "terminal owner poisoned")?;
-                    (
-                        state.placements.get(handle).copied(),
-                        state.pane_ids.get(handle).copied(),
-                    )
-                };
-                let binding = if t.launching() {
-                    "pending"
-                } else if t.pid == 0 && t.listener.quit.load(Ordering::Acquire) {
-                    "failed"
-                } else {
-                    self.native
-                        .lock()
-                        .unwrap()
-                        .supervisor
-                        .as_ref()
-                        .map_or("unavailable", |s| {
-                            if pane_id.is_some_and(|id| s.handle.launched(id)) {
-                                "granted"
-                            } else {
-                                "graphics-only"
-                            }
-                        })
-                };
-                let g = placement.map_or([0.0; 4], |p| p.rect);
-                let w = placement.map_or([0.0; 4], |p| p.window_rect);
-                Ok(
-                    json!({"pid":if t.pid == 0 { Value::Null } else { json!(t.pid) },"binding_reason":t.launch_notice,"rebind":if t.rebind_attempted { if t.launching() { "pending" } else if t.launch_notice.is_none() { "granted" } else { "failed" } } else { "none" },"title":t.listener.title(),"cols":cols,"rows":rows,
-                    "geometry":{"x":g[0],"y":g[1],"w":g[2],"h":g[3]},
-                    "window_geometry":{"x":w[0],"y":w[1],"w":w[2],"h":w[3]},
-                    "cell":placement.map(|p|p.cell),"scale":placement.map(|p|p.scale),"font_px":placement.map(|p|p.font_px),
-                    "exited":t.listener.quit.load(Ordering::Acquire),"display_offset":t.display_offset(),"alternate":t.alternate_screen(),"binding":binding,"native_id":pane_id}),
-                )
+                let snapshot = self.pane_state(handle, &t)?;
+                if a["stage"] == true {
+                    let mut state = self.state.lock().map_err(|_| "terminal owner poisoned")?;
+                    if state.sessions.contains_key(handle) {
+                        state.staged.insert(handle.into(), snapshot.clone());
+                    }
+                }
+                Ok(snapshot)
             }
             "snapshot" => Ok(json!(t.snapshot_with(
                 a["contents"] != false,
@@ -936,6 +992,77 @@ impl Sessions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn refresh_pane(sessions: &Sessions) {
+        sessions
+            .call("state", "vt-1", json!({"stage":true}))
+            .unwrap();
+        sessions
+            .call("ack", "", json!({"handles":["vt-1"]}))
+            .unwrap();
+    }
+
+    #[test]
+    fn failed_refresh_preserves_earlier_change_until_ack() {
+        let sessions = Sessions::fixture();
+        refresh_pane(&sessions);
+        sessions.fixture_pane("vt-1", b"\x1b]2;new title\x07");
+        sessions.changed.lock().unwrap().insert("vt-1".into());
+        let read = |handle| sessions.call("state", handle, json!({"stage":true}));
+        assert_eq!(read("vt-1").unwrap()["title"], "new title");
+        assert!(read("vt-2").is_err());
+        assert!(sessions.take_changes().contains("vt-1"));
+        refresh_pane(&sessions);
+        sessions.changed.lock().unwrap().insert("vt-1".into());
+        assert!(sessions.take_changes().is_empty());
+    }
+
+    #[test]
+    fn busy_pane_is_retried_without_blocking_the_frame() {
+        let mut sessions = Sessions::fixture();
+        let (tx, rx) = mpsc::channel();
+        sessions.wake = Arc::new(move || tx.send(()).unwrap());
+        let pane = sessions.get("vt-1").unwrap();
+        let snapshot = pane.lock().unwrap();
+        sessions.changed.lock().unwrap().insert("vt-1".into());
+        let frame = sessions.clone();
+        let worker = std::thread::spawn(move || frame.take_changes());
+        rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
+        assert!(worker.join().unwrap().is_empty());
+        drop(snapshot);
+        assert!(sessions.take_changes().contains("vt-1"));
+        assert!(sessions.take_changes().is_empty());
+    }
+
+    #[test]
+    fn shutdown_clears_tracked_panes() {
+        let sessions = Sessions::fixture();
+        refresh_pane(&sessions);
+        assert!(!sessions.state.lock().unwrap().tracked.is_empty());
+        sessions.shutdown();
+        assert!(sessions.state.lock().unwrap().tracked.is_empty());
+    }
+
+    #[test]
+    fn screen_damage_only_notifies_mix_when_pane_state_changes() {
+        let sessions = Sessions::fixture();
+        let dirty = || {
+            sessions.changed.lock().unwrap().insert("vt-1".into());
+            sessions.take_changes().contains("vt-1")
+        };
+        assert!(dirty());
+        refresh_pane(&sessions);
+        assert!(!dirty());
+        sessions.fixture_pane("vt-1", b"new output");
+        assert!(!dirty());
+        sessions.fixture_pane("vt-1", b"\x1b]2;new title\x07");
+        assert!(dirty());
+        sessions.call("state", "vt-1", json!({})).unwrap();
+        assert!(dirty(), "a diagnostic read cannot acknowledge a change");
+        refresh_pane(&sessions);
+        assert!(!dirty());
+    }
+
     #[test]
     fn stalled_rebind_deadline_is_final_and_close_shutdown_join() {
         for mode in ["deadline", "close", "shutdown"] {

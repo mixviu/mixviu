@@ -1362,7 +1362,13 @@ impl Widgets {
         let response = match widget.kind.as_str() {
             "command-search" | "document-tabs" | "search-bar" | "form-fields" | "header-form"
             | "macro-menu" | "diagnostic-list" | "notice-bar" => {
-                crate::editor_controls::draw(ui, id, &widget.kind, value, events)
+                let before = events.len();
+                let response = crate::editor_controls::draw(ui, id, &widget.kind, value, events);
+                if widget.kind == "search-bar" {
+                    let closed = events[before..].iter().any(|e| e.action == "close");
+                    self.document_focus.note_search(&response, closed);
+                }
+                response
             }
             "widget-row" => {
                 let mut row = |ui: &mut egui::Ui| {

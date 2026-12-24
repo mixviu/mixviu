@@ -429,7 +429,7 @@ end
 
 If a handler makes a **slow / remote** downstream `send` and the citizen serves
 concurrent callers, mark it `async` (Class C) so the dispatch yields at each
-`send`/`reply`/`sleep_ms` and other callers interleave instead of
+`send`/`reply`/`sleep` and other callers interleave instead of
 head-of-line-blocking:
 
 ```mix

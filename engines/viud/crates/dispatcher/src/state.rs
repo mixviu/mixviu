@@ -174,7 +174,7 @@ pub struct Dispatch {
 
     // Protocol outboxes — handlers record here (world-free); the rim drains them
     // after dispatch_clients + applies world effects.
-    pub committed: Vec<WlSurface>,
+    pub committed: Vec<(WlSurface, RedrawReason)>,
     /// Surface lifecycle events for the comp registry, in ARRIVAL order; the drain
     /// hands them to `WireTrait::surface_event` (see `wire::trait_::surface_event`).
     pub surface_events: Vec<crate::wire::trait_::surface_event::SurfaceEvent>,
@@ -2911,7 +2911,8 @@ mod handler_impls {
                     PopupKind::X11(_) => {}
                 }
             }
-            self.committed.push(surface.clone());
+            let reason = crate::wire::background_visibility::commit_reason(surface);
+            self.committed.push((surface.clone(), reason));
             // Exclusive pacing: while a tagged client is visible, only tagged
             // clients' commits may drive the flip cadence — that is what makes
             // every flip carry exactly one of their frames. The commit itself is
@@ -2928,7 +2929,7 @@ mod handler_impls {
                 use protocols::tearing::pacer;
                 let g = gate::get();
                 if g == gate::Gate::Off {
-                    self.schedule_redraw(RedrawReason::Commit);
+                    self.schedule_redraw(reason);
                 } else {
                     // Each gate asks a different question of the surface, so the
                     // properties are resolved here rather than assuming the tag:
@@ -3022,7 +3023,11 @@ mod handler_impls {
                     // The surface passed the commit admission gate. Event-driven
                     // redraws do not consult that gate a second time.
                     if advanced && g.admits(tagged, focused, visible) {
-                        self.schedule_redraw_unchecked(RedrawReason::Commit);
+                        self.schedule_redraw_unchecked(reason);
+                    } else if reason == RedrawReason::Commit {
+                        // The gate withholds the wake, but the next admitted
+                        // frame must still see this change to coverage.
+                        self.redraw.withhold_commit();
                     }
                 }
             }

@@ -603,6 +603,11 @@ struct State {
     /// The search menu just opened: give its field the keyboard once the
     /// pointer settles.
     focus_search: bool,
+    /// What had the keyboard when the menus opened. It gets it back when they
+    /// close, unless something else has taken it by then.
+    opener: Option<Id>,
+    /// The menus were open last frame, so `opener` is recorded.
+    opened: bool,
     /// Keyboard events held back to the next frame: a navigation key typed
     /// after text in one frame, and the keys and text after it.
     deferred: Vec<egui::Event>,
@@ -2081,6 +2086,13 @@ fn render_picked(
         // gives its search field the keyboard after the pointer settles.
         st.focus_search = !keyed;
     }
+    let search_id = state_key.with("search");
+    if st.nav.open.is_some() && !st.opened {
+        st.opened = true;
+        // Reopened before the last close was settled: keep what it recorded.
+        let focused = ctx.memory(|m| m.focused());
+        st.opener = focused.filter(|id| *id != search_id).or(st.opener);
+    }
     // Focus waits for the pointer to settle: egui hands focus back from a
     // field on the frame of any press or click that lands elsewhere, which
     // the press on the title would be.
@@ -2453,12 +2465,43 @@ fn render_picked(
         st.context = None;
         st.query.clear();
         st.popup_anchor = None;
+        st.opened = false;
+        // The caller acts on a fired row first: it may open a dialog or take
+        // the opener away.
+        if fired.is_none() {
+            return_keyboard(&ctx, &mut st, search_id);
+        }
     }
     if st.nav != before || st.focus_search {
         ctx.request_repaint();
     }
     ctx.data_mut(|d| d.insert_temp(state_key, st));
     fired
+}
+
+/// Hand the keyboard back once the menus have closed. The search field takes it
+/// while its menu is open, and egui drops it on Escape. This waits for a click
+/// to finish: a field gives up the keyboard on a click elsewhere, and the
+/// control clicked may want it. An opener that has gone or is disabled does not
+/// keep the keyboard: egui takes it back within a frame.
+fn return_keyboard(ctx: &Context, st: &mut State, search: Id) {
+    if st.opener.is_none() {
+        return;
+    }
+    // A held button wakes egui itself when it is released.
+    if ctx.input(|i| i.pointer.any_down()) {
+        return;
+    }
+    // A press and its release can both fall between two frames.
+    if ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_released()) {
+        ctx.request_repaint();
+        return;
+    }
+    if let Some(opener) = st.opener.take()
+        && ctx.memory(|m| m.focused().is_none_or(|id| id == search))
+    {
+        ctx.memory_mut(|m| m.request_focus(opener));
+    }
 }
 
 /// A row's laid-out label and shortcut.

@@ -175,6 +175,7 @@ pub(crate) fn text_height(ui: &Ui, size: f32) -> f32 {
     ui.fonts_mut(|fonts| fonts.row_height(&font))
 }
 
+/// Paint one line of text, shortened to fit. True when it was shortened.
 pub(crate) fn elided_text(
     ui: &Ui,
     rect: Rect,
@@ -182,14 +183,16 @@ pub(crate) fn elided_text(
     text: &str,
     font: egui::FontId,
     ink: Color32,
-) {
+) -> bool {
     let painter = ui.painter_at(rect);
     let mut job =
         egui::text::LayoutJob::single_section(text.into(), egui::TextFormat::simple(font, ink));
     job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width().max(0.0));
     let galley = painter.layout_job(job);
+    let elided = galley.elided;
     let bounds = align.align_size_within_rect(galley.size(), rect);
     painter.galley(bounds.min, galley, ink);
+    elided
 }
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -1469,7 +1472,7 @@ fn draw_row(
                 }
                 "buttons" => {
                     let widths = array(&row["choices"]).map(|item| row_button(item).width(ui));
-                    widths.map(|width| width + look.xs).sum::<f32>()
+                    (widths.map(|width| width + look.xs).sum::<f32>() - look.xs).max(0.0)
                 }
                 "pick" => text_width(ui, text(row, "display_value"), 14.0) + 28.0,
                 "info" => text_width(ui, text(row, "value"), 14.0),
@@ -1482,20 +1485,24 @@ fn draw_row(
                 let (rect, _) =
                     ui.allocate_exact_size(vec2(width, height.max(32.0)), Sense::hover());
                 labels.paint(ui, look, pos2(rect.left(), rect.center().y - height / 2.0));
-                let slot = Rect::from_min_max(
-                    pos2(rect.right() - control_width - look.xs, rect.top()),
-                    rect.max,
-                );
-                ui.scope_builder(
-                    egui::UiBuilder::new()
-                        .max_rect(slot)
-                        .layout(Layout::right_to_left(Align::Center)),
-                    |ui| {
-                        ui.add_enabled_ui(row["blocked"].is_null(), |ui| {
-                            edited = draw_control(ui, id, row, look, geometry, events);
-                        });
-                    },
-                );
+                // Tab follows drawing order, so buttons are drawn left to right.
+                let (left, layout) = if kind == "buttons" {
+                    (
+                        rect.right() - control_width,
+                        Layout::left_to_right(Align::Center),
+                    )
+                } else {
+                    (
+                        rect.right() - control_width - look.xs,
+                        Layout::right_to_left(Align::Center),
+                    )
+                };
+                let slot = Rect::from_min_max(pos2(left, rect.top()), rect.max);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(slot).layout(layout), |ui| {
+                    ui.add_enabled_ui(row["blocked"].is_null(), |ui| {
+                        edited = draw_control(ui, id, row, look, geometry, events);
+                    });
+                });
             } else {
                 if kind != "previews" || !row.get("reason").unwrap_or(&row["blocked"]).is_null() {
                     let labels = Labels::new(ui, row, look, width);
@@ -1504,11 +1511,16 @@ fn draw_row(
                     labels.paint(ui, look, rect.min);
                     ui.add_space(look.xs);
                 }
-                ui.horizontal(|ui| {
+                let control = |ui: &mut Ui| {
                     ui.add_enabled_ui(row["blocked"].is_null(), |ui| {
                         edited = draw_control(ui, id, row, look, geometry, events);
                     });
-                });
+                };
+                if kind == "buttons" {
+                    ui.horizontal_wrapped(control);
+                } else {
+                    ui.horizontal(control);
+                }
             }
         })
         .response;
@@ -2067,7 +2079,7 @@ fn draw_control(
                 icon,
                 ink,
             );
-            elided_text(
+            let elided = elided_text(
                 ui,
                 Rect::from_min_max(
                     pos2(rect.left() + pad, rect.top()),
@@ -2094,7 +2106,7 @@ fn draw_control(
                     text(row, "title"),
                 )
             });
-            toolkit::menu::button_popup(ui, &r).show(|ui| {
+            let menu = toolkit::menu::button_popup(ui, &r).show(|ui| {
                 ui.set_min_width(width);
                 for choice in array(&row["choices"]) {
                     let selected = choice["value"] == row["value"];
@@ -2106,14 +2118,14 @@ fn draw_control(
                 }
             });
             record(geometry, id, &format!("row.{key}.control"), &r);
+            // The menu lists every name in full, where the tooltip goes.
+            if elided && menu.is_none() {
+                r.with_tooltip(current);
+            }
         }
         "buttons" => {
             ui.spacing_mut().item_spacing.x = look.xs;
-            let mut items = array(&row["choices"]).enumerate().collect::<Vec<_>>();
-            if ui.layout().prefer_right_to_left() {
-                items.reverse();
-            }
-            for (index, item) in items {
+            for (index, item) in array(&row["choices"]).enumerate() {
                 let r = ui.add_enabled(item["enabled"] != false, row_button(item));
                 record(geometry, id, &format!("row.{key}.choice.{index}"), &r);
                 if r.clicked() {
@@ -3731,6 +3743,149 @@ mod choice_control_tests {
     }
 
     #[test]
+    fn a_card_row_of_buttons_wraps_when_narrow_and_tabs_in_reading_order() {
+        let theme = toolkit::Theme::embedded();
+        let look = Look::of(&theme, &Value::Null);
+        let row = json!({"id":"list","title":"List","kind":"buttons","blocked":null,"choices":[
+            {"value":"a","label":"Previous pictures"},{"value":"b","label":"Next pictures"},
+            {"value":"c","label":"Add a folder"}]});
+        for (page, lines) in [(900.0, 1), (240.0, 3)] {
+            let ctx = egui::Context::default();
+            crate::appearance::install_theme(&ctx, &theme).unwrap();
+            let mut geometry = BTreeMap::new();
+            let mut events = Vec::new();
+            let mut focused = Vec::new();
+            for key in [
+                None,
+                Some(egui::Key::Tab),
+                Some(egui::Key::Tab),
+                Some(egui::Key::Tab),
+            ] {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(page, 400.0))),
+                    ..Default::default()
+                };
+                if let Some(tab) = key {
+                    for (key, pressed) in [
+                        (tab, true),
+                        (tab, false),
+                        (egui::Key::Space, true),
+                        (egui::Key::Space, false),
+                    ] {
+                        input.events.push(egui::Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed,
+                            repeat: false,
+                            modifiers: Default::default(),
+                        });
+                    }
+                }
+                ctx.run_ui(input, |ui| {
+                    draw_row(ui, "browser", &row, &look, &mut geometry, &mut events)
+                })
+                .drop_without_applying_deltas();
+                focused.extend(ctx.memory(|memory| memory.focused()));
+            }
+            focused.dedup();
+            assert_eq!(focused.len(), 3, "{page}: {focused:?}");
+            let buttons = [0, 1, 2].map(|i| geometry[&format!("browser.row.list.choice.{i}")]);
+            let whole = geometry["browser.row.list"];
+            for button in buttons {
+                assert!(whole.contains_rect(button), "{page}: {button} in {whole}");
+                assert!(
+                    button.right() <= page - look.row_pad() + 1.0,
+                    "{page}: {button}"
+                );
+            }
+            let mut tops = buttons.map(|b| b.top() as i32).to_vec();
+            tops.dedup();
+            assert_eq!(tops.len(), lines, "{page}: {buttons:?}");
+            let order = events
+                .iter()
+                .map(|e| e.value["value"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            assert!(order.starts_with(&["a", "b"]), "{page}: {order:?}");
+            if lines == 1 {
+                // Flush with the other controls' right edge, evenly spaced.
+                let right = whole.right() - look.row_pad();
+                assert!((buttons[2].right() - right).abs() < 1.0, "{buttons:?}");
+                assert!((buttons[1].left() - buttons[0].right() - look.xs).abs() < 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_shortened_dropdown_name_shows_in_full_on_hover() {
+        let theme = toolkit::Theme::embedded();
+        let look = Look::of(&theme, &Value::Null);
+        let long = "Built-in Audio Digital Stereo (HDMI) [LG ULTRAFINE] on the desk";
+        for (name, hovering, open, shown) in [
+            (long, true, false, true),
+            (long, false, false, false),
+            (long, true, true, false),
+            ("Speakers", true, false, false),
+        ] {
+            let ctx = egui::Context::default();
+            crate::appearance::install_theme(&ctx, &theme).unwrap();
+            let row = json!({"id":"output","title":"Preferred output","kind":"choice",
+                "presentation":"dropdown","value":"x","blocked":null,
+                "choices":[{"value":"x","label":name}]});
+            let mut geometry = BTreeMap::new();
+            let mut frame = |time: f64, events: Vec<egui::Event>| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(560.0, 400.0),
+                        )),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| draw_row(ui, "browser", &row, &look, &mut geometry, &mut Vec::new()),
+                );
+                let shapes = std::mem::take(&mut output.shapes);
+                output.drop_without_applying_deltas();
+                let tips = shapes.iter().filter(|clipped| {
+                    matches!(&clipped.shape, egui::Shape::Text(text)
+                        if text.galley.text() == name && !text.galley.elided)
+                });
+                (
+                    geometry["browser.row.output.control"].center(),
+                    tips.count(),
+                )
+            };
+            let at = frame(0.0, Vec::new()).0;
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            let place = if hovering { at } else { pos2(2.0, 390.0) };
+            frame(0.1, vec![egui::Event::PointerMoved(place)]);
+            if open {
+                frame(0.2, vec![button(true)]);
+                frame(0.3, vec![button(false)]);
+                // Leave and come back, so the press no longer holds it off.
+                frame(0.4, vec![egui::Event::PointerMoved(pos2(2.0, 390.0))]);
+                frame(0.9, vec![egui::Event::PointerMoved(at)]);
+            }
+            frame(1.0, Vec::new());
+            let count = frame(2.0, Vec::new()).1;
+            assert_eq!(egui::Popup::is_any_open(&ctx), open);
+            // The menu, when open, and an unshortened control each show it once.
+            let others = usize::from(open || name != long);
+            assert_eq!(
+                count,
+                others + usize::from(shown),
+                "{name} {hovering} {open}"
+            );
+        }
+    }
+
+    #[test]
     fn a_dropdown_with_a_long_choice_stays_at_the_right_of_its_row() {
         let ctx = egui::Context::default();
         let theme = toolkit::Theme::embedded();
@@ -3741,7 +3896,7 @@ mod choice_control_tests {
         for (page, choice) in [
             (560.0, long),
             (420.0, long),
-            (360.0, long),
+            (300.0, long),
             (560.0, "Speakers"),
         ] {
             for value in ["", id] {
@@ -3768,6 +3923,9 @@ mod choice_control_tests {
                     assert!((control.right() - right).abs() < 1.0, "{seen}");
                     assert!(control.left() - whole.left() >= 200.0, "{seen}");
                     assert!(whole.height() < 48.0, "{seen}");
+                } else {
+                    assert!(control.left() - whole.left() < 200.0, "{seen}");
+                    assert!(whole.height() >= 48.0, "{seen}");
                 }
                 // A short name is not stretched by its device id.
                 assert!(choice == long || control.width() < 220.0, "{seen}");

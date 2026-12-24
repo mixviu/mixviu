@@ -3,6 +3,7 @@
 
 extern crate core;
 
+pub mod background_visibility;
 pub mod gpu;
 pub mod hooks;
 pub mod layershell;
@@ -1111,7 +1112,7 @@ where
     );
     let _ = prepared.surfaces; // world UI now drawn per-id in the content band
     // The solid background is pushed per-pane in the region loop above.
-    let (elements, meta) = plan.lower(renderer);
+    let (elements, meta) = background_visibility::sample(state, renderer, size, plan);
 
     // Per-window fractional scale: each window follows its HIGHEST-zoom viewport
     // across ALL outputs (best resolution wins), emitted only when a surface's scale

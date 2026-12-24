@@ -696,22 +696,51 @@ fn strict_data_fallback(
 }
 
 /// Extract the strict-data body of an AMP scene envelope, or `None` when
-/// the source is not one. An envelope is a `---` front-matter header
-/// (YAML scene metadata, opaque to Mix) followed by a ````mix-fenced map;
-/// only the fenced map is Mix strict data, so lint validates that alone.
+/// the source is not one. An envelope is front matter between two `---`
+/// lines, then a map in a fenced `mix` block, with prose allowed before the
+/// fence; only the map is Mix strict data, so lint validates that alone.
+///
+/// The front matter is what tells a scene from a script that holds one in a
+/// string. This repeats the line rules of `libraries/scene/src/envelope.rs`,
+/// which this crate does not link: each line is empty or a `key: value`
+/// header, with no space before or inside the key. It is stricter about the
+/// key, so that a script is linted as a script even when it does not lex: only
+/// letters, digits, `_`, `-` and `.`, which `print("note: x")` does not have,
+/// and no `--` at the start, which is a comment.
 fn amp_strict_data(source: &str) -> Option<String> {
-    let fence = "```mix";
-    let fence_at = source.find(fence)?;
-    // Fenced body: after the fence line's newline, up to the closing
-    // ``` line.
-    let rest = &source[fence_at + fence.len()..];
-    let body_start = rest.find('\n').map(|i| i + 1).unwrap_or(0);
-    let close_at = rest[body_start..].find("\n```")?;
-    let body = rest[body_start..body_start + close_at].trim();
-    if body.is_empty() {
+    let mut lines = source.strip_prefix("---\n")?.lines();
+    let mut headers = 0;
+    loop {
+        let line = lines.next()?;
+        if line == "---" {
+            break;
+        }
+        if line.is_empty() {
+            continue;
+        }
+        let (key, _) = line.split_once(": ")?;
+        let key = key.trim_end();
+        let plain = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
+        if key.is_empty() || key.starts_with("--") || !key.chars().all(plain) {
+            return None;
+        }
+        headers += 1;
+    }
+    if headers == 0 {
         return None;
     }
-    Some(body.to_string())
+    lines.find(|line| line.trim() == "```mix")?;
+    let mut body = String::new();
+    loop {
+        let line = lines.next()?;
+        if line.trim() == "```" {
+            break;
+        }
+        body.push_str(line);
+        body.push('\n');
+    }
+    let body = body.trim();
+    (!body.is_empty()).then(|| body.to_string())
 }
 
 /// A successful strict-data parse is decisive. When both grammars fail,
