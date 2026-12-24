@@ -1641,38 +1641,56 @@ fn builtin_lower(args: Vec<Value>) -> MixResult<Option<Value>> {
     Ok(Some(Value::String(args[0].to_mix_string().to_lowercase())))
 }
 
+/// The text form of a value, borrowed when it already is a string.
+fn text_arg(value: &Value) -> std::borrow::Cow<'_, str> {
+    match value {
+        Value::String(s) => s.as_str().into(),
+        other => other.to_mix_string().into(),
+    }
+}
+
+/// Split after the first `n` characters, or at the end if there are fewer.
+/// Reads no further than the split, so a short slice of a long string stays
+/// cheap: a character-by-character scan must not read it all at each step.
+fn split_at_char(s: &str, n: usize) -> (&str, &str) {
+    let Some(last) = n.checked_sub(1) else {
+        return ("", s);
+    };
+    let mut chars = s.chars();
+    chars.nth(last);
+    s.split_at(s.len() - chars.as_str().len())
+}
+
 fn builtin_left(args: Vec<Value>) -> MixResult<Option<Value>> {
     expect_args("left", &args, 2)?;
-    let s = args[0].to_mix_string();
+    let s = text_arg(&args[0]);
     let n = number_arg("left", &args, 1)? as usize;
-    Ok(Some(Value::String(s.chars().take(n).collect())))
+    Ok(Some(Value::String(split_at_char(&s, n).0.to_string())))
 }
 
 fn builtin_right(args: Vec<Value>) -> MixResult<Option<Value>> {
     expect_args("right", &args, 2)?;
-    let s = args[0].to_mix_string();
+    let s = text_arg(&args[0]);
     let n = number_arg("right", &args, 1)? as usize;
-    let chars: Vec<char> = s.chars().collect();
-    let start = chars.len().saturating_sub(n);
-    Ok(Some(Value::String(chars[start..].iter().collect())))
+    // Walk back from the end; fewer than n characters means the whole string.
+    let start = match n.checked_sub(1) {
+        None => s.len(),
+        Some(back) => s.char_indices().nth_back(back).map_or(0, |(at, _)| at),
+    };
+    Ok(Some(Value::String(s[start..].to_string())))
 }
 
 fn builtin_substr(args: Vec<Value>) -> MixResult<Option<Value>> {
     expect_args("substr", &args, 2)?;
-    let s = args[0].to_mix_string();
-    let chars: Vec<char> = s.chars().collect();
-    // Clamp start FIRST so the default-len subtraction can't underflow,
-    // and saturating_add so a huge `len` can't wrap `start + len` past
-    // usize::MAX into a start>end slice panic (mirrors grapheme_substr).
-    // Negative/NaN args saturate to 0 via the f64→usize cast.
-    let start = (number_arg("substr", &args, 1)? as usize).min(chars.len());
-    let len = if args.len() > 2 {
-        number_arg("substr", &args, 2)? as usize
-    } else {
-        chars.len() - start
-    };
-    let end = start.saturating_add(len).min(chars.len());
-    Ok(Some(Value::String(chars[start..end].iter().collect())))
+    let s = text_arg(&args[0]);
+    // Negative/NaN args saturate to 0 via the f64→usize cast; a start or
+    // length past the end stops at the end.
+    let start = number_arg("substr", &args, 1)? as usize;
+    let mut slice = split_at_char(&s, start).1;
+    if args.len() > 2 {
+        slice = split_at_char(slice, number_arg("substr", &args, 2)? as usize).0;
+    }
+    Ok(Some(Value::String(slice.to_string())))
 }
 
 fn builtin_pos(args: Vec<Value>) -> MixResult<Option<Value>> {
@@ -39629,6 +39647,52 @@ mod char_aware_tests {
         // corrupts on a multibyte prefix. substr(CJK, index_of(CJK,"語"), 1) == "語".
         let idx = num("index_of", vec![s(CJK), s("語")]);
         assert_eq!(text("substr", vec![s(CJK), n(idx), n(1.0)]), "語");
+    }
+
+    /// left, right and substr against a plain collect-and-index model, for
+    /// every start and length around strings of one- to four-byte characters.
+    #[test]
+    fn character_slices_match_the_collected_model() {
+        for text_in in ["", "abc", CAFE, CJK, "a🎉é語z", "e\u{301}x"] {
+            let chars: Vec<char> = text_in.chars().collect();
+            let model = |from: usize, to: usize| -> String {
+                let to = to.min(chars.len());
+                chars[from.min(to)..to].iter().collect()
+            };
+            for a in 0..chars.len() + 3 {
+                let at = n(a as f64);
+                assert_eq!(text("left", vec![s(text_in), at.clone()]), model(0, a));
+                assert_eq!(
+                    text("right", vec![s(text_in), at.clone()]),
+                    model(chars.len().saturating_sub(a), chars.len())
+                );
+                assert_eq!(
+                    text("substr", vec![s(text_in), at.clone()]),
+                    model(a, chars.len())
+                );
+                for b in 0..chars.len() + 3 {
+                    assert_eq!(
+                        text("substr", vec![s(text_in), at.clone(), n(b as f64)]),
+                        model(a, a + b),
+                        "substr({text_in:?}, {a}, {b})"
+                    );
+                }
+            }
+        }
+        // Lengths past usize, negative and NaN: clamped, never a panic.
+        for odd in [1e30, f64::INFINITY] {
+            assert_eq!(text("left", vec![s(CJK), n(odd)]), CJK);
+            assert_eq!(text("right", vec![s(CJK), n(odd)]), CJK);
+            assert_eq!(text("substr", vec![s(CJK), n(odd), n(odd)]), "");
+            assert_eq!(text("substr", vec![s(CJK), n(1.0), n(odd)]), "本語");
+        }
+        for zero in [-1.0, f64::NAN] {
+            assert_eq!(text("left", vec![s(CJK), n(zero)]), "");
+            assert_eq!(text("right", vec![s(CJK), n(zero)]), "");
+            assert_eq!(text("substr", vec![s(CJK), n(zero), n(1.0)]), "日");
+        }
+        // A value that is not a string is read in its text form.
+        assert_eq!(text("substr", vec![n(12345.0), n(1.0), n(2.0)]), "23");
     }
 
     /// P1 edge cases from the plan (verified): empty needle, not-found sentinels,
