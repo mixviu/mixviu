@@ -1805,8 +1805,12 @@ fn present(
         let row = modeset.then(|| crate::wire::handover::pipe("SubmitModeset", pipe));
         let drm_output = pipe.drm_output.as_mut().unwrap();
         let trace = ledger::frame_trace::span("kms_queue_frame", trace_output);
-        let outcome = pipe.submission.submit(row, || {
-            queue(drm_output, Some(feedback), resuming)
+        let outcome = pipe.submission.submit(row, |submission_ns| {
+            let data = kms::scanout::surface::output::FrameUserData {
+                feedback: Some(feedback),
+                submission_ns,
+            };
+            queue(drm_output, data, resuming)
         });
         drop(trace);
         (outcome, modeset)
@@ -1860,6 +1864,7 @@ fn present(
             // Fail-soft: this connector's flip failed → drop its scanout target so
             // the render loop skips it (it goes dark) while other outputs keep
             // running. Recovered on the next hotplug reconcile.
+            ctx_ref.outputs[output_idx].submission.cancel("queue failure");
             let row = crate::wire::handover::pipe("OutputDrop", &ctx_ref.outputs[output_idx]);
             let _ = crate::wire::handover::run(vec![row], || {
                 ctx_ref.outputs[output_idx].drm_output = None;

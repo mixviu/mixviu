@@ -8,26 +8,42 @@ fn modeset(crtc: u32) -> Option<Value> {
     Some(row("SubmitModeset", None, Some(crtc), None))
 }
 
+fn flipped(submission_ns: Option<u64>) -> Result<Option<FrameUserData>, String> {
+    Ok(Some(FrameUserData {
+        feedback: None,
+        submission_ns,
+    }))
+}
+
 #[test]
 fn deferred_modeset_tracks_retry_and_real_completion_on_its_own_pipe() {
     let dir = fixture();
     let mut a = Submission::default();
     let mut b = Submission::default();
-    let outcome = a.submit(modeset(34), || {
+    let outcome = a.submit(modeset(34), |_| {
         assert_eq!(rows(&dir)[0]["phase"], "start");
         QueueOutcome::DeferredToWatchdog("resume: busy".into())
     });
-    assert_eq!(outcome, QueueOutcome::DeferredToWatchdog("resume: busy".into()));
-    a.complete(&Ok(Some(())), false);
-    b.submit(modeset(35), || QueueOutcome::Queued);
-    b.complete(&Ok(Some(())), false);
-    a.submit(None, || {
+    assert_eq!(
+        outcome,
+        QueueOutcome::DeferredToWatchdog("resume: busy".into())
+    );
+    a.complete(&flipped(None), false);
+    let mut id = None;
+    b.submit(modeset(35), |tag| {
+        id = tag;
+        QueueOutcome::Queued
+    });
+    assert!(id.is_some());
+    b.complete(&flipped(id), false);
+    a.submit(None, |tag| {
+        assert_eq!(tag, rows(&dir)[0]["boot_ns"].as_u64());
         assert_eq!(rows(&dir)[5]["phase"], "start");
         QueueOutcome::Queued
     });
-    a.complete(&Err::<Option<()>, _>("late commit failure".into()), false);
-    a.submit(None, || QueueOutcome::Queued);
-    a.complete(&Ok(Some(())), false);
+    a.complete(&Err("late commit failure".into()), false);
+    a.submit(None, |_| QueueOutcome::Queued);
+    a.complete(&flipped(None), false);
     let r = rows(&dir);
     assert_eq!(r.len(), 8);
     assert_eq!(r[1]["phase"], "deferred");
@@ -47,19 +63,50 @@ fn deferred_modeset_tracks_retry_and_real_completion_on_its_own_pipe() {
 }
 
 #[test]
+fn older_frame_can_trigger_submit_but_cannot_confirm_the_modeset() {
+    let dir = fixture();
+    let mut s = Submission::default();
+    let mut id = None;
+    s.submit(modeset(34), |tag| {
+        id = tag;
+        QueueOutcome::Queued
+    });
+    s.complete(&flipped(None), false);
+    s.submit(None, |tag| {
+        assert_eq!(tag, None);
+        QueueOutcome::Queued
+    });
+    s.complete(&flipped(id), false);
+    let r = rows(&dir);
+    assert_eq!(r.len(), 4);
+    assert_eq!(r[2]["phase"], "submitted");
+    assert_eq!(r[3]["phase"], "end");
+    assert_eq!(r[3]["ok"], true);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn retries_rescue_and_teardown_report_terminal_failures_once() {
     let dir = fixture();
     let mut s = Submission::default();
-    s.submit(modeset(34), || QueueOutcome::DeferredToWatchdog("busy".into()));
-    s.submit(modeset(34), || QueueOutcome::Failed("rejected".into()));
-    s.submit(modeset(34), || QueueOutcome::Queued);
-    s.complete(&Ok(Some(())), true);
-    s.submit(modeset(34), || QueueOutcome::Queued);
-    s.complete(&Ok(None::<()>), false);
-    s.submit(modeset(34), || QueueOutcome::DeferredToWatchdog("master".into()));
+    s.submit(modeset(34), |_| {
+        QueueOutcome::DeferredToWatchdog("busy".into())
+    });
+    s.submit(modeset(34), |_| QueueOutcome::Failed("rejected".into()));
+    s.submit(modeset(34), |_| QueueOutcome::Queued);
+    let id = rows(&dir).last().unwrap()["submission_ns"].as_u64();
+    s.complete(&flipped(id), true);
+    s.submit(modeset(34), |_| QueueOutcome::Queued);
+    s.complete(&Ok(None), false);
+    s.submit(modeset(34), |_| {
+        QueueOutcome::DeferredToWatchdog("master".into())
+    });
     pause(|| s.cancel("session paused"));
     s.cancel("output removed");
-    let ends: Vec<_> = rows(&dir).into_iter().filter(|r| r["phase"] == "end").collect();
+    let ends: Vec<_> = rows(&dir)
+        .into_iter()
+        .filter(|r| r["phase"] == "end")
+        .collect();
     assert_eq!(ends.len(), 4);
     assert!(ends.iter().all(|r| r["ok"] == false));
     assert_eq!(ends[0]["error"], "rejected");

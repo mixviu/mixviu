@@ -94,7 +94,8 @@ For `SubmitModeset`, group attempts on a pipe by `submission_ns` (the first
 start's boot time). Each queue attempt starts with `start`. A rejected
 attempt awaiting recovery records `deferred` and the error. A retry records
 whether a modeset is still pending in `commit_pending`. A `queued` row means
-the queue accepted the frame. Only a matching vblank with a submitted frame
+the queue accepted the frame. An older flip that triggers a delayed submit
+records `submitted`. Only a vblank returning the matching frame ID
 ends it successfully. Queue failure, missing feedback frame, completion
 error, lost flip rescued by the idle watchdog or cancellation ends it with
 `ok: false` and a reason. Ordinary flips and timer ticks produce no rows.

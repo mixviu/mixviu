@@ -90,7 +90,8 @@ pub fn register(
                         // buffer is the one on screen and must not be reused),
                         // the old current is released. Its presentation
                         // feedback is discarded.
-                        let result = o.with_compositor(|c| c.frame_submitted())
+                        let result = o
+                            .with_compositor(|c| c.frame_submitted())
                             .map_err(|e| format!("{e:?}"));
                         pipe.submission.complete(&result, true);
                         if let Err(e) = result {
@@ -459,7 +460,7 @@ fn process_vblank_inner(
         Some(o) => {
             let result = kms::scanout::flip::feedback::pop(o);
             ctx.outputs[idx].submission.complete(&result, false);
-            result.ok().flatten()
+            result.ok().flatten().map(|frame| frame.feedback)
         }
         None => None,
     };

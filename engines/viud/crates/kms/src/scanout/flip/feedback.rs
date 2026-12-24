@@ -2,15 +2,15 @@
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! frame_submitted pop + presented() with the compositor's Kind flags.
 
-use crate::scanout::surface::output::NativeDrmOutput;
+use crate::scanout::surface::output::{FrameUserData, NativeDrmOutput};
 use smithay::desktop::utils::OutputPresentationFeedback;
 use smithay::utils::Monotonic;
 use smithay::wayland::presentation::Refresh;
 use std::time::Duration;
 
 /// Pop the user data for the frame that just hit the screen.
-/// Outer Option: was there a submitted frame at all; inner: its user data.
-pub fn pop(output: &mut NativeDrmOutput) -> Result<Option<Option<OutputPresentationFeedback>>, String> {
+/// Preserve a late submit error separately from a vblank with no frame.
+pub fn pop(output: &mut NativeDrmOutput) -> Result<Option<FrameUserData>, String> {
     match output.frame_submitted() {
         Ok(Some(feedback)) => {
             // A frame reached the screen — count the vblank/page-flip.

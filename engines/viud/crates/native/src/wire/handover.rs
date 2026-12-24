@@ -2,6 +2,7 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! Synchronous, best-effort crash evidence. Pause defers all trail I/O until
 //! display and input have stopped; every other start is durable before work.
+use kms::scanout::surface::output::FrameUserData;
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
@@ -63,7 +64,10 @@ impl Trail {
         let mut bytes = serde_json::to_vec(row)?;
         bytes.push(b'\n');
         if bytes.len() as u64 > LIMIT {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "oversize trail row"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "oversize trail row",
+            ));
         }
         if self.file.is_none() {
             std::fs::create_dir_all(self.path.parent().unwrap())?;
@@ -189,13 +193,33 @@ pub fn pause<R>(work: impl FnOnce() -> R) -> R {
 }
 /// All start rows are synced before the device-wide commit closure is called.
 pub fn run<T>(rows: Vec<Value>, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    transaction(rows, work, |result| {
-        (
-            "end",
-            result.is_ok(),
-            result.as_ref().err().cloned().unwrap_or_default(),
-        )
-    })
+    let start = Instant::now();
+    for row in &rows {
+        let mut row = row.clone();
+        row["phase"] = json!("start");
+        emit(row);
+    }
+    let result = work();
+    for row in rows {
+        record_result(row, start, "end", result.as_ref().err().map(String::as_str));
+    }
+    result
+}
+
+fn restamp(row: &mut Value) {
+    let (ts, boot) = timestamp();
+    row["ts"] = json!(ts);
+    row["ts_utc"] = row["ts"].clone();
+    row["boot_ns"] = json!(boot);
+}
+
+fn record_result(mut row: Value, start: Instant, phase: &str, error: Option<&str>) {
+    restamp(&mut row);
+    row["phase"] = json!(phase);
+    row["ok"] = json!(error.is_none());
+    row["error"] = json!(error.unwrap_or_default());
+    row["elapsed_ms"] = json!(start.elapsed().as_secs_f64() * 1000.0);
+    emit(row);
 }
 
 /// One outstanding modeset per pipe, following its retries even if the
@@ -211,18 +235,7 @@ struct Attempt {
 
 impl Attempt {
     fn record(&self, phase: &str, error: Option<&str>) {
-        let mut r = self.row.clone();
-        let (ts, boot) = timestamp();
-        r["ts"] = json!(ts);
-        r["ts_utc"] = r["ts"].clone();
-        r["boot_ns"] = json!(boot);
-        r["phase"] = json!(phase);
-        if phase != "start" {
-            r["ok"] = json!(error.is_none());
-            r["error"] = json!(error.unwrap_or_default());
-            r["elapsed_ms"] = json!(self.started.elapsed().as_secs_f64() * 1000.0);
-        }
-        emit(r);
+        record_result(self.row.clone(), self.started, phase, error);
     }
 }
 
@@ -236,16 +249,21 @@ impl Submission {
     pub fn submit(
         &mut self,
         row: Option<Value>,
-        work: impl FnOnce() -> kms::scanout::flip::queue::QueueOutcome,
+        work: impl FnOnce(Option<u64>) -> kms::scanout::flip::queue::QueueOutcome,
     ) -> kms::scanout::flip::queue::QueueOutcome {
         use kms::scanout::flip::queue::QueueOutcome;
         if self.0.as_ref().is_some_and(|a| a.queued) {
+            if row.is_none() {
+                return work(None);
+            }
             self.cancel("superseded before flip completion");
         }
         let modeset = row.is_some();
-        if self.0.is_none() {
+        if let Some(attempt) = &mut self.0 {
+            restamp(&mut attempt.row);
+        } else {
             let Some(mut row) = row else {
-                return work();
+                return work(None);
             };
             row["submission_ns"] = row["boot_ns"].clone();
             self.0 = Some(Attempt {
@@ -256,8 +274,9 @@ impl Submission {
         }
         let attempt = self.0.as_mut().unwrap();
         attempt.row["commit_pending"] = json!(modeset);
-        attempt.record("start", None);
-        let outcome = work();
+        attempt.row["phase"] = json!("start");
+        emit(attempt.row.clone());
+        let outcome = work(attempt.row["submission_ns"].as_u64());
         match &outcome {
             QueueOutcome::Queued => {
                 attempt.queued = true;
@@ -271,8 +290,17 @@ impl Submission {
 
     /// Only a queued frame can complete. A stray vblank while waiting for
     /// the watchdog to retry a rejected queue is unrelated.
-    pub fn complete<T>(&mut self, result: &Result<Option<T>, String>, rescued: bool) {
+    pub fn complete(&mut self, result: &Result<Option<FrameUserData>, String>, rescued: bool) {
         if !self.0.as_ref().is_some_and(|a| a.queued) {
+            return;
+        }
+        let attempt = self.0.as_mut().unwrap();
+        // Smithay can submit the queued frame while returning the PREVIOUS
+        // frame's user data. Its success here proves submission, not display.
+        if let Ok(Some(frame)) = result
+            && frame.submission_ns != attempt.row["submission_ns"].as_u64()
+        {
+            attempt.record("submitted", None);
             return;
         }
         let mut attempt = self.0.take().unwrap();
@@ -287,32 +315,7 @@ impl Submission {
     }
 }
 
-fn transaction<T>(
-    rows: Vec<Value>,
-    work: impl FnOnce() -> T,
-    classify: impl FnOnce(&T) -> (&'static str, bool, String),
-) -> T {
-    let start = Instant::now();
-    for row in &rows {
-        let mut row = row.clone();
-        row["phase"] = json!("start");
-        emit(row);
-    }
-    let result = work();
-    let (phase, ok, error) = classify(&result);
-    for mut row in rows {
-        let (ts, boot) = timestamp();
-        row["ts"] = json!(ts);
-        row["ts_utc"] = row["ts"].clone();
-        row["boot_ns"] = json!(boot);
-        row["phase"] = json!(phase);
-        row["ok"] = json!(ok);
-        row["error"] = json!(error);
-        row["elapsed_ms"] = json!(start.elapsed().as_secs_f64() * 1000.0);
-        emit(row);
-    }
-    result
-}
+
 pub fn activated() {
     ACTIVATED.with_borrow_mut(|t| *t = Some(Instant::now()));
     point("ActivateSession");

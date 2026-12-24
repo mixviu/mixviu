@@ -75,8 +75,7 @@ fn set_mode_now(
     let mut renderer = gpus
         .single_renderer(primary)
         .map_err(|e| format!("renderer: {e:?}"))?;
-    let trail_row = crate::wire::handover::pipe("ModeChange", &ctx.outputs[idx]);
-    let mut trail_row = trail_row;
+    let mut trail_row = crate::wire::handover::pipe("ModeChange", &ctx.outputs[idx]);
     trail_row["mode"] = serde_json::json!(format!(
         "{}x{}@{}",
         mode.size().0,
@@ -94,6 +93,7 @@ fn set_mode_now(
         >(output, mode, &mut renderer)
     })?;
     drop(binding);
+    ctx.outputs[idx].submission.cancel("mode replaced");
     let m = smithay::output::Mode::from(mode);
     ctx.outputs[idx].mode = m;
     crate::render::execute::late_latch::cancel(&mut ctx.outputs[idx]);
