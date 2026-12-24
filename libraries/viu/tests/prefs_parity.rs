@@ -122,6 +122,50 @@ fn prefs_search_is_read_only_and_every_gold_page_mounts() {
 }
 
 #[test]
+fn reset_and_registry_select_refuse_with_a_working_hint() {
+    let bundle = Bundle::load(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/prefs"),
+        &[],
+    )
+    .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let mut runtime = Runtime::new(
+        8,
+        Arc::new(move || {
+            let _ = tx.send(());
+        }),
+        None,
+    );
+    runtime.load(bundle.program).unwrap();
+    rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let done = runtime.try_completion().unwrap();
+    assert!(done.error.is_none(), "{:?}", done.error);
+    let missing = "missing field `key`";
+    let unknown = "unknown field `path`, expected `key`";
+    // No settings service answers here, so a good key meets a store that has
+    // not been read.
+    for (command, args, code, message, hint) in [
+        ("prefs.reset", json!({"path":"window.gaps"}), "ARGUMENT", unknown, "prefs.reset"),
+        ("prefs.reset", json!({}), "ARGUMENT", missing, "prefs.reset"),
+        ("prefs.reset", json!({"key":"window.gaps"}), "NOT_WRITABLE", "", "prefs.refresh"),
+        ("prefs.registry.select", json!({}), "ARGUMENT", missing, "prefs.registry.select"),
+        ("prefs.registry.select", json!({"key":"no.such.key"}), "KEY", "", "prefs.registry.select"),
+    ] {
+        runtime.event(command.into(), args.clone()).unwrap();
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let done = runtime.try_completion().unwrap();
+        assert!(done.error.is_none(), "{command} {args}: {:?}", done.error);
+        let reply = done.reply.unwrap();
+        assert_eq!(reply.rc, 10, "{command} {args}: {}", reply.body);
+        assert_eq!(reply.body["error_code"], code, "{command} {args}");
+        if !message.is_empty() {
+            assert_eq!(reply.body["message"], message);
+        }
+        assert_eq!(reply.body["hint"]["command"], hint, "{command} {args}");
+    }
+}
+
+#[test]
 fn browser_refuses_hidden_disabled_removed_and_unknown_choice_rows() {
     let value = json!({"title":"Example","pages":[],"sections":[{"rows":[
         {"id":"disabled","title":"Disabled","kind":"toggle","blocked":"backend missing","value":false},
