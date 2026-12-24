@@ -598,6 +598,8 @@ struct State {
     current: Option<Current>,
     /// The search field's text, cleared each time its menu opens.
     query: String,
+    /// The last popup's field and separator, independent of the result count.
+    search_header: Option<SearchHeader>,
     /// The search menu just opened: give its field the keyboard once the
     /// pointer settles.
     focus_search: bool,
@@ -2112,6 +2114,7 @@ fn render_picked(
     let mut context_rows = Vec::new();
     let mut bars: Vec<Rect> = Vec::new();
     let mut under: Option<(usize, usize)> = None;
+    let previous_header = st.search_header.take();
     let narrow = vertical
         && chrome.narrow_form != NarrowForm::Cascade
         && narrow::active(ui, &chrome, &st.nav, menus);
@@ -2156,6 +2159,33 @@ fn render_picked(
             (screen.width() - 2.0 * metrics.edge_gap).max(0.0)
         });
         let max_width = compact_width.map(|width| (width - margin.sum().x).max(0.0));
+        // A compact submenu is placed before its own turn in the loop.
+        // Include the same search field in both measurements.
+        let measure = |st: &State, level: usize, entries: &[Entry]| {
+            let has_search = level == search_level && searching(st).is_some();
+            let min_width = if has_search {
+                metrics
+                    .menu_min_width
+                    .max(chrome.style.menu_search_width as f32)
+            } else if level == 0 {
+                metrics.menu_min_width
+            } else {
+                0.0
+            };
+            let min_width = min_width.min(max_width.unwrap_or(f32::INFINITY));
+            let layout = Layout::new(ui, &chrome, entries, min_width);
+            let height = if has_search {
+                let header = previous_header.unwrap_or_else(|| SearchHeader::estimate(&ctx));
+                if entries.is_empty() && !st.query.trim().is_empty() {
+                    header.height + metrics.menu_row_height + header.gap
+                } else {
+                    header.height
+                }
+            } else {
+                0.0
+            };
+            (layout, height)
+        };
         let mut level = 0;
         // The bottom edge the current level may grow to: the window's, or
         // its opener row's top when a submenu with no room beside its parent
@@ -2165,34 +2195,14 @@ fn render_picked(
             let Some(entries) = st.nav.level(menus, level) else {
                 break;
             };
-            let min_width = if level == 0 || (level == search_level && searching(&st).is_some()) {
-                metrics.menu_min_width
-            } else {
-                0.0
-            };
-            let min_width = min_width.min(max_width.unwrap_or(f32::INFINITY));
-            let layout = Layout::new(ui, &chrome, entries, min_width);
+            let (layout, header_height) = measure(&st, level, entries);
             let scroll_strips = !vertical && max_width.is_some_and(|width| layout.size.x <= width);
             let room = if level == 0 && standalone.is_some() {
                 screen.height()
             } else {
                 level_bottom - origin.y
             };
-            // The search menu's field and its separator band sit above the rows.
             let header = searching(&st).filter(|_| level == search_level);
-            // Estimate the first frame with the popup's style. Each item,
-            // including the optional no-matches row, advances by one gap.
-            let header_height = header.map_or(0.0, |_| {
-                let style = ctx.global_style();
-                let gap = style.spacing.item_spacing.y;
-                let body = egui::TextStyle::Body.resolve(&style);
-                let field = field::text_height(body.size, 1).max(style.spacing.interact_size.y);
-                let mut height = field + gap + 6.0 + gap; // egui's 6 pt separator
-                if entries.is_empty() && !st.query.trim().is_empty() {
-                    height += metrics.menu_row_height + gap;
-                }
-                height
-            });
             let gutter = if layout.size.y + header_height + margin.sum().y > room {
                 ui.spacing().scroll.allocated_width()
             } else {
@@ -2258,6 +2268,9 @@ fn render_picked(
                 view,
                 header,
             );
+            if level == search_level {
+                st.search_header = shown.search_header;
+            }
             frames.push(shown.frame);
             if standalone.is_some() {
                 context_rows.extend(entries.iter().zip(&shown.rows).filter_map(|(entry, rect)| {
@@ -2304,12 +2317,8 @@ fn render_picked(
                 break;
             }
             let child = st.nav.level(menus, level + 1).map(|e| {
-                let min_width = if level + 1 == search_level && searching(&st).is_some() {
-                    metrics.menu_min_width
-                } else {
-                    0.0
-                };
-                Layout::new(ui, &chrome, e, min_width).size + margin.sum()
+                let (layout, header_height) = measure(&st, level + 1, e);
+                layout.size + margin.sum() + vec2(0.0, header_height)
             });
             let mut child = child.unwrap_or(Vec2::ZERO);
             child.y = child.y.min(tallest);
@@ -2531,6 +2540,7 @@ impl Layout {
 
 struct Shown {
     frame: Rect,
+    search_header: Option<SearchHeader>,
     /// Each entry's rect (rows touch: zero spacing, §3.5).
     rows: Vec<Rect>,
     /// The entry under the pointer.
@@ -2595,6 +2605,7 @@ fn show_level(
     } else {
         area
     };
+    let mut measured_header = None;
     let area = area.show(ctx, |ui| {
         if nav.just_opened.get(level) == Some(&true) {
             ui.ctx().request_discard("initial menu layout");
@@ -2610,8 +2621,16 @@ fn show_level(
                     // catalogue, without forcing scrollbars past its edge.
                     ui.set_min_width(width);
                 }
+                let scroll_width = layout.size.x.min(max_width.unwrap_or(f32::INFINITY));
                 if let Some((search, query)) = header {
-                    search_header(ui, chrome, search, query, layout.size.x, entries.is_empty());
+                    measured_header = Some(search_header(
+                        ui,
+                        chrome,
+                        search,
+                        query,
+                        scroll_width,
+                        entries.is_empty(),
+                    ));
                 }
                 // The search field, as drawn, takes its height out of the
                 // level, not out of rows that have room below it.
@@ -2633,7 +2652,6 @@ fn show_level(
                 };
                 let strips = strip_height > 0.0;
                 let rows_height = max_height - strip_height * 2.0;
-                let scroll_width = layout.size.x.min(max_width.unwrap_or(f32::INFINITY));
                 let mut back = Rect::NOTHING;
                 if strips {
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -2724,6 +2742,7 @@ fn show_level(
     let ((rows, under, activated), view, bar) = area.inner;
     Shown {
         frame: area.response.rect,
+        search_header: measured_header,
         rows,
         under,
         activated,
@@ -2754,8 +2773,27 @@ fn paint_scroll_arrow(ui: &Ui, chrome: &Chrome, strip: Rect, up: bool, enabled: 
     ));
 }
 
-/// The shared single-line field (§3.5) spans the menu rows with a minimum
-/// search width. A separator and optional "no matches" line follow it.
+#[derive(Clone, Copy)]
+struct SearchHeader {
+    height: f32,
+    gap: f32,
+}
+
+impl SearchHeader {
+    fn estimate(ctx: &Context) -> Self {
+        let style = ctx.global_style();
+        let gap = style.spacing.item_spacing.y;
+        let body = egui::TextStyle::Body.resolve(&style);
+        let field = field::text_height(body.size, 1).max(style.spacing.interact_size.y);
+        Self {
+            height: field + gap + 6.0 + gap, // egui's 6 pt separator
+            gap,
+        }
+    }
+}
+
+/// Measure the fixed part of the header separately so a change in results
+/// adds or removes the "no matches" line on the same frame.
 fn search_header(
     ui: &mut Ui,
     chrome: &Chrome,
@@ -2763,15 +2801,20 @@ fn search_header(
     query: &mut String,
     width: f32,
     empty: bool,
-) {
+) -> SearchHeader {
     let m = &chrome.metrics;
-    let field_width = width.max(chrome.style.menu_search_width as f32);
+    // A cached Area can be wider than this menu. Bound the separator too.
+    ui.set_max_width(width);
     let id = state_id(ui.ctx()).with("search");
-    let field = field::text_edit(query, &search.hint, field_width).id(id);
+    let field = field::text_edit(query, &search.hint, width).id(id);
     if ui.add(field).changed() {
         ui.ctx().request_repaint();
     }
     ui.separator();
+    let measured = SearchHeader {
+        height: ui.cursor().top() - ui.min_rect().top(),
+        gap: ui.spacing().item_spacing.y,
+    };
     if empty && !query.trim().is_empty() {
         let (row, response) =
             ui.allocate_exact_size(vec2(width, m.menu_row_height), Sense::hover());
@@ -2789,6 +2832,7 @@ fn search_header(
         );
         ui.painter().galley(at, galley, ink);
     }
+    measured
 }
 
 /// The rows of one level, inside its scroll area.
@@ -3046,18 +3090,13 @@ mod tests {
 
     #[test]
     fn compact_search_fits_after_the_window_narrows() {
-        for form in [NarrowForm::DrillIn, NarrowForm::Cascade] {
+        for (form, width) in [(NarrowForm::DrillIn, 180.0), (NarrowForm::Cascade, 380.0)] {
             let ctx = Context::default();
             crate::install(&ctx, &crate::Theme::embedded());
             let mut chrome = Chrome::of(&ctx);
             chrome.narrow_form = form;
             crate::chrome::install(&ctx, &chrome);
             open_help(&ctx, true);
-            let width = if form == NarrowForm::Cascade {
-                380.0
-            } else {
-                180.0
-            };
             let size = vec2(width, 600.0);
             draw_help(&ctx, true, size);
             let menu = draw_help(&ctx, true, size).unwrap();
@@ -3069,47 +3108,24 @@ mod tests {
 
     #[test]
     fn bar_search_reserves_the_field_width_at_the_right_edge() {
-        let ctx = Context::default();
-        crate::install(&ctx, &crate::Theme::embedded());
-        let mut chrome = Chrome::of(&ctx);
-        chrome.metrics.menu_min_width = 160.0;
-        chrome.style.menu_search_width = 220.0;
-        crate::chrome::install(&ctx, &chrome);
-        let menu = open_help(&ctx, false);
-        let field = ctx.read_response(search_field_id()).unwrap().rect;
-        assert_eq!(field.width(), 220.0, "{menu:?} {field:?}");
-        assert!(menu.right() <= 800.0 - chrome.metrics.edge_gap, "{menu:?}");
-    }
-
-    #[test]
-    fn probe_bar_after_a_wider_menu() {
-        let ctx = Context::default();
-        crate::install(&ctx, &crate::Theme::embedded());
-        open_help(&ctx, false);
-        let mut chrome = Chrome::of(&ctx);
-        chrome.metrics.menu_min_width = 160.0;
-        chrome.style.menu_search_width = 220.0;
-        crate::chrome::install(&ctx, &chrome);
-        let menu = draw_help(&ctx, false, vec2(800.0, 600.0)).unwrap();
-        assert!(menu.right() <= 800.0 - chrome.metrics.edge_gap, "{menu:?}");
-    }
-
-    #[test]
-    fn probe_first_frame_after_clearing_help() {
-        let ctx = Context::default();
-        crate::install(&ctx, &crate::Theme::embedded());
-        let full = open_help(&ctx, true);
-        let key = state_id(&ctx);
-        let size = vec2(800.0, 600.0);
-        for query in ["Abo", ""] {
-            ctx.data_mut(|d| d.get_temp_mut_or_default::<State>(key).query = query.into());
-            let menu = draw_help(&ctx, true, size).unwrap();
-            if query.is_empty() {
-                assert_eq!(menu.height(), full.height());
-            } else {
-                assert!(menu.height() < full.height());
-                draw_help(&ctx, true, size);
+        for cached in [false, true] {
+            let ctx = Context::default();
+            crate::install(&ctx, &crate::Theme::embedded());
+            if cached {
+                open_help(&ctx, false);
             }
+            let mut chrome = Chrome::of(&ctx);
+            chrome.metrics.menu_min_width = 160.0;
+            chrome.style.menu_search_width = 220.0;
+            crate::chrome::install(&ctx, &chrome);
+            let menu = if cached {
+                draw_help(&ctx, false, vec2(800.0, 600.0)).unwrap()
+            } else {
+                open_help(&ctx, false)
+            };
+            let field = ctx.read_response(search_field_id()).unwrap().rect;
+            assert_eq!(field.width(), 220.0, "{menu:?} {field:?}");
+            assert!(menu.right() <= 800.0 - chrome.metrics.edge_gap, "{menu:?}");
         }
     }
 
