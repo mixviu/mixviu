@@ -182,58 +182,101 @@ $cal_probe = trim(run_argv_must(["mktemp", "/tmp/calendar-gap.XXXXXXXX.mix"]))
 try
   write_file($cal_probe, '$ctx = {}
 $real = require(' .. json_encode($root .. "/share/scenes/lib/runtime.mix") .. ')
-$seen = {reads: 0, asks: 0, draws: 0}
+$seen = []
 $answers = {clock: true, ready: true}
-$state = {ready: true, clock: {owed: 0, changed: false}}
--- As runtime.mix does: an unanswered read is owed three more, or one fewer when asked again.
+$fresh = {ready: true, gap: false, clock: {owed: 0, day: "monday", changed: false}}
+$state = $fresh
+$during = nil
+-- As runtime.mix does: an unanswered read is owed three more, or one fewer when asked
+-- again. $during runs while the call is out, as another handler can.
 fn read_clock($clock, $again = false)
-  $seen.reads = $seen.reads + 1
-  if $answers.clock then return {owed: 0, changed: true} end
-  return {owed: $again ? $clock.owed - 1 : 3, changed: false}
+  global $seen, $during
+  push($seen, "read")
+  $ok = $answers.clock
+  $other = $during
+  $during = nil
+  if $other != nil then $other() end
+  if $ok then return {owed: 0, day: "sunday", changed: $clock.day != "sunday"} end
+  return merge($clock, {owed: $again ? $clock.owed - 1 : 3, changed: false})
 end
 fn ask()
-  $seen.asks = $seen.asks + 1
+  global $seen
+  push($seen, "ask")
   return {ok: $answers.ready}
 end
-fn sync_marker() end
+fn sync_marker()
+  global $seen
+  push($seen, "marker")
+end
 fn refresh()
-  $seen.draws = $seen.draws + 1
+  global $seen
+  push($seen, "draw")
 end
 $r = {event_args: $real.event_args, arrived: $real.arrived, read_clock: fn($c, $again = false) = read_clock($c, $again), ready: fn($c) = ask()}
 ' .. $cal_handler .. $cal_minute .. '
-fn expect($what, $want, $owed)
+fn expect($what, $calls, $clock = nil)
   global $seen
-  $got = merge($seen, {owed: $state.clock.owed})
-  if not deep_eq($got, merge($want, {owed: $owed})) then raise("CALENDAR_GAP", $what .. ": " .. json_encode($got)) end
-  $seen = {reads: 0, asks: 0, draws: 0}
+  $got = {calls: $seen, clock: {owed: $state.clock.owed, day: $state.clock.day}}
+  if not deep_eq($seen, $calls) or ($clock != nil and not deep_eq($got.clock, $clock)) then raise("CALENDAR_GAP", $what .. ": " .. json_encode($got)) end
+  $seen = []
 end
-$quiet = {reads: 0, asks: 0, draws: 0}
 $activity = {path: "bus.activity", new: {level: "busy"}}
 $settingsd = {path: "services.registered", old: [], new: ["settingsd"]}
-delivered({headers: {}, args: $activity})
-expect("activity", $quiet, 0)
-delivered({headers: {gap: "true"}, args: $activity})
-expect("gap in the header", $quiet, 1)
-delivered({headers: {}, args: merge($activity, {gap: true})})
-expect("a second gap, in the body", $quiet, 1)
+fn activity() = delivered({headers: {}, args: $activity})
+fn gap() = delivered({headers: {gap: "true"}, args: $activity})
+fn body_gap() = delivered({headers: {}, args: merge($activity, {gap: true})})
+fn arrives() = delivered({headers: {}, args: $settingsd})
+$monday = {owed: 0, day: "monday"}
+$sunday = {owed: 0, day: "sunday"}
+activity()
 minute()
-expect("the minute after the gaps", {reads: 1, asks: 0, draws: 1}, 0)
+expect("activity", ["draw"], $monday)
+gap()
+gap()
+expect("gaps make no call", [], $monday)
 minute()
-expect("the minute after that", {reads: 0, asks: 0, draws: 1}, 0)
-delivered({headers: {gap: "true"}, args: $settingsd})
-expect("settingsd arrives", {reads: 1, asks: 0, draws: 1}, 0)
+expect("the minute after them", ["read", "draw"], $sunday)
+minute()
+expect("the minute after that", ["draw"], $sunday)
+body_gap()
+minute()
+expect("a gap in the body", ["read", "draw"], $sunday)
+$state = $fresh
+arrives()
+expect("settingsd arrives", ["read", "draw"], $sunday)
 $answers.clock = false
-delivered({headers: {gap: "true"}, args: $activity})
+gap()
 minute()
-expect("a gap nobody answers for", {reads: 1, asks: 0, draws: 1}, 0)
-delivered({headers: {}, args: $settingsd})
-delivered({headers: {gap: "true"}, args: $activity})
-expect("a gap while three reads are owed", {reads: 1, asks: 0, draws: 0}, 3)
-$state = {ready: false, clock: {owed: 0, changed: false}}
-delivered({headers: {gap: "true"}, args: $activity})
-expect("gap before the handshake", $quiet, 1)
+minute()
+expect("a gap nobody answers for", ["read", "draw", "draw"], $sunday)
+arrives()
+gap()
+minute()
+expect("a gap while three reads are owed", ["read", "read", "draw"], {owed: 2, day: "sunday"})
+-- A gap while the last owed read is out: that read fails, and the next minute asks.
+$state = $fresh
+gap()
+$during = fn() = gap()
+minute()
+$answers.clock = true
+minute()
+expect("a gap during the read", ["read", "draw", "read", "draw"], $sunday)
+-- settingsd arrives while an older read is out: the older failure changes nothing.
+$state = $fresh
+gap()
+$answers.clock = false
+fn answered()
+  $answers.clock = true
+  arrives()
+end
+$during = fn() = answered()
+minute()
+expect("an arrival during the read", ["read", "read", "draw", "draw"], $sunday)
+$state = merge($fresh, {ready: false})
+gap()
+expect("gap before the handshake", [])
 delivered({headers: {}, args: {path: "services.registered", old: [], new: ["scenes"]}})
-expect("registration before the handshake", {reads: 0, asks: 1, draws: 1}, 1)
+expect("registration before the handshake", ["ask", "marker", "draw"])
 print("PASS calendar event gap")
 ')
   print(run_argv_must([$test_bins.binary("mix"), $cal_probe], {timeout: 4}))

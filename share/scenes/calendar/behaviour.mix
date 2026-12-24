@@ -5,7 +5,7 @@ $m = require($LIB .. "/models.mix")
 $p = require($LIB .. "/data.mix")
 $ctx = $r.scene_context("calendar")
 $APPS = env("APPS_SERVICE", "apps")
-$state = {offset: 0, clock_armed: false, ready: false, marker_size: 38, clock: $r.CLOCK, model: $m.calendar(time(), 0)}
+$state = {offset: 0, clock_armed: false, ready: false, marker_size: 38, clock: $r.CLOCK, gap: false, model: $m.calendar(time(), 0)}
 
 fn marker_size($width)
   -- Leave room around the circle and cap it at the fixed week-row height.
@@ -53,7 +53,16 @@ on clock.deadline async
     while true
       sleep($p.seconds_to_next_minute(time()))
       try
-        if $state.clock.owed > 0 then $state.clock = $r.read_clock($state.clock, true) end
+        if $state.gap then
+          $state.gap = false
+          $state.clock.owed = max($state.clock.owed, 1)
+        end
+        if $state.clock.owed > 0 then
+          $was = $state.clock
+          $clock = $r.read_clock($was, true)
+          -- An event may have read it while this answer was on its way.
+          if deep_eq($state.clock, $was) then $state.clock = $clock end
+        end
         refresh()
       catch $message
         eprint("calendar clock: " .. to_string($message))
@@ -129,7 +138,7 @@ on props.changed
     -- A gap can hide that arrival, whatever path it came with. The minute task
     -- reads the setting once, however many gaps there were; a call here could
     -- hold up the next events and make another gap.
-    $state.clock.owed = max($state.clock.owed, 1)
+    $state.gap = true
   end
   if not $state.ready and $a.path == "services.registered" then
     $ready = $r.ready($ctx)
@@ -145,7 +154,7 @@ subscribe($ctx.host .. ".panel.changed")
 subscribe($r.CLOCK_TOPIC)
 $state.clock = $r.read_clock($state.clock)
 $ready = $r.ready($ctx)
--- A failed startup handshake waits for the next registration/connection event.
+-- A failed startup handshake waits for the next minute, registration or connection.
 $state.ready = $ready.ok
 if $state.ready then
   sync_marker()
