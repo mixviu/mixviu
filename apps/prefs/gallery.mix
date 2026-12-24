@@ -103,7 +103,7 @@ fn action($s,$action,$value)
     $changes={"wallpaper.folders.recent":slice(concat([$folder],filter($recent,fn($f)=$f!=$folder)),0,5),"wallpaper.folders.current":$folder}
     $s.gallery.category={kind:"folder",folder:$folder}
   elif $action=="pick_image" then
-    $files.check_media($value)
+    $files.check_image($value)
     $changes=writes($s,"wallpaper.image",$value)
   elif $action=="slide" then
     $files.check_media($value.path)

@@ -139,7 +139,9 @@ try
     $p=$s.pending
     if $p==nil then return $s end
     viu_raster("close",$p.scope)
-    answer($p.owed,10,{error_code:$code,message:$message})
+    $failure={error_code:$code,message:$message}
+    if $code=="POSTER" then $failure.hint=$media.poster_hint($path) end
+    answer($p.owed,10,$failure)
     $s=$engine.refuse($s,$message,$path,monotonic());arm($s)
     return $s
   end
@@ -306,7 +308,9 @@ try
         if $d.rc!=0 and $d.body.folder_scan and not $logged_broken[$d.body.path] then
           eprint("backdrop: "..$d.body.message);$logged_broken[$d.body.path]=true
         end
-        if $d.rc!=0 and (not $s.pending.recover or $d.body.path==nil) then
+        if $d.rc!=0 and $d.body.error_code=="POSTER" then
+          $s=refuse($s,"POSTER",$d.body.message,$d.body.path)
+        elif $d.rc!=0 and (not $s.pending.recover or $d.body.path==nil) then
           $s=refuse($s,"IMAGE",$d.body.message ?? "decoder failed",$d.body.path)
         else
           $broken=if $d.rc==0 then $d.body.broken ?? [] else [$d.body.path] end

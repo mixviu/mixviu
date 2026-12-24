@@ -41,7 +41,10 @@ try
   $welcome=path_join($tmp,"mixart/welcome-ailien.avif")
   write_file($welcome,"fixture")
   if $c.settings_document({},$tmp).default.image!=$welcome then raise("DEFAULT","Unset wallpaper must resolve to the bundled still") end
-  if $c.settings_document({"wallpaper.color":"#123456"},$tmp).default.colour!="#123456" then raise("DEFAULT","An explicit colour must win over the welcome still") end
+  $film=path_join($tmp,"mixart/welcome-ailien.webm")
+  write_file($film,"fixture")
+  if $c.settings_document({},$tmp).default.image!=$film then raise("DEFAULT","Unset wallpaper must prefer the welcome film") end
+  if $c.settings_document({"wallpaper.color":"#123456"},$tmp).default.colour!="#123456" or $c.settings_document({"wallpaper.image":$welcome},$tmp).default.image!=$welcome then raise("DEFAULT","Explicit colour or image must win") end
   $missing=path_join($tmp,"missing")
   for $values in [{"wallpaper.image":$missing..".png"},{"wallpaper.image":$missing..".webm"},{"wallpaper.slideshow.enabled":true,"wallpaper.slideshow.folder":$missing}]
     for $colour in [nil,"#123456"]
@@ -76,12 +79,13 @@ try
   write_file($video,"fixture")
   if $media.still($video)!=nil then raise("POSTER","Posterless video resolved to an image") end
   $doc=$c.settings_document({"wallpaper.image":$video,"wallpaper.color":"#123456"},$tmp)
-  $s=$engine.stage($engine.fresh(),$doc,{op:"settings"})
-  $s.pending.jobs=[]
-  $s=$engine.received($s,$s.pending.revision,{kind:"load",path:$video,image:nil})
-  $s=$engine.apply($s,0)
-  $root=$project.model($s,0).values.root
-  if $root.phase!="none" or not deep_eq($root.colour,[18,52,86]) then raise("POSTER","Posterless video must show its fallback colour") end
+  $prior=$engine.apply($engine.stage($engine.fresh(),$startup,{op:"set"}),0)
+  $s=$engine.stage($prior,$doc,{op:"settings"})
+  try $decode.load_item($video,fn($p)={handle:$p})
+  catch $message,$err
+    if $err.code=="POSTER" and contains($message,"clip.avif") then $s=$engine.refuse($s,$message,$video,0) end
+  end
+  if $s.pending!=nil or $s.error==nil or $s.active!=$prior.active or not deep_eq($prior.display,$s.display) then raise("POSTER","Refuse a missing poster and retain the active wallpaper") end
   $broken=path_join($tmp,"broken.jpg")
   write_file($broken,"fixture")
   $load=fn($path)
@@ -102,6 +106,10 @@ try
   if $job.kind!="resolve" or $decode.resolve($job.schedule,600,$load).path!=$welcome then raise("POSTER","Timed advance must also skip unusable slides") end
   write_file($poster,"fixture")
   if $media.still($video)!=$poster then raise("POSTER","Video sidecar not found") end
+  $s=$engine.stage($prior,$doc,{op:"set"});$s.pending.jobs=[]
+  $s=$engine.received($s,$s.pending.revision,{kind:"load",path:$video,image:$decode.load_item($video,$load)})
+  $root=$project.model($engine.apply($s,0),0).values.root
+  if $root.video!=$video or $root.handle!=$poster then raise("POSTER","Retain the poster and project the video path") end
 
   $items=[$video,$welcome,$poster]
   $values={"wallpaper.slideshow.enabled":true,"wallpaper.slideshow.images":$items,"wallpaper.slideshow.folder":$tmp}

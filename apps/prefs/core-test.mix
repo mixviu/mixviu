@@ -162,6 +162,9 @@ try
   mkdir(path_join($bundle,"mixart"),{parents:true})
   $welcome=path_join($bundle,"mixart/welcome-ailien.avif")
   write_file($welcome,"welcome")
+  if $wall_media.welcome($bundle)!=$welcome then raise("DEFAULT","Still fallback missing") end
+  $welcome=path_join($bundle,"mixart/welcome-ailien.webm")
+  write_file($welcome,"film")
   $first=path_join($wall_tmp,"A.jpg")
   mkdir(path_join($wall_tmp,"other"))
   $clash=path_join($wall_tmp,"other/A.jpg")

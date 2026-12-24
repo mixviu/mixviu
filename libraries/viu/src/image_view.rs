@@ -6,6 +6,10 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 type Key = (String, String);
 pub fn validate(value: &Value) -> Result<(), String> {
+    if !value["video"].is_null() && (value["handle"].is_null() || value["retained"]!=true ||
+        value["video"].as_str().is_none_or(|path|path.len()>4096 || !path.starts_with('/') || !path.to_ascii_lowercase().ends_with(".webm"))) {
+        return Err("video requires an absolute WebM path and retained poster".into());
+    }
     if !["none", "pending", "ready", "skipped", "failed"]
         .contains(&value["phase"].as_str().unwrap_or(""))
     {

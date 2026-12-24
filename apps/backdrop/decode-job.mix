@@ -29,7 +29,7 @@ on job.run
       end
       reply(0,json_encode(merge({kind:"resolve",key:$job.key},$decode.resolve($s,$now,$load,$a.images,$a.attempts))))
     end
-  catch $message
-    reply(10,json_encode({error_code:"IMAGE",message:$message,path:$path}))
+  catch $message,$err
+    reply(10,json_encode({error_code:if $err.code=="POSTER" then "POSTER" else "IMAGE" end,message:$message,path:$path}))
   end
 end
