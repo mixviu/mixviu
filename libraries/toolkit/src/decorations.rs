@@ -23,6 +23,15 @@ pub fn follow_occlusion(ctx: &egui::Context) {
     ctx.data_mut(|d| d.insert_temp(key, true));
 }
 
+/// Only opted-in native windows can advance background drive gestures.
+pub(crate) fn background_input(ctx: &egui::Context) -> bool {
+    let key = egui::Id::unique(("toolkit.follow-occlusion", ctx.viewport_id()));
+    let capture = egui::Id::unique("eframe.offscreen_capture");
+    ctx.data(|d| {
+        d.get_temp::<bool>(key) == Some(true) && d.get_temp::<bool>(capture) != Some(false)
+    })
+}
+
 /// Install root-window integration while retaining the native window owner.
 /// This is a no-op without the optional shadow feature or on other backends.
 #[cfg(all(target_os = "linux", feature = "shadow"))]

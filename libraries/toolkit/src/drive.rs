@@ -1145,8 +1145,12 @@ impl Drive {
                 "this renderer cannot capture a hidden window: show the window first",
             ));
         }
-        // A hidden window runs no passes, so its input would never be read.
-        if command_name != "ui.capture" && ctx.input(|i| i.viewport().visible() == Some(false)) {
+        // The opted-in native host runs an offscreen pass for pending input.
+        // Other hidden windows can still stall indefinitely.
+        if command_name != "ui.capture"
+            && ctx.input(|i| i.viewport().visible() == Some(false))
+            && !crate::decorations::background_input(ctx)
+        {
             return Some(refusal(
                 id,
                 "BUSY",
@@ -2286,7 +2290,7 @@ mod tests {
         (ctx, temp)
     }
 
-    /// F7 (desk Bus audit): a covered window refuses input at once, so a caller
+    /// F7 (desk Bus audit): an ordinary covered window refuses input at once, so a caller
     /// is never held for a frame that is not coming; queries still answer.
     /// Frames withheld with no flag at all are bounded by INPUT_QUIET_PERIOD.
     #[test]

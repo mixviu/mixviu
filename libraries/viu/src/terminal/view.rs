@@ -1477,8 +1477,16 @@ mod pointer_order_tests {
         toolkit::drive::install(&term.ctx, "term");
         term.frame(true, vec![]);
         term.frame(false, vec![egui::Event::WindowFocused(false)]);
-        let answer = toolkit::drive::request(&term.ctx, 1, "ui.key", &json!({"key":"Enter"}));
-        assert!(answer.is_none());
+        let mut hidden = egui::RawInput::default();
+        hidden
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .occluded = Some(true);
+        let _ = term.ctx.run_logic(&hidden, |ctx| {
+            let answer = toolkit::drive::request(ctx, 1, "ui.key", &json!({"key":"Enter"}));
+            assert!(answer.is_none());
+        });
         for _ in 0..5 {
             term.frame(false, vec![]);
         }
