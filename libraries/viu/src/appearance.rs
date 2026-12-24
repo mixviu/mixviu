@@ -384,6 +384,19 @@ pub(crate) fn terminal_palette(ctx: &egui::Context) -> Option<TerminalPalette> {
     ))
 }
 
+pub(crate) fn theme_installed(ctx: &egui::Context, theme: &toolkit::Theme) -> bool {
+    // Both writers of the resolved theme run toolkit::install before recording
+    // it. Toolkit tracks the result of loading the optional faces separately.
+    let key = egui::util::id_type_map::RawKey::new::<toolkit::Theme>(egui::Id::unique(
+        "viu-resolved-theme",
+    ));
+    ctx.data(|d| {
+        d.get_temp_raw(key)
+            .and_then(|value| value.downcast_ref::<toolkit::Theme>())
+            == Some(theme)
+    })
+}
+
 pub fn install_theme(ctx: &egui::Context, theme: &toolkit::Theme) -> Result<(), String> {
     crate::design_validation::observe(ctx, theme);
     toolkit::install(ctx, theme);

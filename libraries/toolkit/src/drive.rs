@@ -60,6 +60,11 @@ pub fn frame_stats(ctx: &Context, viewport: egui::ViewportId) -> Value {
     stats
 }
 
+/// Publish the four app-host launch milestones in milliseconds from `start`.
+pub fn record_launch(ctx: &Context, start: std::time::Instant, milestones: [f64; 4]) {
+    crate::drive_stats::record_launch(ctx, start, milestones);
+}
+
 /// Queued input requests beyond this are refused (the Bus holds at most 32
 /// unanswered commands per app anyway).
 const QUEUE_LIMIT: usize = 32;
