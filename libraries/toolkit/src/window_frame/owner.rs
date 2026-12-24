@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::sync::{Arc, atomic::Ordering};
 use std::time::Duration;
+use tokio::sync::Notify;
 use tokio::time::Instant;
 use wayland_client::Proxy;
 
@@ -37,6 +38,27 @@ fn peer_pid(fd: BorrowedFd<'_>) -> Option<u32> {
 
 #[path = "../../../../vendor/eframe/src/native/compositor_hidden.rs"]
 mod compositor_hidden;
+
+fn input_key(viewport: egui::ViewportId) -> egui::Id {
+    egui::Id::unique(("toolkit.hidden-input", viewport))
+}
+
+/// A person who types or clicks can see the window, so input on a viewport
+/// believed hidden makes the follower check.
+pub(super) fn hidden_input(ctx: &egui::Context) {
+    if ctx.input(|i| i.events.is_empty()) {
+        return;
+    }
+    let viewport = ctx.viewport_id();
+    let input = ctx.data(|d| {
+        (d.get_temp::<bool>(compositor_hidden::key(viewport)) == Some(true))
+            .then(|| d.get_temp::<Arc<Notify>>(input_key(viewport)))
+            .flatten()
+    });
+    if let Some(input) = input {
+        input.notify_one();
+    }
+}
 
 pub(super) fn key(ctx: &egui::Context) -> egui::Id {
     egui::Id::unique(("toolkit.viud-content-clip", ctx.viewport_id()))
@@ -72,6 +94,12 @@ impl FollowerOwner {
 
     fn clear(&self) {
         self.publish(Decision::default());
+    }
+
+    /// Painting is suspended now, which needs the window's opt-in as well.
+    fn suspended(&self) -> bool {
+        let hidden = compositor_hidden::key(self.viewport);
+        self.ctx.data(|d| d.get_temp::<bool>(hidden)) == Some(true)
     }
 }
 
@@ -179,6 +207,14 @@ impl WindowOwner {
         match get(&format!("windows.{id}")).await {
             Some(row) => self.set_row(id, &row),
             None => self.stale = true,
+        }
+    }
+
+    /// Reads only this surface's rows again.
+    async fn confirm(&mut self, get: &mut impl AsyncFnMut(&str) -> Option<Value>) {
+        let ids: Vec<String> = self.rows.keys().cloned().collect();
+        for id in ids {
+            self.read_row(&id, get).await;
         }
     }
 
@@ -401,6 +437,38 @@ impl Retry {
     }
 }
 
+/// noded drops a record for a client that is too far behind, and when that was
+/// the last one nothing says so. It needs a full queue, so it can only follow a
+/// dense run of records: check once when such a run ends. This goes when noded
+/// marks a dropped record.
+#[derive(Default)]
+struct Run {
+    length: u32,
+    quiet: Option<Instant>,
+}
+
+impl Run {
+    const DENSE: u32 = 32;
+    const QUIET: Duration = Duration::from_secs(1);
+
+    fn record(&mut self) {
+        let now = Instant::now();
+        if self.quiet.is_some_and(|quiet| now >= quiet) && self.length < Self::DENSE {
+            self.length = 0;
+        }
+        self.length = self.length.saturating_add(1);
+        self.quiet = Some(now + Self::QUIET);
+    }
+
+    async fn ended(&mut self) {
+        match self.quiet {
+            Some(quiet) if self.length >= Self::DENSE => tokio::time::sleep_until(quiet).await,
+            _ => std::future::pending().await,
+        }
+        *self = Self::default();
+    }
+}
+
 async fn follow(
     client: &SupervisedClient,
     incoming: &mut BoundedIncomingReceiver,
@@ -415,6 +483,12 @@ async fn follow(
     let mut subscribed = false;
     let mut watching = false;
     let mut retry = Retry::new();
+    let mut run = Run::default();
+    let input = Arc::new(Notify::new());
+    let mut input_at = Instant::now();
+    owner
+        .ctx
+        .data_mut(|d| d.insert_temp(input_key(owner.viewport), input.clone()));
     // This deadline applies only to in-flight requests. Idle wakes come
     // from Bus delivery, connection state and the viewport lifetime.
     let deadline = Duration::from_secs(2);
@@ -477,6 +551,7 @@ async fn follow(
             owner.clear();
         }
         retry.update(connected && (window.stale || !subscribed || !watching));
+        let suspended = owner.suspended();
         tokio::select! {
             biased;
             changed = state.changed() => {
@@ -496,10 +571,22 @@ async fn follow(
                     }
                     _ => {}
                 }
+                run.record();
                 window.event(event, &mut get).await;
                 retry.update(window.stale || !subscribed || !watching);
             }
             () = retry.due() => {}
+            () = run.ended() => {
+                if suspended { window.confirm(&mut get).await; }
+            }
+            // At most one read a second, however much input arrives.
+            () = async {
+                tokio::time::sleep_until(input_at).await;
+                input.notified().await;
+            }, if suspended => {
+                input_at = Instant::now() + Run::QUIET;
+                window.confirm(&mut get).await;
+            }
         }
     }
 }
@@ -742,6 +829,75 @@ mod tests {
         send(&mut window, &mut props, event("comp.props.changed", gap)).await;
         assert_eq!(props.requests, ["windows"]);
         assert!(window.decision().clipped);
+    }
+
+    #[tokio::test]
+    async fn a_confirming_read_asks_only_for_this_surface() {
+        let mut window = subscribed().await;
+        let mut props = Props::default();
+        let hide = json!({"path": "windows.s1.occluded", "new": true});
+        send(&mut window, &mut props, event("comp.props.changed", hide)).await;
+        // The record that showed the window was the last one, and it was lost.
+        assert!(window.decision().hidden);
+        window
+            .confirm(&mut async |path: &str| props.get(path).await)
+            .await;
+        assert_eq!(props.requests, ["windows.s1"]);
+        assert!(!window.decision().hidden);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_dense_run_that_ended_asks_for_a_check() {
+        async fn ends(run: &mut Run) -> Option<Duration> {
+            let start = Instant::now();
+            tokio::time::timeout(Duration::from_secs(60), run.ended())
+                .await
+                .ok()
+                .map(|()| start.elapsed())
+        }
+        let mut run = Run::default();
+        assert_eq!(ends(&mut run).await, None);
+        for _ in 1..Run::DENSE {
+            run.record();
+        }
+        assert_eq!(ends(&mut run).await, None, "one short of a dense run");
+        run.record();
+        assert_eq!(ends(&mut run).await, None, "the quiet second started a new run");
+        for _ in 0..Run::DENSE {
+            run.record();
+            tokio::time::advance(Duration::from_millis(100)).await;
+        }
+        assert_eq!(ends(&mut run).await, Some(Duration::from_millis(900)));
+        assert_eq!(ends(&mut run).await, None, "one check for each run");
+    }
+
+    #[tokio::test]
+    async fn input_on_a_hidden_viewport_wakes_the_follower() {
+        let ctx = egui::Context::default();
+        let input = Arc::new(Notify::new());
+        let pass = |events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(raw, |ui| hidden_input(ui.ctx()))
+                .drop_without_applying_deltas();
+        };
+        let woken = async || {
+            tokio::time::timeout(Duration::from_millis(1), input.notified())
+                .await
+                .is_ok()
+        };
+        let focus = || vec![egui::Event::WindowFocused(true)];
+        ctx.data_mut(|d| d.insert_temp(input_key(egui::ViewportId::ROOT), input.clone()));
+        pass(focus());
+        assert!(!woken().await, "a visible viewport");
+        let hidden = compositor_hidden::key(egui::ViewportId::ROOT);
+        ctx.data_mut(|d| d.insert_temp(hidden, true));
+        pass(vec![]);
+        assert!(!woken().await, "no input");
+        pass(focus());
+        assert!(woken().await);
     }
 
     #[tokio::test(start_paused = true)]
