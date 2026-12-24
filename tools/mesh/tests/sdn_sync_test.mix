@@ -1,0 +1,236 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Hermetic seal and sync plan with a temporary signing key and no node access.
+$exe = realpath("/proc/self/exe")
+$bin = dirname(dirname($0)) .. "/_bin/"
+$planning = require("../_lib/sync_plan.mix")
+$deploy = require("../_lib/deploy_lib.mix")
+$desk = require("../_lib/desk_ops.mix")
+$targets = require("../_lib/targets.mix")
+$worker = require("../_lib/desk_worker.mix")
+
+fn check($condition,$message)
+  if not $condition then raise("SDN_TEST",$message) end
+end
+
+fn refuses($action)
+  try
+    $action()
+    return false
+  catch $failure
+    return true
+  end
+end
+
+fn invoke($exe,$args,$env)
+  $r = run_argv(concat([$exe],$args),{env:$env,timeout:25})
+  check($r.ok,trim($r.stderr .. chr(10) .. $r.stdout))
+  return trim($r.stdout)
+end
+
+fn move_request_fixture($job)
+  check(contains($job.stdin,"old_ip") and contains($job.stdin,"192.0.2.19"),"desk move request lost its accepted address")
+  return {ok:true,stdout:'{"ok":true,"value":{"fixture":true}}',stdout_truncated:false,stderr_truncated:false}
+end
+
+fn check_move($root,$alias)
+  $before = "192.0.2.19"
+  $after = "192.0.2.25"
+  $paths = {node_config:$root .. "/node.conf.mix",service_env:$root .. "/service.env"}
+  $config = {node:"node-a",mesh:"example.org",noded:{port:4300,admission:"enforce"}}
+  $config[$alias] = $before
+  $text = if $alias == "wg_ip" then
+    "# config comment\nnode: 'node-a'\nmesh: 'example.org'\nwg_ip: '" .. $before .. "' # keep the address comment\nnoded: {port:4300,admission:'enforce'}\n"
+  else
+    "# compact config comment\n" .. data_encode($config) .. "\n"
+  end
+  write_file($paths.node_config,$text)
+  write_file($paths.service_env,"# keep this comment\nNODE=node-a\nLISTEN=192.0.2.19:4300\n")
+  $uid = stat($paths.node_config).uid
+  $gid = stat($paths.node_config).gid
+  chmod($paths.service_env,0o600)
+  $ctx = {target:{kind:"desk",profile:$root,node:"node-a"},paths:$paths,writer:$uid,gid:$gid}
+  $states = {node_config:$worker.file_state($paths.node_config),service_env:$worker.file_state($paths.service_env)}
+  $files = $worker.address_files($paths,$states,"node-a","example.org",$before,$after)
+  $next = data_parse($files[0].bytes)
+  check($next[$alias] == $after and $next.noded.admission == "enforce","node address alias or other settings lost")
+  check($files[0].bytes == replace_must($text,$before,$after,{count:1}),"node config move must only replace the address")
+  check($files[1].bytes == "# keep this comment\nNODE=node-a\nLISTEN=192.0.2.25:4300\n","listen address or unrelated env differs")
+
+  -- Resume if one address file reached disk and the other is still old.
+  write_file($paths.node_config,$files[0].bytes)
+  $states.node_config = $worker.file_state($paths.node_config)
+  $retry = $worker.address_files($paths,$states,"node-a","example.org",$before,$after)
+  check(deep_eq($files,$retry),"split address update cannot be retried")
+  $worker.apply_files($ctx,$retry,$states,"address-move")
+  check($worker.config_address(load_data($paths.node_config)) == $after,"installed node config address differs")
+  check(read_file($paths.service_env) == $files[1].bytes and stat($paths.service_env).perm == 0o600,"installed listen address or mode differs")
+
+  write_file($paths.service_env,"  LISTEN=192.0.2.19:4300  \n")
+  $states = {node_config:$worker.file_state($paths.node_config),service_env:$worker.file_state($paths.service_env)}
+  $spaced = $worker.address_files($paths,$states,"node-a","example.org",$before,$after)
+  check($spaced[1].bytes == "  LISTEN=192.0.2.25:4300  \n","indented LISTEN lost whitespace or kept the old address")
+
+  write_file($paths.service_env,"LISTEN=198.51.100.42:4300\n")
+  $states = {node_config:$worker.file_state($paths.node_config),service_env:$worker.file_state($paths.service_env)}
+  check(refuses(fn()=$worker.address_files($paths,$states,"node-a","example.org",$before,$after)),"unrelated listen address was overwritten")
+end
+
+if len(args()) > 0 then
+  $mesh = require("../_lib/mesh_lib.mix")
+  $inventory = load_data(args()[0]).inventory
+  if len(args()) == 2 then
+    $case = args()[1]
+    if $case == "routed-d2-required" then
+      $inventory.members[0].credentials = []
+      $mesh.validate_inventory($inventory)
+    elif $case == "wg-d2-required" then
+      $inventory.members[1].credentials = filter($inventory.members[1].credentials,fn($credential)=$credential.kind == "wg")
+      $mesh.validate_inventory($inventory)
+    else
+      $overlay = {mesh_iface:{"node-b":"tunnel","node-c":"remote-tunnel"},hub_listen_port:51820,hub_mtu:1420,keepalive:25}
+      if $case == "wg-peer-interface" then $overlay.mesh_iface["node-c"] = nil end
+      if $case == "wg-hub-credential" then $inventory.members[1].credentials[1].until_epoch = $inventory.epoch end
+      $mesh.gen_hub_wg_text($inventory,$overlay,{epoch:$inventory.epoch,authoring_blake3:"fixture"})
+    end
+    exit(0)
+  end
+  $credentials = $mesh.join_credentials(30,"-","d2-fixture","tls-fixture")
+  check(deep_eq(map($credentials,fn($item)=$item.kind),["d2","bus-tls"]),"routed join emitted a WG credential")
+  $peers = $mesh.hub_wg_peers($inventory)
+  check(len($peers) == 1 and $peers[0].name == "node-c","public peer comparison disagrees with the seal")
+  $layout = $planning.system_layout("node-b",$deploy.remote_roots("node-b"),$deploy.broker_unit("node-b","noded.service"))
+  check($layout.unit == "example-noded.service" and $layout.roster == "/opt/mix/etc/example/noded/config.conf.mix" and
+    $layout.inventory == "/opt/mix/var/example/noded/inventory.signed","custom system volume or unit ignored")
+  exit(0)
+end
+
+$root = trim(run_argv_must(["mktemp","-d"]))
+try
+  $hub = $root .. "/hub"
+  $state = $root .. "/state"
+  $mesh_dir = $hub .. "/_etc/mesh"
+  $etc = $root .. "/etc"
+  mkdir($mesh_dir,{parents:true})
+  mkdir($etc .. "/noded",{parents:true})
+  mkdir($state)
+  mkdir($hub .. "/_share/example/gen",{parents:true})
+  $nodes = $hub .. "/_etc/mesh/nodes.conf.mix"
+  write_file($nodes,data_encode({nodes:{local:{roots:{prefix:"/opt/mix",etc:$etc,var:$state}},
+    "node-b":{mix_bin:"/opt/mix/bin/mix",unit:"example-noded.service",
+      roots:{prefix:"/opt/mix",etc:"/opt/mix/etc/example",var:"/opt/mix/var/example"}}}}))
+  $env = {MESH_HUB:$hub,MESH_PROJECT:"example",MESH_NODES_CONFIG:$nodes}
+  $db = [$exe,"mesh","--secrets-db",$root .. "/secrets.db","--mesh","example.org"]
+  run_argv_must(concat($db,["genesis"]))
+  $public = trim(run_argv_must(concat($db,["pubkey"]))) .. chr(10)
+  write_file($mesh_dir .. "/genesis.pub",$public)
+  write_file($etc .. "/noded/genesis.pub",$public)
+  $wg_key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+  $current_d2 = {kind:"d2",pubkey:"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA=",from_epoch:1,until_epoch:nil}
+  $wg = {kind:"wg",pubkey:$wg_key,from_epoch:1,until_epoch:nil}
+  $authored = $mesh_dir .. "/inventory.mix"
+  $accepted = $mesh_dir .. "/inventory.signed"
+  write_file($mesh_dir .. "/epoch.baseline.mix",'{baseline:{mesh:"example.org",epoch:29,recovery_generation:0}}')
+  $input = {schema_version:1,mesh:"example.org",subnet:"192.0.2.0/24",epoch:29,hub:["node-b"],unsigned:true,members:[
+    {name:"node-a",mesh_ip:"192.0.2.19",bus:true,status:"active",credentials:[$current_d2],last_touched_epoch:29},
+    {name:"node-b",mesh_ip:"192.0.2.10",bus:true,status:"active",credentials:[$current_d2],last_touched_epoch:29},
+    {name:"node-c",mesh_ip:"192.0.2.20",bus:false,status:"active",credentials:[$wg],last_touched_epoch:29},
+    {name:"node-d",mesh_ip:"192.0.2.21",bus:false,status:"active",credentials:[{kind:"wg",pubkey:"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA=",from_epoch:1,until_epoch:29}],last_touched_epoch:29}]}
+  $input.members[1].credentials[0].pubkey = "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDA="
+  $input.members[1].credentials = concat($input.members[1].credentials,[{kind:"wg",pubkey:"FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFA=",from_epoch:1,until_epoch:nil}])
+  write_file($authored,data_encode({inventory:$input}))
+  invoke($exe,[$0,$authored],$env)
+  for $case in [
+    {name:"routed-d2-required",error:"no current D2 credential"},
+    {name:"wg-d2-required",error:"no current D2 credential"},
+    {name:"wg-peer-interface",error:"no interface for 'node-c'"},
+    {name:"wg-hub-credential",error:"has no current WG credential"}]
+    $refused = run_argv([$exe,$0,$authored,$case.name],{env:$env})
+    check($refused.exit_code == 1 and contains($refused.stdout,$case.error),"wrong result for " .. $case.name .. ": " .. $refused.stdout .. $refused.stderr)
+    print("PASS " .. $case.name)
+  end
+  run_argv_must(concat($db,["sign",$authored,"--out",$accepted,"--recovery-generation","0"]))
+  write_file($hub .. "/_etc/mesh_gen.conf.mix",'{mesh_gen:{schema_version:1,expected_mesh:"example.org"}}')
+  write_file($mesh_dir .. "/wg.overlay.mix",'{wg_overlay:{mesh_iface:{"node-b":"tunnel","node-c":"remote-tunnel"},hub_listen_port:51820,hub_mtu:1420,keepalive:25}}')
+  $sealed = invoke($exe,[$bin .. "mesh_gen.mix","seal"],$env)
+  $wg_text = read_file($hub .. "/_etc/example/wgd/tunnel.conf")
+  check(len(filter(lines($wg_text),fn($line)=$line == "[Peer]")) == 1,"seal emitted a routed or expired peer")
+  check(contains($wg_text,"PublicKey = " .. $wg_key) and contains($wg_text,"AllowedIPs = 192.0.2.20/32"),"tunnel peer missing")
+  check(not contains($wg_text,"192.0.2.19/32") and not contains($wg_text,"192.0.2.21/32"),"routed or expired address leaked into hub peers")
+  $bundle = load_data($hub .. "/_share/example/gen/node-b/config.conf.mix")
+  check($bundle.peers[0].mesh_ip == "192.0.2.19","routed node disappeared from the broker roster")
+
+  $raw = {node:"node-a",host:"example-host",kind:"desk",transport:"pct",ctid:123,profile:"/var/lib/example/node-a-mesh",
+    session:3,account:"desktop",admission:"enforce"}
+  $targets_doc = {schema_version:1,project:"example",targets:[$raw,{node:"node-b",host:"node-b",kind:"system"}]}
+  $target = $targets.parse_targets($targets_doc).targets[0]
+  $plan = $targets.plan($target)
+  check($plan.unit == "noded@3.service" and $plan.service_env == $raw.profile .. "/etc/noded/service.env" and
+    $plan.inventory == $raw.profile .. "/var/noded/inventory.signed","CT profile paths differ")
+  $native = {node:"node-a",mix_bin:"/opt/mix/bin/mix",prefix:"/opt/mix"}
+  $job = $targets.stdin_job($target,"print($value)",{value:"fixture-stdin-only"},"citizen",$native.mix_bin,$native)
+  check(deep_eq($job.argv,["sudo","-n","pct","exec","123","--","runuser","-u","desktop","--","/opt/mix/bin/mix","-"]),
+    "CT job did not use pct exec and the configured guest account")
+  check($job.host == "example-host" and contains($job.stdin,"fixture-stdin-only"),"CT job lost its host or stdin payload")
+  $bad = $targets_doc
+  $bad.targets[0].ctid = "123; false"
+  check(refuses(fn()=$targets.parse_targets($bad)),"unvalidated CT ID accepted")
+  write_file($hub .. "/_etc/mesh_targets.conf.mix",data_encode($targets_doc))
+  write_file($hub .. "/_etc/fleet-roster.conf.mix",'{fleet_roster:{mesh:["node-a","node-b"],foreign:[]}}')
+  $cfg = $hub .. "/_etc/mesh_sync.conf.mix"
+  write_file($cfg,'{mesh_sync:{schema_version:1,expected_mesh:"example.org",remote_only:true}}')
+  remove($etc .. "/noded/genesis.pub")
+  $next = $input
+  $next.epoch = 30
+  $next.members[0].mesh_ip = "192.0.2.25"
+  $base = $desk.request($target,$next,trim($public),$native.mix_bin,$native.prefix,nil,"192.0.2.19")
+  $desk.preflight($base,"print($request)",fn($request_job)=move_request_fixture($request_job))
+  $desk.call($base,"sync",{before:{},payloads:[]},"print($request)",fn($request_job)=move_request_fixture($request_job))
+  print("PASS desk-move-request-carries-old-ip")
+  write_file($authored,data_encode({inventory:$next}))
+  $dry = invoke($exe,[$bin .. "mesh_sync.mix","--dry-run"],$env)
+  check(contains($dry,"[node-a] remote") and contains($dry,"[node-b] remote") and contains($dry,"(pct)") and
+    contains($dry,"from 192.0.2.19 to 192.0.2.25"),"remote-only preview did not use the accepted inventory and CT layout")
+  check(not is_file($etc .. "/node.conf.mix") and not is_file($etc .. "/noded/genesis.pub"),"controller acquired node identity")
+  $anchor = $root .. "/custom.pub"
+  rename($mesh_dir .. "/genesis.pub",$anchor)
+  write_file($cfg,data_encode({mesh_sync:{schema_version:1,expected_mesh:"example.org",remote_only:true,genesis_pub:$anchor}}))
+  $proposal = $mesh_dir .. "/inventory.proposal.signed"
+  run_argv_must(concat($db,["sign",$authored,"--out",$proposal,"--recovery-generation","0"]))
+  write_file($mesh_dir .. "/epoch.baseline.mix",'{baseline:{mesh:"example.org",epoch:30,recovery_generation:0}}')
+  $resume = invoke($exe,[$bin .. "mesh_sync.mix","--dry-run"],$env)
+  check(contains($resume,"from 192.0.2.19 to 192.0.2.25"),"resume lost the last fully rolled-out address below the partial floor")
+  $report = json_parse(run_argv_must(concat($db,["verify",$proposal,"--genesis-pub",$anchor,"--json"])))
+  invoke($exe,[$bin .. "mesh_sync.mix","--discard-proposal",$report.canonical_blake3],$env)
+  check(not is_file($proposal),"proposal discard did not use the configured anchor")
+  print("PASS discard-custom-genesis-anchor")
+
+  -- No node can be contacted with an empty nodes map. Use a fixture witness
+  -- path even when the controller has no local layout entry.
+  write_file($nodes,'{nodes:{}}')
+  $env.MIX_VAR = $state
+  write_file($cfg,data_encode({mesh_sync:{schema_version:1,expected_mesh:"example.org",local_node:"node-b",genesis_pub:$anchor}}))
+  $missing_local = run_argv([$exe,$bin .. "mesh_sync.mix","--dry-run"],{env:$env})
+  check(not $missing_local.ok and contains($missing_local.stderr,"missing per-node layout settings: local"),
+    "local broker mode accepted an absent local layout")
+  write_file($cfg,data_encode({mesh_sync:{schema_version:1,expected_mesh:"example.org",remote_only:true,genesis_pub:$anchor}}))
+  write_file($mesh_dir .. "/epoch.baseline.mix",'{baseline:{mesh:"example.org",epoch:29,recovery_generation:0}}')
+  invoke($exe,[$bin .. "mesh_sync.mix","--dry-run"],$env)
+  print("PASS local-layout-required-except-remote-only")
+  $next.members[1].noded_port = 4300
+  write_file($authored,data_encode({inventory:$next}))
+  $rehearsal = invoke($exe,[$bin .. "mesh_sync.mix","--dry-run","node-a"],$env)
+  check(contains($rehearsal,"[endpoint] a real run would REFUSE: node node-b installed noded version probe failed") and
+    contains($rehearsal,"[endpoint] a real run would REFUSE: node node-b listener probe failed") and
+    not contains($rehearsal,"[endpoint] a real run would REFUSE: node node-a"),"dry run did not report system endpoint findings")
+  print("PASS dry-run-signed-endpoint-findings")
+
+  for $alias in ["wg_ip","mesh_addr"]
+    mkdir($root .. "/" .. $alias)
+    check_move($root .. "/" .. $alias,$alias)
+  end
+  print("PASS address-move-keeps-node-conf-comments")
+  print("PASS address-move-keeps-listen-indentation")
+finally
+  run_argv_must(["rm","-rf",$root])
+end
+print("PASS hermetic SDN seal, pct jobs, remote-only anchors and address moves")
