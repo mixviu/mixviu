@@ -304,6 +304,17 @@ pub struct Refusal {
     pub limit: usize,
 }
 
+/// The longest correlation a refusal may keep. A refused frame can be up to the
+/// 8 MiB frame limit, and the sender chooses where the bytes go, so the lane
+/// keeps `id`, `command` and `from` only when each fits these caps. A request
+/// over any of them is counted as lost instead, like a full refusal queue.
+/// Broker-routed requests carry `noded-<n>` ids and registered service names,
+/// far inside the caps; the values match noded's id cap for allow grants and
+/// its observe command and service caps.
+pub(crate) const REFUSAL_MAX_ID_BYTES: usize = 128;
+pub(crate) const REFUSAL_MAX_COMMAND_BYTES: usize = 128;
+pub(crate) const REFUSAL_MAX_FROM_BYTES: usize = 128;
+
 /// Immutable delivery paired with context parsed on its verified transport.
 /// No public constructor, deserialiser or mutable command accessor exists.
 /// Context authenticates the stamp, not a current session lease: cached and
@@ -351,7 +362,19 @@ impl VerifiedCommand {
     }
     /// Keeps the correlation the reply needs and nothing that could be mistaken
     /// for an admitted request: the delivery itself says it must be refused.
-    pub(crate) fn refusal(mut self, refusal: Refusal) -> Self {
+    /// `None` when the correlation itself is over its cap: the lane then counts
+    /// the request as lost rather than retain sender-sized text.
+    pub(crate) fn refusal(mut self, refusal: Refusal) -> Option<Self> {
+        if self
+            .command
+            .id
+            .as_ref()
+            .is_some_and(|id| id.len() > REFUSAL_MAX_ID_BYTES)
+            || self.command.command.len() > REFUSAL_MAX_COMMAND_BYTES
+            || self.command.from.len() > REFUSAL_MAX_FROM_BYTES
+        {
+            return None;
+        }
         // Keep the one-way marker used by NodedClient::respond.
         let one_way = self.command.header("type") == Some("event");
         self.command.body = String::new();
@@ -362,7 +385,7 @@ impl VerifiedCommand {
         }
         self.delivery = Delivery::Refuse;
         self.refusal = Some(refusal);
-        self
+        Some(self)
     }
     /// Carries no broker content and no principal: a gap is the absence of a
     /// delivery, never a delivery to act on.

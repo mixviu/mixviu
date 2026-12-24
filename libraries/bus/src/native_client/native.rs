@@ -181,13 +181,19 @@ impl NativeIncomingSender {
                 };
                 // A full refusal queue means the owner has not drained the ones
                 // already handed over, so writing more cannot help; the caller
-                // still has its own deadline.
+                // still has its own deadline. A refusal whose correlation is
+                // over its cap is counted the same way, so nothing sender-sized
+                // is retained.
+                let Some(refused) = refused.refusal(Refusal {
+                    reason,
+                    bytes,
+                    limit: LIMIT,
+                }) else {
+                    lost.fetch_add(1, Ordering::Relaxed);
+                    return NativeSend::Accepted;
+                };
                 if matches!(
-                    refusals.try_send(refused.refusal(Refusal {
-                        reason,
-                        bytes,
-                        limit: LIMIT,
-                    })),
+                    refusals.try_send(refused),
                     Err(mpsc::error::TrySendError::Full(_))
                 ) {
                     lost.fetch_add(1, Ordering::Relaxed);
@@ -2048,6 +2054,121 @@ mod verified_bound_tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn eight_max_frame_ids_are_counted_lost_not_retained() {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            let (local, peer) = tokio::net::UnixStream::pair().unwrap();
+            let socket = WebSocketStream::from_raw_socket(local, Role::Client, None).await;
+            let mut peer = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
+            let (sink, stream) = socket.split();
+            let sink: Arc<Mutex<WsSink>> = Arc::new(Mutex::new(Box::pin(sink)));
+            let (commands, mut accepted) = mpsc::channel(8);
+            let (refusals, mut refused) = mpsc::channel(8);
+            let gap = Arc::new(AtomicBool::new(false));
+            let lost = Arc::new(AtomicU64::new(0));
+            let sender = NativeIncomingSender::VerifiedBounded {
+                commands,
+                refusals,
+                gap: gap.clone(),
+                lost: lost.clone(),
+            };
+            let reader = tokio::spawn(NodedClient::reader_loop(
+                stream,
+                Arc::new(StdMutex::new(HashMap::new())),
+                sender,
+                Arc::new(AtomicBool::new(true)),
+                Arc::new(RwLock::new("target".into())),
+                sink,
+                Arc::new(RwLock::new(None)),
+            ));
+            // The payload rides in the id header, which a refusal would keep.
+            let mut request = BusMessage::new()
+                .with_header("command", "probe")
+                .with_header("from", "caller")
+                .with_header("id", "0");
+            let padding = crate::WS_MAX_FRAME_BYTES - request.to_wire().len();
+            for id in 0..8 {
+                request.set("id", &format!("{id}{}", "x".repeat(padding)));
+                let wire = request.to_wire();
+                assert_eq!(wire.len(), crate::WS_MAX_FRAME_BYTES);
+                peer.send(Message::Text(wire.into())).await.unwrap();
+            }
+            // An ordinary oversized request is still refused with its
+            // correlation, and a small RPC is still admitted behind them all.
+            request.set("id", "plain");
+            request.body = "x".repeat(65_536);
+            let small_rpc = BusMessage::new()
+                .with_header("command", "probe")
+                .with_header("id", "small")
+                .with_body("accepted");
+            for message in [&request, &small_rpc] {
+                peer.send(Message::Text(message.to_wire().into()))
+                    .await
+                    .unwrap();
+            }
+            let accepted = accepted.recv().await.unwrap();
+            assert_eq!(accepted.command().id.as_deref(), Some("small"));
+
+            peer.close(None).await.unwrap();
+            reader.await.unwrap();
+            let mut retained = 0;
+            let mut ids = Vec::new();
+            while let Ok(refusal) = refused.try_recv() {
+                let command = refusal.command();
+                retained += std::mem::size_of::<VerifiedCommand>()
+                    + command.body.capacity()
+                    + command.command.capacity()
+                    + command.from.capacity()
+                    + command.id.as_ref().map_or(0, String::capacity);
+                ids.push(command.id.clone());
+            }
+            assert!(retained < 65_536, "refusals retain {retained} bytes");
+            assert_eq!(lost.load(Ordering::Relaxed), 8, "oversized ids count as lost");
+            assert!(!gap.load(Ordering::Acquire), "id-bearing requests are not a gap");
+            assert_eq!(ids, [Some("plain".to_string())]);
+        })
+        .await
+        .unwrap();
+    }
+
+    #[test]
+    fn refusal_keeps_correlation_only_within_each_cap() {
+        use crate::native_client::unix::{
+            REFUSAL_MAX_COMMAND_BYTES as COMMAND, REFUSAL_MAX_FROM_BYTES as FROM,
+            REFUSAL_MAX_ID_BYTES as ID,
+        };
+        let refusal = Refusal {
+            reason: RefusalReason::TooLarge,
+            bytes: 65_537,
+            limit: 65_536,
+        };
+        let command = |id: usize, name: usize, from: usize| IncomingCommand {
+            generation: 0,
+            from: "f".repeat(from),
+            command: "c".repeat(name),
+            id: Some("i".repeat(id)),
+            args: serde_json::Value::Null,
+            body: String::new(),
+            headers: Default::default(),
+        };
+        let at_caps = VerifiedCommand::new(command(ID, COMMAND, FROM), None)
+            .refusal(refusal)
+            .expect("correlation at its caps is kept");
+        assert_eq!(at_caps.refusal_details(), Some(refusal));
+        for (field, over) in [
+            ("id", command(ID + 1, COMMAND, FROM)),
+            ("command", command(ID, COMMAND + 1, FROM)),
+            ("from", command(ID, COMMAND, FROM + 1)),
+        ] {
+            assert!(
+                VerifiedCommand::new(over, None).refusal(refusal).is_none(),
+                "an oversized {field} must not be retained"
+            );
+        }
     }
 
     #[tokio::test]

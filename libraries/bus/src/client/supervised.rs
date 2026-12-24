@@ -37,6 +37,7 @@ use super::connection::{Connection, ConnectionOptions};
 use super::contextual::{self, BoundedDeliveryReceiver, BoundedDeliverySender};
 use super::error::{ClientError, RegistrationRejected, SupervisedError};
 use crate::BusMessage;
+use crate::native_client::Refusal;
 use crate::native_session::{Caller, CallerContext};
 
 /// One supervised delivery. Context is captured only on the verified transport
@@ -1061,7 +1062,7 @@ impl SupervisorOutgoing {
             {
                 match sender.try_send_or_return(command) {
                     BoundedSendResult::Sent => ForwardOutcome::Sent,
-                    BoundedSendResult::Full(command) => ForwardOutcome::Refused(command),
+                    BoundedSendResult::Full(command) => ForwardOutcome::Refused(command, None),
                     BoundedSendResult::Closed => ForwardOutcome::Stopped,
                 }
             }
@@ -1104,7 +1105,7 @@ impl SupervisorOutgoing {
                     Err(mpsc::error::TrySendError::Closed(_)) => ForwardOutcome::Stopped,
                     Err(mpsc::error::TrySendError::Full(delivery)) => {
                         if delivery.command.id.is_some() {
-                            ForwardOutcome::Refused(delivery.command)
+                            ForwardOutcome::Refused(delivery.command, None)
                         } else {
                             sender.record_overflow(1);
                             ForwardOutcome::Sent
@@ -1121,8 +1122,10 @@ enum ForwardOutcome {
     Sent,
     /// The consumer is gone; the supervisor stops.
     Stopped,
-    /// An RPC request the bounded lane could not retain.
-    Refused(IncomingCommand),
+    /// An RPC request the bounded lane could not retain. The cause is the
+    /// verified receive lane's (too large, or its queue full) when it refused
+    /// the request, and `None` when the supervisor's own hop was full.
+    Refused(IncomingCommand, Option<Refusal>),
 }
 
 /// Everything the detached supervisor task owns.
@@ -1150,7 +1153,21 @@ struct SupervisorCtx {
 ///
 /// A request from an older generation has no connection left to answer on,
 /// so it is dropped and counted as overflow only.
-async fn refuse_overflowed(ctx: &SupervisorCtx, refused: &IncomingCommand) -> bool {
+///
+/// `cause` records why it was refused; the reply stays the same `BUSY`.
+async fn refuse_overflowed(
+    ctx: &SupervisorCtx,
+    refused: &IncomingCommand,
+    cause: Option<Refusal>,
+) -> bool {
+    tracing::debug!(
+        event = "supervised_refusal",
+        service = %ctx.service_name,
+        reason = ?cause.map(|refusal| refusal.reason),
+        bytes = cause.map(|refusal| refusal.bytes),
+        limit = cause.map(|refusal| refusal.limit),
+        "refusing a request the bounded lane could not retain"
+    );
     let connection = {
         let live = ctx.inner.read().await;
         if ctx.connection_generation.load(Ordering::SeqCst) == refused.generation {
@@ -1290,9 +1307,9 @@ async fn supervisor_run(ctx: &mut SupervisorCtx, mut current_rx: Option<Connecti
                                 if sender.send(SupervisedDelivery { command, caller, protected_recipient }).is_err() { return; }
                                 continue;
                             }
-                            let outcome = if refusal.is_some() {
+                            let outcome = if let Some(refusal) = refusal {
                                 let BoundedIncomingEvent::Command(command) = command else { unreachable!() };
-                                ForwardOutcome::Refused(command)
+                                ForwardOutcome::Refused(command, Some(refusal))
                             } else if matches!(&ctx.out_tx, SupervisorOutgoing::ContextualBounded(_)) {
                                 ctx.out_tx.forward_contextual(command, caller, protected_recipient)
                             } else {
@@ -1308,8 +1325,8 @@ async fn supervisor_run(ctx: &mut SupervisorCtx, mut current_rx: Option<Connecti
                                     );
                                     return;
                                 }
-                                ForwardOutcome::Refused(refused) => {
-                                    if !refuse_overflowed(ctx, &refused).await {
+                                ForwardOutcome::Refused(refused, cause) => {
+                                    if !refuse_overflowed(ctx, &refused, cause).await {
                                         // The connection is closed; reconnect.
                                         break;
                                     }
@@ -1670,11 +1687,12 @@ mod tests {
             lane.forward(BoundedIncomingEvent::Command(first), true),
             ForwardOutcome::Sent
         ));
-        let ForwardOutcome::Refused(refused) =
+        let ForwardOutcome::Refused(refused, cause) =
             lane.forward(BoundedIncomingEvent::Command(second), true)
         else {
             panic!("a full RPC lane must refuse an id-bearing request");
         };
+        assert_eq!(cause, None, "the supervisor's own hop was full");
         assert_eq!(refused.id.as_deref(), Some("two"));
         assert_eq!(refused.generation, 7);
         assert_eq!(refused.from, "caller");
