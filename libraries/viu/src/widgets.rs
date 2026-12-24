@@ -526,7 +526,9 @@ impl Widget {
             && self.properties["style"] == "gold"
             && self.properties["hostable"] != false
         {
-            let mut tail = model.clone();
+            // Intrinsic width reads just this command bar's value. The
+            // application model can be much larger than the title bar.
+            let mut tail = json!({"values":{}});
             let items = self
                 .value(model)
                 .as_array()

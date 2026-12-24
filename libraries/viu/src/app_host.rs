@@ -288,17 +288,8 @@ impl Host {
         }
         // Host settings may change independently of authored model data. A
         // patch cannot retain derived ports from an older host projection.
-        let mut host_inputs = json!({"window_settings":self.model["window_settings"]});
-        self.project_host_fields(&mut host_inputs, ctx);
-        for key in [
-            "__viu_metrics",
-            "__viu_window_client",
-            "__viu_header_hosted",
-        ] {
-            if (key == "__viu_metrics" || self.framed) && host_inputs[key] != self.view.model()[key]
-            {
-                return Err("host projection changed; publish a full model".into());
-            }
+        if !self.host_fields_current(ctx) {
+            return Err("host projection changed; publish a full model".into());
         }
         let edit = crate::model_patch::Edit::apply(&mut self.model, self.model_bytes, patch)?;
         #[cfg(feature = "test-support")]
@@ -378,6 +369,15 @@ impl Host {
         }
         self.project_host_fields(&mut projected, ctx);
         projected
+    }
+    fn host_fields_current(&self, ctx: &egui::Context) -> bool {
+        let mut inputs = json!({"window_settings":self.model["window_settings"]});
+        self.project_host_fields(&mut inputs, ctx);
+        let current = self.view.model();
+        inputs["__viu_metrics"] == current["__viu_metrics"]
+            && (!self.framed
+                || (inputs["__viu_window_client"] == current["__viu_window_client"]
+                    && inputs["__viu_header_hosted"] == current["__viu_header_hosted"]))
     }
     fn project_host_fields(&self, projected: &mut Value, ctx: &egui::Context) {
         let style = ctx.global_style();
@@ -1958,7 +1958,16 @@ impl Host {
                 ctx.request_repaint();
             }
         }
-        if self.ready && self.framed {
+        // Full publications and patches already update the ordinary root
+        // together with its model. Between publications only the host fields
+        // can change. Avoid cloning the entire scene on each PTY wake.
+        if self.ready
+            && self.framed
+            && (!self.loaded
+                || self.output.is_some()
+                || self.model["native_root"].is_object()
+                || !self.host_fields_current(ctx))
+        {
             let projected = self.projection(&self.model, ctx);
             if self.view.model() != &projected {
                 if let Err(error) = self.view.apply_model(projected) {
@@ -4453,6 +4462,24 @@ mod tests {
             assert_eq!(host.error, first);
         }
         assert_eq!(super::not_ready(&host.error)["message"], first.as_str());
+    }
+
+    #[test]
+    fn retained_root_checks_metrics_even_without_a_publication() {
+        let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
+        let bundle = super::Bundle::load(&app, &[]).unwrap();
+        let mut host = super::create(bundle, std::sync::Arc::new(|| {}));
+        let ctx = egui::Context::default();
+        toolkit::install(&ctx, &toolkit::Theme::embedded());
+        host.model = serde_json::json!({"window_settings":{"window.decorations":"csd"}});
+        let projected = host.projection(&host.model, &ctx);
+        host.view.apply_model(projected).unwrap();
+        assert!(host.host_fields_current(&ctx));
+        ctx.global_style_mut(|style| style.spacing.item_spacing.y += 1.0);
+        assert!(!host.host_fields_current(&ctx));
+        let refreshed = host.projection(&host.model, &ctx);
+        host.view.apply_model(refreshed).unwrap();
+        assert!(host.host_fields_current(&ctx));
     }
 
     #[test]
