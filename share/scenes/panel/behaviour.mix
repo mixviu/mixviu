@@ -91,7 +91,7 @@ $state = {ready: false, windows: [], ws_count: 1, ws_current: 1, ws_names: [], t
   notes_dirty: false, notes_retrying: false, notes_delay: 0.25, windows_dirty: true,
   windows_watch_dirty: true, windows_retrying: false, windows_delay: 0.25,
   comp: $t.comp_state([], {}), comp_reads: 0, comp_log: [], comp_lost: 0, comp_seq: nil,
-  comp_run: 0, comp_at: 0, comp_confirming: false}
+  comp_run: 0, comp_at: 0, comp_confirming: false, comp_read_no: 0}
 $first = read_settings()
 $state.tasks_scope = $first.scope ?? "all"
 if $first.scope == nil then eprint("panel: " .. $SETTINGS .. ": " .. $first.why .. "; using \"all\"") end
@@ -245,11 +245,12 @@ fn read_windows()
   -- A change can arrive while the lists are on their way and be newer than
   -- they are. Those changes are logged and applied again on top. One that is
   -- older than the lists can show for a moment, until the later records of the
-  -- same value are applied too; if one of those was lost, the lists are read
-  -- again. A record for an unknown window needs no mark here: the record that
+  -- same value are applied too. If one of those was lost, comp_hole or
+  -- comp_seen has the lists read again. A record for an unknown window needs no mark here: the record that
   -- opened it was lost, so comp_lost has already kept the windows marked.
   $from = len($state.comp_log)
   $state.comp_reads = $state.comp_reads + 1
+  $state.comp_read_no = $state.comp_read_no + 1
   try
     $out = $r.call($COMP, "comp.windows.list", {})
     if not $out.ok or type($out.value) != "map" or type($out.value.windows) != "list" then return false end
@@ -293,7 +294,9 @@ end
 
 -- A dense run of records can end with one that noded dropped, and nothing says
 -- so (see comp_hole). That needs a full queue, so list once when the run has
--- been quiet for a second. This goes when noded marks a dropped record.
+-- been quiet for a second. Other topics share the queue, and a drop after
+-- fewer records than this stays unseen until the next record. Both the gap and
+-- this check go when noded marks a dropped record.
 $COMP_DENSE = 32
 $COMP_QUIET = 1
 fn comp_seen()
@@ -310,6 +313,9 @@ fn confirm_windows()
     while monotonic() - $state.comp_at < $COMP_QUIET
       sleep(max(0.01, $COMP_QUIET - (monotonic() - $state.comp_at)))
     end
+  catch $message
+    -- Read now rather than not at all.
+    eprint("panel: confirming read did not wait: " .. to_string($message))
   finally
     $state.comp_confirming = false
     $state.comp_run = 0
@@ -1124,21 +1130,26 @@ end
 -- comp.workspace.changed: count, current or a name moved. The same change
 -- comes as comp.props.changed records, which the panel applies. This event
 -- comes on another topic, so it also shows up when those were dropped: read
--- the workspaces, never the windows. The values go in as records, so that a
--- list on its way cannot put older ones back.
+-- the workspaces, never the windows. If lists were on their way in the
+-- meantime, nothing tells which reply is newer, so list again.
 on workspace.changed
   if gap($event) then
     comp_lost()
     resync()
     return
   end
-  $ws = read_workspaces()
-  if $ws == nil then
+  $read_no = $state.comp_read_no
+  $ws = nil
+  try
+    if $state.comp_reads == 0 then $ws = read_workspaces() end
+  catch $message
+    eprint("panel: workspace read failed: " .. to_string($message))
+  end
+  if $ws == nil or $state.comp_read_no != $read_no then
     comp_lost()
   else
-    for each $key in ["count", "current", "list"]
-      if has_key($ws, $key) then comp_change({path: "workspaces." .. $key, new: $ws[$key]}) end
-    end
+    $state.comp.workspaces = $ws
+    show_comp()
   end
   schedule()
 end

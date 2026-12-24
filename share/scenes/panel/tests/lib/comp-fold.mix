@@ -7,7 +7,7 @@ $COMP = "comp"
 $NODED = "noded"
 $TRAY = "tray"
 $NOTIFY = "notify"
-$seen = {calls: [], scheduled: 0, resyncs: 0, during: nil, props: nil, confirms: 0}
+$seen = {calls: [], scheduled: 0, resyncs: 0, during: nil, props: nil, tasks: [], between: nil}
 $seen.listed = [
   {id: 1, generation: 1, band: "normal", title: "One", app_id: "one", focused: true, minimized: false, workspace: 1, x: 0, width: 640, height: 480},
   {id: 2, generation: 1, band: "normal", title: "Two", app_id: "two", focused: false, minimized: false, workspace: 1, x: 0, width: 640, height: 480},
@@ -16,7 +16,7 @@ $seen.listed = [
 $spaces = {count: 2, current: 1, list: [{index: 1, windows: 2, name: "Home"}, {index: 2, windows: 0, name: nil}]}
 $state = {windows: [], ws_count: 1, ws_current: 1, ws_names: [], windows_dirty: true, windows_watch_dirty: true,
   windows_retrying: false, windows_delay: 0.25, comp: $t.comp_state([], {}), comp_reads: 0, comp_log: [], comp_lost: 0, comp_seq: nil,
-  comp_run: 0, comp_at: 0, comp_confirming: false}
+  comp_run: 0, comp_at: 0, comp_confirming: false, comp_read_no: 0}
 
 fn answer($command)
   $seen.calls = push($seen.calls, $command)
@@ -26,13 +26,18 @@ fn answer($command)
     if $seen.during != nil then $seen.during() end
     return {ok: true, rc: 0, value: {windows: $reply}}
   end
+  if $command == "comp.workspaces.list" and $seen.between != nil then
+    $reply = $spaces
+    $seen.between()
+    return {ok: true, rc: 0, value: $reply}
+  end
   if $command == "comp.workspaces.list" then return {ok: true, rc: 0, value: $spaces} end
   return {ok: true, rc: 0, value: {}}
 end
 $r = {call: fn($target, $command, $args) = answer($command), event_args: fn($event) = $event.args ?? {}}
 
--- The test runs the confirming read itself.
-fn start_confirm() $seen.confirms = $seen.confirms + 1 end
+-- The shipped start_confirm calls this instead of the task service.
+fn asked($name, $body) $seen.tasks = push($seen.tasks, [$name, $body]) end
 fn schedule() $seen.scheduled = $seen.scheduled + 1 end
 fn resync() $seen.resyncs = $seen.resyncs + 1 end
 fn queue_registry() return nil end
@@ -53,6 +58,7 @@ end
 
 fn fold_cases($props, $fetch, $read, $confirm, $workspace)
   $seen.props = $props
+  $seen.fetch = $fetch
   check($fetch() and deep_eq($seen.calls, ["comp.props.watch", "comp.windows.list", "comp.workspaces.list"]), "a start lists once")
   check(deep_eq(titles(), ["One", "Two"]) and $state.ws_count == 2 and $state.ws_names[0] == "Home", "a start shows the lists")
   $seen.calls = []
@@ -139,20 +145,26 @@ fn fold_cases($props, $fetch, $read, $confirm, $workspace)
 
   -- The last record of a dense run is dropped and nothing follows it.
   $state.comp_run = 0
+  $state.comp_confirming = false
   $seen.calls = []
-  $seen.confirms = 0
+  $seen.tasks = []
   for $n = 1 to 31
     changed("windows.s1.x", $n, {topic_seq: to_string($state.comp_seq + 1)})
   end
-  check($seen.confirms == 0, "an ordinary run asks for no confirming read")
+  check(len($seen.tasks) == 0, "an ordinary run asks for no confirming read")
   changed("windows.s1.x", 32, {topic_seq: to_string($state.comp_seq + 1)})
   changed("windows.s1.x", 33, {topic_seq: to_string($state.comp_seq + 1)})
-  check($seen.confirms == 1 and $state.comp_confirming, "a dense run asks for one confirming read")
+  check(deep_eq($seen.tasks, [["windows.confirm", "{}"]]) and $state.comp_confirming, "a dense run asks for one confirming read")
   quiet("a dense run in order")
   $seen.listed = slice($seen.listed, 0, 1)
   check(len($state.windows) == 2, "nothing shows that the last record was dropped")
-  $state.comp_at = monotonic() - 2
-  $confirm()
+  $confirm({headers: {topic: "windows.confirm"}})
+  check(len($seen.calls) == 0 and $state.comp_confirming, "only the panel's own task runs the confirming read")
+  -- The last record came 0.8 seconds ago: the read waits for the rest.
+  $begin = monotonic()
+  $state.comp_at = $begin - 0.8
+  $confirm({headers: {}})
+  check(monotonic() - $begin >= 0.19, "the confirming read waits for a quiet second")
   check(deep_eq($seen.calls, ["comp.windows.list", "comp.workspaces.list"]) and deep_eq(titles(), ["One"]), "the confirming read finds the closed window")
   check(not $state.comp_confirming and $state.comp_run == 0, "the next dense run can ask again")
 
@@ -160,7 +172,36 @@ fn fold_cases($props, $fetch, $read, $confirm, $workspace)
   $spaces.current = 2
   $workspace({headers: {topic: "comp.workspace.changed"}, args: {}})
   check(deep_eq($seen.calls, ["comp.workspaces.list"]) and $state.ws_current == 2, "a workspace change reads the workspaces only")
+  -- Lists that start and finish while the workspaces are read may be newer.
+  $spaces.current = 1
+  $seen.between = fn() = relist()
+  $workspace({headers: {topic: "comp.workspace.changed"}, args: {}})
+  $seen.between = nil
+  check($state.windows_dirty and $state.ws_current == 2, "a workspace reply does not replace lists that may be newer")
+  $fetch()
+  check($state.ws_current == 2 and not $state.windows_dirty, "and the next lists settle it")
+  $seen.between = fn() = raise("LOST", "connection closed")
+  $workspace({headers: {topic: "comp.workspace.changed"}, args: {}})
+  $seen.between = nil
+  check($state.windows_dirty, "a failed workspace read lists again")
+
+  -- A window closes before the lists are made; its record comes during them.
+  $seen.during = fn() = close_gone()
+  check($fetch() and deep_eq(titles(), ["One"]), "closing a window that the lists already lack does no harm")
+  $seen.during = nil
   print("PASS panel applies compositor changes; only a start, a lost record, an unknown window or a dense run lists again")
+end
+
+fn relist()
+  $seen.between = nil
+  $spaces.current = 2
+  $seen.fetch()
+  return nil
+end
+
+fn close_gone()
+  changed("windows.s99", nil)
+  return nil
 end
 
 fn jump()
