@@ -48,10 +48,13 @@ fn launcher($apps, $query, $category, $icons)
   return {query: $query, category: $category, count: to_string(length($apps)) .. (length($apps) == 1 ? " application" : " applications"), rows: $rows, chips: $chips}
 end
 
-fn calendar($now, $offset, $h24 = false)
+fn calendar($now, $offset, $h24 = false, $first_day = "monday")
   $today = $p.ymd($now)
   $shown = $p.shift_month($today.year, $today.month, $offset)
-  $grid = $p.month_grid($shown.year, $shown.month, $today)
+  $start = $p.FIRST_DAYS[$first_day] ?? 1
+  $weekdays = {}
+  for $c = 0 to 6 $weekdays["c" .. to_string($c)] = $p.WEEKDAYS_SHORT[($start - 1 + $c) % 7] end
+  $grid = $p.month_grid($shown.year, $shown.month, $today, $start)
   $cells = {}
   for $w = 0 to 5
     for $c = 0 to 6
@@ -64,7 +67,7 @@ fn calendar($now, $offset, $h24 = false)
       }
     end
   end
-  return {day: date_format($now, "%A"), full: date_format($now, "%-d ") .. $p.month_title($today.year, $today.month) .. "  ·  " .. $p.clock_text($now, $h24), title: $p.month_title($shown.year, $shown.month), year: $shown.year, month: $shown.month, cells: $cells}
+  return {day: date_format($now, "%A"), full: date_format($now, "%-d ") .. $p.month_title($today.year, $today.month) .. "  ·  " .. $p.clock_text($now, $h24), title: $p.month_title($shown.year, $shown.month), year: $shown.year, month: $shown.month, weekdays: $weekdays, cells: $cells}
 end
 
 $NOTES_PAGE_SIZE = 50
