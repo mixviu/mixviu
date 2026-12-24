@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
+//! Geometry comes from the actual render plan. The loop folds output and lock
+//! state independently of presentation, including when no frame can run.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+
+use comp_model::snapshot::{LayerVisibility, LayerVisibilityReason as Reason};
+use dispatcher::frame::SceneDispatch;
+use dispatcher::wire::{background_visibility as wire, trait_::surface_event::SurfaceHandle};
+use scenegraph::{node::Plan, scene::element::SceneElement};
+use smithay::backend::renderer::element::Element;
+use smithay::backend::renderer::utils::with_renderer_surface_state;
+use smithay::backend::renderer::{ImportAll, ImportDma, ImportMem, Renderer, Texture};
+use smithay::desktop::layer_map_for_output;
+use smithay::output::Output;
+use smithay::reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface};
+use smithay::utils::{Physical, Rectangle, Scale, Size};
+use smithay::wayland::shell::wlr_layer::Layer;
+use world::state::{Loop, StatusSession};
+
+type Rect = Rectangle<i32, Physical>;
+
+#[derive(Default)]
+struct Coverage {
+    revision: u64,
+    covered: HashSet<WlSurface>,
+}
+
+#[derive(Default)]
+struct Backgrounds {
+    by_output: HashMap<Output, Coverage>,
+    output_off: HashSet<Output>,
+    previous: HashSet<WlSurface>,
+    sampled: bool,
+    stamp: Option<(u64, bool, bool, bool, bool)>,
+}
+
+thread_local! {
+    static BACKGROUNDS: RefCell<Backgrounds> = RefCell::new(Backgrounds::default());
+}
+
+/// Native may retain an advertised output after its scanout pipe goes away.
+pub fn native_outputs_off(outputs: impl Iterator<Item = Output>) {
+    BACKGROUNDS.with_borrow_mut(|state| {
+        let off: HashSet<_> = outputs.collect();
+        if state.output_off != off {
+            state.output_off = off;
+            state.stamp = None;
+        }
+    });
+}
+
+pub(super) fn sample<R>(
+    lp: &Loop,
+    renderer: &mut R,
+    size: Size<i32, Physical>,
+    plan: Plan<R>,
+) -> (Vec<SceneElement<R>>, Vec<dispatcher::frame::ElementMeta>)
+where
+    R: Renderer + ImportAll + ImportDma + ImportMem + SceneDispatch,
+    R::TextureId: Texture + Clone + Send + 'static,
+{
+    let output = lp.inner.current_output();
+    let revision = lp.state.redraw.coverage_revision();
+    if matches!(lp.inner.status_session, StatusSession::Paused)
+        || BACKGROUNDS.with_borrow(|state| {
+            state
+                .by_output
+                .get(output)
+                .is_some_and(|entry| entry.revision == revision)
+        })
+    {
+        return plan.lower(renderer);
+    }
+    let bounds = Rectangle::from_size(output.current_transform().invert().transform_size(size));
+    let scale = Scale::from(output.current_scale().fractional_scale());
+    let mut opaque = None;
+    let mut covered = HashSet::new();
+    let result = plan.lower_observing_backgrounds(
+        renderer,
+        Some(&mut |surface, tree, higher| {
+            let opaque = opaque.get_or_insert_with(|| opaque_pixels(higher, scale, bounds));
+            let pixels = tree
+                .iter()
+                .filter_map(|element| element.geometry(scale).intersection(bounds));
+            if fully_covered(pixels, opaque) {
+                covered.insert(surface.clone());
+            }
+        }),
+    );
+    BACKGROUNDS.with_borrow_mut(|state| {
+        let entry = state.by_output.entry(output.clone()).or_default();
+        entry.revision = revision;
+        state.sampled |= entry.covered != covered;
+        entry.covered = covered;
+    });
+    result
+}
+
+fn opaque_pixels<R: Renderer + ImportAll + ImportMem + SceneDispatch>(
+    elements: &[SceneElement<R>],
+    scale: Scale<f64>,
+    bounds: Rect,
+) -> Vec<Rect>
+where
+    R::TextureId: 'static,
+{
+    let mut opaque = Vec::new();
+    for element in elements {
+        if element.is_cursor() || element.alpha() != 1.0 {
+            continue;
+        }
+        let geometry = element.geometry(scale);
+        opaque.extend(element.opaque_regions(scale).iter().filter_map(|region| {
+            let mut region = *region;
+            region.loc += geometry.loc;
+            region.intersection(geometry)?.intersection(bounds)
+        }));
+    }
+    opaque
+}
+
+fn fully_covered(pixels: impl IntoIterator<Item = Rect>, opaque: &[Rect]) -> bool {
+    let mut pixels = pixels.into_iter().peekable();
+    pixels.peek().is_some()
+        && pixels.all(|rect| rect.subtract_rects(opaque.iter().copied()).is_empty())
+}
+
+/// Called on normal compositor dispatch, before snapshot reads and after
+/// controls. An unchanged scene and power/lock state costs only a stamp check.
+pub fn service(lp: &mut Loop, parked: bool, dpms_off: bool) {
+    let locked = world::comp::session_lock::active(lp);
+    let blanked = lp.inner.comp.blank.blanked();
+    let parked = parked || matches!(lp.inner.status_session, StatusSession::Paused);
+    let stamp = (
+        lp.state.redraw.coverage_revision(),
+        locked,
+        blanked,
+        parked,
+        dpms_off,
+    );
+    BACKGROUNDS.with_borrow_mut(|state| {
+        if state.stamp == Some(stamp) && !state.sampled {
+            return;
+        }
+        state.stamp = Some(stamp);
+        state.sampled = false;
+        let space = &lp.inner.space_state().state;
+        state
+            .by_output
+            .retain(|output, _| space.outputs().any(|current| current == output));
+        let mut next = HashMap::new();
+        for output in space.outputs() {
+            let off =
+                dpms_off || output.current_mode().is_none() || state.output_off.contains(output);
+            for layer in layer_map_for_output(output)
+                .layers()
+                .filter(|layer| layer.layer() == Layer::Background)
+            {
+                let surface = layer.wl_surface();
+                let mapped = with_renderer_surface_state(surface, |state| state.buffer().is_some())
+                    .unwrap_or(false);
+                let covered = state
+                    .by_output
+                    .get(output)
+                    .is_some_and(|entry| entry.covered.contains(surface));
+                let reason = output_reason(
+                    locked,
+                    blanked,
+                    off,
+                    parked,
+                    mapped,
+                    world::comp::panels::concealed(surface),
+                    covered,
+                );
+                next.entry(surface.clone())
+                    .and_modify(|other: &mut Reason| *other = (*other).max(reason))
+                    .or_insert(reason);
+            }
+        }
+        for old in state.previous.drain() {
+            if old.is_alive() && !next.contains_key(&old) {
+                publish(lp, &old, Reason::Unmapped);
+            }
+        }
+        for (surface, reason) in next {
+            publish(lp, &surface, reason);
+            state.previous.insert(surface);
+        }
+    });
+}
+
+fn output_reason(
+    locked: bool,
+    blanked: bool,
+    off: bool,
+    parked: bool,
+    mapped: bool,
+    concealed: bool,
+    covered: bool,
+) -> Reason {
+    if locked {
+        Reason::Locked
+    } else if blanked {
+        Reason::Blanked
+    } else if off {
+        Reason::OutputOff
+    } else if parked {
+        Reason::Parked
+    } else if !mapped {
+        Reason::Unmapped
+    } else if concealed {
+        Reason::Concealed
+    } else if covered {
+        Reason::Covered
+    } else {
+        Reason::Exposed
+    }
+}
+
+fn publish(lp: &mut Loop, surface: &WlSurface, reason: Reason) {
+    if wire::set(surface, LayerVisibility::new(reason))
+        && let Some(id) = lp
+            .inner
+            .comp
+            .registry
+            .id_for_handle(&SurfaceHandle::wl(surface))
+    {
+        lp.inner.comp.layer_visibility_changed(id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smithay::backend::renderer::element::{Id, Kind, solid::SolidColorRenderElement};
+    use smithay::backend::renderer::gles::GlesRenderer;
+    use smithay::backend::renderer::utils::CommitCounter;
+
+    fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    fn cover(geometry: Rect, alpha: f32) -> SceneElement<GlesRenderer> {
+        SceneElement::Sentinel(SolidColorRenderElement::new(
+            Id::new(),
+            geometry,
+            CommitCounter::default(),
+            [0.0, 0.0, 0.0, alpha],
+            Kind::Unspecified,
+        ))
+    }
+
+    #[test]
+    fn an_opaque_fullscreen_cover_hides_until_it_moves_or_unmaps() {
+        let output = rect(0, 0, 200, 100);
+        let hidden = |elements: &[SceneElement<GlesRenderer>]| {
+            fully_covered([output], &opaque_pixels(elements, Scale::from(1.0), output))
+        };
+        assert!(hidden(&[cover(output, 1.0)]));
+        assert!(!hidden(&[cover(rect(1, 0, 200, 100), 1.0)]));
+        assert!(!hidden(&[]));
+        assert!(!hidden(&[cover(output, 0.99)]));
+        assert!(hidden(&[
+            cover(rect(0, 0, 100, 100), 1.0),
+            cover(rect(100, 0, 100, 100), 1.0)
+        ]));
+    }
+
+    #[test]
+    fn display_and_lock_reasons_hide_and_restore_without_new_pixels() {
+        let state = |locked, blanked, off, parked| {
+            LayerVisibility::new(output_reason(
+                locked, blanked, off, parked, true, false, false,
+            ))
+        };
+        let exposed = state(false, false, false, false);
+        for (hidden, reason) in [
+            (state(true, false, false, false), Reason::Locked),
+            (state(false, true, false, false), Reason::Blanked),
+            (state(false, false, true, false), Reason::OutputOff),
+            (state(false, false, false, true), Reason::Parked),
+        ] {
+            assert_eq!(
+                [exposed.visible, hidden.visible, exposed.visible],
+                [true, false, true]
+            );
+            assert_eq!(hidden.reason, reason);
+        }
+    }
+
+    #[test]
+    fn a_surface_visible_on_either_output_is_visible_overall() {
+        let reason = |covered| output_reason(false, false, false, false, true, false, covered);
+        for outputs in [[true, false], [false, true]] {
+            assert_eq!(outputs.into_iter().map(reason).max(), Some(Reason::Exposed));
+        }
+        assert_eq!(
+            [true, true].into_iter().map(reason).max(),
+            Some(Reason::Covered)
+        );
+    }
+}

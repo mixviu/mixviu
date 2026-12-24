@@ -341,8 +341,11 @@ pub fn frames_parked(state: &Loop) -> bool {
     if matches!(state.inner.status_session, StatusSession::Paused) {
         return !headless::wire::available();
     }
+    display_off(state) || NO_OUTPUT_PARKED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn display_off(state: &Loop) -> bool {
     *state.inner.kernel.get(&drivers::lid::base::DISPLAY_OFF)
-        || NO_OUTPUT_PARKED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Set by [`execute`]'s no-output gate, cleared by the first frame past it.

@@ -11,6 +11,7 @@ pub mod color_management {
     pub use crate::wire::color::*;
 }
 
+pub mod background_visibility;
 pub mod clipboard;
 pub mod color;
 pub mod colorsurf;
@@ -102,6 +103,7 @@ impl<A: WireTrait + 'static> Wire<A> {
         // feature at all. A client binds whichever it knows; both land in the
         // same store, so the placeholder path cannot tell them apart.
         crate::wire::session::create_legacy_global::<Dispatch>(display_handle);
+        background_visibility::create_global(display_handle);
         Self {
             state: dispatch,
             inner,

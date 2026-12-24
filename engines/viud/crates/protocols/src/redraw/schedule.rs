@@ -63,6 +63,7 @@ pub struct Schedule {
     epoch: u64,
     capture_revision: u64,
     pipes: Vec<Pipe>,
+    coverage_revision: u64,
     ping: Option<Ping>,
     ledger: FrameLedger,
     deadlines: Vec<Deadline>,
@@ -82,6 +83,7 @@ impl Schedule {
         Self {
             epoch: 1,
             capture_revision: 1,
+            coverage_revision: 1,
             pipes: Vec::new(),
             ping: None,
             ledger: FrameLedger::new(monotonic_us()),
@@ -212,6 +214,11 @@ impl Schedule {
     pub fn capture_request_revision(&self) -> u64 {
         self.capture_revision
     }
+    /// Requests that can change what covers a background. Cursor-only and
+    /// background-only continuations cannot affect coverage.
+    pub fn coverage_revision(&self) -> u64 {
+        self.coverage_revision
+    }
     /// Changed submitted scenes on this output. A sibling's empty render and
     /// capture-only redraws do not invalidate an idle recording.
     pub fn capture_revision(&self, key: &str) -> u64 {
@@ -239,9 +246,12 @@ impl Schedule {
                 | RedrawReason::Rearm
         )
     }
-    fn changed_for_capture(&mut self, reason: RedrawReason) {
+    fn note_scene_change(&mut self, reason: RedrawReason) {
         if Self::scene_reason(reason) {
             self.capture_revision = self.capture_revision.wrapping_add(1);
+            if !matches!(reason, RedrawReason::Background | RedrawReason::Cursor) {
+                self.coverage_revision = self.coverage_revision.wrapping_add(1);
+            }
         }
     }
 
@@ -260,7 +270,7 @@ impl Schedule {
     /// it now; the rest are in flight and their own vblank renders them. (No pipes
     /// known yet — boot — wakes too: the first render is what creates them.)
     pub fn request_for(&mut self, reason: RedrawReason) {
-        self.changed_for_capture(reason);
+        self.note_scene_change(reason);
         self.ledger.note_request(reason, RequestKind::Wake);
         self.epoch = self.epoch.wrapping_add(1);
         if self.pipes.is_empty() || self.pipes.iter().any(|p| !p.in_flight && !p.deferred) {
@@ -280,7 +290,7 @@ impl Schedule {
     /// and for continuation sources called from INSIDE a render (the parallax),
     /// whose pipe's vblank finds the epoch.
     pub fn request_silent_for(&mut self, reason: RedrawReason) {
-        self.changed_for_capture(reason);
+        self.note_scene_change(reason);
         self.ledger.note_request(reason, RequestKind::Silent);
         self.epoch = self.epoch.wrapping_add(1);
     }
@@ -290,7 +300,7 @@ impl Schedule {
     /// epoch move there would leave idle siblings behind with nothing to wake
     /// them.
     pub fn request_pipe_silent(&mut self, key: &str, reason: RedrawReason) {
-        self.changed_for_capture(reason);
+        self.note_scene_change(reason);
         self.ledger
             .note_pipe_request(key, reason, RequestKind::Silent);
         let epoch = self.epoch;
@@ -302,7 +312,7 @@ impl Schedule {
     /// A request that wakes unconditionally — rescues and re-arms, where an idle
     /// cycle must restart whatever the bookkeeping says.
     pub fn force_for(&mut self, reason: RedrawReason) {
-        self.changed_for_capture(reason);
+        self.note_scene_change(reason);
         self.ledger.note_request(reason, RequestKind::Force);
         self.epoch = self.epoch.wrapping_add(1);
         self.wake();
