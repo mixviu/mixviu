@@ -26,10 +26,11 @@
 //! [`is_open`] can hold back global shortcuts while a menu has the keyboard.
 
 use crate::chrome::Chrome;
+use crate::field;
 use egui::emath::GuiRounding;
 use egui::{
     Area, Color32, Context, Frame, Id, Key, Modifiers, Order, PointerButton, Pos2, Rect, Role,
-    ScrollArea, Sense, Stroke, TextEdit, Ui, UiKind, Vec2, WidgetInfo, pos2, text::Galley, vec2,
+    ScrollArea, Sense, Stroke, Ui, UiKind, Vec2, WidgetInfo, pos2, text::Galley, vec2,
 };
 use std::{borrow::Cow, sync::Arc};
 
@@ -2179,13 +2180,18 @@ fn render_picked(
             };
             // The search menu's field and its separator band sit above the rows.
             let header = searching(&st).filter(|_| level == search_level);
-            // The field, the separator and their item spacing come to about
-            // one row and a separator band; the no-matches line is a row.
+            // Estimate the first frame with the popup's style. Each item,
+            // including the optional no-matches row, advances by one gap.
             let header_height = header.map_or(0.0, |_| {
-                let empty = entries.is_empty() && !st.query.trim().is_empty();
-                metrics.menu_row_height * if empty { 2.0 } else { 1.0 }
-                    + metrics.menu_separator_height
-                    + 6.0
+                let style = ctx.global_style();
+                let gap = style.spacing.item_spacing.y;
+                let body = egui::TextStyle::Body.resolve(&style);
+                let field = field::text_height(body.size, 1).max(style.spacing.interact_size.y);
+                let mut height = field + gap + 6.0 + gap; // egui's 6 pt separator
+                if entries.is_empty() && !st.query.trim().is_empty() {
+                    height += metrics.menu_row_height + gap;
+                }
+                height
             });
             let gutter = if layout.size.y + header_height + margin.sum().y > room {
                 ui.spacing().scroll.allocated_width()
@@ -2748,10 +2754,8 @@ fn paint_scroll_arrow(ui: &Ui, chrome: &Chrome, strip: Rect, up: bool, enabled: 
     ));
 }
 
-/// The search menu's field (§3.5): egui's single-line field, 220 wide, in
-/// egui's menu style (so no resting border), then egui's separator, then
-/// the weak "no matches" line when a query found nothing. Measured: the
-/// field spans 35 to 52.5 pt under a 32 pt bar and the rule sits at 62.
+/// The shared single-line field (§3.5) spans the menu rows with a minimum
+/// search width. A separator and optional "no matches" line follow it.
 fn search_header(
     ui: &mut Ui,
     chrome: &Chrome,
@@ -2761,16 +2765,12 @@ fn search_header(
     empty: bool,
 ) {
     let m = &chrome.metrics;
-    ui.scope(|ui| {
-        egui::containers::menu::menu_style(ui.style_mut());
-        let field = TextEdit::singleline(query)
-            .id(state_id(ui.ctx()).with("search"))
-            .hint_text(search.hint.as_str())
-            .desired_width(width.max(chrome.style.menu_search_width as f32));
-        if ui.add(field).changed() {
-            ui.ctx().request_repaint();
-        }
-    });
+    let field_width = width.max(chrome.style.menu_search_width as f32);
+    let id = state_id(ui.ctx()).with("search");
+    let field = field::text_edit(query, &search.hint, field_width).id(id);
+    if ui.add(field).changed() {
+        ui.ctx().request_repaint();
+    }
     ui.separator();
     if empty && !query.trim().is_empty() {
         let (row, response) =
