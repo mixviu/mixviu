@@ -99,7 +99,7 @@ $ICON_THEME = ""
 $LAUNCH_WAIT_S = 30
 $models = {LAUNCHER_ICON_SIZE:24}
 $LAUNCH = {term:{app:"mix.term"}, files:{app:"mix.dopus"}}
-$state = {waiting:{}, opened:{}, arrivals:0, tasks:0, icon_asks:0, themed:{"start-here-kde":""}, icon_due:true, icon_owed:3}
+$state = {waiting:{}, arrivals:0, tasks:0, icon_asks:0, themed:{"start-here-kde":""}, icon_due:true, icon_owed:3}
 $bus = {rc:10, calls:[], reply:nil, during:nil, path:"/a.svg"}
 fn answer($c, $a)
   $bus.calls = push($bus.calls, $c .. " " .. ($a.id ?? $a.name))
@@ -111,7 +111,8 @@ fn answer($c, $a)
     elif $what == "click" then
       $was = $bus.reply
       $bus.reply = nil
-      launch("term")
+      $bus.joined = launch("term")
+      waiting({headers:{}})
       $bus.reply = $was
     elif $what == "newer icon" then
       renew_icons()
@@ -165,7 +166,8 @@ $bus.reply = $gone
 $bus.during = "arrival"
 $before = $state.tasks
 launch("files")
-check($state.tasks == $before + 1 and has_key($state.waiting, "files"), "an arrival during the call is not lost")
+-- Its own try finds the call still out, so the refusal brings another.
+check($state.tasks == $before + 2 and has_key($state.waiting, "files"), "an arrival during the call is not lost")
 -- apps registers, and a second click comes before the notice does: one app.
 $state.waiting = {}
 launch("term")
@@ -185,11 +187,21 @@ $bus.during = "click"
 waiting($task)
 waiting($task)
 check(deep_eq($bus.calls, ["apps.launch mix.term"]) and len(keys($state.waiting)) == 0, "a click during the retry")
--- A later click opens it while the first refusal is on its way.
+-- apps registers and a second click comes while the first refusal is on its way:
+-- the second joins the first, and the arrival opens one app.
 $bus.reply = $gone
 $bus.calls = []
 $bus.during = "click"
-check(launch("term").value.opened == true and len(keys($state.waiting)) == 0, "nothing is left to open")
+check(launch("term").value.waiting == "apps" and $bus.joined.value.waiting == "apps", "both clicks wait")
+$bus.reply = nil
+apps_here()
+waiting($task)
+waiting($task)
+check(deep_eq($bus.calls, ["apps.launch mix.term", "apps.launch mix.term"]) and len(keys($state.waiting)) == 0, "one refusal, one app")
+-- A click after the wait ran out is a new one, and its failure is reported.
+$state.waiting = {term:{since:monotonic() - 31, asking:false}}
+$bus.reply = ""
+check(not launch("term").ok and len(keys($state.waiting)) == 0, "an old wait does not hide a new failure")
 -- Any other failure may have opened the app already, so it is reported.
 $state.waiting = {}
 for $reply in ["Service \'apps\' disconnected", "", {error_code:"UNKNOWN_APP"}]
@@ -218,9 +230,26 @@ $bus.during = "newer icon"
 check(launcher_themed()["start-here-kde"] == "/newer.svg", "the newest ask wins")
 -- The reply apps.icon gives for an icon the theme does not have.
 $bus.rc = 14
-$bus.reply = {error:"not_found"}
+$bus.reply = "not_found"
 renew_icons()
 check(launcher_themed()["start-here-kde"] == "" and $state.icon_owed == 0, "an icon apps no longer has goes away")
+')
+  run_argv_must([env("MIX_TEST_MIX_EXE", "mix"), $probe], {timeout:4})
+  -- The clock is read after the icon answer, so a newer setting shows.
+  $build = "fn build_model()" .. before(after($source, "fn build_model()"), "\nfn push_model()")
+  write_file($probe, '$state = {clock:{h24:false}, bus_activity:{}}
+$LAUNCH = {term:{}, files:{}, shot:{}, settings:{}}
+$p = {clock_text:fn($n,$h) = $h ? "24" : "12"}
+$models = {topbar_apps:fn($x) = $x, topbar_bus_activity:fn($x) = $x}
+fn launcher_themed()
+  $state.clock = {h24:true}
+  return {}
+end
+fn button($a,$b,$c) = {}
+fn power_model($a,$b,$c) = {}
+fn popup_selection($m) = $m
+' .. $build .. '
+if build_model().clock.time != "24" then raise("TEST","the clock is older than the icon answer") end
 ')
   run_argv_must([env("MIX_TEST_MIX_EXE", "mix"), $probe], {timeout:4})
   -- A slow minute retry of the clock setting does not undo a newer read.
