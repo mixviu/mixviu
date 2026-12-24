@@ -116,6 +116,7 @@ impl Broker {
                 .env("MIX_NODED_URL", self.url())
                 .env("MIX_NODE_CONFIG", self.root.join("etc/node.conf.mix"))
                 .env("RUST_LOG", "settingsd=debug")
+                .env("NO_COLOR", "1")
                 .env("MIX_BROKER_ACCOUNT", broker_account())
                 .stdout(Stdio::from(log.try_clone().unwrap()))
                 .stderr(Stdio::from(log))
@@ -1494,7 +1495,8 @@ fn real_apply_requests_obey_the_64_kib_lane_and_refusals_preserve_the_store() {
         // enough that the extra verified mesh headers cross the lane limit.
         let padding = 65536 - remote15 + 24;
         assert!(mirror15 + padding + 8 < 65536, "mesh headers must be larger");
-        let padded = body15 + &" ".repeat(padding);
+        let mut padded = body15;
+        padded.insert_str(1, &" ".repeat(padding));
         let relayed = tokio::time::timeout(Duration::from_secs(3), apply_wire(&b, padded)).await.unwrap();
         assert_eq!(relayed, busy);
         let after = ready(&a, "settingsd", "settings.status", json!({"binding":binding})).await;

@@ -12,8 +12,8 @@ use crate::authority::{Authority, Role};
 use crate::mirroring::{self, AttachRequest, Attached, Mode, NOTICE_REVISION, Notice, RevisionPush};
 use crate::store::Store;
 use bus::native_client::{ConnState, IncomingCommand, SupervisedClient};
-use bus::native_session::Caller;
-use bus::{BoundedDeliveryEvent, CommandManifestEntry, RemoteKind, SupervisedDelivery};
+use bus::native_session::{Caller, RemoteKind};
+use bus::{BoundedDeliveryEvent, CommandManifestEntry, SupervisedDelivery};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use settings::*;
@@ -40,6 +40,7 @@ pub const MIRROR_ATTACH: &str = "settings.mirror.attach";
 pub const MIRROR_REVISION: &str = "settings.mirror.revision";
 /// The writes a mirror forwards to its authority.
 const WRITES: [&str; 3] = ["settings.validate", "settings.apply", "settings.reset"];
+const NOTICE_CAPABILITY: &str = "settings-notices";
 // A push carries a full sealed cache plus binding and per-topic revision metadata.
 const MAX_REVISION_PUSH_BYTES: usize = crate::store::MAX_STORE_BYTES as usize + 64 * 1024;
 
@@ -499,7 +500,7 @@ impl Ctx {
             let (rc, answer, error, reached) = match reply {
                 // An answered request may be refused by the authority or its
                 // receive supervisor. Preserve the rc and body in either case.
-                Ok((rc, answer, error)) if rc == 0 || (!answer.is_empty() && !answer.starts_with("Mesh bridge error:")) => (rc, answer, error, true),
+                Ok((rc, answer, error)) if !route_failed(rc, error.as_deref()) => (rc, answer, error, true),
                 other => {
                     tracing::warn!(node, reply=?other, "write not forwarded; authority unreachable");
                     (10, mirroring::unreachable(&node).to_string(), None, false)
@@ -529,6 +530,14 @@ impl Ctx {
             let _ = events.send(Event::Forwarded { reached });
         });
     }
+}
+
+fn route_failed(rc: u8, error: Option<&str>) -> bool {
+    rc >= 10 && error.is_some_and(|error| {
+        error.starts_with("Mesh bridge error:")
+            || (error.starts_with("Service '")
+                && (error.ends_with("' not found") || error.ends_with("' disconnected")))
+    })
 }
 
 /// The push of `authority`'s current record to a mirror that holds `since`.
@@ -564,6 +573,7 @@ async fn attach(
     ctx: &mut Ctx,
     sender: mirroring::Sender<'_>,
     body: &str,
+    notice_capability: bool,
 ) -> Result<Value, Value> {
     if !matches!(authority.role, Role::Authority(_)) {
         return Err(json!({"status":"wrong_role","role":"mirror"}));
@@ -584,13 +594,14 @@ async fn attach(
         .ok_or_else(|| json!({"status":"not_ready","message":"Broker node not known yet"}))?;
     let push = push_of(authority, &own, Some(request.revision), true)
         .map_err(|e| json!({"status":"storage_failed","message":e.to_string()}))?;
-    let mode = if request.notices { Mode::Notice } else { Mode::Full };
+    let notices = request.notices || notice_capability;
+    let mode = if notices { Mode::Notice } else { Mode::Full };
     let revision = authority.accepted.revision;
     if !ctx.mirrors.attach(&request.node, revision, mode) {
         return Err(json!({"status":"mirror_limit","maximum":mirroring::MAX_MIRRORS}));
     }
     let mut reply = json!({"status":"attached","revision":revision,"push":push});
-    if request.notices {
+    if notices {
         reply["notices"] = json!(true);
     }
     Ok(reply)
@@ -607,9 +618,10 @@ async fn pull(
     to: &str,
     mut request: AttachRequest,
 ) -> anyhow::Result<AttachAnswer> {
+    let mut headers = BTreeMap::new();
     loop {
         let (rc, body, error) = client.call_with_headers_raw_within(
-            to, MIRROR_ATTACH, &BTreeMap::new(), &serde_json::to_string(&request)?,
+            to, MIRROR_ATTACH, &headers, &serde_json::to_string(&request)?,
             mirroring::PUSH_TIMEOUT,
         ).await?;
         if rc == 0 {
@@ -621,6 +633,9 @@ async fn pull(
                 && value["message"].as_str().is_some_and(|message| message.starts_with("unknown field `notices`,"))
         }) {
             request.notices = false;
+            // A v1 authority ignores the header. A replacement v2 authority
+            // receiving this retry still learns to send notices.
+            headers.insert(NOTICE_CAPABILITY.into(), "true".into());
         } else {
             anyhow::bail!("attach refused (rc {rc}): {body} {error:?}");
         }
@@ -1213,7 +1228,8 @@ async fn handle(
         Role::Authority(_) => None,
     };
     let reply = match name {
-        MIRROR_ATTACH => attach(&authority, ctx, sender, &command.body).await,
+        MIRROR_ATTACH => attach(&authority, ctx, sender, &command.body,
+            command.header(NOTICE_CAPABILITY) == Some("true")).await,
         MIRROR_REVISION => match mirror_of.as_deref() {
             None => Err(json!({"status":"wrong_role","role":"authority"})),
             // Only the configured authority's settingsd, as the broker
@@ -1243,7 +1259,7 @@ async fn handle(
                             Ok(json!({"status":"detached"}))
                         }
                     }
-                    Ok(push) if push.cache.is_none() && command.header(NOTICE_REVISION).is_some() => {
+                    Ok(push) if push.cache.is_none() => {
                         match command.header(NOTICE_REVISION).and_then(Notice::parse) {
                             Some(notice) => {
                                 ctx.notice(&mut authority, notice).await;
@@ -1262,7 +1278,7 @@ async fn handle(
                                     cache,
                                 )
                             }
-                            None => mirroring::Confirmation::Refused("no record".into()),
+                            None => unreachable!("cache-free notices were handled above"),
                         };
                         match confirmed {
                             mirroring::Confirmation::Holds => {
