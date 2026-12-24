@@ -34,7 +34,8 @@ try
   -- refreshed at most once a second, still lists it. Publish that stale list, so
   -- the case does not depend on where in the second the stop fell. The batch
   -- must wait for the new settingsd, not give up on the old one.
-  -- The caller kills this test at 10 s: fail before that, by name.
+  -- The caller kills this test at 30 s; all the limits here add up to less, so
+  -- a failure has a name. A pass takes about a second.
   $deadline=monotonic()+4
   $settings=[$mix,"--serve",$root.."/engines/viud/tests/fixtures/startup_ports.mix","--name","settingsd"]
   $again=$tmp.."/again"
@@ -51,11 +52,12 @@ try
   -- The script takes its messages in order. It answers the first ping once it
   -- has subscribed, and the second only after it has read the stale list, so
   -- noded putting the true list back in between changes nothing. A script that
-  -- trusts the stale list gives up instead of answering.
-  send apps-startup startup.ping timeout=1
+  -- trusts the stale list gives up instead of answering. The script may be in a
+  -- read with a 5 s limit, so the pings allow 6.
+  send apps-startup startup.ping timeout=6
   $ready=$reply==nil ? "no answer" : $reply.error_code
   $sent=publish("world.noded",$stale,{retain:true,command:"noded"})
-  send apps-startup startup.ping timeout=1
+  send apps-startup startup.ping timeout=6
   $read=$reply==nil ? "no answer" : $reply.error_code
   if $ready!="UNKNOWN_COMMAND" or $sent!=0 or $read!="UNKNOWN_COMMAND" or not process_alive($run) or read_file($tmp.."/calls")!="" then raise("STARTUP_TEST","a stale service list must launch nothing and not end the run: "..$ready.." "..$sent.." "..$read.." "..read_file($tmp.."/restart.log")) end
   $pids[2]=spawn($settings,{env:$client,stdout:{file:$tmp.."/settingsd-2.log"},stderr:"stdout"})
