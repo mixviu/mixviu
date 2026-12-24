@@ -87,6 +87,8 @@ struct State {
     wheel: Vec2,
     ime: ime::Composition,
     was_focused: bool,
+    /// Escape was the last key: Tab leaves the editor instead of indenting.
+    escaped: bool,
     last_report: Option<LayoutReport>,
     ck: Checkpoints,
     rows: Rows,
@@ -435,16 +437,29 @@ impl Pane<'_, '_> {
             r.request_focus();
         }
         let focused = r.has_focus();
+        // Escape keeps the keyboard here. It does let the next Tab out, so
+        // that the keyboard alone can leave the editor.
+        let last = self.ui.input(|i| {
+            i.events.iter().rev().find_map(|event| match event {
+                egui::Event::Key {
+                    key, pressed: true, ..
+                } => Some(*key == egui::Key::Escape),
+                egui::Event::PointerButton { pressed: true, .. } => Some(false),
+                _ => None,
+            })
+        });
+        self.st.escaped = focused && !self.st.ime.active() && last.unwrap_or(self.st.escaped);
         if focused {
             let id = r.id;
+            let tab = !self.st.escaped;
             self.ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
                     id,
                     EventFilter {
-                        tab: true,
+                        tab,
                         horizontal_arrows: true,
                         vertical_arrows: true,
-                        escape: false,
+                        escape: true,
                     },
                 )
             });

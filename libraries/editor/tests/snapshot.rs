@@ -294,6 +294,52 @@ fn typing_selection_and_undo_through_input_events() {
     assert_eq!(h.state().doc.selection().head, 0);
 }
 
+#[test]
+fn escape_keeps_the_keyboard_and_lets_the_next_tab_leave() {
+    let theme = theme(Scheme::Ocean, Mode::Dark);
+    let app = App {
+        doc: Document::new("one", "text").unwrap(),
+        palette: Palette::from_theme(&theme),
+        view: View {
+            label: Some("Document".into()),
+            ..View::default()
+        },
+    };
+    let mut h = Harness::builder()
+        .with_context_setup(move |ctx| {
+            toolkit::install(ctx, &theme);
+        })
+        .with_size(egui::vec2(480.0, 200.0))
+        .build_ui_state(
+            |ui, app: &mut App| {
+                let _ = ui.button("Other");
+                app.doc.show(ui, &app.palette, &app.view);
+            },
+            app,
+        );
+    h.run();
+    click(&mut h, pos2(300.0, 150.0));
+    let focused = |h: &Harness<'_, App>| h.ctx.memory(|m| m.focused());
+    let editor = focused(&h).expect("a click gives the editor the keyboard");
+
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    text(&mut h, "s");
+    assert_eq!(h.state().doc.contents(), "ones", "typing goes on");
+
+    // With another key in between, Tab indents as before.
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    key(&mut h, Key::Home, Modifiers::NONE);
+    key(&mut h, Key::Tab, Modifiers::NONE);
+    assert_eq!(focused(&h), Some(editor));
+    let indented = h.state().doc.contents();
+    assert_ne!(indented, "ones");
+
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    key(&mut h, Key::Tab, Modifiers::NONE);
+    assert_ne!(focused(&h), Some(editor), "Tab after Escape leaves");
+    assert_eq!(h.state().doc.contents(), indented, "and does not indent");
+}
+
 /// A press and its release delivered in one frame still place the caret.
 #[test]
 fn a_click_within_one_frame_places_the_caret() {
