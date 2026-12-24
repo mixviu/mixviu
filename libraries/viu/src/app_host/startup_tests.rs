@@ -36,7 +36,9 @@ fn hosted_app_reports_launch_in_ui_stats() {
             .unwrap()
             .body
     };
-    assert_eq!(stats()["launch"]["frames"], json!([]));
+    let before = stats();
+    assert_eq!(before["available"], false);
+    assert_eq!(before["launch"]["frames"], json!([]));
     let adapter = wgpu::AdapterInfo::new(wgpu::DeviceType::Cpu, wgpu::Backend::Vulkan);
     for frame in 1..=4 {
         let frame_start = Instant::now();
@@ -81,24 +83,9 @@ fn hosted_app_reports_launch_in_ui_stats() {
 
 #[test]
 fn startup_theme_is_installed_once_with_or_without_the_creator() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
     for (creator, changed) in [(false, false), (true, false), (true, true)] {
-        let mut bundle = Bundle::load(&root, &[]).unwrap();
-        bundle.manifest.bus = false;
-        assert!(bundle.manifest.frame.is_some());
-        // Keep model appearance out of the test so the fallback is the only
-        // source of a theme in the host without a creator.
-        bundle.program.source = "nil".into();
         let ctx = egui::Context::default();
-        let mut host = create_with_theme(
-            bundle,
-            Arc::new(|| {}),
-            #[cfg(feature = "test-support")]
-            false,
-            Some(toolkit::Theme::embedded()),
-            None,
-        );
-        host.session = None;
+        let mut host = startup_host();
         if creator {
             crate::appearance::install_theme(&ctx, &host.file_theme).unwrap();
         }
@@ -121,4 +108,57 @@ fn startup_theme_is_installed_once_with_or_without_the_creator() {
         host.pump(&ctx);
         assert!(Arc::ptr_eq(&first, &crate::appearance::roles(&ctx)));
     }
+}
+
+#[test]
+fn first_pump_retries_incomplete_creator_fonts_without_reinstalling_theme() {
+    use toolkit::fonts::{self, optional};
+
+    let source = optional::directory();
+    let dir = tempfile::tempdir().unwrap();
+    let (last, rest) = optional::FILES.split_last().unwrap();
+    for file in rest {
+        std::fs::copy(source.join(file), dir.path().join(file)).unwrap();
+    }
+    let ctx = egui::Context::default();
+    fonts::set_optional_directory(&ctx, dir.path().to_owned());
+    let mut host = startup_host();
+    crate::appearance::install_theme(&ctx, &host.file_theme).unwrap();
+    let roles = crate::appearance::roles(&ctx);
+    let assert_optional_faces = |expected| {
+        ctx.run_ui(Default::default(), |ui| {
+            ui.ctx().fonts(|fonts| {
+                let definitions = fonts.definitions();
+                for &file in optional::FILES {
+                    assert_eq!(definitions.font_data.contains_key(file), expected, "{file}");
+                }
+            });
+        })
+        .drop_without_applying_deltas();
+    };
+    assert_optional_faces(false);
+
+    std::fs::copy(source.join(last), dir.path().join(last)).unwrap();
+    host.pump(&ctx);
+    assert_optional_faces(true);
+    assert!(Arc::ptr_eq(&roles, &crate::appearance::roles(&ctx)));
+}
+
+fn startup_host() -> Host {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
+    let mut bundle = Bundle::load(&root, &[]).unwrap();
+    bundle.manifest.bus = false;
+    assert!(bundle.manifest.frame.is_some());
+    // Keep model and session appearance out of the startup install tests.
+    bundle.program.source = "nil".into();
+    let mut host = create_with_theme(
+        bundle,
+        Arc::new(|| {}),
+        #[cfg(feature = "test-support")]
+        false,
+        Some(toolkit::Theme::embedded()),
+        None,
+    );
+    host.session = None;
+    host
 }

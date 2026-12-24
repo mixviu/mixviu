@@ -907,8 +907,10 @@ impl Host {
         layout::Query::expire(&mut self.layout_queries);
         // A refused first model must still have the accepted file/session
         // surface, fonts and captions, including transparent native windows.
-        if self.framed && !self.startup_theme_installed {
-            if !crate::appearance::theme_installed(ctx, &self.file_theme) {
+        if !self.startup_theme_installed {
+            if crate::appearance::theme_installed(ctx, &self.file_theme) {
+                toolkit::fonts::retry_optional(ctx, &self.file_theme);
+            } else if self.framed {
                 let _ = crate::appearance::install_theme(ctx, &self.file_theme);
             }
             self.startup_theme_installed = true;

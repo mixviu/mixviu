@@ -18,31 +18,39 @@ pub fn directory() -> PathBuf {
     }
 }
 
-type FontSet = Vec<Arc<FontData>>;
+type FontSet = Arc<[Arc<FontData>]>;
 static FONTS: Mutex<BTreeMap<PathBuf, FontSet>> = Mutex::new(BTreeMap::new());
 
 /// Share one complete set per bundle directory. A failed load leaves the
 /// directory uncached so the next install can retry the whole set.
 pub fn register(fonts: &mut FontDefinitions, dir: &Path) -> std::io::Result<()> {
-    let mut cache = FONTS.lock().unwrap_or_else(|error| error.into_inner());
-    let faces = match cache.entry(dir.to_owned()) {
-        Entry::Occupied(entry) => entry.into_mut(),
-        Entry::Vacant(entry) => entry.insert(
-            FILES
+    let cached = FONTS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(dir)
+        .cloned();
+    let faces = match cached {
+        Some(faces) => faces,
+        None => {
+            let loaded = FILES
                 .iter()
                 .map(|file| {
                     std::fs::read(dir.join(file)).map(|data| Arc::new(FontData::from_owned(data)))
                 })
-                .collect::<std::io::Result<FontSet>>()?,
-        ),
+                .collect::<std::io::Result<FontSet>>();
+            let mut cache = FONTS.lock().unwrap_or_else(|error| error.into_inner());
+            match cache.entry(dir.to_owned()) {
+                Entry::Occupied(entry) => Arc::clone(entry.get()),
+                Entry::Vacant(entry) => Arc::clone(entry.insert(loaded?)),
+            }
+        }
     };
-    for (file, data) in FILES.iter().zip(faces) {
+    for (file, data) in FILES.iter().zip(faces.iter()) {
         fonts.font_data.insert((*file).into(), Arc::clone(data));
         fonts
             .families
             .insert(FontFamily::Name((*file).into()), vec![(*file).into()]);
     }
-    drop(cache);
     for &(family, weight, primary) in FACES {
         let mut stack = vec![primary.into()];
         if primary != FILES[3] {

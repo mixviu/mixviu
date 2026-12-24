@@ -1244,16 +1244,18 @@ mod tests {
                     toolkit::drive::record_launch(&ctx, launch_start, [0.0; 4]);
                     ctx.data_mut(|data| {
                         data.insert_temp(
-                            egui::Id::unique(("ui.stats.v2", egui::ViewportId::ROOT)),
+                            egui::Id::unique(("ui.stats.v3", egui::ViewportId::ROOT)),
                             (
                                 7_u64,
-                                std::collections::VecDeque::from([(3.0_f64, launch_start)]),
+                                std::collections::VecDeque::from([3.0_f64]),
+                                launch_start,
                                 [321_u32, 123],
                                 1.5_f32,
                                 "fixture backend".to_owned(),
                                 "passive route".to_owned(),
                                 21.0_f64,
                                 3.0_f64,
+                                [Some((3.0_f64, launch_start)), None, None],
                             ),
                         )
                     });

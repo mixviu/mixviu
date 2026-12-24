@@ -72,6 +72,8 @@ between two reads. Subtract before/after `frames_drawn` for interval counts.
 Reads preserve the ring and counts. Viewports have separate storage.
 
 The root window of a generic `viu run` app also returns a `launch` map.
+Before the first frame, the root reply has `launch` with `frames: []` even
+while `available` is `false`.
 `bundle_read_ms`, `policy_ready_ms`, `graphics_ready_ms` and
 `host_created_ms` are elapsed milliseconds on the monotonic clock. The
 origin is the first statement in `main`, or entry to the library's `run`
