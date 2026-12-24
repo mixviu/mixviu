@@ -750,8 +750,8 @@ impl WgpuWinitRunning<'_> {
                 .iter()
                 .map(|(id, viewport)| (*id, viewport.info.clone()))
                 .collect();
-            if hidden {
-                viewports.get_mut(&viewport_id).unwrap().info.occluded = native_occlusion;
+            if hidden && let Some(viewport) = viewports.get_mut(&viewport_id) {
+                viewport.info.occluded = native_occlusion;
             }
 
             (viewport_ui_cb, raw_input, is_visible, show_ui)
