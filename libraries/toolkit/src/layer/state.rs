@@ -903,7 +903,8 @@ fn opaque_bands(shapes: &[egui::epaint::ClippedShape], bounds: egui::Rect) -> bo
         let egui::Shape::Rect(rect) = &item.shape else {
             continue;
         };
-        if rect.fill.a() != 255
+        if item.transform_after_tessellation != egui::emath::TSTransform::IDENTITY
+            || rect.fill.a() != 255
             || rect.corner_radius != egui::CornerRadius::ZERO
             || rect.brush.is_some()
             || rect.blur_width != 0.0
@@ -932,6 +933,7 @@ fn a_reserved_strip_needs_opaque_pixels_all_the_way_to_the_edge() {
     use egui::{Color32, Rect, Shape, epaint::ClippedShape, pos2};
     let bounds = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 52.0));
     let band = |y, end, alpha, radius: u8| ClippedShape {
+        transform_after_tessellation: egui::emath::TSTransform::IDENTITY,
         clip_rect: bounds,
         shape: Shape::rect_filled(
             Rect::from_min_max(pos2(0.0, y), pos2(100.0, end)),
@@ -947,6 +949,9 @@ fn a_reserved_strip_needs_opaque_pixels_all_the_way_to_the_edge() {
     let mut clipped = band(1.0, 52.0, 255, 0);
     clipped.clip_rect.max.x -= 1.0;
     assert!(!covered(clipped));
+    let mut shifted = band(1.0, 52.0, 255, 0);
+    shifted.transform_after_tessellation.translation.x = 1.0;
+    assert!(!covered(shifted));
 }
 
 /// Only deltas are queued momentum. A pending Cancel must never cancel itself.
