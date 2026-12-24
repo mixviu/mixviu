@@ -86,20 +86,15 @@ fn fold_cases($props, $fetch, $read)
   $seen.during = fn() = overtake()
   check($fetch() and deep_eq(titles(), ["One", "Newer"]), "a change that overtakes the lists is kept")
   check($state.comp_reads == 0 and len($state.comp_log) == 0, "the log is dropped after the read")
-  -- A gap while the lists are on their way: those lists do not count.
-  $seen.calls = []
-  $seen.during = fn() = lose_once()
-  check($fetch() and deep_eq(titles(), ["One", "Two", "Seven"]) and not $state.windows_dirty, "a gap during a read lists again")
-  check(len(filter($seen.calls, fn($c) = $c == "comp.windows.list")) == 2, "one gap costs one more list")
-  $seen.calls = []
-  $seen.losses = 2
-  $seen.during = fn() = lose_some()
-  check($fetch() and len(filter($seen.calls, fn($c) = $c == "comp.windows.list")) == 3, "a gap that counts twice does not fail the read")
-  $seen.listed = slice($seen.listed, 0, 3)
+  -- Window 7 opens after the lists were made and its record is lost. The read
+  -- serves its caller, but the panel must know that it is not done.
+  $seen.scheduled = 0
   $seen.during = fn() = lose()
-  $state.windows_retrying = true -- one is waiting already, so none is started here
-  check(not $fetch() and $state.windows_dirty, "gaps in every pass leave it to the retry")
-  $state.windows_retrying = false
+  check($fetch() and deep_eq(titles(), ["One", "Two"]), "a gap during a read does not fail the read")
+  check($state.windows_dirty and $seen.scheduled == 1, "a gap during a read asks for another")
+  $seen.during = nil
+  check($fetch() and deep_eq(titles(), ["One", "Two", "Seven"]) and not $state.windows_dirty, "the next read finds the lost window")
+  $seen.listed = slice($seen.listed, 0, 3)
   $seen.during = fn() = raise("LOST", "connection closed")
   try
     $read()
@@ -119,20 +114,10 @@ fn fold_cases($props, $fetch, $read)
   print("PASS panel applies compositor changes; only a start, a gap or an unknown window lists again")
 end
 
--- Window 7 opens after the lists were made, and its record is lost.
 fn lose()
+  $seen.listed = push($seen.listed, {id: 7, generation: 1, band: "normal", title: "Seven", app_id: "seven", focused: false, minimized: false, workspace: 1})
   changed("windows.s1.x", 41, {gap: "true"})
   return nil
-end
-fn lose_some()
-  if $seen.losses == 0 then return nil end
-  $seen.losses = $seen.losses - 1
-  return lose()
-end
-fn lose_once()
-  $seen.during = nil
-  $seen.listed = push($seen.listed, {id: 7, generation: 1, band: "normal", title: "Seven", app_id: "seven", focused: false, minimized: false, workspace: 1})
-  return lose()
 end
 
 fn overtake()

@@ -206,12 +206,17 @@ end
 
 -- ── service state (a start, a gap or a click reads; compositor changes
 -- are applied as they come, and the other events are hints to read) ──────
+-- Changes lost while the lists were on their way are in neither the lists nor
+-- the log. The lists still serve this caller (the compositor refuses a stale
+-- window itself), but the windows stay marked and the next redraw reads again.
 fn fetch_windows()
   $state.windows_dirty = true
+  $lost = $state.comp_lost
   try
     if read_windows() then
-      $state.windows_dirty = false
+      $state.windows_dirty = $lost != $state.comp_lost
       $state.windows_delay = 0.25
+      if $state.windows_dirty then schedule() end
       return true
     end
   catch $message
@@ -237,29 +242,21 @@ fn read_windows()
   end
   -- A change can arrive while the lists are on their way and be newer than
   -- they are. Those changes are logged and applied again on top; one that is
-  -- older than the lists is put right by its own later record. Changes lost
-  -- on the way are in no log, so lists asked for before the loss do not count.
-  -- One gap can count twice, itself and by the registry read it starts, so
-  -- the third pass is the one that outlasts it.
+  -- older than the lists is put right by its own later record.
+  $from = len($state.comp_log)
   $state.comp_reads = $state.comp_reads + 1
   try
-    for each $pass in [1, 2, 3]
-      $lost = $state.comp_lost
-      $from = len($state.comp_log)
-      $out = $r.call($COMP, "comp.windows.list", {})
-      if not $out.ok or type($out.value) != "map" or type($out.value.windows) != "list" then return false end
-      $ws = read_workspaces()
-      if $ws == nil then return false end
-      if $lost != $state.comp_lost then continue end
-      $comp = $t.comp_state($out.value.windows, $ws)
-      for each $change in slice($state.comp_log, $from)
-        $comp = $t.comp_changed($comp, $change.path, $change.new).state
-      end
-      $state.comp = $comp
-      show_comp()
-      return true
+    $out = $r.call($COMP, "comp.windows.list", {})
+    if not $out.ok or type($out.value) != "map" or type($out.value.windows) != "list" then return false end
+    $ws = read_workspaces()
+    if $ws == nil then return false end
+    $comp = $t.comp_state($out.value.windows, $ws)
+    for each $change in slice($state.comp_log, $from)
+      $comp = $t.comp_changed($comp, $change.path, $change.new).state
     end
-    return false
+    $state.comp = $comp
+    show_comp()
+    return true
   finally
     $state.comp_reads = $state.comp_reads - 1
     if $state.comp_reads == 0 then $state.comp_log = [] end
@@ -271,8 +268,9 @@ fn show_comp()
   apply_workspaces($state.comp.workspaces)
 end
 
--- Changes were lost (a gap) or belong to an earlier compositor (a restart):
--- the kept state and any lists still on their way are out of date.
+-- Changes were lost (a gap), or the service registry changed, which can hide a
+-- compositor restart: the kept state and any lists still on their way may be
+-- out of date.
 fn comp_lost()
   $state.comp_lost = $state.comp_lost + 1
   $state.windows_dirty = true
@@ -535,7 +533,7 @@ fn rebuild()
   $state.ready = $r.ensure_ready($ctx, $state.ready)
   if not $state.ready then return end
   if $state.windows_dirty and not $state.windows_retrying then
-    $state.windows_dirty = not fetch_windows()
+    fetch_windows()
   end
   resolve_icons()
   $model = status_model($m.panel(snapshot(), $state.icons, time()), $state.net, $state.vol)
@@ -705,7 +703,7 @@ fn services_changed($live)
   if contains($live, $COMP) then
     $state.windows_watch_dirty = true
     comp_lost()
-    $state.windows_dirty = not fetch_windows()
+    fetch_windows()
   end
   if contains($live, "settingsd") and not contains($previous, "settingsd") then $state.clock = $r.read_clock($state.clock) end
   -- notifyd arrived after the panel: bring the toast up now.
