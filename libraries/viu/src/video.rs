@@ -155,7 +155,12 @@ impl Timeline {
         self.changed(stream, pts, (!repeat).then(|| Arc::new(frame)))
     }
 
-    fn changed(&mut self, stream: &Stream, timestamp_ns: i64, frame: Option<Arc<Frame>>) -> Result<(), media_av1::Error> {
+    fn changed(
+        &mut self,
+        stream: &Stream,
+        timestamp_ns: i64,
+        frame: Option<Arc<Frame>>,
+    ) -> Result<(), media_av1::Error> {
         let first = *self.first.get_or_insert(timestamp_ns);
         let pts = Duration::from_nanos(timestamp_ns.saturating_sub(first).max(0) as u64);
         if pts < self.last {
@@ -200,7 +205,10 @@ impl Timeline {
 
 fn decode(path: &str, stream: &Stream) -> Result<(), Box<dyn std::error::Error>> {
     stream.ready(Duration::ZERO)?;
-    let file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
     if !file.metadata()?.is_file() {
         return Err("expected a regular file".into());
     }
@@ -247,7 +255,9 @@ fn decode(path: &str, stream: &Stream) -> Result<(), Box<dyn std::error::Error>>
                 .and_then(|ticks| ticks.checked_mul(scale as u64))
                 .map(Duration::from_nanos);
             let mut previous = time.adjacent.clone();
-            decoder.submit_changes(&packet.data, pts, &mut previous, |ts,frame| time.changed(stream,ts,frame))?;
+            decoder.submit_changes(&packet.data, pts, &mut previous, |ts, frame| {
+                time.changed(stream, ts, frame)
+            })?;
         }
         decoder.finish(&mut |f| time.picture(stream, f))?;
         time.rewind(duration, default)?;

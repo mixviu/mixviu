@@ -221,6 +221,11 @@ try
   $view=$wall_gallery.view($wall_state)
   if $view.groups[0].label!="MixViu" or $view.groups[1].label!="Yours" or $view.default!=$welcome then raise("GALLERY","Expected bundled and personal groups and welcome default") end
   $webm=path_join($personal,"clip.webm")
+  $rejected=false
+  try $wall_gallery.action($wall_state,"pick_image",$webm)
+  catch $message $rejected=contains($message,"clip.avif") end
+  if not $rejected then raise("POSTER","Picker must explain how to create a missing poster") end
+  if $wall_gallery.action($wall_state,"pick_image",$welcome).changes["wallpaper.image"]!=$welcome then raise("POSTER","Picker must select the film with its bundled poster") end
   $plan=$wall_gallery.action($wall_state,"slide",{path:$webm,checked:true})
   if not deep_eq($plan.changes["wallpaper.slideshow.images"],[$webm]) or not $wall_media.supported($webm) then raise("SLIDES","Expected a selectable WebM") end
   $wall_state.nav.page="wallpaper"

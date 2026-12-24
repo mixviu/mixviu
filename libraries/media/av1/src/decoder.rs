@@ -229,16 +229,20 @@ fn changed_frame(
         if stride < width as isize {
             return Err(Error("invalid picture stride".into()));
         }
-        Ok((width, height, (0..height).map(move |row| {
-            // SAFETY: rav1d's default allocator owns positive-stride planes
-            // with p.p dimensions. Picture stays referenced while copying.
-            unsafe {
-                std::slice::from_raw_parts(
-                    ptr.as_ptr().cast::<u8>().offset(row as isize * stride),
-                    width,
-                )
-            }
-        })))
+        Ok((
+            width,
+            height,
+            (0..height).map(move |row| {
+                // SAFETY: rav1d's default allocator owns positive-stride planes
+                // with p.p dimensions. Picture stays referenced while copying.
+                unsafe {
+                    std::slice::from_raw_parts(
+                        ptr.as_ptr().cast::<u8>().offset(row as isize * stride),
+                        width,
+                    )
+                }
+            }),
+        ))
     };
     if let Some(prev) = previous
         && (prev.width, prev.height) == (w, h)

@@ -26,7 +26,11 @@ struct Draw {
 impl Cache {
     pub fn contains(&self, frame: &Arc<Frame>) -> bool {
         let id = Arc::downgrade(frame);
-        self.0.lock().unwrap().iter().any(|p| p.uploaded.ptr_eq(&id))
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p.uploaded.ptr_eq(&id))
     }
 
     pub fn paint(&self, ui: &egui::Ui, rect: egui::Rect, fit: Fit, alpha: f32, frame: Arc<Frame>) {
