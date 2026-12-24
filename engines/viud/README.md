@@ -19,9 +19,12 @@ The default is `[]`, and the list accepts up to 64 entries. For example:
 [{app_id: "mixviu.term", workspace: 1, placement: "maximized"}, {app_id: "thunderbird", workspace: 2, placement: "maximized"}, {app_id: "firefox", workspace: "last", placement: "maximized"}]
 ```
 
-A pending `comp.window.expect` takes precedence, including one issued by
-startup session restore. Otherwise the first matching valid rule applies.
-Without either, the window joins the current workspace.
+An explicit `comp.window.expect` or launch place wins. Next comes the first
+valid matching rule, then the saved session place, then normal placement on
+the current workspace. Startup tags saved places with `remembered: true` on
+`apps.launch`'s `place` or directly on `comp.window.expect`. A rule replaces
+the saved place as a whole. A floating rule without geometry uses normal
+positioning.
 
 Each rule can set a 1-based `workspace` or `"last"`, `placement` of
 `floating` or `maximized`, `output` by name or key, floating `geometry`

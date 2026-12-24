@@ -30,6 +30,7 @@ impl Rules {
                 Err((field, reason)) => rules.skipped.push(json!({
                     "index": index, "app_id": entry.get("app_id").and_then(Value::as_str),
                     "field": field, "reason": reason,
+                    "hint": "Correct windows.rules in settingsd, for example [{\"app_id\":\"example.mail\",\"workspace\":1}].",
                 })),
             }
         }
@@ -122,6 +123,26 @@ fn parse_rule(entry: &Value) -> Result<ExpectPlacement, (String, &'static str)> 
         Err(ControlReply::Validation(SetValidationError::InvalidValue { path, range, .. })) => {
             Err((path, range))
         }
-        _ => unreachable!("validated rule fields use the launch placement parser"),
+        _ => Err(bad("entry", "invalid launch placement")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rules_query_names_the_working_call_on_refusal() {
+        for args in [json!({"path":"windows.rules"}), json!([])] {
+            let reply = parse_window_command("comp.rules.list", &args)
+                .unwrap_err()
+                .wire_json();
+            let hint = reply["hint"].as_str().unwrap();
+            assert!(hint.contains("comp.rules.list with {}"));
+        }
+        assert!(matches!(
+            parse_window_command("comp.rules.list", &json!({})),
+            Ok(WindowCommand::Op(WindowOp::ListRules))
+        ));
     }
 }

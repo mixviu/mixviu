@@ -85,7 +85,7 @@ fn target(row: &Value) -> Value {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and default mixd"]
 fn placement_window_rules() {
-    if as_session_user("placement_window_rules") {
+    if skip_or_reexec("placement_window_rules") {
         return;
     }
     let mut f = Fixture::new("window-rules", false, 0, "titlebar");
@@ -134,6 +134,8 @@ fn placement_window_rules() {
     assert_eq!(listed["skipped"][0]["index"], 0);
     assert_eq!(listed["skipped"][0]["app_id"], "example.mail");
     assert_eq!(listed["skipped"][0]["field"], "workspace");
+    let hint = listed["skipped"][0]["hint"].as_str().unwrap();
+    assert!(hint.contains("windows.rules"));
     assert_eq!(listed["skipped"].as_array().unwrap().len(), 1);
 
     // The focused launcher receives Human seat input and obtains its token
@@ -144,10 +146,15 @@ fn placement_window_rules() {
     f.pump_for(30);
     let token = f.a.launch_token();
 
+    f.bus.call(
+        COMP,
+        "comp.window.expect",
+        json!({"app_id":"example.mail","workspace":1,"remembered":true}),
+    );
     let (mut mail, row) = map(&mut f, "example.mail");
     assert_eq!(
         row["workspace"], 2,
-        "matching rule must place the first window"
+        "matching rule must override the saved place"
     );
     assert_eq!(row["placement"], "maximized", "{row}");
     assert_eq!(current(&f), 1);
@@ -159,6 +166,13 @@ fn placement_window_rules() {
         f.pump_for(20);
     }
     assert_eq!(f.human_pointer()["keyboard_focus"]["id"], row["id"]);
+    f.bus.call(
+        COMP,
+        "comp.window.expect",
+        json!({"app_id":"example.saved","workspace":1,"remembered":true}),
+    );
+    let (_saved, row) = map(&mut f, "example.saved");
+    assert_eq!(row["workspace"], 1, "saved place beats current workspace");
     let (_unmatched, row) = map(&mut f, "Example.Mail");
     assert_eq!(
         row["workspace"], 2,

@@ -193,6 +193,7 @@ $PLACE_PROPERTIES = {
   slot: {description: "Required for tiled placement only", enum: ["left", "right", "top", "bottom", "top_left", "top_right", "bottom_left", "bottom_right"]},
   geometry: {type: "object", description: "Remembered window rectangle {x, y, w, h} in logical coordinates"},
   ordinal: {type: "integer", minimum: 1, maximum: 8},
+  remembered: {type: "boolean", description: "Saved session placement yields to a matching window rule"},
   keep_above: {type: "boolean"},
   all_workspaces: {type: "boolean"}
 }

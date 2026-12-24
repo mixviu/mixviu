@@ -203,7 +203,11 @@ pub(crate) async fn run(
             );
             use settings::view::View;
             let window = settings::view::Window::of(&update.snapshot().values);
-            rules = Some(comp_model::rules::Rules::parse(&window.rules));
+            if consumer.applied().is_none_or(|old| {
+                old.values.get("windows.rules") != update.snapshot().values.get("windows.rules")
+            }) {
+                rules = Some(comp_model::rules::Rules::parse(&window.rules));
+            }
             focus_policy = Some(decor::window::FocusPolicy {
                 follows: window.focus_follows_cursor,
                 delay_ms: window.focus_delay_ms,

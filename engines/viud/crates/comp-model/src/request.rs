@@ -191,6 +191,8 @@ pub enum WindowOp {
 /// One-shot launch hint, consumed by a new toplevel before its first configure.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExpectPlacement {
+    /// A saved session place is a fallback below per-app rules.
+    pub remembered: bool,
     pub keep_above: bool,
     pub all_workspaces: bool,
     pub pid: Option<u32>,
@@ -955,7 +957,12 @@ pub fn parse_window_command(
     let empty = serde_json::Map::new();
     match command_name {
         "comp.rules.list" => {
-            args_object(args, &empty, &[])?;
+            args_object(args, &empty, &[]).map_err(|_| {
+                ControlReply::refused(
+                    "invalid_args",
+                    json!({"hint":"Call comp.rules.list with {} to read the active window rules."}),
+                )
+            })?;
             Ok(WindowCommand::Op(WindowOp::ListRules))
         }
         "comp.display.blank" => {
@@ -1002,6 +1009,7 @@ pub fn parse_window_command(
                     "ttl_ms",
                     "geometry",
                     "ordinal",
+                    "remembered",
                     "keep_above",
                     "all_workspaces",
                 ],
@@ -1062,6 +1070,7 @@ pub fn parse_window_command(
                 None
             };
             Ok(WindowCommand::Op(WindowOp::Expect(ExpectPlacement {
+                remembered: bool_arg(o, "remembered", false)?,
                 keep_above: bool_arg(o, "keep_above", false)?,
                 all_workspaces: bool_arg(o, "all_workspaces", false)?,
                 pid,

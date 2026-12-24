@@ -249,6 +249,9 @@ pub fn actions() -> serde_json::Value {
                 } else {
                     "Show this window on all workspaces of its output; omit on to toggle. A workspace move clears it. Returns both placement flags."
                 }})
+        } else if name == "comp.rules.list" {
+            json!({"type":"object","additionalProperties":false,"properties":{},
+                "description":"List active window rules and skipped entries."})
         } else if name == "comp.window.placement_menu" {
             json!({"type":"object","additionalProperties":false,"required":["id"],
                 "properties":{"id":{"type":"integer","minimum":1}},

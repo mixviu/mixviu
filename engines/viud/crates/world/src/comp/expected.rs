@@ -29,15 +29,17 @@ impl Pending {
 
     pub fn take(&mut self, pid: Option<u32>, app_id: Option<&str>) -> Option<ExpectPlacement> {
         self.0.retain(|(until, _)| *until > Instant::now());
-        let exact = self
+        let index = self
             .0
             .iter()
-            .position(|(_, s)| pid.is_some() && s.pid == pid && s.ordinal.unwrap_or(1) == 1);
-        let index = exact.or_else(|| {
-            self.0.iter().position(|(_, s)| {
-                app_id.is_some() && s.app_id.as_deref() == app_id && s.ordinal.unwrap_or(1) == 1
+            .enumerate()
+            .filter(|(_, (_, s))| {
+                s.ordinal.unwrap_or(1) == 1
+                    && ((pid.is_some() && s.pid == pid)
+                        || (app_id.is_some() && s.app_id.as_deref() == app_id))
             })
-        });
+            .min_by_key(|(_, (_, s))| (s.remembered, pid.is_none() || s.pid != pid))
+            .map(|(i, _)| i);
         for (_, s) in &mut self.0 {
             if (app_id.is_some() && s.app_id.as_deref() == app_id)
                 || (pid.is_some() && s.pid == pid)
@@ -54,6 +56,7 @@ impl Pending {
 pub struct InitialArea(pub std::sync::Mutex<Option<Rectangle<i32, Logical>>>);
 
 struct Expected;
+struct Remembered(ExpectPlacement);
 
 pub fn prepare(comp: &mut CompState, space: &Space<Window>, window: &Window, pid: Option<u32>) {
     let Some(id) = window_id(comp, window) else {
@@ -63,6 +66,12 @@ pub fn prepare(comp: &mut CompState, space: &Space<Window>, window: &Window, pid
     let Some(spec) = comp.expected.take(pid, names.app_id.as_deref()) else {
         return;
     };
+    // Keep the saved place until first map. Applying it now would leak its
+    // size or workspace into a rule which only sets other fields.
+    if spec.remembered {
+        window.user_data().insert_if_missing(|| Remembered(spec));
+        return;
+    }
     window.user_data().insert_if_missing(|| Expected);
     apply(comp, space, id, window, &spec);
 }
@@ -93,13 +102,23 @@ pub fn prepare_map(comp: &mut CompState, space: &Space<Window>, window: &Window)
         comp.expected
             .take(row.pid().and_then(|pid| pid.try_into().ok()), app)
     } else {
-        None
+        window.user_data().get::<Remembered>().map(|r| r.0.clone())
     };
-    if let Some(spec) = expected
-        .or_else(|| app.and_then(|app| comp_model::rules::matching(app, comp.workspaces.count)))
-    {
+    if let Some(spec) = initial_placement(expected, app, comp.workspaces.count) {
         apply(comp, space, id, window, &spec);
     }
+}
+
+fn initial_placement(
+    hint: Option<ExpectPlacement>,
+    app: Option<&str>,
+    count: u32,
+) -> Option<ExpectPlacement> {
+    if hint.as_ref().is_some_and(|s| !s.remembered) {
+        return hint;
+    }
+    app.and_then(|id| comp_model::rules::matching(id, count))
+        .or(hint)
 }
 
 fn window_id(comp: &CompState, window: &Window) -> Option<SurfaceId> {
@@ -188,6 +207,7 @@ mod tests {
     use super::*;
     fn spec() -> ExpectPlacement {
         ExpectPlacement {
+            remembered: false,
             keep_above: false,
             all_workspaces: false,
             pid: Some(1),
@@ -200,6 +220,48 @@ mod tests {
             ordinal: None,
         }
     }
+    #[test]
+    fn explicit_expect_beats_rule_and_saved_place() {
+        let mut pending = Pending::default();
+        let mut saved = spec();
+        saved.remembered = true;
+        pending.admit(saved);
+        pending.admit(spec());
+        install_rule();
+        let hint = pending.take(Some(1), Some("app"));
+        assert_eq!(initial_placement(hint, Some("app"), 4), Some(spec()));
+    }
+
+    fn install_rule() {
+        comp_model::rules::Rules::parse(&serde_json::json!([{"app_id":"app","workspace":2}]))
+            .install(|e| panic!("{e}"));
+    }
+
+    #[test]
+    fn rule_beats_saved_place() {
+        install_rule();
+        let mut saved = spec();
+        saved.remembered = true;
+        saved.workspace = Some(3);
+        let chosen = initial_placement(Some(saved), Some("app"), 4).unwrap();
+        assert_eq!(chosen.workspace, Some(2));
+    }
+
+    #[test]
+    fn saved_place_beats_default() {
+        let mut saved = spec();
+        saved.remembered = true;
+        saved.workspace = Some(3);
+        let chosen = initial_placement(Some(saved.clone()), Some("app"), 4);
+        assert_eq!(chosen, Some(saved));
+    }
+
+    #[test]
+    fn no_match_leaves_default_placement() {
+        install_rule();
+        assert_eq!(initial_placement(None, Some("other"), 4), None);
+    }
+
     #[test]
     fn two_expects_for_one_app_both_restore() {
         for pid in [None, Some(1)] {
