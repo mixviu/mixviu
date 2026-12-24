@@ -22,7 +22,7 @@ licences; LICENSE-MIT and LICENSE-APACHE are from that upstream revision.
 
 - `native/winit_integration.rs`, `native/run.rs`, `native/wgpu_integration.rs`:
   overdue redraws with pending screenshot or PaintWhileHidden actions run a
-  full UI pass offscreen. Other overdue redraws and glow remain logic-only.
+  full UI pass offscreen. Glow retains its logic-only fallback.
   Known hidden windows also bypass surface acquisition during direct Full
   passes. Immediate child viewports inherit offscreen painting. Offscreen
   rendering does not run the first-present hook that makes a window visible.
@@ -39,7 +39,11 @@ licences; LICENSE-MIT and LICENSE-APACHE are from that upstream revision.
 - Uses the matching egui-wgpu patch, without changing public eframe APIs.
 - On native wgpu passes the toolkit can set a per-viewport
   `eframe.compositor-hidden` hint. Feed it into the same logic-only and
-  offscreen decisions as native occlusion. Preserve winit's own state.
+  offscreen decisions as native occlusion, including descendants. Preserve
+  winit's own state. Share the key in `native/compositor_hidden.rs`. Prepare
+  input once before choosing the pass. Pending clipboard actions, native
+  input and app-injected events reach widgets even without presentation.
+  Covered by `hidden_viewports_run_logic_until_native_or_hook_input_arrives`.
   Drop when winit reports full coverage and workspace visibility on Wayland.
 - Preserve the root's explicitly requested visibility across first paint and
   logic-only passes. Wgpu paints an explicitly hidden root offscreen even

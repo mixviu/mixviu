@@ -211,6 +211,28 @@ pub struct EpiIntegration {
 }
 
 impl EpiIntegration {
+    #[cfg(all(test, feature = "wgpu_no_default_features"))]
+    pub(super) fn for_test() -> Self {
+        Self {
+            frame: epi::Frame::_new_kittest(),
+            last_auto_save: Instant::now(),
+            beginning: Instant::now(),
+            is_first_frame: true,
+            root_visible: true,
+            egui_ctx: Default::default(),
+            pending_raw_input: Default::default(),
+            pending_full_output: Default::default(),
+            close: false,
+            can_drag_window: false,
+            #[cfg(feature = "persistence")]
+            persist_window: false,
+            restored_window_settings: None,
+            #[cfg(feature = "persistence")]
+            normal_geometry: None,
+            app_icon_setter: super::app_icon::AppTitleIconSetter::new(String::new(), None),
+        }
+    }
+
     #[allow(clippy::allow_attributes, clippy::too_many_arguments)]
     pub fn new(
         egui_ctx: egui::Context,
@@ -364,8 +386,6 @@ impl EpiIntegration {
         viewport_ui_cb: Option<&DeferredViewportUiCallback>,
         raw_input: egui::RawInput,
     ) -> egui::FullOutput {
-        let raw_input = self.prepare_raw_input(app, raw_input);
-
         let close_requested = raw_input.viewport().close_requested();
 
         let is_root_viewport = viewport_ui_cb.is_none();
@@ -414,8 +434,6 @@ impl EpiIntegration {
         app: &mut dyn epi::App,
         raw_input: egui::RawInput,
     ) -> egui::LogicOutput {
-        let raw_input = self.prepare_raw_input(app, raw_input);
-
         let close_requested = raw_input.viewport().close_requested();
 
         let logic_output = self.egui_ctx.run_logic(&raw_input, |ctx| {
@@ -449,7 +467,7 @@ impl EpiIntegration {
     }
 
     /// Prepend any input we couldn't give to egui earlier, set the time, and run the app hook.
-    fn prepare_raw_input(
+    pub(super) fn prepare_raw_input(
         &mut self,
         app: &mut dyn epi::App,
         new_input: egui::RawInput,

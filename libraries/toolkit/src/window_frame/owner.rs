@@ -35,6 +35,9 @@ fn peer_pid(fd: BorrowedFd<'_>) -> Option<u32> {
 use std::time::Duration;
 use wayland_client::Proxy;
 
+#[path = "../../../../vendor/eframe/src/native/compositor_hidden.rs"]
+mod compositor_hidden;
+
 pub(super) fn key(ctx: &egui::Context) -> egui::Id {
     egui::Id::unique(("toolkit.viud-content-clip", ctx.viewport_id()))
 }
@@ -49,7 +52,7 @@ impl FollowerOwner {
     fn publish(&self, decision: Decision) {
         let key = egui::Id::unique(("toolkit.viud-content-clip", self.viewport));
         let follow = egui::Id::unique(("toolkit.follow-occlusion", self.viewport));
-        let hidden = egui::Id::unique(("eframe.compositor-hidden", self.viewport));
+        let hidden = compositor_hidden::key(self.viewport);
         let repaint = self.ctx.data_mut(|d| {
             let was_hidden = d.get_temp::<bool>(hidden).unwrap_or(false);
             let hide = decision.hidden && d.get_temp::<bool>(follow) == Some(true);
@@ -276,7 +279,7 @@ mod tests {
             ctx: ctx.clone(),
             viewport,
         };
-        let hidden = egui::Id::unique(("eframe.compositor-hidden", viewport));
+        let hidden = compositor_hidden::key(viewport);
         let (_sender, mut incoming) = bus::native_client::bounded_incoming_injector(1);
         let running = AtomicBool::new(true);
         let start = tokio::time::Instant::now();
@@ -376,7 +379,7 @@ mod tests {
     fn only_a_hidden_matching_surface_suspends_an_opted_in_viewport() {
         let ctx = egui::Context::default();
         let viewport = egui::ViewportId::ROOT;
-        let hidden = egui::Id::unique(("eframe.compositor-hidden", viewport));
+        let hidden = compositor_hidden::key(viewport);
         let suspended = || ctx.data(|d| d.get_temp::<bool>(hidden)) == Some(true);
         let owner = FollowerOwner {
             ctx: ctx.clone(),
