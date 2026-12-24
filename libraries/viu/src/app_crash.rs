@@ -16,12 +16,14 @@ use std::{
 /// recorded once in this time. The clock is monotonic: setting the date
 /// neither repeats a record nor holds one back.
 const REPEAT: Duration = Duration::from_secs(60);
-/// Places remembered at once; past this the oldest is forgotten.
+/// Places remembered at once. Past this the oldest is forgotten, and recorded
+/// again if it comes back: better than losing a panic at a new place.
 const PLACES: usize = 32;
 
 /// Where a panic happened. Held in memory only, never written or sent.
-/// The thread is part of it, so a caught panic on a worker does not hide the
-/// same one ending the main thread.
+/// The thread's name is part of it, so a caught panic on a worker does not hide
+/// the same one ending the main thread. Its identity is not: a job that starts
+/// a new thread each time would never repeat.
 #[derive(Clone, PartialEq)]
 struct Place {
     file: String,
@@ -35,18 +37,26 @@ struct Place {
 struct Recent(Vec<(Place, Instant)>);
 
 impl Recent {
-    fn due(&self, place: &Place, now: Instant) -> bool {
-        !self
+    /// True if this panic is to be recorded, and then counts as recorded.
+    fn claim(&mut self, place: &Place, now: Instant) -> bool {
+        if self
             .0
             .iter()
             .any(|(p, at)| p == place && now.saturating_duration_since(*at) < REPEAT)
-    }
-    fn note(&mut self, place: Place, now: Instant) {
-        self.0.retain(|(p, _)| *p != place);
+        {
+            return false;
+        }
+        self.0.retain(|(p, _)| p != place);
         if self.0.len() == PLACES {
             self.0.remove(0);
         }
-        self.0.push((place, now));
+        self.0.push((place.clone(), now));
+        true
+    }
+    /// The record claimed at `at` was not saved, so the next panic there tries
+    /// again. A later claim for the same place stays.
+    fn release(&mut self, place: &Place, at: Instant) {
+        self.0.retain(|(p, t)| p != place || *t != at);
     }
 }
 
@@ -124,9 +134,8 @@ pub fn install(app: &str) {
                 thread: std::thread::current().name().map(str::to_owned),
             });
             let now = Instant::now();
-            // Held while saving, so two threads cannot both record one place.
-            let mut recent = RECENT.lock().unwrap_or_else(|e| e.into_inner());
-            if place.as_ref().is_some_and(|place| !recent.due(place, now)) {
+            let recent = || RECENT.lock().unwrap_or_else(|e| e.into_inner());
+            if place.as_ref().is_some_and(|p| !recent().claim(p, now)) {
                 return;
             }
             let saved = dir.as_ref().is_none_or(|dir| {
@@ -141,11 +150,9 @@ pub fn install(app: &str) {
                 )
                 .is_ok()
             });
-            // A record that could not be saved is tried again next time.
-            if saved && let Some(place) = place {
-                recent.note(place, now);
+            if !saved && let Some(place) = &place {
+                recent().release(place, now);
             }
-            drop(recent);
             let _ = writeln!(
                 std::io::stderr().lock(),
                 "internal error; local crash record requested"
@@ -381,24 +388,26 @@ mod tests {
         let start = Instant::now();
         let at = |seconds| start + Duration::from_secs(seconds);
         let mut recent = Recent::default();
-        assert!(recent.due(&place(1, None), start));
-        recent.note(place(1, None), start);
-        assert!(!recent.due(&place(1, None), start));
-        assert!(!recent.due(&place(1, None), at(59)));
-        assert!(recent.due(&place(1, None), at(61)));
-        // Another place, or another thread, is due and changes nothing here.
-        assert!(recent.due(&place(2, None), at(1)));
-        assert!(recent.due(&place(1, Some("main")), at(1)));
-        recent.note(place(2, None), at(1));
-        assert!(!recent.due(&place(1, None), at(59)));
+        assert!(recent.claim(&place(1, None), start));
+        assert!(!recent.claim(&place(1, None), start));
+        assert!(!recent.claim(&place(1, None), at(59)));
+        // Another place, or another thread, has its own minute.
+        assert!(recent.claim(&place(2, None), at(1)));
+        assert!(recent.claim(&place(1, Some("main")), at(1)));
+        assert!(!recent.claim(&place(1, None), at(59)));
         // The next minute counts from the new record.
-        recent.note(place(1, None), at(61));
-        assert!(!recent.due(&place(1, None), at(120)));
-        for line in 0..100 {
-            recent.note(place(line, None), at(121));
+        assert!(recent.claim(&place(1, None), at(61)));
+        assert!(!recent.claim(&place(1, None), at(120)));
+        // A failed save gives up its own claim only.
+        recent.release(&place(1, None), start);
+        assert!(!recent.claim(&place(1, None), at(120)));
+        recent.release(&place(1, None), at(61));
+        assert!(recent.claim(&place(1, None), at(120)));
+        for line in 10..110 {
+            assert!(recent.claim(&place(line, None), at(121)));
         }
         assert_eq!(recent.0.len(), PLACES);
-        assert!(!recent.due(&place(99, None), at(122)));
+        assert!(!recent.claim(&place(109, None), at(122)));
     }
 
     #[test]
