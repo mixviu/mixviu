@@ -86,7 +86,7 @@ $CONFIRM_S = 5
 $NOTICE_S = 30
 
 $state = {ready: false, clock_armed: false, ticking: false, themed: {}, hosts: {}, armed: nil, armed_at: 0,
-  notice: {}, bus_activity: {}}
+  notice: {}, bus_activity: {}, clock: $r.CLOCK}
 
 -- Topbar lifetime: application policy, not a settingsd top-record revival.
 -- Restore once per output/host incarnation, only after our page is seated.
@@ -189,7 +189,7 @@ end
 fn build_model()
   $now = time()
   $m = {}
-  $m.clock = {time: $p.clock_text($now),
+  $m.clock = {time: $p.clock_text($now, $state.clock.h24),
     tip: {title: date_format($now, "%A %-d %B %Y")}}
   $m.apps = $models.topbar_apps(launcher_themed())
   $m.bus_activity = $models.topbar_bus_activity($state.bus_activity)
@@ -328,9 +328,15 @@ on props.changed
   if $a.path == "bus.activity" and type($a.new) == "map" then
     $state.bus_activity = $a.new
     push_model()
-  elif $a.path == "services.registered" and not $state.ready then
-    sync_popup_inventory()
-    push_model()
+  elif $a.path == "services.registered" then
+    $back = $r.arrived($a, "settingsd")
+    if $back then $state.clock = $r.read_clock($state.clock) end
+    if not $state.ready then
+      sync_popup_inventory()
+      push_model()
+    elif $back and $state.clock.changed then
+      push_model()
+    end
   end
 end
 
@@ -338,12 +344,18 @@ on bus.connected
   if len(keys($event.headers)) != 0 then return end
   forget_icons()
   read_bus_activity()
+  $state.clock = $r.read_clock($state.clock)
   $state.ready = false
   $ready = $r.ready($ctx)
   $state.ready = $ready.ok
   sync_popup_inventory()
   push_model()
   restore_initial()
+end
+
+on "settingsd.desktop.keys.default.time"
+  $state.clock = $r.read_clock($state.clock)
+  if $state.clock.changed then push_model() end
 end
 
 on restart async
@@ -384,6 +396,7 @@ on clock.deadline async
     while true
       sleep($p.seconds_to_next_minute(time()))
       try
+        if $state.clock.owed > 0 then $state.clock = $r.read_clock($state.clock, true) end
         push_model()
       catch $message
         eprint("topbar clock: " .. to_string($message))
@@ -398,7 +411,9 @@ subscribe($APPS .. ".changed")
 subscribe($r.scenes_topic($ctx))
 subscribe($NODED .. ".props.changed")
 subscribe($ctx.host .. ".panel.changed")
+subscribe($r.CLOCK_TOPIC)
 read_bus_activity()
+$state.clock = $r.read_clock($state.clock)
 $ready = $r.ready($ctx)
 -- A failed startup handshake waits for the next registration/connection event.
 $state.ready = $ready.ok

@@ -84,7 +84,7 @@ $state = {ready: false, windows: [], ws_count: 1, ws_current: 1, ws_names: [], t
   icons: empty_icons(), services: [], dirty: false, rebuilding: false, clock_armed: false, status_refreshing: false,
   net_watch: nil, net_started: 0, net_retry: 5, net_retrying: false,
   audio_watch: nil, audio_started: 0, audio_retry: 5, audio_retrying: false, audio_unavailable: false,
-  model: nil, settings_watch: nil,
+  model: nil, settings_watch: nil, clock: $r.CLOCK,
   registry_dirty: false, registry_retrying: false, registry_delay: 0.25, registry_queued: false,
   tray_rejected: false,
   tray_dirty: false, tray_retrying: false, tray_delay: 0.25,
@@ -480,7 +480,7 @@ end
 fn snapshot()
   return {windows: $state.windows, ws_count: $state.ws_count, ws_current: $state.ws_current, ws_names: $state.ws_names,
     tasks_scope: $state.tasks_scope, tray: $state.tray, notes_count: $state.notes_count, net: $state.net, vol: $state.vol,
-    open: $state.open}
+    open: $state.open, clock_24h: $state.clock.h24}
 end
 
 -- ── one queued rebuild (dirty-state batching, no debounce sleep) ────────
@@ -632,6 +632,11 @@ on registry.resync async
   refresh_registry()
 end
 
+on "settingsd.desktop.keys.default.time"
+  $state.clock = $r.read_clock($state.clock)
+  if $state.clock.changed then schedule() end
+end
+
 fn services_changed($live)
   if type($live) != "list" then return end
   $state.registry_dirty = false
@@ -651,6 +656,7 @@ fn services_changed($live)
     $state.windows_watch_dirty = true
     $state.windows_dirty = not fetch_windows()
   end
+  if contains($live, "settingsd") and not contains($previous, "settingsd") then $state.clock = $r.read_clock($state.clock) end
   -- notifyd arrived after the panel: bring the toast up now.
   if contains($live, $NOTIFY) and not contains($previous, $NOTIFY) then
     try
@@ -685,6 +691,7 @@ on clock.deadline async
     while true
       sleep($p.seconds_to_next_minute(time()))
       try
+        if $state.clock.owed > 0 then $state.clock = $r.read_clock($state.clock, true) end
         schedule()
       catch $message
         eprint("panel clock: " .. to_string($message))
@@ -1160,6 +1167,7 @@ subscribe($NOTIFY .. ".props.changed")
 subscribe($APPS .. ".changed")
 subscribe($NODED .. ".props.changed")
 subscribe($r.scenes_topic($ctx))
+subscribe($r.CLOCK_TOPIC)
 try
   $state.settings_watch = fs_watch(dirname($SETTINGS), {recursive: false, events: ["created", "modified", "deleted", "moved"]})
 catch $message
