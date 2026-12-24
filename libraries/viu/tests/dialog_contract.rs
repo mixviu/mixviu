@@ -139,8 +139,14 @@ fn a_long_list_of_items_scrolls_in_one_place_above_the_buttons() {
     h.run_steps(3);
     h.state_mut().widget.initial["open"] = json!(true);
     h.run_steps(4);
+    // Opened at its full height, the dialog itself sits a little higher.
     let again = h.state().widgets.geometry["dialog.choice.open-3"];
-    assert_eq!(again, row, "opened again, it starts at the top");
+    let moved = h.get_by_label("Save").rect().top() - save.top();
+    assert_eq!(
+        again,
+        row.translate(egui::vec2(0.0, moved)),
+        "opened again, it starts at the top"
+    );
 }
 
 #[test]
@@ -155,7 +161,9 @@ fn a_long_grid_or_text_scrolls_in_one_place() {
         h.state_mut().widget.initial["footer"] = json!("The end");
         h.run_steps(4);
         let save = h.get_by_label("Save").rect();
-        h.hover_at(egui::pos2(400.0, 300.0));
+        let below = h.get_by_label("The end").rect();
+        assert!(below.top() > save.bottom(), "{key}: nothing to scroll");
+        h.hover_at(egui::pos2(below.center().x, 300.0));
         h.event(Event::MouseWheel {
             source: egui::MouseWheelSource::Unknown,
             unit: egui::MouseWheelUnit::Point,
