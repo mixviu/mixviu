@@ -2,21 +2,15 @@
 -- The Streams panel: projection and widget intents only. streams.mix owns
 -- the model; streamd owns the decisions.
 $streams=require("streams.mix")
--- The build field as argv: words split on spaces, with '...' and "..."
--- keeping spaces inside (Mix has shell_quote but not its inverse).
-fn argv($s)
-  $out=[];$cur="";$q=nil;$has=false
-  for $c in chars($s)
-    if $q!=nil then
-      if $c==$q then $q=nil else $cur=$cur..$c end
-    elif $c=="'" or $c=="\"" then $q=$c;$has=true
-    elif $c==" " or $c=="\t" then
-      if $has or $cur!="" then push($out,$cur) end
-      $cur="";$has=false
-    else $cur=$cur..$c;$has=true end
-  end
-  if $has or $cur!="" then push($out,$cur) end
-  return $out
+-- Why the build command cannot run as typed, for the person who typed it. The
+-- hints argv_split gives name Mix functions, which the field cannot call.
+fn build_problem($line,$err)
+  if $err.code!="ARGV_SPLIT" then return $err.message end
+  $at=$err.details.offset;$c=substr($line,$at,1);$n=to_string($at+1)
+  if $c=="=" then return "A build command cannot set a variable first (character "..$n..")" end
+  if contains($err.message,"never closed") then return "The "..$c.." at character "..$n.." is never closed" end
+  if $at==len($line)-1 and $c=="\\" then return "The \\ at the end has nothing after it" end
+  return "The build command runs without a shell. Quote the "..$c.." at character "..$n.." to pass it as text, or build one command at a time"
 end
 fn short($sha) return if type($sha)=="string" then substr($sha,0,10) else "" end end
 fn stamp($t) return if type($t)=="number" then date_format(floor($t),"%H:%M:%S") else "" end end
@@ -59,7 +53,7 @@ fn project($s)
   return {
     show_streams:$s.row_key!=nil and ($s.row_key=="streams" or starts_with($s.row_key,"stream:") or starts_with($s.row_key,"streams:")),
     stream_intro:not $show_new and not $show_stream,stream_new:$show_new,stream_view:$show_stream,stream_open:$open,stream_has_agent:$r!=nil and $r.session!=nil,
-    stream_error:$t.error ?? "",stream_title:if $r!=nil then $r.title else "" end,
+    stream_error:($show_stream ? $t.build_problem : nil) ?? $t.error ?? "",stream_title:if $r!=nil then $r.title else "" end,
     stream_new_form:{id:"stream-new-title",kind:"field",label:"Stream title",initial:$t.new_title,properties:{placeholder:"What this stream is for (becomes branch ws/<slug>)"}},
     stream_create:{id:"stream-create",kind:"button",label:"Create",initial:"",properties:{text:"Create worktree",style:"primary",enabled:trim($t.new_title)!=""}},
     stream_header:{id:"stream-header",kind:"form-grid",label:"Stream",initial:$header},
@@ -75,7 +69,7 @@ fn project($s)
 end
 fn intent($s,$a,$headers)
   if $a.id=="stream-new-title" then $s.streams.new_title=$a.value;return $s end
-  if $a.id=="stream-build-command" then $s.streams.build_command=$a.value;return $s end
+  if $a.id=="stream-build-command" then $s.streams.build_command=$a.value;$s.streams.build_problem=nil;return $s end
   if $a.id=="stream-composer" and $a.action!="submit" then $s.streams.draft=$a.value;return $s end
   if $a.id=="stream-create" then
     if trim($s.streams.new_title)=="" then return $s end
@@ -85,7 +79,9 @@ fn intent($s,$a,$headers)
   if $sel==nil then return $s end
   if $a.id=="stream-agent" then return $streams.act($s,"agent",{stream:$sel})
   elif $a.id=="stream-build" then
-    $argv=argv(trim($s.streams.build_command))
+    $line=$s.streams.build_command;$argv=[];$s.streams.build_problem=nil
+    try $argv=argv_split($line)
+    catch $message,$err $s.streams.build_problem=build_problem($line,$err);return $s end
     if len($argv)==0 then return $s end
     return $streams.act($s,"build",{stream:$sel,command:$argv})
   elif $a.id=="stream-close" then return $streams.act($s,"close",{stream:$sel})
