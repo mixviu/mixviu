@@ -1363,12 +1363,11 @@ mod tests {
     }
 
     fn paint_text_item(
-        item: &Value,
+        scene: &Value,
         info: &SurfaceInfo,
         bounds: egui::Rect,
         fill: egui::Color32,
     ) -> Vec<egui::epaint::ClippedShape> {
-        let scene = &item["scene"];
         let mut view = SceneView::with_model(
             include_str!("../../../../apps/osd/scene.mix"),
             scene.clone(),
@@ -1392,14 +1391,17 @@ mod tests {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bounds));
             child.set_clip_rect(bounds);
             let fill_box = scene["fill"] == true;
-            let plate = show_text_item(&mut child, &mut view, bounds, Some(fill), fill_box);
-            let transform = moved(item, bounds, plate, &motion::Values::default());
-            #[allow(deprecated)]
-            ui.ctx().transform_layer_shapes(child.layer_id(), transform);
+            show_text_item(&mut child, &mut view, bounds, Some(fill), fill_box);
         });
         let shapes = std::mem::take(&mut output.shapes);
         output.drop_without_applying_deltas();
         shapes
+    }
+
+    // Check exact padding before translation, where glyph and backing coordinates
+    // have the same rounding. Check the painted backing's position after it.
+    fn placed_backing(item: &Value, bounds: egui::Rect, plate: egui::Rect) -> egui::Rect {
+        moved(item, bounds, plate, &motion::Values::default()).mul_rect(plate)
     }
 
     #[test]
@@ -1429,7 +1431,7 @@ mod tests {
         ] {
             let bounds = geometry(&item, &model, &info).unwrap();
             let fill = Colours::resolve(&toolkit::Theme::embedded()).fill;
-            let shapes = paint_text_item(&item, &info, bounds, fill);
+            let shapes = paint_text_item(&item["scene"], &info, bounds, fill);
             let mut backing = None;
             let mut text_rect = egui::Rect::NOTHING;
             let mut text_count = 0;
@@ -1456,7 +1458,7 @@ mod tests {
             }
             assert_eq!(text_count, lines, "{}", item["scene"]["kind"]);
             assert_eq!(backing.unwrap(), text_rect.expand(12.));
-            let backing = backing.unwrap();
+            let backing = placed_backing(&item, bounds, backing.unwrap());
             if item["anchor"]["window"].is_object() {
                 assert_eq!(backing.min, egui::pos2(620., 224.));
             } else {
@@ -1487,7 +1489,7 @@ mod tests {
             assert_eq!(bounds.size(), egui::vec2(352., 212.));
             let mut backing = None;
             let mut text = egui::Rect::NOTHING;
-            for paint in paint_text_item(&item, &info, bounds, fill) {
+            for paint in paint_text_item(&item["scene"], &info, bounds, fill) {
                 match &paint.shape {
                     egui::Shape::Rect(rect) if rect.fill == fill => backing = Some(rect.rect),
                     egui::Shape::Text(shape) if shape.galley.mesh_bounds.is_positive() => {
@@ -1522,7 +1524,7 @@ mod tests {
         };
         let bounds = geometry(&item, &Value::Null, &info).unwrap();
         let fill = Colours::resolve(&toolkit::Theme::embedded()).fill;
-        let shapes = paint_text_item(&item, &info, bounds, fill);
+        let shapes = paint_text_item(&item["scene"], &info, bounds, fill);
         let (backing, backing_clip) = shapes
             .iter()
             .find_map(|paint| match &paint.shape {
@@ -1544,6 +1546,7 @@ mod tests {
         assert!(backing.contains_rect(glyphs));
         assert_eq!(backing, glyphs.expand(12.));
         assert!(backing_clip.contains_rect(backing));
+        let backing = placed_backing(&item, bounds, backing);
         assert_eq!(backing.center_bottom(), egui::pos2(768., 792.));
         let surface = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1536., 864.));
         assert!(surface.contains_rect(backing));
