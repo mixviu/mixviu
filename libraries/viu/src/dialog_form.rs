@@ -731,24 +731,34 @@ pub(crate) fn draw(
                     let refused = reason(&draft, value, &primary);
                     gate(&mut choices, refused.as_deref(), value);
                     if list {
-                        for (index, item) in choices.iter().enumerate() {
-                            let response = item.show(ui, ui.available_width());
-                            focus.control(&response, item.role == Role::Default, item.destructive);
-                            geometry.insert(
-                                format!(
-                                    "{}.choice.{}",
-                                    widget.id,
-                                    text(&value["choices"][index], "id")
-                                ),
-                                response.rect,
-                            );
-                            if item.activated(ui, &response) {
-                                picked = Some((
-                                    value["choices"][index]["id"].clone(),
-                                    AnswerFields::Draft.unless_cancelled(item.role == Role::Cancel),
-                                ));
-                            }
-                        }
+                        // A field above the list stays in view while the list scrolls.
+                        scroll(ui, draft.dialog.with("choices"), fresh)
+                            .max_height(ui.available_height())
+                            .show(ui, |ui| {
+                                for (index, item) in choices.iter().enumerate() {
+                                    let response = item.show(ui, ui.available_width());
+                                    focus.control(
+                                        &response,
+                                        item.role == Role::Default,
+                                        item.destructive,
+                                    );
+                                    geometry.insert(
+                                        format!(
+                                            "{}.choice.{}",
+                                            widget.id,
+                                            text(&value["choices"][index], "id")
+                                        ),
+                                        response.rect,
+                                    );
+                                    if item.activated(ui, &response) {
+                                        picked = Some((
+                                            value["choices"][index]["id"].clone(),
+                                            AnswerFields::Draft
+                                                .unless_cancelled(item.role == Role::Cancel),
+                                        ));
+                                    }
+                                }
+                            });
                     } else {
                         footer.clone_from_slice(&choices);
                     }
