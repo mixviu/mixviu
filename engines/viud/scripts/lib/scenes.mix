@@ -3035,9 +3035,12 @@ fn boot_unchanged($s, $name, $origin, $proof)
 end
 
 fn plan_boot($s)
-  $s.boot_held = {}
+  -- Keep outstanding launches if the plan is refreshed mid-boot.
+  $s.boot_held = $s.boot_held ?? {}
   $s.boot_proofs = {}
   $s.boot_context = boot_context($s)
+  $s.boot_state_digest = $s.state_digest
+  $s.boot_library = $s.library_seen
   $proofs = {}
   $path = $s.root .. "/.boot-validation"
   try
@@ -3069,6 +3072,20 @@ fn release_boot($s)
     $s = reconcile_safe($s, $name, false)
   end
   return $s
+end
+
+fn save_boot_proofs($s)
+  $path = $s.root .. "/.boot-validation"
+  try
+    $text = json_encode($s.boot_proofs)
+    if exists($path, {follow_symlinks:false}) then
+      if not regular($path) then return end
+      if stat($path).size <= 65536 and bounded_read($path, 65536) == $text then return end
+    end
+    write_atomic($path, $text, {mode:0o600, max_bytes:65536})
+  catch $message
+    eprint("scenes boot validation cache: " .. $message)
+  end
 end
 
 fn fingerprint_equal($dir, $record)
@@ -3298,6 +3315,11 @@ fn upgrade_inner($s, $retry, $only)
   $s = load_state($s)
   require_state($s)
   $s = prune_upgrades($s)
+  -- The writer was released for the first handshakes. Never use a plan
+  -- against a different origin or library snapshot.
+  if $boot and ($s.state_digest != $s.boot_state_digest or $s.library_seen != $s.boot_library) then
+    $s = plan_boot($s)
+  end
   $pending = upgrade_pending($s)
   $retired = {}
   $needed_setup = needs_setup($s)
@@ -3388,11 +3410,7 @@ fn upgrade_inner($s, $retry, $only)
     end
   end
   if $boot then
-    try
-      write_atomic($s.root .. "/.boot-validation", json_encode($s.boot_proofs), {mode:0o600, max_bytes:65536})
-    catch $message
-      eprint("scenes boot validation cache: " .. $message)
-    end
+    save_boot_proofs($s)
     $s = release_boot($s)
   end
   $s = cap_recovery($s, nil)

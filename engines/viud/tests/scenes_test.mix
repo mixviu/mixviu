@@ -429,7 +429,7 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
     $boot = $l.request($boot, "enable", {name:$n})
     check($boot.rc == 0, "boot fixture enabled " .. $n)
   end
-  for $round in [1, 2, 3]
+  for $round in [1, 2, 3, 4]
     if $round == 2 then
       for $n in ["changed", "edited", "broken"]
         write_file($catalogue .. "/" .. $n .. "/scene.mix", fixture_source($n, $n == "broken" ? "BROKEN" : "updated"))
@@ -438,6 +438,8 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
     elif $round == 3 then
       mkdir($catalogue .. "/lib")
       write_file($catalogue .. "/lib/helper.mix", "-- shared change\n")
+    elif $round == 4 then
+      write_file($boot.root .. "/.boot-validation", "old format")
     end
     $boot = $l.initial($boot.root, $catalogue, "test-shell", "test-scenes", $io)
     $boot.upgrade_boot = true
@@ -458,6 +460,8 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
       check($boot.upgrades.broken != nil and contains($boot.scenes.broken.source, "hello"), "failed upgrade runs prior scene")
     elif $round == 3 then
       check(contains($staged, "steady"), "changed shared library invalidates validation")
+    elif $round == 4 then
+      check(contains($staged, "steady"), "unknown validation format forces a full check")
     end
   end
   write_file($log, "")
