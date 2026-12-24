@@ -125,7 +125,8 @@ fn activation_press(event: &egui::Event) -> bool {
 // canvas that only handles double clicks and drags. Require a reported widget
 // click as well. Capture runs before widgets, so it sees no such output.
 // A control may hand its focus on as it acts, so `before`, the focus at the
-// end of the last pass, counts as much as the focus now.
+// end of the last pass, counts as much as the focus now. A control that has
+// gone keeps its last response, so it must have been drawn in this pass.
 fn keyboard_click(ctx: &egui::Context, before: Option<egui::Id>) -> bool {
     ctx.output(|o| {
         o.events
@@ -134,6 +135,7 @@ fn keyboard_click(ctx: &egui::Context, before: Option<egui::Id>) -> bool {
     }) && [before, ctx.memory(|m| m.focused())]
         .into_iter()
         .flatten()
+        .filter(|id| ctx.viewport(|v| v.this_pass.widgets.contains(*id)))
         .filter_map(|id| ctx.read_response(id))
         .any(|r| r.clicked() && !r.clicked_by(egui::PointerButton::Primary))
 }
@@ -598,9 +600,10 @@ mod tests {
     }
 
     #[test]
-    fn a_control_that_hands_its_focus_on_still_keeps_its_key() {
+    fn a_key_belongs_to_the_control_that_used_it_in_this_pass() {
         let ctx = egui::Context::default();
-        let pass = |events: Vec<egui::Event>, focus: bool| {
+        // `drawn` is false when the opener has gone and something else is clicked.
+        let pass = |events: Vec<egui::Event>, focus: bool, drawn: bool| {
             let (mut clicks, mut sent) = (0, Vec::new());
             ctx.run_ui(
                 egui::RawInput {
@@ -608,19 +611,26 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    let opener = ui.button("Open");
+                    let opener = drawn.then(|| ui.button("Open"));
+                    if opener.is_none() {
+                        let other = egui::WidgetInfo::new(egui::Role::Button);
+                        let clicked = egui::output::OutputEvent::Clicked(other);
+                        ui.ctx().output_mut(|o| o.events.push(clicked));
+                    }
                     // Like the picture canvas: a click target that reports no click.
                     let canvas = ui.interact(
                         egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(50.0, 50.0)),
                         egui::Id::unique("canvas"),
                         egui::Sense::click(),
                     );
-                    if focus {
-                        opener.request_focus();
-                    }
-                    if opener.clicked() {
-                        clicks += 1;
-                        canvas.request_focus();
+                    if let Some(opener) = opener {
+                        if focus {
+                            opener.request_focus();
+                        }
+                        if opener.clicked() {
+                            clicks += 1;
+                            canvas.request_focus();
+                        }
                     }
                     sent.extend(scene_events(ui.ctx(), true, false, false));
                 },
@@ -630,14 +640,19 @@ mod tests {
         };
         let press = |key| vec![key_event(key, true, egui::Modifiers::NONE)];
         for key in [egui::Key::Enter, egui::Key::Space] {
-            pass(vec![], true);
-            pass(vec![], false);
-            let (clicks, sent) = pass(press(key), false);
+            pass(vec![], true, true);
+            pass(vec![], false, true);
+            let (clicks, sent) = pass(press(key), false, true);
             assert_eq!(clicks, 1);
             assert!(sent.is_empty(), "the opener used {key:?}: {sent:?}");
-            let (clicks, sent) = pass(press(key), false);
+            let (clicks, sent) = pass(press(key), false, true);
             assert_eq!(clicks, 0);
             assert_eq!(sent.len(), 1, "the canvas leaves {key:?} to the app");
+            pass(vec![], true, true);
+            pass(vec![], false, true);
+            let (clicks, sent) = pass(press(key), false, false);
+            assert_eq!(clicks, 0);
+            assert_eq!(sent.len(), 1, "the opener has gone: {key:?}");
         }
     }
 
