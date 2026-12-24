@@ -6,6 +6,10 @@ use std::process::Command;
 
 const ENGINE: &str = env!(concat!("CARGO_BIN_EXE_", env!("CARGO_PKG_NAME")));
 const OPTION: &str = "MIMALLOC_ARENA_EAGER_COMMIT";
+const SCRIPT: &str = r#"for $name in ["models", "popup-menu", "runtime", "taskbar", "data", "plain", "network"]
+  $module = require("./" .. $name .. ".mix")
+end
+print(read_file("/proc/self/status"))"#;
 
 fn script(setting: Option<&str>, expected: &str) -> usize {
     let mut cmd = Command::new(ENGINE);
@@ -14,11 +18,11 @@ fn script(setting: Option<&str>, expected: &str) -> usize {
         cmd.env(OPTION, value);
     }
     let output = cmd
-        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../share/scenes/lib"))
-        .args(["-c", r#"for $name in ["models", "popup-menu", "runtime", "taskbar", "data", "plain", "network"]
-  $module = require("./" .. $name .. ".mix")
-end
-print(read_file("/proc/self/status"))"#])
+        .current_dir(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../share/scenes/lib"
+        ))
+        .args(["-c", SCRIPT])
         .output()
         .unwrap();
     let report = String::from_utf8_lossy(&output.stderr);
