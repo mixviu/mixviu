@@ -28,6 +28,7 @@ mod numeric;
 pub mod parser;
 mod rows;
 pub mod scope;
+pub mod script_help;
 pub mod script_version;
 pub mod shell_observation;
 pub mod stats;
@@ -90,6 +91,7 @@ pub use evaluator::{
 /// `IndexMap<String, Value>`) without a version-coupled `indexmap`
 /// dependency of their own — use `mix::IndexMap`.
 pub use indexmap::IndexMap;
+pub use script_help::script_answers_help;
 pub use script_version::{
     HostHeader, ScriptHeader, ScriptProvenance, VersionHeader, parse_host_header,
     parse_script_header, parse_version_header,

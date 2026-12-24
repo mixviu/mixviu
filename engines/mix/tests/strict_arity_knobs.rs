@@ -104,6 +104,32 @@ fn trailing_mix_flag_is_warned_not_silently_ignored() {
 }
 
 #[test]
+fn a_trailing_help_flag_warns_only_where_the_script_has_no_help() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tool.mix");
+    let stderr = |code: &str, flag: &str| {
+        std::fs::write(&path, code).unwrap();
+        let file = mix_bin().arg(&path).arg(flag).output().unwrap();
+        let inline = mix_bin().args(["-c", code, flag]).output().unwrap();
+        for out in [&file, &inline] {
+            assert!(out.status.success(), "the script still runs: {out:?}");
+        }
+        assert_eq!(file.stderr, inline.stderr);
+        String::from_utf8(file.stderr).unwrap()
+    };
+    let own =
+        "$g = getopt(args(), {help: {short: \"h\"}})\nif $g.opts.help then print(\"usage\") end";
+    for flag in ["--help", "-h"] {
+        assert_eq!(stderr(own, flag), "");
+        let none = stderr("print(1)", flag);
+        assert!(
+            none.contains(&format!("'{flag}' goes to the script")),
+            "{none}"
+        );
+    }
+}
+
+#[test]
 fn surplus_builtin_args_warn_once_in_compat_mode() {
     // A1 step 2: the compatible mode (--compat-arity) warns — once per
     // (builtin, count) per process — instead of silently ignoring a
