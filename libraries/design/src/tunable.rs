@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Metadata for the writable style and chrome vocabulary.
 
 use serde::Serialize;
@@ -129,6 +129,7 @@ pub(crate) fn style_entry(
         | "push_shape"
         | "secondary_button"
         | "menu_highlight_radius"
+        | "menu_radius"
         | "radius_sm"
         | "radius"
         | "radius_lg"

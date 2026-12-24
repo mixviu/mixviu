@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 // The port against a real noded. Ignored by default; run on
 // a host with a broker:
 //
@@ -50,6 +50,7 @@ impl CompEngine for Engine {
                 instance: Arc::clone(&context.instance),
                 explicit_sync_advertised: false,
                 explicit_sync_healthy: true,
+                wayland_server_pid: std::process::id(),
             },
             outputs: Default::default(),
             surfaces: Default::default(),

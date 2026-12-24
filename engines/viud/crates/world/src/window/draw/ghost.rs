@@ -268,14 +268,17 @@ pub fn retain<R>(
     let mut snapshots = Vec::new();
     let mut sources = HashSet::new();
     for element in elements.iter_mut() {
-        let source_id = element.id().clone();
+        let mut source_id = element.id().clone();
         let geometry = element.geometry(Scale::from(1.0));
         let src = element.src();
         let transform = element.transform();
         let alpha = element.alpha();
         let raw = element.raw_mut();
         let clip = match &*raw {
-            RawElement::WindowFitClipped(clipped) => Some(clipped.snapshot_clip()),
+            RawElement::WindowFitClipped(clipped) => {
+                source_id = clipped.source_id().clone();
+                Some(clipped.snapshot_clip())
+            }
             _ => None,
         };
         let surface_solid = matches!(

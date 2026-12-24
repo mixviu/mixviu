@@ -12,7 +12,7 @@ try
   $version = checked(["ffmpeg", "-version"])
   for $variant in ["asm", "rust"]
     $cmd = ["cargo", "build", "--locked", "-j", "2", "--profile", "release-fast", "-p", "media-av1", "--example", "first_numbers"]
-    if $variant == "rust" then push($cmd, "--no-default-features") end
+    if $variant == "rust" then $cmd = concat($cmd, ["--no-default-features", "--features", "encode"]) end
     if $variant == "asm" then push($cmd, "--features"); push($cmd, "asm") end
     $built = checked($cmd)
     for $dimensions in [[1920, 1080], [3840, 2160]]

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The resolved accent colour, as a renderer draws it: one accessor for every
 //! consumer (the toolkit's selection and accent fills, a desktop portal's
 //! accent colour), so they cannot drift apart.
@@ -45,7 +45,7 @@ impl<'de> serde::Deserialize<'de> for SrgbColour {
 }
 
 impl SrgbColour {
-    pub(crate) fn from_linear(colour: LinearRgba) -> Self {
+    pub fn from_linear(colour: LinearRgba) -> Self {
         let [red, green, blue, alpha] = colour.to_srgba8().map(|c| f64::from(c) / 255.0);
         Self {
             red,
@@ -56,7 +56,7 @@ impl SrgbColour {
     }
 
     /// This colour in linear light, alpha unchanged.
-    pub(crate) fn to_linear(self) -> LinearRgba {
+    pub fn to_linear(self) -> LinearRgba {
         let decode = |c: f64| crate::colour_model::srgb_to_linear(c.clamp(0.0, 1.0));
         LinearRgba {
             red: decode(self.red),
@@ -112,7 +112,7 @@ pub fn resolved_accent(design: &UnstampedResolvedDesign) -> Option<SrgbColour> {
 pub fn resolved_accent_of(dictionary: &ResolvedDictionary) -> Option<SrgbColour> {
     let widgets = dictionary
         .style
-        .map_or(Widgets::Pairs, |style| style.widgets);
+        .map_or(Widgets::Chrome, |style| style.widgets);
     accent_for(dictionary, widgets)
 }
 
@@ -121,7 +121,6 @@ pub fn resolved_accent_of(dictionary: &ResolvedDictionary) -> Option<SrgbColour>
 pub fn accent_for(dictionary: &ResolvedDictionary, widgets: Widgets) -> Option<SrgbColour> {
     let chrome = match widgets {
         Widgets::Chrome => dictionary.chrome.as_ref().and_then(|c| c.get("accent")),
-        Widgets::Pairs => None,
     };
     chrome
         .or_else(|| {

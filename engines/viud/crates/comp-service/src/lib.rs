@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! comp-service: viud's native Bus transport for the `comp` service, the
 //! `comp.*` Bus surface served from inside viud.
 //!
@@ -26,6 +26,7 @@
 //!   publisher task frames them as Bus messages with gap recovery.
 
 pub mod callers;
+pub mod capture_admission;
 pub mod channel;
 pub mod chrome;
 pub mod outbox;

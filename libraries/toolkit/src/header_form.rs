@@ -2,6 +2,7 @@
 //! Shared header rows and removable attachment chips. Callers own all state,
 //! labels, identities, completion lists and validation.
 use crate::field;
+use crate::tooltip::TooltipResponse;
 use egui::Ui;
 /// Space between a row label and its field, and before caller-drawn buttons.
 pub const GAP: f32 = 8.0;
@@ -109,7 +110,7 @@ pub fn attachment_chip(
                     text = text.color(ui.visuals().error_fg_color);
                 }
                 ui.add_sized([width, height], egui::Label::new(text).truncate())
-                    .on_hover_text(path.display().to_string());
+                    .with_tooltip(path.display().to_string());
                 let remove = crate::button::IconButton::new(crate::Icon::X)
                     .size(icon)
                     .tooltip(remove_label);

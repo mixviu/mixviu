@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 // The set-request gate, panel request refusals, publisher loss, the property
 // reducer, the topic wire and corner validation, rfc3339, the gap message and
 // the topic bodies. `wire()` is a TopicMessage (`get` on headers); the
@@ -12,7 +12,7 @@ fn extension_topics_have_gap_tracking_without_changing_the_frozen_catalogue() {
     for topic in EXTENSION_TOPIC_SUFFIXES {
         affected.insert(topic);
     }
-    assert_eq!(affected.bits(), 0x1c000);
+    assert_eq!(affected.bits(), 0x7c000);
     assert_eq!(
         affected.iter().collect::<Vec<_>>(),
         EXTENSION_TOPIC_SUFFIXES
@@ -357,7 +357,7 @@ fn exact_topic_commands_and_flat_bodies() {
         foreign_id: Some("f_7".into()),
         window: SurfaceEdgeWindow {
             generation: 3,
-            app_id: Some("dev.mixos.Probe".into()),
+            app_id: Some("dev.mix.Probe".into()),
             title: None,
         },
         event_seq: 9,
@@ -375,7 +375,7 @@ fn exact_topic_commands_and_flat_bodies() {
             "id": 7,
             "role": "toplevel",
             "generation": 3,
-            "app_id": "dev.mixos.Probe",
+            "app_id": "dev.mix.Probe",
             "title": null,
             "foreign_id": "f_7",
             "event_seq": 9,
@@ -391,6 +391,7 @@ fn corner_clicked_v2_wire_has_press_modifiers_even_when_empty() {
         ("right", vec![]),
     ] {
         let record = ObservationRecord::CornerClickedV2 {
+            seat: surfaces::SeatKind::Human,
             output: "o_nested".into(),
             corner: Corner::BottomRight,
             dwell_ms: 217,
@@ -406,7 +407,7 @@ fn corner_clicked_v2_wire_has_press_modifiers_even_when_empty() {
         assert_eq!(
             serde_json::from_str::<Value>(&wire.body).unwrap(),
             json!({
-                "output": "o_nested", "corner": "br", "dwell_ms": 217,
+                "seat": "human", "output": "o_nested", "corner": "br", "dwell_ms": 217,
                 "button": button, "kind": "brief", "modifiers": modifiers,
                 "event_seq": 42,
             })
@@ -417,6 +418,7 @@ fn corner_clicked_v2_wire_has_press_modifiers_even_when_empty() {
 #[test]
 fn corner_clicked_wire_matches_entered_and_left() {
     let clicked = ObservationRecord::CornerClicked {
+        seat: surfaces::SeatKind::Human,
         output: "o_nested".into(),
         corner: Corner::BottomRight,
         dwell_ms: 217,
@@ -429,17 +431,19 @@ fn corner_clicked_wire_matches_entered_and_left() {
     assert_eq!(
         body,
         json!({
-            "output": "o_nested", "corner": "br", "dwell_ms": 217, "event_seq": 42,
+            "seat": "human", "output": "o_nested", "corner": "br", "dwell_ms": 217, "event_seq": 42,
         })
     );
     for record in [
         ObservationRecord::CornerEntered {
+            seat: surfaces::SeatKind::Human,
             output: "o_nested".into(),
             corner: Corner::BottomRight,
             dwell_ms: 217,
             event_seq: 42,
         },
         ObservationRecord::CornerLeft {
+            seat: surfaces::SeatKind::Human,
             output: "o_nested".into(),
             corner: Corner::BottomRight,
             dwell_ms: 217,
@@ -524,18 +528,21 @@ fn every_topic_uses_the_registered_service_and_an_unprefixed_command() {
             event_seq: 5,
         },
         ObservationRecord::CornerEntered {
+            seat: surfaces::SeatKind::Human,
             output: "o_nested".into(),
             corner: Corner::TopLeft,
             dwell_ms: 200,
             event_seq: 6,
         },
         ObservationRecord::CornerLeft {
+            seat: surfaces::SeatKind::Human,
             output: "o_nested".into(),
             corner: Corner::TopLeft,
             dwell_ms: 200,
             event_seq: 7,
         },
         ObservationRecord::CornerClicked {
+            seat: surfaces::SeatKind::Human,
             output: "o_nested".into(),
             corner: Corner::TopLeft,
             dwell_ms: 200,

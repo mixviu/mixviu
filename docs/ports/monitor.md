@@ -10,7 +10,7 @@ at the tested source below; `last.md` carries the handoff receipt.
 | Gold capability | Implementation and checks |
 | --- | --- |
 | Shared window frame, menus, icon actions, options and status | Mix frame with native design metrics, menu renderer, captions, title, options and status widgets; identity-preserving content mount |
-| Live Prefs | Gold session resolver and fonts; live mode, scheme, style, accent, density, roundness, fonts, scale, icon stroke, app overrides, daylight, tunables, framing/alignment and key bindings; authority loss/recovery |
+| Live prefs | Gold session resolver and fonts; live mode, scheme, style, accent, density, roundness, fonts, scale, icon stroke, app overrides, daylight, tunables, framing/alignment and key bindings; authority loss/recovery |
 | Processes | Native striped, resizable virtual table; Name, PID, User, CPU, Memory, Disk and Command line; gold widths, alignment and selected-row text colours |
 | Query and selection | Six sort columns, reverse, name/command-line filter, tree ordering, selection and command-line copy; queries use monitord's unlimited-list contract rather than the former 2,000-row port cap |
 | Sampling | Mix per-kind asynchronous jobs, node/ticket fences, one-second clock, refresh while paused, gold paused navigation and independent history/connection requests |
@@ -35,7 +35,7 @@ title painting); their implementations are unchanged.
 Run `viu run apps/monitor [--node NAME] [--service NAME] [--comp NAME]
 [--noded-url URL] [--debug[=LEVEL]]`. Common native flags are consumed by the
 generic host; Monitor receives its node argument. Registration overrides keep
-the canonical Monitor command, Prefs, macro and diagnostic identity. The host
+the canonical Monitor command, prefs, macro and diagnostic identity. The host
 also supplies help/version and environment/manifest defaults. No Monitor Rust
 host is used. Gold's app ID is `dev.mixos.monitor`, service `monitor`, native window
 title `Monitor`; the client header includes the watched host. A second launch
@@ -143,11 +143,11 @@ Tested source: `5ab4207ab7a0c74aaf4b40592370a69b875e5eed` on
 only; it does not change the tested application, widgets or build recipe.
 Gold source is the pinned revision above. Gold Monitor binary SHA256:
 `59d016a2eadf7107e5b8ccbbe32c4cf006c9616b4a26316ade5c20ebeb3d93f9`.
-The candidate is the CBC **release** binary, SHA256:
+The candidate is the CI **release** binary, SHA256:
 `3ba7412344bcd3c110164d762c0812359ba6fc2908f2943558383883a7bbb046`.
 
-The release artifact and JSON hash receipt are saved at
-`/build/es-artifacts/5ab4207ab7a0c74aaf4b40592370a69b875e5eed/`.
+The release artifact and JSON hash receipt are saved for
+source `5ab4207ab7a0c74aaf4b40592370a69b875e5eed`.
 Use that source checkout with `viu run apps/monitor`; the reusable host accepts
 `--service`, `--comp` and `--noded-url`, and preserves canonical app identity.
 The native window title is the static `Monitor`; the client header remains
@@ -158,7 +158,7 @@ The private receipt identifier is
 `gold-parity-20261107/round5/5ab4207ab7a0c74aaf4b40592370a69b875e5eed`.
 Its `index.json` indexes 12 passing runs and 55 comparison sets, including
 additional region crops of the same pairs. It retains the release bytes,
-complete CBC log, scripts, input hashes, copied bundle, native replies,
+complete CI log, scripts, input hashes, copied bundle, native replies,
 original PNGs, side-by-side/diff figures, inspection and cleanup receipts.
 Every owned application, service, broker and disposable child exited.
 
@@ -200,7 +200,7 @@ all 45 action availability records match gold in every state. Both waiting
 screens are exact. The compositor-hosted client and 1120×788 furniture pair
 are exact too, including the static native title.
 
-#### Live Prefs and remaining differences
+#### Live prefs and remaining differences
 
 Nineteen cumulative settingsd changes were captured on one unchanged PID per
 app: baseline, light, accent, compact/square, fonts/scale/stroke, dark Pro,
@@ -233,7 +233,7 @@ The complete 51-command catalogue (50 gold plus P1 signal) and 45 actions
 pass, together with native tree/input/menu/capture/window/debug commands,
 macro mutation/run/stop/output, action event order and exactly one macro
 completion. Separate witnesses pass native caption close, registration and
-broker/compositor overrides, canonical Prefs/macros identity, second-launch
+broker/compositor overrides, canonical prefs/macros identity, second-launch
 activation, node argument handling and quit. Per-kind asynchronous fetch,
 paused navigation, TCP ordering, history gaps/seeding and stale-node/ticket
 fences remain covered by the owning tests.
@@ -243,7 +243,7 @@ start token with `pid reused`, refreshed without a dialog and then signalled
 only its disposable child. Real monitord sampling/resource navigation and
 the same disposable-child signal path passed separately.
 
-CBC job `20261107-053306-0497e9c3-a1` passed at the exact source above:
+CI passed at the exact source above:
 four Mix contract tests; rustfmt check; locked all-target check, tests and
 clippy for `viu`/`viu-engine`; debug and release builds. The full 2,614-line
 saved log was read. Rust results: 226 passed, zero failed, six existing
@@ -254,7 +254,7 @@ does not claim embedded Viu event latency.
 
 ### Integration revalidation
 
-The [desk4 integration receipt](desk4-integration.md) records the full 55-figure, 46/46 Bus and 19-state live Prefs revalidation at 9643f92, and the release-byte quick recheck after merging accepted Ced at `4f2c0fd518336e2b2bb74aac9c3305fb9a2be8f0`. The latter retains zero whole/region distortion for Processes and all seven Performance pages and matches 46/46 structured replies. Exact release hashes, worker paths, CBC jobs and private evidence identifiers are in that receipt. P1 and the previously accepted raster edges are unchanged; no new Monitor deviation is proposed.
+The [desk4 integration receipt](desk4-integration.md) records the full 55-figure, 46/46 Bus and 19-state live prefs revalidation at 9643f92, and the release-byte quick recheck after merging accepted Ced at `4f2c0fd518336e2b2bb74aac9c3305fb9a2be8f0`. The latter retains zero whole/region distortion for Processes and all seven Performance pages and matches 46/46 structured replies. Exact release hashes, CI results and private evidence identifiers are in that receipt. P1 and the previously accepted raster edges are unchanged; no new Monitor deviation is proposed.
 
 ## Four-app release integration at 1804bb9
 

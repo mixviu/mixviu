@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 // Generic over the engine's client id `C` and configure serial `S`;
 // `apply_panel_request` takes the parsed request's fields, so the policy
 // needs no Bus types; `panel_claim` takes the client facts the engine reads
@@ -68,6 +68,8 @@ pub struct PanelHolders<C, S> {
     pub enforced: BTreeSet<SurfaceId>,
     /// The registered Bus service whose mode report named this edge's token.
     pub reporter: Option<String>,
+    /// The broker's connection identity, distinct from the reported generation.
+    pub reporter_connection: Option<String>,
     /// The token the reporter itself named.
     pub reported_surface: Option<String>,
     /// The reporter's Bus connection generation, when it states one.
@@ -137,6 +139,7 @@ impl<C, S> PanelHolders<C, S> {
             stalled: false,
             enforced: BTreeSet::new(),
             reporter: None,
+            reporter_connection: None,
             reported_surface: None,
             generation: None,
         }

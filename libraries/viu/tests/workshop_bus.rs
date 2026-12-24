@@ -111,6 +111,7 @@ fn workshop_notice_fixture_obeys_publication_protocol() {
         &["--headless".into()],
     )
     .unwrap();
+    bundle.broker_options = Some(broker.options());
     bundle.manifest.bus_url = Some(broker.url.clone());
     bundle.launch = json!({"headless":true});
     bundle.manifest.saved_version = None;
@@ -695,6 +696,7 @@ fn workshop_answers_during_discovery() {
             &["--headless".into()],
         )
         .unwrap();
+        bundle.broker_options = Some(broker.options());
         bundle.manifest.bus_url = Some(broker.url.clone());
         bundle.launch = json!({"headless":true});
         bundle.manifest.saved_version = None;
@@ -990,6 +992,7 @@ fn workshop_calls_from_port_appearance_at_200_peers() {
         &["--headless".into()],
     )
     .unwrap();
+    bundle.broker_options = Some(broker.options());
     bundle.manifest.bus_url = Some(broker.url.clone());
     bundle.launch = json!({"headless":true});
     bundle.manifest.saved_version = None;

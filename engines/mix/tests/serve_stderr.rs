@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `mix --serve` fatal outcomes must be visible on stderr. Mix installs no
 //! tracing subscriber, so before this a syntax error, a missing script or a
 //! refused registration exited 1 with no output anywhere. The cases here fail
@@ -16,12 +16,11 @@ fn serve(script: &str) -> std::process::Output {
 
 #[test]
 fn a_parse_error_is_reported_on_stderr() {
-    let dir = std::env::temp_dir().join(format!("serve-stderr-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let temp = tempfile::TempDir::new().expect("create temporary test directory");
+    let dir = temp.path();
     let script = dir.join("bad.mix");
     std::fs::write(&script, "if then\n").unwrap();
     let out = serve(script.to_str().unwrap());
-    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(out.status.code(), Some(1));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(

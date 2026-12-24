@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Inbound verification surface — DNS-coupled implementation.
 //!
@@ -20,20 +20,20 @@
 //! verdicts without reparsing the rendered string.
 
 use crate::ar_trim::trim_forged_authentication_results;
+use crate::auth_results::with_dmarc_result;
+use crate::dkim_verify::{prepare_dkim, verify_dkim};
 use crate::error::{Error, Result};
-use crate::mapping::{
-    map_arc, map_dkim, map_dmarc, map_iprev, map_spf_result, naive_org_domain,
-    surface_dkim_parse_errors,
-};
+use crate::mapping::{map_arc, map_dkim, map_iprev, map_spf_result};
 use crate::resolver::DnsResolver;
 use crate::types::*;
 use mail_auth::{
-    AuthenticatedMessage, AuthenticationResults, MessageAuthenticator, SpfOutput,
-    SpfResult as MaSpfResult, dmarc::verify::DmarcParameters, spf::verify::SpfParameters,
+    AuthenticatedMessage, AuthenticationResults, DnsCache, MessageAuthenticator, NoCache,
+    Parameters, SpfOutput, SpfResult as MaSpfResult, dmarc::verify::DmarcParameters,
+    spf::verify::SpfParameters,
 };
 use std::net::IpAddr;
 use std::sync::Arc;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 
 #[allow(async_fn_in_trait)]
 pub trait Verifier: Send + Sync {
@@ -79,54 +79,41 @@ impl MailAuthVerifier {
     /// Run an SPF check, branching on whether MAIL FROM is empty (per
     /// RFC 7208 §2.4 the HELO identity becomes the SPF identity in
     /// that case).
-    async fn run_spf(&self, peer_ip: IpAddr, envelope_from: &str, helo: &str) -> SpfBranch {
+    async fn run_spf<'a, C: DnsCache + 'a>(
+        &'a self,
+        peer_ip: IpAddr,
+        envelope_from: &'a str,
+        helo: &'a str,
+        cache: &'a C,
+    ) -> (SpfBranch, SpfParameters<'a>) {
         let host_identity = self.config.host_identity.as_str();
-        let auth = self.auth();
-
-        if envelope_from.is_empty() {
-            // HELO branch
-            let params = SpfParameters::verify_ehlo(peer_ip, helo, host_identity);
-            let fut = auth.verify_spf(params);
-            let out = match timeout(self.config.spf_timeout, fut).await {
-                Ok(out) => out,
-                Err(_) => SpfOutput::new(helo.to_string()).with_result(MaSpfResult::TempError),
-            };
-            SpfBranch::Helo {
-                domain: helo.to_string(),
-                output: out,
-            }
+        let helo_only = envelope_from.is_empty();
+        let (domain, params) = if helo_only {
+            (helo, SpfParameters::helo(peer_ip, helo, host_identity))
         } else {
-            // MAIL FROM branch — check the MAIL FROM identity ONLY.
-            //
-            // Deliberately NOT `SpfParameters::verify()`: that is
-            // mail-auth's "both identities" helper, and it checks HELO
-            // *first*, returning the HELO result unless HELO passes —
-            // MAIL FROM is only evaluated when HELO already passed.
-            // Since most MTAs publish no SPF record at their HELO
-            // hostname, that yields `none` (or the HELO domain's
-            // `fail`) for virtually every sender, which we would then
-            // mislabel as `smtp.mailfrom=`. Observed 2026-08-10:
-            // outlook.com mail via HELO
-            // mail-japanwestazolkn190120001.outbound.protection.outlook.com
-            // reported spf=none, while the MAIL FROM identity is a
-            // clean pass via include:spf2.outlook.com.
-            //
-            // This output also feeds DMARC's SPF-alignment leg, so the
-            // wrong identity here silently costs DMARC passes for any
-            // sender without a valid aligned DKIM signature.
-            let params =
-                SpfParameters::verify_mail_from(peer_ip, helo, host_identity, envelope_from);
-            let fut = auth.verify_spf(params);
-            let out = match timeout(self.config.spf_timeout, fut).await {
-                Ok(out) => out,
-                Err(_) => SpfOutput::new(extract_domain(envelope_from).to_string())
-                    .with_result(MaSpfResult::TempError),
-            };
-            SpfBranch::MailFrom {
-                domain: extract_domain(envelope_from).to_string(),
-                output: out,
-            }
-        }
+            // Use the MAIL FROM identity for both SPF and DMARC alignment.
+            (
+                extract_domain(envelope_from),
+                SpfParameters::mail_from(peer_ip, helo, host_identity, envelope_from),
+            )
+        };
+        // Production retains the shared Hickory resolver cache. The old SPF
+        // path used that cache and supplied no separate mail-auth cache.
+        let future = self
+            .auth()
+            .verify_spf(Parameters::new(params).with_cache(cache));
+        let output = timeout(self.config.spf_timeout, future)
+            .await
+            .unwrap_or_else(|_| {
+                SpfOutput::new(domain.to_string()).with_result(MaSpfResult::TempError)
+            });
+        let domain = domain.to_string();
+        let branch = if helo_only {
+            SpfBranch::Helo { domain, output }
+        } else {
+            SpfBranch::MailFrom { domain, output }
+        };
+        (branch, params)
     }
 }
 
@@ -136,6 +123,12 @@ enum SpfBranch {
 }
 
 impl SpfBranch {
+    fn domain(&self) -> &str {
+        match self {
+            SpfBranch::MailFrom { domain, .. } | SpfBranch::Helo { domain, .. } => domain,
+        }
+    }
+
     fn output(&self) -> &SpfOutput {
         match self {
             SpfBranch::MailFrom { output, .. } | SpfBranch::Helo { output, .. } => output,
@@ -197,33 +190,31 @@ impl Verifier for MailAuthVerifier {
         let iprev_mapped = map_iprev(&iprev_out, peer_ip);
 
         // 3. Parse the message for DKIM / ARC headers and From: domain.
-        let parsed = AuthenticatedMessage::parse(&trimmed)
+        let mut parsed = AuthenticatedMessage::parse(&trimmed)
             .ok_or_else(|| Error::Internal("AuthenticatedMessage::parse failed".into()))?;
 
         // 4. DKIM
-        let mut dkim_outputs =
-            match timeout(self.config.dkim_timeout, self.auth().verify_dkim(&parsed)).await {
-                Ok(out) => out,
-                Err(_) => return Err(Error::DnsTimeout("dkim".into())),
-            };
-        surface_dkim_parse_errors(&parsed, &mut dkim_outputs);
+        let dkim_deadline = Instant::now() + self.config.dkim_timeout;
+        let dkim_keys = timeout_at(dkim_deadline, prepare_dkim(self.auth(), &mut parsed))
+            .await
+            .map_err(|_| Error::DnsTimeout("dkim".into()))?;
+        let dkim_outputs = timeout_at(dkim_deadline, verify_dkim(self.auth(), &parsed, &dkim_keys))
+            .await
+            .map_err(|_| Error::DnsTimeout("dkim".into()))?;
         let dkim_mapped = map_dkim(&dkim_outputs, self.config.max_dkim_signatures);
 
         // 5. SPF
-        let spf_branch = self.run_spf(peer_ip, envelope_from, helo).await;
+        let (spf_branch, spf_params) = self.run_spf(peer_ip, envelope_from, helo, &NoCache).await;
 
-        // 6. DMARC — depends on parsed message, dkim outputs, SPF
-        //    output, and an org-domain function. Phase 1 ships
-        //    `naive_org_domain`; PSL replacement is a Phase 2 task.
-        let envelope_domain = extract_domain(envelope_from).to_string();
-        let dmarc_params: DmarcParameters<'_, fn(&str) -> &str> = DmarcParameters {
-            message: &parsed,
-            dkim_output: &dkim_outputs,
-            dkim2_output: None,
-            rfc5321_mail_from_domain: &envelope_domain,
-            spf_output: spf_branch.output(),
-            domain_suffix_fn: naive_org_domain as fn(&str) -> &str,
-        };
+        // 6. DMARC walks DNS to find policy and alignment. Use the same SPF
+        //    identity, including HELO for a null reverse-path (RFC 7489 §4.1
+        //    and RFC 7208 §2.4).
+        let dmarc_params = DmarcParameters::new(
+            &parsed,
+            &dkim_outputs,
+            spf_branch.domain(),
+            spf_branch.output(),
+        );
         let dmarc_out = match timeout(
             self.config.dmarc_timeout,
             self.auth().verify_dmarc(dmarc_params),
@@ -233,8 +224,6 @@ impl Verifier for MailAuthVerifier {
             Ok(out) => out,
             Err(_) => return Err(Error::DnsTimeout("dmarc".into())),
         };
-        let org_domain = naive_org_domain(dmarc_out.domain()).to_string();
-        let dmarc_mapped = map_dmarc(&dmarc_out, peer_ip, org_domain);
 
         // 7. ARC
         let arc_out = match timeout(self.config.arc_timeout, self.auth().verify_arc(&parsed)).await
@@ -247,25 +236,13 @@ impl Verifier for MailAuthVerifier {
         // 8. Compose Authentication-Results header. `mail_auth`
         //    renders the wire-format string; we capture structured
         //    field views so consumers don't reparse.
-        let header_from_for_dkim = parsed.from.first().cloned().unwrap_or_default();
-        let mut ar = AuthenticationResults::new(&host_identity)
+        let header_from_for_dkim = parsed.from_addresses().first().map_or("", String::as_str);
+        let ar = AuthenticationResults::new(&host_identity)
             .with_iprev_result(&iprev_out, peer_ip)
-            .with_dkim_results(&dkim_outputs, &header_from_for_dkim);
-        ar = match &spf_branch {
-            SpfBranch::MailFrom { output, .. } => {
-                ar.with_spf_mailfrom_result(output, peer_ip, envelope_from, helo)
-            }
-            SpfBranch::Helo { output, .. } => ar.with_spf_ehlo_result(output, peer_ip, helo),
-        };
-        ar = ar
-            .with_arc_result(&arc_out, peer_ip)
-            .with_dmarc_result(&dmarc_out);
-        // Render the mapped outcome, rather than mail-auth's result (which can
-        // say `none` for neutral DKIM / softfail SPF despite a published policy).
-        let rendered = crate::auth_results::correct_dmarc_result(
-            format!("Authentication-Results: {ar}\r\n"),
-            &dmarc_mapped,
-        );
+            .with_dkim_results(&dkim_outputs, header_from_for_dkim)
+            .with_spf_result(spf_branch.output(), &spf_params)
+            .with_arc_result(&arc_out, peer_ip);
+        let (dmarc_mapped, rendered) = with_dmarc_result(ar, &dmarc_out, peer_ip);
 
         let dkim_fields: Vec<DkimFields> = dkim_mapped
             .signatures
@@ -318,7 +295,7 @@ impl Verifier for MailAuthVerifier {
         envelope_from: &str,
         helo: &str,
     ) -> Result<SpfCheck> {
-        let branch = self.run_spf(peer_ip, envelope_from, helo).await;
+        let (branch, _) = self.run_spf(peer_ip, envelope_from, helo, &NoCache).await;
         Ok(branch.to_check())
     }
 }
@@ -326,113 +303,39 @@ impl Verifier for MailAuthVerifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mapping::{map_dmarc, naive_org_domain};
 
     #[tokio::test]
     async fn dmarc_record_lookup_distinguishes_transient_from_absent() {
-        use mail_auth::hickory_resolver::{
-            config::{NameServerConfig, ResolverConfig, ResolverOpts},
-            proto::op::{Message, MessageType, OpCode, ResponseCode},
-        };
-        use std::{
-            sync::atomic::{AtomicUsize, Ordering},
-            time::Duration,
-        };
-        for (label, code, temporary) in [
-            ("SERVFAIL", Some(ResponseCode::ServFail), true),
-            ("timeout", None, true),
-            ("NXDOMAIN", Some(ResponseCode::NXDomain), false),
-            ("NODATA", Some(ResponseCode::NoError), false),
+        use crate::test_dns::OfflineDns;
+        use mail_auth::{DnsError, TxtRecord, hickory_resolver::proto::op::ResponseCode};
+
+        let auth = MessageAuthenticator::new_cloudflare().unwrap();
+        let message = AuthenticatedMessage::parse(b"From: a@example.org\r\n\r\nbody").unwrap();
+        for (error, expected) in [
+            (DnsError::Resolver("SERVFAIL".into()), "temperror"),
+            (DnsError::Resolver("timeout".into()), "temperror"),
+            (DnsError::RecordNotFound(ResponseCode::NXDomain), "none"),
+            (DnsError::RecordNotFound(ResponseCode::NoError), "none"),
         ] {
-            let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-            let addr = socket.local_addr().unwrap();
-            let queries = Arc::new(AtomicUsize::new(0));
-            let seen = queries.clone();
-            let server = tokio::spawn(async move {
-                let mut buf = [0_u8; 4096];
-                loop {
-                    let (n, peer) = socket.recv_from(&mut buf).await.unwrap();
-                    let query = Message::from_vec(&buf[..n]).unwrap();
-                    let dmarc = query
-                        .queries
-                        .as_slice()
-                        .iter()
-                        .any(|q| q.name().to_utf8().starts_with("_dmarc."));
-                    let response_code = if dmarc {
-                        seen.fetch_add(1, Ordering::SeqCst);
-                        let Some(code) = code else {
-                            continue;
-                        };
-                        code
-                    } else {
-                        ResponseCode::NXDomain
-                    };
-                    let mut answer =
-                        Message::new(query.metadata.id, MessageType::Response, OpCode::Query);
-                    answer.metadata.response_code = response_code;
-                    answer.metadata.authoritative = true;
-                    answer.metadata.recursion_available = true;
-                    answer.add_queries(query.queries.as_slice().iter().cloned());
-                    socket
-                        .send_to(&answer.to_vec().unwrap(), peer)
-                        .await
-                        .unwrap();
-                }
-            });
-            let mut ns = NameServerConfig::udp(addr.ip());
-            ns.connections[0].port = addr.port();
-            let config = ResolverConfig::from_parts(None, vec![], vec![ns]);
-            let mut options = ResolverOpts::default();
-            options.timeout = Duration::from_millis(100);
-            options.attempts = 1;
-            let resolver = DnsResolver {
-                choice: crate::resolver::ResolverChoice::System,
-                inner: MessageAuthenticator::new(config, options).unwrap(),
+            let dns = OfflineDns {
+                records: Default::default(),
+                fallback: Some(TxtRecord::Error(mail_auth::Error::Dns(error))),
             };
-            let verifier = MailAuthVerifier::new(
-                Arc::new(resolver),
-                VerifierConfig {
-                    host_identity: "mail.example.org".into(),
-                    dmarc_timeout: Duration::from_secs(3),
-                    ..Default::default()
-                },
-            );
-            let result = verifier
-                .verify(
+            for result in [MaSpfResult::Pass, MaSpfResult::TempError] {
+                let spf = SpfOutput::new("example.org".into()).with_result(result);
+                let params = DmarcParameters::new(&message, &[], "example.org", &spf);
+                let out = auth
+                    .verify_dmarc(Parameters::new(params).with_cache(&dns))
+                    .await;
+                let (mapped, header) = with_dmarc_result(
+                    AuthenticationResults::new("mail.example.org"),
+                    &out,
                     "192.0.2.1".parse().unwrap(),
-                    "a@example.org",
-                    "peer.example.org",
-                    b"From: a@example.org\r\n\r\nbody",
-                )
-                .await;
-            server.abort();
-            let result = result.unwrap();
-            assert!(
-                queries.load(Ordering::SeqCst) > 0,
-                "{label}: no DMARC query"
-            );
-            let token = if temporary {
-                assert!(
-                    matches!(result.dmarc.outcome, DmarcOutcome::TempError),
-                    "lookup {label} must remain temporary: {:?}",
-                    result.dmarc.outcome
                 );
-                "temperror"
-            } else {
-                assert!(
-                    matches!(result.dmarc.outcome, DmarcOutcome::None),
-                    "{label}: {:?}",
-                    result.dmarc.outcome
-                );
-                "none"
-            };
-            assert!(
-                result
-                    .authentication_results_header
-                    .rendered
-                    .contains(&format!("\tdmarc={token} ")),
-                "{label}: {}",
-                result.authentication_results_header.rendered
-            );
+                assert_eq!(mapped.outcome.result_word(), expected);
+                assert!(header.contains(&format!("\tdmarc={expected} ")), "{header}");
+            }
         }
     }
 
@@ -441,5 +344,143 @@ mod tests {
         assert_eq!(extract_domain("alice@example.org"), "example.org");
         assert_eq!(extract_domain("example.org"), "example.org");
         assert_eq!(extract_domain(""), "");
+    }
+
+    #[tokio::test]
+    async fn offline_dmarc_keeps_distinct_organisational_domains_unaligned() {
+        use crate::test_dns::OfflineDns;
+        use mail_auth::{DnsError, TxtRecord, dmarc::DmarcRecord, dns::TxtRecordParser};
+
+        let record = TxtRecord::Dmarc(Arc::new(
+            DmarcRecord::parse(b"v=DMARC1; p=reject; psd=n").unwrap(),
+        ));
+        let dns = OfflineDns {
+            records: [
+                ("_dmarc.tenant-a.example.org.".into(), record.clone()),
+                ("_dmarc.tenant-b.example.org.".into(), record),
+            ]
+            .into(),
+            fallback: Some(TxtRecord::Error(mail_auth::Error::Dns(
+                DnsError::InvalidRecordType,
+            ))),
+        };
+        let raw = b"From: author@tenant-a.example.org\r\n\r\nhello\r\n";
+        let parsed = AuthenticatedMessage::parse(raw).unwrap();
+        let sender = "tenant-b.example.org";
+        let spf = SpfOutput::new(sender.to_string()).with_result(MaSpfResult::Pass);
+        let params = DmarcParameters::new(&parsed, &[], sender, &spf);
+        let output = MessageAuthenticator::new_cloudflare()
+            .unwrap()
+            .verify_dmarc(Parameters::new(params).with_cache(&dns))
+            .await;
+        // The former two-label alignment compared example.org on both legs.
+        assert_eq!(naive_org_domain(output.domain()), naive_org_domain(sender));
+        let mapped = map_dmarc(&output, "192.0.2.1".parse().unwrap(), "example.org".into());
+        assert!(matches!(
+            mapped.outcome,
+            DmarcOutcome::Fail {
+                policy: DmarcPolicy::Reject,
+                ..
+            }
+        ));
+        assert!(!mapped.report_record.spf_aligned);
+    }
+
+    #[tokio::test]
+    async fn offline_spf_identities_and_dmarc_subdomain_alignment() {
+        use crate::resolver::ResolverChoice;
+        use crate::test_dns::OfflineDns;
+        use mail_auth::{
+            DnsError, TxtRecord, dmarc::DmarcRecord, dns::TxtRecordParser, spf::SpfRecord,
+        };
+
+        let ip = "192.0.2.1".parse().unwrap();
+        let verifier = MailAuthVerifier::new(
+            Arc::new(DnsResolver::new(ResolverChoice::Cloudflare).unwrap()),
+            VerifierConfig::default(),
+        );
+        let spf = TxtRecord::Spf(Arc::new(
+            SpfRecord::parse(b"v=spf1 ip4:192.0.2.1 -all").unwrap(),
+        ));
+        let policy = TxtRecord::Dmarc(Arc::new(DmarcRecord::parse(b"v=DMARC1; p=reject").unwrap()));
+        let mut dns = OfflineDns {
+            records: [
+                ("mx.example.org.".into(), spf.clone()),
+                ("sender.example.org.".into(), spf),
+                ("_dmarc.example.org.".into(), policy),
+            ]
+            .into(),
+            fallback: Some(TxtRecord::Error(mail_auth::Error::Dns(
+                DnsError::InvalidRecordType,
+            ))),
+        };
+        let raw = b"From: alice@news.example.org\r\n\r\nhello\r\n";
+        let parsed = AuthenticatedMessage::parse(raw).unwrap();
+        for (envelope, helo, kind) in [
+            ("", "mx.example.org", SpfIdentityKind::Helo),
+            (
+                "alice@sender.example.org",
+                "mx.unrelated.example",
+                SpfIdentityKind::MailFrom,
+            ),
+        ] {
+            let (spf, params) = verifier.run_spf(ip, envelope, helo, &dns).await;
+            let fields = spf.to_fields();
+            assert_eq!(fields.result, SpfResult::Pass);
+            assert_eq!(fields.identity_kind, kind);
+            let dmarc = DmarcParameters::new(&parsed, &[], spf.domain(), spf.output());
+            let output = verifier
+                .auth()
+                .verify_dmarc(Parameters::new(dmarc).with_cache(&dns))
+                .await;
+            assert!(matches!(
+                map_dmarc(&output, ip, "example.org".into()).outcome,
+                DmarcOutcome::Pass
+            ));
+            let rendered = AuthenticationResults::new("mail.example.org")
+                .with_spf_result(spf.output(), &params)
+                .with_dmarc_result(&output)
+                .to_string();
+            assert!(rendered.contains("dmarc=pass"));
+            let identity = if envelope.is_empty() {
+                "smtp.helo="
+            } else {
+                "smtp.mailfrom="
+            };
+            assert!(rendered.contains(identity));
+        }
+
+        dns.fallback = Some(TxtRecord::Error(mail_auth::Error::Dns(DnsError::Resolver(
+            "offline DNS timeout".into(),
+        ))));
+        let (spf, _) = verifier.run_spf(ip, "", "mx.unrelated.example", &dns).await;
+        assert_eq!(spf.to_fields().result, SpfResult::TempError);
+        let dmarc = DmarcParameters::new(&parsed, &[], spf.domain(), spf.output());
+        let output = verifier
+            .auth()
+            .verify_dmarc(Parameters::new(dmarc).with_cache(&dns))
+            .await;
+        assert!(matches!(
+            output.result(),
+            mail_auth::DmarcResult::TempError(_)
+        ));
+        assert!(matches!(
+            map_dmarc(&output, ip, "example.org".into()).outcome,
+            DmarcOutcome::TempError
+        ));
+
+        for raw in [
+            b"From: a@example.org\r\nFrom: b@other.example\r\n\r\nhello\r\n".as_slice(),
+            b"From: <a@[192.0.2.1]>\r\n\r\nhello\r\n",
+        ] {
+            let malformed = AuthenticatedMessage::parse(raw).unwrap();
+            let dmarc = DmarcParameters::new(&malformed, &[], spf.domain(), spf.output());
+            let output = verifier
+                .auth()
+                .verify_dmarc(Parameters::new(dmarc).with_cache(&dns))
+                .await;
+            assert_eq!(output.result(), mail_auth::DmarcResult::None);
+            assert!(output.domain().is_empty());
+        }
     }
 }

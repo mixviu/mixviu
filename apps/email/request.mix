@@ -15,9 +15,9 @@ fn check_request($command,$a)
     need_ids($a)
   elif $command=="email.junk" then
     if $arg.flag($a,"junk")==nil then raise("INVALID_ARGUMENT","junk must be true or false") end
-    need_ids($a)
-  elif $command=="email.move" then need_ids($a);$arg.required($a,"mailbox")
-  elif $command=="email.delete" then need_ids($a);$arg.flag($a,"destroy")
+    need_ids($a);$arg.text($a,"from")
+  elif $command=="email.move" then need_ids($a);$arg.required($a,"mailbox");$arg.text($a,"from")
+  elif $command=="email.delete" then need_ids($a);$arg.flag($a,"destroy");$arg.text($a,"from")
   elif $command=="email.send" and $a.document==nil then
     if len($addresses.field($a,"to"))==0 then raise("INVALID_ARGUMENT","to is required") end
   elif $command=="email.event.create" then

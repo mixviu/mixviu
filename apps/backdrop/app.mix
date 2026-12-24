@@ -10,23 +10,39 @@ try
   if $options.probe then raise("PROBE_RUNTIME","Probe rendering is not yet ported") end
   $dirs=viu_app_dirs("backdrop")
   $store=$options.config ?? if $dirs!=nil then path_join($dirs.config,"backdrop.mx") else nil end
-  $document={schema:1}
+  $startup_document={schema:1}
   if $store!=nil then
     $file=viu_read_optional($store)
-    if $file.found then $document=data_parse($file.text)
+    if $file.found then $startup_document=data_parse($file.text)
     elif $options.config!=nil then raise("CONFIG","Required document is missing: "..$store) end
   end
-  $document=$launch.override($document,$options)
-  $s=$engine.fresh();$running=nil
-  $views=require("views.mix");$live=$views.fresh()
+  $startup_document=$launch.override($startup_document,$options)
+  $s=$engine.fresh();$running=nil;$logged_broken={}
+  $media=require("../../share/scenes/lib/wallpaper-media.mix")
+  $views=require("views.mix");$live=$views.fresh();$live.train_available=false
+  $s.view_availability=$views.availability($live,{})
   $train=require("train.mix");$reader_module=require("reader.mix")
   $snapshot=$train.fresh();$reader=$reader_module.fresh();$train_busy=nil;$train_generation=0
+  -- Follow prefs (settingsd wallpaper.* keys). 12a4b307a dropped the old
+  -- tick-polled follower, so choices made in prefs never reached the desktop.
+  -- Now event-driven: read on bus.connected and on each wallpaper hint, in a
+  -- worker job; one read in flight, a hint during it reads once more after.
+  $core=require("core.mix")
+  $settings={binding:{instance:env("MIX_INSTANCE","desktop"),profile:"default"},busy:false,again:false,retargeted:false,serial:0,applied:nil,error:nil}
+  fn settings_read($st)
+    if $st.busy then $st.again=true;return $st end
+    $st.serial=$st.serial+1
+    $path=path_join(dirname(script_path()),"read-job.mix");$id="backdrop-settings-"..to_string($st.serial)
+    send "viu-local" "jobs.start" id=$id owner={kind:"settings",serial:$st.serial} path=$path source=read_file($path) command="job.run" args={requests:[{key:"settings",target:"settingsd",command:"settings.get",body:{binding:$st.binding,view:"values",prefix:"wallpaper"}}]}
+    if $rc==0 then $st.busy=true;$st.again=false else $st.error="settings read could not start" end
+    return $st
+  end
   fn visible()
     $outputs=viu_ui_state().outputs ?? {}
     return any(values($outputs),fn($output)=$output.visible==true)
   end
   fn train_poll($reader,$snapshot,$live,$busy,$selected,$hint=false)
-    if $views.refusal($views.availability($live),"train")!=nil then
+    if not ($live.train_available ?? false) then
       viu_timer("backdrop-train",nil,{})
       return {reader:$reader,busy:$busy}
     end
@@ -71,7 +87,9 @@ try
     send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$model}
   end
   fn refresh_views($s)
+    global $live
     $available=$views.availability($live)
+    $live.train_available=$views.refusal($available,"train")==nil
     $choice=$views.reconcile($s.view,$available)
     if $choice.reason!=nil then
       $previous=$s.view;$s.view=$choice.view
@@ -127,7 +145,7 @@ try
   end
   fn commit($s)
     $p=$s.pending;$stored={stored:true,unconfirmed:false}
-    if $p.owed.op=="set" and $store!=nil then
+    if contains(["set","settings"],$p.owed.op) and $store!=nil then
       $stored=viu_store($store,data_encode($p.config))
       if not $stored.stored then return refuse($s,"STORE",$stored.message,nil) end
     end
@@ -159,20 +177,27 @@ try
     $s.pending.scope=viu_raster("begin","");return $s
   end
   fn pump($s,$running)
-    if $s.pending==nil then arm($s);return {state:$s,running:$running} end
-    if len($s.pending.jobs)==0 and ($running==nil or $running.revision!=$s.pending.revision) then
-      $s=commit($s);return {state:$s,running:$running}
+    while $s.pending!=nil
+      if len($s.pending.jobs)==0 and ($running==nil or $running.revision!=$s.pending.revision) then
+        $s=commit($s);break
+      end
+      if $running!=nil then break end
+      $job=$s.pending.jobs[0];$s.pending.jobs=slice($s.pending.jobs,1)
+      $cached=$engine.cached_answer($s.pending,$job)
+      if $cached!=nil then
+        $s=$engine.received($s,$s.pending.revision,$cached);continue
+      end
+      $path=path_join(dirname(script_path()),"decode-job.mix")
+      $id="backdrop-decode-"..to_string($s.pending.revision)
+      send "viu-local" "jobs.start" id=$id owner=$s.pending.revision path=$path source=read_file($path) command="job.run" args={job:$job,scope:$s.pending.scope,images:$s.pending.images,attempts:$s.pending.attempts}
+      if $rc!=0 then $s=refuse($s,"IMAGE","decoder worker could not start",nil)
+      else $running={id:$id,revision:$s.pending.revision,job:$job} end
+      break
     end
-    if $running!=nil then return {state:$s,running:$running} end
-    $job=$s.pending.jobs[0];$s.pending.jobs=slice($s.pending.jobs,1)
-    $path=path_join(dirname(script_path()),"decode-job.mix")
-    $id="backdrop-decode-"..to_string($s.pending.revision)
-    send "viu-local" "jobs.start" id=$id owner=$s.pending.revision path=$path source=read_file($path) command="job.run" args={job:$job,scope:$s.pending.scope}
-    if $rc!=0 then $s=refuse($s,"IMAGE","decoder worker could not start",nil)
-    else $running={id:$id,revision:$s.pending.revision,job:$job} end
+    if $s.pending==nil then arm($s) end
     return {state:$s,running:$running}
   end
-  $s=stage($s,$document,{op:"startup",token:nil});show_state($s)
+  $s=stage($s,$startup_document,{op:"startup",token:nil});show_state($s)
   $p=pump($s,$running);$s=$p.state;$running=$p.running;show_state($s)
   on backdrop.ping
     reply(0,json_encode({schema:"backdrop.v1",service:$ctx.citizen}))
@@ -185,6 +210,9 @@ try
       $wire.check($event.args)
       $checked=$launch.override($event.args,{colour:nil,image:nil})
       $s=stage($s,$checked,owed("set"));$p=pump($s,$running);$s=$p.state;$running=$p.running;show_state($s)
+      -- A Bus set replaces what prefs last applied, so the next prefs hint
+      -- must apply even if its document equals the old one (#817 r1).
+      $settings.applied=nil
       reply(0,json_encode({requested:$s.requested,active:$s.active,config_file:$store}))
     catch $message
       reply(10,json_encode({error_code:"ARGUMENT",message:$message}))
@@ -203,7 +231,7 @@ try
   end
   on backdrop.view.list
     if type($event.args)!="map" or len(keys($event.args))!=0 then reply(10,json_encode({error_code:"ARGUMENT",message:"expected {}"}))
-    else $s=refresh_views($s);reply(0,json_encode({views:$s.view_availability,selected:$s.view})) end
+    else reply(0,json_encode({views:$views.offered($s.view_availability),selected:$s.view})) end
   end
   on backdrop.view.set
     try
@@ -214,6 +242,7 @@ try
         $alerts=$snapshot.alerts;$snapshot=$train.fresh($candidate.hours);$snapshot.alerts=$alerts;$train_generation=$train_generation+1
       end
       $live=$candidate;$s.view=$event.args.view
+      $s=refresh_views($s)
       $view_reply={view:$s.view}
       publish($ctx.citizen..".action.executed",json_encode(viu_action_event("backdrop.view.set","bus",$event.args,$view_reply)))
       $poll=train_poll($reader,$snapshot,$live,$train_busy,$s.view,true);$reader=$poll.reader;$train_busy=$poll.busy
@@ -223,7 +252,6 @@ try
   on backdrop.view.cycle
     try
       $next=$views.cycle($s.view,$event.args)
-      $s=refresh_views($s)
       if $views.refusal($s.view_availability,$next)!=nil then $next="wallpaper" end
       $s.view=$next;$view_reply={view:$s.view}
       publish($ctx.citizen..".action.executed",json_encode(viu_action_event("backdrop.view.cycle","bus",$event.args,$view_reply)))
@@ -233,6 +261,31 @@ try
   end
   on viu.job.completed
     $d=$event.args
+    if type($d.tag.owner)=="map" and $d.tag.owner.kind=="settings" then
+      $settings.busy=false
+      $got=if $d.rc==0 then ($d.body.results ?? [])[0] else nil end
+      $wrong=$got!=nil and $got.rc!=0 and type($got.body)=="map" and $got.body.status=="wrong_target"
+      if $wrong and not $settings.retargeted and type($got.body.binding)=="map" and ($got.body.binding.profile ?? "")=="default" and type($got.body.binding.instance)=="string" then
+        -- settingsd names the binding it serves (as prefs and session.mix do,
+        -- retarget once): backdrop@N has no MIX_INSTANCE, so it asks "desktop".
+        $settings.binding=$got.body.binding;$settings.retargeted=true;$settings.again=true;$settings.error=nil
+      elif $got==nil or $got.rc!=0 then $settings.error="settingsd: "..($got.message ?? json_encode($got.body ?? "settings.get failed"))
+      else
+        try
+          $doc=$core.follow_settings($got.body.values ?? {},$startup_document)
+          if not deep_eq($doc,$settings.applied) and not deep_eq($doc,$s.config) then
+            $wire.check($doc)
+            $settings.applied=$doc;$settings.error=nil
+            $s=stage($s,$doc,{op:"settings",token:nil});$p=pump($s,$running);$s=$p.state;$running=$p.running;show_state($s)
+          end
+        catch $message
+          $settings.error="wallpaper settings refused: "..$message
+        end
+      end
+      if $settings.error!=nil then eprint("backdrop: "..$settings.error) end
+      if $settings.again then $settings=settings_read($settings) end
+      return
+    end
     if type($d.tag.owner)=="map" and $d.tag.owner.kind=="train" then
       if $train_busy!=nil and $d.tag.owner.ticket==$train_busy.ticket then
         $train_busy=nil
@@ -247,12 +300,32 @@ try
       end
     end
     if $running!=nil and $d.tag.id==$running.id then
+      $job=$running.job
       $running=nil
       if $s.pending!=nil and $d.tag.owner==$s.pending.revision then
-        if $d.rc!=0 then $s=refuse($s,"IMAGE",$d.body.message ?? "decoder failed",$d.body.path)
+        if $d.rc!=0 and $d.body.folder_scan and not $logged_broken[$d.body.path] then
+          eprint("backdrop: "..$d.body.message);$logged_broken[$d.body.path]=true
+        end
+        if $d.rc!=0 and (not $s.pending.recover or $d.body.path==nil) then
+          $s=refuse($s,"IMAGE",$d.body.message ?? "decoder failed",$d.body.path)
         else
-          if $s.pending.images[$d.body.path]!=nil then viu_raster("release",$s.pending.images[$d.body.path].handle) end
-          $s=$engine.received($s,$d.tag.owner,$d.body)
+          $broken=if $d.rc==0 then $d.body.broken ?? [] else [$d.body.path] end
+          if $d.rc==0 then
+            $s=$engine.received($s,$d.tag.owner,$d.body)
+            if $d.body.image!=nil then $logged_broken=delete($logged_broken,$d.body.path) end
+          else
+            $s.pending.attempts[$d.body.path]="broken"
+          end
+          if $s.pending.recover then
+            for $path in $broken
+              if not $logged_broken[$path] then
+                eprint($engine.broken_notice($path));$logged_broken[$path]=true
+              end
+            end
+            if len($broken)>0 and $d.body.image==nil and $job.kind!="fallback" then
+              $s=$engine.recover_wallpaper($s,$job,$media.welcome($media.system_folder()))
+            end
+          end
         end
       end
       $p=pump($s,$running);$s=$p.state;$running=$p.running;show_state($s)
@@ -278,9 +351,14 @@ try
   end
   on bus.connected
     subscribe("noded.props.changed")
+    subscribe("settingsd.desktop.keys.default.wallpaper")
+    $settings=settings_read($settings)
     $s=refresh_views($s)
     for $topic in ["train.landed","train.rejected","buildd.started","buildd.done","pipeline.alert","pipeline.clear","pipeline.alerts"] subscribe($topic) end
     $poll=train_poll($reader,$snapshot,$live,$train_busy,$s.view,true);$reader=$poll.reader;$train_busy=$poll.busy
+  end
+  on settingsd.desktop.keys.default.wallpaper
+    $settings=settings_read($settings)
   end
   on props.changed
     if starts_with($event.args.path ?? "","services.") then
@@ -289,7 +367,9 @@ try
     end
   end
   on bus.disconnected
-    $s=refresh_views($s)
+    -- Transport loss says nothing about service departure. Keep selection.
+    $live.train_available=false
+    viu_timer("backdrop-train",nil,{})
   end
   on train.landed
     $reader.generation=$reader.generation+1

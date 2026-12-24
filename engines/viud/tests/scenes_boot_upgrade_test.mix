@@ -1,3 +1,4 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Real loader + adapter on an owned private Bus. Host arrival is ordered by
 -- observing the loader's failure, never by a guessed startup sleep. Deadlines
@@ -6,7 +7,7 @@
 -- service integration test: re-enter the native interpreter with explicit
 -- argv, retaining the same real private Bus and service-process assertions.
 if $0 == nil then
-  $native = env("MIX_TEST_MIX_EXE", mix_path("prefix") .. "/bin/mix")
+  $native = $test_bins.binary("mix")
   $check = run_argv(concat([$native, script_path()], args()), {timeout:20})
   print($check.stdout)
   if not $check.ok then raise("SCENES_BOOT_TEST", $check.stderr) end
@@ -16,7 +17,7 @@ $here = dirname(script_path())
 $repo = realpath($here .. "/../../..")
 $pb = require("../../../tests/lib/private_bus.mix")
 $mix = env("MIX_TEST_MIX_EXE", "/proc/" .. to_string(pid()) .. "/exe")
-$noded = env("MIX_TEST_NODED_EXE", mix_path("prefix") .. "/bin/noded")
+$noded = $test_bins.binary("noded")
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/scenes-boot-upgrade.XXXXXXXX"]))
 $bus = nil
 $children = {loader:nil, host:nil}
@@ -31,7 +32,7 @@ fn check($ok, $message)
 end
 
 fn start($name, $script)
-  return spawn([$mix, "--serve", $script, "--name", $name], {detach:true, clear_env:true, env:$vars,
+  return spawn([$mix, "--serve", $script, "--name", $name], {die_with_parent:true, clear_env:true, env:$vars,
     stdout:{file:$tmp .. "/" .. $name .. ".log"}, stderr:"stdout"})
 end
 
@@ -167,6 +168,87 @@ fn cleanup()
   if env("SCENES_BOOT_KEEP", "0") != "1" then remove_dir($tmp) else print("evidence: " .. $tmp) end
 end
 
+fn named_upgrade()
+  for $name in ["upgrade-a", "upgrade-b"]
+    $dir = $tmp .. "/templates/" .. $name
+    mkdir($dir)
+    write_file($dir .. "/scene.mix", fixture_source($name, "old"))
+    write_file($dir .. "/template.conf.mix", "{title:'Test'}\n")
+    write_file($dir .. "/behaviour.mix", '
+write_atomic(dirname(env("SCENE_DIR")) .. "/../" .. env("SCENE_NAME") .. ".json", json_encode({version:"old",pid:pid()}))
+on fixture.probe
+  reply(0, "alive")
+end
+')
+    $r = call("scenes", "scenes.install", {template:$name, enable:true})
+    check($r.rc == 0, "install " .. $name .. ": " .. json_encode($r))
+  end
+  $marker_a = $tmp .. "/upgrade-a.json"
+  $marker_b = $tmp .. "/upgrade-b.json"
+  wait_file($marker_a)
+  wait_file($marker_b)
+  $before = rows()
+  $a = json_parse(read_file($marker_a))
+  $b = json_parse(read_file($marker_b))
+  $catalogue = $tmp .. "/templates/upgrade-a"
+  $user = $tmp .. "/scenes/upgrade-a"
+  $original = read_file($user .. "/scene.mix")
+  write_file($catalogue .. "/scene.mix", fixture_source("upgrade-a", "new"))
+  write_file($catalogue .. "/behaviour.mix", replace(read_file($catalogue .. "/behaviour.mix"), '"old"', '"new"'))
+  $r = call("scenes", "scenes.upgrade", {name:"upgrade-a"})
+  check($r.rc == 0 and $r.value.accepted, "named upgrade accepted: " .. json_encode($r))
+  check(read_file($r.value.recovery .. "/scene.mix") == $original, "upgrade backs up the old installation")
+  check(contains(read_file($user .. "/scene.mix"), "'new'") and read_file($user .. "/behaviour.mix") == read_file($catalogue .. "/behaviour.mix"),
+    "named upgrade installs the new document and behaviour")
+  $deadline = monotonic() + 5
+  $running = $a
+  while monotonic() < $deadline and $running.version != "new"
+    sleep(0.02)
+    $running = json_parse(read_file($marker_a))
+  end
+  $after = rows()
+  check($running.version == "new" and $running.pid != $a.pid and process_alive($running.pid), "replacement behaviour runs the new template")
+  check($after["upgrade-a"].generation > $before["upgrade-a"].generation, "A advances its behaviour generation")
+
+  write_file($catalogue .. "/scene.mix", fixture_source("upgrade-a", "BROKEN"))
+  $r = call("scenes", "scenes.upgrade", {name:"upgrade-a"})
+  $invalid = rows()["upgrade-a"]
+  check($r.rc == 10 and $r.value.error_code == $invalid.upgrade.error_code, "invalid template reports the boot diagnostic")
+  check(contains(read_file($user .. "/scene.mix"), "'new'") and $invalid.generation == $after["upgrade-a"].generation and process_alive($running.pid),
+    "invalid template retains the live last-good copy")
+
+  write_file($catalogue .. "/scene.mix", fixture_source("upgrade-a", "new"))
+  for $i = 1 to 2
+    $r = call("scenes", "scenes.upgrade", {name:"upgrade-a"})
+    $revision = $r.value.revision
+    check($r.rc == 0 and type($revision) == "number" and deep_eq($r.value, {name:"upgrade-a", accepted:true, revision:$revision}),
+      "current scene upgrade returns the documented reply on call " .. to_string($i) .. ": " .. json_encode($r))
+  end
+
+  $edited = fixture_source("upgrade-a", "edited")
+  write_file($user .. "/scene.mix", $edited)
+  write_file($catalogue .. "/scene.mix", fixture_source("upgrade-a", "newer"))
+  $recovery = sort(ls($tmp .. "/scenes/.recovery"))
+  $r = call("scenes", "scenes.upgrade", {name:"upgrade-a"})
+  $after = rows()
+  $notice = $after["upgrade-a"].upgrade
+  check($r.rc == 10 and $notice.error_code == "SCENES_EDITED" and $notice.reason == $after.beta.upgrade.reason and $notice.old != nil and $notice.local != nil and $notice.new != nil,
+    "edited copy receives the same Reset or Keep comparison as boot")
+  check(read_file($user .. "/scene.mix") == $edited and deep_eq(sort(ls($tmp .. "/scenes/.recovery")), $recovery),
+    "edited copy stays in place without a recovery swap")
+  check($after["upgrade-b"].generation == $before["upgrade-b"].generation and json_parse(read_file($marker_b)).pid == $b.pid and process_alive($b.pid),
+    "B retains its behaviour generation and live process")
+
+  $fork = call("scenes", "scenes.fork", {name:"upgrade-b", as:"upgrade-fork", enable:false})
+  check($fork.rc == 0 and rows()["upgrade-fork"].forked_from == "upgrade-b", "install a real fork: " .. json_encode($fork))
+  for $case in [{name:"absent", code:"SCENES_NOT_FOUND"}, {name:7, code:"SCENES_ARGUMENT"}, {name:"upgrade-fork", code:"SCENES_NO_ORIGIN"}]
+    $r = call("scenes", "scenes.upgrade", {name:$case.name})
+    check($r.rc == 10 and $r.value.error_code == $case.code and type($r.value.message) == "string" and type($r.value.context) == "map",
+      "named upgrade refuses with " .. $case.code .. ": " .. json_encode($r))
+  end
+  print("PASS named scene upgrade: replacement, current replies, last-good, edited copy, isolation and refusals")
+end
+
 try
   if env("SCENES_BOOT_LOAD", "0") == "1" then
     for $i = 1 to 4
@@ -217,6 +299,100 @@ print("PASS legacy app-call and scene runtime absence on the real Bus")
   print($compat.stdout)
   $children.host = start("fakeshell", $host_script)
   wait_service("fakeshell")
+  -- Suppress native delivery for this fixture only. Deliver the burst in
+  -- one handler so no machine speed can let the timer run halfway through.
+  $burst = replace(read_file($loader_script), 'require("lib/', 'require("' .. dirname($loader_script) .. '/lib/')
+  $anchors = ["on fs.changed", "fn panel_progress($s)\n", "timer_once(0.1, \"scene-rescan\")"]
+  for each $anchor in $anchors check(len(split($burst, $anchor)) == 2, "fixture anchor: " .. $anchor) end
+  $burst = replace($burst, "on fs.changed", "on fixture.unused")
+  $burst = replace($burst, "fn panel_progress($s)\n", "fn panel_progress($s)\n  if $s.fixture_refused == true then raise(\"FIXTURE\", \"timer refused\") end\n")
+  $burst = replace($burst, "timer_once(0.1, \"scene-rescan\")", "timer_once($state.fixture_delay ?? 0.1, \"scene-rescan\")")
+  write_file($tmp .. "/burst.mix", $burst .. '
+fn fixture_scene($name)
+  mkdir($ROOT .. "/" .. $name)
+  write_file($ROOT .. "/" .. $name .. "/scene.mix",replace(read_file($TEMPLATES .. "/alpha/scene.mix"),"alpha",$name))
+end
+on fixture.burst
+  -- On disk before the burst: only a deferred scan leaves it unseen here.
+  fixture_scene($event.args.early)
+  $ids = []
+  for $i = 1 to 43
+    filesystem_notice({overflow:true,changes:[]})
+    push($ids,$state.rescan_timer)
+  end
+  $seen = $state.scenes[$event.args.early] != nil
+  fixture_scene($event.args.late)
+  reply(0,json_encode({timers:unique($ids),seen:$seen}))
+end
+on fixture.pending
+  -- A minute away: only the next command can run this scan.
+  fixture_scene("named")
+  $state.fixture_delay = 60
+  filesystem_notice({overflow:true,changes:[]})
+  reply(0,json_encode({seen:$state.scenes.named != nil}))
+end
+if is_file(dirname($ROOT) .. "/arm-on-load") then
+  $state.fixture_delay = 60
+  filesystem_notice({overflow:true,changes:[]})
+end
+on fixture.arm
+  $state.fixture_delay = 60
+  filesystem_notice({overflow:true,changes:[]})
+  reply(0,json_encode({armed:$state.rescan_timer != nil}))
+end
+on fixture.armed
+  reply(0,json_encode({armed:$state.rescan_timer != nil}))
+end
+on fixture.refused
+  fixture_scene("kept")
+  $state.fixture_refused = true
+  $raised = false
+  try
+    apply_filesystem({overflow:true,changes:[]})
+  catch $message
+    $raised = true
+  end
+  $state.fixture_refused = false
+  reply(0,json_encode({raised:$raised,kept:$state.scenes.kept != nil}))
+end
+')
+  $children.loader = start("scenes", $tmp .. "/burst.mix")
+  wait_service("scenes")
+  -- Twice: the timer must arm again once the first one has fired.
+  for $n in ["one", "two"]
+    $burst = call("scenes","fixture.burst",{early:"early-" .. $n,late:"late-" .. $n}).value
+    check(not $burst.seen, "no scan inside a burst")
+    check(len($burst.timers) == 1 and $burst.timers[0] != nil, "one pending rescan for a burst")
+    $deadline = monotonic() + 5
+    while monotonic() < $deadline and rows()["late-" .. $n] == nil sleep(0.02) end
+    check(rows()["late-" .. $n].installed and rows()["early-" .. $n].installed, "overflow rescan includes change after last notification")
+  end
+  check(not call("scenes","fixture.pending").value.seen, "scan is pending")
+  $named = call("scenes","scenes.disable",{name:"named"})
+  check($named.rc == 0, "a command finds a scene the pending scan has not read: " .. json_encode($named))
+  -- Refused or not, every command that acts on a scene settles the scan.
+  for each $command in ["scenes.install", "scenes.remove", "scenes.enable", "scenes.disable", "scenes.reload", "quoin.reload", "scenes.reset",
+      "scenes.upgrade", "scenes.open", "scenes.close", "scenes.toggle", "scenes.editor.open", "scenes.editor.action", "scenes.fork", "scenes.promote", "scenes.move"]
+    check(call("scenes","fixture.arm").value.armed, "scan is pending before " .. $command)
+    client("scenes",$command,{name:"nowhere",scope:"scene",view:7},15)
+    check(not call("scenes","fixture.armed").value.armed, $command .. " settles the pending scan")
+  end
+  check(call("scenes","fixture.arm").value.armed, "scan is pending before a read")
+  call("scenes","scenes.list")
+  check(call("scenes","fixture.armed").value.armed, "scenes.list leaves the scan pending")
+  $refused = call("scenes","fixture.refused").value
+  check($refused.raised and $refused.kept, "a refused follow-up keeps the finished scan")
+  -- A scan armed by a reload candidate must not outlive the commit, or later
+  -- overflows would wait for a timer that belongs to the past.
+  write_file($tmp .. "/arm-on-load", "")
+  check(call("scenes","RELOAD").rc == 0, "burst loader reload accepted")
+  $deadline = monotonic() + 5
+  while monotonic() < $deadline and call("scenes","fixture.armed").value.armed sleep(0.05) end
+  check(not call("scenes","fixture.armed").value.armed, "a reload commit clears the pending scan")
+  run_argv_must(["rm", $tmp .. "/arm-on-load"])
+  stop($children.loader)
+  for $n in ["early-one", "late-one", "early-two", "late-two", "named", "kept"] remove_dir($tmp .. "/scenes/" .. $n) end
+  print("PASS overflow burst and late edit")
   $children.loader = start("scenes", $loader_script)
   wait_service("scenes")
   -- Cross the real Bus boundary: read validation retains the bare-source
@@ -238,6 +414,7 @@ print("PASS legacy app-call and scene runtime absence on the real Bus")
     check($r.rc == 0, "install " .. $name .. ": " .. json_encode($r))
   end
   check(call("fakeshell", "fake.state").value.write_validations == 5, "every install requests write admission")
+  check(call("scenes", "scenes.enable", {name:"beta"}).rc == 0, "enable accepted scene before the next boot")
   print("PASS scene validation Bus contract: bare/map reads; staged write refusal before placement; admitted installs")
   stop($children.loader)
   stop($children.host)
@@ -246,14 +423,36 @@ print("PASS legacy app-call and scene runtime absence on the real Bus")
   for $name in ["alpha", "beta", "gamma"]
     write_file($tmp .. "/templates/" .. $name .. "/scene.mix", fixture_source($name, $name == "gamma" ? "BROKEN" : "new"))
   end
-  $children.loader = start("scenes", $loader_script)
+  -- Hold only the loader's upgrade writer, not the host. Already mounted
+  -- scenes must keep accepting host requests throughout a delayed pass.
+  $held_loader = replace(read_file($loader_script), 'require("lib/', 'require("' .. dirname($loader_script) .. '/lib/')
+  $held_loader = $held_loader .. '
+$real_upgrade = $loader.upgrade
+fn held_upgrade($s, $retry = false)
+  if is_file($ROOT .. "/.boot-hold") then
+    write_file($ROOT .. "/.boot-entered", "")
+    while is_file($ROOT .. "/.boot-hold") sleep(0.005) end
+  end
+  return $real_upgrade($s, $retry)
+end
+$loader.upgrade = fn($s,$retry=false) = held_upgrade($s,$retry)
+'
+  write_file($tmp .. "/held-loader.mix", $held_loader)
+  $children.loader = start("scenes", $tmp .. "/held-loader.mix")
   wait_service("scenes")
+  check(rows().removed.upgrade == nil, "boot waits for the host instead of staging before mounts")
+  check(call("scenes", "scenes.upgrade").rc == 0, "explicit offline upgrade discovers availability work")
   wait_failure(false)
-  check(rows().removed.upgrade.retryable == true, "boot flags the scene before removal")
+  check(rows().removed.upgrade.retryable == true, "explicit offline pass flags the scene before removal")
   check(call("scenes", "scenes.remove", {name:"removed"}).rc == 0, "remove while host is absent")
   check(rows().removed == nil, "removed scene leaves inventory")
+  write_file($tmp .. "/scenes/.boot-hold", "")
   $children.host = start("fakeshell", $host_script)
   wait_service("fakeshell")
+  wait_file($tmp .. "/scenes/.boot-entered")
+  check(call("fakeshell", "fake.state").value.scenes.beta != nil, "accepted beta mounted before delayed boot upgrade enters")
+  check(call("fakeshell", "shell.scene.patch", {scene:"beta"}).rc == 0, "mounted scene responds while upgrade holds loader writer")
+  remove($tmp .. "/scenes/.boot-hold")
   $done = false
   $deadline = monotonic() + 15
   while $deadline - monotonic() >= 0.25
@@ -265,7 +464,9 @@ print("PASS legacy app-call and scene runtime absence on the real Bus")
   check(contains(read_file($tmp .. "/scenes/alpha/scene.mix"), "new"), "new shipped bytes installed")
   check(contains($r.beta.upgrade.reason, "Reset or Keep") and contains(read_file($tmp .. "/scenes/beta/scene.mix"), "edited"), "edited bytes retained")
   check($r.gamma.upgrade.context.rc == 10 and not contains(read_file($tmp .. "/scenes/gamma/scene.mix"), "BROKEN"), "validation refusal is terminal")
+  check(call("fakeshell", "fake.state").value.scenes.beta != nil and call("fakeshell", "shell.scene.patch", {scene:"beta"}).rc == 0, "other scene remains mounted and responsive after failed upgrade")
   check(contains(read_file($tmp .. "/scenes.log"), '"rc":10'), "boot failure logged")
+  check(call("scenes", "scenes.disable", {name:"beta"}).rc == 0, "return to disabled scenes for offline reload scenario")
   -- Passive reload with disabled scenes succeeds while the host is absent;
   -- lifecycle.commit must re-arm upgrade work in the new generation.
   stop($children.host)
@@ -314,6 +515,7 @@ end
   write_file($tmp .. "/templates/alpha/scene.mix", fixture_source("alpha", "after-exhaustion"))
   $children.loader = start("scenes", $tmp .. "/exhaust.mix")
   wait_service("scenes")
+  check(call("scenes", "scenes.upgrade").rc == 0, "explicit offline pass seeds exhaustion fixture")
   wait_failure(false)
   $exhausted = call("scenes", "fixture.exhaust").value
   check(contains($exhausted.pending, "alpha") and not $exhausted.armed, "exhaustion keeps work without an idle timer")
@@ -336,6 +538,7 @@ end
   end
   check($done, "registration re-arms exhausted work within one second")
   print("PASS scenes boot/reload upgrade: late host, edited copy, validation refusal, bounded exhaustion; seconds=" .. to_string(monotonic() - $started) .. " load_workers=" .. to_string(len($load_children)) .. " load=" .. trim(read_file("/proc/loadavg")))
+  named_upgrade()
 catch $message, $error
   $failure.active = true
   -- Snapshot the original before diagnostics. The runtime supplies a record;

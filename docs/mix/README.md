@@ -9,25 +9,24 @@ home of these pages is
 - **Terminal** — `mix man TOPIC` (`mix man` alone prints this index). Every
   page is built into the `mix` binary, so it needs no checkout and no network;
   the lookup order and its overrides are in [the mix command](cli.md).
-- **Web** — [mixos.dev/mix](https://mixos.dev/mix/overview) serves this
+- **Web** — [mixviu.ai/mix](https://mixviu.ai/mix/overview) serves this
   directory.
 - **GitHub** — browse [`docs/mix/`](https://github.com/markc/mixos/tree/main/docs/mix)
   directly; this file doubles as the directory README.
 - **Local clone** — plain markdown with relative links; any editor or viewer
   works.
 
-**New to Mix, or coming from bash/Python/JS? Read [gotchas](gotchas.md) first** —
-it is the errata against every other language's reflexes, and every row of its
-table is executed by `cargo test -p mix --test man_gotchas`, so it cannot
-rot. `mix man syntax` is the mental model; gotchas is the corrections.
+**Coming from Bash, Python or JavaScript? Start with [from-bash](from-bash.md).**
+Use [gotchas](gotchas.md) for examples checked against the binary.
 
 ## Start here
 
 - **[overview](overview.md)** — what Mix is, why it exists, where it came from.
 - **[invocation & CLI](invocation.md)** — `mix file`, `-c`, `-`, `-i`, login shell, `--serve`, flags.
 - **[the mix command](cli.md)** — `mix help`/`man`/`builtins`/`what`/`status`/`trace`/… meta-commands.
+- **[from-bash](from-bash.md)** — short Bash, Python and JavaScript equivalents in Mix.
 - **[syntax & the classifier](syntax.md)** — tokens, the newline rule, shell-vs-Mix dispatch.
-- **[gotchas](gotchas.md)** — the guesses from bash/Python/JS that are silently wrong here. Read it first.
+- **[gotchas](gotchas.md)** — executable examples of common mistakes.
 
 ## The language
 
@@ -123,8 +122,8 @@ includes compatible binaries, scripts and documents.
 
 New purposes use existing programs or versioned document schemas. Another file
 family or evaluation mode requires an architectural decision. See the
-[decision](https://mixos.dev/docs/decisions/2026-10-08-mix-programs-and-documents/) and
-[file-family contract](https://mixos.dev/docs/spec/mix/2026-10-08-programs-and-documents/).
+[decision](https://mixviu.ai/docs/decisions/2026-10-08-mix-programs-and-documents/) and
+[file-family contract](https://mixviu.ai/docs/spec/mix/2026-10-08-programs-and-documents/).
 
 ## Exit status
 
@@ -155,8 +154,8 @@ Features select the optional data, networking and cryptographic
 facilities; the interpreter's core stays independent of the Bus and
 desktop. It was transplanted from `mix` at mixos
 `e0297242305f3a3c3de09f1ca01e8faa771768da`, retaining its regression corpus
-and public language version. The shell is [mix-shell](https://mixos.dev/mix-shell/),
-and the `mix` binary is built by [system](https://mixos.dev/system/).
+and public language version. The shell is [mix-shell](https://mixviu.ai/mix-shell/),
+and the `mix` binary is built by [system](https://mixviu.ai/system/).
 
 ## Changes
 

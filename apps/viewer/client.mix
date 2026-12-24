@@ -1,0 +1,41 @@
+-- host: viu
+-- version: 0.2.0
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+fn request($args,$cwd)
+  $full=contains($args,"--fullscreen")
+  $paths=filter($args,fn($p)=$p!="--fullscreen")
+  if len($paths)==0 then
+    $path=choose_image()
+    if $path==nil then return nil end
+    $paths=[$path]
+  end
+  $paths=map($paths,fn($p)=if starts_with($p,"/") then $p else path_join($cwd,$p) end)
+  return if len($paths)==1 then {path:$paths[0],fullscreen:$full} else {paths:$paths,index:0,fullscreen:$full} end
+end
+
+fn choose_image()
+  send files files.choose body={mode:"open",title:"Open image",filters:[
+    {name:"Viewer images",patterns:["*.[pP][nN][gG]","*.[jJ][pP][gG]","*.[jJ][pP][eE][gG]","*.[wW][eE][bB][pP]","*.[gG][iI][fF]","*.[sS][vV][gG]","*.[aA][vV][iI][fF]"],mime_types:[]}
+  ]} timeout=5
+  if $rc!=0 or type($reply?.request)!="string" then
+    raise("CHOOSE_UNAVAILABLE","Could not open Viewer’s file chooser ("..to_string($reply?.message ?? $result).."). Open an image from Dopus or pass its path to viewer.")
+  end
+  $id=$reply.request
+  while true
+    send files files.choose.result request=$id timeout=5
+    if $rc!=0 then raise("CHOOSE_FAILED","Could not read the file selection. Open an image from Dopus or pass its path to viewer.") end
+    if $reply.state=="done" then
+      $outcome=$reply.outcome
+      if $outcome.response==1 then return nil end
+      if $outcome.response!=0 then raise("CHOOSE_FAILED",($outcome.message ?? "File selection failed")..". Open an image from Dopus or pass its path to viewer.") end
+      $uri=$outcome.uris[0]
+      if type($uri)=="string" and starts_with($uri,"file:///") then
+        -- The chooser encodes path bytes. url_decode treats a literal + as a space.
+        $path=url_decode(replace(slice($uri,7),"+","%2B"))
+        if len(split($path,"�"))==len(split(upper($uri),"%EF%BF%BD")) then return $path end
+      end
+      raise("CHOOSE_PATH","Choose a local image whose path is UTF-8.")
+    end
+    sleep(1)
+  end
+end

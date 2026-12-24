@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The winit frame path. Pass presence comes from the frame plan,
 //! callbacks/housekeeping from `frames::draw::present::callbacks`; nothing is
 //! duplicated between backends.
@@ -76,16 +76,20 @@ pub fn capture_offscreen(state: &mut Loop, context: &mut WinitRenderContext) {
     screencopy::offscreen::capture_windows(
         context.winit_backend.renderer(),
         &context.output,
-        |renderer, target, recording| {
-            let window = world::window::draw::frame::scene::capture_window(
-                state,
-                target.id,
-                target.generation,
-            )
-            .map_err(|error| screencopy::file::ControlReply::WindowTarget {
-                id: target.id,
-                error,
-            })?;
+        |renderer, target, recording, thumbnail| {
+            let window = if thumbnail {
+                world::window::draw::frame::scene::thumbnail_window(state, target)?
+            } else {
+                world::window::draw::frame::scene::capture_window(
+                    state,
+                    target.id,
+                    target.generation,
+                )
+                .map_err(|error| screencopy::file::ControlReply::WindowTarget {
+                    id: target.id,
+                    error,
+                })?
+            };
             if recording {
                 recorder::interface::render::bus_window_elements(renderer, &window, scale)
             } else {

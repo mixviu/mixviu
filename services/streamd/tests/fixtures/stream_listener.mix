@@ -1,0 +1,12 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- stream_listener: records stream.updated, one line per delivery in
+-- $STREAM_EVENTS: "<stream> <seq> <kind> <json>".
+$file = env("STREAM_EVENTS")
+subscribe("stream.updated")
+on stream.updated
+  $v = if type($event.args) == "map" then $event.args else {} end
+  append_file($file, to_string($v.stream) .. " " .. to_string($v.seq) .. " " .. to_string($v.kind) .. " " .. json_encode($v) .. "\n")
+end
+on listener.ready
+  reply(0, "{}")
+end

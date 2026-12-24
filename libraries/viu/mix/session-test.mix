@@ -1,0 +1,23 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$s=require("session.mix")
+$state=$s.session_new("example")
+$reply={binding:$state.binding,incarnation:"test",revision:"9007199254740993",values:{"appearance.mode":"light","email.reader.light":true}}
+$state=$s.session_answer($state,0,$reply,nil)
+if not $state.changed or $state.values["email.reader.light"]!=true then raise("SESSION_SNAPSHOT","Expected the complete snapshot") end
+if $s.session_needs_read($state,{incarnation:"test",changed_at:"9007199254740993"}) then raise("SESSION_HINT","A retained hint is already covered") end
+if not $s.session_needs_read($state,{incarnation:"test",changed_at:"9007199254740994"}) then raise("SESSION_HINT","A newer revision must invalidate the snapshot") end
+$declared={keys:[],prefixes:["email"]}
+$error=$s.session_declaration_error($declared,{status:"validation_failed",diagnostics:[{path:"email"}]})
+if $error!="Settings declaration refused: email" then raise("SESSION_FALLBACK","Expected the refused prefix in the error") end
+$state=$s.session_answer($state,0,merge($reply,{values:{"appearance.mode":"light"}}),$error)
+if not $state.changed or $state.error!=$error or $state.values["email.reader.light"]!=nil then raise("SESSION_FALLBACK","Expected a complete shared snapshot with the declaration error") end
+$state=$s.session_answer($state,0,$reply,nil)
+if not $state.changed or $state.error!=nil or $state.values["email.reader.light"]!=true then raise("SESSION_RECOVERY","Expected declaration recovery at the same revision") end
+if not $s.session_shape_refused({status:"validation_failed",message:"unknown field prefixes"}) or $s.session_shape_refused({status:"validation_failed",message:"Invalid selection",diagnostics:[{path:"email"}]}) then raise("SESSION_FALLBACK","Expected only the decode refusal to take the legacy path") end
+$state=$s.session_retry($state)
+if $state.retry!=0.25 then raise("SESSION_RETRY","Expected the short delayed retry") end
+$state=$s.session_retry($state)
+if $state.retry!=3 then raise("SESSION_RETRY","Expected the longer delayed retry") end
+$state=$s.session_retry($state)
+if $state.retry!=nil then raise("SESSION_RETRY","Recovery must settle without a timer") end
+print("Session snapshot, refusal recovery, hint revision and retry checks passed")

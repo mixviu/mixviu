@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Phase 8d.4 — MailStore + expiry-worker integration tests.
 //!
@@ -41,6 +41,160 @@ use crate::jmap::AppState;
 use mds::container::UPLOAD_STAGING_NAME;
 
 const TEST_ACCOUNT: AccountId = 1;
+
+#[test]
+fn snapshot_rollback_stops_write_and_preserves_read_error() {
+    for snapshot in [1, 2] {
+        let (_dir, mds, store) = open_mailstore();
+        let set = provision(&store);
+        mds.with_set_tx(&set, |tx| {
+            tx.tx()
+                .execute_batch("CREATE TABLE rollback_probe (value INTEGER)")
+                .map_err(|e| mds::Error::Other(e.to_string()))?;
+            Ok(())
+        })
+        .unwrap();
+        let channels = crate::jmap::StateChannels::default();
+        let mut changes = channels.subscribe(TEST_ACCOUNT).unwrap();
+        store.set_push_sender(channels);
+        let mut ran = false;
+        super::ROLLBACK_SNAPSHOT.with(|remaining| remaining.set(snapshot));
+        let result = store.with_mail_tx(TEST_ACCOUNT, true, &set, |tx| {
+            ran = true;
+            tx.tx()
+                .execute("INSERT INTO rollback_probe VALUES (1)", [])
+                .map_err(|e| mds::Error::Other(e.to_string()))?;
+            Ok(())
+        });
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "other: mail state snapshot: forced rollback"
+        );
+        assert_eq!(ran, snapshot == 2, "before failure must stop the writer");
+        let rows: i64 = mds
+            .with_set_tx(&set, |tx| {
+                tx.tx()
+                    .query_row("SELECT COUNT(*) FROM rollback_probe", [], |r| r.get(0))
+                    .map_err(|e| mds::Error::Other(e.to_string()))
+            })
+            .unwrap();
+        assert_eq!(rows, 0);
+        assert!(matches!(
+            changes.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+    }
+}
+
+#[test]
+fn poisoned_push_lock_recovers_for_state_and_keyword_commits() {
+    let (_dir, mds, store) = open_mailstore();
+    let set = provision(&store);
+    let mailbox = mk_container(&mds, &set, "Inbox", None);
+    let channels = crate::jmap::StateChannels::default();
+    let mut changes = channels.subscribe(TEST_ACCOUNT).unwrap();
+    store.set_push_sender(channels);
+    let (hash, _) = put_blob(&mds, b"From: alice@example.com\r\n\r\nCommitted");
+    let poison = || {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = store.push.write().unwrap();
+            panic!("force poison");
+        }));
+        assert!(store.push.is_poisoned());
+    };
+    poison();
+    let (item, _) = store
+        .create_email(
+            TEST_ACCOUNT,
+            mailbox,
+            hash,
+            sample_envelope(),
+            &[],
+            Flags(0),
+            Tags::default(),
+            0,
+        )
+        .unwrap();
+    assert!(!store.push.is_poisoned());
+    let change = changes.try_recv().unwrap();
+    assert_eq!(
+        change.changed["Email"],
+        store.email_state(TEST_ACCOUNT).unwrap().to_string()
+    );
+    assert!(change.changed.contains_key("EmailDelivery"));
+    poison();
+    store
+        .set_keywords_in_mailbox(
+            TEST_ACCOUNT,
+            item,
+            mailbox,
+            Flags(Flags::SEEN),
+            Tags::default(),
+        )
+        .unwrap();
+    assert!(!store.push.is_poisoned());
+    let change = changes.try_recv().unwrap();
+    assert!(change.changed.contains_key("Email"));
+    assert!(!change.changed.contains_key("EmailDelivery"));
+    assert_eq!(
+        mds.item_memberships(&set, &item).unwrap()[0].1,
+        Flags(Flags::SEEN)
+    );
+    assert!(changes.try_recv().is_err());
+}
+
+#[test]
+fn mail_commit_survives_failed_snapshots_and_poisoned_push_lock() {
+    let (_dir, mds, store) = open_mailstore();
+    let set = provision(&store);
+    let mailbox = mk_container(&mds, &set, "Inbox", None);
+    let channels = crate::jmap::StateChannels::default();
+    let mut changes = channels.subscribe(TEST_ACCOUNT).unwrap();
+    store.set_push_sender(channels);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = store.push.write().unwrap();
+        panic!("force poison");
+    }));
+    mds.with_set_tx(&set, |tx| {
+        tx.tx()
+            .execute_batch("ALTER TABLE container_change_set RENAME TO hidden_lifecycle")
+            .map_err(|e| mds::Error::Other(e.to_string()))
+    })
+    .unwrap();
+    let (hash, _) = put_blob(&mds, b"From: alice@example.com\r\n\r\nCommitted");
+    let (item, _) = store
+        .create_email(
+            TEST_ACCOUNT,
+            mailbox,
+            hash,
+            sample_envelope(),
+            &[],
+            Flags(0),
+            Tags::default(),
+            0,
+        )
+        .unwrap();
+    let change = changes.try_recv().unwrap();
+    assert_eq!(change.changed.len(), 3);
+    for kind in ["Email", "Mailbox", "EmailDelivery"] {
+        assert_eq!(change.changed.get(kind).map(String::as_str), Some(""));
+    }
+    mds.with_set_tx(&set, |tx| {
+        tx.tx()
+            .execute_batch("ALTER TABLE hidden_lifecycle RENAME TO container_change_set")
+            .map_err(|e| mds::Error::Other(e.to_string()))
+    })
+    .unwrap();
+    assert_eq!(
+        store
+            .get_email(TEST_ACCOUNT, item)
+            .unwrap()
+            .envelope
+            .subject,
+        "lunch?"
+    );
+    assert!(changes.try_recv().is_err());
+}
 
 fn open_mailstore() -> (TempDir, Arc<SqliteCasMds>, SqliteMailStore) {
     let d = TempDir::new().unwrap();
@@ -115,7 +269,7 @@ fn every_message_insert_strips_untrusted_own_results() {
     }
     let own = "Authentication-Results: mail.example.org; auth=pass smtp.auth=a@example.org\r\n";
     let trusted = store.for_verified_delivery("mail.example.org", own.into());
-    let bytes = format!("X-Mixos-Spam-Verdict: HAM\r\n{own}From: a@example.org\r\n\r\nbody");
+    let bytes = format!("X-Mix-Spam-Verdict: HAM\r\n{own}From: a@example.org\r\n\r\nbody");
     let hash = mds.put_blob(bytes.as_bytes()).unwrap();
     assert_eq!(
         trusted.delivery_blob(hash).unwrap(),
@@ -130,6 +284,49 @@ fn every_message_insert_strips_untrusted_own_results() {
     assert!(
         !String::from_utf8_lossy(&stored).contains("victim@example.org"),
         "body text granted header provenance"
+    );
+}
+
+#[tokio::test]
+async fn keyword_commit_announces_even_when_state_reads_fail() {
+    let (_dir, mds, store) = open_mailstore();
+    let set = provision(&store);
+    let mailbox = mk_container(&mds, &set, "Inbox", None);
+    let item = add_item_in(&mds, &set, mailbox, b"From: sender@example.org\r\n\r\nBody");
+    let channels = crate::jmap::StateChannels::default();
+    let mut changes = channels.subscribe(TEST_ACCOUNT).unwrap();
+    store.set_push_sender(channels);
+    // Keyword transactions do not touch the lifecycle table, while the
+    // shared token reader needs it. Simulate a reader failure around a
+    // successful, real membership flag commit without disabling writes.
+    mds.with_set_tx(&set, |tx| {
+        tx.tx()
+            .execute_batch("ALTER TABLE container_change_set RENAME TO hidden_lifecycle")
+            .map_err(|e| mds::Error::Other(e.to_string()))
+    })
+    .unwrap();
+    store
+        .set_keywords_in_mailbox(
+            TEST_ACCOUNT,
+            item,
+            mailbox,
+            Flags(Flags::SEEN),
+            Tags::default(),
+        )
+        .unwrap();
+    let change = changes.try_recv().unwrap();
+    assert!(change.changed.contains_key("Email"));
+    assert!(!change.changed.contains_key("EmailDelivery"));
+    mds.with_set_tx(&set, |tx| {
+        tx.tx()
+            .execute_batch("ALTER TABLE hidden_lifecycle RENAME TO container_change_set")
+            .map_err(|e| mds::Error::Other(e.to_string()))
+    })
+    .unwrap();
+    assert_ne!(store.email_state(TEST_ACCOUNT).unwrap(), 0);
+    assert_eq!(
+        mds.item_memberships(&set, &item).unwrap()[0].1,
+        Flags(Flags::SEEN)
     );
 }
 

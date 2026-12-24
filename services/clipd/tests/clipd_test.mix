@@ -1,10 +1,11 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
 -- Run from checkout root: mix services/clipd/tests/clipd_test.mix
 -- Two real store citizens on a private broker exercise allowlisted transfer.
 $pb = require("../../../tests/lib/private_bus.mix")
 $here = dirname(realpath($0))
-$mix = env("MIX_TEST_MIX_EXE", mix_path("prefix") .. "/bin/mix")
+$mix = $test_bins.binary("mix")
 $blobd = env("MIX_TEST_BLOBD_EXE", mix_path("prefix") .. "/bin/blobd")
 $script = realpath($here .. "/../scripts/clipd.mix")
 $tmp = "/var/tmp/clipd-test-" .. uuid()

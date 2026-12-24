@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! A1 step 1 (TODO-mix strict-arity sweep): the strict mode now has three
 //! operator-level knobs — `MIX_STRICT_ARITY=1` env, `$strict_arity = true`
 //! in `~/.mixrc`, and `ssh_mix(…, {strict_arity: true})` — plus a warning
@@ -69,11 +69,11 @@ fn env_knob_turns_on_strict_arity() {
 
 #[test]
 fn mixrc_strict_arity_variable_turns_on_strict_mode() {
-    let dir = std::env::temp_dir().join(format!("mix-strict-rc-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("tmp dir");
+    let temp = tempfile::TempDir::new().expect("create temporary test directory");
+    let dir = temp.path();
     std::fs::write(dir.join(".mixrc"), "$strict_arity = true\n").expect("write .mixrc");
     let out = mix_bin()
-        .env("HOME", &dir)
+        .env("HOME", dir)
         .env_remove("MIX_STRICT_ARITY")
         .args(["--no-lint", "-ci", "fn f($x) return 1 end\nprint(f(1, 2))"])
         .output()
@@ -87,7 +87,6 @@ fn mixrc_strict_arity_variable_turns_on_strict_mode() {
         stderr.contains("expected 1 argument(s), got 2"),
         "got: {stderr}"
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -102,6 +101,32 @@ fn trailing_mix_flag_is_warned_not_silently_ignored() {
         stderr.contains("script argument, not a flag"),
         "trailing flag must warn: {stderr}"
     );
+}
+
+#[test]
+fn a_trailing_help_flag_warns_only_where_the_script_has_no_help() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tool.mix");
+    let stderr = |code: &str, flag: &str| {
+        std::fs::write(&path, code).unwrap();
+        let file = mix_bin().arg(&path).arg(flag).output().unwrap();
+        let inline = mix_bin().args(["-c", code, flag]).output().unwrap();
+        for out in [&file, &inline] {
+            assert!(out.status.success(), "the script still runs: {out:?}");
+        }
+        assert_eq!(file.stderr, inline.stderr);
+        String::from_utf8(file.stderr).unwrap()
+    };
+    let own =
+        "$g = getopt(args(), {help: {short: \"h\"}})\nif $g.opts.help then print(\"usage\") end";
+    for flag in ["--help", "-h"] {
+        assert_eq!(stderr(own, flag), "");
+        let none = stderr("print(1)", flag);
+        assert!(
+            none.contains(&format!("'{flag}' goes to the script")),
+            "{none}"
+        );
+    }
 }
 
 #[test]
@@ -171,8 +196,8 @@ fn script_file_mode_flips_with_the_default_and_the_hatch() {
     // The flip covers the FILE mode too, not just -c: a script with a
     // surplus user-function call raises by default and runs under
     // --compat-arity.
-    let dir = std::env::temp_dir().join(format!("mix-flip-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("tmp dir");
+    let temp = tempfile::TempDir::new().expect("create temporary test directory");
+    let dir = temp.path();
     let script = dir.join("probe.mix");
     std::fs::write(&script, "fn f($x) return 1 end\nprint(f(1, 2))\n").expect("write script");
     let out = mix_bin()
@@ -200,5 +225,4 @@ fn script_file_mode_flips_with_the_default_and_the_hatch() {
         "--compat-arity applies to files: {}",
         String::from_utf8_lossy(&ok.stderr)
     );
-    std::fs::remove_dir_all(&dir).ok();
 }

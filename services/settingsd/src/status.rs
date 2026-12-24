@@ -201,8 +201,10 @@ mod tests {
         crate::test_design::revision_two(|| {
             prove(root, &binding, "needs_open", 2);
         });
+        accepted = crate::test_design::fixture();
         accepted.format = 5;
         accepted.registry_version = 2;
+        accepted.effective_digest = settings::digest(&accepted.resolve().unwrap().0).unwrap();
         accepted.seal().unwrap();
         write(&accepted);
         prove(root, &binding, "needs_open", 2);
@@ -216,8 +218,9 @@ mod tests {
             );
             assert_eq!(report["primary"]["content_check"], true);
         });
-        accepted.format = FORMAT;
-        accepted.registry_version = registry::REGISTRY_VERSION;
+        // Future-header controls need genuinely current values, not legacy
+        // values merely relabelled with the new registry version.
+        accepted = crate::test_design::current_fixture();
         accepted.interpretation_revision = 2;
         accepted.seal().unwrap();
         write(&accepted);
@@ -229,7 +232,7 @@ mod tests {
         accepted.seal().unwrap();
         std::fs::write(root.join(BACKUP), encode(&accepted).unwrap()).unwrap();
         let report = prove(root, &binding, "missing", 4);
-        assert_eq!(report["backup"]["can_open"], true);
+        assert_eq!(report["backup"]["can_open"], true, "{report}");
         write(&accepted);
         accepted.content_digest = "damaged".into();
         write(&accepted);
@@ -308,16 +311,39 @@ mod tests {
         let _clear = ClearFault;
         for name in [PRIMARY, BACKUP] {
             for stage in ["open", "read"] {
-                for errno in [libc::EACCES, libc::EPERM, libc::EMFILE, libc::EIO] {
+                for errno in [
+                    libc::EACCES,
+                    libc::EPERM,
+                    libc::EMFILE,
+                    libc::EIO,
+                    libc::ELOOP,
+                ] {
                     IO_FAILURE.with(|fault| fault.set(Some((name, stage, errno))));
-                    let report = prove(dir.path(), &accepted.binding, "error", 1);
+                    let verdict = if errno == libc::ELOOP {
+                        "fenced"
+                    } else {
+                        "error"
+                    };
+                    let overall = if errno == libc::ELOOP && name == BACKUP {
+                        "ready"
+                    } else {
+                        verdict
+                    };
+                    let code = if overall == "ready" {
+                        0
+                    } else if overall == "fenced" {
+                        3
+                    } else {
+                        1
+                    };
+                    let report = prove(dir.path(), &accepted.binding, overall, code);
                     let (failed, other) = if name == PRIMARY {
                         ("primary", "backup")
                     } else {
                         ("backup", "primary")
                     };
                     assert_eq!(
-                        report[failed]["verdict"], "error",
+                        report[failed]["verdict"], verdict,
                         "I/O is not a fenced verdict: {report}"
                     );
                     assert_eq!(report[failed]["can_open"], false);

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
-//! The MixOS Settings portal: `org.freedesktop.portal.Desktop` on the session
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
+//! The Mix Settings portal: `org.freedesktop.portal.Desktop` on the session
 //! bus, serving the `org.freedesktop.appearance` namespace from settingsd and,
 //! `org.freedesktop.portal.FileChooser` from files and, with `--screencast`,
 //! `org.freedesktop.portal.ScreenCast` from viud.
@@ -9,6 +9,8 @@ pub mod cache;
 pub mod env;
 pub mod filechooser;
 pub mod live;
+pub mod notifications;
+pub mod openuri;
 pub mod portal;
 pub mod screencast;
 pub mod service;
@@ -40,16 +42,19 @@ pub async fn run(
     let (client, incoming) = service::connect(&noded_url)?;
     screencast::consent::set_client(client.clone());
     let chooser = filechooser::Bridge::new(client.clone());
+    let notifications = notifications::Notifications::new(client.clone());
+    let (notify_outcomes, notify_received) = mpsc::channel(1024);
     let (outcomes, chooser_outcomes) = mpsc::channel(64);
+    let incoming = chooser.source(
+        notifications::Source {
+            incoming,
+            outcomes: notify_outcomes,
+        },
+        outcomes,
+    );
     let feed = tokio::spawn(async move {
-        if let Err(error) = service::run(
-            feed_binding,
-            client,
-            filechooser::Source { incoming, outcomes },
-            projections,
-            feed_status,
-        )
-        .await
+        if let Err(error) =
+            service::run(feed_binding, client, incoming, projections, feed_status).await
         {
             tracing::warn!(%error, "settings source unavailable; serving last-good values");
         }
@@ -61,6 +66,7 @@ pub async fn run(
             binding,
             screencast,
             filechooser: Some((chooser, chooser_outcomes)),
+            notifications: Some((notifications, notify_received)),
         },
         received,
         status,

@@ -1,0 +1,11 @@
+---
+scene: 1
+name: dopus-viewer
+citizen: viewer
+---
+```mix
+-- host: viu
+{root:{widget:"column",children:["picture","message"]},
+picture:{widget:"control",definition:{id:"picture",kind:"image-canvas",label:"Image",initial:{canvas:true,navigation:true,phase:"none",colour:"design.base",fit:"fit",enabled:false,zoom:1,pan:{x:0,y:0}}},on_intent:"viewer.intent"},
+message:{widget:"text",text:"= $model.message",color:"design.text_dim",hidden:"= $model.message == ''",wrap:true}}
+```

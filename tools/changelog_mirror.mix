@@ -1,0 +1,112 @@
+-- version: 0.1.1
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Run after editing a component CHANGELOG.md. Use --check to verify the mirrors.
+
+$check = len(args()) == 1 and args()[0] == "--check"
+if not $check and len(args()) != 0 then
+  print("usage: mix tools/changelog_mirror.mix [--check]")
+  exit(2)
+end
+
+$repo = dirname(dirname(realpath($0)))
+$github = "https://github.com/mixviu/mixviu/blob/main/"
+
+-- The repository path of a source or mirror, refusing a symlink at any
+-- component so a PR tree cannot steer a read or write outside the checkout.
+fn repo_path($rel)
+  $p = $repo
+  for each $part in split($rel, "/")
+    $p = $p .. "/" .. $part
+    if exists($p, {follow_symlinks: false}) and (not exists($p) or realpath($p) != $p) then
+      raise("CHANGELOG_SYMLINK", $rel .. ": " .. $p .. " is a symlink; mirrors and sources must be regular paths in the checkout")
+    end
+  end
+  return $p
+end
+
+-- Preserve anchors and external links. Resolve source-relative links before
+-- moving the Markdown to docs/, retaining any query or fragment.
+fn repo_links($md, $source)
+  $links = concat(re_find($md, "(\\]\\()([^)\\s]+)(?:\\s+\"[^\"]*\")?\\)"),
+    re_find($md, "(?m)^( {0,3}\\[[^\\]]+\\]:[ \\t]*)(\\S+)"))
+  for each $link in $links
+    $prefix = $link.groups[0]
+    $href = $link.groups[1]
+    if starts_with($href, "#") or starts_with($href, "//") or re_match($href, "^[A-Za-z][A-Za-z0-9+.\\-]*:") then
+      continue
+    end
+    $parts = re_find($href, "^([^#?]*)(.*)$")[0].groups
+    $path = $parts[0]
+    $relative = if starts_with($path, "/") then $path else dirname($source) .. "/" .. $path end
+    $stack = []
+    for each $part in split($relative, "/")
+      if $part == ".." then
+        if len($stack) == 0 then
+          raise("CHANGELOG_LINK", $source .. ": link escapes the repository: " .. $href)
+        end
+        pop($stack)
+      elif $part != "" and $part != "." then
+        push($stack, $part)
+      end
+    end
+    $target = join($stack, "/")
+    if $target == "" or not exists($repo .. "/" .. $target) then
+      raise("CHANGELOG_LINK", $source .. ": link to a missing repository path: " .. $href)
+    end
+    -- Replace the destination only, keeping the link text and optional title.
+    $updated = $prefix .. $github .. $target .. $parts[1] ..
+      substr($link.match, len($prefix) + len($href))
+    $md = replace($md, $link.match, $updated)
+  end
+  return $md
+end
+
+fn mirror($name, $source)
+  $md = read_file(repo_path($source))
+  $md = trim(re_replace($md, "^---\\r?\\n[\\s\\S]*?\\r?\\n---\\r?\\n?", ""))
+  $md = repo_links($md, $source)
+  $front = "---\ntitle: " .. $name .. " — changelog\n" ..
+    "description: Release notes of the " .. $name .. " component, mirrored from " .. $source .. ".\n" ..
+    "generated: by tools/changelog_mirror.mix from " .. $source .. "; do not edit\n---\n\n"
+  $note = "> Mirrored from [`" .. $source .. "`](" .. $github .. $source .. "), where releases update it." ..
+    " The component's page is [" .. $name .. "](README.md)." ..
+    " This page describes the current `main` branch of MixViu."
+  $heading = re_find($md, "^# [^\\n]*\\n")
+  if len($heading) == 1 then
+    $h1 = $heading[0].match
+    return $front .. $h1 .. "\n" .. $note .. "\n\n" .. ltrim(substr($md, len($h1))) .. "\n"
+  end
+  return $front .. $note .. "\n\n" .. $md .. "\n"
+end
+
+$mirrors = [
+  {name: "inputd", source: "services/inputd/CHANGELOG.md"},
+  {name: "mix", source: "libraries/mix/CHANGELOG.md"},
+  {name: "mix-mcp", source: "services/mix-mcp/CHANGELOG.md"},
+]
+$changed = []
+for each $entry in $mirrors
+  $path = "docs/" .. $entry.name .. "/changelog.md"
+  $body = mirror($entry.name, $entry.source)
+  $dest = repo_path($path)
+  if not is_file($dest) or read_file($dest) != $body then
+    push($changed, {path: $path, body: $body})
+  end
+end
+
+if $check then
+  for each $entry in $changed
+    print("STALE " .. $entry.path)
+  end
+  if len($changed) > 0 then
+    print("changelog_mirror --check: run mix tools/changelog_mirror.mix")
+    exit(1)
+  end
+  print("changelog_mirror --check: all three mirrors up to date")
+  exit(0)
+end
+
+for each $entry in $changed
+  write_file(repo_path($entry.path), $entry.body)
+  print("wrote " .. $entry.path)
+end

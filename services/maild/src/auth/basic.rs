@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! HTTP Basic auth helper — shared between JMAP, SMTP, and the token
 //! issue endpoint. The `Authorization`-header dispatch (Basic vs Bearer)

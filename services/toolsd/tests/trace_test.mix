@@ -1,5 +1,6 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
-$mix = env("MIX_TEST_MIX_EXE",mix_path("prefix") .. "/bin/mix")
+$mix = $test_bins.binary("mix")
 $scripts = realpath(dirname(script_path()) .. "/../scripts")
 $tmp = "/tmp/toolsd-trace-" .. uuid()
 fn check($ok,$label)

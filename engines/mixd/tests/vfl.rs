@@ -254,7 +254,11 @@ fn check_export(oracle: bool) {
     }
     assert_eq!(raw.len(), 3 * 64);
     assert_eq!(
-        raw.chunks_exact(64).collect::<Vec<_>>(),
+        raw.as_chunks::<64>()
+            .0
+            .iter()
+            .map(|frame| frame.as_slice())
+            .collect::<Vec<_>>(),
         frames.iter().map(Vec::as_slice).collect::<Vec<_>>()
     );
     let md5args = [
@@ -300,8 +304,10 @@ fn check_export(oracle: bool) {
     assert!(y4m.starts_with(header));
     assert_eq!(y4m.len(), header.len() + 3 * (6 + 24));
     for (record, pixels) in y4m[header.len()..]
-        .chunks_exact(30)
-        .zip(yuv.chunks_exact(24))
+        .as_chunks::<30>()
+        .0
+        .iter()
+        .zip(yuv.as_chunks::<24>().0)
     {
         assert_eq!(&record[..6], b"FRAME\n");
         assert_eq!(&record[6..], pixels);

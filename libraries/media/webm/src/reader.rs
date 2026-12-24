@@ -1,4 +1,4 @@
-use crate::{Error, Result, children, element, uint, vint};
+use crate::{Chapter, Error, Result, children, element, uint, vint};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Default)]
@@ -36,6 +36,8 @@ pub struct Cue {
 pub struct Demuxer<'a> {
     pub tracks: Vec<Track<'a>>,
     pub cues: Vec<Cue>,
+    /// Flat chapters from the first edition; starts are always nanoseconds.
+    pub chapters: Vec<Chapter>,
     pub scale_ns: u64,
     pub duration: Option<f64>,
     packets: Vec<Packet<'a>>,
@@ -44,6 +46,9 @@ pub struct Demuxer<'a> {
 }
 impl<'a> Demuxer<'a> {
     pub fn new(input: &'a [u8]) -> Result<Self> {
+        Self::parse(input, true)
+    }
+    pub(crate) fn parse(input: &'a [u8], validate_cues: bool) -> Result<Self> {
         // Zero-copy input plus capped indexes: at most 256 MiB of input and
         // at most 128 MiB of indexes. Parsing has bounded depth (<= 8),
         // never recursively traverses unknown masters.
@@ -76,6 +81,7 @@ impl<'a> Demuxer<'a> {
         let mut d = Self {
             tracks: Vec::new(),
             cues: Vec::new(),
+            chapters: Vec::new(),
             scale_ns: 1_000_000,
             duration: None,
             packets: Vec::new(),
@@ -169,6 +175,51 @@ impl<'a> Demuxer<'a> {
                             return Err(Error::Invalid("track limit"));
                         }
                         d.tracks.push(t);
+                    }
+                }
+                0x1043a770 => {
+                    for edition in children(e.data) {
+                        let edition = edition?;
+                        if edition.id != 0x45b9 {
+                            continue;
+                        }
+                        for atom in children(edition.data) {
+                            let atom = atom?;
+                            if atom.id != 0xb6 {
+                                continue;
+                            }
+                            let mut start = None;
+                            let mut title = None;
+                            for field in children(atom.data) {
+                                let field = field?;
+                                match field.id {
+                                    0x91 => start = Some(uint(field.data)?),
+                                    0x80 => {
+                                        for display in children(field.data) {
+                                            let display = display?;
+                                            if display.id == 0x85 && title.is_none() {
+                                                title = Some(
+                                                    std::str::from_utf8(display.data)
+                                                        .map_err(|_| {
+                                                            Error::Invalid("chapter UTF-8")
+                                                        })?
+                                                        .to_owned(),
+                                                );
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if d.chapters.len() >= 100_000 {
+                                return Err(Error::Invalid("chapter limit"));
+                            }
+                            d.chapters.push(Chapter {
+                                start_ns: start.ok_or(Error::Invalid("chapter missing start"))?,
+                                title: title.ok_or(Error::Invalid("chapter missing title"))?,
+                            });
+                        }
+                        break;
                     }
                 }
                 0x1f43b675 => {
@@ -268,8 +319,10 @@ impl<'a> Demuxer<'a> {
         }
         // Validate cue targets now; seek never trusts an arbitrary byte offset.
         d.cues.retain(|cue| {
-            d.keyframes
-                .contains_key(&(cue.cluster_position, cue.track, cue.timestamp))
+            !validate_cues || {
+                d.keyframes
+                    .contains_key(&(cue.cluster_position, cue.track, cue.timestamp))
+            }
         });
         Ok(d)
     }
@@ -355,7 +408,7 @@ fn float(b: &[u8]) -> Result<f64> {
     }
     Ok(v)
 }
-fn signed(b: &[u8]) -> Result<i64> {
+pub(crate) fn signed(b: &[u8]) -> Result<i64> {
     if b.is_empty() || b.len() > 8 {
         return Err(Error::Invalid("signed integer size"));
     }
@@ -388,6 +441,10 @@ fn validate_depth(b: &[u8], depth: usize, elements: &mut usize) -> Result<()> {
                 | 0x1c53bb6b
                 | 0xbb
                 | 0xb7
+                | 0x1043a770
+                | 0x45b9
+                | 0xb6
+                | 0x80
         ) {
             validate_depth(e.data, depth + 1, elements)?;
         }

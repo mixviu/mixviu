@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! A path-only, multi-file chooser. The caller owns it until it answers.
 //! All filesystem work runs on detached workers; abandoning a slow directory
 //! never waits for its worker or lets its eventual answer replace a newer one.
 
+use crate::tooltip::TooltipResponse;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -583,90 +584,103 @@ impl FileChooser {
             )
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                use crate::collection;
+                let metrics = collection::metrics(ui);
+                ui.spacing_mut().item_spacing.y = 0.0;
                 for (at, entry) in self.entries.iter().enumerate() {
                     ui.push_id(&entry.path, |ui| {
-                        ui.horizontal(|ui| {
-                            let chrome = crate::chrome::Chrome::of(ui.ctx());
-                            ui.add(icons::image_of(
-                                ui.ctx(),
-                                if entry.directory {
-                                    Icon::Folder
-                                } else {
-                                    Icon::File
-                                },
-                                field::height_of(ui.ctx()) * chrome.style.button_icon_share as f32,
-                                chrome.palette.icon,
-                            ));
-                            let selected = self.selection.files.contains(&at)
-                                || self.selection.cursor == Some(at);
-                            let size =
-                                (!entry.directory).then(|| crate::text::human_size(entry.size));
-                            let date = entry.modified.and_then(modified_date);
-                            // Size and date sit in fixed columns, sized for
-                            // their widest forms, so every row lines up.
-                            let font = egui::TextStyle::Body.resolve(ui.style());
-                            let measure = |text: &str| {
-                                ui.painter()
-                                    .layout_no_wrap(
-                                        text.to_owned(),
-                                        font.clone(),
-                                        chrome.palette.text,
-                                    )
-                                    .size()
-                                    .x
-                            };
-                            let size_width = measure("1023 MB");
-                            let date_width = measure("0000-00-00");
-                            let height = field::height_of(ui.ctx());
-                            let tail = size_width + date_width + 2.0 * ui.spacing().item_spacing.x;
-                            let width = (ui.available_width() - tail).max(height);
-                            let response = ui
-                                .allocate_ui(egui::vec2(width, field::height_of(ui.ctx())), |ui| {
-                                    // The name fills its cell, so size and date
-                                    // start at the same x on every row.
-                                    ui.set_min_width(width);
-                                    ui.set_max_width(width);
-                                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                                    button::selectable(ui, selected, &entry.name)
-                                        .accessible_name(&entry.name)
-                                        .on_hover_text(entry.path.display().to_string())
-                                })
-                                .inner;
-                            self.row_ids.insert(response.id);
-                            if self.scroll_to_cursor && self.selection.cursor == Some(at) {
-                                response.scroll_to_me(Some(egui::Align::Center));
-                            }
-                            if response.clicked() {
-                                clicked = Some((at, ui.input(|i| i.modifiers)));
-                            }
-                            if response.double_clicked() {
-                                double = Some(at);
-                            }
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(size_width, height),
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.set_min_width(size_width);
-                                    if let Some(size) = size {
-                                        ui.weak(size);
-                                    }
-                                },
-                            );
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(date_width, height),
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.set_min_width(date_width);
-                                    if let Some(date) = date {
-                                        ui.weak(date).on_hover_text(own("file-chooser-modified"));
-                                    }
-                                },
-                            );
+                        let (rect, response) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), collection::height(ui, metrics)),
+                            egui::Sense::click(),
+                        );
+                        let selected =
+                            self.selection.files.contains(&at) || self.selection.cursor == Some(at);
+                        response.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::Role::Button,
+                                ui.is_enabled(),
+                                selected,
+                                &entry.name,
+                            )
                         });
+                        let response = response.with_tooltip(entry.path.display().to_string());
+                        collection::row_surface(ui, rect, selected, response.hovered());
+                        let secondary = collection::row_ink(ui, selected, true);
+                        let icon = if entry.directory {
+                            Icon::Folder
+                        } else {
+                            Icon::File
+                        };
+                        let content = rect.shrink2(egui::vec2(metrics.pad, 0.0));
+                        let icon_rect = egui::Rect::from_center_size(
+                            content.left_center() + egui::vec2(metrics.icon / 2.0, 0.0),
+                            egui::Vec2::splat(metrics.icon),
+                        );
+                        icons::image_of(ui.ctx(), icon, metrics.icon, secondary)
+                            .paint_at(ui, icon_rect);
+                        let font = collection::font(ui, metrics.caption);
+                        let measure = |text: &str| {
+                            ui.painter()
+                                .layout_no_wrap(text.into(), font.clone(), secondary)
+                                .size()
+                                .x
+                        };
+                        let start = icon_rect.right() + metrics.gap;
+                        let date_start = (content.right() - measure("0000-00-00")).max(start);
+                        let size_end = (date_start - metrics.gap).max(start);
+                        let size_start = (size_end - measure("1023 MB")).max(start);
+                        let cell = |left, right| {
+                            egui::Rect::from_x_y_ranges(left..=right, content.y_range())
+                        };
+                        collection::label(
+                            ui,
+                            cell(start, (size_start - metrics.gap).max(start)),
+                            &entry.name,
+                            collection::font(ui, metrics.body),
+                            collection::row_ink(ui, selected, false),
+                            false,
+                        );
+                        if !entry.directory {
+                            collection::label(
+                                ui,
+                                cell(size_start, size_end),
+                                &crate::text::human_size(entry.size),
+                                font.clone(),
+                                secondary,
+                                true,
+                            );
+                        }
+                        if let Some(date) = entry.modified.and_then(modified_date) {
+                            let date_rect = cell(date_start, content.right().max(date_start));
+                            collection::label(ui, date_rect, &date, font, secondary, false);
+                            ui.interact(
+                                date_rect,
+                                response.id.with("modified"),
+                                egui::Sense::hover(),
+                            )
+                            .with_tooltip(own("file-chooser-modified"));
+                        }
+                        if response.has_focus() {
+                            collection::focus(ui, rect, design::collection::ROW_RADIUS);
+                        }
+                        self.row_ids.insert(response.id);
+                        if self.scroll_to_cursor && self.selection.cursor == Some(at) {
+                            response.scroll_to_me(Some(egui::Align::Center));
+                        }
+                        if response.clicked() {
+                            clicked = Some((at, ui.input(|i| i.modifiers)));
+                        }
+                        if response.double_clicked() {
+                            double = Some(at);
+                        }
                     });
                 }
                 if self.entries.is_empty() && self.error.is_none() {
-                    ui.weak(own("file-chooser-empty"));
+                    let (rect, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), crate::collection::height(ui, metrics)),
+                        egui::Sense::hover(),
+                    );
+                    crate::collection::empty(ui, rect, &own("file-chooser-empty"), metrics);
                 }
                 if self.capped {
                     ui.weak(own("file-chooser-capped"));
@@ -1274,7 +1288,7 @@ mod tests {
                     None,
                 ),
             );
-        crate::install(&h.ctx, &crate::Theme::embedded());
+        crate::install(&h.ctx, &crate::historical_snapshot_theme());
         h.run_steps(5);
         assert!(h.get_by_label("File name").is_focused());
         h.event(egui::Event::Text("typed.md".into()));
@@ -1369,6 +1383,28 @@ mod tests {
     }
 
     #[test]
+    fn collection_review_file_rows_report_selected_state() {
+        use egui::accesskit::{Role, Toggled};
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        let mut chooser = save_fixture();
+        chooser.selection.files.insert(1);
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(900.0, 700.0))
+            .build_ui_state(
+                |ui, chooser| {
+                    chooser.show(ui.ctx());
+                },
+                chooser,
+            );
+        h.run_steps(4);
+        for (label, selected) in [("Reports", Toggled::False), ("notes.md", Toggled::True)] {
+            let row = h.get_by_role_and_label(Role::Button, label);
+            assert_eq!(row.accesskit_node().toggled(), Some(selected), "{label}");
+        }
+    }
+
+    #[test]
     fn file_chooser_save_snapshot() {
         let mut h = crate::test_harness::configure(egui_kittest::Harness::builder())
             .with_size(egui::vec2(900.0, 700.0))
@@ -1378,7 +1414,7 @@ mod tests {
                 },
                 save_fixture(),
             );
-        crate::install(&h.ctx, &crate::Theme::embedded());
+        crate::install(&h.ctx, &crate::historical_snapshot_theme());
         h.run_steps(5);
         h.snapshot("file_chooser_save");
     }
@@ -1394,7 +1430,7 @@ mod tests {
                 },
                 save_fixture(),
             );
-        crate::install(&h.ctx, &crate::Theme::embedded());
+        crate::install(&h.ctx, &crate::historical_snapshot_theme());
         h.run_steps(4);
         h.snapshot("minimum_window_file_chooser");
         // A chooser already open during a quarter-tile configure must keep
@@ -1422,7 +1458,7 @@ mod tests {
                 },
                 (save_fixture(), None),
             );
-        crate::install(&h.ctx, &crate::Theme::embedded());
+        crate::install(&h.ctx, &crate::historical_snapshot_theme());
         h.run_steps(5);
         let path = PathBuf::from("/home/user/Documents/message.md");
         let (tx, rx) = mpsc::channel();
@@ -1559,7 +1595,7 @@ mod tests {
                 },
                 chooser,
             );
-        crate::install(&h.ctx, &crate::Theme::embedded());
+        crate::install(&h.ctx, &crate::historical_snapshot_theme());
         h.run_steps(5);
         h.get_by_label("Path").focus();
         h.run();
@@ -1614,7 +1650,7 @@ mod tests {
                 },
                 (chooser, None),
             );
-        crate::install(&h.ctx, &crate::Theme::embedded());
+        crate::install(&h.ctx, &crate::historical_snapshot_theme());
         h.run_steps(5);
         let (tx, rx) = mpsc::channel();
         h.state_mut().0.pending = Some(rx);
@@ -1643,7 +1679,7 @@ mod tests {
                 },
                 (chooser, None),
             );
-        crate::install(&h.ctx, &crate::Theme::embedded());
+        crate::install(&h.ctx, &crate::historical_snapshot_theme());
         h.run_steps(5);
         h.get_by_label("Cancel").focus();
         h.run();
@@ -1679,7 +1715,7 @@ mod tests {
                 },
                 (chooser, false, None),
             );
-        crate::install(&h.ctx, &crate::Theme::embedded());
+        crate::install(&h.ctx, &crate::historical_snapshot_theme());
         h.run_steps(5);
         let _ = h.get_by_label("Path");
         let _ = h.get_by_label("report.txt");

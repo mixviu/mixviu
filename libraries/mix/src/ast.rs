@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::token::StringPart;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -357,6 +357,8 @@ pub enum StmtKind {
     /// registration order.
     On {
         command: String,
+        /// Optional permission declaration for the broker manifest.
+        kind: Option<HandlerKind>,
         /// Optional doc-string: `on <cmd> desc "what this command does"` (the
         /// explicit `desc` marker — a bare trailing string is a body
         /// statement, never a doc). Static metadata captured at parse time;
@@ -398,6 +400,12 @@ pub enum StmtKind {
         op: ChainOp,
         right: Box<Stmt>,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandlerKind {
+    Query,
+    Intent,
 }
 
 impl StmtKind {

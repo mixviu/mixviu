@@ -14,8 +14,8 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::ExitCode;
 
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+#[path = "../../allocator.rs"]
+mod allocator;
 
 /// Every personality this binary carries, with its component's version.
 /// The service shell is always present; daemons join here.
@@ -118,6 +118,13 @@ fn main() -> ExitCode {
             }
         },
         Route::Personality(name) => run_personality(name),
+        #[cfg(not(feature = "indexd"))]
+        Route::IndexdUnavailable => {
+            eprintln!(
+                "mixd: indexd is a separate download. Run `mix install.mix --with-indexd` using the release installer, then run `indexd` directly."
+            );
+            ExitCode::from(2)
+        }
         Route::List => {
             println!("{}", list());
             ExitCode::SUCCESS
@@ -133,11 +140,13 @@ fn main() -> ExitCode {
 
 /// What an invocation runs. Personalities are decided by argv[0] FIRST and
 /// receive their argv untouched: `editd serve` is editd's own subcommand,
-/// never mixd's `serve` (desk4 P1 found this: the usage check ran first).
+/// never mixd's `serve` (found on a desk: the usage check ran first).
 #[derive(Debug, PartialEq)]
 enum Route {
     Vfl,
     Personality(&'static str),
+    #[cfg(not(feature = "indexd"))]
+    IndexdUnavailable,
     List,
     Usage,
     Shell(Option<Vec<OsString>>),
@@ -150,6 +159,10 @@ fn route(args: &[OsString]) -> Route {
         .unwrap_or_default();
     if name == "mixd" && args.get(1).is_some_and(|a| a == "vfl") {
         return Route::Vfl;
+    }
+    #[cfg(not(feature = "indexd"))]
+    if name == "indexd" || (name == "mixd" && args.get(1).is_some_and(|a| a == "indexd")) {
+        return Route::IndexdUnavailable;
     }
     if let Some((p, _)) = PERSONALITIES
         .iter()
@@ -200,7 +213,7 @@ mod tests {
 
     #[test]
     fn a_personality_keeps_its_own_serve_subcommand() {
-        // desk4 P1 regression: `editd serve` hit mixd's usage error.
+        // Desk regression: `editd serve` hit mixd's usage error.
         let r = route(&[
             OsString::from("/opt/mix/bin/editd"),
             OsString::from("serve"),

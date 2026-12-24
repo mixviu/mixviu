@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
-//! `wallpaper.*`: backdrop's authority (ruling 6), and Prefs' own lists.
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
+//! `wallpaper.*`: backdrop's authority (ruling 6), and prefs' own lists.
 use super::{Reader, View, family};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Wallpaper {
     pub same_on_all: bool,
-    /// An absolute image path; None is the theme colour.
+    /// An absolute media path. Backdrop resolves the default when absent.
     pub image: Option<String>,
     /// Per-output images by connector, used while `same_on_all` is false
     /// (C4). An output without one falls back to `image`.
@@ -25,12 +25,14 @@ pub struct Wallpaper {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Slideshow {
     pub enabled: bool,
+    pub source: String,
     pub folder: Option<String>,
+    pub images: Vec<String>,
     pub interval_s: u32,
     pub shuffle: bool,
 }
 
-/// Prefs' browsing state; no consumer renders it.
+/// prefs' browsing state; no consumer renders it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Folders {
     pub current: Option<String>,
@@ -66,7 +68,9 @@ impl View for Wallpaper {
             fit: r.text("wallpaper.fit"),
             slideshow: Slideshow {
                 enabled: r.bool("wallpaper.slideshow.enabled"),
+                source: r.text("wallpaper.slideshow.source"),
                 folder: r.opt_text("wallpaper.slideshow.folder"),
+                images: r.texts("wallpaper.slideshow.images"),
                 interval_s: r.uint("wallpaper.slideshow.interval_s"),
                 shuffle: r.bool("wallpaper.slideshow.shuffle"),
             },

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Domain detection — resolves workspace paths to domain keys.
 //!
@@ -8,8 +8,8 @@
 //! 2. Walk up from path looking for CLAUDE.md, derive domain from relative path
 //!
 //! Examples:
-//!   ~/.mixos/src/crates/foo → "mixos"  (via settings map)
-//!   ~/.example/some/deep/path     → "example"      (via settings map)
+//!   ~/Projects/mixviu/engines → "mixviu"  (via settings map)
+//!   ~/.example/some/deep/path → "example" (via a user-supplied map)
 //!   ~/.gh/wg-admin/src       → "gh/wg-admin" (via CLAUDE.md walk)
 //!   /tmp/random              → "general"
 
@@ -85,8 +85,8 @@ mod tests {
         let home = PathBuf::from("/home/user");
 
         assert_eq!(
-            path_to_domain(&PathBuf::from("/home/user/.mixos"), &home),
-            "mixos"
+            path_to_domain(&PathBuf::from("/home/user/.mix"), &home),
+            "mix"
         );
         assert_eq!(
             path_to_domain(&PathBuf::from("/home/user/.example"), &home),
@@ -113,18 +113,18 @@ mod tests {
             .unwrap()
             .home_dir()
             .to_path_buf();
-        for (path, domain) in [
-            ("Projects/mixos/src", "mixos"),
-            ("Projects/mixviu/libraries", "mixviu"),
-            (".viu/_doc", "viu"),
-            (".mix/_doc", "mix"),
-            (".ns/_doc", "ns"),
-            (".mc/_doc", "mc"),
-        ] {
-            assert_eq!(settings.resolve(&home.join(path)).as_deref(), Some(domain));
-        }
-        assert_eq!(settings.resolve(&home.join(".mix-other")), None);
-        assert_eq!(settings.resolve(&home.join("Projects/mixos-old")), None);
+        assert_eq!(
+            settings
+                .resolve(&home.join("Projects/mixviu/libraries"))
+                .as_deref(),
+            Some("mixviu")
+        );
+        assert_eq!(
+            settings.map.len(),
+            1,
+            "defaults name only the public checkout"
+        );
         assert_eq!(settings.resolve(&home.join("Projects/mixviu-old")), None);
+        assert_eq!(settings.resolve(&home.join(".example/_doc")), None);
     }
 }

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
-//! Private Bus helper. MIX_TEST_MIX_EXE overrides mix:prefix/bin/mix when
-//! testing with another native Mix binary on the build worker.
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
+//! Private Bus helper using the checkout's binaries or explicit test overrides.
 #[path = "owned_bus.rs"]
 mod owned_bus;
 use serde_json::Value;
@@ -11,13 +10,10 @@ use std::{
 };
 
 pub fn binary(name: &str) -> PathBuf {
-    std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join(name)
+    if name == "noded" {
+        return test_binaries::binary(name, env!("CARGO_MANIFEST_DIR"));
+    }
+    test_binaries::profile_dir(env!("CARGO_MANIFEST_DIR")).join(name)
 }
 
 pub struct Bus {
@@ -27,6 +23,9 @@ pub struct Bus {
 }
 
 impl Bus {
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
     #[allow(dead_code)] // Only the input integration target uses subscriptions.
     pub fn observe(&self) -> Observer {
         let child = Command::new(mix_binary())
@@ -60,7 +59,7 @@ impl Bus {
         let owner = owned_bus::OwnedBus::start(label);
         Self {
             root: owner.root.clone(),
-            url: owner.url.clone(),
+            url: format!("unix://{}", owner.root.join("run/noded/bus.sock").display()),
             _owner: owner,
         }
     }
@@ -70,6 +69,18 @@ impl Bus {
     }
 
     pub fn request(&self, service: &str, command: &str, args: Value) -> Value {
+        let mut reply = self.request_raw(service, command, args);
+        // A service still registering returns an error string. Keep it for
+        // readiness callers, which inspect rc and retry.
+        if reply["rc"] == 0
+            && let Some(body) = reply["body"].as_str()
+        {
+            reply["body"] = serde_json::from_str(body).unwrap();
+        }
+        reply
+    }
+
+    pub fn request_raw(&self, service: &str, command: &str, args: Value) -> Value {
         let output = helper(
             "call",
             &self.root,
@@ -78,17 +89,7 @@ impl Bus {
         );
         check(&output);
         let text = String::from_utf8_lossy(&output.stdout);
-        let mut reply: Value =
-            serde_json::from_str(text.lines().last().expect("Bus reply")).unwrap();
-        // A service still registering returns an error string. Keep it for
-        // readiness callers, which inspect rc and retry; only success has a
-        // JSON response body.
-        if reply["rc"] == 0
-            && let Some(body) = reply["body"].as_str()
-        {
-            reply["body"] = serde_json::from_str(body).unwrap();
-        }
-        reply
+        serde_json::from_str(text.lines().last().expect("Bus reply")).unwrap()
     }
 
     pub fn call(&self, service: &str, command: &str, args: Value) -> Value {
@@ -129,9 +130,11 @@ fn helper(action: &str, root: &Path, rest: &[&str], url: Option<&str>) -> Output
         .env("MIX_VAR", root.join("var"))
         .env("MIX_NODE_CONFIG", root.join("etc/node.conf.mix"))
         .output()
-        .expect("cannot start native Mix; set MIX_TEST_MIX_EXE to its binary path (default /opt/mix/bin/mix)")
+        .expect("cannot start the tree's Mix")
 }
 
 fn mix_binary() -> std::ffi::OsString {
-    std::env::var_os("MIX_TEST_MIX_EXE").unwrap_or_else(|| "/opt/mix/bin/mix".into())
+    test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string()
 }
+
+pub use owned_bus::test_binaries;

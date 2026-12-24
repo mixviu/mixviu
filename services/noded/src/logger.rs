@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Logger module — metadata-only Bus history. See ../BUS-HISTORY.md.
 //!
@@ -30,6 +30,10 @@ use crate::log_props::{LogPropsSnapshot, LogStats};
 
 #[derive(serde::Deserialize)]
 struct ObserveEvent {
+    #[serde(default)]
+    operator_fields: Option<serde_json::Value>,
+    #[serde(default)]
+    registration_refusal: Option<crate::noded::RegistrationRefusal>,
     #[serde(default)]
     class: Option<String>,
     #[serde(default, deserialize_with = "projection_reason")]
@@ -112,6 +116,18 @@ fn history_root(directory: Option<std::ffi::OsString>) -> Result<std::path::Path
         }
         None => Ok(logging::default_log_dir("noded")),
     }
+}
+
+pub(crate) fn verify_private_history(node: &str) -> Result<()> {
+    anyhow::ensure!(
+        bus::wire::is_valid_label(node),
+        "invalid history node directory"
+    );
+    let path = history_root(std::env::var_os(paths::env::LOGS_DIRECTORY))?.join(node);
+    let dir = HistoryDir::open(&path)?;
+    // Uses the secure open/create path and refuses an existing loose inode.
+    dir.file("bus.jsonl", true)?;
+    Ok(())
 }
 
 async fn run_in(
@@ -924,6 +940,9 @@ impl History {
         if let Some(peer) = event.peer {
             row["peer"] = peer.into();
         }
+        if let Some(refusal) = event.registration_refusal {
+            row["registration_refusal"] = serde_json::to_value(refusal)?;
+        }
         if let Some(class) = event.class {
             row["class"] = class.into();
         }
@@ -935,6 +954,16 @@ impl History {
         }
         if let Some(len) = event.to_sub_len {
             row["to_sub_len"] = len.into();
+        }
+        if let Some(fields) = event.operator_fields {
+            row["privacy"] = "operator".into();
+            if let Some(caller) = fields.get("caller") {
+                row["caller"] = caller.clone();
+            }
+            if let Some(change) = fields.get("allow_change") {
+                row["kind"] = "allow_change".into();
+                row["allow_change"] = change.clone();
+            }
         }
         bytes += self.row(row, now)?;
         Ok(bytes)
@@ -982,6 +1011,23 @@ mod tests {
             "to": "dopus.beta.bus", "command": "dopus.open", "size": 123,
             "correlation_id": "example-id", "peer": "alpha", "rc": 0,
             "dropped_count": dropped, "payload": {"body": "never stored"}, "payload_omitted": null})).unwrap()
+    }
+
+    #[test]
+    fn registration_refusal_persists_only_owner_metadata() {
+        let tmp = Temp::new();
+        let now = at("2026-11-29T00:00:00Z");
+        let mut history =
+            History::open(&tmp.0, "example".into(), HistoryConfig::default(), now).unwrap();
+        let mut event = sample("2026-11-29T00:00:00Z", 0);
+        let fields = json!({"name":"maild", "uid":1235, "pid":77, "transport":"unix"});
+        event.registration_refusal = Some(serde_json::from_value(fields.clone()).unwrap());
+        history.event(event, now).unwrap();
+        history.flush().unwrap();
+        let rows = std::fs::read_to_string(tmp.0.join("bus.jsonl")).unwrap();
+        assert!(!rows.contains("never stored"));
+        let row: serde_json::Value = serde_json::from_str(rows.lines().last().unwrap()).unwrap();
+        assert_eq!(row["registration_refusal"], fields);
     }
 
     #[test]
@@ -1903,13 +1949,17 @@ mod tests {
                 })
                 .to_string(),
             );
+        let routed_forgery = |row: &Value| {
+            row["message_type"] == "event"
+                && row["direction"] == "local"
+                && row["outcome"] == "delivered"
+                && row["correlation_id"].is_null()
+                && row["command"] == "unknown"
+        };
         client.send_raw(&forged).await.unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
-                if rows(&tmp.0)
-                    .iter()
-                    .any(|r| r["correlation_id"] == "example-forgery" && r["command"] == "unknown")
-                {
+                if rows(&tmp.0).iter().any(routed_forgery) {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -1950,9 +2000,7 @@ mod tests {
         );
         assert!(r.iter().all(|r| r.get("payload").is_none()));
         assert_eq!(
-            r.iter()
-                .find(|row| row["correlation_id"] == "example-forgery")
-                .unwrap()["from"],
+            r.iter().find(|row| routed_forgery(row)).unwrap()["from"],
             "svc-1"
         );
         assert!(

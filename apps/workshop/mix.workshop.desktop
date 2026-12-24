@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Workshop
+Comment=Agent workshop
+Exec=/opt/mix/bin/workshop
+Icon=mix.workshop-symbolic
+Terminal=false
+Categories=Development;
+StartupWMClass=mix.workshop

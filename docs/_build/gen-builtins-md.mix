@@ -1,7 +1,7 @@
 #!/usr/bin/env mix
 -- version: 0.1.0
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- gen-builtins-md.mix — regenerate the category tables of docs/mix/builtins.md
 -- from a mix binary's own `mix builtins --json`.
 --

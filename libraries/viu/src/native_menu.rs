@@ -6,6 +6,45 @@ use serde_json::Value;
 use std::sync::OnceLock;
 use toolkit::menu::{Entry, Menu, Row};
 
+/// The shared scene command-menu model. A separator is a row with
+/// `separator:true`; command rows carry an id, label and optional shortcut.
+pub fn context_entries(items: &Value, default_command: Option<&str>) -> Vec<Entry> {
+    context_entries_with_enabled(items, default_command, |item| item["enabled"] != false)
+}
+
+pub(crate) fn context_entries_with_enabled(
+    items: &Value,
+    default_command: Option<&str>,
+    enabled: fn(&Value) -> bool,
+) -> Vec<Entry> {
+    items
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            if item["separator"] == true {
+                return Some(Entry::Separator);
+            }
+            let children =
+                context_entries_with_enabled(&item["children"], default_command, enabled);
+            let command = item["id"].as_str().or(default_command);
+            if children.is_empty() && command.is_none() {
+                return None;
+            }
+            Some(Entry::Row(Row {
+                id: command
+                    .filter(|_| children.is_empty())
+                    .map(|id| id.to_owned().into()),
+                label: item["label"].as_str()?.to_owned(),
+                shortcut: item["shortcut"].as_str().map(str::to_owned),
+                enabled: enabled(item),
+                checked: item["checked"].as_bool(),
+                children,
+            }))
+        })
+        .collect()
+}
+
 #[derive(Default)]
 pub struct NativeMenu;
 impl NativeMenu {
@@ -222,11 +261,15 @@ pub fn draw(ui: &mut egui::Ui, value: &Value, compact: bool, mark: Option<&str>)
             }
         },
     );
-    if let Some(pick) = shown.inner {
-        if let Some(command) = application_id(ui.ctx(), pick.0) {
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(key.with("picked"), serde_json::json!({"command":command,"origin":if pick.1 {"palette"}else{"menu"}})));
-        }
+    if let Some(pick) = shown.inner
+        && let Some(command) = application_id(ui.ctx(), pick.0)
+    {
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                key.with("picked"),
+                serde_json::json!({"command":command,"origin":if pick.1 {"palette"}else{"menu"}}),
+            )
+        });
     }
     shown.response
 }
@@ -234,6 +277,50 @@ pub fn picked(ctx: &egui::Context) -> Option<Value> {
     let key = model_id(ctx).with("picked");
     ctx.data_mut(|d| d.remove_temp::<Value>(key))
 }
+pub(crate) fn header_mark(ui: &mut egui::Ui, mark: Option<&str>, hosted: bool) {
+    let chrome = toolkit::chrome::Chrome::of(ui.ctx());
+    if !hosted && chrome.menu_side == design::MenuSide::Left {
+        ui.add_space(
+            toolkit::chrome::Chrome::of(ui.ctx())
+                .metrics
+                .title_bar_margin,
+        );
+    }
+    if crate::window_frame::client_of(ui.ctx())
+        && let Some(icon) = mark.and_then(crate::icons::Icon::from_name)
+    {
+        let (area, _) = ui.allocate_exact_size(
+            egui::vec2(
+                chrome.metrics.mark + chrome.metrics.mark_gap,
+                ui.available_height(),
+            ),
+            egui::Sense::hover(),
+        );
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(area.left(), area.center().y - chrome.metrics.mark / 2.0),
+            egui::Vec2::splat(chrome.metrics.mark),
+        )
+        .round_to_pixels(ui.pixels_per_point());
+        toolkit::icons::image_of(ui.ctx(), icon, chrome.metrics.mark, chrome.palette.icon)
+            .paint_at(ui, rect);
+        let response = ui.interact(
+            rect,
+            ui.scope_id().with("window-menu-mark"),
+            egui::Sense::click(),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::Button,
+                true,
+                toolkit::strings::own("window-system-menu"),
+            )
+        });
+        if response.clicked_by(egui::PointerButton::Primary) {
+            crate::window_frame::request_menu(ui.ctx(), response.interact_pointer_pos());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -320,50 +407,6 @@ mod tests {
                 );
             })
             .drop_without_applying_deltas();
-        }
-    }
-}
-
-pub(crate) fn header_mark(ui: &mut egui::Ui, mark: Option<&str>, hosted: bool) {
-    let chrome = toolkit::chrome::Chrome::of(ui.ctx());
-    if !hosted && chrome.menu_side == design::MenuSide::Left {
-        ui.add_space(
-            toolkit::chrome::Chrome::of(ui.ctx())
-                .metrics
-                .title_bar_margin,
-        );
-    }
-    if crate::window_frame::client_of(ui.ctx()) {
-        if let Some(icon) = mark.and_then(crate::icons::Icon::from_name) {
-            let (area, _) = ui.allocate_exact_size(
-                egui::vec2(
-                    chrome.metrics.mark + chrome.metrics.mark_gap,
-                    ui.available_height(),
-                ),
-                egui::Sense::hover(),
-            );
-            let rect = egui::Rect::from_min_size(
-                egui::pos2(area.left(), area.center().y - chrome.metrics.mark / 2.0),
-                egui::Vec2::splat(chrome.metrics.mark),
-            )
-            .round_to_pixels(ui.pixels_per_point());
-            toolkit::icons::image_of(ui.ctx(), icon, chrome.metrics.mark, chrome.palette.icon)
-                .paint_at(ui, rect);
-            let response = ui.interact(
-                rect,
-                ui.scope_id().with("window-menu-mark"),
-                egui::Sense::click(),
-            );
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::Role::Button,
-                    true,
-                    toolkit::strings::own("window-system-menu"),
-                )
-            });
-            if response.clicked_by(egui::PointerButton::Primary) {
-                crate::window_frame::request_menu(ui.ctx(), response.interact_pointer_pos());
-            }
         }
     }
 }

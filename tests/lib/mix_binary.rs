@@ -19,27 +19,10 @@ pub fn executable(path: &Path) -> bool {
         }
 }
 
-/// An explicit selection fails closed. Otherwise use the first executable
-/// `mix` on PATH, just as a child process would; absence can be skipped.
+#[path = "binaries.rs"]
+mod binaries;
+
+/// Use the same checkout resolver as the other interpreter tests.
 pub fn select() -> Result<Option<PathBuf>, String> {
-    if let Some(path) = std::env::var_os("MIX_TEST_E2E_EXE") {
-        let path = PathBuf::from(path);
-        if !executable(&path) {
-            return Err(format!(
-                "MIX_TEST_E2E_EXE is not an executable file: {}",
-                path.display()
-            ));
-        }
-        return path.canonicalize().map(Some).map_err(|e| e.to_string());
-    }
-    let Some(search_path) = std::env::var_os("PATH") else {
-        return Ok(None);
-    };
-    for dir in std::env::split_paths(&search_path) {
-        let path = dir.join("mix");
-        if executable(&path) {
-            return path.canonicalize().map(Some).map_err(|e| e.to_string());
-        }
-    }
-    Ok(None)
+    Ok(Some(binaries::binary("mix", env!("CARGO_MANIFEST_DIR"))))
 }

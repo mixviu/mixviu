@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `$event` dynamic extent + handler-fault observability (0.63.0).
 //!
 //! The historical failure shape (hub 2133f4b): a fn called from an `on`
@@ -32,6 +32,7 @@ fn mk_event(command: &str, body: &str, headers: &[(&str, &str)]) -> IncomingEven
         h.insert(k.to_string(), v.to_string());
     }
     IncomingEvent {
+        caller: None,
         generation: 0,
         command: command.to_string(),
         headers: h,

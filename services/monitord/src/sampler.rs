@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! System-wide sampling: two readings of the kernel's counters become one
 //! snapshot of rates and percentages, and a flat list of named series for
 //! history.

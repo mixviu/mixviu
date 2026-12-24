@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 // The FakeClient harness and the tests of the worker, ingress, admission,
 // dispatcher, responders, reply loop, publisher and shutdown. The pure parser
 // tests live in comp-model. The command channel is `command_channel` with a
@@ -10,6 +10,39 @@ use std::future;
 
 use comp_model::observation::PropValue;
 use comp_model::request::SequenceStep;
+
+#[tokio::test]
+async fn pointer_off_is_discoverable_with_its_derived_schema() {
+    let (ingress, source, _) = test_ingress();
+    let mut responders = JoinSet::new();
+    let permits = Arc::new(Semaphore::new(PORT_QUEUE_CAPACITY));
+    let (sender, mut replies) = tokio_mpsc::channel(2);
+    let timeouts = Arc::new(AtomicU64::new(0));
+    handle_incoming(
+        &ingress,
+        &mut responders,
+        &permits,
+        &sender,
+        &timeouts,
+        "comp-nested",
+        command("comp.actions", 1),
+    );
+    let reply = replies.recv().await.unwrap();
+    assert_eq!(reply.rc, 0);
+    let body: Value = serde_json::from_str(&reply.body).unwrap();
+    let off = body["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "comp.input.pointer.off")
+        .unwrap();
+    assert_eq!(off["class"], "input");
+    assert_eq!(off["schema"]["additionalProperties"], false);
+    assert!(
+        source.try_recv().is_err(),
+        "discovery must not inject input"
+    );
+}
 
 #[tokio::test]
 async fn caller_audit_with_real_broker() {
@@ -97,6 +130,126 @@ async fn caller_audit_with_real_broker() {
         .unwrap();
     native.client().close().await;
     legacy.close().await;
+}
+
+#[tokio::test]
+async fn different_unix_uid_capture_is_refused() {
+    use std::os::unix::process::CommandExt;
+    // CBC workers run as root and exercise a genuine kernel-attested uid.
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("SKIPPED: needs root: different Unix uid capture caller");
+        return;
+    }
+    let broker = test_broker::Broker::start();
+    let url = format!("unix://{}", broker.endpoint.display());
+    let client = connect_broker("comp-other-uid", &url)
+        .await
+        .unwrap_or_else(|_| panic!("protected recipient must connect"));
+    assert!(client.protected_recipient().await);
+    let (ingress, source, _) = test_ingress();
+    let (publish_timeouts, observations, lost_count) = test_observation_args();
+    let (stop, shutdown) = watch::channel(false);
+    let mut client = Some(client);
+    let worker = tokio::spawn(worker_loop(
+        "comp-other-uid".into(),
+        ingress,
+        Arc::new(AtomicU8::new(BROKER_CONNECTED)),
+        Arc::new(AtomicU64::new(0)),
+        publish_timeouts,
+        observations,
+        Arc::new(tokio::sync::Notify::new()),
+        lost_count,
+        no_fires(),
+        shutdown,
+        move || future::ready(Ok(client.take().unwrap())),
+    ));
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "--exact",
+            "port::tests::isolated_other_uid_capture_caller",
+            "--nocapture",
+        ])
+        .env("CAPTURE_OTHER_UID_ENDPOINT", &broker.endpoint)
+        .env(
+            "CAPTURE_OTHER_UID_BROKER_GID",
+            unsafe { libc::getegid() }.to_string(),
+        )
+        .uid(65534)
+        .gid(65534);
+    let output = tokio::task::spawn_blocking(move || command.output().unwrap())
+        .await
+        .unwrap();
+    stop.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), worker)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        source.try_recv().is_err(),
+        "refused capture must not reach the engine"
+    );
+}
+
+#[tokio::test]
+async fn isolated_other_uid_capture_caller() {
+    use bus::native_client::{BrokerAccount, NodedClient, UnixConnectOptions, UnixConnectOutcome};
+    let Some(endpoint) = std::env::var_os("CAPTURE_OTHER_UID_ENDPOINT") else {
+        return;
+    };
+    assert_eq!(unsafe { libc::getuid() }, 65534);
+    assert_eq!(unsafe { libc::geteuid() }, 65534);
+    let mut options = UnixConnectOptions::new(BrokerAccount {
+        uid: 0,
+        gid: std::env::var("CAPTURE_OTHER_UID_BROKER_GID")
+            .unwrap()
+            .parse()
+            .unwrap(),
+    });
+    options.endpoint = Some(endpoint.into());
+    options.endpoint_only = true;
+    options.require_native_session = true;
+    let UnixConnectOutcome::VerifiedUnix(caller) =
+        NodedClient::connect_unix("foreign-capture-caller", "", &options, None)
+            .await
+            .unwrap()
+    else {
+        panic!("caller must use verified Unix");
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (rc, body, _) = caller
+            .client()
+            .call_with_headers_raw(
+                "comp-other-uid",
+                "comp.capture.frame",
+                &BTreeMap::new(),
+                "{}",
+            )
+            .await
+            .unwrap();
+        assert_eq!(rc, 10);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["error"],
+            "caller_uid"
+        );
+        let report = caller
+            .client()
+            .call("comp-other-uid", "comp.callers", Value::Null)
+            .await
+            .unwrap();
+        assert_eq!(report["protected_recipient"], true);
+        assert_eq!(report["capture_refusals"]["caller_uid"], 1);
+        assert_eq!(report["recent"][0]["caller"]["uid"], 65534);
+    })
+    .await
+    .expect("cross-uid capture refusal deadline");
+    caller.client().close().await;
 }
 
 #[tokio::test]
@@ -1123,6 +1276,7 @@ async fn region_mesh_dispatch_uses_long_pool_and_replies_once() {
             &reply_timeouts,
             "comp",
             incoming,
+            Err(crate::capture_admission::Refusal::CallerUnverified),
         );
     }
     let busy = replies.try_recv().unwrap();
@@ -1222,6 +1376,7 @@ async fn registry_diffs_reach_the_compositor_as_the_live_set() {
             &reply_timeouts,
             "comp-nested",
             delivery,
+            Err(crate::capture_admission::Refusal::CallerUnverified),
         );
     }
     let Ok(PortCommand::ServicesLive(live)) = source.try_recv() else {
@@ -1272,6 +1427,7 @@ async fn panel_commands_dispatch_by_literal_command_under_a_non_default_service(
             &reply_timeouts,
             "comp-nested",
             incoming,
+            Err(crate::capture_admission::Refusal::CallerUnverified),
         );
     }
     // The service-prefixed spelling is not a command, and a typo names its field.
@@ -1343,6 +1499,7 @@ async fn window_wait_and_forced_close_take_the_long_pool() {
             &reply_timeouts,
             "comp-nested",
             incoming,
+            Err(crate::capture_admission::Refusal::CallerUnverified),
         );
     }
     let Ok(PortCommand::Long(wait)) = source.try_recv() else {
@@ -1499,6 +1656,7 @@ async fn input_commands_cross_ingress_in_order_and_long_commands_release_their_s
             &reply_timeouts,
             "comp-nested",
             incoming,
+            Err(crate::capture_admission::Refusal::CallerUnverified),
         );
     };
     dispatch("comp.input.pointer.move", 1, json!({"x": 1, "y": 2}));
@@ -1819,6 +1977,7 @@ async fn mesh_origin_noded_claims_do_not_steer_the_broker_state() {
             &reply_timeouts,
             "comp-nested",
             forged,
+            Err(crate::capture_admission::Refusal::CallerUnverified),
         );
     }
     assert!(
@@ -1836,6 +1995,7 @@ async fn mesh_origin_noded_claims_do_not_steer_the_broker_state() {
         &reply_timeouts,
         "comp-nested",
         idle("local"),
+        Err(crate::capture_admission::Refusal::CallerUnverified),
     );
     let Ok(PortCommand::WatchState { active, .. }) = source.try_recv() else {
         panic!("the local broker's idle notice still lands");
@@ -3057,4 +3217,86 @@ async fn viud_truth_is_admitted_as_a_control_and_near_misses_stay_unknown() {
     assert!(refused.body.contains("UNKNOWN_COMMAND"), "{}", refused.body);
     assert!(source.try_recv().is_err(), "a near miss is never admitted");
     responders.abort_all();
+}
+
+#[tokio::test]
+async fn human_input_refusal_never_reaches_compositor_ingress() {
+    use crate::capture_admission::Refusal;
+
+    for operator in [
+        Err(Refusal::CallerUnverified),
+        Err(Refusal::CallerUid),
+        Ok(()),
+    ] {
+        let (ingress, source, depth) = test_ingress();
+        let mut responders = JoinSet::new();
+        let permits = Arc::new(Semaphore::new(PORT_QUEUE_CAPACITY));
+        let long_permits = Arc::new(Semaphore::new(LONG_COMMAND_PERMITS));
+        let (reply_sender, mut replies) = tokio_mpsc::channel(8);
+        let reply_timeouts = Arc::new(AtomicU64::new(0));
+        for (name, args) in [
+            (
+                "comp.input.pointer.move",
+                json!({"seat":"human","x":17,"y":23}),
+            ),
+            (
+                "comp.input.sequence",
+                json!({"seat":"human","steps":[
+                    {"command":"comp.input.key","args":{"seat":"agent","key":"a","action":"press"}},
+                    {"command":"comp.input.pointer.move","args":{"x":31,"y":41}}
+                ]}),
+            ),
+            (
+                "comp.input.sequence",
+                json!({"seat":"agent","steps":[
+                    {"command":"comp.input.key","args":{"key":"a"}},
+                    {"command":"comp.input.key","args":{"seat":"human","key":"b"}}
+                ]}),
+            ),
+            ("comp.input.release_all", json!({"seat":"human"})),
+        ] {
+            let mut incoming = command(name, 1);
+            incoming.body = args.to_string();
+            incoming.args = args;
+            dispatch_incoming(
+                &ingress,
+                &mut responders,
+                &permits,
+                &long_permits,
+                &reply_sender,
+                &reply_timeouts,
+                "comp",
+                incoming,
+                operator,
+            );
+        }
+        if let Err(refusal) = operator {
+            // No Input or Long request can run: no holds, pointer changes,
+            // counted events, human activity clock or idle resets are possible.
+            assert!(source.try_recv().is_err());
+            assert_eq!(depth.load(Ordering::Acquire), 0);
+            for _ in 0..4 {
+                let reply = replies.try_recv().unwrap();
+                assert_eq!(reply.rc, 10);
+                let body: Value = serde_json::from_str(&reply.body).unwrap();
+                assert_eq!(body["error"], refusal.as_str());
+                assert_eq!(body["error_code"], refusal.as_str());
+                assert!(
+                    body["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Human-seat input")
+                );
+                let hint = body["hint"].as_str().unwrap();
+                assert!(hint.contains("local session socket"));
+                assert!(hint.contains("seat: \"agent\""));
+            }
+        } else {
+            // Negative control for the former open admission: the same calls
+            // enter the queue and violate the refusal/no-trace assertions.
+            assert_eq!(depth.load(Ordering::Acquire), 4);
+            assert!(source.try_recv().is_ok());
+            assert!(replies.try_recv().is_err());
+        }
+    }
 }

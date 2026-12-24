@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Portal values for the `org.freedesktop.appearance` namespace, from one
 //! accepted [`Projection`]. settingsd computes everything (ruling 1): the
 //! resolved mode and the `appearance.export_toolkits` gate come from its

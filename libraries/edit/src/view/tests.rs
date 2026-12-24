@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `view` tests (ced E1 plan, Stage E1a). The oracle is msedit's own
 //! measurement over a contiguous `&[u8]` — the upstream path with no gap and
 //! no adapter — so every gap-straddling result is checked against what

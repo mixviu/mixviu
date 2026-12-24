@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Verified node-local BUS-013 transport with shared environment discovery.
 //! Missing candidates may be skipped before connecting. An unpinned client
@@ -10,7 +10,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 
 use crate::client_helpers::connect_unix_candidates;
-use crate::native_session::BrokerPrincipal;
+use crate::native_session::{BrokerPrincipal, CallerContext};
 use tokio::sync::mpsc;
 
 use crate::native_client::{IncomingCommand, NodedClient};
@@ -105,6 +105,12 @@ pub enum ConnectError {
     EndpointOwnership,
     EndpointChanged,
     PeerCredentials,
+    /// Diagnostic context only; endpoint_cause preserves the refusal category.
+    PeerIdentity {
+        selected: BrokerAccount,
+        presented: ServerPeerCredentials,
+        error: Box<ConnectError>,
+    },
     ServerPidMismatch,
     UnsupportedVersion,
     Io(std::io::Error),
@@ -114,6 +120,17 @@ pub enum ConnectError {
 impl std::fmt::Display for ConnectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::PeerIdentity {
+                selected,
+                presented,
+                error,
+            } => {
+                return write!(
+                    f,
+                    "{error}: selected uid={} gid={}, SO_PEERCRED presented uid={} gid={}; noded.account or MIX_BROKER_ACCOUNT must name the broker's account; socket ownership must match that account (a socket owned by viud's euid selects viud's identity)",
+                    selected.uid, selected.gid, presented.uid, presented.gid
+                );
+            }
             Self::Endpoint { path, error } => {
                 return write!(f, "Unix endpoint {}: {error}", path.display());
             }
@@ -133,7 +150,9 @@ impl std::fmt::Display for ConnectError {
             _ => {}
         }
         f.write_str(match self {
-            Self::Endpoint { .. } | Self::CandidatesMissing(_) => unreachable!(),
+            Self::Endpoint { .. } | Self::PeerIdentity { .. } | Self::CandidatesMissing(_) => {
+                unreachable!()
+            }
             Self::InvalidEndpoint => {
                 "Unix endpoint must be absolute without symlinks or dot components"
             }
@@ -152,7 +171,7 @@ impl std::fmt::Display for ConnectError {
 impl std::error::Error for ConnectError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Endpoint { error, .. } => Some(error.as_ref()),
+            Self::Endpoint { error, .. } | Self::PeerIdentity { error, .. } => Some(error.as_ref()),
             Self::Io(error) => Some(error),
             Self::Protocol(error) => Some(error.as_ref()),
             _ => None,
@@ -164,7 +183,9 @@ impl ConnectError {
     /// The failure beneath its endpoint diagnostic, for existing policy checks.
     pub fn endpoint_cause(&self) -> &Self {
         match self {
-            Self::Endpoint { error, .. } => error.endpoint_cause(),
+            Self::Endpoint { error, .. } | Self::PeerIdentity { error, .. } => {
+                error.endpoint_cause()
+            }
             error => error,
         }
     }
@@ -222,6 +243,7 @@ impl VerifiedConnection {
                 commands,
                 refusals,
                 gap,
+                ..
             } => {
                 if gap.swap(false, std::sync::atomic::Ordering::AcqRel) {
                     return Some(VerifiedCommand::gap());
@@ -247,6 +269,7 @@ pub(crate) enum VerifiedIncoming {
         commands: mpsc::Receiver<VerifiedCommand>,
         refusals: mpsc::Receiver<VerifiedCommand>,
         gap: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        lost: std::sync::Arc<std::sync::atomic::AtomicU64>,
     },
 }
 
@@ -281,19 +304,31 @@ pub enum Delivery {
 /// ```
 pub struct VerifiedCommand {
     command: IncomingCommand,
-    principal: Option<BrokerPrincipal>,
+    context: CallerContext,
     delivery: Delivery,
 }
+
 impl VerifiedCommand {
-    pub(crate) fn into_parts(self) -> (IncomingCommand, Option<BrokerPrincipal>) {
-        (self.command, self.principal)
+    pub(crate) fn into_parts(self) -> (IncomingCommand, CallerContext) {
+        (self.command, self.context)
     }
     pub(crate) fn new(command: IncomingCommand, principal: Option<BrokerPrincipal>) -> Self {
         Self {
             command,
-            principal,
+            context: principal.map_or(CallerContext::Anonymous, CallerContext::Local),
             delivery: Delivery::Command,
         }
+    }
+    pub(crate) fn with_delivery_identity(
+        mut self,
+        identity: Option<crate::native_session::DeliveryIdentity>,
+    ) -> Self {
+        // The native reader sets delivery identity only for mesh-origin
+        // frames, where it leaves the local principal empty.
+        if let Some(identity) = identity {
+            self.context = CallerContext::Remote(identity);
+        }
+        self
     }
     /// Keeps the correlation the reply needs and nothing that could be mistaken
     /// for an admitted request: the delivery itself says it must be refused.
@@ -316,7 +351,7 @@ impl VerifiedCommand {
                 body: String::new(),
                 headers: Default::default(),
             },
-            principal: None,
+            context: CallerContext::Anonymous,
             delivery: Delivery::Gap,
         }
     }
@@ -330,7 +365,21 @@ impl VerifiedCommand {
     }
     /// None for unverified senders and direct broker control messages.
     pub fn trusted_context(&self) -> Option<&BrokerPrincipal> {
-        self.principal.as_ref()
+        match &self.context {
+            CallerContext::Local(principal) => Some(principal),
+            _ => None,
+        }
+    }
+    /// Metadata stamped by this broker for a caller on an admitted mesh link.
+    pub fn delivery_identity(&self) -> Option<&crate::native_session::DeliveryIdentity> {
+        match &self.context {
+            CallerContext::Remote(identity) => Some(identity),
+            _ => None,
+        }
+    }
+
+    pub fn caller(&self) -> crate::native_session::Caller<'_> {
+        self.context.caller()
     }
 }
 
@@ -384,7 +433,15 @@ async fn connect_verified(
     // SO_PEERCRED describes the server at connect time, not later setuid.
     let peer = socket.peer_cred().map_err(ConnectError::Io)?;
     if peer.uid() != options.broker_account.uid || peer.gid() != options.broker_account.gid {
-        return Err(ConnectError::PeerCredentials);
+        return Err(ConnectError::PeerIdentity {
+            selected: options.broker_account,
+            presented: ServerPeerCredentials {
+                pid: peer.pid().and_then(|pid| u32::try_from(pid).ok()),
+                uid: peer.uid(),
+                gid: peer.gid(),
+            },
+            error: Box::new(ConnectError::PeerCredentials),
+        });
     }
     let pid = verified_server_pid(peer.pid(), options.expected_server_pid)?;
     if verify_path(path, options.broker_account)? != before {
@@ -457,6 +514,8 @@ fn verify_path(path: &Path, account: BrokerAccount) -> Result<PathSnapshot, Conn
                 return Err(ConnectError::EndpointOwnership);
             }
         } else {
+            // Deliberate /tmp policy: root-owned sticky ancestors protect a
+            // private child from other uids; the immediate parent stays strict.
             let sticky_ancestor = current != parent && meta.uid() == 0 && meta.mode() & 0o1000 != 0;
             if !meta.is_dir()
                 || (meta.uid() != 0 && meta.uid() != account.uid)

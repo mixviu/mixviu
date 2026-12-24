@@ -2,6 +2,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.2.0
 $ced_mail=require("mail.mix")
+$ced_session=require("session.mix")
 $show=require("../../libraries/viu/mix/window-show.mix")
 fn compositor($service,$command,$body)
   send $service $command body=$body timeout=15
@@ -56,13 +57,33 @@ end
 on job.run
   $job=$event.args;$a=$job.payload
   if $job.kind=="action-publish" then publish("ced.action.executed",json_encode($a.body));reply(0,"{}");return
+  elif contains(["choose","choose-result"],$job.kind) then
+    $command=if $job.kind=="choose" then "files.choose" else "files.choose.result" end
+    $body=if $job.kind=="choose" then $a else {request:$a.request} end
+    try
+      if not port_exists("files") then
+        reply(0,json_encode({unavailable:"The DOpus requester service is unavailable."}));return
+      end
+      send "files" $command body=$body timeout=2
+      if $rc==-2 or contains(["TIMEOUT","OWNER_TIMEOUT"],$reply?.error_code) then
+        reply(0,json_encode({waiting:true}));return
+      end
+      if $reply?.error_code=="OWNER_CLOSED" or ($rc!=0 and not port_exists("files")) then
+        reply(0,json_encode({unavailable:"The DOpus requester service is unavailable."}));return
+      end
+      reply($rc,json_encode($reply));return
+    catch $message
+      reply(10,json_encode({message:$message}));return
+    end
   elif $job.kind=="notify" then
     send "notify" "notify.send" body={summary:"Ced",body:slice($a.text,0,500),app:"ced",level:$a.level,timeout_ms:6000} timeout=3
     reply(0,json_encode({fallback:$rc<0 or $rc>=10,text:$a.text}));return
   elif $job.kind=="macro-panel" then
     $panel=$a.panel
     if $a.action=="open" then $panel=$macros.macro_catalogue($panel)
-    elif $a.action=="edit" then $panel.form.field=$a.value;if $panel.page=="catalogue" then $panel.filter=$a.value;$panel=$macros.macro_catalogue($panel) end
+    elif $a.action=="edit" then
+      $instance=$panel.form.instance;$panel.form.field=$a.value
+      if $panel.page=="catalogue" then $panel.filter=$a.value;$panel=$macros.macro_catalogue($panel);$panel.form.instance=$instance end
     else $panel.form.field=$a.value.field;$panel=$macros.macro_answer($panel,$a.value.choice) end
     reply(0,json_encode($panel));return
   elif $job.kind=="caret" then send "edit" "edit.select" body=$a timeout=5;reply($rc,json_encode($reply));return
@@ -92,7 +113,7 @@ on job.run
     end
     reply(0,json_encode({text:$text,hash:viu_digest("blake3",viu_maildoc("parse",$text).body),message:"Saved"}));return
   elif $job.kind=="mail-send" then
-    $answer=$app_call.viu_app_call("dev.mixos.email","email.send",{document:$a.path},10,120)
+    $answer=$app_call.viu_app_call("mix.email","email.send",{document:$a.path},10,120)
     if $answer.body.error_code=="OUTCOME_UNKNOWN" then $answer.rc=10;$answer.body={error_code:"INTERNAL",message:"The mail may have been sent; "..to_string($answer.message),reason:nil} end
     if $answer.rc==0 then $answer.body={message:$answer.body.message ?? "Sent"} end
     reply($answer.rc,json_encode($answer.body));return
@@ -105,7 +126,7 @@ on job.run
     reply(0,json_encode({path:$a.request.path,tabs:map($a.documents,fn($d)=to_number($d)),shown:$shown,stale:$stale}));return
   elif $job.kind=="show" then
     $service=$a.comp ?? env("MIX_COMP_SERVICE","comp")
-    $out=$show.perform($a.app_id ?? "mixviu.ced",pid(),fn($command,$body)=compositor($service,$command,$body),port_exists($service))
+    $out=$show.perform($a.app_id ?? "mix.ced",pid(),fn($command,$body)=compositor($service,$command,$body),port_exists($service))
     reply($out.rc,json_encode($out.body));return
   elif $job.kind=="find" then
     $v=viu_document("find",$a.document,$a.query)
@@ -115,9 +136,6 @@ on job.run
   elif $job.kind=="session-load" then reply(0,json_encode(load_session()));return
   elif $job.kind=="recovered-list" then send "edit" "edit.list" body={} timeout=5;reply($rc,json_encode($reply));return
   elif $job.kind=="discard-recovery" then send "edit" "edit.close" body={buffer:$a.buffer,force:true,origin:"human:ced"} timeout=5;reply($rc,json_encode($reply));return
-  elif $job.kind=="session-save" then
-    mkdir(dirname($a.path),{parents:true})
-    viu_atomic_replace($a.path,json_encode($a.value),33554432)
   elif $job.kind=="probe" then
     send "edit" "edit.info" body={} timeout=5
     if $rc!=0 then raise("PROBE",json_encode($reply ?? $result)) end
@@ -125,10 +143,16 @@ on job.run
   elif $job.kind=="open" or $job.kind=="reattach" then
     $open=open_recovery($a.args)
     $state=viu_document(if $job.kind=="open" then "open" else "reattach" end,$a.document,$open)
-    send "edit" "edit.list" body={} timeout=5
-    if $rc==0 then $state=viu_document("saved",$a.document,$reply) end
+    if not $a.placeholder then
+      send "edit" "edit.list" body={} timeout=5
+      if $rc==0 then $state=viu_document("saved",$a.document,$reply) end
+    end
     reply(0,json_encode({mail_missing:$open.mail_missing ?? false}));return
   elif $job.kind=="close" then
+    if $a.placeholder then
+      $t=viu_document("state",$a.document,{})
+      if $t.buffer!=$a.buffer or not $ced_session.pristine($t) then reply(10,"{}");return end
+    end
     send "edit" "edit.close" body={buffer:$a.buffer,force:$a.force} timeout=5
     reply($rc,json_encode($reply ?? $result));return
   elif $job.kind=="io" then

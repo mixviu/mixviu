@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Isolated actual noded → maild ABP submission. Never contacts an external MX.
 //! Run ignored with MIX_TEST_NATIVE_MAIL_NODED and MIX_TEST_NATIVE_MAIL_FIXTURE_DIR.

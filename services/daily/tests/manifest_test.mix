@@ -1,3 +1,4 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
 -- Run from the checkout root: mix services/daily/tests/manifest_test.mix
@@ -7,8 +8,7 @@
 -- and the execute contract's refusals. Runs the CLI in --local mode, so it
 -- needs no Bus; the Bus citizen has its own test (serve_test.mix).
 $here = dirname(realpath($0))
-$mix = env("MIX_TEST_MIX_EXE", "")
-if $mix == "" then $mix = mix_path("prefix") .. "/bin/mix" end
+$mix = $test_bins.binary("mix")
 $cli = realpath($here .. "/../scripts/daily-cli.mix")
 $schema = require("../scripts/lib/jsonschema.mix")
 $media = realpath($here .. "/../../../media")

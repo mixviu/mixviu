@@ -1,11 +1,11 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- fake_acp_agent: a minimal ACP v1 agent on stdio for agentd's tests. No
 -- model: it answers initialize and session/new, and a prompt by streaming
 -- text back. Prompt text drives it:
 --   PERMISSION  ask session/request_permission first; echo the answer
 --   BIG         stream one 2 MiB text chunk (framing past 64 KiB lines)
---   MCP         echo the MIX_AGENTD_SESSION its mixos-mcp entry carries
+--   MCP         echo the MIX_AGENTD_SESSION its mix-mcp entry carries
 --   SLOW        hold the turn open until the next frame (a cancel lands)
 --   LATE        like SLOW, then ask permission after the cancel; echo it
 --   FSREAD P    fs/read_text_file P (whole file); echo read:<text> or err:<code>
@@ -27,6 +27,7 @@
 --   stubborn  ignore stdin EOF (keep running), as Gemini CLI does
 -- Modes combine with commas (refuse,stubborn).
 $modes = if len(args()) > 0 then split(args()[0], ",") else [] end
+$metadata = json_parse(env("FAKE_ACP_METADATA", "{}"))
 $sessions = {}
 $next_id = 900
 $config = {}
@@ -97,8 +98,8 @@ loop
         text($sid, "old history")
         update($sid, {sessionUpdate: "current_mode_update", currentModeId: "plan"})
       end
-      out({id: $m.id, result: {modes: {currentModeId: "plan",
-        availableModes: [{id: "default", name: "Default"}, {id: "plan", name: "Plan"}]}}})
+      out({id: $m.id, result: merge({modes: {currentModeId: "plan",
+        availableModes: [{id: "default", name: "Default"}, {id: "plan", name: "Plan"}]}}, $metadata)})
       -- Gemini CLI replays after its answer as well: so does this fake.
       if $m.method == "session/load" then
         sleep(0.3)
@@ -106,13 +107,43 @@ loop
       end
     end
   elif $m.method == "session/new" then
-    $sid = "fake-" .. to_string(len(keys($sessions)) + 1)
+    $sid = env("FAKE_ACP_SID", "fake-") .. to_string(len(keys($sessions)) + 1)
     $sessions[$sid] = {mcp: session_mcp($m.params), cwd: $m.params.cwd, mcp_names: map($m.params.mcpServers ?? [], fn($s) = $s.name)}
-    out({id: $m.id, result: {sessionId: $sid, modes: {currentModeId: "default",
-      availableModes: [{id: "default", name: "Default"}, {id: "plan", name: "Plan"}]}}})
+    out({id: $m.id, result: merge({sessionId: $sid, modes: {currentModeId: "default",
+      availableModes: [{id: "default", name: "Default"}, {id: "plan", name: "Plan"}]}}, $metadata)})
   elif $m.method == "session/prompt" then
     $sid = $m.params.sessionId
     $t = prompt_text($m.params)
+    if $t == "PARTIALERROR" then
+      text($sid, "partial m")
+      out({id: $m.id, error: {code: -32000, message: "turn failed", data: {request: {headers: "Bearer " .. env("PRIVATE_TOKEN")}}}})
+      continue
+    end
+    if $t == "OK" then
+      text($sid, "OK")
+      out({id: $m.id, result: {stopReason: "end_turn"}})
+      continue
+    end
+    if $t == "STDERR" then
+      eprint("diagnostic:" .. env("PRIVATE_TOKEN"))
+      text($sid, "diagnostic:" .. env("PRIVATE_TOKEN"))
+      out({id: $m.id, result: {stopReason: "end_turn"}})
+      continue
+    end
+    if $t == "SPLITERROR" then
+      text($sid, "my-prov")
+      update($sid, {sessionUpdate: "current_mode_update", currentModeId: "prefix-held"})
+      $setting = json_parse(readline())
+      out({id: $setting.id, error: {code: -32602, message: "busy session"}})
+      text($sid, "ider-token")
+      out({id: $m.id, result: {stopReason: "end_turn"}})
+      continue
+    end
+    if $t == "BADFRAME" then
+      print("diagnostic:" .. env("PRIVATE_TOKEN"))
+      out({id: $m.id, result: {stopReason: "end_turn"}})
+      continue
+    end
     if env("FAKE_ACP_RECORDING") != "" then
       $recording = json_parse(read_file(env("FAKE_ACP_RECORDING")))
       $turn = $recording.turns[$recording_turn]
@@ -215,7 +246,7 @@ loop
     if contains($t, "PERMISSION") then
       $next_id = $next_id + 1
       out({id: $next_id, method: "session/request_permission", params: {sessionId: $sid,
-        toolCall: {toolCallId: "t1", title: "Write file", kind: "edit"},
+        toolCall: {toolCallId: "t1", title: env("FAKE_ACP_PERMISSION_TITLE", "Write file"), kind: "edit"},
         options: [
           {optionId: "allow", name: "Allow", kind: "allow_once"},
           {optionId: "always", name: "Always allow", kind: "allow_always"},
@@ -245,7 +276,7 @@ loop
   elif $m.method == "session/set_config_option" then
     if starts_with(to_string($m.params.value), "slow-") then sleep(1) end
     $config[$m.params.configId] = $m.params.value
-    $set_reply = {id: $m.id, result: {configOptions: []}}
+    $set_reply = {id: $m.id, result: {configOptions: $metadata.configOptions ?? []}}
   elif $m.method == "session/set_mode" then
     update($m.params.sessionId, {sessionUpdate: "current_mode_update", currentModeId: $m.params.modeId})
     $set_reply = {id: $m.id, result: {}}

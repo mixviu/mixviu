@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Mix Scenes: the renderer-neutral document core.
 //!
 //! A scene is a `---` envelope of headers (`scene`, `name`, `citizen` and
-//! the optional JSON headers `window`, `subscribe`, `targets`, `model`)
+//! the optional JSON headers `window`, `subscribe`, `targets`, `model`, `key_focus`)
 //! followed by one ```` ```mix ```` fence holding a strict-data map of
 //! nodes. This crate parses that document, lints it against the widget
 //! schema, resolves it to a tree with defaults filled and bindings
@@ -18,6 +18,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt;
 
 pub mod bindings;
 mod envelope;
@@ -26,7 +27,7 @@ pub mod fixtures;
 mod schema;
 mod source;
 
-pub use schema::{PortDescribe, describe};
+pub use schema::{PortDescribe, describe, is_length_port};
 use schema::{check_port_value, normalize_number, port_for, schema};
 pub use source::to_source;
 
@@ -117,12 +118,28 @@ impl Diagnostic {
     }
 }
 
+impl fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} (line {}): {}", self.code, self.line, self.message)
+    }
+}
+
+/// Format scene diagnostics in their original order for a text reply.
+pub fn format_diagnostics(diagnostics: &[Diagnostic]) -> String {
+    diagnostics
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 /// A parsed document: headers and authored nodes, before defaults and
 /// bindings are applied.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneDocument {
     pub name: String,
     pub citizen: String,
+    pub key_focus: KeyFocus,
     pub window: Option<JsonValue>,
     pub subscribe: Option<JsonValue>,
     pub targets: Option<JsonValue>,
@@ -181,6 +198,8 @@ pub struct Node {
 pub struct ResolvedScene {
     pub name: String,
     pub citizen: String,
+    #[serde(default, skip_serializing_if = "KeyFocus::is_host")]
+    pub key_focus: KeyFocus,
     pub window: Option<JsonValue>,
     pub subscribe: Option<JsonValue>,
     pub nodes: IndexMap<String, Node>,
@@ -195,6 +214,21 @@ pub struct ResolvedScene {
 
 fn empty_model() -> JsonValue {
     json!({})
+}
+
+/// The owner of content keyboard focus. Window chrome retains its own input.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeyFocus {
+    #[default]
+    Host,
+    App,
+}
+
+impl KeyFocus {
+    fn is_host(&self) -> bool {
+        *self == Self::Host
+    }
 }
 
 fn is_empty_model(value: &JsonValue) -> bool {
@@ -278,7 +312,9 @@ fn check_window_declaration<'a>(
             ));
         }
         for key in ["w", "h"] {
-            if get(key).is_some_and(|v| v.as_f64().is_none_or(|n| n < 0.0)) {
+            if get(key)
+                .is_some_and(|v| !schema::length_token(v) && v.as_f64().is_none_or(|n| n < 0.0))
+            {
                 out.push(Diagnostic::error(
                     "port-type",
                     line,
@@ -317,6 +353,7 @@ fn check_window_declaration<'a>(
                 format!("a dialog window needs {key}"),
             )),
             Some(n) if (DIALOG_MIN_PX..=DIALOG_MAX_PX).contains(&n) => {}
+            None if get(key).is_some_and(schema::length_token) => {}
             _ => out.push(Diagnostic::error(
                 "port-type",
                 line,
@@ -330,6 +367,13 @@ fn check_window_declaration<'a>(
 // ambiguous author intent, so the legacy shorthand must go first.
 fn check_layout_declarations(id: &str, node: &RawNode, out: &mut Vec<Diagnostic>) {
     let ports = &node.ports;
+    if node.widget == "field" && ports.contains_key("fill") && ports.contains_key("width") {
+        out.push(Diagnostic::error(
+            "layout-conflict",
+            node.line,
+            format!("{id}: choose field fill or an explicit width"),
+        ));
+    }
     let explicit = ["grow", "shrink", "basis"]
         .iter()
         .any(|p| ports.contains_key(*p));
@@ -487,6 +531,7 @@ pub fn parse(source: &str) -> Result<SceneDocument, Vec<Diagnostic>> {
             continue;
         };
         let widget = match fields.get("widget").and_then(strict::Value::as_str) {
+            Some("input" | "text_input") => "field".to_owned(),
             Some(x) => x.to_string(),
             None => {
                 ds.push(Diagnostic::error(
@@ -516,6 +561,21 @@ pub fn parse(source: &str) -> Result<SceneDocument, Vec<Diagnostic>> {
     let document = SceneDocument {
         name: msg.get("name").unwrap_or_default().into(),
         citizen: msg.get("citizen").unwrap_or_default().into(),
+        key_focus: match header_json(msg.get("key_focus"), &mut ds, 1) {
+            None => KeyFocus::Host,
+            Some(v) => match v.as_str() {
+                Some("host") => KeyFocus::Host,
+                Some("app") => KeyFocus::App,
+                _ => {
+                    ds.push(Diagnostic::error(
+                        "enum-value",
+                        1,
+                        "key_focus must be host or app",
+                    ));
+                    KeyFocus::Host
+                }
+            },
+        },
         window: header_json(msg.get("window"), &mut ds, 1),
         subscribe: header_json(msg.get("subscribe"), &mut ds, 1),
         targets: header_json(msg.get("targets"), &mut ds, 1),
@@ -722,6 +782,15 @@ fn lint_structure(doc: &SceneDocument) -> Vec<Diagnostic> {
             }
             match doc.nodes.get(row) {
                 Some(t) => {
+                    // A button may sit inside a row template (it is routed
+                    // with the row item), never be the row itself.
+                    if t.widget == "button" {
+                        out.push(Diagnostic::error(
+                            "invalid-template",
+                            t.line,
+                            "list row template root must be a container, not a button",
+                        ));
+                    }
                     let mut seen = HashSet::new();
                     check_template(row, t, doc, minimum_cells(n), &mut out, &mut seen);
                     template_nodes.extend(seen);
@@ -878,6 +947,7 @@ pub fn resolve(doc: &SceneDocument) -> Result<ResolvedScene, Vec<Diagnostic>> {
     Ok(ResolvedScene {
         name: doc.name.clone(),
         citizen: doc.citizen.clone(),
+        key_focus: doc.key_focus,
         window: doc.window.clone(),
         subscribe: doc.subscribe.clone(),
         nodes,
@@ -936,6 +1006,7 @@ pub fn diff(old: &ResolvedScene, new: &ResolvedScene) -> Vec<Op> {
     for (field, a, b) in [
         ("name", json!(old.name), json!(new.name)),
         ("citizen", json!(old.citizen), json!(new.citizen)),
+        ("key_focus", json!(old.key_focus), json!(new.key_focus)),
         (
             "window",
             old.window.clone().unwrap_or(JsonValue::Null),
@@ -960,6 +1031,20 @@ pub fn diff(old: &ResolvedScene, new: &ResolvedScene) -> Vec<Op> {
 /// The source `d` was parsed from.
 pub fn source(d: &SceneDocument) -> &str {
     &d.source
+}
+
+/// Recheck substituted scalar geometry before a host measures it.
+pub fn validate_lengths(id: &str, node: &Node) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    for (key, value) in &node.ports {
+        if let Some(port) = port_for(&node.family, key)
+            && port.ty == "length"
+        {
+            check_port_value(id, node.line, port, value, &mut out);
+        }
+    }
+    check_layout_bounds(id, node, &mut out);
+    out
 }
 
 fn valid_name(s: &str) -> bool {
@@ -1019,7 +1104,11 @@ fn check_template(
     if !seen.insert(id.to_owned()) {
         return;
     }
-    if !["row", "column", "text", "spacer", "image", "list"].contains(&n.widget.as_str()) {
+    if ![
+        "row", "column", "text", "spacer", "image", "list", "control", "button",
+    ]
+    .contains(&n.widget.as_str())
+    {
         o.push(Diagnostic::error(
             "invalid-template",
             n.line,

@@ -119,11 +119,11 @@ pub fn pressed(ctx: &egui::Context, actions: &serde_json::Value) -> Vec<serde_js
                     .is_some_and(|chord| {
                         chord.logical_key == key && modifiers.matches_exact(chord.modifiers)
                     })
-            }) {
-                if action["enabled"] == true && !(typing && action["scope"] == "browsing") {
-                    fired.push(action["id"].clone());
-                    return false;
-                }
+            }) && action["enabled"] == true
+                && !(typing && action["scope"] == "browsing")
+            {
+                fired.push(action["id"].clone());
+                return false;
             }
             true
         });

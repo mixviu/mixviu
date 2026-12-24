@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! CalDAV (RFC 4791) + CardDAV (RFC 6352) server face for maild.
 //!
@@ -211,7 +211,8 @@ pub(super) fn bad_request() -> Response {
 /// Opaque prefix for DAV sync-tokens (RFC 6578). The token is this prefix
 /// plus the changelog state integer; clients store it verbatim and echo
 /// it back. A URI form maximises client compatibility.
-pub(super) const SYNC_TOKEN_PREFIX: &str = "https://mixos.invalid/ns/sync/";
+pub(super) const SYNC_TOKEN_PREFIX: &str = "https://mix.invalid/ns/sync/";
+const LEGACY_SYNC_TOKEN_PREFIX: &str = "https://mixos.invalid/ns/sync/";
 
 /// Render a changelog state as a DAV sync-token.
 pub(super) fn sync_token_string(state: &str) -> String {
@@ -222,6 +223,8 @@ pub(super) fn sync_token_string(state: &str) -> String {
 /// `None`/empty → `Some(0)` (initial sync). A non-empty token that doesn't
 /// resolve to an integer → `None` (the caller answers 403 valid-sync-token,
 /// forcing a full resync).
+/// REPORT must also check that the parsed state exists in the collection's
+/// changelog stream. A recognised URI prefix alone cannot validate a token.
 pub(super) fn parse_sync_token(token: Option<&str>) -> Option<i64> {
     match token {
         None => Some(0),
@@ -230,7 +233,11 @@ pub(super) fn parse_sync_token(token: Option<&str>) -> Option<i64> {
             if t.is_empty() {
                 return Some(0);
             }
-            let num = t.strip_prefix(SYNC_TOKEN_PREFIX).unwrap_or(t);
+            let num = t
+                .strip_prefix(SYNC_TOKEN_PREFIX)
+                .or_else(|| t.strip_prefix("https://mixviu.ai/ns/sync/"))
+                .or_else(|| t.strip_prefix(LEGACY_SYNC_TOKEN_PREFIX))
+                .unwrap_or(t);
             num.parse::<i64>().ok()
         }
     }
@@ -238,7 +245,7 @@ pub(super) fn parse_sync_token(token: Option<&str>) -> Option<i64> {
 
 /// `403 Forbidden` with a `valid-sync-token` precondition body — the
 /// client's sync-token is stale/unrecognised and it must do a full resync
-/// (RFC 6578 §3.7).
+/// (RFC 6578 §3.2).
 pub(super) fn invalid_sync_token() -> Response {
     let body = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
                 <D:error xmlns:D=\"DAV:\"><D:valid-sync-token/></D:error>";
@@ -257,4 +264,42 @@ fn not_found() -> Response {
 /// `500` — an internal error (DB failure); detail is logged, never leaked.
 fn server_error() -> Response {
     StatusCode::INTERNAL_SERVER_ERROR.into_response()
+}
+
+#[cfg(test)]
+mod reach_tests {
+    use super::*;
+
+    #[test]
+    fn challenge_proves_dav_support_without_credentials() {
+        let response = auth::challenge();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.headers()["dav"], DAV_COMPLIANCE);
+        assert_eq!(
+            response.headers()["www-authenticate"],
+            "Basic realm=\"maild\""
+        );
+    }
+
+    #[test]
+    fn sync_tokens_emit_new_namespace_and_accept_both() {
+        assert_eq!(sync_token_string("42"), "https://mix.invalid/ns/sync/42");
+        for token in [
+            "https://mixviu.ai/ns/sync/42",
+            "https://mixos.invalid/ns/sync/42",
+            "42",
+        ] {
+            assert_eq!(parse_sync_token(Some(token)), Some(42));
+        }
+        assert_eq!(parse_sync_token(None), Some(0));
+        assert_eq!(parse_sync_token(Some("")), Some(0));
+        assert_eq!(
+            parse_sync_token(Some("https://example.com/ns/sync/42")),
+            None
+        );
+        assert_eq!(
+            parse_sync_token(Some("https://mixviu.ai/ns/sync/bad")),
+            None
+        );
+    }
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use std::process::Child;
 
 pub enum JobStatus {
@@ -52,6 +52,13 @@ impl JobTable {
 
     pub fn policy(&self) -> crate::job_control::ExecutionPolicy {
         self.policy.clone()
+    }
+
+    pub fn has_live_jobs(&mut self) -> bool {
+        self.reap();
+        !self.jobs.is_empty()
+            || matches!(&self.policy, crate::job_control::ExecutionPolicy::Interactive { controller, .. }
+                if controller.snapshot().iter().any(|job| job.state() != crate::job_control::JobState::Done))
     }
 
     pub fn shutdown(&self) {

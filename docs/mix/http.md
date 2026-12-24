@@ -1,5 +1,18 @@
 # http — HTTP client builtins
 
+## Citizen shutdown
+
+During `mix --serve` shutdown, outstanding `http_get`, `http_post`,
+`http_request` and `http_stream` waits are cancelled, including a server
+holding response headers or its body open. Buffered waits return status 0
+and `HTTP_INTERRUPTED` to handlers that are draining. Serial HTTP keeps its
+dispatch exclusion while allowing the process to observe SIGTERM.
+
+Buffered HTTP retains its existing wire and timeout behaviour. A blocking
+worker may finish only when the process exits; it holds Rust request records,
+not evaluator state. The terminating serve runtime does not wait for that
+worker's remote timeout. Reloads retain their existing drain policy.
+
 ## Redirect limits and failed hops
 
 `http_get`, `http_post`, `http_request` and `http_post_multipart` accept
@@ -15,8 +28,9 @@ headers. Timeouts cover the whole chain. `http_stream` accepts the option too.
 
 `failed_url` names the current attempted hop on every explicit-path failure
 and is absent on success or when `max_redirects` is omitted. `os_errno` is included on both paths when the source OS error
-provides it. The existing error text stays unchanged. `http_get_file` and
-`http_put_file` keep redirects disabled and do not accept `max_redirects`.
+provides it. The existing error text stays unchanged. `http_get_file`
+accepts the option but returns redirects when it is omitted. `http_put_file`
+keeps redirects disabled and does not accept it.
 
 Explicit traversal rejects redirect schemes other than HTTP/HTTPS with
 `HTTP_PROTOCOL`. Failure maps set `final_url` to the current hop, include
@@ -134,8 +148,8 @@ removes a caller-set Host so the next request uses the destination's host.
 URL userinfo uses ureq's literal (not percent-decoded) Basic auth encoding;
 an explicit Authorization header takes precedence on the initial request.
 The final URL is reported. The
-separate file-transfer builtins disable redirects and return 3xx. These
-are distinct existing policies.
+separate file-transfer builtins return 3xx; only `http_get_file` can follow
+them, with `max_redirects`. These are distinct existing policies.
 
 ## Streaming file download (0.97.0)
 
@@ -153,8 +167,12 @@ fallback. `overwrite: true` permits atomic replacement of a regular file,
 preserving its current permission bits. Symlink replacement is refused.
 
 Options are `overwrite`, `append`, `expect_blake3` (64 lowercase hex digits),
-`max_bytes`, `headers`, and the upload timeout/TLS options below. Redirects
-are returned. Only a 200 or 204 installs a fresh file. HTTP error bodies may
+`max_bytes`, `max_redirects`, `headers`, and the upload timeout/TLS options
+below. Redirects are returned unless `max_redirects` allows that many hops,
+under the rules in "Redirect limits and failed hops"; `append` asks each hop for
+the range, `deadline` covers the whole chain, and a local
+failure (a file error, a timeout during file work, or an existing prefix over
+`max_bytes`) sets no `failed_url`. Only a 200 or 204 installs a fresh file. HTTP error bodies may
 be returned in `body`/`bytes` (64 MiB cap), but never become the destination.
 Successful file bodies stay on disk; `body` is nil and `bytes` empty.
 From 0.97.0, 200/206 downloads require identity framing with Content-Length.
@@ -233,7 +251,7 @@ feature itself enables BLAKE3; `crypto` is not required for these transfers.
 The HTTP client builtins — a small, blocking HTTP/1.1 client built on
 [`ureq`](https://docs.rs/ureq). Three calls cover the whole surface:
 `http_get`, `http_post`, and the any-command `http_request`. They are
-**feature-gated** (the `http` cargo feature) in `mixos-lib-mix`; the shipped
+**feature-gated** (the `http` cargo feature) in `mix-lib-mix`; the shipped
 `mix` binary turns the feature on, so they are always present in the CLI. In
 the builtin catalogue they list under the `system` category
 (`mix builtins system`); one-line help for any name: `mix what http_get`.
@@ -677,9 +695,7 @@ listener binds, never a truthiness read.
 > **Serving a subdirectory of a larger site?** A page that references
 > root-absolute assets (`/web/style.css`) 404s them when the served root
 > is a subdirectory — the assets are above it. Serve the **site root**, or
-> pre-render a self-contained copy (see `docs/_build/gen-site.mix`
-> for the pattern: each page carries its own inline CSS and needs no
-> external asset, so it works from any root, `curl`, `wget`, or `file://`).
+> use relative asset URLs when the assets travel with the pages.
 
 Traversal is the defended edge: the request path is percent-decoded
 *first*, then the resolved file is canonicalised and must remain under
@@ -701,8 +717,11 @@ page beats a generic fallback):
   every clean URL. A section page (`bus.html`) sitting beside its
   children directory (`bus/`) resolves too: `/bus` serves the page,
   `/bus/props-core` its child, and `/bus/` (trailing slash) stays a
-  directory request. `http_serve("docs", {clean_urls: true})` serves the
-  mixos.dev docs tree locally, fully styled, as Pages does.
+  directory request. Use `http_serve("dist", {clean_urls: true})` to preview
+  a generated HTML tree locally.
+
+  The [MixViu docs site](https://mixviu.ai/doc/) renders this repository's
+  Markdown at deploy time.
 - **`spa: true`** (or `spa: "shell.html"`) — a would-be 404 on an
   extensionless path serves ONE shell, so a **single-shell SPA**'s
   client-side router boots on every deep URL (`/users/42/settings` →

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 // #![feature(trait_alias)]
 
@@ -19,7 +19,7 @@ use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::Weak;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
+use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::CompositorHandler;
 use smithay::wayland::dmabuf::DmabufHandler;
@@ -64,12 +64,23 @@ pub trait DispatchWire:
 // pub trait DispatchWire: XdgShellHandler + SeatHandler {}
 // SeatHandler<KeyboardFocus = WlSurface, PointerFocus = WlSurface, TouchFocus = WlSurface>
 
+pub struct WindowMenuPress {
+    serial: smithay::utils::Serial,
+    release: Option<smithay::utils::Serial>,
+    button: u32,
+    surface: WlSurface,
+    at: std::time::Instant,
+}
+
 // ── Dispatch: the concrete, non-generic wayland protocol state ─────────────────
 // The wayland dispatch type `D` IS this struct now. It defers no trait bound to a generic handler type; the seat is
 // `Seat<Dispatch>`, so `impl SeatHandler for Dispatch` MUST live here (it is
 // required at the struct definition). ALL the other smithay handler impls also
 // live in this crate (orphan rule — see the `handler_impls` module below).
 pub struct Dispatch {
+    pub hover: crate::hover::Hover,
+    pub last_menu_press: Option<WindowMenuPress>,
+    pub title_lower_pressed: bool,
     pub dmabuf: protocols::dmabuf::state::DMABufState,
     pub clipboard: protocols::clipboard::state::Clipboard,
     pub seat: protocols::seat::state::Seat<Dispatch>,
@@ -163,10 +174,15 @@ pub struct Dispatch {
 
     // Protocol outboxes — handlers record here (world-free); the rim drains them
     // after dispatch_clients + applies world effects.
-    pub committed: Vec<WlSurface>,
+    pub committed: Vec<(WlSurface, RedrawReason)>,
     /// Surface lifecycle events for the comp registry, in ARRIVAL order; the drain
     /// hands them to `WireTrait::surface_event` (see `wire::trait_::surface_event`).
     pub surface_events: Vec<crate::wire::trait_::surface_event::SurfaceEvent>,
+    /// Newest serial used for a primary keyboard focus change.
+    pub keyboard_focus_serial: Option<Serial>,
+    pub agent_keyboard_focus_serial: Option<Serial>,
+    /// Scoped provenance for focus moved by an active grab.
+    pub guarded_focus: bool,
     /// Deferred world effects — window map/destroy/fullscreen, layer map/destroy,
     /// pointer-constraint restoration — in ARRIVAL order. See `state.deferred`: one
     /// queue, because separate ones can only be drained in a fixed sequence and that
@@ -202,14 +218,13 @@ pub struct Dispatch {
     // before the initial configure), and that handler can't reach the world Space —
     // so the rim mirrors it here. Cheap: one or two outputs.
     pub outputs_snapshot: Vec<(smithay::output::Output, Rectangle<i32, Logical>)>,
-    // True while an xdg-popup explicit grab (a menu) holds the seat. Set by
-    // `establish_popup_grab`, cleared by the seat press path when the seat is no longer
-    // grabbed. Lets that path drive THIS grab's buttons without touching the DnD grab
-    // (which never sets this).
-    pub in_popup_grab: bool,
+    // Primary popup stack, installed by `establish_popup_grab`. Query its
+    // live ended state: Escape and client dismissal need no later button
+    // to stop guarding focus. This also distinguishes it from DnD.
+    pub popup_grab: Option<smithay::desktop::PopupGrab<Dispatch>>,
     /// The agent seat's live popup grab, kept so
     /// `release_all` and a lost input authority can dismiss the agent's popups.
-    /// `in_popup_grab` stays the primary seat's.
+    /// `popup_grab` stays the primary seat's.
     pub agent_popup_grab: Option<smithay::desktop::PopupGrab<Dispatch>>,
     // Pointer-constraint restoration tokens (seat warp); drain performs them.
     // Syncobj fence sources recorded by the pre-commit hook (which has no
@@ -224,6 +239,82 @@ pub struct Dispatch {
 
 // ── Redraw scheduling (inlined; handlers call these on Dispatch) ──────────────
 impl Dispatch {
+    /// Read the live popup stack: Escape and client dismissal end it without
+    /// waiting for a later button event. No seat mutex is acquired here.
+    pub fn in_popup_grab(&mut self) -> bool {
+        // This handle has no Drop side effect; active keyboard/pointer grabs
+        // retain their own clones. Release our ended bookkeeping handle.
+        if self
+            .popup_grab
+            .as_ref()
+            .is_some_and(|grab| grab.has_ended())
+        {
+            self.popup_grab = None;
+        }
+        self.popup_grab
+            .as_ref()
+            .is_some_and(|grab| !grab.has_ended())
+    }
+
+    /// A modal policy's entry or restore remains guarded even after its latch
+    /// or grab has been unset. Preserve that cause through the queued event.
+    pub fn focus_keyboard_guarded(
+        &mut self,
+        keyboard: &smithay::input::keyboard::KeyboardHandle<Self>,
+        focus: Option<WlSurface>,
+        serial: Serial,
+    ) {
+        let previous = self.guarded_focus;
+        self.guarded_focus = true;
+        self.focus_keyboard(keyboard, focus, serial);
+        self.guarded_focus = previous;
+    }
+
+    pub fn note_keyboard_focus(&mut self, serial: Serial) {
+        // An input wrapper may observe a change later with an older event
+        // serial. Keep the strongest native barrier, including across wrap.
+        if self.keyboard_focus_serial.is_none_or(|last| serial > last) {
+            self.keyboard_focus_serial = Some(serial);
+        }
+    }
+
+    /// All future focus-moving paths must use this hook, including activation.
+    /// Record the actual serial only after a seat's keyboard focus changes;
+    /// no keyboard lock is held while recording recency.
+    pub fn focus_keyboard(
+        &mut self,
+        keyboard: &smithay::input::keyboard::KeyboardHandle<Self>,
+        focus: Option<WlSurface>,
+        serial: Serial,
+    ) {
+        use smithay::wayland::input_method::InputMethodSeat as _;
+        let guarded = self.guarded_focus;
+        let primary = self.seat.seat.get_keyboard().as_ref() == Some(keyboard);
+        let agent = self
+            .seat
+            .agent
+            .as_ref()
+            .filter(|seat| seat.get_keyboard().as_ref() == Some(keyboard));
+        let main_grab = primary && self.seat.seat.input_method().keyboard_grabbed();
+        let agent_grab = agent.is_some_and(|seat| seat.input_method().keyboard_grabbed());
+        let agent = agent.is_some();
+        self.guarded_focus |= keyboard.is_grabbed() || main_grab || agent_grab;
+        let before = keyboard.current_focus();
+        keyboard.set_focus(self, focus, serial);
+        self.guarded_focus = guarded;
+        if keyboard.current_focus() != before {
+            if primary {
+                self.note_keyboard_focus(serial);
+            } else if agent
+                && self
+                    .agent_keyboard_focus_serial
+                    .is_none_or(|last| serial > last)
+            {
+                self.agent_keyboard_focus_serial = Some(serial);
+            }
+        }
+    }
+
     /// Animation continuation: keep an already-running cycle going for the next
     /// frame. Called from inside the scene build by perpetual sources — the
     /// parallax background re-arms this on EVERY composited frame, which is what
@@ -326,6 +417,40 @@ impl Dispatch {
         self.surface_events.push(event);
         self.arm_drain();
     }
+
+    pub fn note_window_menu_press(
+        &mut self,
+        mut surface: WlSurface,
+        serial: smithay::utils::Serial,
+        button: u32,
+    ) {
+        while let Some(parent) = smithay::wayland::compositor::get_parent(&surface) {
+            surface = parent;
+        }
+        self.last_menu_press = Some(WindowMenuPress {
+            serial,
+            release: None,
+            button,
+            surface,
+            at: std::time::Instant::now(),
+        });
+    }
+
+    pub fn note_window_menu_release(&mut self, serial: smithay::utils::Serial, button: u32) {
+        if let Some(press) = self.last_menu_press.as_mut()
+            && press.button == button
+            && press.release.is_none()
+            && self
+                .seat
+                .seat
+                .get_pointer()
+                .is_some_and(|p| p.has_grab(press.serial))
+        {
+            // Winit uses the last button serial, which can be this press's
+            // release when the icon activates on click.
+            press.release = Some(serial);
+        }
+    }
     /// Mark every pipe stale WITHOUT a wake, for callers that invoke the executor
     /// themselves (session resume, the off-thread publish wake).
     #[inline]
@@ -374,7 +499,7 @@ pub fn establish_popup_grab(
             grab.ungrab(PopupUngrabStrategy::All);
             return;
         }
-        keyboard.set_focus(dispatch, grab.current_grab(), serial);
+        dispatch.focus_keyboard_guarded(&keyboard, grab.current_grab(), serial);
         keyboard.set_grab(dispatch, PopupKeyboardGrab::new(&grab), serial);
     }
     if let Some(pointer) = seat.get_pointer() {
@@ -392,7 +517,8 @@ pub fn establish_popup_grab(
         dispatch.schedule_redraw(RedrawReason::Popup);
         return;
     }
-    dispatch.in_popup_grab = true;
+    dispatch.popup_grab = Some(grab);
+    dispatch.hover.cancel();
     dispatch.schedule_redraw(RedrawReason::Popup);
 }
 
@@ -451,9 +577,34 @@ impl Dispatch {
         if let Some(old) = previous {
             self.deactivate_constraint_for(old, pointer);
         }
+        let agent = self
+            .seat
+            .agent
+            .as_ref()
+            .and_then(|seat| seat.get_pointer())
+            .as_ref()
+            == Some(pointer);
+        let keyboard_focused = |surface: &WlSurface| {
+            if agent {
+                self.seat
+                    .agent
+                    .as_ref()
+                    .and_then(|seat| seat.get_keyboard())
+                    .and_then(|keyboard| keyboard.current_focus())
+                    .as_ref()
+                    == Some(surface)
+            } else {
+                self.seat.is_keyboard_focused(surface)
+            }
+        };
+        let suspended = if agent {
+            self.seat.agent_corner_engaged
+        } else {
+            self.seat.constraints_suspended
+        };
         if let Some(new_surface) = updated
-            && self.seat.is_keyboard_focused(new_surface)
-            && !self.seat.constraints_suspended
+            && keyboard_focused(new_surface)
+            && !suspended
         {
             with_pointer_constraint(new_surface, pointer, |c| {
                 if let Some(c) = c
@@ -768,8 +919,15 @@ impl Dispatch {
         // carries every deferred world effect, and clearing it would drop the frame's
         // window maps, destroys and layer events on the floor because the user grabbed
         // the canvas. Only this variant is ours to discard.
-        self.deferred
-            .retain(|d| !matches!(d, Deferred::PointerRestore { .. }));
+        self.deferred.retain(|d| {
+            !matches!(
+                d,
+                Deferred::PointerRestore {
+                    seat: surfaces::SeatKind::Human,
+                    ..
+                }
+            )
+        });
         self.seat.unlock_restoration_location = None;
     }
 
@@ -780,6 +938,7 @@ impl Dispatch {
         &mut self,
         pointer: &smithay::input::pointer::PointerHandle<Dispatch>,
     ) {
+        self.hover.cancel();
         self.seat.constraints_suspended = true;
         self.abandon_active_constraint(pointer);
     }
@@ -810,6 +969,19 @@ impl Dispatch {
 // Inlined from seat.dispatch / seat.focus. Selection offers follow focus before
 // the input event that caused it reaches the client.
 impl SeatHandler for Dispatch {
+    fn surface_input(&mut self, seat: &Seat<Self>, surface: &WlSurface) {
+        if seat != &self.seat.seat || !self.seat.human_input_dispatch {
+            return;
+        }
+        use smithay::reexports::wayland_server::Resource;
+        let now = std::time::Instant::now();
+        self.seat.human_surface_input.retain(|(target, at)| {
+            target.is_alive()
+                && now.duration_since(*at) < std::time::Duration::from_millis(500)
+                && target != surface
+        });
+        self.seat.human_surface_input.push((surface.clone(), now));
+    }
     type KeyboardFocus = WlSurface;
     type PointerFocus = WlSurface;
     type TouchFocus = WlSurface;
@@ -819,8 +991,8 @@ impl SeatHandler for Dispatch {
     }
 
     fn cursor_image(&mut self, seat: &Seat<Self>, image: CursorImageStatus) {
-        // Only the primary seat drives the visible cursor; the agent seat
-        // (`agent`) is routed nowhere yet.
+        // Only the primary seat accepts client cursor artwork. The agent
+        // cursor and label are compositor-owned, drawn by seat::pointer::draw.
         if *seat != self.seat.seat {
             return;
         }
@@ -828,7 +1000,7 @@ impl SeatHandler for Dispatch {
         // `cursor_image` also runs inside pointer focus transitions while the
         // pointer's inner lock is held. last_enter uses the separate Wayland
         // serial lock; querying current_focus here would deadlock.
-        self.seat.pointer_status_enter = if self.dnd.active {
+        self.seat.pointer_status_enter = if self.dnd.for_seat(surfaces::SeatKind::Human).active {
             None
         } else {
             seat.get_pointer().and_then(|p| p.last_enter())
@@ -837,6 +1009,9 @@ impl SeatHandler for Dispatch {
     }
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        if *seat == self.seat.seat {
+            self.hover.cancel();
+        }
         let client = focused
             .and_then(|s| self.output.display_handle.get_client(s.id()).ok())
             // X11 PRIMARY/CLIPBOARD are global, not per-seat. Only the primary
@@ -883,9 +1058,18 @@ impl SeatHandler for Dispatch {
             protocols::window::ident::set_keyboard_focused(surface, true);
         }
         self.seat.fullscreen_focus_root = root;
-        self.push_surface_event(crate::wire::trait_::surface_event::SurfaceEvent::Focus(
-            focused.map(crate::wire::trait_::surface_event::SurfaceHandle::resolve),
-        ));
+        let target = focused.map(crate::wire::trait_::surface_event::SurfaceHandle::resolve);
+        // Capture provenance now: a grab may end before the world drains this event.
+        let event = if self.guarded_focus
+            || self.session_lock.phase().active()
+            || self.exclusive_latch.is_some()
+            || self.in_popup_grab()
+        {
+            crate::wire::trait_::surface_event::SurfaceEvent::GuardedFocus(target)
+        } else {
+            crate::wire::trait_::surface_event::SurfaceEvent::Focus(target)
+        };
+        self.push_surface_event(event);
         // The X11 half of focus. `KeyboardFocus` here is the plain `WlSurface`, so
         // smithay's `KeyboardTarget for X11Surface` — which does this for a compositor
         // whose focus target is an enum — is never reached, and without it the X server
@@ -990,7 +1174,7 @@ impl SeatHandler for Dispatch {
 // the handler bodies are INLINED here, depending only on the per-protocol state
 // (`*.base`) crates this crate already owns + leaf helpers (no `*.dispatch`
 // crate, which would form a cycle).
-smithay::delegate_dispatch2!(Dispatch);
+smithay::delegate_dispatch2!(@interpose Dispatch);
 
 mod color_impls {
     use super::Dispatch;
@@ -1834,6 +2018,38 @@ mod handler_impls {
 
     impl PointerConstraintsHandler for Dispatch {
         fn new_constraint(&mut self, surface: &WlSurface, pointer: &PointerHandle<Self>) {
+            if self
+                .seat
+                .agent
+                .as_ref()
+                .and_then(|seat| seat.get_pointer())
+                .as_ref()
+                == Some(pointer)
+            {
+                let keyboard_focused = self
+                    .seat
+                    .agent
+                    .as_ref()
+                    .and_then(|seat| seat.get_keyboard())
+                    .and_then(|keyboard| keyboard.current_focus())
+                    .as_ref()
+                    == Some(surface);
+                if !keyboard_focused || pointer.current_focus().as_ref() != Some(surface) {
+                    return;
+                }
+                if self.seat.agent_corner_engaged {
+                    self.seat.agent_constraint_deferred = true;
+                    return;
+                }
+                with_pointer_constraint(surface, pointer, |constraint| {
+                    if let Some(constraint) = constraint
+                        && !constraint.is_active()
+                    {
+                        constraint.activate();
+                    }
+                });
+                return;
+            }
             let pointer_focused = pointer
                 .current_focus()
                 .map(|f| &f == surface)
@@ -1870,11 +2086,35 @@ mod handler_impls {
         fn remove_constraint(
             &mut self,
             surface: &WlSurface,
-            _pointer: &PointerHandle<Self>,
+            pointer: &PointerHandle<Self>,
             _constraint: Option<&smithay::wayland::pointer_constraints::PointerConstraint>,
         ) {
+            if self
+                .seat
+                .agent
+                .as_ref()
+                .and_then(|seat| seat.get_pointer())
+                .as_ref()
+                == Some(pointer)
+            {
+                if let Some((hint_surface, at)) = self.seat.agent_unlock_restoration_location.take()
+                {
+                    if &hint_surface == surface {
+                        self.deferred.push(Deferred::PointerRestore {
+                            seat: surfaces::SeatKind::Agent,
+                            surface: hint_surface,
+                            at,
+                        });
+                        self.arm_drain();
+                    } else {
+                        self.seat.agent_unlock_restoration_location = Some((hint_surface, at));
+                    }
+                }
+                return;
+            }
             if let Some(token) = self.take_restoration_for(surface) {
                 self.deferred.push(Deferred::PointerRestore {
+                    seat: surfaces::SeatKind::Human,
                     surface: token.0,
                     at: token.1,
                 });
@@ -1889,7 +2129,19 @@ mod handler_impls {
         ) {
             with_pointer_constraint(surface, pointer, |c| {
                 if c.is_some() {
-                    self.seat.unlock_restoration_location = Some((surface.clone(), location));
+                    if self
+                        .seat
+                        .agent
+                        .as_ref()
+                        .and_then(|seat| seat.get_pointer())
+                        .as_ref()
+                        == Some(pointer)
+                    {
+                        self.seat.agent_unlock_restoration_location =
+                            Some((surface.clone(), location));
+                    } else {
+                        self.seat.unlock_restoration_location = Some((surface.clone(), location));
+                    }
                 }
             });
         }
@@ -1983,7 +2235,52 @@ mod handler_impls {
             rd::new_fractional_scale(scale, &surface);
         }
     }
+    fn creator_owns(data: &XdgActivationTokenData, surface: &WlSurface) -> bool {
+        data.client_id.as_ref().is_some_and(|creator| {
+            surface
+                .client()
+                .is_some_and(|client| client.id() == *creator)
+        })
+    }
+
     impl XdgActivationHandler for Dispatch {
+        fn token_created(
+            &mut self,
+            _token: XdgActivationToken,
+            data: XdgActivationTokenData,
+        ) -> bool {
+            use protocols::xdg::activation::request::ActivationGrant;
+            let keyboard = self.seat.seat.get_keyboard();
+            let focus = keyboard
+                .as_ref()
+                .and_then(|keyboard| keyboard.current_focus());
+            let refusal = ::policy::window::activation_grant(
+                data.serial.is_some(),
+                data.serial.as_ref().is_some_and(|(_, seat)| {
+                    smithay::input::Seat::<Dispatch>::from_resource(seat).as_ref()
+                        == Some(&self.seat.seat)
+                }),
+                focus
+                    .as_ref()
+                    .is_some_and(|surface| creator_owns(&data, surface)),
+                data.serial.as_ref().is_some_and(|(serial, _)| {
+                    keyboard
+                        .as_ref()
+                        .and_then(|keyboard| keyboard.last_enter())
+                        .is_some_and(|enter| serial.is_no_older_than(&enter))
+                }),
+                data.surface
+                    .as_ref()
+                    .is_none_or(|surface| creator_owns(&data, surface)),
+            );
+            data.user_data
+                .insert_if_missing_threadsafe(|| ActivationGrant::new(refusal));
+            // Launch correlation reads ActivationLog clones, never known_tokens.
+            self.xdg_activation.xdg_activation.retain_tokens(|_, data| {
+                data.timestamp.elapsed() <= std::time::Duration::from_secs(600)
+            });
+            true
+        }
         fn activation_state(&mut self) -> &mut XdgActivationState {
             &mut self.xdg_activation.xdg_activation
         }
@@ -1993,7 +2290,30 @@ mod handler_impls {
             token_data: XdgActivationTokenData,
             surface: WlSurface,
         ) {
-            protocols::xdg::activation::request::request_activation(surface, token, token_data);
+            protocols::xdg::activation::request::request_activation(
+                surface.clone(),
+                token,
+                token_data.clone(),
+            );
+            let grant = token_data
+                .user_data
+                .get::<protocols::xdg::activation::request::ActivationGrant>();
+            let creator_focused = self
+                .seat
+                .seat
+                .get_keyboard()
+                .and_then(|keyboard| keyboard.current_focus())
+                .as_ref()
+                .is_some_and(|surface| creator_owns(&token_data, surface));
+            self.push_surface_event(crate::wire::trait_::surface_event::SurfaceEvent::Request {
+                handle: crate::wire::trait_::surface_event::SurfaceHandle::wl(&surface),
+                request: crate::wire::trait_::surface_event::WindowRequest::TokenActivation {
+                    refusal: grant.map_or(Some("no_grant"), |grant| grant.refusal),
+                    created: token_data.timestamp,
+                    spent: grant.is_some_and(|grant| grant.spend()),
+                    creator_focused,
+                },
+            });
         }
     }
     impl XdgShellHandler for Dispatch {
@@ -2029,6 +2349,19 @@ mod handler_impls {
             self.push_surface_event(crate::wire::trait_::surface_event::SurfaceEvent::xdg_names(
                 &surface,
             ));
+        }
+        fn parent_changed(&mut self, surface: ToplevelSurface) {
+            self.push_surface_event(
+                crate::wire::trait_::surface_event::SurfaceEvent::TransientFor {
+                    handle: crate::wire::trait_::surface_event::SurfaceHandle::wl(
+                        surface.wl_surface(),
+                    ),
+                    owner: surface
+                        .parent()
+                        .as_ref()
+                        .map(crate::wire::trait_::surface_event::SurfaceHandle::wl),
+                },
+            );
         }
         fn new_toplevel(&mut self, surface: ToplevelSurface) {
             self.push_surface_event(
@@ -2125,6 +2458,39 @@ mod handler_impls {
                 trace!("xdg move request without a matching pointer grab");
             }
         }
+        fn show_window_menu(
+            &mut self,
+            surface: ToplevelSurface,
+            seat: WlSeat,
+            serial: Serial,
+            location: Point<i32, Logical>,
+        ) {
+            let refusal = match self.last_menu_press.as_ref() {
+                _ if smithay::input::Seat::<Dispatch>::from_resource(&seat).as_ref()
+                    != Some(&self.seat.seat) =>
+                {
+                    Some("wrong seat")
+                }
+                None => Some("no recorded button press"),
+                Some(press) if &press.surface != surface.wl_surface() => Some("wrong surface"),
+                Some(press) if press.at.elapsed() >= std::time::Duration::from_secs(5) => {
+                    Some("button press expired")
+                }
+                Some(press) if serial != press.serial && press.release != Some(serial) => {
+                    Some("serial matches neither the press nor its release")
+                }
+                Some(_) => None,
+            };
+            if let Some(reason) = refusal {
+                info!("xdg window menu refused: serial={serial:?} {reason}");
+                return;
+            }
+            self.last_menu_press = None;
+            self.push_surface_event(crate::wire::trait_::surface_event::SurfaceEvent::Request {
+                handle: crate::wire::trait_::surface_event::SurfaceHandle::wl(surface.wl_surface()),
+                request: crate::wire::trait_::surface_event::WindowRequest::Menu(location),
+            });
+        }
         fn resize_request(
             &mut self,
             surface: ToplevelSurface,
@@ -2134,6 +2500,7 @@ mod handler_impls {
         ) {
             let edges = u32::from(edges);
             if edges == 0 || !self.interactive_allowed(&surface, &seat, edges) {
+                info!("xdg resize refused by interactive policy: serial={serial:?} edges={edges}");
                 return;
             }
             let handle =
@@ -2145,7 +2512,9 @@ mod handler_impls {
                 Some(serial),
                 edges,
             ) {
-                trace!("xdg resize request without a matching pointer grab");
+                info!(
+                    "xdg resize refused without a matching pointer grab: serial={serial:?} edges={edges}"
+                );
             }
         }
         fn grab(&mut self, surface: PopupSurface, seat: WlSeat, serial: Serial) {
@@ -2542,7 +2911,8 @@ mod handler_impls {
                     PopupKind::X11(_) => {}
                 }
             }
-            self.committed.push(surface.clone());
+            let reason = crate::wire::background_visibility::commit_reason(surface);
+            self.committed.push((surface.clone(), reason));
             // Exclusive pacing: while a tagged client is visible, only tagged
             // clients' commits may drive the flip cadence — that is what makes
             // every flip carry exactly one of their frames. The commit itself is
@@ -2559,7 +2929,7 @@ mod handler_impls {
                 use protocols::tearing::pacer;
                 let g = gate::get();
                 if g == gate::Gate::Off {
-                    self.schedule_redraw(RedrawReason::Commit);
+                    self.schedule_redraw(reason);
                 } else {
                     // Each gate asks a different question of the surface, so the
                     // properties are resolved here rather than assuming the tag:
@@ -2653,7 +3023,11 @@ mod handler_impls {
                     // The surface passed the commit admission gate. Event-driven
                     // redraws do not consult that gate a second time.
                     if advanced && g.admits(tagged, focused, visible) {
-                        self.schedule_redraw_unchecked(RedrawReason::Commit);
+                        self.schedule_redraw_unchecked(reason);
+                    } else if reason == RedrawReason::Commit {
+                        // The gate withholds the wake, but the next admitted
+                        // frame must still see this change to coverage.
+                        self.redraw.withhold_commit();
                     }
                 }
             }
@@ -2673,50 +3047,67 @@ mod handler_impls {
         }
     }
     impl ToplevelDragHost for Dispatch {
-        fn queue_toplevel_drag_move(&mut self, surface: WlSurface, location: Point<f64, Logical>) {
+        fn queue_toplevel_drag_move(
+            &mut self,
+            seat: surfaces::SeatKind,
+            surface: WlSurface,
+            location: Point<f64, Logical>,
+        ) {
             // Last write wins: the grab emits one of these per motion event, and
             // only the newest position is meaningful by the time the drain runs.
             if let Some(slot) = self
                 .toplevel_drag
                 .moves
                 .iter_mut()
-                .find(|(s, _)| *s == surface)
+                .find(|(owner, s, _)| *owner == seat && *s == surface)
             {
-                slot.1 = location;
+                slot.2 = location;
             } else {
-                self.toplevel_drag.moves.push((surface, location));
+                self.toplevel_drag.moves.push((seat, surface, location));
             }
             self.schedule_redraw(RedrawReason::WindowState);
         }
     }
     impl DndGrabHandler for Dispatch {
-        fn cancelled(&mut self, _: Seat<Self>, _: Point<f64, Logical>) {
-            self.dnd.active = false;
-            if let Some(icon) = self.dnd.icon.take() {
+        fn cancelled(&mut self, seat: Seat<Self>, _: Point<f64, Logical>) {
+            let kind = if seat == self.seat.seat {
+                surfaces::SeatKind::Human
+            } else {
+                surfaces::SeatKind::Agent
+            };
+            self.dnd.for_seat_mut(kind).active = false;
+            if let Some(icon) = self.dnd.for_seat_mut(kind).icon.take() {
                 self.push_surface_event(crate::wire::trait_::surface_event::SurfaceEvent::Dormant(
                     crate::wire::trait_::surface_event::SurfaceHandle::wl(&icon),
                 ));
             }
             self.toplevel_drag
                 .settled
-                .extend(self.toplevel_drag.carried_surface());
+                .extend(self.toplevel_drag.carried_surface(kind));
             self.arm_drain();
             // Anything the grab queued on its last motion is now a position for a
             // drag that is over. The frame hook applies these, so leaving them
             // would move the window once more after the carry ended.
-            self.toplevel_drag.moves.clear();
-            self.toplevel_drag.deactivate_all();
+            self.toplevel_drag
+                .moves
+                .retain(|(owner, _, _)| *owner != kind);
+            self.toplevel_drag.deactivate_seat(kind);
             self.schedule_redraw(RedrawReason::Input);
         }
         fn dropped(
             &mut self,
             _: Option<smithay::input::dnd::DndTarget<'_, Self>>,
             _: bool,
-            _: Seat<Self>,
+            seat: Seat<Self>,
             _: Point<f64, Logical>,
         ) {
-            self.dnd.active = false;
-            if let Some(icon) = self.dnd.icon.take() {
+            let kind = if seat == self.seat.seat {
+                surfaces::SeatKind::Human
+            } else {
+                surfaces::SeatKind::Agent
+            };
+            self.dnd.for_seat_mut(kind).active = false;
+            if let Some(icon) = self.dnd.for_seat_mut(kind).icon.take() {
                 self.push_surface_event(crate::wire::trait_::surface_event::SurfaceEvent::Dormant(
                     crate::wire::trait_::surface_event::SurfaceHandle::wl(&icon),
                 ));
@@ -2731,22 +3122,16 @@ mod handler_impls {
             // the wrapper's `unset` — which clears `active` — only runs afterwards.
             self.toplevel_drag
                 .settled
-                .extend(self.toplevel_drag.carried_surface());
+                .extend(self.toplevel_drag.carried_surface(kind));
             self.arm_drain();
-            self.toplevel_drag.deactivate_all();
+            self.toplevel_drag.deactivate_seat(kind);
             self.schedule_redraw(RedrawReason::Input);
         }
     }
     impl WaylandDndGrabHandler for Dispatch {
-        // The agent seat does not drag. A refusal
-        // here comes before smithay assigns the icon role or requests a grab, and
-        // cancels the client's source.
+        // Smithay validates the source's serial and implicit grab on this seat.
         fn can_start_drag(&mut self, seat: &Seat<Dispatch>) -> bool {
-            if *seat != self.seat.seat {
-                trace!("drag on a non-primary seat refused");
-                return false;
-            }
-            true
+            *seat == self.seat.seat || self.seat.agent.as_ref() == Some(seat)
         }
         fn dnd_requested<Src: Source>(
             &mut self,
@@ -2785,13 +3170,22 @@ mod handler_impls {
                             },
                         );
                     }
-                    self.dnd.icon = icon;
-                    self.dnd.active = true;
+                    let kind = if seat == self.seat.seat {
+                        surfaces::SeatKind::Human
+                    } else {
+                        surfaces::SeatKind::Agent
+                    };
+                    self.dnd.for_seat_mut(kind).icon = icon;
+                    self.dnd.for_seat_mut(kind).active = true;
+                    if kind == surfaces::SeatKind::Human {
+                        self.hover.cancel();
+                    }
                     let grab =
                         DnDGrab::new_pointer(&self.output.display_handle, start_data, source, seat);
                     match attached {
                         Some(drag) => {
                             if let Some(d) = drag.data::<ToplevelDragData>() {
+                                d.set_seat(kind);
                                 d.set_active(true);
                                 d.set_origin(origin.as_ref());
                             }
@@ -2824,20 +3218,20 @@ mod handler_impls {
         ) {
             if namespace == "viu-osd" {
                 use smithay::reexports::wayland_server::Resource;
-                let trusted = surface.wl_surface().client().is_some_and(|client| {
-                    protocols::layershell::osd::authorized(&client, &self.output.display_handle)
-                });
-                if !trusted {
+                let Some(client) = surface.wl_surface().client() else {
+                    surface.send_close();
+                    return;
+                };
+                if !protocols::layershell::osd::authorized(&client, &self.output.display_handle) {
                     surface.send_close();
                     return;
                 }
+                let Some(mark) = protocols::layershell::osd::Mark::for_client(&client) else {
+                    surface.send_close();
+                    return;
+                };
                 smithay::wayland::compositor::with_states(surface.wl_surface(), |state| {
-                    state.data_map.insert_if_missing(|| {
-                        protocols::layershell::osd::Mark::for_client(
-                            &surface.wl_surface().client().unwrap(),
-                        )
-                        .unwrap()
-                    });
+                    state.data_map.insert_if_missing(|| mark);
                 });
             }
             self.push_surface_event(
@@ -3045,7 +3439,7 @@ pub mod xwm_impls {
                 && keyboard.current_focus().is_none()
             {
                 let serial = smithay::utils::SERIAL_COUNTER.next_serial();
-                keyboard.set_focus(self, Some(surface.clone()), serial);
+                self.focus_keyboard(&keyboard, Some(surface.clone()), serial);
             }
             xwayland_focus::index(&surface, window);
             self.schedule_redraw(RedrawReason::Map);

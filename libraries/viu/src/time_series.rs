@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The replaceable large-chart renderer. The engine supplies the same rings
 //! used by painted sparklines; plotting types never enter that data path.
 use egui::{Ui, Vec2};
@@ -9,6 +9,7 @@ use egui_plot::{
 use serde_json::Value;
 use std::{cell::Cell, collections::HashMap};
 use toolkit::graph::{self, Hue};
+use toolkit::tooltip::TooltipResponse;
 pub(crate) fn whole(value: &Value) -> Option<u64> {
     value
         .as_f64()
@@ -228,6 +229,81 @@ mod adapter_tests {
         }
         .clamped(60.0, 1.0);
         assert_eq!(range, TimeRange::full(60.0));
+    }
+    #[test]
+    fn a_zoomed_chart_follows_the_pointer_from_the_press() {
+        let ctx = egui::Context::default();
+        let values = [1.0; 101];
+        let mut frame = |events, zoom: bool| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(500.0, 300.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut shown = None;
+            let mut out = ctx.run_ui(input, |ui| {
+                if zoom {
+                    let id = ui.make_persistent_id("chart");
+                    let range = TimeRange {
+                        left: -60.0,
+                        right: -40.0,
+                    };
+                    ui.data_mut(|data| {
+                        data.get_temp_mut_or_default::<Charts>(state_id())
+                            .ranges
+                            .insert(id, range);
+                    });
+                }
+                let series = [Series {
+                    name: "Example",
+                    legend_label: None,
+                    hue: Hue::Accent,
+                    values: &values,
+                }];
+                let chart = Chart {
+                    series: &series,
+                    samples: 101,
+                    interval_s: 1.0,
+                    scale: Scale::Percent,
+                    format: percent,
+                };
+                let output = render(ui, "chart", Vec2::new(400.0, 200.0), chart);
+                shown = Some((
+                    *output.transform.frame(),
+                    output.transform.bounds().min()[0],
+                ));
+            });
+            out.textures_delta.clear();
+            shown.unwrap()
+        };
+        frame(Vec::new(), true);
+        // The y axis takes its width from the frame before, so let it settle.
+        let (plot, left) = frame(Vec::new(), false);
+        assert!((left + 60.0).abs() < 1e-6);
+        let start = plot.center();
+        let to = |x: f32| egui::Event::PointerMoved(start + Vec2::new(x, 0.0));
+        frame(
+            vec![
+                to(0.0),
+                egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            false,
+        );
+        // Still inside the click slop, so not yet a drag.
+        let (_, left) = frame(vec![to(3.0)], false);
+        assert!((left + 60.0).abs() < 1e-6);
+        frame(vec![to(20.0)], false);
+        let (_, left) = frame(vec![to(40.0)], false);
+        let moved = (left + 60.0) / 20.0 * f64::from(plot.width());
+        assert!((moved + 40.0).abs() < 0.01, "moved {moved} points");
     }
 }
 
@@ -616,7 +692,7 @@ fn title_line(
                 egui::WidgetInfo::selected(egui::Role::Button, true, visible, series[i].name)
             });
             let clicked = response.clicked();
-            response.on_hover_text(series[i].name);
+            response.with_tooltip(series[i].name);
             if clicked {
                 let id = ItemId::new(series[i].name);
                 if visible {
@@ -726,7 +802,15 @@ fn render_custom(
         let rect = response.rect;
         let reset = response.double_clicked();
         if zoomed && response.dragged_by(egui::PointerButton::Primary) && rect.width() > 0.0 {
-            let shift = -f64::from(response.drag_delta().x / rect.width()) * range.span();
+            // Egui calls it a drag only past the click slop. Count that
+            // first stretch too, or the chart trails the pointer throughout.
+            let moved = if response.drag_started() {
+                response.total_drag_delta()
+            } else {
+                None
+            }
+            .unwrap_or_else(|| response.drag_delta());
+            let shift = -f64::from(moved.x / rect.width()) * range.span();
             range.left += shift;
             range.right += shift;
         }

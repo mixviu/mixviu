@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! `maild.verdict` topic — one event per durably delivered inbound
 //! recipient.
@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use std::net::IpAddr;
 
 use ::bus::bus::BusMessage;
-use maild_auth::{DkimOutcome, DmarcOutcome, SpfCheck, SpfResult, VerifyResult};
+use maild_auth::{DkimOutcome, SpfCheck, SpfResult, VerifyResult};
 use maild_rules::{RuleId, VerdictShape};
 use tokio::sync::broadcast;
 
@@ -93,13 +93,7 @@ pub fn auth_summary(v: &VerifyResult) -> String {
         DkimOutcome::TempError => "temperror",
         DkimOutcome::PermError => "permerror",
     };
-    let dmarc = match v.dmarc.outcome {
-        DmarcOutcome::Pass => "pass",
-        DmarcOutcome::Fail { .. } => "fail",
-        DmarcOutcome::None => "none",
-        DmarcOutcome::TempError => "temperror",
-        DmarcOutcome::PermError => "permerror",
-    };
+    let dmarc = v.dmarc.outcome.result_word();
     format!("spf={spf} dkim={dkim} dmarc={dmarc}")
 }
 
@@ -181,7 +175,7 @@ mod tests {
     use super::*;
     use maild_auth::{
         ArcChainValidation, ArcResult, AuthResultsHeader, DkimAggregate, DmarcDisposition,
-        DmarcPolicy, DmarcReportRecord, DmarcResult, IprevOutcome, IprevResult,
+        DmarcOutcome, DmarcPolicy, DmarcReportRecord, DmarcResult, IprevOutcome, IprevResult,
     };
 
     fn pass_verify_result() -> VerifyResult {

@@ -1,6 +1,6 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 $xkb=require("catalogue.mix")
 fn optional_text($path)
   try return read_file($path) catch $message return "" end

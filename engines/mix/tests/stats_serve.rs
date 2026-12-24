@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Usage statistics from a real `mix --serve` citizen against an embedded
 //! `noded` broker (test-broker): each generation's counters land once, on
 //! RELOAD (the retiring generation) and on SIGTERM (the live one).
@@ -9,7 +9,7 @@
 
 use std::fs::File;
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -19,25 +19,11 @@ use test_broker::Broker;
 
 const HARD: Duration = Duration::from_secs(30);
 
-struct Dir(PathBuf);
-
-impl Dir {
-    fn new() -> Self {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir =
-            std::env::temp_dir().join(format!("mix-stats-serve-{}-{nanos:x}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        Dir(dir)
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+fn temp_dir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix("mix-stats-serve-")
+        .tempdir()
+        .expect("create temporary test directory")
 }
 
 /// A `mix --serve` citizen with statistics on, in its own process group.
@@ -142,32 +128,32 @@ end
 
 #[tokio::test]
 async fn serve_generations_each_record_their_counters_once() {
-    let dir = Dir::new();
+    let dir = temp_dir();
     let mut broker = Broker::start();
-    let node_conf = dir.0.join("node.conf.mix");
+    let node_conf = dir.path().join("node.conf.mix");
     std::fs::write(
         &node_conf,
         format!("noded: {{ unix_socket: {:?} }}\n", broker.endpoint),
     )
     .unwrap();
-    let script = dir.0.join("counter.mix");
+    let script = dir.path().join("counter.mix");
     std::fs::write(&script, SCRIPT).unwrap();
-    let mut citizen = Citizen::spawn(&dir.0, &node_conf, &script);
+    let mut citizen = Citizen::spawn(dir.path(), &node_conf, &script);
     let c = connect(&broker).await;
 
-    wait_answer(&c, "counter.count", &dir.0).await;
+    wait_answer(&c, "counter.count", dir.path()).await;
     call(&c, "counter.count").await.expect("second call");
     let reloading = call(&c, "RELOAD").await.expect("RELOAD rc:0");
     assert_eq!(reloading["reloading"], true);
     // The new generation answers once its swap has committed.
     tokio::time::sleep(Duration::from_millis(500)).await;
-    wait_answer(&c, "counter.count", &dir.0).await;
+    wait_answer(&c, "counter.count", dir.path()).await;
     citizen.terminate();
     broker.stop();
 
     let output = Command::new(env!("CARGO_BIN_EXE_mix"))
-        .env("XDG_STATE_HOME", &dir.0)
-        .env("HOME", &dir.0)
+        .env("XDG_STATE_HOME", dir.path())
+        .env("HOME", dir.path())
         .env_remove("MIX_STATS")
         .args(["stats", "raw"])
         .output()

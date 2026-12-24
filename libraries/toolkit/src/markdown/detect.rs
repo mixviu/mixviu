@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Whether plain text was written as Markdown.
 //!
 //! Rendering plain mail as Markdown is worse than not rendering Markdown:
@@ -318,7 +318,7 @@ mix install mixtool
 - `mixtool run` starts it
 - `mixtool stop` stops it
 
-See [the manual](https://mixos.dev/mix/) for more.
+See [the manual](https://mixviu.ai/mix/) for more.
 ";
 
     const LLM_REPLY: &str = "\

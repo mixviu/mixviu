@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! §2.1 `wallpaper.*` (Desktop › Wallpaper).
 use super::{Alpha, DefaultValue as D, Domain::*, Grammar, KeyDef as K, Kind, Kind::*};
 
 const fn k(path: &'static str, kind: Kind, default: D) -> K {
     K::new(path, kind, default).on("desktop/wallpaper", &[Shell])
 }
-const IMAGE: Kind = Path {
+const MEDIA: Kind = Path {
     directory: false,
     images: true,
 };
@@ -17,8 +17,8 @@ const FOLDER: Kind = Path {
 
 pub(super) const KEYS: &[K] = &[
     k("wallpaper.same_on_all", Bool, D::Bool(true)),
-    k("wallpaper.image", IMAGE, D::Null),
-    k("wallpaper.outputs.<connector>.image", IMAGE, D::Null)
+    k("wallpaper.image", MEDIA, D::Null),
+    k("wallpaper.outputs.<connector>.image", MEDIA, D::Null)
         .used_when("wallpaper.same_on_all is false")
         .constraints(&["C4"]),
     k(
@@ -32,13 +32,25 @@ pub(super) const KEYS: &[K] = &[
         D::Text("fill"),
     ),
     k("wallpaper.slideshow.enabled", Bool, D::Bool(false)).constraints(&["C3"]),
+    k(
+        "wallpaper.slideshow.source",
+        Enum(&["folder", "items"]),
+        D::Text("folder"),
+    )
+    .constraints(&["C3"]),
     k("wallpaper.slideshow.folder", FOLDER, D::Null).constraints(&["C3"]),
+    k(
+        "wallpaper.slideshow.images",
+        List(&MEDIA, 0, 4096),
+        D::Json("[]"),
+    )
+    .constraints(&["C3"]),
     k(
         "wallpaper.slideshow.interval_s",
         OneOf(&[300, 600, 900, 1800, 3600, 7200]),
         D::Int(600),
     ),
-    k("wallpaper.slideshow.shuffle", Bool, D::Bool(false)).mixos(),
+    k("wallpaper.slideshow.shuffle", Bool, D::Bool(false)).mix(),
     k("wallpaper.folders.current", FOLDER, D::Null).domains(&[]),
     k(
         "wallpaper.folders.recent",
@@ -46,9 +58,10 @@ pub(super) const KEYS: &[K] = &[
         D::Json("[]"),
     )
     .domains(&[]),
+    // Deprecated. Kept readable until prefs has adopted legacy path references.
     k(
         "wallpaper.custom_images",
-        List(&IMAGE, 0, 64),
+        List(&MEDIA, 0, 64),
         D::Json("[]"),
     )
     .domains(&[]),

@@ -463,6 +463,19 @@ fn play_samples_delays_and_freezes_the_last_sample() {
 fn invalid_goto_and_actions_have_typed_replies() {
     let mut deck = Deck::new();
     deck.open();
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing.json");
+    let refused = deck
+        .call("deck.open", json!({"path":missing}))
+        .reply
+        .unwrap();
+    assert_eq!(refused.rc, 10);
+    assert_eq!(refused.body["error_code"], "DECK_PATH");
+    assert_eq!(refused.body["details"]["path"], missing.to_str().unwrap());
+    assert_eq!(
+        deck.call("deck.state", json!({})).reply.unwrap().body["slide"],
+        "sting"
+    );
     let done = deck.call("deck.goto", json!({"slide":"before","step":99}));
     assert_eq!(done.reply.unwrap().body["error_code"], "DECK_RANGE");
     let done = deck.call("deck.actions", json!({}));
@@ -487,22 +500,74 @@ fn invalid_goto_and_actions_have_typed_replies() {
 fn native_schema_refusal_names_the_slide_and_preserves_the_open_deck() {
     let mut deck = Deck::new();
     deck.open();
+    let before = deck.call("deck.state", json!({})).reply.unwrap().body;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("bad.json");
-    std::fs::write(&path,json!({"schema":"deck.v1","slides":[{"id":"broken","steps":1,"scene":{"root":{"widget":"not-a-widget"}}}]}).to_string()).unwrap();
-    let refused = deck.call("deck.open", json!({"path":path})).reply.unwrap();
+    let document = json!({
+        "schema": "deck.v1",
+        "slides": [{
+            "id": "broken",
+            "steps": 1,
+            "scene": {
+                "root": {"widget": "row", "children": ["card"]},
+                "card": {"widget": "column", "fill": true, "grow": 1}
+            }
+        }]
+    });
+    std::fs::write(&path, document.to_string()).unwrap();
+    let done = deck.call("deck.open", json!({"path":path}));
+    assert!(done.model.is_none());
+    let refused = done.reply.unwrap();
     assert_eq!(refused.rc, 10);
     assert_eq!(refused.body["error_code"], "DECK_SCENE");
-    assert!(
-        refused.body["message"]
-            .as_str()
-            .unwrap()
-            .contains("slides(broken).scene")
+    let message = refused.body["message"].as_str().unwrap();
+    let prefix = "slides(broken).scene: layout-conflict (line 7): card: remove legacy fill";
+    assert!(message.starts_with(prefix), "{message}");
+    assert!(!message.contains("Diagnostic {"), "{message}");
+    assert_eq!(
+        refused.body["details"],
+        json!({"slide":"broken","field":"scene"})
     );
     assert_eq!(
-        deck.call("deck.state", json!({})).reply.unwrap().body["slide"],
-        "sting"
+        deck.call("deck.state", json!({})).reply.unwrap().body,
+        before
     );
+}
+
+#[test]
+fn scene_validate_refusal_reaches_mix_result() {
+    let (tx, wakes) = mpsc::channel();
+    let mut runtime = Runtime::new(8, Arc::new(move || tx.send(()).unwrap()), None);
+    runtime
+        .load(Program {
+            path: PathBuf::from("scene-validate.mix"),
+            scene: "test".into(),
+            citizen: "test".into(),
+            source: r###"
+on check
+  $source = "---\nscene: 1\nname: test\ncitizen: test\n---\n```mix\n{root:{widget:\"column\",fill:true,grow:1}}\n```\n"
+  send "viu-local" "scene.validate" body={source:$source}
+  reply(0,json_encode({rc:$rc,result:$result,reply:$reply}))
+end
+"###
+            .into(),
+        })
+        .unwrap();
+    wakes.recv_timeout(Duration::from_secs(30)).unwrap();
+    let loaded = runtime.try_completion().unwrap();
+    assert!(loaded.error.is_none(), "{:?}", loaded.error);
+    runtime.event("check".into(), json!({})).unwrap();
+    wakes.recv_timeout(Duration::from_secs(30)).unwrap();
+    let done = runtime.try_completion().unwrap();
+    let body = done.reply.unwrap().body;
+    assert_eq!(body["rc"], -1, "{body}");
+    assert!(body["reply"].is_null(), "{body}");
+    let result = body["result"].as_str().unwrap();
+    assert!(
+        result.starts_with("Runtime error: layout-conflict (line 7): root: remove legacy fill"),
+        "{body}"
+    );
+    assert!(!result.contains("Diagnostic {"), "{body}");
 }
 
 #[test]

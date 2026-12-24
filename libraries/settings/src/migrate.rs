@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The pure migration from format 4 to key space v2 (design §4.1, §4.2).
 //!
 //! [`migrate`] turns the format-4 [`Desktop`] record, with its terminal,
@@ -39,6 +39,21 @@ pub const BOTTOM_ABSENT: &str = "bottom_absent";
 pub const EMBEDDED_BINDING: &str = "embedded_binding";
 pub const REPLACED: &str = "replaced";
 pub const CLEARED: &str = "cleared";
+
+/// Registry 6: consume the legacy Term override once. An authored shared
+/// value wins; the old key remains readable, but no longer owns app sizing.
+pub fn shared_mono_size(values: &mut Values) -> Option<(Value, Value)> {
+    let old = values.remove("terminal.font.size")?;
+    let key = "appearance.mono_size";
+    if !values.contains_key(key) && registry::effective(&Values::new(), key).as_ref() != Some(&old)
+    {
+        values.insert(key.into(), old.clone());
+    }
+    Some((
+        old,
+        registry::effective(values, key).expect("mono size default"),
+    ))
+}
 
 /// A value the migration did not carry over as it was, or at all.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -92,7 +107,6 @@ const PER_OUTPUT_COLOUR: &str = "a per-output colour has no v2 key (F10)";
 const PER_OUTPUT_FIT: &str = "a per-output fit has no v2 key (F10)";
 const PER_OUTPUT_SLIDESHOW: &str = "a per-output slideshow has no v2 key (F10)";
 const NO_FALLBACK: &str = "a fallback colour has no v2 key";
-const NO_IMAGE_LIST: &str = "a slideshow image list has no v2 key: the folder form is kept";
 
 /// The backdrop document's schema, the only one this build reads.
 const BACKDROP_SCHEMA: u32 = 1;
@@ -186,14 +200,25 @@ pub fn migrate(desktop: &Desktop) -> Result<Migrated, Failed> {
     domain(&mut b, "terminal", &desktop.terminal);
     domain(&mut b, "email", &desktop.email);
     domain(&mut b, "ced", &desktop.ced);
+    if let Some((old, _)) = shared_mono_size(&mut b.values) {
+        b.changed(
+            "terminal.font.size",
+            old,
+            Some("appearance.mono_size"),
+            REPLACED,
+            "Term and Ced now share the monospace text size",
+        );
+    }
     b.finish()
 }
 
 fn appearance(b: &mut Builder, appearance: &Appearance) {
     b.set("appearance.scheme", json!(appearance.scheme));
-    b.set("appearance.style", json!(appearance.style));
+    // The legacy style is consumed below for roundness before it is retired.
     b.set("appearance.mode", json!(appearance.mode));
     b.set("appearance.contrast", json!(appearance.contrast));
+    b.set("appearance.ink_tint", json!(appearance.ink_tint));
+    b.set("appearance.border_tint", json!(appearance.border_tint));
     // Radii now come from roundness: a named style maps by its own name, a
     // null style by the scheme's own (F2).
     let style = appearance
@@ -232,7 +257,7 @@ fn appearance(b: &mut Builder, appearance: &Appearance) {
 
 /// The style a scheme draws in when the profile names none: the design's
 /// `style.schemes` binding (checked against it in the tests). Format 4 cannot
-/// name `mixos`, so it has no arm here.
+/// name `mix`, so it has no arm here.
 fn scheme_style(scheme: &str) -> Option<&'static str> {
     Some(match scheme {
         "ocean" | "crimson" | "stone" | "forest" | "sunset" | "mono" => "plain",
@@ -290,7 +315,7 @@ fn shell(b: &mut Builder, shell: &Shell) {
             "shell.page_order",
             json!(shell.page_order),
             RETIRED,
-            "Prefs-internal; COSMIC's order is fixed",
+            "prefs-internal; COSMIC's order is fixed",
         );
     }
     for (id, panel) in &shell.panels {
@@ -299,7 +324,7 @@ fn shell(b: &mut Builder, shell: &Shell) {
                 &format!("shell.panels.{id}"),
                 json!(panel),
                 UNKNOWN_PANEL,
-                "only the top and bottom panels exist",
+                "only top, bottom, left and right panel records exist",
             );
         }
     }
@@ -354,6 +379,14 @@ fn shell(b: &mut Builder, shell: &Shell) {
         b.set(&format!("{root}.mode"), json!(mode));
         b.set(&format!("{root}.autohide"), json!(autohide));
         let thickness_path = format!("{root}.thickness");
+        if matches!(*id, "left" | "right") {
+            let pct = legacy_side_width_pct(panel.thickness);
+            let width_path = format!("{root}.width_pct");
+            b.changed(&thickness_path, json!(panel.thickness), Some(&width_path), REPLACED,
+                format!("legacy pixel width converted to {pct}% using a 1920 px reference, bounded to 5..50"));
+            b.set(&width_path, json!(pct));
+            continue;
+        }
         let snapped = registry::snap_panel_thickness(panel.thickness);
         if snapped != panel.thickness {
             b.changed(
@@ -369,6 +402,10 @@ fn shell(b: &mut Builder, shell: &Shell) {
         }
         b.set(&thickness_path, json!(snapped));
     }
+}
+
+fn legacy_side_width_pct(px: u32) -> u32 {
+    (f64::from(px) / 1920.0 * 100.0).round().clamp(5.0, 50.0) as u32
 }
 
 /// The nearest slideshow interval v2 allows, ties up, as
@@ -561,46 +598,57 @@ fn default_fill(b: &mut Builder, fill: &BackdropFill) {
 }
 
 fn slideshow(b: &mut Builder, show: &BackdropSlideshow) {
-    match (&show.folder, &show.images) {
-        (Some(folder), images) => {
-            b.set("wallpaper.slideshow.folder", json!(folder));
-            b.set("wallpaper.slideshow.enabled", json!(true));
-            let interval = snap_interval(show.interval_s);
-            if interval != show.interval_s {
-                b.changed(
-                    "backdrop.default.slideshow.interval_s",
-                    json!(show.interval_s),
-                    Some("wallpaper.slideshow.interval_s"),
-                    SNAPPED,
-                    format!(
-                        "interval {}s snapped to {interval}s (nearest allowed, ties up)",
-                        show.interval_s
-                    ),
-                );
-            }
-            b.set("wallpaper.slideshow.interval_s", json!(interval));
-            b.set("wallpaper.slideshow.shuffle", json!(show.shuffle));
-            if images.is_some() {
-                b.dropped(
-                    "backdrop.default.slideshow.images",
-                    json!(images),
-                    NO_V2_KEY,
-                    NO_IMAGE_LIST,
-                );
-            }
+    let enabled = if let Some(folder) = &show.folder {
+        b.set("wallpaper.slideshow.folder", json!(folder));
+        if let Some(images) = &show.images {
+            b.dropped(
+                "backdrop.default.slideshow.images",
+                json!(images),
+                NO_V2_KEY,
+                "the legacy slideshow used the folder when both sources were present",
+            );
         }
-        (None, Some(_)) => b.dropped(
-            "backdrop.default.slideshow",
-            json!(show),
-            NO_V2_KEY,
-            "a slideshow of images has no v2 key without a folder",
-        ),
-        (None, None) => b.errors.push(Diagnostic::new(
+        true
+    } else if let Some(images) = &show.images {
+        if images.is_empty() {
+            b.dropped(
+                "backdrop.default.slideshow.images",
+                json!(images),
+                NO_V2_KEY,
+                "the legacy slideshow list is empty",
+            );
+            false
+        } else {
+            b.set("wallpaper.slideshow.source", json!("items"));
+            b.set("wallpaper.slideshow.images", json!(images));
+            true
+        }
+    } else {
+        b.errors.push(Diagnostic::new(
             "validation_failed",
             "backdrop.default.slideshow",
             "A slideshow needs a folder or images",
-        )),
+        ));
+        return;
+    };
+    if enabled {
+        b.set("wallpaper.slideshow.enabled", json!(true));
     }
+    let interval = snap_interval(show.interval_s);
+    if interval != show.interval_s {
+        b.changed(
+            "backdrop.default.slideshow.interval_s",
+            json!(show.interval_s),
+            Some("wallpaper.slideshow.interval_s"),
+            SNAPPED,
+            format!(
+                "interval {}s snapped to {interval}s (nearest allowed, ties up)",
+                show.interval_s
+            ),
+        );
+    }
+    b.set("wallpaper.slideshow.interval_s", json!(interval));
+    b.set("wallpaper.slideshow.shuffle", json!(show.shuffle));
 }
 
 /// Reports a field that is present and has no v2 key.

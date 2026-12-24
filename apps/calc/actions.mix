@@ -5,12 +5,51 @@ fn check_fields($a,$allowed)
   for $k in keys($a) if not contains($allowed,$k) then raise("INVALID_ARGS","Unknown field "..$k) end end
 end
 fn rows()
-  return [
+  return concat([
     {id:"calc.press",label:"Press a calculator key",enabled:true,class:"intent",schema:{type:"object",additionalProperties:false,required:["key"],properties:{key:{type:"string",enum:$core.keys}}}},
     {id:"calc.read",label:"Read the display",enabled:true,class:"query",schema:{type:"object",additionalProperties:false}},
-    {id:"calc.clear",label:"Clear all",enabled:true,class:"intent",schema:{type:"object",additionalProperties:false}},
+    {id:"calc.clear",label:"All clear (AC)",menu:"Edit",shortcut:"Escape",enabled:true,class:"intent",schema:{type:"object",additionalProperties:false}},
     {id:"calc.expression",label:"Calculate an expression (left to right)",enabled:true,class:"intent",schema:{type:"object",additionalProperties:false,required:["expression"],properties:{expression:{type:"string",minLength:1,maxLength:256}}}}
-  ]
+  ],menu_actions())
+end
+fn menu_actions()
+  return map([
+    {id:"calc.copy",label:"Copy result",menu:"Edit",shortcut:"Ctrl+C"},
+    {id:"calc.paste",label:"Paste expression",menu:"Edit",shortcut:"Ctrl+V"},
+    {id:"calc.backspace",label:"Backspace",menu:"Edit",shortcut:"Backspace"},
+    {id:"calc.entry",label:"Clear entry (C)",menu:"Edit",shortcut:"Delete"},
+    {id:"calc.mode",label:"Light/dark",menu:"View",shortcut:"Ctrl+Shift+L"},
+    {id:"calc.shortcuts",label:"Keyboard shortcuts",menu:"Help",shortcut:"Ctrl+F1"}
+  ],fn($a)=merge($a,{enabled:true,class:"intent",schema:{type:"object",additionalProperties:false}}))
+end
+fn menus()
+  return map(["Edit","View","Help"],fn($title)={id:$title,label:$title,enabled:true,children:filter(rows(),fn($a)=$a.menu==$title)})
+end
+fn shortcut($a)
+  for $row in rows()
+    $chord=$row.shortcut
+    $key=$a.key
+    $prefix=if $a.ctrl then "Ctrl+" else "" end
+    $prefix=$prefix..if $a.shift then "Shift+" else "" end
+    if not $a.alt and $chord!=nil and $chord==$prefix..$key then return $row.id end
+  end
+  return nil
+end
+-- The injected clipboard boundary lets standalone tests use a bounded stub.
+fn invoke($s,$a,$clipboard)
+  $id=$a.id
+  if contains(["calc.copy","calc.paste","calc.mode","calc.shortcuts"],$id) then
+    check_fields($a,["id","params"]);check_fields($a.params ?? {},[])
+    if $id=="calc.copy" then $clipboard("set",$s.calc.display)
+    elif $id=="calc.paste" then $s.calc=execute($s.calc,{id:"calc.expression",params:{expression:$clipboard("get",nil)}})
+    elif $id=="calc.mode" then
+      $s.mode=if $s.appearance.mode=="dark" then "light" else "dark" end
+      $s.appearance.mode=$s.mode
+    else $s.help_open=true end
+  else
+    $s.calc=execute($s.calc,$a)
+  end
+  return $s
 end
 fn execute($s,$a)
   check_fields($a,["id","params","expression"])
@@ -21,6 +60,8 @@ fn execute($s,$a)
     $p=$a.params ?? {}
     if $a.id=="calc.press" then check_fields($p,["key"]);$s=$core.press($s,$p.key)
     elif $a.id=="calc.clear" then check_fields($p,[]);$s=$core.fresh()
+    elif $a.id=="calc.backspace" then check_fields($p,[]);$s=$core.press($s,"Backspace")
+    elif $a.id=="calc.entry" then check_fields($p,[]);$s=$core.press($s,"C")
     elif $a.id=="calc.read" then check_fields($p,[])
     elif $a.id=="calc.expression" then check_fields($p,["expression"]);$s=$core.expression($p.expression)
     else raise("UNKNOWN_ACTION","Unknown calculator action") end

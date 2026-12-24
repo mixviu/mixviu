@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The comp registry follows real clients through viud's real engine.
 
 use surfaces::SurfaceRole;
@@ -191,7 +191,7 @@ fn layer_surface() {
         "a layer surface carries no workspace"
     );
 
-    layer.destroy();
+    h.client.destroy_layer(&layer);
     h.roundtrip();
     assert_eq!(h.record(&handle).unwrap().role(), SurfaceRole::Dormant);
 

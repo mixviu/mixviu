@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The window's bars (chrome specification §2.6, §3.9): the options bar
 //! under the title bar, the status bar, the tool bar and the icon rail, all
 //! in the `chrome` role, with their `separator` edges, and the dividers
 //! drawn inside bars.
 //!
-//! | bar | Pro | Studio / Classic | edges |
+//! | bar | Legacy Pro | House / Studio / Classic | edges |
 //! |---|---|---|---|
 //! | options bar (height) | 36 | 42 | top and bottom |
 //! | status bar (height) | 24 | 30 | top |
 //! | tool bar (width) | 40 | 50 | right (Pro only) |
-//! | icon rail (width) | 36 | 44 | one 6 pt left of its left edge |
+//! | icon rail (width) | 40 | 50 | one 6 pt left of its left edge |
 //!
 //! Each is an egui panel of exact size, so call them in egui's panel order:
 //! after the title bar and before the central panel.
@@ -264,17 +264,17 @@ mod tests {
             .metrics
             .bars
         };
-        let (pro, studio) = (sizes(Scheme::Pro), sizes(Scheme::Studio));
+        let (ocean, mono) = (sizes(Scheme::Ocean), sizes(Scheme::Mono));
         assert_eq!(
-            (pro.options, pro.status, pro.tool, pro.rail),
-            (36.0, 24.0, 40.0, 36.0)
+            (ocean.options, ocean.status, ocean.tool, ocean.rail),
+            (42.0, 30.0, 50.0, 50.0)
         );
         assert_eq!(
-            (studio.options, studio.status, studio.tool, studio.rail),
-            (42.0, 30.0, 50.0, 44.0)
+            (mono.options, mono.status, mono.tool, mono.rail),
+            (42.0, 30.0, 50.0, 50.0)
         );
         // A button plus its two side margins fills the tool bar.
-        assert_eq!(pro.tool_button + 2.0 * pro.tool_margin, pro.tool);
-        assert_eq!(studio.tool_button + 2.0 * studio.tool_margin, studio.tool);
+        assert_eq!(ocean.tool_button + 2.0 * ocean.tool_margin, ocean.tool);
+        assert_eq!(mono.tool_button + 2.0 * mono.tool_margin, mono.tool);
     }
 }

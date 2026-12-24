@@ -12,7 +12,7 @@
   cut_time: "03:00",
   -- The window's start for the first cut, when no daily/* tag exists yet.
   first_cut_from: "v0.1.0",
-  hub: "\~/.viu",
+  hub: "\~/.local/share/mix/daily",
   repo: {
     path: "\~/Projects/mixviu",
     remote: "mixviu/mixviu",

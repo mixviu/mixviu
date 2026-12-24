@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! §9 tier-2: candidate path + per-owner floor (v0 semantics) +
 //! emitted-serial monotone-tick + fallible persistence + tombstone.
 //!

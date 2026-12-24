@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Broker-held manifests. Validation never retains a partially accepted set.
+use bus::native_session::RemoteKind;
+use serde::Deserialize;
 use serde::de::{DeserializeSeed, SeqAccess, Visitor};
 use std::collections::{HashMap, HashSet, VecDeque};
 use tokio::time::{Duration, Instant};
@@ -56,13 +58,47 @@ impl Drop for ConnectionBudget {
     }
 }
 
-// 512 strings: 64 ASCII bytes each, worst-case six-byte JSON Unicode escapes,
-// two quotes and one comma per string, plus the brackets (last comma omitted).
-// Whitespace also consumes this wire budget.
+// Allow an escaped name and the descriptor fields for each entry.
 pub(super) const MAX_BODY_BYTES: usize =
-    bus::MAX_MANIFEST_NAMES * (bus::MAX_MANIFEST_NAME_BYTES * 6 + 3) + 1;
+    bus::MAX_MANIFEST_NAMES * (bus::MAX_MANIFEST_NAME_BYTES * 6 + 64) + 1;
 
-pub(super) fn decode(body: &str) -> Result<Vec<String>, &'static str> {
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Selector {
+    Id,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub(super) struct Permission {
+    pub kind: RemoteKind,
+    pub selector: Option<Selector>,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub(super) enum ManifestEntry {
+    Name(String),
+    Descriptor(Descriptor),
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Descriptor {
+    name: String,
+    kind: RemoteKind,
+    selector: Option<Selector>,
+}
+
+impl ManifestEntry {
+    fn name(&self) -> &str {
+        match self {
+            Self::Name(name) => name,
+            Self::Descriptor(descriptor) => &descriptor.name,
+        }
+    }
+}
+
+pub(super) fn decode(body: &str) -> Result<Vec<ManifestEntry>, &'static str> {
     if body.len() > MAX_BODY_BYTES {
         return Err("21");
     }
@@ -74,14 +110,14 @@ pub(super) fn decode(body: &str) -> Result<Vec<String>, &'static str> {
     let failure = std::cell::Cell::new(DecodeError::Malformed);
     struct Names<'a>(&'a std::cell::Cell<DecodeError>);
     impl<'de> Visitor<'de> for Names<'_> {
-        type Value = Vec<String>;
+        type Value = Vec<ManifestEntry>;
         fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("command name array")
+            f.write_str("command manifest array")
         }
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
             let mut names = Vec::new();
             while names.len() < bus::MAX_MANIFEST_NAMES {
-                match seq.next_element::<String>()? {
+                match seq.next_element::<ManifestEntry>()? {
                     Some(name) => names.push(name),
                     None => return Ok(names),
                 }
@@ -131,6 +167,9 @@ pub(super) const BROKER_CONTROL_VERBS: &[&str] = &[
     "noded.deregister",
     "noded.commands.set",
     "noded.history.identities",
+    "noded.actions",
+    "noded.execute",
+    "noded.remote.status",
     "noded.ping",
     "noded.list",
     "noded.info",
@@ -177,6 +216,8 @@ pub(super) const DEFAULT_ALLOWLIST: &[&str] = &[
 #[derive(Clone, Default)]
 pub(super) struct Manifest {
     pub names: HashSet<String>,
+    pub permissions: HashMap<String, Permission>,
+    pub principal_versions: super::delivery_identity::PrincipalVersions,
 }
 
 impl Manifest {
@@ -184,8 +225,12 @@ impl Manifest {
     pub fn replace(&mut self, body: &str) -> &'static str {
         self.replace_decoded(decode(body))
     }
-    pub fn replace_decoded(&mut self, decoded: Result<Vec<String>, &'static str>) -> &'static str {
+    pub fn replace_decoded(
+        &mut self,
+        decoded: Result<Vec<ManifestEntry>, &'static str>,
+    ) -> &'static str {
         self.names.clear();
+        self.permissions.clear();
         let names = match decoded {
             Ok(names) => names,
             Err(rc) => return rc,
@@ -193,13 +238,56 @@ impl Manifest {
         if let Some(error) = names
             .iter()
             .enumerate()
-            .filter_map(|(index, name)| bus::validate_manifest_name(name, index).err())
+            .filter_map(|(index, entry)| bus::validate_manifest_name(entry.name(), index).err())
             .min()
         {
             return error.rc();
         }
-        self.names.extend(names);
+        for entry in names {
+            match entry {
+                ManifestEntry::Name(name) => {
+                    self.permissions.remove(&name);
+                    self.names.insert(name);
+                }
+                ManifestEntry::Descriptor(Descriptor {
+                    name,
+                    kind,
+                    selector,
+                }) => {
+                    let permission = Permission { kind, selector };
+                    if self.names.insert(name.clone()) {
+                        self.permissions.insert(name, permission);
+                    } else if self.permissions.get(&name) != Some(&permission) {
+                        // Ambiguous declarations remain the default intent.
+                        self.permissions.remove(&name);
+                    }
+                }
+            }
+        }
         "0"
+    }
+}
+
+pub(super) fn execute(command: &str) -> bool {
+    command.rsplit('.').next() == Some("execute")
+}
+
+pub(super) fn kind(
+    command: &str,
+    permission: Option<Permission>,
+    never_free: &HashSet<String>,
+) -> RemoteKind {
+    if execute(command)
+        || command.starts_with("noded.")
+        || command.ends_with(".history")
+        || command.starts_with("topic.")
+    {
+        return RemoteKind::Intent;
+    }
+    match permission.map(|permission| permission.kind) {
+        Some(RemoteKind::Query) if never_free.contains(command) => RemoteKind::Intent,
+        Some(kind) => kind,
+        None => RemoteKind::Intent,
     }
 }
 
@@ -224,6 +312,34 @@ pub(super) fn allowlist(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manifests_match_main_for_accepted_name_arrays() {
+        let legacy_limit = bus::MAX_MANIFEST_NAMES * (bus::MAX_MANIFEST_NAME_BYTES * 6 + 3) + 1;
+        let escaped = format!(
+            "[{}]",
+            vec![format!("\"{}\"", "\\u0061".repeat(64)); 512].join(",")
+        );
+        assert_eq!(escaped.len(), legacy_limit);
+        for body in [
+            "[]".to_owned(),
+            r#" [ "example", "some-hyphen.props.get", "a.b.c.d.e.f", "example" ] "#.to_owned(),
+            escaped,
+        ] {
+            // Main accepts JSON string arrays, validates each name and
+            // replaces the retained set with the deduplicated names.
+            let names: Vec<String> = serde_json::from_str(&body).unwrap();
+            assert!(body.len() <= legacy_limit && names.len() <= bus::MAX_MANIFEST_NAMES);
+            for (index, name) in names.iter().enumerate() {
+                assert!(bus::validate_manifest_name(name, index).is_ok());
+            }
+            let mut manifest = Manifest::default();
+            assert_eq!(manifest.replace(r#"["previous.name"]"#), "0");
+            assert_eq!(manifest.replace(&body), "0");
+            assert_eq!(manifest.names, names.into_iter().collect());
+            assert!(manifest.permissions.is_empty());
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn sliding_window_expires_attempts_individually() {
@@ -281,7 +397,11 @@ mod tests {
                     .filter_map(|s| s.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
                 {
                     assert!(
-                        BROKER_CONTROL_VERBS.contains(&name),
+                        BROKER_CONTROL_VERBS.contains(&name)
+                            || matches!(
+                                name,
+                                "noded.allow.grant" | "noded.allow.revoke" | "noded.allow.list"
+                            ),
                         "missing dispatch verb {name}"
                     );
                     dispatched += 1;
@@ -328,6 +448,25 @@ mod tests {
     }
 
     #[test]
+    fn hyphenated_service_props_manifest_is_retained() {
+        let names = [
+            "scene-chat.props.get",
+            "scene-chat.props.list",
+            "scene-chat.props.describe",
+            "example-rpc",
+        ];
+        let mut manifest = Manifest::default();
+        assert_eq!(
+            manifest.replace(&serde_json::to_string(&names).unwrap()),
+            "0"
+        );
+        assert_eq!(manifest.names.len(), names.len());
+        for name in names {
+            assert!(manifest.names.contains(name));
+        }
+    }
+
+    #[test]
     fn limits_refuse_whole_set_with_distinct_rc() {
         for (names, rc) in [
             (serde_json::json!(vec!["example.read"; 513]), "21"),
@@ -335,7 +474,6 @@ mod tests {
             (serde_json::json!(["a.b.c.d.e.f.g"]), "23"),
             (serde_json::json!(["example@invalid"]), "24"),
             (serde_json::json!(["example..read"]), "24"),
-            (serde_json::json!(["example-rpc"]), "24"),
             (serde_json::json!([""]), "24"),
             (serde_json::json!(["é"]), "24"),
             (serde_json::json!({}), "20"),
@@ -345,5 +483,31 @@ mod tests {
             assert_eq!(manifest.replace(&names.to_string()), rc);
             assert!(manifest.names.is_empty());
         }
+    }
+
+    #[test]
+    fn mixed_manifest_sets_kinds_and_fails_closed_on_duplicates_and_invalid_updates() {
+        let mut manifest = Manifest::default();
+        assert_eq!(
+            manifest.replace(
+                r#"[
+          "example.old", {"name":"example.peek","kind":"query"},
+          {"name":"example.ambiguous","kind":"query"}, "example.ambiguous"
+        ]"#
+            ),
+            "0"
+        );
+        assert_eq!(
+            manifest.permissions.get("example.peek").unwrap().kind,
+            RemoteKind::Query
+        );
+        assert!(!manifest.permissions.contains_key("example.old"));
+        assert!(!manifest.permissions.contains_key("example.ambiguous"));
+        assert_eq!(
+            manifest.replace(r#"[{"name":"example.peek","kind":"unknown"}]"#),
+            "20"
+        );
+        assert!(manifest.names.is_empty());
+        assert!(manifest.permissions.is_empty());
     }
 }

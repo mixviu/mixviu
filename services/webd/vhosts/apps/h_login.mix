@@ -1,11 +1,11 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- h_login.mix — the unified maild login UI, Mix-rendered (P1 of the login revamp).
 --
 -- webd still OWNS the auth logic: POST /auth/login (the form action) exchanges
--- email+password for a maild bearer and seals the mixos_session cookie; this
+-- email+password for a maild bearer and seals the mix_session cookie; this
 -- handler only RENDERS the form. CSRF stays Rust-owned too — webd mints the
--- double-submit token and injects it as $CSRF (matching the readable mixos_csrf
+-- double-submit token and injects it as $CSRF (matching the readable mix_csrf
 -- cookie it set); we just embed it in a hidden field.
 --
 -- Two render modes off ONE form:
@@ -20,7 +20,7 @@
 -- include order: lib.mix (esc/doc/current_user/cookie_get) is loaded by the stub;
 -- this handler pulls in forms.mix (fm_*) + modals.mix (md_*) itself, as every
 -- fm_*/md_* handler does. NO mix-0.20 syntax (?? / ?:) — webd embeds its own
--- mixos-lib-mix (match forms.mix/modals.mix discipline).
+-- mix-lib-mix (match forms.mix/modals.mix discipline).
 include (mix_path("prefix") .. "/vhosts/shared/widgets/forms.mix")
 include (mix_path("prefix") .. "/vhosts/shared/widgets/modals.mix")
 

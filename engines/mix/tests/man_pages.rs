@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `mix man` pages are held to the binary, not to each other.
 //!
 //! The manual's index, keyword table, and version stamps are prose — and
@@ -353,6 +353,7 @@ fn a_binary_alone_reads_its_built_in_manual() {
     for local in [true, false] {
         for (args, page) in [
             (&["man", "overview"][..], "overview.md"),
+            (&["man", "from-bash"][..], "from-bash.md"),
             (&["man"][..], "README.md"),
             (&["syntax"][..], "variables.md"),
         ] {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Gold's ordered pointer gestures, adapted to a reusable compound surface.
 //! Application focus/clipboard effects return to Mix as widget intents.
 use super::{
@@ -115,6 +115,11 @@ impl Mouse {
     pub(super) fn position(&self) -> Option<Pos2> {
         self.position
     }
+    /// A sibling native control owns the gesture, but subsequent wheel
+    /// events still need the actual pointer position without a VT report.
+    pub(super) fn observe_position(&mut self, position: Pos2) {
+        self.position = Some(position);
+    }
     pub(super) fn grabbed(&self) -> bool {
         self.pressed.is_some()
     }
@@ -219,6 +224,7 @@ impl Mouse {
                             continue;
                         };
                         sessions.activity();
+                        terminal.lock().unwrap().physical_launch_input();
                         out.push(Effect::Focus(hit.handle.clone()));
                         let local = modifiers.shift || !terminal.lock().unwrap().mouse_reporting();
                         if local && button == 0 {
@@ -386,7 +392,7 @@ mod tests {
                 );
                 Placement {
                     handle: format!("vt-{}", i + 1),
-                    id: egui::Id::new(i),
+                    id: egui::Id::unique(i),
                     area,
                     grid: area,
                     cell: (10.0, 10.0),

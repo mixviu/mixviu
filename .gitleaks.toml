@@ -14,6 +14,7 @@ paths = [
   '''^libraries/mix/tests/fixtures/(jwt-rsa-test|socket-test-key)\.pem$''',
   '''^libraries/mix/src/builtins\.rs$''',
   '''^services/maild/crates/maild-auth/src/(keygen|signer)\.rs$''',
+  '''^services/maild/crates/maild-auth/tests/fixtures/ring-rsa-test-pkcs8\.pem\.txt$''',
   '''^services/maild/src/config\.rs$''',
   '''^services/maild/src/smtp/delivery\.rs$''',
   '''^services/maild/tests/multi_vhost_outbound_e2e\.rs$''',
@@ -22,8 +23,14 @@ paths = [
 [[allowlists]]
 description = "Terminal help text: 'Keys: Ctrl+Shift+T/W ...' is a keybinding list, not an API key"
 targetRules = ["generic-api-key"]
+# AND: only the help line, and only in these files. The default OR would skip
+# every generic-api-key finding in the files, and the help line anywhere.
+# (?m): a finding's line can carry the newline before it, so a bare ^ fails;
+# (?m) anchors both ends at line boundaries. The whole line is pinned; the
+# oracle copy ends in a literal \n\ (a Rust string continuation).
+condition = "AND"
 regexTarget = "line"
-regexes = ['''^Keys: Ctrl\+Shift\+T/W new/close tab''']
+regexes = ['''(?m)^Keys: Ctrl\+Shift\+T/W new/close tab, Ctrl\+PageUp/PageDown change tab,(\\n\\)?\r?$''']
 paths = [
   '''^apps/term/src/main\.rs$''',
   '''^apps/term/help\.txt$''',

@@ -1,0 +1,124 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- Run with a disposable Dopus instance and an existing, writable fixture root.
+-- Desk probe, not a unit test (needs a live Dopus): kept out of the *-test.mix harness.
+-- Usage: mix file-ops-probe.mix SERVICE FIXTURE_ROOT
+$service=args()[0]
+$root=args()[1]
+if not starts_with($root ?? "","/") or not is_dir($root) then raise("ARGUMENT","Pass an absolute fixture directory") end
+$fixture=trim(run_argv_must(["mktemp","-d",$root.."/dopus-ops-XXXXXXXX"]))
+$left=$fixture.."/left"
+$right=$fixture.."/right"
+$events={}
+$event_counts={}
+$checked_jobs=[]
+
+fn ops_check($condition,$message)
+  if not $condition then raise("CHECK_FAILED",$message) end
+end
+fn ops_call($command,$args,$code=0)
+  send $service $command body=$args timeout=2
+  $body=$result
+  print(json_encode({command:$command,args:$args,rc:$rc,body:if $command=="dopus.actions" then {file_operation_replies:$body.file_operation_replies,actions:filter($body.actions,fn($a)=$a.args!=nil)} else $body end}))
+  ops_check($rc==$code,$command.." unexpected return code")
+  return $body
+end
+fn ops_action($id,$params,$code=0)
+  $body=ops_call("dopus.execute",{id:$id,params:$params},$code)
+  ops_check($body.id==$id and $body.ok==($code==0),$id.." reply envelope")
+  return $body
+end
+on dopus.job.completed
+  $events[$event.args.job]=$event.args
+  $event_counts[$event.args.job]=($event_counts[$event.args.job] ?? 0)+1
+end
+fn ops_job($queued,$ok=true)
+  global $checked_jobs
+  ops_check($queued.queued==true and type($queued.job)=="string","queue receipt")
+  $deadline=monotonic()+2
+  while $events[$queued.job]==nil and monotonic()<$deadline
+    sleep(0.025)
+  end
+  $event_body=$events[$queued.job]
+  ops_check($event_body!=nil,"missing dopus.job.completed for "..$queued.job)
+  print(json_encode({topic:"dopus.job.completed",body:$event_body}))
+  ops_check($event_body.ok==$ok,"job completion status")
+  push($checked_jobs,$queued.job)
+  return $event_body
+end
+fn ops_refusal($result,$code)
+  ops_check($result.error_code==$code and $result.message!="" and type($result.hint.reason)=="string" and $result.hint.reason!="","helpful "..$code.." refusal")
+end
+
+subscribe("dopus.job.completed")
+mkdir($left);mkdir($right)
+write_file($left.."/copy.txt","copy")
+write_file($left.."/move.txt","move")
+ops_call("dopus.open",{paths:[$left,$right]})
+$actions=ops_call("dopus.actions",{}).actions
+ops_check(any($actions,fn($a)=$a.id=="file.rename" and $a.args["from?"]!=nil),"rename parameters discoverable")
+ops_refusal(ops_action("file.copy-other-pane",{pane:"right"},10),"UNAVAILABLE")
+ops_refusal(ops_action("file.delete",{confirm:"yes",pane:"right"},10),"INVALID_ARGUMENT")
+$created=ops_action("file.new-folder",{name:"new",pane:"right"}).result
+ops_check(deep_eq($created,{op:"mkdir",sources:[],destination:$right.."/new",items:[{path:$right.."/new",ok:true}]}) and is_dir($right.."/new"),"mkdir outcome")
+ops_check(ops_call("dopus.dialog",{}).dialog==nil,"one-call mkdir left no dialog")
+ops_refusal(ops_action("file.new-folder",{name:"../outside",pane:"right"},10),"INVALID_ARGUMENT")
+ops_refusal(ops_action("file.new-folder",{name:"new",pane:"right"},10),"CONFLICT")
+ops_refusal(ops_action("file.rename",{from:"new",name:".",pane:"right"},10),"INVALID_ARGUMENT")
+$renamed=ops_action("file.rename",{from:"new",name:"renamed",pane:"right"}).result
+ops_check(deep_eq($renamed,{op:"rename",sources:[$right.."/new"],destination:$right.."/renamed",items:[{path:$right.."/new",to:$right.."/renamed",ok:true}]}),"explicit rename outcome")
+ops_check(ops_call("dopus.dialog",{}).dialog==nil,"one-call rename left no dialog")
+ops_action("selection.first",{pane:"right"})
+$selected=ops_action("file.rename",{name:"selected",pane:"right"}).result
+ops_check($selected.items[0].path==$right.."/renamed" and is_dir($right.."/selected"),"rename defaults to selection")
+ops_refusal(ops_action("file.rename",{from:$right.."/missing",name:"selected"},10),"NOT_FOUND")
+ops_refusal(ops_action("file.rename",{from:$left.."/copy.txt",name:"move.txt"},10),"CONFLICT")
+ops_action("file.new-folder",{pane:"right"})
+ops_check(ops_call("dopus.dialog",{}).dialog.kind=="name","nameless mkdir opens dialog")
+ops_call("dopus.dialog",{answer:"cancel"})
+ops_action("selection.first",{pane:"right"})
+ops_action("file.rename",{pane:"right"})
+ops_check(ops_call("dopus.dialog",{}).dialog.name=="selected","nameless rename opens dialog")
+ops_call("dopus.dialog",{answer:"cancel"})
+ops_check(ops_action("file.rename",{from:"copy.txt",pane:"left"}).result==nil,"explicit nameless rename reply")
+ops_check(ops_call("dopus.dialog",{}).dialog.name=="copy.txt","explicit source prefills the name dialog")
+$rename=ops_call("dopus.dialog",{answer:"ok",name:"copy-renamed.txt"}).result
+$receipt=ops_job($rename).result
+ops_check($receipt.items[0].path==$left.."/copy.txt" and exists($left.."/copy-renamed.txt"),"dialog renames the explicit source")
+ops_action("file.rename",{from:"copy-renamed.txt",name:"copy.txt",pane:"left"})
+ops_action("selection.first",{pane:"left"})
+$copied=ops_job(ops_action("file.copy-other-pane",{pane:"left"}).result).result
+ops_check(deep_eq($copied,{op:"copy",sources:[$left.."/copy.txt"],destination:$right,items:[{path:$left.."/copy.txt",to:$right.."/copy.txt",ok:true}]}),"copy outcome")
+ops_action("selection.first",{pane:"left"})
+$clash=ops_job(ops_action("file.copy-other-pane",{pane:"left"}).result,false)
+ops_refusal($clash,"CONFLICT")
+ops_check(deep_eq($clash.result,{op:"copy",sources:[$left.."/copy.txt"],destination:$right,items:[]}),"copy preflight refusal outcome")
+ops_action("selection.last",{pane:"left"})
+$moved=ops_job(ops_action("file.move-other-pane",{pane:"left"}).result).result
+ops_check(deep_eq($moved,{op:"move",sources:[$left.."/move.txt"],destination:$right,items:[{path:$left.."/move.txt",to:$right.."/move.txt",ok:true}]}),"move outcome")
+ops_action("selection.last",{pane:"right"})
+ops_action("file.delete",{pane:"right"})
+ops_check(ops_call("dopus.dialog",{}).dialog.kind=="delete","unconfirmed delete opens dialog")
+ops_call("dopus.dialog",{answer:"no"})
+$deleted=ops_job(ops_action("file.delete",{pane:"right",confirm:true}).result).result
+ops_check(deep_eq($deleted,{op:"delete",sources:[$right.."/move.txt"],items:[{path:$right.."/move.txt",ok:true}]}) and not exists($right.."/move.txt"),"delete outcome")
+$bulk=$fixture.."/bulk";$target=$fixture.."/target"
+mkdir($bulk);mkdir($target)
+for $i=0 to 24 write_file($bulk.."/"..sprintf("%02d.txt",$i),"copy fixture") end
+ops_call("dopus.open",{paths:[$bulk,$target]})
+ops_action("selection.first",{pane:"left"})
+-- Use the existing action dispatcher to pass the selection modifier.
+ops_call("dopus.call",{command:"dopus.execute",args:{id:"selection.last",params:{pane:"left",shift:true}}})
+$queued=ops_action("file.copy-other-pane",{pane:"left"}).result
+$page=ops_job($queued).result
+ops_check($page.truncated and $page.item_count==25 and $page.source_count==25 and len($page.items)==8,"large copy completion is truncated")
+$items=$page.items;$sources=$page.sources
+while $page.next_offset!=nil
+  $page=ops_call("dopus.job.receipt",{job:$queued.job,offset:$page.next_offset}).result
+  $items=concat($items,$page.items);$sources=concat($sources,$page.sources)
+end
+ops_check(len($items)==25 and deep_eq(map($items,fn($i)=$i.path),$sources) and all($items,fn($i)=$i.ok and exists($i.to)),"paged receipt includes every copy outcome")
+sleep(0.1)
+ops_check(len($checked_jobs)==6 and all($checked_jobs,fn($id)=$event_counts[$id]==1),"each queued job completed exactly once")
+print(json_encode({result:"passed",fixture:$fixture}))
+exit(0)

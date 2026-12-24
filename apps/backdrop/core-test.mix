@@ -12,4 +12,106 @@ end
 $d=$c.settings_document({"wallpaper.image":"/tmp/default.png","wallpaper.same_on_all":false,"wallpaper.outputs.HEADLESS-2.image":"/tmp/other.png","wallpaper.fit":"stretch"})
 if $d.outputs["HEADLESS-2"].image!="/tmp/other.png" then raise("OUTPUT","Settings connector mapping") end
 if $c.document_model($d).surfaces["HEADLESS-2"].values.root.fit!="stretch" then raise("FIT","Output projection") end
-print("backdrop: RGB, gradient, six refusals and per-output settings projection pass")
+-- prefs writes these keys; backdrop follows them (slideshow wins over image).
+$sl=$c.settings_document({"wallpaper.slideshow.enabled":true,"wallpaper.slideshow.folder":"/usr/share/wallpapers","wallpaper.slideshow.interval_s":600,"wallpaper.slideshow.shuffle":false,"wallpaper.image":"/tmp/one.png","wallpaper.fit":"fill"})
+if $sl.default.slideshow.folder!="/usr/share/wallpapers" or $sl.default.slideshow.interval_s!=600 or $sl.default.image!=nil then raise("SLIDESHOW","Settings slideshow mapping: "..json_encode($sl)) end
+require("document.mix").document($sl)
+$off=$c.settings_document({"wallpaper.slideshow.enabled":true,"wallpaper.slideshow.folder":nil,"wallpaper.image":"/tmp/one.png"})
+if $off.default.image!="/tmp/one.png" then raise("SLIDESHOW_NO_FOLDER","A slideshow without a folder falls back to the image") end
+-- settings.get values carry nulls for unset keys: nothing chosen is empty,
+-- and a null per-output image is not an output.
+$none=$c.settings_document({"wallpaper.image":nil,"wallpaper.color":nil,"wallpaper.slideshow.enabled":false,"wallpaper.same_on_all":false,"wallpaper.outputs.HDMI-A-1.image":nil},"/nonexistent-wallpaper-bundle")
+if not $c.settings_empty($none) then raise("EMPTY","Unset wallpaper settings must be empty: "..json_encode($none)) end
+if $c.settings_empty($d) then raise("NOT_EMPTY","A chosen image is not empty") end
+print("backdrop: RGB, gradient, six refusals, per-output, slideshow and empty settings projection pass")
+
+$media=require("../../share/scenes/lib/wallpaper-media.mix")
+$engine=require("engine.mix")
+$project=require("projection.mix")
+$schedule=require("schedule.mix")
+$decode=require("slide-decode.mix")
+$tmp=trim(run_argv_must(["mktemp","-d"]))
+try
+  $plain=$project.model($engine.fresh(),0).values.root
+  $startup={schema:1,default:{colour:"#123456"}}
+  $empty=$engine.stage($engine.fresh(),$c.follow_settings({},$startup,$tmp),{op:"settings",token:nil})
+  if not deep_eq($engine.apply($empty,0).config,$startup) then raise("DEFAULT","Empty settings without the welcome still must stage the startup document") end
+  if not $plain.theme or $plain.phase!="none" or not $c.settings_empty($c.settings_document({},$tmp)) then raise("DEFAULT","Absent welcome must show the plain theme colour") end
+  mkdir(path_join($tmp,"mixart"))
+  $welcome=path_join($tmp,"mixart/welcome-ailien.avif")
+  write_file($welcome,"fixture")
+  if $c.settings_document({},$tmp).default.image!=$welcome then raise("DEFAULT","Unset wallpaper must resolve to the bundled still") end
+  if $c.settings_document({"wallpaper.color":"#123456"},$tmp).default.colour!="#123456" then raise("DEFAULT","An explicit colour must win over the welcome still") end
+  $missing=path_join($tmp,"missing")
+  for $values in [{"wallpaper.image":$missing..".png"},{"wallpaper.image":$missing..".webm"},{"wallpaper.slideshow.enabled":true,"wallpaper.slideshow.folder":$missing}]
+    for $colour in [nil,"#123456"]
+      if $colour!=nil then $values["wallpaper.color"]=$colour end
+      $doc=$c.follow_settings($values,$startup,$tmp)
+      $state=$engine.stage($engine.fresh(),$doc,{op:"settings",token:nil})
+      $job=$state.pending.jobs[0];$state.pending.jobs=[]
+      $path=$job.path ?? $job.fill.slideshow.folder
+      if $job.path==nil and $engine.cached_answer($state.pending,$job)!=nil then raise("CACHE","An unresolved folder has no cached image") end
+      if $job.kind=="load" then
+        $failed=false
+        try $decode.load_item($path,fn($p)={handle:$p}) catch $message $failed=contains($message,$path) end
+        if not $failed then raise("FALLBACK","A missing image or video must be reported as broken") end
+        if not contains($engine.broken_notice($path),$path) or not contains($engine.broken_notice($path),"Prefs → Wallpaper") then raise("FALLBACK","Log must name the broken file and adoption step") end
+      end
+      $state=$engine.recover_wallpaper($state,$job,$welcome)
+      if $colour==nil then
+        if $state.pending.jobs[0].path!=$welcome then raise("FALLBACK","A broken reference must queue the welcome still") end
+        $state.pending.jobs=[]
+        $state=$engine.received($state,$state.pending.revision,{kind:"fallback",path:$welcome,image:{handle:"welcome"}})
+      elif len($state.pending.jobs)!=0 then raise("FALLBACK","An explicit colour should need no fallback decode") end
+      $state=$engine.apply($state,0)
+      $visible=$project.model($state,0).values.root
+      if $state.error!=nil or not deep_eq($state.config,require("document.mix").document($doc)) then raise("FALLBACK","Playback fallback must preserve the configured reference and clear errors") end
+      if $colour==nil and $visible.handle!="welcome" then raise("FALLBACK","Expected the welcome wallpaper") end
+      if $colour!=nil and ($visible.theme or not deep_eq($visible.colour,[18,52,86])) then raise("FALLBACK","Expected the configured colour") end
+    end
+  end
+
+  $video=path_join($tmp,"clip.webm")
+  $poster=path_join($tmp,"clip.avif")
+  write_file($video,"fixture")
+  if $media.still($video)!=nil then raise("POSTER","Posterless video resolved to an image") end
+  $doc=$c.settings_document({"wallpaper.image":$video,"wallpaper.color":"#123456"},$tmp)
+  $s=$engine.stage($engine.fresh(),$doc,{op:"settings"})
+  $s.pending.jobs=[]
+  $s=$engine.received($s,$s.pending.revision,{kind:"load",path:$video,image:nil})
+  $s=$engine.apply($s,0)
+  $root=$project.model($s,0).values.root
+  if $root.phase!="none" or not deep_eq($root.colour,[18,52,86]) then raise("POSTER","Posterless video must show its fallback colour") end
+  $broken=path_join($tmp,"broken.jpg")
+  write_file($broken,"fixture")
+  $load=fn($path)
+    if $path==$broken then raise("DECODE","Broken fixture") end
+    return {handle:$path}
+  end
+  $order=$schedule.schedule([$video,$broken,$welcome],600,false,0)
+  $decoded=$decode.resolve($order,0,$load)
+  if $decoded.path!=$welcome or $decoded.image.handle!=$welcome then raise("POSTER","Slideshow must skip a posterless video and decode the next usable still") end
+  $order=$schedule.schedule([$video,$broken],600,false,0)
+  if $decode.resolve($order,0,$load).image!=nil then raise("POSTER","Use the fallback when no slide decodes") end
+  $show={schema:1,default:{slideshow:{images:[$welcome,$video,$broken]},fallback:"#123456"}}
+  $s=$engine.stage($engine.fresh(),$show,{op:"settings"});$s.pending.jobs=[]
+  $order=$schedule.schedule([$welcome,$video,$broken],600,false,0)
+  $s=$engine.received($s,$s.pending.revision,merge({kind:"resolve",key:""},$decode.resolve($order,0,$load)))
+  $s=$engine.advance($engine.apply($s,0),[""],{op:"timer"},600)
+  $job=$s.pending.jobs[0]
+  if $job.kind!="resolve" or $decode.resolve($job.schedule,600,$load).path!=$welcome then raise("POSTER","Timed advance must also skip unusable slides") end
+  write_file($poster,"fixture")
+  if $media.still($video)!=$poster then raise("POSTER","Video sidecar not found") end
+
+  $items=[$video,$welcome,$poster]
+  $values={"wallpaper.slideshow.enabled":true,"wallpaper.slideshow.images":$items,"wallpaper.slideshow.folder":$tmp}
+  if $c.settings_document($values,$tmp).default.slideshow.folder!=$tmp then raise("SOURCE","Folder is the default slideshow source") end
+  $values["wallpaper.slideshow.source"]="items"
+  $doc=$c.settings_document($values,$tmp)
+  $slides=require("document.mix").document($doc).default.slideshow
+  $order=$schedule.schedule($slides.images,$slides.interval_s,false,0)
+  if $schedule.current($order)!=$video or $schedule.current($schedule.advance($order,600))!=$welcome then raise("ORDER","Explicit slideshow order was lost") end
+finally
+  remove_dir($tmp)
+end
+print("backdrop: welcome default, video posters and ordered slides pass")

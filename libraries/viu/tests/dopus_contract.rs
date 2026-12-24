@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Existing Mix chooser/raw-name tests moved off the retired app host.
+use serde::de::{Error, IgnoredAny, MapAccess, Visitor};
 use serde_json::json;
 use std::{
+    collections::HashSet,
+    fmt,
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -11,6 +14,34 @@ use viu::{
     runtime::{Program, Runtime},
     view::SceneView,
 };
+
+#[test]
+fn contract_has_unique_top_level_keys() {
+    struct UniqueKeys;
+
+    impl<'de> Visitor<'de> for UniqueKeys {
+        type Value = ();
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a contract object with unique top-level keys")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            let mut keys = HashSet::new();
+            while let Some((key, _)) = map.next_entry::<String, IgnoredAny>()? {
+                if !keys.insert(key.clone()) {
+                    return Err(A::Error::custom(format!("duplicate top-level key: {key}")));
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let mut parser =
+        serde_json::Deserializer::from_str(include_str!("../../../apps/dopus/contract.json"));
+    serde::Deserializer::deserialize_map(&mut parser, UniqueKeys).unwrap();
+    parser.end().unwrap();
+}
 fn wait(
     runtime: &Runtime,
     jobs: &mut Jobs,
@@ -20,16 +51,16 @@ fn wait(
     let end = Instant::now() + Duration::from_secs(60);
     loop {
         jobs_done.extend(jobs.poll());
-        if let Some(completed) = runtime.try_completion() {
-            if completed.sequence == sequence {
-                assert!(
-                    completed.error.is_none(),
-                    "{:?}\n{}",
-                    completed.error,
-                    completed.stderr
-                );
-                return (completed, jobs_done);
-            }
+        if let Some(completed) = runtime.try_completion()
+            && completed.sequence == sequence
+        {
+            assert!(
+                completed.error.is_none(),
+                "{:?}\n{}",
+                completed.error,
+                completed.stderr
+            );
+            return (completed, jobs_done);
         }
         assert!(Instant::now() < end, "Mix did not complete");
         std::thread::sleep(Duration::from_millis(2));
@@ -73,7 +104,7 @@ fn retained_mix_filesystem_config_form_and_effect_checks_use_native_primitives()
 #[test]
 fn mix_chooser_renders_filters_choices_and_pins_replace_acceptance() {
     let dir = tempfile::tempdir().unwrap();
-    let existing = dir.path().join("existing.txt");
+    let existing = dir.path().join("existing.TAR.gz");
     std::fs::write(&existing, "retained").unwrap();
     std::fs::write(dir.path().join("ignore.png"), "png").unwrap();
     std::fs::create_dir(dir.path().join("folder")).unwrap();
@@ -84,7 +115,7 @@ fn mix_chooser_renders_filters_choices_and_pins_replace_acceptance() {
         wake.clone(),
     )
     .unwrap();
-    let opened=service.command("choose",&json!({"mode":"save","current_folder":dir.path(),"current_name":"existing.txt","filters":[{"name":"Text","patterns":["*.txt"],"mime_types":[]}],"choices":[{"id":"encoding","label":"Encoding","options":[{"id":"utf8","label":"UTF-8"},{"id":"ascii","label":"ASCII"}],"default":"utf8"}]}),"test");
+    let opened=service.command("choose",&json!({"mode":"save","current_folder":dir.path(),"current_name":"existing.TAR.gz","filters":[{"name":"Archives","patterns":["*.gz","*.tar.gz"],"mime_types":[]}],"choices":[{"id":"encoding","label":"Encoding","options":[{"id":"utf8","label":"UTF-8"},{"id":"ascii","label":"ASCII"}],"default":"utf8"}]}),"test");
     let id = opened["body"]["request"].as_str().unwrap();
     let request = service.prepared()[id].open.request.body().unwrap();
     service.command("ready", &json!({"request":id}), "host");
@@ -107,6 +138,7 @@ fn mix_chooser_renders_filters_choices_and_pins_replace_acceptance() {
         )
         .unwrap();
     let model = wait(&worker, &mut jobs, seq).0.model.unwrap();
+    assert_eq!(model["focus"], json!({"id":"name","selection":[0,8]}));
     assert_eq!(
         model["values"]["files"]["rows"].as_array().unwrap().len(),
         2
@@ -127,7 +159,12 @@ fn mix_chooser_renders_filters_choices_and_pins_replace_acceptance() {
     let seq=worker.event("chooser.call".into(),json!({"command":"intent","id":"options","action":"command","value":{"command":"option:0:1"}})).unwrap();
     let model = wait(&worker, &mut jobs, seq).0.model.unwrap();
     assert_eq!(model["choices"]["encoding"], "ascii");
-    let seq=worker.event("chooser.call".into(),json!({"command":"intent","id":"footer","action":"command","value":{"command":"accept"}})).unwrap();
+    let seq = worker
+        .event(
+            "chooser.call".into(),
+            json!({"command":"intent","id":"accept","action":"activate","value":null}),
+        )
+        .unwrap();
     let model = wait(&worker, &mut jobs, seq).0.model.unwrap();
     let refusal = service.command("accept", &model["effect"]["body"], "test");
     assert_eq!(refusal["body"]["error_code"], "EXISTS");

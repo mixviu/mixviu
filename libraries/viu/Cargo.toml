@@ -15,6 +15,8 @@ shell-profile = ["mix/json", "mix/regex", "mix/toml", "mix/datetime", "mix/url",
 test-support = []
 
 [dependencies]
+fonts = { workspace = true, features = ["cosmic-text"] }
+svg-image.workspace = true
 rio-vt = { git = "https://github.com/raphamorim/rio", rev = "932c1a7d9e07b4db5924f7a0dd689e823c3a1442", default-features = false, features = ["pty"] }
 paths = { path = "../paths" }
 fontdb = "=0.23.0"
@@ -60,8 +62,9 @@ mix = { path = "../mix", package = "lib-mix", features = ["regex", "tokio-sleep"
 
 thumbs.workspace = true
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+media-av1 = { path = "../media/av1", default-features = false }
 png = "=0.18.1"
-unicode-segmentation = "=1.13.3"
+unicode-segmentation = "=1.14.0"
 scene = { path = "../scene" }
 serde_json.workspace = true
 motion.workspace = true
@@ -69,11 +72,12 @@ serde.workspace = true
 reqwest.workspace = true
 datetime.workspace = true
 tracing.workspace = true
-tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["std", "env-filter", "fmt", "registry", "tracing-log"] }
-tokio = { version = "=1.54.1", features = ["rt", "time", "macros", "sync"] }
+tracing-subscriber = { version = "=0.3.24", default-features = false, features = ["std", "env-filter", "fmt", "registry", "tracing-log"] }
+tokio = { version = "=1.54.2", features = ["rt", "time", "macros", "sync"] }
 egui = { version = "=0.37.0", default-features = false, features = ["default_fonts"] }
 
 [dev-dependencies]
+inputd-core = { path = "../inputd-core" }
 editd = { path = "../../services/editd" }
 model.workspace = true
 media-vfl = { path = "../media/vfl" }
@@ -86,3 +90,6 @@ tempfile.workspace = true
 
 [build-dependencies]
 buildinfo.workspace = true
+
+# Keep this crate's existing lint levels.
+[lints]

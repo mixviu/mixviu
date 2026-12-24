@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The VT-aware grab: when to hold `EVIOCGRAB`, and what to do with each
 //! event while it is held.
 //!
@@ -9,8 +9,8 @@
 //! - [`GrabDevice`]: the keyboard being intercepted (grab, held modifiers,
 //!   discard queued events);
 //! - [`Emit`]: the uinput re-emitter, created **once** at startup and kept
-//!   for the life of the process (a compositor inside a container cannot
-//!   see a device created after it started);
+//!   for the life of the process, avoiding device churn on VT switches
+//!   (container device access must allow the compositor to discover it);
 //! - [`Console`]: which VT is active.
 //!
 //! With a VT set, inputd grabs only while the active console is one of
@@ -38,7 +38,18 @@ use inputd_schema::{SideModifiers, codes};
 /// `input-event-codes.h` event types and the report code.
 pub const EV_SYN: u16 = 0;
 pub const EV_KEY: u16 = 1;
+pub const EV_REL: u16 = 2;
+pub const EV_ABS: u16 = 3;
+pub const EV_MSC: u16 = 4;
 pub const SYN_REPORT: u16 = 0;
+const SYN_MT_REPORT: u16 = 2;
+// Long multitouch reports would need a larger budget than keyboard companions.
+const COMPANION_FRAME_LIMIT: usize = 64;
+
+/// Linux EV_KEY also carries BTN_* codes, interspersed with KEY_* codes.
+pub fn is_button(code: u16) -> bool {
+    matches!(code, 0x100..=0x15f | 0x220..=0x223 | 0x2c0..=0x2e7)
+}
 
 /// The first wait after a busy grab; each further wait doubles.
 pub const GRAB_RETRY_FIRST: Duration = Duration::from_millis(50);
@@ -59,19 +70,23 @@ pub const KEY_BITS_LEN: usize = 0x2ff / 8 + 1;
 pub struct KeyState(pub [u8; KEY_BITS_LEN]);
 
 impl KeyState {
-    #[cfg(test)]
     pub const NONE: Self = Self([0; KEY_BITS_LEN]);
 
     /// The state with exactly `codes` down.
     #[cfg(test)]
     pub fn of(codes: &[u16]) -> Self {
-        let mut bits = [0; KEY_BITS_LEN];
+        let mut state = Self::NONE;
         for &code in codes {
-            if let Some(byte) = bits.get_mut(usize::from(code / 8)) {
-                *byte |= 1 << (code % 8);
-            }
+            state.set(code, true);
         }
-        Self(bits)
+        state
+    }
+
+    fn set(&mut self, code: u16, down: bool) {
+        if let Some(byte) = self.0.get_mut(usize::from(code / 8)) {
+            let mask = 1 << (code % 8);
+            *byte = if down { *byte | mask } else { *byte & !mask };
+        }
     }
 
     /// Every key down, ascending.
@@ -110,17 +125,104 @@ impl KeyState {
 
 /// The keyboard being intercepted.
 pub trait GrabDevice {
+    fn label(&self) -> &str {
+        "input device"
+    }
     /// `EVIOCGRAB` on (`true`) or off.
     fn grab(&mut self, on: bool) -> io::Result<()>;
     /// The keys physically down now (`EVIOCGKEY`).
     fn key_state(&mut self) -> io::Result<KeyState>;
     /// Discard every event already queued on the device.
     fn drain(&mut self) -> io::Result<()>;
+    /// Set up the axis and button output for this grab, if the source has axes.
+    fn open_passthrough(&self) -> io::Result<Option<Box<dyn Emit>>> {
+        Ok(None)
+    }
 }
 
 /// The re-emitter.
 pub trait Emit {
     fn emit(&mut self, kind: u16, code: u16, value: i32) -> io::Result<()>;
+}
+
+struct Companion {
+    out: Box<dyn Emit>,
+    source: String,
+    frame: Vec<(u16, u16, i32)>,
+    pressed: KeyState,
+    discard_until_report: bool,
+}
+
+impl Companion {
+    fn new(out: Box<dyn Emit>, source: &str) -> Self {
+        tracing::info!(node = source, "input companion created");
+        Self {
+            out,
+            source: source.to_owned(),
+            frame: Vec::with_capacity(COMPANION_FRAME_LIMIT),
+            pressed: KeyState::NONE,
+            discard_until_report: false,
+        }
+    }
+
+    /// Return true when a frame has overflowed.
+    fn push(&mut self, event: (u16, u16, i32)) -> io::Result<bool> {
+        if self.discard_until_report {
+            return Ok(false);
+        }
+        if self.frame.len() == COMPANION_FRAME_LIMIT {
+            self.discard_until_report = true;
+            self.reset()?;
+            return Ok(true);
+        }
+        self.frame.push(event);
+        Ok(false)
+    }
+
+    fn report(&mut self) -> io::Result<()> {
+        self.discard_until_report = false;
+        if self.frame.is_empty() {
+            return Ok(());
+        }
+        for (kind, code, value) in self.frame.drain(..) {
+            self.out.emit(kind, code, value)?;
+            if kind == EV_KEY && matches!(value, 0 | 1) {
+                self.pressed.set(code, value == 1);
+            }
+        }
+        self.out.emit(EV_SYN, SYN_REPORT, 0)
+    }
+
+    /// Abandon an incomplete frame and release buttons from prior reports.
+    fn reset(&mut self) -> io::Result<()> {
+        self.frame.clear();
+        self.sync_buttons(&KeyState::NONE)
+    }
+
+    fn sync_buttons(&mut self, state: &KeyState) -> io::Result<()> {
+        if self.pressed == *state {
+            return Ok(());
+        }
+        let mut changed = false;
+        for code in (0..=0x2ff).filter(|&code| is_button(code)) {
+            let down = state.is_down(code);
+            if down != self.pressed.is_down(code) {
+                self.out.emit(EV_KEY, code, i32::from(down))?;
+                self.pressed.set(code, down);
+                changed = true;
+            }
+        }
+        if changed {
+            self.out.emit(EV_SYN, SYN_REPORT, 0)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Companion {
+    fn drop(&mut self) {
+        tracing::info!(node = %self.source, "input companion removed");
+    }
 }
 
 /// The active console.
@@ -147,6 +249,8 @@ pub fn parse_vts(values: &[u16]) -> Result<Vec<u16>, String> {
 pub struct Grabber<D, E> {
     device: D,
     out: E,
+    passthrough: Option<Companion>,
+    overflow_warned: bool,
     /// `None`: grab always.
     vts: Option<Vec<u16>>,
     wanted: bool,
@@ -173,6 +277,8 @@ impl<D: GrabDevice, E: Emit> Grabber<D, E> {
             wanted: vts.is_none(),
             device,
             out,
+            passthrough: None,
+            overflow_warned: false,
             vts,
             grabbed: false,
             retry: None,
@@ -185,9 +291,18 @@ impl<D: GrabDevice, E: Emit> Grabber<D, E> {
         }
     }
 
-    #[cfg(test)]
-    fn is_grabbed(&self) -> bool {
+    pub fn is_grabbed(&self) -> bool {
         self.grabbed
+    }
+
+    pub fn pending_reason(&self) -> &'static str {
+        if self.waiting {
+            "waiting for keys to be released"
+        } else if self.failures > 0 {
+            "keyboard grab busy (another holder); retrying"
+        } else {
+            "waiting to acquire grab"
+        }
     }
 
     /// True when the grab follows the active console.
@@ -201,6 +316,7 @@ impl<D: GrabDevice, E: Emit> Grabber<D, E> {
     }
 
     /// Grab now if a grab is wanted (the start without a VT set).
+    #[cfg(test)]
     pub fn start(&mut self, now: Instant) -> io::Result<()> {
         self.settle(now)
     }
@@ -268,6 +384,10 @@ impl<D: GrabDevice, E: Emit> Grabber<D, E> {
         // The marker itself is not forwarded.
         if kind == EV_SYN && code == SYN_DROPPED {
             self.dropping = true;
+            if let Some(companion) = &mut self.passthrough {
+                companion.frame.clear();
+                companion.discard_until_report = false;
+            }
             return Ok(None);
         }
         if self.dropping {
@@ -277,9 +397,25 @@ impl<D: GrabDevice, E: Emit> Grabber<D, E> {
             }
             return Ok(None);
         }
+        if let Some(companion) = &mut self.passthrough {
+            if kind == EV_SYN && code == SYN_REPORT {
+                companion.report()?;
+            } else if matches!(
+                (kind, code),
+                (EV_REL | EV_ABS | EV_MSC, _) | (EV_SYN, SYN_MT_REPORT)
+            ) || kind == EV_KEY && is_button(code)
+            {
+                if companion.push((kind, code, value))? && !self.overflow_warned {
+                    tracing::warn!(node = %companion.source, limit = COMPANION_FRAME_LIMIT,
+                        "input companion dropped an oversized frame");
+                    self.overflow_warned = true;
+                }
+                return Ok(None);
+            }
+        }
         match kind {
             // Report frames keep the re-emitted stream well formed.
-            EV_SYN => self.put(kind, code, value).map(|()| None),
+            EV_SYN if code == SYN_REPORT => self.put(kind, code, value).map(|()| None),
             EV_KEY => {
                 let step = self.keys.key(resolver, code, value);
                 if step.orphan {
@@ -296,7 +432,7 @@ impl<D: GrabDevice, E: Emit> Grabber<D, E> {
                 }
                 Ok(step.fire)
             }
-            // Scan codes and the rest: the re-emitter advertises only keys.
+            // The shared keyboard only carries keys and their framing.
             _ => Ok(None),
         }
     }
@@ -327,9 +463,8 @@ impl<D: GrabDevice, E: Emit> Grabber<D, E> {
     /// is taken was pressed on the original device, where the compositor
     /// saw it; its release would come only to inputd, and the compositor
     /// would keep the key down (a release on the re-emitter does not reach
-    /// that device's state). So: no key down before the grab, and none
-    /// after it once queued events are discarded; otherwise drop the grab
-    /// and wait, ungrabbed, for a report with nothing held.
+    /// that device's state). Wait for a quiet source. A companion can
+    /// adopt buttons that first went down after an exclusive quiet snapshot.
     ///
     /// Known limits, inherent to taking a grab from outside the compositor
     /// (README "Known limits"); all happen only at acquisition, at startup
@@ -379,19 +514,19 @@ impl<D: GrabDevice, E: Emit> Grabber<D, E> {
         // them first, then snapshot the keys: every event after the snapshot
         // is processed. On failure the grab is dropped again and the error
         // goes up: never guess the key state.
-        let after = match self.device.drain().and_then(|()| self.device.key_state()) {
-            Ok(state) => state,
+        let (after, companion) = match self.prepare_grab_outputs() {
+            Ok(outputs) => outputs,
             Err(error) => {
                 let _ = self.device.grab(false);
                 return Err(error);
             }
         };
-        if after.any_down() {
-            // A key went down between the check and the grab.
+        if after.any_down() && companion.is_none() {
             self.device.grab(false)?;
             self.wait(&after, now);
             return Ok(());
         }
+        self.passthrough = companion;
         self.grabbed = true;
         self.waiting = false;
         self.dropping = false;
@@ -399,6 +534,27 @@ impl<D: GrabDevice, E: Emit> Grabber<D, E> {
         self.keys.begin(SideModifiers::NONE);
         tracing::info!("keyboard grab held");
         Ok(())
+    }
+
+    fn prepare_grab_outputs(&mut self) -> io::Result<(KeyState, Option<Companion>)> {
+        // A button already down here may have been seen on the original node
+        // before the grab. Adopt buttons only after a quiet exclusive snapshot.
+        let quiet_under_grab = !self.device.key_state()?.any_down();
+        self.device.drain()?;
+        let after = self.device.key_state()?;
+        if after.any_down()
+            && (!quiet_under_grab || after.down_codes().into_iter().any(|code| !is_button(code)))
+        {
+            return Ok((after, None));
+        }
+        let mut companion = self
+            .device
+            .open_passthrough()?
+            .map(|out| Companion::new(out, self.device.label()));
+        if let Some(companion) = &mut companion {
+            companion.sync_buttons(&after)?;
+        }
+        Ok((after, companion))
     }
 
     /// Wait, ungrabbed, for a quiet keyboard. Each report from the device
@@ -437,12 +593,18 @@ impl<D: GrabDevice, E: Emit> Grabber<D, E> {
 
     /// After dropped events: release on the re-emitter every key latched
     /// as emitted, quarantine every key down now until its release, and
-    /// rebuild the modifiers from the device. The rest of the batch
+    /// rebuild the modifiers from the device. Synchronise companion buttons
+    /// from the same snapshot. The rest of the batch
     /// predates the snapshot and is discarded.
     fn resync(&mut self) -> io::Result<()> {
         let state = self.device.key_state()?;
         self.cut = true;
-        let released = self.keys.resync(&state.down_codes(), state.modifiers());
+        let mut down = state.down_codes();
+        if let Some(companion) = &mut self.passthrough {
+            companion.sync_buttons(&state)?;
+            down.retain(|&code| !is_button(code));
+        }
+        let released = self.keys.resync(&down, state.modifiers());
         for &code in &released {
             self.put(EV_KEY, code, 0)?;
         }
@@ -474,8 +636,12 @@ impl<D: GrabDevice, E: Emit> Grabber<D, E> {
         self.grabbed = false;
         self.dropping = false;
         let ungrabbed = self.device.grab(false);
+        let companion = self
+            .passthrough
+            .take()
+            .map_or(Ok(()), |mut out| out.reset());
         tracing::info!(released = held.len(), "keyboard grab dropped");
-        written.and(ungrabbed)
+        written.and(ungrabbed).and(companion)
     }
 }
 
@@ -492,6 +658,8 @@ mod tests {
 
     const KEY_A: u16 = 30;
     const KEY_F5: u16 = 63;
+    const BTN_0: u16 = 0x100;
+    const BTN_LEFT: u16 = 0x110;
 
     /// One ordered record of every device call and every emitted event.
     type Log = Rc<RefCell<Vec<String>>>;
@@ -505,6 +673,8 @@ mod tests {
         /// that held a key transition changes it.
         after_drain: Option<KeyState>,
         keys_fail: bool,
+        passthrough_fails: bool,
+        companion_log: Option<Log>,
         /// Answers for the next key_state calls, before `held` and
         /// `keys_fail` apply.
         script: VecDeque<KeyState>,
@@ -536,6 +706,18 @@ mod tests {
                 self.held = state;
             }
             Ok(())
+        }
+
+        fn open_passthrough(&self) -> io::Result<Option<Box<dyn Emit>>> {
+            if self.passthrough_fails {
+                return Err(io::Error::other("passthrough setup failed"));
+            }
+            Ok(self.companion_log.as_ref().map(|log| {
+                Box::new(FakeOut {
+                    log: log.clone(),
+                    fail: false,
+                }) as Box<dyn Emit>
+            }))
         }
     }
 
@@ -582,6 +764,8 @@ mod tests {
                 held: KeyState::NONE,
                 after_drain: None,
                 keys_fail: false,
+                passthrough_fails: false,
+                companion_log: None,
                 script: VecDeque::new(),
             };
             let out = FakeOut {
@@ -644,7 +828,7 @@ mod tests {
         assert!(!rig.grabber.follows_console());
         rig.grabber.start(rig.now).unwrap();
         assert!(rig.grabber.is_grabbed());
-        assert_eq!(rig.take_log(), ["keys", "grab 1", "drain", "keys"]);
+        assert_eq!(rig.take_log(), ["keys", "grab 1", "keys", "drain", "keys"]);
         rig.grabber.console(Some(3), rig.now).unwrap();
         assert!(
             rig.grabber.is_grabbed(),
@@ -662,7 +846,7 @@ mod tests {
         assert!(rig.take_log().is_empty());
         rig.console(&mut console);
         assert!(rig.grabber.is_grabbed());
-        assert_eq!(rig.take_log(), ["keys", "grab 1", "drain", "keys"]);
+        assert_eq!(rig.take_log(), ["keys", "grab 1", "keys", "drain", "keys"]);
         rig.console(&mut console);
         assert!(
             rig.take_log().is_empty(),
@@ -749,7 +933,10 @@ mod tests {
             rig.grabber.is_grabbed(),
             "grabbed once the keyboard is quiet"
         );
-        assert_eq!(rig.take_log(), ["keys", "keys", "grab 1", "drain", "keys"]);
+        assert_eq!(
+            rig.take_log(),
+            ["keys", "keys", "grab 1", "keys", "drain", "keys"]
+        );
         rig.key(KEY_A, 1).key(KEY_A, 0);
         assert_eq!(rig.take_log(), ["emit 1 30 1", "emit 1 30 0"]);
     }
@@ -772,7 +959,7 @@ mod tests {
         rig.grabber.device_mut().held = KeyState::NONE;
         syn(&mut rig, SYN_REPORT);
         assert!(rig.grabber.is_grabbed());
-        assert_eq!(rig.take_log(), ["keys", "grab 1", "drain", "keys"]);
+        assert_eq!(rig.take_log(), ["keys", "grab 1", "keys", "drain", "keys"]);
         // No orphan follows: the releases were never inputd's.
         rig.key(KEY_F5, 1).key(KEY_F5, 0);
         assert!(rig.take_log().is_empty(), "bare F5 is swallowed");
@@ -789,14 +976,14 @@ mod tests {
         assert!(!rig.grabber.is_grabbed());
         assert_eq!(
             rig.take_log(),
-            ["keys", "grab 1", "drain", "keys", "grab 0"]
+            ["keys", "grab 1", "keys", "drain", "keys", "grab 0"]
         );
         // Waiting again: A's release arrives ungrabbed, then the retry.
         rig.key(KEY_A, 0);
         rig.grabber.device_mut().held = KeyState::NONE;
         syn(&mut rig, SYN_REPORT);
         assert!(rig.grabber.is_grabbed());
-        assert_eq!(rig.take_log(), ["keys", "grab 1", "drain", "keys"]);
+        assert_eq!(rig.take_log(), ["keys", "grab 1", "keys", "drain", "keys"]);
     }
 
     #[test]
@@ -843,7 +1030,7 @@ mod tests {
         let due = rig.grabber.deadline().unwrap();
         rig.grabber.tick(due).unwrap();
         assert!(rig.grabber.is_grabbed());
-        assert_eq!(rig.take_log(), ["keys", "grab 1", "drain", "keys"]);
+        assert_eq!(rig.take_log(), ["keys", "grab 1", "keys", "drain", "keys"]);
         assert_eq!(rig.grabber.deadline(), None);
     }
 
@@ -993,6 +1180,143 @@ mod tests {
     }
 
     #[test]
+    fn passthrough_setup_failure_releases_the_grab() {
+        let mut rig = Rig::new(None, 0);
+        rig.grabber.device_mut().passthrough_fails = true;
+        let error = rig.grabber.start(rig.now).unwrap_err();
+        assert_eq!(error.to_string(), "passthrough setup failed");
+        assert!(!rig.grabber.is_grabbed());
+        assert_eq!(
+            rig.take_log(),
+            ["keys", "grab 1", "keys", "drain", "keys", "grab 0"]
+        );
+    }
+
+    #[test]
+    fn grab_start_adopts_only_buttons_pressed_under_the_grab() {
+        let mut rig = Rig::new(None, 0);
+        let companion = Log::default();
+        let device = rig.grabber.device_mut();
+        device.companion_log = Some(companion.clone());
+        // The button may already have reached the compositor if it is down
+        // at the first exclusive snapshot, even if the quiet check passed.
+        device.script = VecDeque::from([KeyState::NONE]);
+        device.held = KeyState::of(&[BTN_0]);
+        rig.grabber.start(rig.now).unwrap();
+        assert!(!rig.grabber.is_grabbed());
+        assert!(companion.borrow().is_empty());
+        rig.take_log();
+
+        let device = rig.grabber.device_mut();
+        device.held = KeyState::NONE;
+        device.after_drain = Some(KeyState::of(&[BTN_0]));
+        rig.grabber.tick(rig.grabber.deadline().unwrap()).unwrap();
+        assert!(rig.grabber.is_grabbed());
+        assert_eq!(rig.take_log(), ["keys", "grab 1", "keys", "drain", "keys"]);
+        assert_eq!(*companion.borrow(), ["emit 1 256 1", "emit 0 0 0"]);
+        rig.key(BTN_0, 0);
+        syn(&mut rig, SYN_REPORT);
+        rig.grabber.shutdown().unwrap();
+        assert_eq!(
+            *companion.borrow(),
+            ["emit 1 256 1", "emit 0 0 0", "emit 1 256 0", "emit 0 0 0"]
+        );
+        assert_eq!(rig.take_log(), ["emit 0 0 0", "grab 0"]);
+    }
+
+    #[test]
+    fn resync_reconciles_held_buttons_on_the_companion_without_bouncing() {
+        let mut rig = Rig::new(None, 0);
+        let companion = Log::default();
+        rig.grabber.device_mut().companion_log = Some(companion.clone());
+        rig.grabber.start(rig.now).unwrap();
+        rig.key(BTN_0, 1);
+        syn(&mut rig, SYN_REPORT);
+        rig.take_log();
+
+        rig.grabber.device_mut().held = KeyState::of(&[BTN_0, BTN_LEFT]);
+        syn(&mut rig, SYN_DROPPED);
+        rig.key(BTN_LEFT, 1);
+        syn(&mut rig, SYN_REPORT);
+        assert_eq!(rig.take_log(), ["keys"]);
+        assert!(!rig.grabber.keys.is_swallowed(BTN_0));
+        assert!(!rig.grabber.keys.is_swallowed(BTN_LEFT));
+        assert_eq!(
+            *companion.borrow(),
+            ["emit 1 256 1", "emit 0 0 0", "emit 1 272 1", "emit 0 0 0"]
+        );
+
+        rig.key(BTN_0, 0).key(BTN_LEFT, 0);
+        syn(&mut rig, SYN_REPORT);
+        rig.grabber.shutdown().unwrap();
+        assert_eq!(
+            *companion.borrow(),
+            [
+                "emit 1 256 1",
+                "emit 0 0 0",
+                "emit 1 272 1",
+                "emit 0 0 0",
+                "emit 1 256 0",
+                "emit 1 272 0",
+                "emit 0 0 0",
+            ]
+        );
+        assert_eq!(rig.take_log(), ["emit 0 0 0", "grab 0"]);
+    }
+
+    #[test]
+    fn button_code_boundaries() {
+        for code in [0x100, 0x15f, 0x220, 0x223, 0x2c0, 0x2e7] {
+            assert!(is_button(code), "{code:#x}");
+        }
+        for code in [0x0ff, 0x160, 0x21f, 0x224, 0x2bf, 0x2e8] {
+            assert!(!is_button(code), "{code:#x}");
+        }
+    }
+
+    #[test]
+    fn endless_axis_stream_without_a_report_stays_bounded_and_recovers() {
+        let mut rig = Rig::new(None, 0);
+        let log = Log::default();
+        rig.grabber.start(rig.now).unwrap();
+        rig.grabber.passthrough = Some(Companion::new(
+            Box::new(FakeOut {
+                log: log.clone(),
+                fail: false,
+            }),
+            "fake composite input",
+        ));
+        rig.grabber.event(&rig.resolver, EV_KEY, 0x110, 1).unwrap();
+        rig.grabber
+            .event(&rig.resolver, EV_SYN, SYN_REPORT, 0)
+            .unwrap();
+        for _ in 0..100_000 {
+            rig.grabber.event(&rig.resolver, EV_REL, 6, 120).unwrap();
+            assert!(rig.grabber.passthrough.as_ref().unwrap().frame.len() <= COMPANION_FRAME_LIMIT);
+        }
+        assert!(rig.grabber.overflow_warned);
+        assert!(rig.grabber.passthrough.as_ref().unwrap().frame.is_empty());
+        rig.grabber
+            .event(&rig.resolver, EV_SYN, SYN_REPORT, 0)
+            .unwrap();
+        rig.grabber.event(&rig.resolver, EV_REL, 6, 1).unwrap();
+        rig.grabber
+            .event(&rig.resolver, EV_SYN, SYN_REPORT, 0)
+            .unwrap();
+        assert_eq!(
+            *log.borrow(),
+            [
+                "emit 1 272 1",
+                "emit 0 0 0",
+                "emit 1 272 0",
+                "emit 0 0 0",
+                "emit 2 6 1",
+                "emit 0 0 0",
+            ]
+        );
+    }
+
+    #[test]
     fn shutdown_releases_like_a_switch_away() {
         let mut rig = Rig::new(None, 0);
         rig.grabber.start(rig.now).unwrap();
@@ -1053,7 +1377,7 @@ mod tests {
         device.held = KeyState::of(&[KEY_RIGHTCTRL]);
         device.after_drain = Some(KeyState::NONE);
         rig.grabber.start(rig.now).unwrap();
-        assert_eq!(rig.take_log(), ["keys", "grab 1", "drain", "keys"]);
+        assert_eq!(rig.take_log(), ["keys", "grab 1", "keys", "drain", "keys"]);
         rig.key(KEY_F5, 1).key(KEY_F5, 0);
         assert!(rig.take_log().is_empty(), "bare F5 leaked to the apps");
     }
@@ -1062,13 +1386,13 @@ mod tests {
     fn a_failed_key_snapshot_drops_the_grab_and_reports() {
         let mut rig = Rig::new(None, 0);
         let device = rig.grabber.device_mut();
-        device.script = VecDeque::from([KeyState::NONE]);
+        device.script = VecDeque::from([KeyState::NONE, KeyState::NONE]);
         device.keys_fail = true;
         assert!(rig.grabber.start(rig.now).is_err());
         assert!(!rig.grabber.is_grabbed());
         assert_eq!(
             rig.take_log(),
-            ["keys", "grab 1", "drain", "keys", "grab 0"]
+            ["keys", "grab 1", "keys", "drain", "keys", "grab 0"]
         );
         // A failed check before the grab is reported too, with no grab.
         assert!(rig.grabber.start(rig.now).is_err());
@@ -1169,7 +1493,7 @@ mod tests {
             ],
         );
         assert!(rig.grabber.is_grabbed());
-        assert_eq!(rig.take_log(), ["keys", "grab 1", "drain", "keys"]);
+        assert_eq!(rig.take_log(), ["keys", "grab 1", "keys", "drain", "keys"]);
         assert!(!rig.grabber.keys.is_emitted(KEY_A));
     }
 

@@ -5,7 +5,7 @@ repository at revision `e0297242305f3a3c3de09f1ca01e8faa771768da`, under its
 MIT OR Apache-2.0 annotation. The offline bundle contains Markdown only;
 website-generated HTML is not installed. Runtime names and examples were
 updated for MixViu; frozen native-session markers are retained. The pages
-live in the repository's `docs/mix/`, which both `mix man` and mixos.dev/mix
+live in the repository's `docs/mix/`, which both `mix man` and mixviu.ai/mix
 read; the paths below are relative to the repository root.
 
 - `docs/mix/README.md` — MIT OR Apache-2.0.

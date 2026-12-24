@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Multi-vhost wire e2e for SNI cert selection, the Phase 3 RCPT TO
 //! gate, and the Phase 5a `maild.tls.reload` hot-swap.
@@ -472,6 +472,7 @@ fn make_multi_vhost_config(
         // the wire probes in this test) wouldn't shadow the explicit
         // SNI assertions if one slipped in.
         hostname: "alpha.test".into(),
+        smtp_inbound_defaulted: false,
         smtp_inbound: Some(ListenSpec::Single("127.0.0.1:0".into())),
         require_starttls_inbound: Vec::new(),
         smtp_smtps: Some(ListenSpec::Single("127.0.0.1:0".into())),

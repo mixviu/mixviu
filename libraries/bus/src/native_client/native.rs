@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Native (non-WASM) noded client using tokio-tungstenite.
 //!
@@ -85,6 +85,7 @@ enum NativeIncomingSender {
         commands: mpsc::Sender<crate::native_client::unix::VerifiedCommand>,
         refusals: mpsc::Sender<crate::native_client::unix::VerifiedCommand>,
         gap: Arc<AtomicBool>,
+        lost: Arc<AtomicU64>,
     },
     Unbounded(mpsc::UnboundedSender<IncomingCommand>),
     Bounded(BoundedIncomingSender),
@@ -107,14 +108,16 @@ impl NativeIncomingSender {
         &self,
         command: IncomingCommand,
         _principal: Option<crate::native_session::BrokerPrincipal>,
+        _identity: Option<crate::native_session::DeliveryIdentity>,
     ) -> NativeSend {
         match self {
             #[cfg(unix)]
             Self::Verified(tx) => {
                 if tx
-                    .send(crate::native_client::unix::VerifiedCommand::new(
-                        command, _principal,
-                    ))
+                    .send(
+                        crate::native_client::unix::VerifiedCommand::new(command, _principal)
+                            .with_delivery_identity(_identity),
+                    )
                     .is_ok()
                 {
                     NativeSend::Accepted
@@ -131,6 +134,7 @@ impl NativeIncomingSender {
                 commands,
                 refusals,
                 gap,
+                lost,
             } => {
                 let bytes = command
                     .headers
@@ -148,7 +152,8 @@ impl NativeIncomingSender {
                         return NativeSend::Accepted;
                     }
                     return match commands.try_send(
-                        crate::native_client::unix::VerifiedCommand::new(command, _principal),
+                        crate::native_client::unix::VerifiedCommand::new(command, _principal)
+                            .with_delivery_identity(_identity),
                     ) {
                         Ok(()) => NativeSend::Accepted,
                         Err(mpsc::error::TrySendError::Full(_)) => {
@@ -158,7 +163,8 @@ impl NativeIncomingSender {
                         Err(mpsc::error::TrySendError::Closed(_)) => NativeSend::Closed,
                     };
                 }
-                let event = crate::native_client::unix::VerifiedCommand::new(command, _principal);
+                let event = crate::native_client::unix::VerifiedCommand::new(command, _principal)
+                    .with_delivery_identity(_identity);
                 let refused = if bytes > 65536 {
                     event
                 } else {
@@ -171,7 +177,12 @@ impl NativeIncomingSender {
                 // A full refusal queue means the owner has not drained the ones
                 // already handed over, so writing more cannot help; the caller
                 // still has its own deadline.
-                let _ = refusals.try_send(refused.refusal());
+                if matches!(
+                    refusals.try_send(refused.refusal()),
+                    Err(mpsc::error::TrySendError::Full(_))
+                ) {
+                    lost.fetch_add(1, Ordering::Relaxed);
+                }
                 NativeSend::Accepted
             }
             Self::Unbounded(sender) => {
@@ -332,6 +343,7 @@ pub struct NodedClient {
     /// for citizens that don't supply it; re-sent on every `register()`
     /// so a reconnect re-publishes it.
     provenance: Option<crate::RegisterProvenance>,
+    delivery_identity: AtomicBool,
 }
 
 /// Compatibility type retained for consumers compiled against 0.4.0.
@@ -479,9 +491,22 @@ fn classify_registration_rejection(body: &str) -> RegistrationRejectionKind {
 #[derive(Default)]
 struct ManifestState {
     dirty: bool,
-    names: Vec<String>,
+    names: Option<Vec<String>>,
+    entries: Option<Vec<crate::CommandManifestEntry>>,
     identity: Option<String>,
     generation: u64,
+}
+
+impl ManifestState {
+    fn body(&self) -> Option<String> {
+        match &self.entries {
+            Some(entries) => Some(serde_json::to_string(entries).expect("manifest serialises")),
+            None => self
+                .names
+                .as_ref()
+                .map(|names| serde_json::to_string(names).expect("names serialise")),
+        }
+    }
 }
 
 struct ManifestPublisher {
@@ -530,17 +555,17 @@ impl ManifestPublisher {
         descriptors: &RwLock<Option<String>>,
         pending: Arc<StdMutex<PendingMap>>,
     ) -> Self {
-        let mut names: Vec<String> = descriptors
+        let names = descriptors
             .read()
             .expect("commands lock poisoned")
             .as_deref()
             .and_then(|body| serde_json::from_str::<Vec<crate::CommandDescriptor>>(body).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|command| command.name)
-            .collect();
-        names.sort();
-        names.dedup();
+            .map(|commands| {
+                let mut names: Vec<_> = commands.into_iter().map(|command| command.name).collect();
+                names.sort();
+                names.dedup();
+                names
+            });
         let state = Arc::new(StdMutex::new(ManifestState {
             names,
             ..Default::default()
@@ -564,7 +589,8 @@ impl ManifestPublisher {
                         retry_at = None;
                         let state = reader_state.lock().expect("manifest lock poisoned");
                         let Some(identity) = state.identity.clone().filter(|_| state.dirty) else { continue; };
-                        (state.generation, identity, serde_json::to_string(&state.names).expect("names serialize"))
+                        let Some(body) = state.body() else { continue; };
+                        (state.generation, identity, body)
                     }
                 };
                 // Drop stale updates before contending for the socket.
@@ -643,12 +669,8 @@ impl ManifestPublisher {
     }
 
     fn enqueue(&self, state: &ManifestState) {
-        if let Some(identity) = &state.identity {
-            let _ = self.tx.send((
-                state.generation,
-                identity.clone(),
-                serde_json::to_string(&state.names).expect("names serialize"),
-            ));
+        if let (Some(identity), Some(body)) = (&state.identity, state.body()) {
+            let _ = self.tx.send((state.generation, identity.clone(), body));
         }
     }
 
@@ -657,6 +679,9 @@ impl ManifestPublisher {
         state.generation += 1;
         state.identity = identity;
         state.dirty = false;
+        // Registration installs an empty broker manifest. Only publish an
+        // authored declaration here, so an initial empty update cannot
+        // overwrite a manifest the citizen publishes after registration.
         self.enqueue(&state);
     }
 
@@ -664,8 +689,18 @@ impl ManifestPublisher {
         names.sort();
         names.dedup();
         let mut state = self.state.lock().expect("manifest lock poisoned");
-        if state.names != names || state.dirty {
-            state.names = names;
+        if state.names.as_ref() != Some(&names) || state.entries.is_some() || state.dirty {
+            state.names = Some(names);
+            state.entries = None;
+            state.generation += 1;
+            self.enqueue(&state);
+        }
+    }
+
+    fn set_entries(&self, entries: Vec<crate::CommandManifestEntry>) {
+        let mut state = self.state.lock().expect("manifest lock poisoned");
+        if state.entries.as_ref() != Some(&entries) || state.dirty {
+            state.entries = Some(entries);
             state.generation += 1;
             self.enqueue(&state);
         }
@@ -673,6 +708,13 @@ impl ManifestPublisher {
 }
 
 impl NodedClient {
+    /// Publish command permissions without replacing the application's HELP.
+    pub fn set_command_manifest(&self, entries: Vec<crate::CommandManifestEntry>) {
+        if let Some(manifest) = &self.manifest {
+            manifest.set_entries(entries);
+        }
+    }
+
     /// Publish names without installing or changing native HELP handling.
     pub fn set_command_names(&self, names: Vec<String>) {
         if let Some(manifest) = &self.manifest {
@@ -698,7 +740,7 @@ impl NodedClient {
         if *commands == body
             && !self.manifest.as_ref().is_some_and(|m| {
                 let state = m.state.lock().expect("manifest lock poisoned");
-                state.dirty || state.names != names
+                state.dirty || state.entries.is_some() || state.names.as_ref() != Some(&names)
             })
         {
             return;
@@ -735,16 +777,19 @@ impl NodedClient {
                 // from ever having to wait.
                 let (refusal_tx, refusals) = mpsc::channel(capacity.min(8));
                 let gap = Arc::new(AtomicBool::new(false));
+                let lost = Arc::new(AtomicU64::new(0));
                 (
                     NativeIncomingSender::VerifiedBounded {
                         commands: tx,
                         refusals: refusal_tx,
                         gap: gap.clone(),
+                        lost: lost.clone(),
                     },
                     crate::native_client::unix::VerifiedIncoming::Bounded {
                         commands,
                         refusals,
                         gap,
+                        lost,
                     },
                 )
             }
@@ -782,6 +827,7 @@ impl NodedClient {
             connected,
             reader_handle: Mutex::new(Some(reader)),
             provenance,
+            delivery_identity: AtomicBool::new(false),
         };
         // Authenticate the profile before registering or handing out context.
         let setup = async {
@@ -791,6 +837,11 @@ impl NodedClient {
             if ping["extensions"]["native-session"].as_str() != Some("1") {
                 return Err(crate::native_client::unix::ConnectError::UnsupportedVersion.into());
             }
+            client.delivery_identity.store(
+                ping["extensions"][crate::native_session::DELIVERY_IDENTITY_EXTENSION].as_u64()
+                    == Some(u64::from(crate::native_session::DELIVERY_IDENTITY_VERSION)),
+                Ordering::Relaxed,
+            );
             if client.name().is_empty() {
                 Ok(())
             } else {
@@ -889,6 +940,7 @@ impl NodedClient {
             connected,
             reader_handle: Mutex::new(Some(reader_handle)),
             provenance,
+            delivery_identity: AtomicBool::new(false),
         };
 
         if let Some(names) = names {
@@ -952,6 +1004,7 @@ impl NodedClient {
             connected,
             reader_handle: Mutex::new(Some(reader_handle)),
             provenance: None,
+            delivery_identity: AtomicBool::new(false),
         })
     }
 
@@ -1094,7 +1147,7 @@ impl NodedClient {
         let value = if response.body.is_empty() {
             serde_json::Value::Null
         } else {
-            // Most mixos services return JSON bodies, but `spec.get` and
+            // Most mix services return JSON bodies, but `spec.get` and
             // similar surface-the-body-verbatim commands return arbitrary
             // payloads (e.g. markdown). Fall back to a String value rather
             // than bailing — callers that need parsed JSON can serde-decode
@@ -1299,7 +1352,7 @@ impl NodedClient {
     pub(crate) async fn session_request(&self, command: &str, body: String) -> Result<BusMessage> {
         let id = self
             .next_id
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| anyhow::anyhow!("session request IDs exhausted; reconnect"))?
             .to_string();
         let msg = BusMessage::new()
@@ -1363,21 +1416,26 @@ impl NodedClient {
         headers: &std::collections::BTreeMap<String, String>,
         body: &str,
     ) -> Result<()> {
-        // Allocate an id even though we don't await a response — without one,
-        // the broker's response carries no id, and any peer that sees an orphan
-        // `type=response` may misroute it as a fresh command (closed-loop
-        // amplification observed in indexd↔noded, 2026-05-04).
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed).to_string();
-
+        let event = headers.get("type").is_some_and(|kind| kind == "event");
         let mut msg = BusMessage::new()
             .with_header("command", command)
             .with_header("from", &self.name())
             .with_header("to", to)
-            .with_header("type", "request")
-            .with_header("id", &id);
+            .with_header("type", "request");
+
+        if !event {
+            // Allocate an id even though we don't await a response — without one,
+            // the broker's response carries no id, and any peer that sees an orphan
+            // `type=response` may misroute it as a fresh command (closed-loop
+            // amplification observed in indexd↔noded, 2026-05-04).
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed).to_string();
+            msg.set("id", &id);
+        }
 
         for (k, v) in headers {
-            msg = msg.with_header(k, v);
+            if !event || k != "id" {
+                msg = msg.with_header(k, v);
+            }
         }
 
         if !body.is_empty() {
@@ -1389,6 +1447,9 @@ impl NodedClient {
 
     /// Send a response to an incoming command.
     pub async fn respond(&self, cmd: &IncomingCommand, rc: u8, body: &str) -> Result<()> {
+        if cmd.headers.get("type").is_some_and(|kind| kind == "event") {
+            return Ok(());
+        }
         self.respond_parts(&cmd.from, &cmd.command, cmd.id.as_deref(), rc, body)
             .await
     }
@@ -1406,9 +1467,9 @@ impl NodedClient {
     /// latent partial-truth hazard: a future `respond` that reads more
     /// `IncomingCommand` fields would silently misbehave against the
     /// fake. `to` is the requester (the inbound `from`), `command` echoes
-    /// the inbound command, `id` correlates the response (omitted from
-    /// the wire when `None`, matching `respond`'s prior behaviour for an
-    /// id-less command), `rc` is the Bus return code, `body` the payload.
+    /// the inbound command, `id` correlates the response, `rc` is the Bus
+    /// return code, and `body` is the payload. An absent or empty
+    /// correlation ID suppresses the reply.
     pub async fn respond_parts(
         &self,
         to: &str,
@@ -1417,16 +1478,16 @@ impl NodedClient {
         rc: u8,
         body: &str,
     ) -> Result<()> {
+        let Some(id) = id.filter(|id| !id.is_empty()) else {
+            return Ok(());
+        };
         let mut msg = BusMessage::new()
             .with_header("command", command)
             .with_header("from", &self.name())
             .with_header("to", to)
             .with_header("type", "response")
-            .with_header("rc", &rc.to_string());
-
-        if let Some(id) = id {
-            msg = msg.with_header("id", id);
-        }
+            .with_header("rc", &rc.to_string())
+            .with_header("id", id);
 
         if !body.is_empty() {
             msg.body = body.to_string();
@@ -1536,12 +1597,15 @@ impl NodedClient {
         // so the structured rejection body survives for classification
         // (`call_typed` folds it into a message string). Success semantics
         // are unchanged: any `rc < 10` is a successful register.
-        let message = BusMessage::new()
+        let mut message = BusMessage::new()
             .with_header("from", name)
             .with_header("to", "noded")
             .with_header("type", "request")
             .with_header("command", "noded.register")
             .with_body(request_body);
+        if self.delivery_identity.load(Ordering::Relaxed) {
+            message.set(crate::native_session::PRINCIPAL_VERSIONS_HEADER, "[1,2]");
+        }
         let (rc, reply_body, error_header) =
             self.request_message(message, RESPONSE_TIMEOUT).await?;
         if rc < crate::RC_ERROR {
@@ -1650,7 +1714,7 @@ impl NodedClient {
             // send-failure and reader-detection lets `is_connected()`
             // return `true` immediately after a transport failure,
             // which the SPEC-18 mix carve-out's two-state probe
-            // discriminator (see `mixos-mix::bus`) relies on. The
+            // discriminator (see `mix-mix::bus`) relies on. The
             // race window is brief in practice but real; closing it
             // here is the cheapest fix.
             self.connected.store(false, Ordering::Relaxed);
@@ -1710,13 +1774,18 @@ impl NodedClient {
                     continue;
                 }
             };
-            let principal = if verified {
-                match crate::native_session::read_principal(&msg) {
-                    Ok(principal) => principal,
+            let (principal, identity) = if !verified {
+                (None, None)
+            } else if msg.get("broker_origin") == Some("mesh") {
+                match crate::native_session::DeliveryIdentity::read(&msg) {
+                    Ok(identity) => (None, identity),
                     Err(_) => break,
                 }
             } else {
-                None
+                match crate::native_session::read_principal(&msg) {
+                    Ok(principal) => (principal, None),
+                    Err(_) => break,
+                }
             };
 
             let msg_id = msg.get("id").map(|s| s.to_string());
@@ -1731,9 +1800,8 @@ impl NodedClient {
             // Responses are NEVER incoming commands: an orphan response (no id, or id with no
             // pending caller) is dropped, not redispatched. Treating it as a command was the
             // origin of the indexd↔noded feedback loop fixed on 2026-05-04.
-            let msg_type_is_response = msg.get("type").is_some_and(|t| t == "response");
-            if msg_type_is_response {
-                if let Some(ref id) = msg_id {
+            if msg_type == "response" || msg.is_uncorrelated_reply() {
+                if let Some(id) = msg_id.as_ref().filter(|id| !id.is_empty()) {
                     // sync-mutex: `pending` deliberately uses
                     // `std::sync::Mutex` so [`PendingGuard::drop`] can
                     // remove an entry without an executor; this brief
@@ -1771,7 +1839,10 @@ impl NodedClient {
                     body: msg.body.clone(),
                     headers: msg.headers.clone(),
                 };
-                let help = if cmd.command == "HELP" {
+                let help = if cmd.command == "HELP"
+                    && msg_type != "event"
+                    && cmd.id.as_deref().is_some_and(|id| !id.is_empty())
+                {
                     command_names
                         .read()
                         .expect("commands lock poisoned")
@@ -1810,7 +1881,7 @@ impl NodedClient {
                     }
                     continue;
                 }
-                match incoming_tx.send(cmd, principal).await {
+                match incoming_tx.send(cmd, principal, identity).await {
                     NativeSend::Accepted => {}
                     NativeSend::Closed => {
                         tracing::debug!("{service_name}: incoming channel closed");
@@ -1948,6 +2019,7 @@ mod verified_bound_tests {
             commands: tx,
             refusals: refusal_tx,
             gap: gap.clone(),
+            lost: Arc::new(AtomicU64::new(0)),
         };
         let command = |id| IncomingCommand {
             generation: 0,
@@ -1959,11 +2031,11 @@ mod verified_bound_tests {
             headers: Default::default(),
         };
         assert!(matches!(
-            sender.send(command(Some("1".into())), None).await,
+            sender.send(command(Some("1".into())), None, None).await,
             NativeSend::Accepted
         ));
         assert!(matches!(
-            sender.send(command(Some("2".into())), None).await,
+            sender.send(command(Some("2".into())), None, None).await,
             NativeSend::Accepted
         ));
         // The reader hands the overflowed request to the receive owner instead
@@ -1978,7 +2050,7 @@ mod verified_bound_tests {
         // A dropped id-less notice is a delivery gap, not a refusal: nothing is
         // queued for reply and the reader still does not block on a full lane.
         assert!(matches!(
-            sender.send(command(None), None).await,
+            sender.send(command(None), None, None).await,
             NativeSend::Accepted
         ));
         assert!(gap.swap(false, Ordering::AcqRel));
@@ -1988,7 +2060,7 @@ mod verified_bound_tests {
             Some("1")
         );
         assert!(matches!(
-            sender.send(command(None), None).await,
+            sender.send(command(None), None, None).await,
             NativeSend::Accepted
         ));
         assert!(commands.recv().await.unwrap().command().id.is_none());
@@ -2413,10 +2485,10 @@ mod native_ingress_regression_tests {
     async fn full_rpc_lane_refuses_only_id_bearing_requests() {
         let (sender, _receiver) = incoming_channel(Some(1), true);
         assert!(matches!(
-            sender.send(lane_command(Some("1"), None), None).await,
+            sender.send(lane_command(Some("1"), None), None, None).await,
             NativeSend::Accepted
         ));
-        match sender.send(lane_command(Some("2"), None), None).await {
+        match sender.send(lane_command(Some("2"), None), None, None).await {
             NativeSend::Refused(refused) => assert_eq!(refused.id.as_deref(), Some("2")),
             _ => panic!("an overfull RPC request must be handed back for BUSY"),
         }
@@ -2424,12 +2496,12 @@ mod native_ingress_regression_tests {
         // overflow the lane.
         assert!(matches!(
             sender
-                .send(lane_command(Some("3"), Some("desk.event")), None)
+                .send(lane_command(Some("3"), Some("desk.event")), None, None)
                 .await,
             NativeSend::Accepted
         ));
         assert!(matches!(
-            sender.send(lane_command(None, None), None).await,
+            sender.send(lane_command(None, None), None, None).await,
             NativeSend::Accepted
         ));
     }
@@ -2542,6 +2614,7 @@ mod native_ingress_regression_tests {
                 connected: Arc::new(AtomicBool::new(true)),
                 reader_handle: Mutex::new(None),
                 provenance: None,
+                delivery_identity: AtomicBool::new(false),
             };
 
             // Hold the sink so `close()` parks on it after its synchronous steps.
@@ -2578,7 +2651,8 @@ mod native_ingress_regression_tests {
         client.manifest = Some(ManifestPublisher {
             state: Arc::new(StdMutex::new(ManifestState {
                 dirty: true,
-                names: vec!["example.read".into()],
+                names: Some(vec!["example.read".into()]),
+                entries: None,
                 identity: Some("example".into()),
                 generation: 1,
             })),
@@ -2647,7 +2721,18 @@ mod native_ingress_regression_tests {
             request.body
         }
         publisher.registered(Some("example".into()));
-        assert_eq!(answer(&client, &mut received, "25").await, "[]");
+        tokio::task::yield_now().await;
+        assert!(
+            received.try_recv().is_err(),
+            "registration is already empty"
+        );
+        publisher.set_names(vec![]);
+        assert_eq!(answer(&client, &mut received, "0").await, "[]");
+        publisher.set_names(vec!["example.initial".into()]);
+        assert_eq!(
+            answer(&client, &mut received, "25").await,
+            r#"["example.initial"]"#
+        );
         tokio::time::advance(Duration::from_secs(30)).await;
         publisher.set_names(vec!["example.newest".into()]);
         assert_eq!(
@@ -2701,6 +2786,7 @@ mod native_ingress_regression_tests {
             .as_ref()
             .unwrap()
             .registered(Some("example".into()));
+        client.set_command_names(vec!["example.read".into()]);
         tokio::time::timeout(Duration::from_secs(1), async {
             while !client
                 .manifest
@@ -2724,7 +2810,7 @@ mod native_ingress_regression_tests {
             .lock()
             .unwrap()
             .generation;
-        client.set_commands(vec![]);
+        client.set_command_names(vec!["example.read".into()]);
         assert!(
             client
                 .manifest
@@ -2931,7 +3017,7 @@ mod native_ingress_regression_tests {
             });
         });
         let state = client.manifest.as_ref().unwrap().state.lock().unwrap();
-        assert_eq!(state.names, ["example.last"]);
+        assert_eq!(state.names.as_deref().unwrap(), ["example.last"]);
         let descriptors: Vec<crate::CommandDescriptor> =
             serde_json::from_str(client.commands.read().unwrap().as_ref().unwrap()).unwrap();
         assert_eq!(descriptors[0].name, "example.last");
@@ -2954,6 +3040,7 @@ mod native_ingress_regression_tests {
             connected: Arc::new(AtomicBool::new(true)),
             reader_handle: Mutex::new(None),
             provenance: None,
+            delivery_identity: AtomicBool::new(false),
         }
     }
 

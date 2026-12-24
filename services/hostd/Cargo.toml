@@ -39,6 +39,7 @@ curve25519-dalek.workspace = true
 futures-util.workspace = true
 
 [dev-dependencies]
+test-broker = { path = "../../libraries/test-broker" }
 tempfile.workspace = true
 
 [build-dependencies]

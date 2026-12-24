@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 extern crate core;
 
+pub mod background_visibility;
 pub mod gpu;
 pub mod hooks;
 pub mod layershell;
@@ -764,6 +765,12 @@ where
         };
         plan.push(at, DrawNode::Effect(elem));
     }
+    plan.extend(
+        layer::POINTER,
+        seat::pointer::draw::scene::agent_arrow(state, renderer)
+            .into_iter()
+            .map(DrawNode::Pointer),
+    );
     if draw_screen {
         let pointer = seat::pointer::draw::scene::element(state, renderer, size);
         plan.extend(layer::POINTER, pointer.into_iter().map(DrawNode::Pointer));
@@ -1105,7 +1112,7 @@ where
     );
     let _ = prepared.surfaces; // world UI now drawn per-id in the content band
     // The solid background is pushed per-pane in the region loop above.
-    let (elements, meta) = plan.lower(renderer);
+    let (elements, meta) = background_visibility::sample(state, renderer, size, plan);
 
     // Per-window fractional scale: each window follows its HIGHEST-zoom viewport
     // across ALL outputs (best resolution wins), emitted only when a surface's scale

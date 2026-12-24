@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! SMTP session state machine.
 //!
@@ -534,39 +534,44 @@ where
                         );
                         write_line(writer, "250 2.0.0 Message accepted").await?;
                     }
-                    Err(e)
-                        if e.downcast_ref::<crate::sieve::delivery::Rejected>()
-                            .is_some() =>
-                    {
-                        let reason = e
-                            .downcast_ref::<crate::sieve::delivery::Rejected>()
-                            .unwrap();
-                        let reply = format!("550 5.7.1 {}", reason.0);
+                    Err(e) => {
+                        let (reply, recipient) = if matches!(
+                            e.downcast_ref::<crate::attachments::Error>(),
+                            Some(crate::attachments::Error::TooLarge(
+                                crate::attachments::MIME_PARSER_LIMIT
+                            ))
+                        ) {
+                            (
+                                format!(
+                                    "554 5.6.0 Message nests too deeply or has too many MIME parts. {}. Resend with a flatter structure or package the parts as a single archive attachment.",
+                                    crate::attachments::MIME_PARSER_LIMIT
+                                ),
+                                session.rcpt_to.first().map(String::as_str),
+                            )
+                        } else if let Some(reason) =
+                            e.downcast_ref::<crate::sieve::delivery::Rejected>()
+                        {
+                            (
+                                format!("550 5.7.1 {}", reason.0),
+                                session.rcpt_to.first().map(String::as_str),
+                            )
+                        } else {
+                            tracing::error!(
+                                error = %e,
+                                "Delivery failed: {}",
+                                crate::maillog::sanitize(&e.to_string()),
+                            );
+                            ("451 4.3.0 Temporary delivery failure".into(), None)
+                        };
                         crate::maillog::smtp_reject(
                             session.peer,
                             "end-of-data",
                             &reply,
                             session.mail_from.as_deref(),
-                            session.rcpt_to.first().map(String::as_str),
+                            recipient,
                             session.ehlo_host.as_deref(),
                         );
                         write_line(writer, &reply).await?;
-                    }
-                    Err(e) => {
-                        tracing::error!(
-                            error = %e,
-                            "Delivery failed: {}",
-                            crate::maillog::sanitize(&e.to_string()),
-                        );
-                        crate::maillog::smtp_reject(
-                            session.peer,
-                            "end-of-data",
-                            "451 4.3.0 Temporary delivery failure",
-                            session.mail_from.as_deref(),
-                            None,
-                            session.ehlo_host.as_deref(),
-                        );
-                        write_line(writer, "451 4.3.0 Temporary delivery failure").await?;
                     }
                 }
                 session.reset_transaction();
@@ -1007,8 +1012,7 @@ async fn authenticate(
 fn dummy_bcrypt_hash() -> &'static str {
     static DUMMY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     DUMMY.get_or_init(|| {
-        bcrypt::hash("mixos-timing-equalizer", bcrypt::DEFAULT_COST)
-            .unwrap_or_else(|_| String::new())
+        bcrypt::hash("mix-timing-equalizer", bcrypt::DEFAULT_COST).unwrap_or_else(|_| String::new())
     })
 }
 
@@ -1267,6 +1271,14 @@ async fn read_line<R: AsyncRead + Unpin>(reader: &mut R, buf: &mut Vec<u8>) -> R
     }
 }
 
+pub(super) fn auth_policy_reply(error: &anyhow::Error) -> String {
+    if let Some(reason) = error.downcast_ref::<crate::sieve::delivery::Rejected>() {
+        format!("550 5.7.1 {}", reason.0)
+    } else {
+        "451 4.3.0 Authentication policy unavailable".into()
+    }
+}
+
 /// Write a line terminated by CRLF, emitting the text and its
 /// terminator in a **single** `write_all` so the CRLF can never be
 /// split into its own tiny TCP segment.
@@ -1287,14 +1299,6 @@ async fn read_line<R: AsyncRead + Unpin>(reader: &mut R, buf: &mut Vec<u8>) -> R
 /// delayed terminator is `TCP_NODELAY`, set on the inbound socket in
 /// `handle` (fatal there when STARTTLS is on offer). (Packet-trace-
 /// confirmed on a live `:25` listener, 2026-06-09.)
-pub(super) fn auth_policy_reply(error: &anyhow::Error) -> String {
-    if let Some(reason) = error.downcast_ref::<crate::sieve::delivery::Rejected>() {
-        format!("550 5.7.1 {}", reason.0)
-    } else {
-        "451 4.3.0 Authentication policy unavailable".into()
-    }
-}
-
 async fn write_line<W: AsyncWrite + Unpin>(writer: &mut W, line: &str) -> Result<()> {
     let mut framed = String::with_capacity(line.len() + 2);
     framed.push_str(line);

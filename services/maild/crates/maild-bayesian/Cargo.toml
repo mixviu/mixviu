@@ -21,7 +21,7 @@ mod_module_files = "deny"
 [features]
 default = ["core"]
 core = []
-mixos = ["dep:bus"]
+mix = ["dep:bus"]
 
 [dependencies]
 buildinfo.workspace = true

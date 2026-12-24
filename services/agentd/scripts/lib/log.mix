@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- version: 0.1.0
 -- log: agentd's durable session log, one SQLite file through sqlexec
 -- (decision ruling 11, durable intent). agentd writes here before it acts
@@ -79,14 +79,33 @@ fn session_agent($h, $id, $acp, $dirs, $caps, $agent_info)
 end
 
 -- Called only after the agent accepts a setting.
-fn session_set($h, $id, $set)
+fn session_set($h, $id, $set, $driver = "acp")
   if $set.mode != nil then
     sqlexec($h, "UPDATE sessions SET mode = ? WHERE id = ?", [$set.mode, $id])
   else
-    $options = session_row($h, $id).options ?? {}
+    $options = session_options($h, $id, $driver)
     $options[$set.option] = $set.value
     sqlexec($h, "UPDATE sessions SET options = ? WHERE id = ?", [json_encode($options), $id])
   end
+end
+
+-- Old Codex rows can contain both aliases. The options map has no order;
+-- accepted command intents plus their successful result events do. Use
+-- command rowid (send order, including equal timestamps), never map order.
+fn session_options($h, $id, $driver)
+  $options = session_row($h, $id).options ?? {}
+  if $driver != "codex" then return $options end
+  $effort = $options.reasoning_effort ?? $options.effort
+  if $options.effort != nil then
+    $rows = sqlexec($h, "SELECT c.args FROM commands c WHERE c.scope = ? AND c.command = 'agent.session.set' AND c.rc = 0 AND EXISTS (SELECT 1 FROM events e WHERE e.session = c.scope AND e.kind = 'setting_result' AND json_extract(e.body, '$.request') = c.id) ORDER BY c.rowid", [$id])
+    for each $row in $rows
+      $args = json_parse($row.args)
+      if contains(["effort", "reasoning_effort"], $args.option) then $effort = $args.value end
+    end
+  end
+  $options = delete($options, "effort")
+  if $effort != nil then $options.reasoning_effort = $effort end
+  return $options
 end
 
 -- The first prompt names the session; a later prompt never renames it.

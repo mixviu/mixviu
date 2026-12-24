@@ -20,7 +20,15 @@ Environment=XDG_SESSION_TYPE=wayland
 # frame to viud. A session env file that sets it still wins.
 Environment=XDG_CURRENT_DESKTOP=MixViu
 ExecStart=@{prefix}/bin/mix --serve @{share}/viud/scripts/apps.mix --name apps
+# One-shot waits on the native retained registry snapshot, then exits. Failure
+# is logged without taking down the application registry. No restart loop.
+ExecStartPost=-/usr/bin/env XDG_RUNTIME_DIR=@{run}/session/%i/desktop @{prefix}/bin/mix --serve @{share}/viud/scripts/startup.mix --name apps-startup
+TimeoutStartSec=60
 Delegate=yes
+# The apps live in this unit and stop before the compositor does. Save where
+# their windows are while they are still open. The exit code puts a failed send
+# in the journal; the leading "-" keeps it from failing the stop.
+ExecStop=-@{prefix}/bin/mix -c "send comp comp.windows.snapshot timeout=3\nexit($$rc)"
 KillMode=control-group
 TimeoutStopSec=10
 Restart=on-failure

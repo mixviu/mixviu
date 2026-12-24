@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Session pause/resume wiring: registers the seat notifier source and maps
 //! its events through the seat lifecycle protocols onto the hosted pipe.
 //! (Ex wire.rs `start()` session closure — the only crate besides the other
@@ -48,7 +48,7 @@ pub fn register(
                     }
                     // KMS exclusivity and its rescue timers have no authority
                     // over the render-node desk's damage-driven schedule.
-                    protocols::tearing::gate::set(protocols::tearing::gate::Gate::Off);
+                    state.state.redraw.set_pacing_gate(protocols::tearing::gate::Gate::Off);
                     protocols::tearing::gate::set_governed(false);
                     crate::wire::watchdog::disarm(&state.loop_handle, &mut ctx_ref.watchdog);
                     crate::render::execute::blank::release(ctx_ref);

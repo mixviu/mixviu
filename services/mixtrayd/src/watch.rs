@@ -21,18 +21,20 @@ const RECONNECT: Duration = Duration::from_secs(5);
 const QUEUE: usize = 64;
 
 /// Starts both watchers. Each reconnects on its own if its bus goes away.
-pub fn spawn(rev: watch::Sender<u64>) {
+pub fn spawn(rev: watch::Sender<u64>) -> Vec<tokio::task::JoinHandle<()>> {
+    let mut tasks = Vec::new();
     for manager in [Manager::System, Manager::User] {
         let rev = rev.clone();
-        tokio::spawn(async move {
+        tasks.push(tokio::spawn(async move {
             loop {
                 if let Err(error) = follow(manager, &rev).await {
                     eprintln!("mixtrayd: {manager:?} unit watch ended: {error}");
                 }
                 tokio::time::sleep(RECONNECT).await;
             }
-        });
+        }));
     }
+    tasks
 }
 
 /// The object paths of the watched units that `manager` runs.

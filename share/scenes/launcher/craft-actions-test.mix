@@ -1,0 +1,66 @@
+$root = dirname(dirname(dirname(dirname(realpath(script_path())))))
+$probe = require("tests/probe.mix")
+$probe.run_case($root, '
+$state.entries = collect().value.entries
+for $id in ["mixviu:native-a","other:foreign-f","craft:photocraft"]
+  set_tab(before($id,":"))
+  $calls.rows=[]
+  ui_pick({args:{item:{id:$id}}})
+  check($calls.last.ok,"installed row launches: " .. $id)
+  check($calls.rows[0].command=="apps.launch" and $calls.rows[1].command=="scenes.close","row launch closes the left panel")
+end
+set_tab("craft")
+$calls.launch_fail=true
+ui_pick({args:{item:{id:"craft:photocraft"}}})
+check(not $calls.last.ok and contains(model().status,"fixture launch failure"),"launch refusal visible in panel")
+$calls.launch_fail=false
+ui_apps_exited({args:{id:"ai.storyteller.photocraft",reason:"exit",exit_code:127}})
+check(contains(model().status,"exit 127"),"loader failure after spawn stays visible")
+check($calls.rows[len($calls.rows)-1].command=="notify.send","post-spawn failure surfaces a toast when panel is closed")
+$calls.rows=[]
+ui_details({args:{item:{id:"craft:photocraft"}}})
+$row = model().rows[0]
+check(len($calls.rows)==0 and $row.open and $row.remove,"selection reveals only the selected row actions")
+check($row.update=="Update to 2.0" and contains($row.tip,"libExample.so"),"update and missing-library tooltips")
+check(not model().rows[1].open and not model().rows[1].remove,"unselected row has no extra actions")
+ui_row_action({args:{item:{id:"craft:photocraft"}}})
+check(deep_eq($calls.rows[0],{target:"fixture-releases",command:"releases.update",args:{apps:["photocraft"]}}),"update routed to releasesd")
+$calls.rows=[]
+ui_remove({args:{item:{id:"craft:photocraft"}}})
+check($calls.rows[0].command=="releases.remove" and $calls.rows[0].args.app=="photocraft","remove routed to releasesd")
+$calls.rows=[]
+ui_pick({args:{item:{id:"craft:vectorcraft"}}})
+check(len($calls.rows)==0 and not model().rows[1].open and not model().rows[1].remove,"available row does not install until icon click")
+$state.selected=""
+ui_row_action({args:{item:{id:"craft:vectorcraft"}}})
+check(not model().rows[1].open and not model().rows[1].remove,"icon installation adds no selected actions")
+check(deep_eq($calls.rows[0],{target:"fixture-releases",command:"releases.install",args:{app:"vectorcraft"}}),"install routed to releases.install")
+check(any($calls.models,fn($m)=any($m.rows,fn($row)=$row.cells[8]=="extracting…")),"release progress rendered during install")
+check(model().status=="Installed vectorcraft","completion survives refresh")
+$state.entries=collect().value.entries
+ui_row_action({args:{item:{id:"craft:photocraft"}}})
+ui_remove({args:{item:{id:"craft:photocraft"}}})
+check(any($calls.rows,fn($c)=$c.command=="releases.update") and any($calls.rows,fn($c)=$c.command=="releases.remove"),"the update and the removal ran")
+check(not any($calls.rows,fn($c)=$c.command=="scenes.close"),"installing, updating or removing without a launch leaves the panel open")
+$calls.release_rc=1
+ui_row_action({args:{item:{id:"craft:vectorcraft"}}})
+check(not $calls.last.ok and contains(model().status,"fixture failure"),"install failure remains visible")
+$state.busy="another"
+$calls.rows=[]
+ui_row_action({args:{item:{id:"craft:vectorcraft"}}})
+check(not $calls.last.ok and len($calls.rows)==0,"busy operation cannot start a second install")
+$state.busy=""
+$registry=concat($registry,[{id:"ai.storyteller.vectorcraft",name:"VectorCraft",exec:"vectorcraft %F"}])
+$catalogue[1].installed="3.0"
+$state.entries=collect().value.entries
+$calls.rows=[]
+ui_pick({args:{item:{id:"craft:vectorcraft"}}})
+check($calls.rows[0].command=="apps.launch" and $calls.rows[0].args.id=="ai.storyteller.vectorcraft","after installation the same row starts the app")
+ui_filter({args:{value:"nothing"}})
+$calls.rows=[]
+ui_pick({args:{item:{id:"craft:vectorcraft"}}})
+check(not $calls.last.ok and len($calls.rows)==0,"stale filtered row cannot launch or install")
+ui_launch_first({args:{}})
+check(not $calls.last.ok and len($calls.rows)==0,"Enter cannot use the previous query result")
+print("PASS row actions, releases install/update/remove, progress, failure and stale search")
+')

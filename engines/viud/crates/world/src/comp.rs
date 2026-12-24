@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The comp policy state the host owns: the all-role surface registry, fed by
 //! `WireTrait::surface_event`.
 //!
@@ -28,6 +28,7 @@ pub mod blank;
 pub mod causes;
 pub mod clock;
 pub mod corners;
+pub mod expected;
 pub mod fullscreen;
 pub mod geometry;
 pub mod injection;
@@ -37,6 +38,7 @@ pub mod lifecycle_motion;
 pub mod occlusion;
 pub mod panels;
 pub mod placement;
+pub mod placement_menu;
 pub mod presentation;
 pub mod recording;
 pub mod region;
@@ -153,6 +155,25 @@ pub fn window_is_live(
     record.role() == SurfaceRole::Toplevel && window.toplevel().is_some()
 }
 
+/// Fresh Bus/capture resolution must search past retired Windows sharing the
+/// current registry handle, rather than letting the first dead match hide it.
+pub fn window_for_handle<'a>(
+    comp: &CompState,
+    spaces: impl IntoIterator<Item = &'a protocols::space::state::SpaceState>,
+    handle: &SurfaceHandle,
+) -> Option<smithay::desktop::Window> {
+    spaces.into_iter().find_map(|space| {
+        space
+            .state
+            .elements()
+            .find(|window| {
+                SurfaceHandle::of_window(window).as_ref() == Some(handle)
+                    && window_is_live(comp, &space.state, window)
+            })
+            .cloned()
+    })
+}
+
 /// Resolve the owning Space before checking lifecycle or geometry liveness.
 /// Membership in the current spawn-target Space is never a liveness test.
 pub fn live_window_space<'a>(
@@ -229,6 +250,10 @@ pub struct OutputGeneration {
 
 #[derive(Default)]
 pub struct CompState {
+    pub expected: expected::Pending,
+    /// When `comp.windows.snapshot` last saved the window places.
+    pub places_saved: Option<std::time::Instant>,
+    expected_workspaces: HashMap<SurfaceId, u32>,
     /// Scene or committed client input shape changed. Retained through grabs,
     /// output loss and parked frames; drained by the owning seat path.
     input_geometry_dirty: bool,
@@ -253,6 +278,10 @@ pub struct CompState {
     /// `window.gaps`: pixels between adjacent tiles (none at the screen edge).
     tile_gap: u32,
     placement_events: std::cell::RefCell<Vec<comp_model::observation::ObservationRecord>>,
+    window_menu: Option<placement_menu::Target>,
+    window_menu_escape: bool,
+    /// An explicit X11 lower must reconcile pointer-induced raises too.
+    pub x11_restack_pending: bool,
     /// Client window-state requests (xdg / X11), for the host's policy.
     requests: Vec<(SurfaceId, WindowRequest)>,
     /// `_NET_CURRENT_DESKTOP` root requests, 0-based.
@@ -324,8 +353,20 @@ pub struct CompState {
 
 impl CompState {
     pub fn apply(&mut self, event: SurfaceEvent) {
-        self.revision = self.revision.wrapping_add(1);
+        // Input authority is private bookkeeping, not an observable model edit.
+        if !matches!(
+            &event,
+            SurfaceEvent::InputDelivered { .. } | SurfaceEvent::InputRouted(_)
+        ) {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        let guarded_focus = matches!(&event, SurfaceEvent::GuardedFocus(_));
         match event {
+            SurfaceEvent::InputRouted(serial) => panels::note_protocol_input(self, serial),
+            // Private input bookkeeping deliberately does not bump scene revision.
+            SurfaceEvent::InputDelivered { surface, serial } => {
+                panels::note_delivery(self, &surface, serial)
+            }
             SurfaceEvent::RoleTaken {
                 handle,
                 role,
@@ -334,6 +375,7 @@ impl CompState {
                 let parent = parent.and_then(|parent| self.registry.id_for_handle(&parent));
                 match self.registry.take_role(handle, role, parent) {
                     Ok((id, _)) => {
+                        self.end_panel_authority(id);
                         self.touched();
                         self.placed.remove(&id);
                         self.presentation.forget(id);
@@ -442,7 +484,7 @@ impl CompState {
                     }
                 }
             }
-            SurfaceEvent::Focus(handle) => {
+            SurfaceEvent::Focus(handle) | SurfaceEvent::GuardedFocus(handle) => {
                 let next = handle.and_then(|handle| self.registry.id_for_handle(&handle));
                 if next == self.focused {
                     return;
@@ -454,7 +496,15 @@ impl CompState {
                 }
                 if !self.panels.is_empty() {
                     let change = (next.map(|id| id.0), self.focused.map(|id| id.0));
-                    self.panels.focus_changes.push(change);
+                    if guarded_focus && let Some(from) = self.focused {
+                        self.panels.protected_returns.insert(from);
+                    }
+                    if let Some(to) = next {
+                        self.panels.protected_returns.remove(&to);
+                    }
+                    self.panels
+                        .focus_changes
+                        .push((change.0, change.1, guarded_focus));
                     self.panels.last_focus_change = Some(change);
                 }
                 if let Some(previous) = self.focused.take() {
@@ -469,6 +519,10 @@ impl CompState {
             SurfaceEvent::Request { handle, request } => {
                 if let Some(id) = self.registry.id_for_handle(&handle) {
                     self.requests.push((id, request));
+                } else if matches!(request, WindowRequest::TokenActivation { .. }) {
+                    protocols::xdg::activation::request::refused("unmapped");
+                } else if matches!(request, WindowRequest::Menu(_)) {
+                    logging::info!("xdg window menu refused: surface is unregistered");
                 }
             }
             SurfaceEvent::CurrentDesktop(desktop) => self.desktop_requests.push(desktop),
@@ -549,7 +603,31 @@ impl CompState {
         self.content = self.content.wrapping_add(1);
     }
 
+    fn end_panel_authority(&mut self, id: SurfaceId) {
+        let focused = self.focused == Some(id);
+        let saved = self.panels.keyboard_returns.remove(&id).or_else(|| {
+            if focused {
+                self.panels.queued_panel_return(id)
+            } else {
+                None
+            }
+        });
+        self.panels.revoke_corner_focus(id);
+        self.panels.forget_focus_endpoint(id);
+        self.panels.released_returns.remove(&id);
+        let protected = self.panels.protected_returns.remove(&id);
+        self.panels.input_authority.remove(&id);
+        if (focused || (protected && self.panels.ended_return.is_none()))
+            && let Some((_, prior)) = saved
+        {
+            self.panels.ended_return = Some((id, prior));
+        }
+    }
+
     fn forget(&mut self, id: SurfaceId) {
+        self.end_panel_authority(id);
+        placement_menu::dismiss_target(self, id);
+        self.expected_workspaces.remove(&id);
         self.visuals.remove(&id);
         self.placed.remove(&id);
         self.fullscreen.forget(id);
@@ -586,6 +664,14 @@ impl CompState {
     /// Returns whether it changed.
     fn set_mapped(&mut self, id: SurfaceId, mapped: bool) -> bool {
         let was_mapped = self.registry.get(id).is_some_and(|record| record.mapped());
+        if !mapped {
+            // A hidden layer can commit its new configure before attaching
+            // the first buffer of the pin. Only buffer loss ends its mapping.
+            if was_mapped {
+                self.end_panel_authority(id);
+            }
+            placement_menu::dismiss_target(self, id);
+        }
         let changed = self.registry.set_mapped(id, mapped).unwrap_or(false);
         if changed {
             logging::debug!(id = id.0, mapped, "window mapping changed");
@@ -594,6 +680,11 @@ impl CompState {
             self.presentation.mapped(id);
         }
         let current = self.current_workspace();
+        let current = if mapped && !was_mapped {
+            self.expected_workspaces.remove(&id).unwrap_or(current)
+        } else {
+            current
+        };
         policy::workspaces::stamp_workspace_at_map(&mut self.registry, id, was_mapped, current);
         changed
     }
@@ -688,7 +779,7 @@ impl CompState {
             record.role().carries_workspace()
                 && (!self.visually_visible(id)
                     || record.minimized()
-                    || !policy::workspaces::on_workspace(record, current))
+                    || !policy::workspaces::on_workspace(&self.registry, record, current))
         })
     }
 
@@ -740,6 +831,14 @@ impl CompState {
         for id in ids {
             self.causes.note_window(*id, "wayland.occlusion");
         }
+    }
+
+    pub fn layer_visibility_changed(&mut self, id: SurfaceId) {
+        self.revision = self.revision.wrapping_add(1);
+        self.causes.note(
+            format!("surfaces.s{}.layer.visibility", id.0),
+            "wayland.visibility",
+        );
     }
 
     /// The `_NET_CURRENT_DESKTOP` requests queued since the last call.
@@ -948,6 +1047,15 @@ impl CompState {
         std::mem::take(&mut *self.placement_events.borrow_mut())
     }
 
+    pub fn queue_placement_menu(&self, payload: serde_json::Value) {
+        self.placement_events.borrow_mut().push(
+            comp_model::observation::ObservationRecord::PlacementRequested {
+                payload,
+                event_seq: 0,
+            },
+        );
+    }
+
     pub fn float_snapshot(
         &self,
         id: SurfaceId,
@@ -997,5 +1105,156 @@ impl CompState {
     /// Whether a layer surface named its output.
     pub fn layer_explicit(&self, handle: &SurfaceHandle) -> bool {
         self.layer_explicit.contains(handle)
+    }
+}
+
+#[cfg(test)]
+mod panel_return_tests {
+    use super::*;
+
+    #[test]
+    fn hidden_layer_configure_preserves_corner_click_until_unmap() {
+        let mut comp = CompState::default();
+        let (id, _) = comp
+            .registry
+            .take_role(SurfaceHandle::X11(1), SurfaceRole::Layer, None)
+            .unwrap();
+        let key = ("example".to_owned(), "bottom".to_owned());
+        let seat = surfaces::SeatKind::Human;
+        let corner_key = (key.0.clone(), key.1.clone(), seat);
+        comp.panels.corner_focus.insert(
+            corner_key.clone(),
+            panels::CornerFocusClick {
+                reporter_connection: None,
+                serial: smithay::utils::Serial::from(1),
+                reporter: "shell".into(),
+                generation: None,
+                surface: "viu-panel-bottom".into(),
+                owner: None,
+                layer: Some((id, comp.registry.get(id).unwrap().generation())),
+                claimed: true,
+            },
+        );
+        comp.panels
+            .focus_owed
+            .insert(key.clone(), ("shell".into(), None, seat));
+        assert!(!comp.set_mapped(id, false));
+        assert!(comp.panels.corner_focus.contains_key(&corner_key));
+        assert!(comp.panels.focus_owed.contains_key(&key));
+        assert!(comp.set_mapped(id, true));
+        assert!(comp.set_mapped(id, false));
+        assert!(!comp.panels.corner_focus.contains_key(&corner_key));
+        assert!(!comp.panels.focus_owed.contains_key(&key));
+    }
+
+    #[test]
+    fn role_end_discards_queued_focus_before_recreation() {
+        let mut comp = CompState::default();
+        let (w, p) = (SurfaceId(1), SurfaceId(2));
+        comp.panels
+            .focus_changes
+            .push((Some(p.0), Some(w.0), false));
+        comp.panels.last_focus_change = Some((Some(p.0), Some(w.0)));
+        comp.end_panel_authority(p);
+        assert!(
+            comp.panels.focus_changes == vec![(None, Some(w.0), false)],
+            "ended incarnation retained queued focus"
+        );
+        assert_eq!(comp.panels.last_focus_change, Some((None, Some(w.0))));
+        assert!(comp.panels.keyboard_returns.is_empty());
+    }
+
+    #[test]
+    fn ended_target_keeps_the_survivors_departure_in_order() {
+        let mut comp = CompState::default();
+        let (a, b, w) = (SurfaceId(1), SurfaceId(2), SurfaceId(3));
+        comp.focused = Some(b);
+        comp.panels.keyboard_returns.insert(a, (1, Some(w)));
+        comp.panels.protected_returns.insert(a);
+        comp.panels.focus_changes = vec![(Some(b.0), Some(a.0), false), (Some(9), Some(8), true)];
+        comp.end_panel_authority(b);
+        assert_eq!(
+            comp.panels.focus_changes,
+            vec![(None, Some(a.0), false), (Some(9), Some(8), true)],
+            "teardown lost survivor departure"
+        );
+        for (_, from, guarded) in std::mem::take(&mut comp.panels.focus_changes) {
+            comp.panels.note_departure(from, guarded);
+        }
+        assert_eq!(comp.panels.ended_return, Some((b, Some(w))));
+        assert!(
+            !comp.panels.keyboard_returns.contains_key(&a),
+            "survivor kept stale return"
+        );
+        assert!(!comp.panels.protected_returns.contains(&a));
+    }
+
+    #[test]
+    fn ended_source_keeps_the_survivors_enter_in_order() {
+        let mut comp = CompState::default();
+        let (a, b) = (SurfaceId(1), SurfaceId(2));
+        comp.panels.focus_changes = vec![(Some(9), Some(8), true), (Some(a.0), Some(b.0), false)];
+        comp.panels.last_focus_change = Some((Some(a.0), Some(b.0)));
+        comp.end_panel_authority(b);
+        assert_eq!(
+            comp.panels.focus_changes,
+            vec![(Some(9), Some(8), true), (Some(a.0), None, false)],
+            "teardown lost survivor enter"
+        );
+        assert_eq!(comp.panels.last_focus_change, Some((Some(a.0), None)));
+    }
+
+    #[test]
+    fn click_from_ended_panel_to_survivor_in_one_flush_uses_fallback() {
+        let mut comp = CompState::default();
+        let (a, b, window) = (SurfaceId(1), SurfaceId(2), SurfaceId(3));
+        comp.focused = Some(a);
+        comp.panels.keyboard_returns.insert(b, (1, Some(window)));
+        comp.panels
+            .focus_changes
+            .push((Some(a.0), Some(b.0), false));
+        // B ends before arbitration consumes the click observation. Its saved
+        // window is discarded: the surviving enter has no prior to chain.
+        comp.end_panel_authority(b);
+        assert_eq!(comp.panels.ended_return, None);
+        assert!(!comp.panels.keyboard_returns.contains_key(&b));
+        assert_eq!(comp.panels.focus_changes, vec![(Some(a.0), None, false)]);
+    }
+
+    #[test]
+    fn interrupted_end_keeps_a_return_without_overriding_the_focused_end() {
+        let mut comp = CompState::default();
+        let a = SurfaceId(1);
+        let b = SurfaceId(2);
+        comp.focused = Some(b);
+        comp.panels
+            .keyboard_returns
+            .insert(a, (1, Some(SurfaceId(101))));
+        comp.panels
+            .keyboard_returns
+            .insert(b, (1, Some(SurfaceId(102))));
+        comp.panels.protected_returns.insert(a);
+        comp.end_panel_authority(a);
+        assert_eq!(comp.panels.ended_return, Some((a, Some(SurfaceId(101)))));
+        comp.end_panel_authority(b);
+        assert_eq!(comp.panels.ended_return, Some((b, Some(SurfaceId(102)))));
+        assert!(comp.panels.protected_returns.is_empty());
+    }
+
+    #[test]
+    fn concurrent_panel_ends_keep_only_the_focused_displaced_window() {
+        let mut comp = CompState::default();
+        let (a, b, first, second) = (SurfaceId(1), SurfaceId(2), SurfaceId(101), SurfaceId(102));
+        comp.focused = Some(a);
+        comp.panels.keyboard_returns.insert(a, (1, Some(first)));
+        comp.panels.keyboard_returns.insert(b, (2, Some(second)));
+        comp.end_panel_authority(a);
+        comp.end_panel_authority(b);
+        assert_eq!(
+            comp.panels.ended_return,
+            Some((a, Some(first))),
+            "unfocused teardown replaced displaced window"
+        );
+        assert!(comp.panels.keyboard_returns.is_empty());
     }
 }

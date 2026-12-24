@@ -3,6 +3,7 @@
 use crate::widgets::Intent;
 use egui::{Sense, Ui};
 use serde_json::{Value, json};
+use toolkit::tooltip::TooltipResponse;
 pub fn validate(v: &Value) -> Result<(), String> {
     crate::file_tiles::validate(v)?;
     for p in v["items"].as_array().unwrap() {
@@ -31,8 +32,7 @@ pub(crate) fn draw(
                 let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
                 ui.painter()
                     .hline(short.x_range(), short.center().y, stroke);
-                ui.add(egui::Label::new(name).truncate())
-                    .on_hover_text(name);
+                ui.add(egui::Label::new(name).truncate()).with_tooltip(name);
                 let (line, _) = ui
                     .allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
                 ui.painter().hline(line.x_range(), line.center().y, stroke);
@@ -46,7 +46,7 @@ pub(crate) fn draw(
                     &format!("{id}:{}", p["key"].as_str().unwrap()),
                     &preview,
                 );
-                crate::file_tiles::menu(&response, p, v, id, events);
+                crate::file_tiles::menu(ui, &response, p, v, id, events);
             } else {
                 ui.weak(p["status"].as_str().unwrap());
             }

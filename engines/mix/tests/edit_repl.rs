@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `mix edit` at the interactive Mix prompt.
 //!
 //! The subcommand exists for a one-line edit **from a prompt**, and Mix
@@ -32,16 +32,17 @@ fn repl(script: &str) -> Output {
     child.wait_with_output().expect("wait")
 }
 
-fn workdir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("mix-edit-repl-{}-{}", tag, std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create workdir");
-    dir
+fn workdir(tag: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("mix-edit-repl-{tag}-"))
+        .tempdir()
+        .expect("create temporary test directory")
 }
 
 #[test]
 fn the_repl_dispatches_edit_and_actually_writes() {
-    let dir = workdir("ok");
+    let temp = workdir("ok");
+    let dir = temp.path();
     let p = dir.join("f.txt");
     fs::write(&p, "alpha\n").unwrap();
 
@@ -63,14 +64,14 @@ fn the_repl_dispatches_edit_and_actually_writes() {
         String::from_utf8_lossy(&out.stdout).contains('0'),
         "$status should be 0 after a successful edit"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A refusal at the prompt must land in `$status`, not vanish — the
 /// exit code is the whole reason `edit` bypasses `meta::dispatch`.
 #[test]
 fn a_refusal_in_the_repl_sets_status_and_leaves_the_file_alone() {
-    let dir = workdir("refuse");
+    let temp = workdir("refuse");
+    let dir = temp.path();
     let p = dir.join("two.txt");
     fs::write(&p, "x = 1\ny = 0\nx = 1\n").unwrap();
 
@@ -88,5 +89,63 @@ fn a_refusal_in_the_repl_sets_status_and_leaves_the_file_alone() {
         stdout.contains('2'),
         "$status should be 2 after an ambiguous refusal; stdout: {stdout:?}"
     );
-    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `remote`, `lint`, `try` and `install` had the same gap as `edit`. The last
+/// two are asked for help only, so nothing is installed. The general help the
+/// prompt used to print for some of them leaves `$status` alone, so it is set
+/// first: it changes only if the command ran.
+#[test]
+fn the_other_reserved_commands_are_dispatched_too() {
+    let temp = workdir("reserved");
+    let script = temp.path().join("bad.mix");
+    fs::write(&script, "if true then\n").unwrap();
+    for (line, status) in [
+        (format!("mix lint {}", script.display()), Some("status=1")),
+        // Not installed under this prefix, which is rc 1 by name.
+        ("mix remote list".to_owned(), Some("status=1")),
+        ("mix try --help".to_owned(), None),
+        ("mix install --help".to_owned(), None),
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_mix"))
+            .arg("-i")
+            .env("MIX_STATS", "off")
+            .env("MIX_PREFIX", temp.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn mix -i");
+        child
+            .stdin
+            .as_mut()
+            .expect("stdin")
+            .write_all(
+                format!("$status = 77\n{line}\nprint(\"status=${{status}}\")\nexit\n").as_bytes(),
+            )
+            .expect("write script");
+        let out = child.wait_with_output().expect("wait");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !stderr.contains("unknown meta-command"),
+            "the prompt did not route `{line}`: {stderr}"
+        );
+        assert!(
+            stdout.contains("status=") && !stdout.contains("status=77"),
+            "`{line}` should set $status; stdout: {stdout} stderr: {stderr}"
+        );
+        if let Some(status) = status {
+            assert!(
+                stdout.contains(status),
+                "`{line}` should end with {status}; stdout: {stdout} stderr: {stderr}"
+            );
+        }
+        if line.starts_with("mix remote") {
+            assert!(
+                stderr.contains("mix remote:") && stderr.contains("not installed"),
+                "`{line}` should name what is missing: {stderr}"
+            );
+        }
+    }
 }

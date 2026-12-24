@@ -1,0 +1,7 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Admission refusals retain their code; handler faults are internal errors.
+fn refusal($message,$code)
+  eprint("gallery.execute: " .. $code .. ": " .. $message)
+  return {error_code:if contains(["UNKNOWN_WIDGET","UNKNOWN_ACTION","ARGUMENT"],$code) then $code else "INTERNAL" end,message:$message}
+end
+return {refusal:fn($message,$code)=refusal($message,$code)}

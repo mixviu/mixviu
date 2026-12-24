@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! A fake `edit` daemon over the REAL `edit::Buffer`, the server side of every
 //! mirror test and fixture. Changes to it need review, because the fixtures
 //! depend on its behaviour.
 //!
-//! Faithful to `mixos-editd` where the mirror can observe it: CAS
+//! Faithful to `mix-editd` where the mirror can observe it: CAS
 //! (`expect_rev` / `base_rev` / latest), attested-looking origins (a claim is
 //! honoured as given; the default is `agent:<caller>`), per-origin undo lanes,
 //! op_id dedup keyed `(caller, origin, command, op_id)` over successful replies

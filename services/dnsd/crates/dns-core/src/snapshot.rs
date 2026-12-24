@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `config_hash` (`snapshot.rs`) — the serial-excluded cross-node
 //! config-drift parity **primitive**.
 //!

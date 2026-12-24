@@ -599,7 +599,7 @@ fn review_slide_cost_and_idle() {
         frame(&mut view, 0.).drop_without_applying_deltas();
     }
     let backdrop_builds = ctx.data(|d| {
-        d.get_temp::<usize>(egui::Id::new("viu-backdrop-builds"))
+        d.get_temp::<usize>(egui::Id::unique("viu-backdrop-builds"))
             .unwrap_or(0)
     });
     assert!(
@@ -634,7 +634,7 @@ fn review_slide_cost_and_idle() {
     println!("DECK_IDLE_REPAINT=none");
     assert_eq!(
         ctx.data(|d| d
-            .get_temp::<usize>(egui::Id::new("viu-backdrop-builds"))
+            .get_temp::<usize>(egui::Id::unique("viu-backdrop-builds"))
             .unwrap_or(0)),
         backdrop_builds,
         "static backdrop rebuilt during frame loop"

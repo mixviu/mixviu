@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::colour_model::derivation::{
@@ -1845,6 +1845,7 @@ mod tests {
 
     fn source_with_mapping(mapping: ButtonMappingSource) -> DesignV1Source {
         DesignV1Source {
+            palette: None,
             kind: SourceKind::Base,
             resolution_order: Vec::new(),
             modifiers: Vec::new(),

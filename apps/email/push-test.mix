@@ -1,0 +1,133 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- lint: ignore MIX-W2401
+source dirname(script_path()).."/push.mix"
+$clock=1000;$requests=[];$closed=[];$timers={};$starts=0
+$publishes=0
+fn publish_email()
+  global $publishes
+  $publishes=$publishes+1
+end
+$test_entry={url:"https://example.test",user:"person@example.test"}
+$test_session={account:"a",token:"secret-token",raw:{eventSourceUrl:"https://example.test/events?types={types}&closeafter={closeafter}&ping={ping}"}}
+-- lint: ignore MIX-W2313
+fn viu_http_stream($request)
+  global $requests
+  push($requests,$request)
+  return "http-"..to_string(len($requests))
+end
+-- lint: ignore MIX-W2313
+fn viu_http_stream_close($id)
+  global $closed
+  push($closed,$id)
+end
+-- lint: ignore MIX-W2313
+fn viu_timer($id,$delay,$value)
+  global $timers
+  $timers[$id]={delay:$delay,value:$value}
+end
+fn push_now()
+  return $clock
+end
+fn push_entry()
+  return $test_entry
+end
+fn push_session()
+  return $test_session
+end
+fn push_start_catchup($epoch)
+  global $starts
+  $starts=$starts+1
+end
+fn equal($got,$want)
+  if not deep_eq($got,$want) then raise("TEST","Expected "..json_encode($want)..", got "..json_encode($got)) end
+end
+fn opened($status=200,$content="text/event-stream; charset=utf-8")
+  push_event({id:$push.id,kind:"open",status:$status,content_type:$content},$clock)
+end
+fn changed($account)
+  $changes={};$changes[$account]={Email:"s"}
+  push_event({id:$push.id,kind:"event",event:"state",data:json_encode({"@type":"StateChange",changed:$changes})},$clock)
+end
+fn finish()
+  push_finished($push.epoch);push_finished($push.epoch)
+end
+push_sync("local",true,$clock)
+equal($requests[0].url,"https://example.test/events?types=Mailbox%2CEmail%2CEmailDelivery&closeafter=no&ping=30")
+equal($requests[0].headers.Authorization,"Bearer secret-token")
+opened();equal($starts,1)
+changed("other");equal($starts,1)
+for $i=1 to 3 changed("a") end
+equal($starts,1);equal($push.again,false)
+push_started($push.epoch)
+for $i=1 to 3 changed("a") end
+equal($starts,1);finish();equal($starts,2);finish();equal($starts,2)
+changed("other");equal($starts,2)
+changed("a");equal($starts,3);finish()
+$timers["email-push-silence"]={delay:1}
+push_event({id:$push.id,kind:"alive"},$clock)
+equal($timers["email-push-silence"].delay,70000)
+$old=$push.id;push_timer($timers["email-push-silence"].value,$clock+70)
+equal($closed[len($closed)-1],$old);equal($timers["email-push-reconnect"].delay,5000)
+for $delay in [10000,20000,40000,80000,160000,300000,300000]
+  push_timer($timers["email-push-reconnect"].value,$clock)
+  opened();finish();push_event({id:$push.id,kind:"closed",reason:"eof"},$clock)
+  equal($timers["email-push-reconnect"].delay,$delay)
+end
+push_reset("local",$clock);push_open($clock);opened();finish()
+push_event({id:$push.id,kind:"event",event:"ping",data:"{}",retry:45000},$clock)
+push_backoff($clock,"eof");equal($timers["email-push-reconnect"].delay,45000)
+$push.retry=0;push_timer($timers["email-push-reconnect"].value,$clock);opened();finish()
+push_backoff($clock+300,"eof");equal($timers["email-push-reconnect"].delay,5000)
+push_reset("local",$clock)
+for $i=1 to 12 push_open($clock);opened();finish();push_backoff($clock,"eof") end
+push_open($clock);equal($push.state,"paused")
+push_rearm($clock);equal($push.state,"connecting")
+opened(401);equal($push.auth_wait,true);equal($push.id,nil)
+$test_session.token="renewed-token";finish();equal($requests[len($requests)-1].headers.Authorization,"Bearer renewed-token")
+opened(401);equal($push.state,"refused")
+equal($push.last_error,"Live updates off: sign-in refused")
+push_rearm($clock);opened();push_started($push.epoch);opened(401)
+finish();equal($push.id,nil);equal($push.auth_wait,true)
+finish();equal($push.state,"connecting");opened(401);equal($push.state,"refused")
+push_rearm($clock);opened(404);equal($push.state,"unsupported")
+push_rearm($clock);opened(200,"text/html");equal($push.state,"unsupported")
+$test_session.raw.eventSourceUrl="https://example.test/events"
+push_rearm($clock);equal($requests[len($requests)-1].url,"https://example.test/events")
+opened();finish();$old=$push.id;push_sync("local",false,$clock)
+equal($push.state,"off");equal($closed[len($closed)-1],$old)
+push_event({id:$old,kind:"closed",reason:"eof"},$clock);equal($push.state,"off")
+push_sync("local",true,$clock);$old=$push.id;push_reset("other",$clock)
+equal($closed[len($closed)-1],$old)
+push_finished($push.epoch-1);equal($push.phase,"idle")
+$test_session.raw.eventSourceUrl="https://foreign.example/events";push_open($clock);equal($push.state,"unsupported")
+$test_session.raw={};push_rearm($clock);equal($push.state,"unsupported")
+for $secret in ["secret-token","renewed-token","https://","person@example.test"] equal(contains(json_encode(push_status()),$secret),false) end
+-- A successful authenticated stream gives a later expiry its own recovery try.
+$test_session.raw.eventSourceUrl="https://example.test/events"
+push_reset("local",$clock);push_open($clock);opened(401)
+equal($push.refusals,1);equal($push.auth_wait,true)
+finish();opened();equal($push.refusals,0);equal($push.auth_wait,false);finish()
+$clock=$clock+172800;$before_starts=$starts;$before_requests=len($requests)
+opened(401);equal($push.state,"connecting");equal($push.auth_wait,true)
+equal($starts,$before_starts+1);finish();equal(len($requests),$before_requests+1)
+equal($push.state,"connecting");opened(401);equal($push.state,"refused")
+-- Use the same dispatch as the root hooks, with only publication stubbed.
+push_rearm($clock);opened();finish();$publishes=0
+for $i=1 to 10
+  push_dispatch("stream",{id:$push.id,kind:"alive"},$clock)
+  push_dispatch("stream",{id:$push.id,kind:"event",event:"ping",data:"{}"},$clock)
+end
+equal($publishes,0)
+push_dispatch("stream",{id:$push.id,kind:"closed",reason:"eof"},$clock)
+equal($push.state,"backoff");equal($publishes,1)
+push_dispatch("timer",$timers["email-push-reconnect"].value,$clock)
+opened();finish();$publishes=0
+push_dispatch("timer",$timers["email-push-silence"].value,$clock+70)
+equal($push.state,"backoff");equal($publishes,1)
+-- Error-only changes are visible too, even when the state stays backoff.
+push_backoff($clock,"old error");$publishes=0
+$push.id="http-error-test"
+push_dispatch("stream",{id:$push.id,kind:"closed",reason:"new error"},$clock)
+equal($publishes,1)
+print("email push: URL, isolation, coalescing, silence, backoff, pause, refusal, lifecycle and status pass")

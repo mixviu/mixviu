@@ -967,7 +967,7 @@ spawn(["worker"], {cwd: "/srv/app", env: {ROLE: "bg"},
   `spawn`, and the ownership registry is process-wide. So the option works
   only on a thread whose host owns it. The `mix` binary evaluates on one
   thread that lives until exit and sweeps before it ends. Elsewhere, for
-  example webd, mixos-mcp or mixos-claud evaluating on pooled `spawn_blocking`
+  example webd, mix-mcp or mix-claud evaluating on pooled `spawn_blocking`
   threads, `die_with_parent` raises `OPTION_INVALID`. An embedder that does
   own a long-lived evaluation thread opts in by calling
   `builtins::owned_spawns::enable()` on it. That call returns `false`, and
@@ -1438,7 +1438,19 @@ fallback
 parsed, not a slice off the process command line: flags to `mix` itself are not
 in it, wherever they appear, and under `-c` the program text is not in it
 either. An embedded interpreter that was never given script arguments returns
-`[]`. Reach for [`getopt`](builtins.md) when you want flag parsing.
+`[]`. Reach for [`getopt`](builtins.md) when you want flag parsing. There, an option
+given twice keeps its last value, unless its spec says `multi: true` beside
+`arg: true`: then it is always a list.
+`short`, `arg` and `multi` are the only keys an option takes: any other, such as
+a misspelt one, raises an error that names it.
+
+```mix
+$o = getopt(["--tag", "a", "--tag", "b"], {tag: {arg: true, multi: true}})
+print($o.opts.tag)
+```
+```text
+[a, b]
+```
 
 ```mix
 -- script.mix:
@@ -1608,7 +1620,7 @@ The optional status may be a number or numeric string. `exit()` still defaults
 to status `0`; a supplied non-numeric value raises `TYPE_MISMATCH` instead of
 silently exiting successfully.
 
-## Safe interpolation — shell_quote, sql_quote, sanitize
+## Safe interpolation — shell_quote, argv_split, sql_quote, sanitize
 
 When you *must* compose a string for an external shell or SQL statement, quote
 the untrusted parts. These are the inert-by-construction helpers — but prefer
@@ -1635,6 +1647,44 @@ print(run("echo " .. shell_quote($name)))
 ```text
 rm -rf /; echo pwned
 ```
+
+### argv_split
+
+`argv_split(s)` goes the other way: it turns a command line, such as one typed
+into a text field, into the list `run_argv` takes. It follows the POSIX rules
+for quotes and backslashes. Nothing runs and nothing expands.
+
+```mix
+print(argv_split("cargo test -p 'a b'"))
+```
+```text
+[cargo, test, -p, a b]
+```
+
+It refuses what a shell would act on instead of passing it through as text:
+an unquoted `|`, `&`, `;`, `<`, `>`, `(`, `)`, `$`, backtick, `*`, `?` or `[`,
+a word that starts with `~` or `#`, a variable set before the command
+(`FOO=1 make`), and a line break between words. `$` and a backtick are refused
+inside double quotes too. An open quote, a backslash at the very end and a NUL
+are errors. Each raises `ARGV_SPLIT`, with the place and a way forward in
+`$err.details`:
+
+```mix
+try
+  argv_split("make && make install")
+catch $msg, $err
+  print($err.details.offset)
+  print($err.details.hint)
+end
+```
+```text
+5
+quote it to pass it as text; to run several commands, call run_argv() for each; to run one in the background, use spawn()
+```
+
+Braces and `!` are plain text, as they are in the arguments of a POSIX `sh`
+command; bash would expand `{a,b}`. Shell keywords (`if`, `time`, a leading `!`)
+are words like any other, so `run_argv` looks for a program of that name.
 
 ### sql_quote
 

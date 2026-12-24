@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Server-side TCP through the real evaluator, on loopback: tcp_listen,
 //! tcp_local_addr, tcp_accept (blocking, timeout and Class C), tcp_close
 //! on a listener, the structured error codes, generation ownership, and
@@ -64,6 +64,7 @@ impl BusHandler for Bus {
 
 fn event(command: &str) -> IncomingEvent {
     IncomingEvent {
+        caller: None,
         generation: 0,
         command: command.into(),
         body: "{}".into(),

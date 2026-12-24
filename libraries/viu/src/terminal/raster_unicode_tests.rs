@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use super::tests::{raster_with, screen};
 use super::*;
 use crate::terminal::{clusters::ClusterInterner, config::Cursor, model::Terminal};
@@ -175,7 +175,7 @@ pub(super) fn paint_emoji_reference(
                     dst[at + c] = if raster.cursor == Cursor::Block {
                         255 - dst[at + c]
                     } else {
-                        220
+                        screen.cursor_colour[c]
                     };
                 }
             }
@@ -470,7 +470,13 @@ fn missing_fonts_and_invalid_ids_have_bounded_tofu_and_negative_cache() {
     for extra in [0, crate::terminal::clusters::MISSING_CLUSTER] {
         grid.cells[1].extra = extra;
         let first = raster.render(&grid);
-        assert!(first.chunks_exact(4).any(|p| p[..3] == grid.cells[1].fg));
+        assert!(
+            first
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[..3] == grid.cells[1].fg)
+        );
         let misses = raster.unicode.misses;
         assert_eq!(raster.render(&grid), first);
         assert_eq!(raster.unicode.misses, misses, "negative results are cached");

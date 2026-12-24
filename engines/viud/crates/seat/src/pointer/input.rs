@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 pub mod axis;
 pub mod button;
 pub mod chrome;
 pub mod constraint;
 pub mod extent;
+pub mod hover;
 pub mod motion;
 pub mod native_axis;
 pub mod native_motion;
@@ -50,13 +51,8 @@ pub fn retarget_stationary(lp: &mut world::state::Loop) -> bool {
     let location = pointer.current_location();
     let time = world::seat::event_time_ms();
     native_motion::dispatch::dispatch(
-        lp,
-        time,
-        smithay::utils::SERIAL_COUNTER.next_serial(),
-        pointer,
-        location,
-        None,
-        false,
+        lp, time, None, // Geometry reconciliation is not a user input event.
+        pointer, location, None, false,
     );
     true
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The clipboard through viud's real selection handlers: the offer follows
 //! keyboard focus, a copy survives its source going away, a copy made on the
 //! agent seat is offered on the primary seat, and an unfocused client cannot

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Durable lane sessions. The database offset is authoritative; file length
 //! may run ahead after a crash, but must never be used to advance the offset.
 use super::*;

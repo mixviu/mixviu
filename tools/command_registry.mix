@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- version: 0.5.0
 -- The Bus command registry gate (AGENTS.md §5) for docs/docs/spec/bus/commands.conf.mix:
 --
@@ -48,7 +48,6 @@
 -- explicit FILE and no --source the check is data only. Exit 0 when clean,
 -- 1 when any check fails, 2 on a usage error.
 $root = dirname(dirname(realpath($0)))
-$src = require("lib/command_registry_source.mix")
 
 $USAGE = "usage: mix tools/command_registry.mix [FILE] [--source ROOT] [--instances DIR] [--today YYYY-MM-DD]\n  FILE: the registry (default docs/docs/spec/bus/commands.conf.mix; repository must be schema 5)\n  schema 4 and 5: trailing schema field is none, pending, or a Rust request type path matching ^[a-z][a-z0-9_]*(::[A-Za-z][A-Za-z0-9_]*)+$\n  --source ROOT: check the component sources under ROOT (default with no FILE: the repository)\n  --instances DIR: check the instance config names in DIR against the registry\n  --today YYYY-MM-DD: override today's UTC date for the pending cutoff (2026-11-30 inclusive)\n  --help: this text"
 -- A listed family member is a Bus service name, as the instance names are.
@@ -453,6 +452,7 @@ end
 -- Source check: explicit --source, or the repository default with no FILE.
 $source_note = ""
 if $source != nil then
+  $src = require("lib/command_registry_source.mix")
   $report = $src.check_source($source, $good)
   for each $p in $report.problems
     push($problems, $p)

@@ -1,0 +1,10 @@
+-- Additional bounded service selectors. Exact patterns avoid selecting known
+-- failing integration siblings; both the runner and inventory read this list.
+selections: [
+  {service: "clipd", pattern: "services/clipd/tests/clipboard_test.mix"},
+  {service: "dlnad", pattern: "services/dlnad/tests/limits_test.mix"},
+  {service: "exportd", pattern: "services/exportd/tests/busctl_test.mix"},
+  {service: "exportd", pattern: "services/exportd/tests/cosmic_test.mix"},
+  {service: "exportd", pattern: "services/exportd/tests/gtkqt_test.mix"},
+  {service: "notifyd", pattern: "services/notifyd/tests/notify_test.mix"},
+]

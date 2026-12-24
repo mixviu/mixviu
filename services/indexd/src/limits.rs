@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 // Ported from the predecessor indexd's src/main.rs.
 
 use crate::*;
@@ -238,6 +238,10 @@ pub(crate) enum DeferredRequeueFailure {
     Full { job: IndexJob, attempts: usize },
 }
 
+#[allow(
+    clippy::result_large_err,
+    reason = "A failed requeue returns the owned job without allocating."
+)]
 pub(crate) async fn defer_background_job(
     mut job: IndexJob,
     job_tx: tokio::sync::mpsc::Sender<IndexJob>,

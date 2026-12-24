@@ -7,16 +7,29 @@ pub fn decode(path: &Path, mime: &str) -> Result<egui::ColorImage, String> {
         "image/jpeg" => image::ImageFormat::Jpeg,
         "image/gif" => image::ImageFormat::Gif,
         "image/webp" => image::ImageFormat::WebP,
+        "image/avif" => image::ImageFormat::Avif,
         _ => return Err("unsupported image format".into()),
     };
     let bytes = thumbs::cache::read_regular(path, 16 * 1024 * 1024).map_err(|e| e.to_string())?;
-    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), kind);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(256 * 1024 * 1024);
-    reader.limits(limits);
-    let decoded = reader.decode().map_err(|e| e.to_string())?;
+    let decoded = if kind == image::ImageFormat::Avif {
+        image::DynamicImage::ImageRgba8(crate::raster_decode::decode_avif(
+            &bytes,
+            crate::raster_decode::MAX_PIXELS,
+            Some(path),
+        )?)
+    } else {
+        let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), kind);
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(8192);
+        limits.max_image_height = Some(8192);
+        limits.max_alloc = Some(256 * 1024 * 1024);
+        reader.limits(limits);
+        reader
+            .into_decoder()
+            .and_then(crate::raster_decode::decode_upright)
+            .map_err(|e| e.to_string())?
+            .upright()
+    };
     let display = if decoded.width().max(decoded.height()) > 2048 {
         decoded.thumbnail(2048, 2048)
     } else {

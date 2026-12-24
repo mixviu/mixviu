@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! IMAP4rev2 command, MIME, storage atomicity and compatibility wire tests.
 //!
@@ -1857,7 +1857,10 @@ async fn binary_append_bounds_reparsed_message_nesting() -> Result<()> {
     wire.extend_from_slice(b"\r\n");
     let response = exchange(&mut r, &mut w, "a", &wire).await?;
     let response = String::from_utf8_lossy(&response);
-    assert!(response.contains("a NO [UNKNOWN-CTE]"), "{response}");
+    assert!(
+        response.contains("a NO [LIMIT] MIME parser limit"),
+        "{response}"
+    );
     assert!(command(&mut r, &mut w, "n", "NOOP").await?.contains("n OK"));
     let total: u64 = ms
         .list_mailboxes(1)?

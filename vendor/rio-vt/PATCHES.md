@@ -1,5 +1,12 @@
 # Rio VT local patch
 
+OSC 133 prompt-cell provenance: A/P set `StyleFlags::PROMPT`; B/C/D clear it.
+SGR reset preserves this protocol flag independently of visual attributes.
+The existing interned cell styles carry it through scroll and reflow; Term
+uses it only for default-foreground text. Explicit SGR/OSC colours win.
+Coverage: Viu `prompt_role_is_live_and_explicit_ansi_wins` feeds the real parser.
+Retain this extension until upstream offers equivalent cell provenance.
+
 Source: `raphamorim/rio` at
 `932c1a7d9e07b4db5924f7a0dd689e823c3a1442`, `rio-vt/` only, MIT.
 The root licence is included. Per-file source hashes and Git blobs are in

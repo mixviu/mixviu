@@ -1,0 +1,22 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+$received = false
+$connected = 0
+on promotion.verify $received = true end
+on bus.connected $connected = $connected + 1 end
+fn reconnect_nested()
+  subscribe("promotion.verify")
+  bus_reconnect()
+  subscribe("promotion.verify")
+end
+fn lifecycle_checks()
+  $local = {sentinel:42}
+  reconnect_nested()
+  publish("promotion.verify", "{}")
+  $deadline = monotonic() + 2
+  while not $received and monotonic() < $deadline sleep(0.01) end
+  if not $received or $local.sentinel != 42 then raise("TEST", "nested reconnect did not dispatch") end
+end
+lifecycle_checks()
+print("PASS nested subscribe/reconnect first dispatch")
+exit(0)

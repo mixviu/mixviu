@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Modal dialogs (chrome specification §3.13, §3.21).
 //!
 //! To AccessKit a dialog is one node of role Dialog, modal, labelled with
 //! its title, with the title, body and buttons inside it.
 //!
-//! A dialog is the popup frame (`card`, a 1 pt `card_border`, `radius`, a
-//! 6 pt margin and the popup shadow), 380 to 440 pt wide by default, over
-//! an undimmed window: images behind it keep their true contrast, and a
-//! click outside does nothing. Top to bottom: the title in Inter SemiBold
-//! 15 (not selectable); 4 pt, a full-width `separator` hairline and 8 pt;
-//! the body; the button row at the right edge.
+//! A modal uses scheme chrome for its flat title strip, card for its
+//! body and the scheme scrim behind it. Its close button acts like Escape.
+//! The body and right-aligned actions share the same horizontal inset.
 //!
 //! It opens centred, then keeps its top-left where it is, so a body that
 //! grows extends down and right; dragging the title row moves it, kept on
@@ -18,14 +15,14 @@
 //! open); Enter runs the default button while no widget had keyboard focus
 //! when the frame began (a focused button or field takes Enter itself).
 //!
-//! **Button order.** Buttons are given in the Windows and Linux order, the
-//! default first ("OK, Cancel, Apply"; "Yes, No, Cancel"). On macOS the
-//! default goes last with Cancel beside it and the alternates further left.
-//! Either way they are laid out left to right, so Tab follows reading order.
+//! **Button order.** Windows puts the default first. Linux and macOS put it
+//! last, with Cancel beside it and the alternates further left. Buttons are
+//! laid out left to right, so Tab follows reading order.
 
-use crate::bars;
-use crate::button::PushButton;
+use crate::button::{PushButton, paint_icon};
 use crate::chrome::Chrome;
+use crate::icons::Icon;
+use crate::tooltip::TooltipResponse;
 use egui::{
     Align2, Area, Color32, Context, Id, Key, Label, Modal, Modifiers, Order, Pos2, Rangef,
     RichText, Sense, Ui, UiKind, Vec2, os::OperatingSystem,
@@ -48,6 +45,10 @@ pub struct Choice {
     pub label: String,
     pub role: Role,
     pub enabled: bool,
+    /// Destructive choices are never activated by Enter.
+    pub destructive: bool,
+    /// Explanation offered by a disabled choice.
+    pub disabled_reason: Option<String>,
 }
 
 impl Choice {
@@ -56,6 +57,8 @@ impl Choice {
             label: label.into(),
             role,
             enabled: true,
+            destructive: false,
+            disabled_reason: None,
         }
     }
 
@@ -63,20 +66,73 @@ impl Choice {
         self.enabled = enabled;
         self
     }
+
+    pub fn destructive(mut self, destructive: bool) -> Self {
+        self.destructive = destructive;
+        self
+    }
+
+    pub fn disabled_reason(mut self, reason: Option<String>) -> Self {
+        self.disabled_reason = reason;
+        self
+    }
+
+    fn button(&self) -> PushButton {
+        match self.role {
+            Role::Default => PushButton::primary(&self.label),
+            Role::Cancel | Role::Other => PushButton::secondary(&self.label),
+        }
+    }
+
+    /// Draw a choice outside the standard footer, with identical activation
+    /// and refusal semantics (for example in a scrolling command list).
+    pub fn show(&self, ui: &mut Ui, min_width: f32) -> egui::Response {
+        self.show_button(ui, self.button().min_width(min_width))
+    }
+
+    fn show_button(&self, ui: &mut Ui, button: PushButton) -> egui::Response {
+        // Native button activation may consume Enter while drawing, so keep
+        // its presence before the button processes keyboard input.
+        let enter = self.destructive && ui.input(|i| i.key_pressed(Key::Enter));
+        let response = ui.add_enabled(self.enabled, button);
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(response.id.with("destructive-enter"), enter));
+        if let Some(reason) = &self.disabled_reason {
+            ui.ctx()
+                .accesskit_node_builder(response.id, |node| node.set_description(reason.clone()));
+            response.with_disabled_tooltip(reason)
+        } else {
+            response
+        }
+    }
+
+    pub fn activated(&self, ui: &Ui, response: &egui::Response) -> bool {
+        response.clicked()
+            && !(self.destructive
+                && ui
+                    .ctx()
+                    .data(|d| d.get_temp::<bool>(response.id.with("destructive-enter")))
+                    .unwrap_or(false))
+    }
 }
 
-/// `choices` in the order the platform lays them out, as indices into
-/// `choices` (given in the Windows and Linux order).
+/// Choice indices in the platform's reading order.
+// Adapted from craft-libs crates/ui-panels/src/sections/footer.rs @60f7753d93f0093503759d4dd3900073106fa601
+// Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
 pub fn order(choices: &[Choice], os: OperatingSystem) -> Vec<usize> {
-    let all = 0..choices.len();
-    if os != OperatingSystem::Mac {
-        return all.collect();
-    }
-    let of = |role: Role| all.clone().filter(move |&i| choices[i].role == role);
-    of(Role::Other)
-        .chain(of(Role::Cancel))
-        .chain(of(Role::Default))
-        .collect()
+    let windows = os == OperatingSystem::Windows;
+    let mut indices: Vec<_> = (0..choices.len()).collect();
+    indices.sort_by_key(|&i| {
+        let choice = &choices[i];
+        match (windows, choice.role, choice.destructive) {
+            (true, Role::Default, _) | (false, Role::Other, false) => 0,
+            (false, Role::Default, _) => 3,
+            (_, _, true) => 1,
+            (_, Role::Cancel, false) => 2,
+            (true, Role::Other, false) => 3,
+        }
+    });
+    indices
 }
 
 /// What happened in a dialog this frame.
@@ -91,6 +147,8 @@ pub struct DialogResponse<R> {
     pub rect: egui::Rect,
     /// Native button rectangles, keyed by the supplied choice index.
     pub buttons: Vec<(usize, egui::Rect)>,
+    /// Native focus targets, in supplied choice order.
+    pub button_ids: Vec<(usize, Id)>,
 }
 
 /// Where a dialog sits: unplaced until it has been shown centred once.
@@ -98,6 +156,7 @@ pub struct DialogResponse<R> {
 struct Placement {
     at: Option<Pos2>,
     shown: bool,
+    opened_at: Option<std::time::Instant>,
 }
 
 /// A modal dialog.
@@ -111,6 +170,7 @@ pub struct Dialog {
     resize: Option<(Vec2, Vec2)>,
     choices: Vec<Choice>,
     enabled: bool,
+    quick_entrance: bool,
 }
 
 impl Dialog {
@@ -122,6 +182,7 @@ impl Dialog {
             resize: None,
             choices: Vec::new(),
             enabled: true,
+            quick_entrance: false,
         }
     }
 
@@ -150,21 +211,54 @@ impl Dialog {
         self
     }
 
+    /// Use the short entrance timing shared with menus.
+    pub fn quick_entrance(mut self, quick: bool) -> Self {
+        self.quick_entrance = quick;
+        self
+    }
+
     /// Forget where the dialog was, so it opens centred next time.
     pub fn reset(ctx: &Context, id: impl Into<Id>) {
         ctx.data_mut(|d| d.remove::<Placement>(id.into()));
     }
 
     pub fn show<R>(self, ctx: &Context, body: impl FnOnce(&mut Ui) -> R) -> DialogResponse<R> {
+        self.show_with_choices(ctx, |ui, _| body(ui))
+    }
+
+    /// The body may update choice validity after editing a local draft and
+    /// before the footer is drawn in this same pass.
+    pub fn show_with_choices<R>(
+        self,
+        ctx: &Context,
+        body: impl FnOnce(&mut Ui, &mut [Choice]) -> R,
+    ) -> DialogResponse<R> {
         let Self {
             id,
             title,
             width,
             resize,
-            choices,
+            mut choices,
             enabled,
+            quick_entrance,
         } = self;
-        let tokens = Chrome::of(ctx).style;
+        let chrome = Chrome::of(ctx);
+        let tokens = &chrome.style;
+        let pad = tokens.space_md as i8;
+        let scale = crate::ui_scale::of(ctx);
+        let frame = egui::Frame::popup(&ctx.global_style())
+            .inner_margin(egui::Margin {
+                left: pad,
+                right: pad,
+                top: 0,
+                bottom: pad,
+            })
+            .fill(chrome.palette.card)
+            .stroke(egui::Stroke::new(
+                tokens.hairline_width as f32,
+                chrome.palette.card_border,
+            ))
+            .corner_radius(tokens.radius_xs);
         let mut width = width.unwrap_or(Rangef {
             min: tokens.dialog_min_width as f32,
             max: tokens.dialog_max_width as f32,
@@ -181,29 +275,49 @@ impl Dialog {
             .kind(UiKind::Modal)
             .sense(Sense::hover())
             .order(Order::Foreground)
+            .fade_in(!quick_entrance)
             .interactable(true);
         area = match place.at {
             Some(at) => area.fixed_pos(at),
             None => area.anchor(
                 Align2::CENTER_CENTER,
-                Vec2::new(
-                    0.0,
-                    crate::chrome::Chrome::of(ctx).style.dialog_centre_drop as f32,
-                ),
+                Vec2::new(0.0, tokens.dialog_centre_drop as f32),
             ),
         };
         let os = ctx.os();
         // Read before the body draws: a text or value field gives up focus
         // on Enter without consuming it, so after the body nothing looks
         // focused and the key would run the default button too.
-        let focused_before = ctx.memory(|m| m.focused()).is_some();
+        let focused_before = ctx.memory(|m| m.focused());
         let mut chosen = None;
         let mut buttons = Vec::new();
+        let mut button_ids = Vec::new();
         let mut title_drag = Vec2::ZERO;
+        let mut close_clicked = false;
+        // Measure the short entrance in wall time. After a slow frame or a
+        // pause between paints, the next frame draws at the current opacity.
+        let duration =
+            f64::from(ctx.global_style().animation_time).min(motion::scene::MENU_DURATION_S);
+        let opacity = if quick_entrance && duration > 0.0 {
+            let opened_at = place.opened_at.get_or_insert_with(std::time::Instant::now);
+            let progress = (opened_at.elapsed().as_secs_f64() / duration).min(1.0) as f32;
+            if progress < 1.0 {
+                ctx.request_repaint();
+            }
+            egui::emath::easing::quadratic_out(progress)
+        } else {
+            1.0
+        };
         let modal = Modal::new(id)
             .area(area)
-            .backdrop_color(Color32::TRANSPARENT)
+            .frame(frame.multiply_with_opacity(opacity))
+            .backdrop_color(if enabled {
+                chrome.palette.scrim.gamma_multiply(opacity)
+            } else {
+                Color32::TRANSPARENT
+            })
             .show(ctx, |ui| {
+                ui.multiply_opacity(opacity);
                 if !enabled {
                     ui.disable();
                 }
@@ -212,43 +326,40 @@ impl Dialog {
                     ui.set_min_width(width.min);
                     ui.set_max_width(width.max);
                 }
-                let font = crate::fonts::bound(
-                    ui.ctx(),
-                    crate::fonts::heading(
-                        crate::chrome::Chrome::of(ctx).style.dialog_title_size as f32,
-                    ),
+                // The title spans the measured body, including a resized chooser.
+                let title_font = crate::fonts::bound(
+                    ctx,
+                    crate::fonts::heading(tokens.dialog_title_size as f32),
                 );
-                let ink = Chrome::of(ui.ctx()).palette.text;
-                let title = ui
-                    .add(Label::new(RichText::new(&title).font(font).color(ink)).selectable(false));
-                let row =
-                    egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), title.rect.y_range());
-                title_drag = ui
-                    .interact(row, id.with("title"), Sense::drag())
-                    .drag_delta();
-                // 4 pt beyond the item spacing (measured: the rule sits 11.5 pt
-                // under the title's glyphs); 8 pt exactly below it.
-                ui.add_space(crate::chrome::Chrome::of(ctx).style.dialog_above_rule as f32);
-                bars::hairline(ui);
-                ui.add_space(
-                    crate::chrome::Chrome::of(ctx).style.dialog_below_rule as f32
-                        - ui.spacing().item_spacing.y,
-                );
-                // Reserve the title, rules, buttons and modal margins before
+                // The installed token already includes accessibility and interface scaling.
+                let line_height = ui.fonts_mut(|fonts| fonts.row_height(&title_font));
+                let title_height = (design::family::style::DIALOG_TITLE_HEIGHT
+                    * scale.density as f32)
+                    .max(line_height + f32::from(pad));
+                let (_, title_slot) = ui.allocate_space(egui::vec2(0.0, title_height));
+                let region_gap = (tokens.space_md + tokens.space_sm) as f32;
+                ui.add_space(region_gap - ui.spacing().item_spacing.y);
+                // Reserve the title, wrapped footer and modal margins before
                 // sizing the body. A small viewport must clamp both bounds:
                 // egui::Resize cannot accept a minimum above its maximum.
                 let body_max = if compact {
-                    let footer =
-                        tokens.dialog_above_buttons as f32 + Chrome::of(ctx).metrics.push_height;
-                    let header = title.rect.height()
-                        + tokens.dialog_above_rule as f32
-                        + tokens.dialog_below_rule as f32;
-                    (ctx.content_rect().size() - egui::vec2(32.0, header + footer + 48.0))
-                        .max(Vec2::ZERO)
+                    let footer = if choices.is_empty() {
+                        0.0
+                    } else {
+                        region_gap + Footer::measure(ui, &choices).height()
+                    };
+                    let vertical = title_height + region_gap + footer + f32::from(pad);
+                    (ctx.content_rect().size() - egui::vec2(32.0, vertical + 32.0)).max(Vec2::ZERO)
                 } else {
                     Vec2::INFINITY
                 };
                 let body = |ui: &mut Ui| {
+                    let mut font = egui::TextStyle::Body.resolve(ui.style());
+                    font.size = design::family::style::DIALOG_BODY_SIZE * scale.text_scale as f32;
+                    ui.style_mut()
+                        .text_styles
+                        .insert(egui::TextStyle::Body, font);
+                    ui.spacing_mut().item_spacing.y = tokens.space_sm as f32;
                     if compact {
                         egui::ScrollArea::both()
                             .id_salt(id.with("compact-body"))
@@ -258,11 +369,11 @@ impl Dialog {
                             .auto_shrink(resize.is_none())
                             .show(ui, |ui| {
                                 ui.set_max_size(body_max);
-                                body(ui)
+                                body(ui, &mut choices)
                             })
                             .inner
                     } else {
-                        body(ui)
+                        body(ui, &mut choices)
                     }
                 };
                 let inner = match resize {
@@ -282,9 +393,14 @@ impl Dialog {
                     None => body(ui),
                 };
                 if !choices.is_empty() {
-                    ui.add_space(crate::chrome::Chrome::of(ctx).style.dialog_above_buttons as f32);
-                    chosen = button_row(ui, &choices, os, &mut buttons);
+                    ui.add_space(region_gap - ui.spacing().item_spacing.y);
+                    chosen = button_row(ui, &choices, os, &mut buttons, &mut button_ids);
                 }
+                let row = egui::Rect::from_min_max(
+                    egui::pos2(ui.min_rect().left() - f32::from(pad), title_slot.top()),
+                    egui::pos2(ui.min_rect().right() + f32::from(pad), title_slot.bottom()),
+                );
+                (title_drag, close_clicked) = title_strip(ui, id, row, &title, title_font, &chrome);
                 inner
             });
         let rect = modal.response.rect;
@@ -298,12 +414,29 @@ impl Dialog {
         ctx.data_mut(|d| d.insert_temp(id, place));
 
         let mut dismissed = false;
-        if enabled && chosen.is_none() && modal.is_top_modal && !modal.any_popup_open {
-            let find = |role: Role| choices.iter().position(|c| c.role == role && c.enabled);
-            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        if enabled && modal.is_top_modal && !modal.any_popup_open {
+            let find = |role: Role| {
+                choices.iter().position(|c| {
+                    c.role == role && c.enabled && (role != Role::Default || !c.destructive)
+                })
+            };
+            // egui can report a focused click without consuming the key.
+            // Consume the title action before considering the footer default.
+            let close_key = focused_before == Some(id.with("close"))
+                && ctx.input_mut(|i| {
+                    let enter = i.consume_key(Modifiers::NONE, Key::Enter);
+                    let space = i.consume_key(Modifiers::NONE, Key::Space);
+                    enter || space
+                });
+            if close_clicked
+                || close_key
+                || (chosen.is_none()
+                    && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)))
+            {
                 chosen = find(Role::Cancel);
                 dismissed = chosen.is_none();
-            } else if !focused_before
+            } else if chosen.is_none()
+                && focused_before.is_none()
                 && ctx.memory(|m| m.focused().is_none())
                 && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
             {
@@ -316,58 +449,156 @@ impl Dialog {
             dismissed,
             rect,
             buttons,
+            button_ids,
         }
     }
 }
 
-/// The button row, right-aligned and laid out left to right.
+// Adapted from craft-libs crates/ui-panels/src/dialog/frame.rs @60f7753d93f0093503759d4dd3900073106fa601
+// Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
+fn title_strip(
+    ui: &mut Ui,
+    id: Id,
+    row: egui::Rect,
+    title: &str,
+    font: egui::FontId,
+    chrome: &Chrome,
+) -> (Vec2, bool) {
+    let p = &chrome.palette;
+    let edge = chrome.style.hairline_width as u8;
+    let radius = chrome.style.radius_xs.saturating_sub(edge);
+    let corners = egui::CornerRadius {
+        nw: radius,
+        ne: radius,
+        sw: 0,
+        se: 0,
+    };
+    ui.painter().rect_filled(row, corners, p.chrome);
+    let close_rect = egui::Rect::from_min_max(
+        egui::pos2((row.right() - row.height()).max(row.left()), row.top()),
+        row.right_bottom(),
+    );
+    let drag_rect = egui::Rect::from_min_max(row.min, close_rect.left_bottom());
+    let drag = ui.interact(drag_rect, id.with("title"), Sense::DRAG);
+    let close = ui.interact(close_rect, id.with("close"), Sense::click());
+    let label = crate::strings::own("window-close");
+    close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));
+
+    let inset = (chrome.style.space_md as f32).min(drag_rect.width() / 2.0);
+    let mut heading = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(drag_rect.shrink2(egui::vec2(inset, 0.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    heading.add(
+        Label::new(RichText::new(title).font(font).color(p.text))
+            .truncate()
+            .selectable(false),
+    );
+
+    let ink = if close.hovered() || close.is_pointer_button_down_on() {
+        ui.painter().rect_filled(
+            close_rect,
+            egui::CornerRadius {
+                ne: radius,
+                ..egui::CornerRadius::ZERO
+            },
+            p.caption_close,
+        );
+        p.caption_close_text
+    } else {
+        p.icon
+    };
+    paint_icon(
+        ui,
+        Icon::X,
+        close_rect.center(),
+        chrome.metrics.caption_glyph,
+        ink,
+    );
+    if close.has_focus() && close.enabled() {
+        crate::button::focus_ring(ui, close_rect, f32::from(radius), chrome);
+    }
+    (drag.drag_delta(), close.clicked())
+}
+
+struct Footer {
+    available: f32,
+    width: f32,
+    row_height: f32,
+    gap: f32,
+    per_line: usize,
+    lines: usize,
+}
+
+impl Footer {
+    fn measure(ui: &Ui, choices: &[Choice]) -> Self {
+        use design::family::button as tokens;
+
+        let density = crate::button::density(ui.ctx());
+        let min = egui::vec2(tokens::DIALOG_MIN_WIDTH, tokens::DIALOG_HEIGHT) * density;
+        let size = choices
+            .iter()
+            .fold(min, |size, choice| size.max(choice.button().size(ui)));
+        let available = ui.available_width().max(0.0);
+        let gap = tokens::DIALOG_GAP * density;
+        let width = size.x.min(available);
+        let per_line = (((available + gap) / (width + gap)).floor() as usize).max(1);
+        Self {
+            available,
+            width,
+            row_height: size.y,
+            gap,
+            per_line,
+            lines: choices.len().div_ceil(per_line),
+        }
+    }
+
+    fn height(&self) -> f32 {
+        self.row_height * self.lines as f32 + self.gap * self.lines.saturating_sub(1) as f32
+    }
+}
+
+/// Equal-width buttons in reading order, with each line aligned to the end.
 fn button_row(
     ui: &mut Ui,
     choices: &[Choice],
     os: OperatingSystem,
     buttons: &mut Vec<(usize, egui::Rect)>,
+    button_ids: &mut Vec<(usize, Id)>,
 ) -> Option<usize> {
-    let font = crate::fonts::bound(
-        ui.ctx(),
-        crate::fonts::medium(crate::button::push_size_of(ui.ctx())),
-    );
     let ordered = order(choices, os);
-    let widths: Vec<f32> = ordered
-        .iter()
-        .map(|&i| {
-            let galley = ui.painter().layout_no_wrap(
-                choices[i].label.clone(),
-                font.clone(),
-                Color32::PLACEHOLDER,
-            );
-            (galley.size().x + Chrome::of(ui.ctx()).style.button_push_padding as f32)
-                .max(crate::chrome::Chrome::of(ui.ctx()).style.dialog_button_min as f32)
-        })
-        .collect();
-    let total = widths.iter().sum::<f32>()
-        + crate::chrome::Chrome::of(ui.ctx()).style.dialog_button_gap as f32
-            * (widths.len().saturating_sub(1)) as f32;
-    let height = Chrome::of(ui.ctx()).metrics.push_height;
-    let (_, row) = ui.allocate_space(egui::vec2(ui.available_width(), height));
-    // Placed left to right, so focus order is reading order, flush right.
-    let mut x = row.right() - total;
+    let layout = Footer::measure(ui, choices);
+    let Footer {
+        available,
+        width,
+        row_height,
+        gap,
+        per_line,
+        ..
+    } = layout;
+    let (_, footer) = ui.allocate_space(egui::vec2(available, layout.height()));
     let mut chosen = None;
-    for (&index, width) in ordered.iter().zip(&widths) {
-        let choice = &choices[index];
-        let button = match choice.role {
-            Role::Default => PushButton::primary(&choice.label),
-            Role::Cancel | Role::Other => PushButton::secondary(&choice.label),
-        };
-        let rect = egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(*width, height));
-        buttons.push((index, rect));
-        let mut cell = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        if !choice.enabled {
-            cell.disable();
+    for (row, line) in ordered.chunks(per_line).enumerate() {
+        let total = width * line.len() as f32 + gap * (line.len() - 1) as f32;
+        let mut x = footer.right() - total;
+        let y = footer.top() + row as f32 * (row_height + gap);
+        for &index in line {
+            let choice = &choices[index];
+            let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(width, row_height));
+            let mut cell = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+            let button = choice.button();
+            if button.width(&cell) > width {
+                cell.set_clip_rect(cell.clip_rect().intersect(rect));
+            }
+            let response = choice.show_button(&mut cell, button.min_width(width).max_width(width));
+            buttons.push((index, response.rect));
+            button_ids.push((index, response.id));
+            if choice.activated(&cell, &response) {
+                chosen = Some(index);
+            }
+            x += width + gap;
         }
-        if cell.add(button.min_width(*width)).clicked() {
-            chosen = Some(index);
-        }
-        x += width + crate::chrome::Chrome::of(ui.ctx()).style.dialog_button_gap as f32;
     }
     chosen
 }
@@ -393,13 +624,109 @@ mod tests {
     }
 
     #[test]
-    fn the_default_comes_first_except_on_macos() {
-        assert_eq!(order(&choices(), OperatingSystem::Nix), [0, 1, 2]);
+    fn the_default_comes_first_on_windows() {
+        assert_eq!(order(&choices(), OperatingSystem::Nix), [2, 1, 0]);
         assert_eq!(order(&choices(), OperatingSystem::Windows), [0, 1, 2]);
         assert_eq!(
             order(&choices(), OperatingSystem::Mac),
             [2, 1, 0],
             "alternates, Cancel, then the default"
         );
+    }
+
+    #[test]
+    fn a_destructive_default_still_comes_last_on_linux_and_macos() {
+        let mut choices = choices();
+        choices[0].destructive = true;
+        choices.push(Choice::new("Remove", Role::Other).destructive(true));
+        assert_eq!(order(&choices, OperatingSystem::Nix), [2, 3, 1, 0]);
+        assert_eq!(order(&choices, OperatingSystem::Mac), [2, 3, 1, 0]);
+        assert_eq!(order(&choices, OperatingSystem::Windows), [0, 3, 1, 2]);
+    }
+
+    #[test]
+    fn a_compact_dialog_reserves_every_wrapped_footer_row() {
+        let ctx = Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(160.0, 270.0));
+        for frame in 0..3 {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut choices = choices();
+                    choices.push(Choice::new("Discard", Role::Other));
+                    let dialog = Dialog::new(Id::unique("wrapped-footer"), "Confirm")
+                        .buttons(choices)
+                        .show(ui.ctx(), |ui| {
+                            for _ in 0..40 {
+                                ui.label("Body");
+                            }
+                        });
+                    if frame > 0 {
+                        assert_eq!(dialog.buttons.len(), 4);
+                        assert!(
+                            dialog
+                                .buttons
+                                .windows(2)
+                                .all(|pair| pair[0].1.bottom() < pair[1].1.top())
+                        );
+                        let bottom = dialog.buttons.last().unwrap().1.bottom();
+                        assert!(
+                            bottom <= screen.bottom(),
+                            "footer ends at {bottom} in {screen:?}"
+                        );
+                        assert!(dialog.rect.height() <= screen.height(), "{:?}", dialog.rect);
+                    }
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn footer_and_hit_targets_fit_a_dialog_narrower_than_one_button() {
+        let ctx = Context::default();
+        let mut rects = Vec::new();
+        let mut ids = Vec::new();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_max_width(42.0);
+            let left = ui.cursor().left();
+            let choices = [Choice::new("Keep everything unchanged", Role::Default)];
+            button_row(ui, &choices, OperatingSystem::Nix, &mut rects, &mut ids);
+            assert_eq!(rects[0].1.x_range(), egui::Rangef::new(left, left + 42.0));
+            assert!(ui.min_rect().right() <= left + 42.0);
+        });
+        output.textures_delta.clear();
+        assert!(output.shapes.iter().any(|shape| {
+            matches!(shape.shape, egui::Shape::Text(_))
+                && shape.clip_rect.x_range() == rects[0].1.x_range()
+        }));
+    }
+
+    #[test]
+    fn narrow_footers_keep_equal_buttons_in_reading_order() {
+        use design::family::button as tokens;
+
+        let ctx = Context::default();
+        let mut rects = Vec::new();
+        let mut ids = Vec::new();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_max_width(180.0);
+            button_row(ui, &choices(), OperatingSystem::Nix, &mut rects, &mut ids);
+        });
+        output.textures_delta.clear();
+        assert_eq!(
+            rects.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
+            [2, 1, 0]
+        );
+        let [(_, other), (_, cancel), (_, default)] = rects.as_slice() else {
+            panic!("expected three button rectangles");
+        };
+        assert_eq!(other.width(), tokens::DIALOG_MIN_WIDTH);
+        assert_eq!(other.size(), default.size());
+        assert_eq!(cancel.right(), default.right());
+        assert_eq!(default.top() - cancel.bottom(), tokens::DIALOG_GAP);
     }
 }

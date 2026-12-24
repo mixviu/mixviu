@@ -6,6 +6,7 @@ $instrumented=$original
 if contains($original,"const PROFILE_PUBLICATIONS: bool = false;") then
   $instrumented=replace_must($original,"const PROFILE_PUBLICATIONS: bool = false;","const PROFILE_PUBLICATIONS: bool = true;")
 end
+try
 if $instrumented!=$original then write_file($path,$instrumented) end
 for $sample=1 to 20
   print("WORKSHOP_SAMPLE_BEGIN "..$sample)
@@ -16,5 +17,7 @@ for $sample=1 to 20
   if not $result.ok then $failed=$failed+1 end
 end
 print("WORKSHOP_SAMPLE_FAILURES "..$failed.."/20")
-if $instrumented!=$original then write_file($path,$original) end
+finally
+  if $instrumented!=$original then write_file($path,$original) end
+end
 if $failed>0 then exit(1) end

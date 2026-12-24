@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! IMAP4rev2 and IMAP4rev1 over implicit TLS. Session negotiation controls
 //! UTF-8 mailbox encoding and response forms. Command framing supports bounded

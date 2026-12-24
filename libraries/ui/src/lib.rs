@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The compositor's own UI: egui programs drawn by viud itself (capture
 //! overlays and dialogs, notifications, the frame-rate overlay, the shell).
 //!

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Header parsing and authentication-result provenance for mail delivery.
 
@@ -14,13 +14,10 @@ use maild_auth::Domain;
 /// job — `[[dkim.domain]]` rejects non-ASCII rows up front, so a
 /// U-label here will simply fail to match any configured signer).
 ///
-/// `mail_parser::MessageParser::default()` is already used elsewhere
-/// in the crate (`jmap/submission.rs`, `jmap/email.rs`) — no new
-/// workspace dep. `Address::Group` (RFC 5322 §3.4) is rare in
-/// outbound mail but cheap to handle: first addr-spec across all
+/// For `Address::Group` (RFC 5322 §3.4), the first addr-spec across all
 /// groups wins.
 pub fn from_header_domain(raw: &[u8]) -> Option<Domain> {
-    let parsed = mail_parser::MessageParser::default().parse(raw)?;
+    let parsed = mail_parser::MessageParser::default().parse_headers(raw)?;
     // `Message::from()` resolves via `Vec<Header>::header_value`,
     // which scans headers in reverse and returns the LAST `From:` —
     // an attacker who can stuff a second `From:` header into the

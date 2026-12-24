@@ -1,0 +1,20 @@
+[
+  {old: "dev.mix.ced", current: "mix.ced"},
+  {old: "mixviu.calc", current: "mix.calc"},
+  {old: "mixviu.viewer", current: "mix.viewer"},
+  {old: "mixviu.dopus-mix", current: "mix.dopus"},
+  {old: "dev.mixos.ced", current: "mix.ced"},
+  {old: "mixviu.ced", current: "mix.ced"},
+  {old: "dev.mixos.term", current: "mix.term"},
+  {old: "mixviu.term", current: "mix.term"},
+  {old: "mixviu.term-mix", current: "mix.term"},
+  {old: "dev.mixos.prefs", current: "mix.prefs"},
+  {old: "dev.mixos.deck", current: "mix.deck"},
+  {old: "mixviu.deck", current: "mix.deck"},
+  {old: "dev.mixos.bustap", current: "mix.bustap"},
+  {old: "mixviu.bustap", current: "mix.bustap"},
+  {old: "dev.mixos.gallery", current: "mix.gallery"},
+  {old: "mixviu.gallery", current: "mix.gallery"},
+  {old: "mixviu.gallery-mix", current: "mix.gallery"},
+  {old: "dev.mixos.email.compose-2", current: "mix.email.compose-2"}
+]

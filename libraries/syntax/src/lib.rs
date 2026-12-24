@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Syntax highlighting for MixViu text editors: msedit's `lsh` — a small
 //! compiler from `definitions/*.lsh` to bytecode plus a line-oriented runtime
 //! — vendored from microsoft/edit@826b4c0 (MIT; `vendor/README.md`), with a
@@ -15,7 +15,7 @@
 //!   (1024, pinned in every profile — upstream used 16 under
 //!   `debug_assertions`) so random seeks cost at most one interval.
 //! - **Line numbers are 1-based** everywhere in this API, like
-//!   `mixos-edit-core` and the `edit` wire.
+//!   `mix-edit-core` and the `edit` wire.
 //! - No mutable statics anywhere in this crate or its vendored dependencies.
 
 pub mod cache;
@@ -54,7 +54,7 @@ pub fn language_by_name(name: &str) -> Option<&'static Language> {
 /// patterns it does not support, so it never runs inside an editor.
 #[doc(hidden)]
 pub mod compiler {
-    use std::path::Path;
+    use std::path::PathBuf;
 
     use stdext::arena::scratch_arena;
 
@@ -63,7 +63,7 @@ pub mod compiler {
 
     const HEADER: &str = "\
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Compiled lsh definitions: bytecode, strings, charsets, the language table
 //! and file associations.
 //!
@@ -76,9 +76,26 @@ pub mod compiler {
 
 ";
 
-    /// The vendored definitions directory.
-    pub fn definitions_dir() -> &'static Path {
-        lsh::compiler::builtin_definitions_path()
+    /// This crate's directory, read at run time when cargo runs one of this
+    /// package's targets (it sets `CARGO_PKG_NAME` and `CARGO_MANIFEST_DIR`
+    /// for tests, examples and `cargo run`), else the compile-time value.
+    /// A compile-time path is wrong when the binary came from a shared
+    /// target dir built in another checkout that has since been deleted.
+    pub fn crate_dir() -> PathBuf {
+        let ours = std::env::var_os("CARGO_PKG_NAME").is_some_and(|n| n == env!("CARGO_PKG_NAME"));
+        match std::env::var_os("CARGO_MANIFEST_DIR") {
+            Some(dir) if ours => PathBuf::from(dir),
+            _ => PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+        }
+    }
+
+    /// The vendored definitions directory, found from [`crate_dir`] so it
+    /// follows the checkout being tested. lsh's own
+    /// `builtin_definitions_path()` is compile-time and is deliberately not a
+    /// fallback: it could read another tree's definitions while the committed
+    /// file came from this one. A missing directory fails naming this path.
+    pub fn definitions_dir() -> PathBuf {
+        crate_dir().join("../../vendor/msedit/lsh/definitions")
     }
 
     /// The full text of `src/defs.rs`, deterministic for a given definitions
@@ -87,7 +104,7 @@ pub mod compiler {
         let scratch = scratch_arena(None);
         let mut generator = lsh::compiler::Generator::new(&scratch);
         generator
-            .read_directory(definitions_dir())
+            .read_directory(&definitions_dir())
             .map_err(|e| e.to_string())?;
         let raw = generator.generate_rust().map_err(|e| e.to_string())?;
         shape(&raw)
@@ -118,7 +135,7 @@ pub mod compiler {
 /// A text store the highlighter can read from: returns the contiguous bytes
 /// starting at `offset` up to some chunk boundary (empty at/after the end).
 /// A line may span several chunks; the highlighter assembles it. Unlike
-/// `mixos-edit-core`'s measurement adapter, chunks may split grapheme
+/// `mix-edit-core`'s measurement adapter, chunks may split grapheme
 /// clusters — lsh works on bytes.
 pub trait LineSource {
     fn read_forward(&self, offset: usize) -> &[u8];

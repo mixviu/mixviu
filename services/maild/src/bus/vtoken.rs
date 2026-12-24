@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Opaque token management for every Bus caller. Plaintext tokens are returned
 //! once at mint time; browse responses contain only stored metadata and HMACs.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `comp.motion.run`: one tick of a motion. The timing lives in the `motion`
 //! crate; this module moves the agent pointer or the window to where the
 //! motion is, and reports whether it has arrived. The engine

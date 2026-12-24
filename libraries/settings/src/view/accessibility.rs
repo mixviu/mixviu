@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `accessibility.*`, with `reduced_motion` and `text_scale` (moved from
 //! `ui.*`, ruling 4).
 use super::{Reader, View};

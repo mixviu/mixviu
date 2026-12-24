@@ -65,13 +65,19 @@ fn black_vfl_still_black_decoded_frame_hashes() {
         "RENDER_WEBM_SHA256 {}",
         String::from_utf8_lossy(&hash.stdout)
     );
-    assert_eq!(
-        String::from_utf8_lossy(&hash.stdout)
-            .split_whitespace()
-            .next(),
-        Some("a8e1a7067438aef5fbd4b2e10a23aa653ba924f3ac61e5e8ac3f7a930f610381")
-    );
+    // The WebM digest includes lossy video and audio encoder output. The
+    // decoded-frame relationships below are this fixture's portable oracle.
     assert_eq!(receipt["frames_out"], 120);
+    let probe = Command::new(env!("CARGO_BIN_EXE_av"))
+        .arg("probe")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(probe.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&probe.stdout).unwrap()["chapters"],
+        json!([])
+    );
     assert_eq!(receipt["stages"]["video"]["codec_passes_per_chunk"], 1);
     assert_eq!(
         receipt["stages"]["video"]["codec_attempts"],
@@ -138,8 +144,8 @@ fn black_vfl_still_black_decoded_frame_hashes() {
 }
 #[test]
 fn repeats_chunks_scaled_fade_and_gap() {
-    let root = std::env::temp_dir().join(format!("av-render-{}", std::process::id()));
-    fs::create_dir(&root).unwrap();
+    let temp = tempfile::TempDir::new().expect("create temporary test directory");
+    let root = temp.path();
     for (name, size, colour) in [
         ("a.vfl", 32, [10, 80, 180, 255]),
         ("b.vfl", 16, [180, 90, 10, 255]),
@@ -183,9 +189,17 @@ fn repeats_chunks_scaled_fade_and_gap() {
         media_audio::WavFormat::Float32,
     )
     .unwrap();
-    let t = json!({"version":1,"duration_s":4,"video":{"width":32,"height":32,"fps":30,"segments":[{"path":"a.vfl","from_slot":0,"to_slot":60,"at_s":0},{"path":"b.vfl","from_slot":0,"to_slot":30,"at_s":1.5}],"crossfades":[{"at_s":1.5,"duration_s":0.5}]},"audio":{"sample_rate":48000,"channels":2,"sources":[{"path":"tone.wav","at_s":0}],"master":{"integrated_lufs":-14,"true_peak_dbtp":-1}},"encode":{"speed":10,"qp":100,"tile_cols":1,"tile_rows":1,"threads":1,"chunks":2,"keyint_s":1}});
+    let mut t = json!({"version":1,"duration_s":4,"video":{"width":32,"height":32,"fps":30,"segments":[{"path":"a.vfl","from_slot":0,"to_slot":60,"at_s":0},{"path":"b.vfl","from_slot":0,"to_slot":30,"at_s":1.5}],"crossfades":[{"at_s":1.5,"duration_s":0.5}]},"audio":{"sample_rate":48000,"channels":2,"sources":[{"path":"tone.wav","at_s":0}],"master":{"integrated_lufs":-14,"true_peak_dbtp":-1}},"encode":{"speed":10,"qp":100,"tile_cols":1,"tile_rows":1,"threads":1,"chunks":2,"keyint_s":1}});
+    t["chapters"] =
+        json!([{"t":0.0,"title":"Intro"},{"t":1.5,"title":"Proxmox — HA"},{"t":3.0,"title":"End"}]);
     for (pointer, value, name) in [
         ("/version", json!(2), "version"),
+        ("/chapters/0/t", json!(0.1), "first t must be 0"),
+        ("/chapters/1/t", json!(0.0), "strictly ascending"),
+        ("/chapters/2/t", json!(1.0), "strictly ascending"),
+        ("/chapters/2/t", json!(4.0), "less than duration_s"),
+        ("/chapters/2/t", json!(5.0), "less than duration_s"),
+        ("/chapters/1/title", json!(" \t "), "non-empty after trim"),
         ("/duration_s", json!(0), "duration_s"),
         ("/video/fps", json!(25), "fps"),
         ("/video/width", json!(0), "dimensions"),
@@ -281,6 +295,7 @@ fn repeats_chunks_scaled_fade_and_gap() {
     let probe: Value = serde_json::from_slice(&probe.stdout).unwrap();
     assert_eq!(probe["frames"], 120);
     assert_eq!(probe["duration"], 4.0);
+    assert_eq!(probe["chapters"], t["chapters"]);
     let decoded = Command::new(env!("CARGO_BIN_EXE_av"))
         .arg("decode")
         .arg(root.join("out.webm"))
@@ -385,5 +400,73 @@ fn repeats_chunks_scaled_fade_and_gap() {
     let refused = invoke().stdout(full()).stderr(full()).status().unwrap();
     assert_eq!(refused.code(), Some(3));
     assert!(!root.join("next.webm").exists());
-    fs::remove_dir_all(root).unwrap();
+}
+
+/// A frame folder is one inter-coded segment: 60 moving PNGs give one
+/// keyframe, where the same files as 60 stills start a keyframe each.
+#[test]
+fn frame_sequence_is_inter_coded_unlike_stills() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("seq")).unwrap();
+    for k in 0..60u32 {
+        let mut e = png::Encoder::new(
+            fs::File::create(root.path().join(format!("seq/f_{k:05}.png"))).unwrap(),
+            64,
+            64,
+        );
+        e.set_color(png::ColorType::Rgb);
+        // A soft gradient sliding one pixel a frame.
+        let pixels: Vec<u8> = (0..64u32 * 64)
+            .flat_map(|i| {
+                let x = (i % 64 + k) as u8;
+                [x.wrapping_mul(4), 90, 255 - x.wrapping_mul(2)]
+            })
+            .collect();
+        e.write_header().unwrap().write_image_data(&pixels).unwrap();
+    }
+    media_audio::Audio::new(
+        48000,
+        1,
+        (0..96000)
+            .map(|n| 0.1 * (n as f64 * 440.0 * std::f64::consts::TAU / 48000.0).sin())
+            .collect(),
+    )
+    .unwrap()
+    .write_wav(
+        fs::File::create(root.path().join("tone.wav")).unwrap(),
+        media_audio::WavFormat::Float32,
+    )
+    .unwrap();
+    let render = |name: &str, segments: Value| -> Value {
+        let t = json!({"version":1,"duration_s":2,"video":{"width":64,"height":64,"fps":30,
+            "segments":segments,"crossfades":[]},
+            "audio":{"sample_rate":48000,"channels":2,"sources":[{"path":"tone.wav","at_s":0}],"master":{"integrated_lufs":-14,"true_peak_dbtp":-1}},
+            "encode":{"speed":10,"qp":100,"tile_cols":1,"tile_rows":1,"threads":1,"chunks":1,"keyint_s":60}});
+        let timeline = root.path().join(format!("{name}.json"));
+        fs::write(&timeline, serde_json::to_vec(&t).unwrap()).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_av"))
+            .arg("render")
+            .arg(&timeline)
+            .arg("--out")
+            .arg(root.path().join(format!("{name}.webm")))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let seq = render("seq", json!([{"frames":"seq","at_s":0,"duration_s":2}]));
+    let stills: Vec<Value> = (0..60)
+        .map(|k| json!({"still":format!("seq/f_{k:05}.png"),"at_s":k as f64 / 30.0,"duration_s":1.0 / 30.0}))
+        .collect();
+    let stills = render("stills", Value::Array(stills));
+    println!("FRAMES_VS_STILLS seq={seq} stills={stills}");
+    assert_eq!(seq["frames_out"], 60);
+    assert_eq!(seq["frames_encoded"], 60);
+    assert_eq!(seq["keyframes"], 1);
+    assert_eq!(stills["keyframes"], 60);
+    assert!(seq["bytes"].as_u64().unwrap() < stills["bytes"].as_u64().unwrap());
 }

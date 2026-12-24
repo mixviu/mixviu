@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The standalone development binary. Installed hosts run monitord as a
 //! personality of the mixd engine.
 use std::process::ExitCode;

@@ -96,7 +96,7 @@ $manifest_path = if $opts.manifest != nil then $opts.manifest else dirname(realp
 if stat($manifest_path).size > 262144 then raise("ASSET_MANIFEST", "Manifest exceeds the native reader limit") end
 $text = read_file($manifest_path)
 $manifest = validate(load_data($manifest_path), {
-  schema: {enum: ["mixos.static-assets.v1"]},
+  schema: {enum: ["mix.static-assets.v1", "mixos.static-assets.v1"]},
   set_id: {type: "string", nonblank: true},
   fonts: {type: "map", schema: {sans: {type: "string"}, serif: {type: "string"}, mono: {type: "string"}, icons: {type: "string", required: false}, emoji: {type: "string"}}},
   font_families: {required: false, type: "map"},

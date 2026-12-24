@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! X11's side of the workspace and minimise policy.
 //!
 //! - The root `_NET_NUMBER_OF_DESKTOPS` / `_NET_CURRENT_DESKTOP` are the
@@ -85,7 +85,11 @@ pub fn sync_windows(lp: &Loop, ids: impl IntoIterator<Item = SurfaceId>) {
                 *window_id,
                 (
                     record.workspace()?.saturating_sub(1),
-                    policy::workspaces::x11_suspended(record, comp.current_workspace()),
+                    policy::workspaces::x11_suspended(
+                        &comp.registry,
+                        record,
+                        comp.current_workspace(),
+                    ),
                 ),
             ))
         })
@@ -185,6 +189,7 @@ thread_local! {
 /// configure is refused) and is not in the client list. Written only when the
 /// order changed.
 pub fn sync_stacking(lp: &mut Loop) {
+    let restack = std::mem::take(&mut lp.inner.comp.x11_restack_pending);
     if lp.state.xwayland.xwm.is_none() {
         STACKED.with(|stacked| stacked.borrow_mut().clear());
         return;
@@ -233,7 +238,8 @@ pub fn sync_stacking(lp: &mut Loop) {
             .collect()
     };
     let order: Vec<u32> = windows.iter().map(|window| window.window_id()).collect();
-    if order.is_empty() || STACKED.with(|stacked| *stacked.borrow() == order) {
+    // Pointer entry may raise an X11 window without changing the draw order.
+    if order.is_empty() || (!restack && STACKED.with(|stacked| *stacked.borrow() == order)) {
         return;
     }
     let Some(xwm) = lp.state.xwayland.xwm.as_mut() else {

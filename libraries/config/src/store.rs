@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Per-service `.conf.mix` I/O.
 //!
 //! Each service owns its own file at `~/.config/mix/<service>/<service>.conf.mix`.
@@ -13,7 +13,7 @@
 //! (`_doc/planned/2026-05-31-c11-toml-fallback-removal.md`); the
 //! conf.mix migration (C1–C11) is complete.
 //!
-//! Convention documented in `_plan/mixos-config-rebuild.md` §12 Step 2
+//! Convention documented in `_plan/mix-config-rebuild.md` §12 Step 2
 //! and `_doc/planned/2026-05-29-conf-mix-config-migration.md`.
 
 use std::path::{Path, PathBuf};
@@ -129,37 +129,37 @@ mod tests {
         }
     }
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("mix-store-test-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
+    fn temp_dir(tag: &str) -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix(&format!("mix-store-{tag}-"))
+            .tempdir()
+            .expect("create temporary test directory")
     }
 
     #[test]
     fn save_then_load_round_trips() {
-        let dir = temp_dir("roundtrip");
+        let temp = temp_dir("roundtrip");
+        let dir = temp.path();
         let want = Demo {
             name: "alpha".into(),
             port: 8080,
             tags: vec!["x".into(), "y".into()],
         };
-        save_service_in(&dir, &want, "demo").unwrap();
+        save_service_in(dir, &want, "demo").unwrap();
         assert!(dir.join("demo").join("demo.conf.mix").exists());
-        let got: Demo = load_service_in(&dir, "demo").unwrap();
+        let got: Demo = load_service_in(dir, "demo").unwrap();
         assert_eq!(got, want);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn missing_materialises_defaults_as_conf_mix() {
-        let dir = temp_dir("defaults");
-        let got: Demo = load_service_in(&dir, "demo").unwrap();
+        let temp = temp_dir("defaults");
+        let dir = temp.path();
+        let got: Demo = load_service_in(dir, "demo").unwrap();
         assert_eq!(got, Demo::default());
         // Materialised file is `.conf.mix`, not `.toml`.
         assert!(dir.join("demo").join("demo.conf.mix").exists());
         assert!(!dir.join("demo").join("demo.toml").exists());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -167,23 +167,24 @@ mod tests {
         // C11: the TOML fallback is gone. A lone legacy `demo.toml` is
         // never read — load materialises defaults as `.conf.mix` as if
         // no config existed.
-        let dir = temp_dir("legacy");
+        let temp = temp_dir("legacy");
+        let dir = temp.path();
         std::fs::write(
             dir.join("demo.toml"),
             "name = \"from-toml\"\nport = 25\ntags = [\"t1\", \"t2\"]\n",
         )
         .unwrap();
-        let got: Demo = load_service_in(&dir, "demo").unwrap();
+        let got: Demo = load_service_in(dir, "demo").unwrap();
         assert_eq!(got, Demo::default());
         assert!(dir.join("demo").join("demo.conf.mix").exists());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn conf_mix_read_when_present() {
-        let dir = temp_dir("prefer");
+        let temp = temp_dir("prefer");
+        let dir = temp.path();
         save_service_in(
-            &dir,
+            dir,
             &Demo {
                 name: "native".into(),
                 port: 1,
@@ -192,9 +193,8 @@ mod tests {
             "demo",
         )
         .unwrap();
-        let got: Demo = load_service_in(&dir, "demo").unwrap();
+        let got: Demo = load_service_in(dir, "demo").unwrap();
         assert_eq!(got.name, "native");
         assert_eq!(got.port, 1);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

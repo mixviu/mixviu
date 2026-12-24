@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Stateless AEAD-sealed session cookies for the SSR PIM (Phase 2).
 //!
 //! A `/auth/login` POST exchanges the user's password for a maild bearer
@@ -31,7 +31,7 @@
 //!   no longer being the only (all-sessions) kill switch.
 //!
 //! A surgical "revoke account X" must hit BOTH authorities — use the
-//! unified revocation script (`_bin/revoke_account.mix` in the mixos
+//! unified revocation script (`_bin/revoke_account.mix` in the mix
 //! hub), which bumps the webd epoch and revokes the maild tokens in one
 //! operation, rather than either command alone.
 //!
@@ -55,16 +55,16 @@ const NONCE_BYTES: usize = 24;
 const KEY_BYTES: usize = 32;
 
 /// Sealed session cookie name (HttpOnly — JS cannot read it).
-pub const SESSION_COOKIE: &str = "mixos_session";
+pub const SESSION_COOKIE: &str = "mix_session";
 /// Readable CSRF companion cookie (NOT HttpOnly — the double-submit
 /// value the form/header must echo).
-pub const CSRF_COOKIE: &str = "mixos_csrf";
+pub const CSRF_COOKIE: &str = "mix_csrf";
 
 /// Email-2FA pending-login cookie (HttpOnly — JS cannot read it). Carries
 /// ONLY an opaque random id keyed into webd's server-side pending-login map
 /// (P3). The map row holds the live maild bearer + the emailed code's hash;
 /// the bearer never reaches the browser until the second factor passes.
-pub const LOGIN_PENDING_COOKIE: &str = "mixos_login_pending";
+pub const LOGIN_PENDING_COOKIE: &str = "mix_login_pending";
 
 /// Session lifetime — mirrors maild's 30-day token TTL. maild is the
 /// real expiry authority; this bounds the cookie so it never long
@@ -343,6 +343,17 @@ pub fn now_secs() -> i64 {
 /// Extract a cookie value by name from a `Cookie` request header. Parses
 /// the RFC 6265 `name=value; name2=value2` list; returns the first match.
 pub fn cookie_value(headers: &axum::http::HeaderMap, name: &str) -> Option<String> {
+    let legacy = name
+        .strip_prefix("mix_")
+        .map(|tail| format!("mixos_{tail}"));
+    cookie_value_exact(headers, name).or_else(|| {
+        legacy
+            .as_deref()
+            .and_then(|old| cookie_value_exact(headers, old))
+    })
+}
+
+fn cookie_value_exact(headers: &axum::http::HeaderMap, name: &str) -> Option<String> {
     let header = headers.get(axum::http::header::COOKIE)?.to_str().ok()?;
     for pair in header.split(';') {
         let pair = pair.trim();
@@ -501,12 +512,9 @@ mod tests {
         let mut h = axum::http::HeaderMap::new();
         h.insert(
             axum::http::header::COOKIE,
-            "foo=1; mixos_session=abc.def; bar=2".parse().unwrap(),
+            "foo=1; mix_session=abc.def; bar=2".parse().unwrap(),
         );
-        assert_eq!(
-            cookie_value(&h, "mixos_session").as_deref(),
-            Some("abc.def")
-        );
+        assert_eq!(cookie_value(&h, "mix_session").as_deref(), Some("abc.def"));
         assert_eq!(cookie_value(&h, "missing"), None);
     }
 
@@ -516,5 +524,28 @@ mod tests {
         assert!(!csrf_eq("abc", "abd"));
         assert!(!csrf_eq("abc", "abcd"));
         assert!(!csrf_eq("", "x"));
+    }
+}
+
+#[cfg(test)]
+mod legacy_cookies {
+    #[test]
+    fn old_cookie_names_remain_readable() {
+        for tag in ["session", "csrf", "login_pending"] {
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert("cookie", format!("mixos_{tag}=old").parse().unwrap());
+            assert_eq!(
+                super::cookie_value(&headers, &format!("mix_{tag}")).as_deref(),
+                Some("old")
+            );
+            headers.insert(
+                "cookie",
+                format!("mixos_{tag}=old; mix_{tag}=new").parse().unwrap(),
+            );
+            assert_eq!(
+                super::cookie_value(&headers, &format!("mix_{tag}")).as_deref(),
+                Some("new")
+            );
+        }
     }
 }

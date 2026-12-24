@@ -25,7 +25,9 @@ pub fn decode(name: &str) -> Result<String, String> {
                 return Err("invalid modified UTF-7 UTF-16 length".into());
             }
             let units: Vec<u16> = bytes
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|b| u16::from_be_bytes([b[0], b[1]]))
                 .collect();
             let decoded =

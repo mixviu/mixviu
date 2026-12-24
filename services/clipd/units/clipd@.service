@@ -4,7 +4,7 @@ Description=MixViu clipboard for session %i
 # The session target chooses the broker (noded@%i or the system noded.service);
 # this unit only orders after both. Never Wants= or Requires= a broker: on a desk
 # with the system broker noded@%i is masked.
-After=noded@%i.service noded.service
+After=viud@%i.service noded@%i.service noded.service
 PartOf=session@%i.target
 
 [Service]

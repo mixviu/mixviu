@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `execute()` — the one place a child is actually spawned.
 
 //! The unified executor: self-spawn for a reliable PID, then apply the

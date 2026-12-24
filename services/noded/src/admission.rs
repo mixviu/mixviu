@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! SPEC 13 §9a D2 broker-admission — the broker-side handshake state (slice
 //! 2-c-1b). The crypto/membership gate lives in
@@ -293,7 +293,11 @@ mod tests {
         use rand::rngs::OsRng;
 
         // A provisioned d2 keypair (the seed + the pubkey in the member record).
-        let signing = SigningKey::generate(&mut OsRng);
+        let signing = {
+            let mut seed = [0u8; 32];
+            rand::RngCore::fill_bytes(&mut OsRng, &mut seed);
+            SigningKey::from_bytes(&seed)
+        };
         let seed = signing.to_bytes();
         let pubkey_b64 = B64.encode(signing.verifying_key().to_bytes());
         let member = serde_json::json!({

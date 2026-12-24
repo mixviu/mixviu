@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! End-to-end Phase 3 IMAP tests — FETCH / UID FETCH metadata atoms.
 //!
@@ -487,6 +487,62 @@ async fn fetch_envelope_returns_parsed_structure() -> Result<()> {
     );
     assert!(row.contains("\"<self@x.test>\""), "{row}");
     assert_eq!(lines[1], "a03 OK FETCH completed");
+    Ok(())
+}
+
+#[tokio::test]
+async fn fetch_headers_of_legacy_over_limit_mail() -> Result<()> {
+    let (_tmp, db, mds, ms) = make_fixture("alice@example.com", "hunter2").await?;
+    let nested = "Content-Type: message/rfc822\r\n\r\n"
+        .repeat(mail_parser::parsers::message::MAX_MIME_DEPTH);
+    let raw = format!(
+        "From: Alice <alice@example.com>\r\nSubject: Legacy\r\n{nested}\
+         Subject: Leaf\r\n\r\nBody marker\r\n"
+    );
+    insert_email(
+        &ms,
+        &mds,
+        raw.as_bytes(),
+        "Legacy",
+        Flags(0),
+        1_700_000_000_000,
+    )?;
+    let (client, _join) = spawn_session(db, ms, ImapConfig::default()).await;
+    let (mut reader, mut w) = login(client).await?;
+    w.write_all(b"a02 SELECT INBOX\r\n").await?;
+    let _ = read_until_tagged(&mut reader, "a02").await?;
+
+    w.write_all(b"a03 FETCH 1 ENVELOPE\r\n").await?;
+    let lines = read_until_tagged(&mut reader, "a03").await?;
+    assert!(lines[0].starts_with("* 1 FETCH (ENVELOPE ("), "{lines:?}");
+    assert!(lines[0].contains("\"Legacy\""), "{lines:?}");
+    assert!(
+        lines[0].contains("\"Alice\" NIL \"alice\" \"example.com\""),
+        "{lines:?}"
+    );
+    assert_eq!(lines[1], "a03 OK FETCH completed");
+
+    for section in ["BODY.PEEK[HEADER]", "BODY.PEEK[HEADER.FIELDS (SUBJECT)]"] {
+        w.write_all(format!("a04 FETCH 1 {section}\r\n").as_bytes())
+            .await?;
+        let lines = read_until_tagged(&mut reader, "a04").await?;
+        assert!(
+            lines.iter().any(|line| line == "Subject: Legacy"),
+            "{lines:?}"
+        );
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line == "Subject: Leaf" || line == "Body marker"),
+            "{lines:?}"
+        );
+        assert_eq!(lines.last().unwrap(), "a04 OK FETCH completed");
+    }
+
+    w.write_all(b"a05 FETCH 1 BODYSTRUCTURE\r\n").await?;
+    let lines = read_until_tagged(&mut reader, "a05").await?;
+    assert!(lines[0].starts_with("a05 NO [LIMIT]"), "{lines:?}");
+    assert!(lines[0].contains("UID FETCH 1 BODY.PEEK[]"), "{lines:?}");
     Ok(())
 }
 

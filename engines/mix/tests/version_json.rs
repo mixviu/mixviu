@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `mix --version --json` (0.63.0) — machine-readable build provenance.
 //! The release-B gate compares a recorded 40-hex source_commit against
 //! `git_sha_full`; these pins keep the contract shape stable.
 
 use std::process::Command;
+
+fn expected_release() -> Option<&'static str> {
+    option_env!("MIX_RELEASE_VERSION")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
 
 #[test]
 fn version_json_shape_and_full_sha() {
@@ -18,13 +24,17 @@ fn version_json_shape_and_full_sha() {
         serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).expect("valid JSON");
     let obj = v.as_object().unwrap();
     let mut keys: Vec<&str> = obj.keys().map(|s| s.as_str()).collect();
+    if let Some(release) = expected_release() {
+        assert_eq!(v["release"], release);
+        keys.retain(|&key| key != "release");
+    }
     keys.sort_unstable();
     assert_eq!(
         keys,
         [
             "build_time",
             // Added with the substrate-wide --version contract: the JSON
-            // names its component like every other mixos binary's.
+            // names its component like every other mix binary's.
             "component",
             "git_dirty",
             "git_sha",
@@ -46,7 +56,7 @@ fn version_json_shape_and_full_sha() {
     }
 }
 
-/// The embedded provenance marker (mixos-lib-buildinfo `find_markers`): the
+/// The embedded provenance marker (mix-lib-buildinfo `find_markers`): the
 /// mix binary carries, as plain bytes, the same provenance its
 /// `--version --json` prints — readable without executing it. `component`
 /// is the one field that differs: the marker names the crate (`mix-shell`),
@@ -75,6 +85,7 @@ fn embedded_marker_matches_version_json() {
         "git_sha_full",
         "git_dirty",
         "build_time",
+        "release",
     ] {
         assert_eq!(
             marker[key], answer[key],
@@ -92,5 +103,8 @@ fn plain_version_line_unchanged() {
         .expect("run mix --version");
     let s = String::from_utf8_lossy(&out.stdout);
     assert!(s.starts_with("mix "), "{s}");
-    assert!(!s.contains('{'), "plain form stays a line: {s}");
+    if let Some(release) = expected_release() {
+        assert!(s.starts_with(&format!("mix {release} (")), "{s}");
+    }
+    assert_eq!(s.lines().count(), 1, "plain form stays a line: {s}");
 }

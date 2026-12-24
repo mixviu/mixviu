@@ -1,0 +1,1 @@
+- `services/maild/crates/maild-auth/tests/fixtures/ring-rsa-test-pkcs8.pem.txt` re-encodes the [published `mail-auth` 0.17.3 RSA test key](https://github.com/stalwartlabs/mail-auth/blob/09fdd1eaae884ee2e9e947929333f2cb8d443662/resources/rsa-private.pem) (`resources/rsa-private.pem`, Apache-2.0 OR MIT) as PKCS#8.

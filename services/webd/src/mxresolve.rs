@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! MX-derived hostname resolution for mail-client autoconfig.
 //!
 //! webd serves the **MX target** of the requested domain as the
