@@ -155,6 +155,9 @@ check(not $panel.show_date and $panel.show_weekday and $panel.changed,"date alon
 $panel=read_clock($panel)
 check(not $panel.show_date and not $panel.show_weekday and $panel.changed,"weekday alone changed")
 check(not read_clock($panel).changed,"identical switches need no repaint")
+$calls.answers[6]={ok:true,value:{values:{"time.format.first_day":"sunday","time.applet.show_date":false,"time.applet.show_weekday":false}}}
+$calls.answers=concat($calls.answers,["raise"])
+check(not read_clock($panel).changed,"the first day does not redraw the panel")
 $panel=read_clock(merge($panel,{h24:true}))
 check(not $panel.changed and $panel.h24 and not $panel.show_date and not $panel.show_weekday and $panel.owed==3,"a lost read keeps the clock the user chose")
 check(arrived({path:"services.registered",old:["comp"],new:["comp","settingsd"]},"settingsd"),"settingsd came back")
@@ -166,6 +169,44 @@ print("PASS 24-hour clock setting reader")
   $out = run_argv([$test_bins.binary("mix"), $tmp_clock .. "/probe.mix"], {timeout:4})
   print($out.stdout .. $out.stderr)
   check($out.ok, "24-hour clock setting reader")
+  -- The shipped panel handlers: a switch changed while the panel's own link was
+  -- down is read again on reconnect, though settingsd never went away.
+  $source = read_file($root .. "/share/scenes/panel/behaviour.mix")
+  $handlers = "fn services_changed($live)" .. before(after($source, "fn services_changed($live)"), "-- ── the clock:")
+  $handlers = $handlers .. "fn reconnected()\n" .. before(after($source, "on bus.connected\n  if len(keys($event.headers)) != 0 then return end\n"), "\nend\n") .. "\nend\n"
+  $handlers = $handlers .. "fn clock_topic()\n" .. before(after($source, "on \"" .. $clock_topic .. "\"\n"), "\nend\n") .. "\nend\n"
+  write_file($tmp_clock .. "/panel.mix", '
+$TRAY="tray";$APPS="apps";$COMP="comp";$NOTIFY="notify";$ctx={}
+$seen={reads:0,draws:0,live:["settingsd","notify"],changed:true}
+fn read($clock)
+  $seen.reads=$seen.reads+1
+  return merge($clock,{show_date:not $seen.changed,changed:$seen.changed})
+end
+$r={ready:fn($c)={ok:true},read_clock:fn($c)=read($c)}
+$state={ready:true,model:{},services:$seen.live,tray:[],tray_dirty:false,tray_delay:0,tray_rejected:false,icons:{},registry_dirty:false,registry_delay:1,clock:{show_date:true,changed:false}}
+fn empty_icons()={}
+fn fetch_notes() end
+fn start_clock() end
+fn start_later($name) end
+fn schedule() $seen.draws=$seen.draws+1 end
+fn resync() services_changed($seen.live) end
+fn check($ok,$what) if not $ok then raise("PANEL_CLOCK_TEST",$what .. " " .. json_encode($seen)) end end
+' .. replace($handlers, "task_start(", "start_later_any(") .. '
+fn start_later_any($name,$body) end
+services_changed($seen.live)
+check($seen.reads==0,"a roster that still has settingsd reads nothing")
+reconnected()
+check($seen.reads==1 and $state.clock.show_date==false and $seen.draws==2,"a reconnect reads the switches again and draws")
+clock_topic()
+check($seen.reads==2 and $seen.draws==3,"a changed switch draws")
+$seen.changed=false
+clock_topic()
+check($seen.reads==3 and $seen.draws==3,"an unchanged one does not")
+print("PASS panel clock switches after a reconnect")
+')
+  $out = run_argv([$test_bins.binary("mix"), $tmp_clock .. "/panel.mix"], {timeout:4})
+  print($out.stdout .. $out.stderr)
+  check($out.ok, "panel clock switches after a reconnect")
 finally
   run_argv_must(["rm", "-r", "--", $tmp_clock])
 end
