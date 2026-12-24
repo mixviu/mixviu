@@ -240,7 +240,15 @@ fn stage_test_headless_input($mix)
   print("test-headless-input tests=" .. to_string($count) .. " build_ms=" .. to_string(round(($built - $started) * 1000)) .. " run_ms=" .. to_string(round((monotonic() - $built) * 1000)))
 end
 
+-- The workspace tests and all-targets clippy enable test-support through
+-- dev-dependencies. Check the shipping engine separately while the clippy
+-- dependencies are warm, without replacing the binary used for capture.
+fn check_viu_as_shipped()
+  run_step(["cargo", "check", "--locked", "-p", "viu"])
+end
+
 fn stage_test($mix)
+  check_viu_as_shipped()
   stage_mix_hygiene()
   -- Shell process tests hand --serve to the sibling service engine.
   run_step(["cargo", "build", "--locked", "-p", "mixd"])
@@ -454,6 +462,9 @@ fn stage_delta($mix)
       $clippy = concat($clippy, ["-p", $p])
     end
     run_step($clippy)
+  end
+  if contains($pkgs, "lib-viu") or contains($pkgs, "viu") or contains($pkgs, "toolkit") then
+    check_viu_as_shipped()
   end
   run_step(["cargo", "build", "--locked", "-p", "mixd"])
   ensure_mix($mix)
