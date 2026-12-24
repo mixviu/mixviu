@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! viud's applied decision, not a second interpretation of window placement.
-use bus::native_client::{BoundedIncomingEvent, BoundedIncomingReceiver, ConnState, SupervisedClient};
+use bus::native_client::{
+    BoundedIncomingEvent, BoundedIncomingReceiver, ConnState, SupervisedClient,
+};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use serde_json::{Value, json};
 use std::os::fd::{AsRawFd, BorrowedFd};
@@ -343,15 +345,14 @@ async fn follow(
                     Ok(Ok(()))
                 );
             }
-            let _ = tokio::time::timeout(
-                deadline,
-                client.call(&comp, "comp.props.watch", json!({})),
-            )
-            .await;
+            let _ =
+                tokio::time::timeout(deadline, client.call(&comp, "comp.props.watch", json!({})))
+                    .await;
             window.publisher = None;
             window.rebind(&mut get).await;
             owner.set(
-                client.is_connected() && client.connection_generation() == generation
+                client.is_connected()
+                    && client.connection_generation() == generation
                     && window.clipped,
             );
         }
@@ -426,7 +427,9 @@ mod tests {
     async fn subscribed() -> WindowOwner {
         let mut window = WindowOwner::new("comp", 42, 9, 123);
         let mut props = Props::default();
-        window.rebind(&mut async |path: &str| props.get(path).await).await;
+        window
+            .rebind(&mut async |path: &str| props.get(path).await)
+            .await;
         assert!(window.clipped);
         assert_eq!(
             props.requests,
@@ -439,7 +442,9 @@ mod tests {
     async fn reconnect_to_same_compositor_keeps_the_pid() {
         let mut window = subscribed().await;
         let mut props = Props::default();
-        window.rebind(&mut async |path: &str| props.get(path).await).await;
+        window
+            .rebind(&mut async |path: &str| props.get(path).await)
+            .await;
         assert_eq!(props.requests, ["info.instance", "windows"]);
         assert!(window.clipped);
     }
@@ -450,7 +455,10 @@ mod tests {
         let mut props = Props::default();
         window
             .event(
-                event("comp.props.changed", json!({"path": "windows.s10.content_clipped"})),
+                event(
+                    "comp.props.changed",
+                    json!({"path": "windows.s10.content_clipped"}),
+                ),
                 &mut async |path: &str| props.get(path).await,
             )
             .await;
