@@ -7,6 +7,9 @@ visual acceptance claim for these application specimens.
 `viu run APP_DIR [ARGS]` loads `scene.mix` and `app.mix`. Optional
 `contract.json.host` selects `behaviour`, `service`, `title`, `size`,
 `commands`, `tick_ms` (100 ms minimum) and `surface` (`window` or `background`).
+Each tick redraws the window, so a `viu.tick` handler with nothing left to do or
+wait for answers `reply(0, json_encode({rest: true}))`: the ticks stop until
+another event (a topic, a job, a timer or input) has been handled.
 Arguments arrive as `$app_args`. Behaviour paths stay within the bundle.
 `--service`, `--comp`, `--noded-url`, `--app-id` and `--title` are host
 options removed before application argument parsing. `--` ends host option

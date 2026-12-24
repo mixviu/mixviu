@@ -84,7 +84,9 @@ fn admitted($s,$key,$value,$page=nil)
   if $panel.supports($key) then return {scene:$panel.request($key,$value)} end
   if $value==nil then push($reset,$key) else $changes[$key]=$value end
   -- The Look row controls the three settings-owned panels in one transaction.
-  if ($page ?? $s.nav.page)=="appearance" and $key=="shell.panels.bottom.gap" then
+  -- Only when the caller names that page, as prefs.set does for this row.
+  -- prefs.reset and the setting list name none: one key, whatever page is open.
+  if $page=="appearance" and $key=="shell.panels.bottom.gap" then
     for $path in slice($look.panel_gap_keys,1)
       if $value==nil then push($reset,$path) else $changes[$path]=$value end
     end
@@ -129,6 +131,17 @@ end
 
 fn read_request($s,$prefix=nil)
   return {op:"read",binding:$s.binding,catalog:$s.catalog_all ?? $s.catalog,incarnation:$s.incarnation,prefix:$prefix}
+end
+
+-- Whether the tick has nothing left to do or to wait for. Each line is one of
+-- its jobs in app.mix; whatever gives it work again is an event, and the host
+-- starts the ticks again after any event.
+fn rests($s)
+  if not ($s.connected and $s.subscribed and $s.release_started and ($s.catalogue_started ?? false)) then return false end
+  if $s.needs_read or ($s.wallpaper_refresh ?? false) or len(keys($s.queue_changes))>0 then return false end
+  if ($s.sound_due ?? nil)!=nil or ($s.sound_line_until ?? nil)!=nil or ($s.panel_refresh_at ?? nil)!=nil then return false end
+  if $s.nav.page=="email" and not ($s.email.queried ?? false) then return false end
+  return not ($s.nav.page=="wallpaper" and ($s.gallery.adopt_pending ?? false))
 end
 
 fn tick_read($s)

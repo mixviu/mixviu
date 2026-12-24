@@ -546,6 +546,9 @@ impl Placements {
                     } else {
                         "default"
                     },
+                    visibility: (stratum == Layer::Background)
+                        .then(|| dispatcher::wire::background_visibility::get(layer.wl_surface()))
+                        .flatten(),
                 };
                 placements.by_handle.insert(
                     handle,
@@ -927,6 +930,7 @@ fn project_scene_surface(lp: &Loop, row: &world::comp::scenes::SceneRow) -> Surf
             interactivity: input.interactivity,
             exclusive_zone: input.exclusive_zone,
             binding: "explicit",
+            visibility: None,
         }),
         foreign_id: None,
         generation: row.generation,

@@ -135,6 +135,19 @@ impl Harness {
     /// display dispatches them, the protocol outboxes drain, replies go out,
     /// the client reads them.
     pub fn pump(&mut self) {
+        self.dispatch_before_drain();
+        self.wire.drain_protocol();
+        self.display
+            .flush_clients()
+            .expect("flush to the test client");
+        self.client.read();
+        for client in &mut self.extra_clients {
+            client.read();
+        }
+    }
+
+    /// Stop at the protocol outbox so tests can inspect per-commit scheduling.
+    pub fn dispatch_before_drain(&mut self) {
         self.client.flush();
         for client in &mut self.extra_clients {
             client.flush();
@@ -145,14 +158,6 @@ impl Harness {
         self.display
             .dispatch_clients(&mut self.wire.state)
             .expect("dispatch the test client");
-        self.wire.drain_protocol();
-        self.display
-            .flush_clients()
-            .expect("flush to the test client");
-        self.client.read();
-        for client in &mut self.extra_clients {
-            client.read();
-        }
     }
 
     /// Attach an external process to the same renderer-free engine. Its socket

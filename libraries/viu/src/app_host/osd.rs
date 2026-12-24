@@ -38,6 +38,9 @@ struct Item {
     initial_elapsed: f64,
     scene: Value,
     view: SceneView,
+    /// The backing as last painted, before motion, from the top left of the
+    /// item's box. It is all of the item that takes the pointer.
+    plate: Option<egui::Rect>,
 }
 
 struct Program {
@@ -267,13 +270,14 @@ fn shape_geometry(scene: &Value, origin: egui::Pos2) -> Option<egui::Rect> {
     })
 }
 
+/// Paint a text item and return its backing, if it has one.
 fn show_text_item(
     ui: &mut egui::Ui,
     view: &mut SceneView,
     bounds: egui::Rect,
     backing: Option<egui::Color32>,
     fill_box: bool,
-) {
+) -> Option<egui::Rect> {
     const PADDING: f32 = 12.;
     // Reserve the backing's place in the paint list before laying out the text.
     let background = backing.map(|fill| (ui.painter().add(egui::Shape::Noop), fill));
@@ -282,7 +286,7 @@ fn show_text_item(
     content_ui.set_clip_rect(content);
     let _ = view.show(&mut content_ui);
 
-    if let Some((index, fill)) = background {
+    background.map(|(index, fill)| {
         let text_rect = ui.ctx().graphics_mut(|graphics| {
             let list = graphics.entry(ui.layer_id());
             let start = index.0 + 1;
@@ -322,6 +326,20 @@ fn show_text_item(
         };
         ui.painter()
             .set(index, egui::Shape::rect_filled(rect, 8., fill));
+        rect
+    })
+}
+
+/// How an item's motion moves what it paints: about the centre of its box.
+fn moved(rect: egui::Rect, values: &motion::Values) -> egui::emath::TSTransform {
+    let scaling = values.get(motion::Property::Scale) as f32;
+    egui::emath::TSTransform {
+        scaling,
+        translation: rect.center().to_vec2() * (1. - scaling)
+            + egui::vec2(
+                values.get(motion::Property::Tx) as f32,
+                values.get(motion::Property::Ty) as f32,
+            ),
     }
 }
 
@@ -429,21 +447,20 @@ impl LayerProgram for Program {
                         info.output.clone().unwrap_or_default(),
                         item["id"].as_str().unwrap_or_default().to_owned(),
                     );
-                    let elapsed = self
-                        .items
-                        .get(&key)
+                    let entry = self.items.get(&key);
+                    // A new phase starts its own clock, which `show` has not read yet.
+                    let elapsed = entry
+                        .filter(|entry| entry.epoch == item["epoch"].as_u64().unwrap_or(0))
                         .map(|entry| entry.initial_elapsed + entry.origin.elapsed().as_secs_f64())
                         .unwrap_or_else(|| item["elapsed_ms"].as_f64().unwrap_or(0.) / 1000.);
                     let (values, _) = self.motion(item, elapsed);
-                    let rect = egui::Rect::from_center_size(
-                        rect.center()
-                            + egui::vec2(
-                                values.get(motion::Property::Tx) as f32,
-                                values.get(motion::Property::Ty) as f32,
-                            ),
-                        rect.size() * values.get(motion::Property::Scale) as f32,
-                    );
-                    regions.push(pointer_region(rect));
+                    // Not painted yet: the whole box, for one frame.
+                    let plate = entry
+                        .and_then(|entry| entry.plate)
+                        .map_or(rect, |plate| plate.translate(rect.min.to_vec2()));
+                    // Points to logical pixels, as `osd.list` reports what is painted.
+                    let drawn = moved(rect, &values).mul_rect(plate) * ctx.zoom_factor();
+                    regions.push(pointer_region(drawn));
                 }
             }
         }
@@ -526,6 +543,7 @@ impl LayerProgram for Program {
                         initial_elapsed: snapshot["elapsed_ms"].as_f64().unwrap_or(0.) / 1000.,
                         scene: Value::Null,
                         view,
+                        plate: None,
                     },
                 );
             }
@@ -544,10 +562,6 @@ impl LayerProgram for Program {
                     .expect("validated literal scene model");
             }
             let (values, moving) = self.motion(&snapshot, elapsed);
-            let translate = egui::vec2(
-                values.get(motion::Property::Tx) as f32,
-                values.get(motion::Property::Ty) as f32,
-            );
             let scale = values.get(motion::Property::Scale) as f32;
             let opacity = values.get(motion::Property::Opacity) as f32;
             let draw_rect = rect;
@@ -566,6 +580,7 @@ impl LayerProgram for Program {
             child.set_opacity(opacity);
             child.visuals_mut().override_text_color = Some(colours.ink);
             let dim = kind == "highlight" && snapshot["scene"]["dim"] == true;
+            let mut plate = None;
             if kind == "highlight" {
                 let painter = child.painter();
                 if dim {
@@ -638,12 +653,16 @@ impl LayerProgram for Program {
                 let entry = self.items.get_mut(&key).unwrap();
                 let backing = (snapshot["backing"] != "none").then_some(colours.fill);
                 let fill_box = snapshot["scene"]["fill"] == true;
-                show_text_item(&mut child, &mut entry.view, draw_rect, backing, fill_box);
+                plate = show_text_item(&mut child, &mut entry.view, draw_rect, backing, fill_box)
+                    .map(|plate| plate.translate(-rect.min.to_vec2()));
             }
-            let transform = egui::emath::TSTransform {
-                scaling: scale,
-                translation: rect.center().to_vec2() * (1. - scale) + translate,
-            };
+            let entry = self.items.get_mut(&key).unwrap();
+            if entry.plate != plate {
+                entry.plate = plate;
+                // The click region was set before this frame was laid out.
+                ui.ctx().request_repaint();
+            }
+            let transform = moved(rect, &values);
             #[allow(deprecated)]
             ui.ctx().transform_layer_shapes(layer, transform);
             if let Some(items) = &mut self.painted_layout {
@@ -841,8 +860,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn behaviour_and_expiry_work_without_any_output_or_egui_pass() {
+    /// The shipped application with no Bus, started.
+    fn started() -> Program {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/osd");
         let mut bundle = Bundle::load(&root, &[]).unwrap();
         bundle.manifest.bus = false;
@@ -865,26 +884,141 @@ mod tests {
             assert!(Instant::now() < until, "OSD logic startup timed out");
             std::thread::sleep(Duration::from_millis(1));
         }
+        program
+    }
+
+    fn accepted(program: &mut Program, command: &str, args: Value) {
         let (tx, mut rx) = tokio::sync::oneshot::channel();
         program.host.as_mut().unwrap().dispatch(
-            "osd.show".into(),
-            json!({"id":"no-output","scene":{"kind":"caption","text":"Expires without a surface"},
-                "anchor":{"output":"absent-output","edge":"bottom"},"duration_ms":1000}),
+            command.into(),
+            args,
             BTreeMap::from([
                 ("broker_origin".into(), "local".into()),
                 ("from".into(), "test".into()),
             ]),
             Some(tx),
         );
+        let until = Instant::now() + Duration::from_secs(10);
         loop {
             program.service();
             if let Ok((rc, body)) = rx.try_recv() {
                 assert_eq!(rc, 0, "{body}");
                 break;
             }
-            assert!(Instant::now() < until, "OSD show timed out");
+            assert!(Instant::now() < until, "{command} timed out");
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn only_the_painted_backing_takes_the_pointer() {
+        let mut program = started();
+        program.presets = motion::presets()
+            .into_iter()
+            .map(|preset| (preset.name.clone(), preset))
+            .collect();
+        let info = SurfaceInfo {
+            output: Some("HEADLESS-1".into()),
+            width: 1536,
+            height: 864,
+            scale: 1.,
+        };
+        let ctx = egui::Context::default();
+        program.setup(&ctx);
+        let fill = Colours::resolve(&crate::appearance::session_theme(&ctx)).fill;
+        let regions =
+            |program: &mut Program| program.presentation(&ctx, &info).input_regions.unwrap();
+        // The painted backing, and whether another frame was asked for at once.
+        let draw = |program: &mut Program| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(info.width as f32, info.height as f32),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| program.show(ui, &info));
+            let zoom = ctx.zoom_factor();
+            let backing = output.shapes.iter().find_map(|paint| match &paint.shape {
+                egui::Shape::Rect(rect) if rect.fill == fill => {
+                    Some(pointer_region(rect.rect * zoom))
+                }
+                _ => None,
+            });
+            let again = output.viewport_output[&egui::ViewportId::ROOT]
+                .repaint_delay
+                .is_zero();
+            output.drop_without_applying_deltas();
+            (backing, again)
+        };
+        let scene = |text| json!({"kind":"caption","text":text,"width":600,"height":80});
+        accepted(
+            &mut program,
+            "osd.show",
+            json!({"id":"plate","scene":scene("Short"),"exit":"up",
+                "anchor":{"output":"HEADLESS-1","edge":"bottom","margin":72}}),
+        );
+        // Nothing is painted yet, so the whole box takes the pointer.
+        assert_eq!(regions(&mut program), [(468, 712, 600, 80)]);
+        let (short, _) = draw(&mut program);
+        let short = short.expect("a painted backing");
+        assert!(short.2 < 200, "a short line has a short backing: {short:?}");
+        assert_eq!(regions(&mut program), [short]);
+        // At rest it asks for no more frames.
+        assert!((0..8).any(|_| !draw(&mut program).1), "it never settles");
+        assert_eq!(regions(&mut program), [short]);
+        // A backing that changed since the last frame asks for one more by itself.
+        for item in program.items.values_mut() {
+            item.plate = None;
+        }
+        assert!(draw(&mut program).1, "the new region needs another frame");
+        assert_eq!(regions(&mut program), [short]);
+        // The region follows a new text, one frame later.
+        accepted(
+            &mut program,
+            "osd.update",
+            json!({"id":"plate","scene":scene("A line that is a good deal longer")}),
+        );
+        let long = draw(&mut program).0.expect("a painted backing");
+        assert!(long.2 > short.2 + 100, "{short:?} {long:?}");
+        assert_eq!(regions(&mut program), [long]);
+        // Regions are logical pixels, whatever the zoom.
+        ctx.set_zoom_factor(0.5);
+        draw(&mut program);
+        let zoomed = draw(&mut program).0.expect("a painted backing");
+        assert!(zoomed.2 < long.2 * 3 / 4, "{long:?} {zoomed:?}");
+        assert_eq!(regions(&mut program), [zoomed]);
+        ctx.set_zoom_factor(1.);
+        draw(&mut program);
+        // A step has no text backing: its box takes the pointer again.
+        accepted(
+            &mut program,
+            "osd.update",
+            json!({"id":"plate","scene":{"kind":"step","text":"2"}}),
+        );
+        draw(&mut program);
+        assert_eq!(regions(&mut program), [(736, 728, 64, 64)]);
+        // Hidden after a long time at rest, it leaves from where it is painted.
+        for item in program.items.values_mut() {
+            item.initial_elapsed += 60.;
+        }
+        accepted(&mut program, "osd.hide", json!({"id":"plate"}));
+        let item = &mut program.host.as_mut().unwrap().model["items"][0];
+        assert_eq!(item["phase"], "exit");
+        item["elapsed_ms"] = json!(0);
+        assert_eq!(regions(&mut program), [(736, 728, 64, 64)]);
+    }
+
+    #[test]
+    fn behaviour_and_expiry_work_without_any_output_or_egui_pass() {
+        let mut program = started();
+        let until = Instant::now() + Duration::from_secs(10);
+        accepted(
+            &mut program,
+            "osd.show",
+            json!({"id":"no-output","scene":{"kind":"caption","text":"Expires without a surface"},
+                "anchor":{"output":"absent-output","edge":"bottom"},"duration_ms":1000}),
+        );
         assert!(
             program.wake_deadline().is_some(),
             "model={}, error={}",

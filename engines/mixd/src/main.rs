@@ -14,8 +14,8 @@ use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::ExitCode;
 
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+#[path = "../../allocator.rs"]
+mod allocator;
 
 /// Every personality this binary carries, with its component's version.
 /// The service shell is always present; daemons join here.

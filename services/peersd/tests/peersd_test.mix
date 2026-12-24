@@ -207,7 +207,17 @@ try
     $tg = run_argv([$mix, "-c", "$t = require(\"" .. $scripts .. "/lib/target.mix\")\nprint($t.service(\"n1\") .. \" \" .. $t.service(\"hubnode\"))"],
       {env: merge($env, {PEERS_TARGET: ""}), timeout: 10})
     check("no conf: this node's own peers", trim($tg.stdout) == "peers peers")
+    mkdir($tmp .. "/home/.config/mix", {parents: true})
+    write_file($tmp .. "/home/.config/mix/peers.conf.mix", data_encode({hub: "homehub"}))
+    $tg = run_argv([$mix, "-c", "$t = require(\"" .. $scripts .. "/lib/target.mix\")\nprint($t.service(\"n1\") .. \" \" .. $t.service(\"homehub\"))"],
+      {env: merge($env, {PEERS_TARGET: ""}), timeout: 10})
+    check("no XDG conf: the hub from ~/.config", trim($tg.stdout) == "peers.homehub.bus peers")
+    -- The two below also prove that the XDG conf wins over the home one.
     mkdir($tmp .. "/config/mix", {parents: true})
+    write_file($tmp .. "/config/mix/peers.conf.mix", data_encode({}))
+    $tg = run_argv([$mix, "-c", "$t = require(\"" .. $scripts .. "/lib/target.mix\")\nprint($t.service(\"n1\"))"],
+      {env: merge($env, {PEERS_TARGET: ""}), timeout: 10})
+    check("an XDG conf without a hub: this node's own peers", trim($tg.stdout) == "peers")
     write_file($tmp .. "/config/mix/peers.conf.mix", data_encode({hub: "hubnode"}))
     $tg = run_argv([$mix, "-c", "$t = require(\"" .. $scripts .. "/lib/target.mix\")\nprint($t.service(\"n1\") .. \" \" .. $t.service(\"hubnode\"))"],
       {env: merge($env, {PEERS_TARGET: ""}), timeout: 10})

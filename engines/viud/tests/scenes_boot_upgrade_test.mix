@@ -299,6 +299,100 @@ print("PASS legacy app-call and scene runtime absence on the real Bus")
   print($compat.stdout)
   $children.host = start("fakeshell", $host_script)
   wait_service("fakeshell")
+  -- Suppress native delivery for this fixture only. Deliver the burst in
+  -- one handler so no machine speed can let the timer run halfway through.
+  $burst = replace(read_file($loader_script), 'require("lib/', 'require("' .. dirname($loader_script) .. '/lib/')
+  $anchors = ["on fs.changed", "fn panel_progress($s)\n", "timer_once(0.1, \"scene-rescan\")"]
+  for each $anchor in $anchors check(len(split($burst, $anchor)) == 2, "fixture anchor: " .. $anchor) end
+  $burst = replace($burst, "on fs.changed", "on fixture.unused")
+  $burst = replace($burst, "fn panel_progress($s)\n", "fn panel_progress($s)\n  if $s.fixture_refused == true then raise(\"FIXTURE\", \"timer refused\") end\n")
+  $burst = replace($burst, "timer_once(0.1, \"scene-rescan\")", "timer_once($state.fixture_delay ?? 0.1, \"scene-rescan\")")
+  write_file($tmp .. "/burst.mix", $burst .. '
+fn fixture_scene($name)
+  mkdir($ROOT .. "/" .. $name)
+  write_file($ROOT .. "/" .. $name .. "/scene.mix",replace(read_file($TEMPLATES .. "/alpha/scene.mix"),"alpha",$name))
+end
+on fixture.burst
+  -- On disk before the burst: only a deferred scan leaves it unseen here.
+  fixture_scene($event.args.early)
+  $ids = []
+  for $i = 1 to 43
+    filesystem_notice({overflow:true,changes:[]})
+    push($ids,$state.rescan_timer)
+  end
+  $seen = $state.scenes[$event.args.early] != nil
+  fixture_scene($event.args.late)
+  reply(0,json_encode({timers:unique($ids),seen:$seen}))
+end
+on fixture.pending
+  -- A minute away: only the next command can run this scan.
+  fixture_scene("named")
+  $state.fixture_delay = 60
+  filesystem_notice({overflow:true,changes:[]})
+  reply(0,json_encode({seen:$state.scenes.named != nil}))
+end
+if is_file(dirname($ROOT) .. "/arm-on-load") then
+  $state.fixture_delay = 60
+  filesystem_notice({overflow:true,changes:[]})
+end
+on fixture.arm
+  $state.fixture_delay = 60
+  filesystem_notice({overflow:true,changes:[]})
+  reply(0,json_encode({armed:$state.rescan_timer != nil}))
+end
+on fixture.armed
+  reply(0,json_encode({armed:$state.rescan_timer != nil}))
+end
+on fixture.refused
+  fixture_scene("kept")
+  $state.fixture_refused = true
+  $raised = false
+  try
+    apply_filesystem({overflow:true,changes:[]})
+  catch $message
+    $raised = true
+  end
+  $state.fixture_refused = false
+  reply(0,json_encode({raised:$raised,kept:$state.scenes.kept != nil}))
+end
+')
+  $children.loader = start("scenes", $tmp .. "/burst.mix")
+  wait_service("scenes")
+  -- Twice: the timer must arm again once the first one has fired.
+  for $n in ["one", "two"]
+    $burst = call("scenes","fixture.burst",{early:"early-" .. $n,late:"late-" .. $n}).value
+    check(not $burst.seen, "no scan inside a burst")
+    check(len($burst.timers) == 1 and $burst.timers[0] != nil, "one pending rescan for a burst")
+    $deadline = monotonic() + 5
+    while monotonic() < $deadline and rows()["late-" .. $n] == nil sleep(0.02) end
+    check(rows()["late-" .. $n].installed and rows()["early-" .. $n].installed, "overflow rescan includes change after last notification")
+  end
+  check(not call("scenes","fixture.pending").value.seen, "scan is pending")
+  $named = call("scenes","scenes.disable",{name:"named"})
+  check($named.rc == 0, "a command finds a scene the pending scan has not read: " .. json_encode($named))
+  -- Refused or not, every command that acts on a scene settles the scan.
+  for each $command in ["scenes.install", "scenes.remove", "scenes.enable", "scenes.disable", "scenes.reload", "quoin.reload", "scenes.reset",
+      "scenes.upgrade", "scenes.open", "scenes.close", "scenes.toggle", "scenes.editor.open", "scenes.editor.action", "scenes.fork", "scenes.promote", "scenes.move"]
+    check(call("scenes","fixture.arm").value.armed, "scan is pending before " .. $command)
+    client("scenes",$command,{name:"nowhere",scope:"scene",view:7},15)
+    check(not call("scenes","fixture.armed").value.armed, $command .. " settles the pending scan")
+  end
+  check(call("scenes","fixture.arm").value.armed, "scan is pending before a read")
+  call("scenes","scenes.list")
+  check(call("scenes","fixture.armed").value.armed, "scenes.list leaves the scan pending")
+  $refused = call("scenes","fixture.refused").value
+  check($refused.raised and $refused.kept, "a refused follow-up keeps the finished scan")
+  -- A scan armed by a reload candidate must not outlive the commit, or later
+  -- overflows would wait for a timer that belongs to the past.
+  write_file($tmp .. "/arm-on-load", "")
+  check(call("scenes","RELOAD").rc == 0, "burst loader reload accepted")
+  $deadline = monotonic() + 5
+  while monotonic() < $deadline and call("scenes","fixture.armed").value.armed sleep(0.05) end
+  check(not call("scenes","fixture.armed").value.armed, "a reload commit clears the pending scan")
+  run_argv_must(["rm", $tmp .. "/arm-on-load"])
+  stop($children.loader)
+  for $n in ["early-one", "late-one", "early-two", "late-two", "named", "kept"] remove_dir($tmp .. "/scenes/" .. $n) end
+  print("PASS overflow burst and late edit")
   $children.loader = start("scenes", $loader_script)
   wait_service("scenes")
   -- Cross the real Bus boundary: read validation retains the bare-source

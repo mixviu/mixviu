@@ -167,6 +167,9 @@ struct Host {
     error: String,
     tick: Option<Duration>,
     next_tick: Instant,
+    /// The last tick answered `{"rest": true}` and no other event has finished
+    /// since.
+    tick_rests: bool,
     last_viewport: Option<[f32; 3]>,
     notice_command: Option<String>,
     saved: Option<crate::saved_state::Saved>,
@@ -1325,6 +1328,7 @@ impl Host {
             if !self.runtime.accepts(&done) {
                 continue;
             }
+            self.rest_or_resume(&done);
             if !done.stderr.is_empty() {
                 tracing::warn!(callback = done.sequence, message = %done.stderr, "Mix callback diagnostic");
             }
@@ -1873,11 +1877,18 @@ impl Host {
                                 .notify("viu.keymap.changed".into(), json!(keymap));
                         }
                         self.last_ui = common_ui;
-                        self.session_update =
-                            Some(crate::appearance::session_update(ctx, &snapshot));
-                        self.session_notice = Some(snapshot.clone());
                         self.session_dirty = false;
-                        self.session_appearance = Some(appearance);
+                        // A local choice can come before the first settings.
+                        // Its theme is applied, but there is no session to
+                        // tell the application about yet: the notices carry
+                        // the snapshot, never the model's own theme_values.
+                        let delivered = snapshot["state"]["values"].is_object();
+                        if delivered {
+                            self.session_update =
+                                Some(crate::appearance::session_update(ctx, &snapshot));
+                            self.session_notice = Some(snapshot.clone());
+                            self.session_appearance = Some(appearance);
+                        }
                         let mut window =
                             if snapshot["state"]["lost"] == true && self.retain_window_on_loss {
                                 self.session_window
@@ -1894,7 +1905,9 @@ impl Host {
                                 window[key] = self.model["theme_choice"][axis].clone();
                             }
                         }
-                        self.session_window = Some(window);
+                        if delivered {
+                            self.session_window = Some(window);
+                        }
                         if (refresh_key.is_none() || key_changed)
                             && !self.model["theme_choice"].is_object()
                             && self
@@ -1999,7 +2012,7 @@ impl Host {
                 Err(e) => (10, json!({"error":e})),
             });
         }
-        if let Some(tick) = self.tick {
+        if let Some(tick) = self.tick.filter(|_| !self.tick_rests) {
             if self.ready && Instant::now() >= self.next_tick && self.inflight.is_empty() {
                 self.dispatch("viu.tick".into(), json!({}), BTreeMap::new(), None);
                 self.next_tick = Instant::now() + tick;
@@ -2007,6 +2020,24 @@ impl Host {
             let wait = self.next_tick.saturating_duration_since(Instant::now());
             ctx.request_repaint_after(if wait.is_zero() { tick } else { wait });
         }
+    }
+    /// A tick that answers `{"rest": true}` has nothing left to wait for, so
+    /// the ticks stop, and with them the redraws. Whatever finishes next (a
+    /// topic, a job, a timer, input) may have given the application work, so
+    /// they start again. Events queue behind a running tick: none is missed.
+    /// `next_tick` stays, so after a rest the first tick is due at once, and
+    /// ticks never come faster than their period.
+    fn rest_or_resume(&mut self, done: &crate::runtime::Completion) {
+        self.tick_rests = done.command == "viu.tick"
+            && done.error.is_none()
+            && done
+                .reply
+                .as_ref()
+                .is_some_and(|r| r.rc == 0 && r.body["rest"] == true);
+    }
+    /// When the next tick is due; `None` without ticks or while they rest.
+    fn tick_due(&self) -> Option<Instant> {
+        (self.tick.is_some() && !self.tick_rests).then_some(self.next_tick)
     }
     fn native_shortcuts(&mut self, ctx: &egui::Context, list_focused: bool) {
         if toolkit::menu::is_open(ctx)
@@ -2164,6 +2195,8 @@ impl Host {
                 }
                 self.window_frame.content_edges(ui);
             }
+            error_line(ui, &self.error);
+            let error_shown = self.error.clone();
             let started = Instant::now();
             let mut input_headers = self.facilities.input_headers(ui.ctx());
             if self.input_reply.is_some() {
@@ -2349,6 +2382,9 @@ impl Host {
                 }
             }
             self.dispatching_ui = false;
+            if self.error != error_shown {
+                ui.ctx().request_repaint();
+            }
             if let Some((scene, revision, geometry)) = self.view.take_scene_layout()
                 && !ui.ctx().will_discard()
             {
@@ -2401,7 +2437,7 @@ impl Host {
                     .store(true, std::sync::atomic::Ordering::Release);
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
-        } else if !self.error.is_empty() {
+        } else if !self.ready && !self.error.is_empty() {
             ui.colored_label(ui.visuals().error_fg_color, &self.error);
         }
         if !self.design_validation.notice.is_empty() {
@@ -2451,6 +2487,39 @@ impl Host {
     }
 }
 
+/// The application's own error, on a line of its own at the foot of the window.
+///
+/// Called before the page, which is then laid out in the room that is left, so
+/// the line never lies over a status bar. At most three rows; the rest of a
+/// longer message shows on hover.
+fn error_line(ui: &mut egui::Ui, message: &str) {
+    if message.is_empty() {
+        // The panel below takes one automatic id. Take it here too, or the ids
+        // of the page's widgets would shift when an error comes or goes, and a
+        // field would lose the keyboard.
+        ui.skip_ahead_auto_ids(1);
+        return;
+    }
+    let margin = egui::Margin::symmetric(8, 6);
+    let mut job = egui::text::LayoutJob::simple(
+        message.into(),
+        egui::TextStyle::Body.resolve(ui.style()),
+        ui.visuals().error_fg_color,
+        (ui.available_width() - margin.sum().x).max(0.0),
+    );
+    job.wrap.max_rows = 3;
+    let text = ui.painter().layout_job(job);
+    egui::Panel::bottom("viu-app-error")
+        .exact_size((text.size().y + margin.sum().y).ceil())
+        .show_separator_line(false)
+        .frame(
+            egui::Frame::new()
+                .inner_margin(margin)
+                .fill(crate::appearance::root_surface(ui.ctx(), ui.visuals())),
+        )
+        .show(ui, |ui| ui.label(text));
+}
+
 fn macro_answer(answer: macros::commands::Answer) -> (u8, Value) {
     match answer {
         Ok(body) => (0, body),
@@ -2494,6 +2563,7 @@ fn create_with_probe(
         #[cfg(feature = "test-support")]
         test_cpu_probe,
         None,
+        None,
     )
 }
 
@@ -2502,6 +2572,7 @@ fn create_with_theme(
     wake: crate::runtime::Wake,
     #[cfg(feature = "test-support")] test_cpu_probe: bool,
     file_theme: Option<toolkit::Theme>,
+    terminal_wake: Option<crate::runtime::Wake>,
 ) -> Host {
     let headless = bundle.manifest.surface == "headless" && bundle.startup.is_some();
     let service = bundle.manifest.service.clone();
@@ -2700,7 +2771,8 @@ fn create_with_theme(
     };
     let documents = crate::documents::Documents::default();
     let rasters = crate::raster::Rasters::default();
-    let terminals = crate::terminal::sessions::Sessions::with_native(wake.clone());
+    let terminal_wake = terminal_wake.unwrap_or_else(|| wake.clone());
+    let terminals = crate::terminal::sessions::Sessions::with_native(terminal_wake);
     let http_streams = crate::http_stream::Streams::new(wake.clone());
     let timers = crate::timers::Timers::default();
     let calls = crate::calls::Calls::default();
@@ -2901,6 +2973,7 @@ fn create_with_theme(
         error: String::new(),
         tick: bundle.manifest.tick_ms.map(Duration::from_millis),
         next_tick: Instant::now(),
+        tick_rests: false,
         last_viewport: None,
         notice_command: bundle.manifest.notice_command.clone(),
         saved,
@@ -3395,7 +3468,14 @@ pub fn run(mut args: Vec<String>) -> eframe::Result {
                     .insert(state.target_format);
             }
             let wake = owner_wake(cc.egui_ctx.clone());
-            let mut host = create(bundle, wake.clone());
+            let mut host = create_with_theme(
+                bundle,
+                wake.clone(),
+                #[cfg(feature = "test-support")]
+                false,
+                None,
+                Some(terminal_wake(cc.egui_ctx.clone())),
+            );
             host.clear_context = Some(cc.egui_ctx.clone());
             crate::appearance::install_theme(&cc.egui_ctx, &host.file_theme)
                 .map_err(std::io::Error::other)?;
@@ -3527,7 +3607,7 @@ pub mod test_support {
             crate::appearance::install(&ctx);
             toolkit::drive::install(&ctx, bundle.manifest.app());
             Self {
-                host: create_with_theme(bundle, Arc::new(|| {}), true, theme),
+                host: create_with_theme(bundle, Arc::new(|| {}), true, theme, None),
                 ctx,
             }
         }
@@ -3656,6 +3736,14 @@ pub mod test_support {
             self.host.session_appearance = Some(snapshot["appearance"].clone());
             self.owner_event("viu.session", snapshot);
         }
+        /// The time before the first settings arrive, for as long as wanted.
+        pub fn withhold_session(&mut self) {
+            self.host.session.as_mut().unwrap().withhold();
+        }
+        /// Whether the application has been told about a session.
+        pub fn session_told(&self) -> bool {
+            self.host.session_appearance.is_some()
+        }
         pub fn dark_visuals(&self) -> bool {
             self.ctx.global_style().visuals.dark_mode
         }
@@ -3764,8 +3852,8 @@ fn run_headless(bundle: Bundle) -> eframe::Result {
             .min()
             .unwrap_or(Duration::MAX);
         let delay = host
-            .tick
-            .map(|_| host.next_tick.saturating_duration_since(Instant::now()))
+            .tick_due()
+            .map(|at| at.saturating_duration_since(Instant::now()))
             .unwrap_or(Duration::MAX)
             .min(repaint);
         output.drop_without_applying_deltas();
@@ -3821,9 +3909,8 @@ fn run_terminal_headless(bundle: Bundle) -> Result<(), String> {
             .deadline()
             .into_iter()
             .chain(
-                host.tick
-                    .filter(|_| host.ready && host.inflight.is_empty())
-                    .map(|_| host.next_tick),
+                host.tick_due()
+                    .filter(|_| host.ready && host.inflight.is_empty()),
             )
             .min();
         match deadline {
@@ -3840,6 +3927,12 @@ fn run_terminal_headless(bundle: Bundle) -> Result<(), String> {
 // queue asleep until unrelated root input arrives.
 fn owner_wake(ctx: egui::Context) -> crate::runtime::Wake {
     Arc::new(move || ctx.request_repaint_of(egui::ViewportId::ROOT))
+}
+
+// egui schedules a second settling pass for a zero delay. PTY pixels
+// are ready on the first pass. Keep model and input wakes independent.
+fn terminal_wake(ctx: egui::Context) -> crate::runtime::Wake {
+    Arc::new(move || ctx.request_repaint_after_for(Duration::from_nanos(1), egui::ViewportId::ROOT))
 }
 
 struct LayerHost {
@@ -4100,6 +4193,7 @@ mod tests {
                 #[cfg(feature = "test-support")]
                 false,
                 Some(toolkit::Theme::embedded()),
+                None,
             );
             let ctx = egui::Context::default();
             toolkit::install(&ctx, &toolkit::Theme::embedded());
@@ -4263,6 +4357,70 @@ mod tests {
         assert_eq!(app.host.model["values"]["right-tree"]["active"], true);
         let focused = app.ctx.memory(|m| m.focused()).unwrap();
         assert_ne!(focused, row);
+    }
+
+    #[test]
+    fn an_app_error_takes_its_own_room_below_the_page() {
+        let mut app = HostedApp::dopus();
+        app.click("left-tree.row.0");
+        let focused = app.ctx.memory(|m| m.focused());
+        assert!(focused.is_some());
+        let before = app.host.view.geometry.clone();
+        // One pass, and where the text that starts with "broken" was painted.
+        let draw_in = |app: &mut HostedApp, size: egui::Vec2| {
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let input = egui::RawInput {
+                screen_rect: Some(window),
+                ..Default::default()
+            };
+            let output = app.ctx.run_ui(input, |ui| app.host.frame(ui));
+            let line = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text().starts_with("broken") => {
+                        Some((text.visual_bounding_rect(), text.galley.rows.len()))
+                    }
+                    _ => None,
+                });
+            output.drop_without_applying_deltas();
+            line
+        };
+        let draw = |app: &mut HostedApp| {
+            let line = draw_in(app, egui::vec2(980.0, 640.0));
+            assert_eq!(app.ctx.memory(|m| m.focused()), focused);
+            line
+        };
+        for (message, rows) in [
+            ("broken".to_owned(), 1),
+            ("broken promise ".repeat(80), 3),
+            ("broken\n".repeat(9), 3),
+        ] {
+            app.host.error = message;
+            draw(&mut app);
+            let (line, shown) = draw(&mut app).expect("the error is painted");
+            assert_eq!(shown, rows);
+            // The foot of the page moves up by a strip that holds the line,
+            // with no gap but the 6 px margin.
+            let page = app.host.view.geometry["root"];
+            assert_eq!(page.top(), before["root"].top());
+            let strip = 640.0 - (before["root"].bottom() - page.bottom());
+            assert!(strip <= line.top(), "{page:?} {line:?}");
+            assert!(line.top() - strip < 12.0, "{page:?} {line:?}");
+            assert!(line.bottom() <= 640.0 && line.right() <= 980.0, "{line:?}");
+            let row = "left-tree.row.0";
+            assert_eq!(app.host.view.geometry[row], before[row]);
+        }
+        app.host.error.clear();
+        draw(&mut app);
+        assert!(draw(&mut app).is_none());
+        assert_eq!(app.host.view.geometry["root"], before["root"]);
+        // A window with less room than the line needs does not panic.
+        app.host.error = "broken promise ".repeat(80);
+        for size in [egui::vec2(200.0, 60.0), egui::vec2(10.0, 10.0)] {
+            draw_in(&mut app, size);
+            draw_in(&mut app, size);
+        }
     }
 
     #[test]
@@ -4603,6 +4761,50 @@ mod tests {
     #[test]
     fn held_registry_negative_control_times_out() {
         assert!(!registry_during_repaint(true));
+    }
+
+    #[test]
+    fn terminal_damage_wakes_from_idle_and_during_a_pass() {
+        use std::time::Duration;
+
+        let ctx = egui::Context::default();
+        let terminal = crate::terminal::Terminal::from_test_vt(80, 24, b"");
+        terminal.set_wake(super::terminal_wake(ctx.clone()));
+        for _ in 0..3 {
+            ctx.run_ui(egui::RawInput::default(), |_| {})
+                .drop_without_applying_deltas();
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        ctx.set_request_repaint_callback(move |info| tx.send(info).unwrap());
+        let damage = || {
+            let listener = terminal.listener.clone();
+            std::thread::spawn(move || listener.wake()).join().unwrap();
+        };
+        damage();
+        for during_pass in [true, false] {
+            // Like eframe's RequestRepaint handler, only run on a callback
+            // for this pass (idle) or the one just finished (mid-pass).
+            let request = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            assert_eq!(request.viewport_id, egui::ViewportId::ROOT);
+            assert_eq!(request.delay, Duration::from_nanos(1));
+            let age = ctx.cumulative_pass_nr() - request.current_cumulative_pass_nr;
+            assert_eq!(age, u64::from(!during_pass));
+            let out = ctx.run_ui(egui::RawInput::default(), |_| {
+                if during_pass {
+                    damage();
+                }
+            });
+            let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            out.drop_without_applying_deltas();
+            let expected = if during_pass {
+                request.delay
+            } else {
+                Duration::MAX
+            };
+            assert_eq!(delay, expected);
+        }
+        assert!(rx.try_recv().is_err());
+        assert!(!ctx.has_requested_repaint());
     }
 
     #[test]
