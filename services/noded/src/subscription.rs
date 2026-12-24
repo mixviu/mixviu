@@ -285,6 +285,9 @@ struct CachedSnapshot {
 }
 
 #[cfg(test)]
+mod drop_marker_tests;
+
+#[cfg(test)]
 mod native_session_tests {
     #[tokio::test]
     async fn principal_text_in_body_does_not_rewrite_unstamped_snapshot_bytes() {
