@@ -50,9 +50,21 @@ $plain.sound_read_task=4
 check(contains(set_refusal($plain,"sound.preferred_output","dock"),"being read; try again"),"not read: a name is refused, not stored")
 check(set_hint($plain,"dock").body.value=="dock","being read: the hint is to send it again")
 check(not $sound.wants_outputs($plain,"sound.preferred_output","dock"),"one read at a time")
-$plain.sound_read_task=nil;$plain.sound={ok:false,reason:"PipeWire is not running"}
-check(contains(set_refusal($plain,"sound.preferred_output","dock"),"cannot be read: PipeWire is not running"),"a failed read says why")
-check(set_hint($plain,"dock").body.value==nil,"a failed read: none can still be set")
+$plain.sound_read_task=nil;$plain.sound_task=5
+check(not $sound.wants_outputs($plain,"sound.preferred_output","dock") and contains(set_refusal($plain,"sound.preferred_output","dock"),"being read; try again"),"a sound request is already fetching the outputs")
+$plain.sound_task=nil;$plain.sound_message="No such service"
+check(contains(set_refusal($plain,"sound.preferred_output","dock"),"cannot be read: No such service"),"a read that cannot start says why")
+-- The read fails, and the next try starts another: the reason still shows.
+$plain.sound_message="";$plain.sound={ok:false,reason:"PipeWire is not running"}
+check($sound.wants_outputs($plain,"sound.preferred_output","dock"),"after a failure, each try reads again")
+$plain.sound_read_task=6
+check(contains(set_refusal($plain,"sound.preferred_output","dock"),"cannot be read: PipeWire is not running"),"a failed read says why, with the next one under way")
+$hint=set_hint($plain,"dock")
+check($hint.command=="prefs.set" and $hint.body.key=="sound.preferred_output" and has_key($hint.body,"value") and $hint.body.value==nil,"a failed read: the hint sets none, "..json_encode($hint))
+-- A reset waiting to be written does not hide the stored output.
+$plain.queue_changes["sound.preferred_output"]=nil
+check(contains(keys($plain.queue_changes),"sound.preferred_output") and set_refusal($plain,"sound.preferred_output","headphones")=="","the stored output can be set back over a queued reset")
+$plain.queue_changes={};$plain.sound_read_task=nil
 check($sound.fragment_request($s,"vol_out_up",{}).params.delta==5,"output step")
 check($sound.fragment_request($s,"vol_in_mute",{}).params.mute==false,"input mute")
 check($sound.fragment_request($s,"vol_output_pick",{item:{id:"sink_2"}}).params.output=="headphones","output pick is live only")
