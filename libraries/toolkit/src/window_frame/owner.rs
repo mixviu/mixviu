@@ -300,6 +300,23 @@ mod tests {
     }
 
     #[test]
+    fn every_output_must_hide_the_surface_but_any_can_clip_it() {
+        let mut rows = json!({
+            "a":{"pid":42,"wayland_surface_id":9,"occluded":true},
+            "b":{"pid":42,"wayland_surface_id":9,"visible":true,"content_clipped":true},
+            "other":{"pid":42,"wayland_surface_id":8,"visible":true}
+        });
+        let mixed = decision(&rows, 42, 9);
+        assert!(!mixed.hidden);
+        assert!(mixed.clipped);
+        rows["b"]["minimized"] = true.into();
+        assert!(decision(&rows, 42, 9).hidden);
+        rows["a"]["occluded"] = false.into();
+        assert!(!decision(&rows, 42, 9).hidden);
+        assert!(!decision(&rows, 42, 10).hidden);
+    }
+
+    #[test]
     fn only_a_hidden_matching_surface_suspends_an_opted_in_viewport() {
         let ctx = egui::Context::default();
         let viewport = egui::ViewportId::ROOT;
