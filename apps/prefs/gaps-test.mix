@@ -16,7 +16,7 @@ for $case in [{density:"compact",window:"0",panel:"Off"},{density:"comfortable",
     if $browser.kind!="choice" or not deep_eq(map($browser.choices,fn($c)=$c.value),$entry.values) then raise("GAPS","Gap options lost") end
     if $browser.choices[0].label!="Auto ("..$entry.auto..")" or $browser.value!=nil then raise("GAPS","Auto must show the effective value") end
     for $value in $entry.values
-      $write=$core.admitted($s,$entry.key,$value)
+      $write=$core.admitted($s,$entry.key,$value,"appearance")
       $keys=if $entry.id=="panel_gaps" then ["shell.panels.bottom.gap","shell.panels.left.gap","shell.panels.right.gap"] else [$entry.key] end
       if $value==nil then
         if not deep_eq($write.reset,$keys) or len(keys($write.changes))!=0 then raise("GAPS","Reset must return all row keys to Auto") end
@@ -30,6 +30,12 @@ for $case in [{density:"compact",window:"0",panel:"Off"},{density:"comfortable",
       if not deep_eq($pages.stored($after,$entry.key),$value) then raise("GAPS","Choice did not survive settings apply") end
     end
   end
+end
+-- prefs.reset and the setting list name no page: one key, with the Look row in view.
+$s.values={"shell.panels.bottom.gap":true,"shell.panels.left.gap":true,"shell.panels.right.gap":true}
+for $value in [nil,false]
+  $one=$core.admitted($s,"shell.panels.bottom.gap",$value)
+  if not deep_eq(concat($one.reset,keys($one.changes)),["shell.panels.bottom.gap"]) then raise("GAPS","A key set without a page must be one key") end
 end
 -- An authored value keeps Auto's label tied to density; queued density updates
 -- change it immediately, without an app restart or a second table in Mix.

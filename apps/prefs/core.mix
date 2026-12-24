@@ -84,7 +84,9 @@ fn admitted($s,$key,$value,$page=nil)
   if $panel.supports($key) then return {scene:$panel.request($key,$value)} end
   if $value==nil then push($reset,$key) else $changes[$key]=$value end
   -- The Look row controls the three settings-owned panels in one transaction.
-  if ($page ?? $s.nav.page)=="appearance" and $key=="shell.panels.bottom.gap" then
+  -- Only when the caller names that page: a key set from the setting list or
+  -- the Bus is one key, whatever page is open.
+  if $page=="appearance" and $key=="shell.panels.bottom.gap" then
     for $path in slice($look.panel_gap_keys,1)
       if $value==nil then push($reset,$path) else $changes[$path]=$value end
     end
