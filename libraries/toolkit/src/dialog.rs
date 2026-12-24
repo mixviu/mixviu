@@ -379,9 +379,7 @@ impl Dialog {
                             } else {
                                 // The bar sits at the edge of the dialog, not of a
                                 // short line, and a focus ring keeps its top edge.
-                                ui.set_min_width(
-                                    width.min - ui.spacing().scroll.allocated_width(),
-                                );
+                                ui.set_min_width(width.min - ui.spacing().scroll.allocated_width());
                                 let clip = ui.clip_rect().expand2(egui::vec2(0.0, 3.0));
                                 ui.set_clip_rect(clip);
                             }
