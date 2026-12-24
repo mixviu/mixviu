@@ -131,6 +131,7 @@ impl Focus {
 
     pub(crate) fn finish_frame(&mut self, dialog_open: bool) -> bool {
         let mut focused = false;
+        let mut granted = false;
         let mut anywhere = false;
         let in_search = std::mem::take(&mut self.in_search);
         let mut shown = HashMap::new();
@@ -164,6 +165,7 @@ impl Focus {
                 && !menu_open(ctx)
             {
                 response.request_focus();
+                granted = true;
                 ctx.request_repaint();
             }
             if response.has_focus() {
@@ -175,17 +177,17 @@ impl Focus {
                 });
             }
             anywhere = ctx.memory(|m| m.focused().is_some());
-            if self.search_closed > 0 {
+            if !dialog_open && self.search_closed > 0 {
                 ctx.request_repaint();
             }
         }
-        if focused {
+        if focused || granted {
             self.search_closed = 0;
         }
         self.previous = shown;
         // A dialog keeps the answer from before it opened.
         if !dialog_open {
-            self.elsewhere = anywhere && !focused && !in_search;
+            self.elsewhere = anywhere && !focused && !granted && !in_search;
         }
         focused
     }
