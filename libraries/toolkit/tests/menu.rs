@@ -847,7 +847,7 @@ fn every_row_of_help_shows_below_its_search_field() {
         .with_size(egui::vec2(800.0, 600.0))
         .build_ui_state(
             |ui, ran: &mut Vec<String>| {
-                let row = |id: &str| Entry::Row(Row::command(id, id, None, true));
+                let row = |id: &'static str| Entry::Row(Row::command(id, id, None, true));
                 let menus = [Menu {
                     title: "Help".into(),
                     entries: vec![
