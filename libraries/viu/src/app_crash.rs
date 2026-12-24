@@ -383,8 +383,11 @@ mod tests {
         assert!(recent.due(&place(2, None), at(1)));
         assert!(recent.due(&place(1, Some("main")), at(1)));
         // So has the same line reached by other calls.
-        let trace = "called from a button".to_owned();
-        assert!(recent.due(&Place { trace, ..place(1, None) }, at(1)));
+        let other = Place {
+            trace: "called from a button".into(),
+            ..place(1, None)
+        };
+        assert!(recent.due(&other, at(1)));
         recent.saved(place(2, None), at(1));
         assert!(!recent.due(&place(1, None), at(59)));
         // The next minute counts from the new record.
