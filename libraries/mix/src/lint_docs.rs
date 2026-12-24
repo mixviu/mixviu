@@ -327,8 +327,13 @@ pub const LINT_DOCS: &[LintDoc] = &[
     },
     LintDoc {
         code: "MIX-W2317",
-        summary: "bareword condition is always true",
-        detail: "A bareword used as a condition, or as an operand of its `and`, `or` or `not`. A bareword is a string literal, and a string that is not empty is true: `if APPLY then` runs its branch whatever `$APPLY` holds, `if ready then` does not call `fn ready()`, and `if False then` runs too. A dry run deleted files this way (2026-12-09). Covers `if`/`elif`, `while`, `break if`/`continue if`, an `if` used as a value, and the condition of `? :`. A quoted string, a comparison (`$x == ready`) and a fallback value (`$x = $given or fallback`) stay silent. Write `$APPLY` for the variable, `ready()` for the call, `true` or `false` for the constants.",
+        summary: "bareword or list condition is always true",
+        detail: "A list in brackets as a condition, as in bash: `if [ $x == 1 ] then` asks whether a list of one is empty, so it runs its branch whatever `$x` holds. Write the condition without the brackets. The other form is a bareword used as a condition, or as an operand of its `and`, `or` or `not`. A bareword is a string literal, and a string that is not empty is true: `if APPLY then` runs its branch whatever `$APPLY` holds, `if ready then` does not call `fn ready()`, and `if False then` runs too. A dry run deleted files this way (2026-12-09). Covers `if`/`elif`, `while`, `break if`/`continue if`, an `if` used as a value, and the condition of `? :`. A quoted string, a comparison (`$x == ready`) and a fallback value (`$x = $given or fallback`) stay silent. Write `$APPLY` for the variable, `ready()` for the call, `true` or `false` for the constants.",
+    },
+    LintDoc {
+        code: "MIX-W2318",
+        summary: "`&&`/`||` after a value tests $rc, not the value",
+        detail: "A comparison, a variable, a field, a list, a yes-or-no builtin or a builtin that returns the outcome of a command (`run_argv`, `run_rc`, `run_pipeline`, `ssh_exec`, `ssh_mix` and their like) before a statement `&&` or `||`, as in `$x == 1 && print(\"one\")`, `is_file($p) || die \"missing\"` or `run_argv([\"make\"]) && deploy()`. The two operators join statements and look only at `$rc`, the exit code of the last command. A value does not set `$rc`, so with no failed command before it the right side always runs after `&&` and never after `||`. Write `if $x == 1 then … end` or `if run_argv([\"make\"]).ok then … end`, or `and`/`or` to join two values. `sh \"…\" && …` does set `$rc`; that, a call of your own function, `true` and `$rc == 0` stay silent.",
     },
     LintDoc {
         code: "MIX-W2401",
