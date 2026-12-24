@@ -32,11 +32,14 @@ for $case in [{density:"compact",window:"0",panel:"Off"},{density:"comfortable",
   end
 end
 -- prefs.reset and the setting list name no page: one key, with the Look row in view.
+$s.nav.page="appearance"
 $s.values={"shell.panels.bottom.gap":true,"shell.panels.left.gap":true,"shell.panels.right.gap":true}
 for $value in [nil,false]
   $one=$core.admitted($s,"shell.panels.bottom.gap",$value)
   if not deep_eq(concat($one.reset,keys($one.changes)),["shell.panels.bottom.gap"]) then raise("GAPS","A key set without a page must be one key") end
 end
+-- prefs.set works the first control for the key: the Look row, though the Dock page has one too.
+if $pages.control_for($s,"shell.panels.bottom.gap").page.id!="appearance" then raise("GAPS","prefs.set must work the Look row") end
 -- An authored value keeps Auto's label tied to density; queued density updates
 -- change it immediately, without an app restart or a second table in Mix.
 $s.values={"appearance.density":"compact","window.gaps":12,"shell.panels.bottom.gap":true}
