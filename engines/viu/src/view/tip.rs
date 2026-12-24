@@ -189,16 +189,24 @@ pub enum Outcome {
     Show(TipAt),
     /// Hide the tip.
     Hide,
-    /// Nothing yet: wake the view again after this long.
-    Wait(Duration),
+    /// Nothing to show yet: wake the view again after this long. `hide` when
+    /// the last tip is still up, because its row scrolled away.
+    Wait { after: Duration, hide: bool },
 }
 
 impl Hover {
-    pub fn pass(&mut self, now: f64, candidate: Option<Candidate>, pressed: bool) -> Outcome {
+    /// `scrolled` as for [`Dwell::pass`].
+    pub fn pass(
+        &mut self,
+        now: f64,
+        candidate: Option<Candidate>,
+        pressed: bool,
+        scrolled: bool,
+    ) -> Outcome {
         let subject = candidate
             .as_ref()
             .map(|candidate| Id::unique(&candidate.key));
-        match (self.dwell.pass(now, subject, pressed), candidate) {
+        match (self.dwell.pass(now, subject, pressed, scrolled), candidate) {
             (Visibility::Visible, Some(candidate)) => {
                 let at = TipAt {
                     tip: candidate.tip,
@@ -210,7 +218,10 @@ impl Hover {
                 self.sent = Some(at.clone());
                 Outcome::Show(at)
             }
-            (Visibility::Waiting(delay), _) => Outcome::Wait(delay),
+            (Visibility::Waiting(after), _) => Outcome::Wait {
+                after,
+                hide: self.sent.take().is_some(),
+            },
             _ if self.sent.take().is_some() => Outcome::Hide,
             _ => Outcome::Same,
         }
@@ -221,6 +232,42 @@ impl Hover {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_tip_goes_when_its_row_scrolls_away_and_the_next_one_waits() {
+        let row = |key: &str| {
+            Some(Candidate {
+                key: key.into(),
+                rect: Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(20.0)),
+                tip: Tip {
+                    title: key.into(),
+                    ..Tip::default()
+                },
+            })
+        };
+        let wait = |after, hide| Outcome::Wait {
+            after: Duration::from_millis(after),
+            hide,
+        };
+        let mut hover = Hover::default();
+        assert_eq!(hover.pass(0.0, row("a"), false, false), wait(600, false));
+        assert!(matches!(
+            hover.pass(0.6, row("a"), false, false),
+            Outcome::Show(_)
+        ));
+        assert_eq!(hover.pass(1.0, row("b"), false, true), wait(600, true));
+        assert!(matches!(
+            hover.pass(1.1, row("b"), false, true),
+            Outcome::Wait { hide: false, .. }
+        ));
+        let Outcome::Show(shown) = hover.pass(1.7, row("b"), false, false) else {
+            panic!("the row that stays shows its tip");
+        };
+        assert_eq!(shown.tip.title, "b");
+        // A row that scrolls away leaves nothing to hand over.
+        assert!(matches!(hover.pass(2.0, None, false, true), Outcome::Hide));
+        assert_eq!(hover.pass(2.1, row("a"), false, false), wait(600, false));
+    }
 
     /// A decorated window's box takes its frame's size: content plus chrome.
     #[test]
