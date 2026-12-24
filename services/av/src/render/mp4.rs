@@ -1,6 +1,6 @@
 use super::{
-    CHUNK_BYTES_LIMIT, Chunk, Input, Result, ScaleStats, SpoolPacket, Timeline, VideoResult,
-    compose, fade_end, frame, programme_gain, programme_picture, read_packet, refuse,
+    CHUNK_BYTES_LIMIT, Chunk, Input, Result, SpoolPacket, Timeline, VideoResult, frame,
+    read_packet, refuse, visit_pictures,
 };
 use craft_audio::aac;
 use craft_media::isobmff::{
@@ -155,10 +155,6 @@ pub(super) fn chunk(
     cfg.threads = t.encode.threads;
     let mut encoder = Encoder::new(cfg)?;
     let config = encoder.avcc();
-    let mut scaling = ScaleStats::default();
-    let mut fade_index = v.crossfades.partition_point(|f| fade_end(f) <= start);
-    let mut sources: Vec<_> = (0..v.segments.len()).map(|_| None).collect();
-    let mut picture = None;
     let mut packets = Vec::new();
     let mut bytes = 0;
     let mut collect = |output: Vec<craft_video::h264::Packet>| -> Result<()> {
@@ -176,20 +172,8 @@ pub(super) fn chunk(
         }
         Ok(())
     };
-    let total = frame(t.duration_s);
-    for k in start..end {
-        let (bgra, repeat) = compose(
-            v,
-            directories,
-            &mut sources,
-            &mut fade_index,
-            k,
-            &mut scaling,
-        )?;
-        if picture.is_none() || !repeat || programme_gain(v, k, total).is_some() {
-            picture = Some(programme_picture(v, &bgra, k, total));
-        }
-        let yuv = picture.as_ref().ok_or("missing_h264_picture")?;
+    let mut submitted = 0;
+    let scaling = visit_pictures(t, directories, start, end, progress, |k, yuv, _| {
         let input = YuvFrame {
             y: &yuv.y,
             u: &yuv.u,
@@ -198,11 +182,12 @@ pub(super) fn chunk(
             uv_stride: v.width / 2,
         };
         collect(encoder.encode(&input, i64::try_from(k)?)?)?;
-        progress.frames(1, 0);
-    }
+        submitted += 1;
+        Ok(())
+    })?;
     collect(encoder.flush())?;
     let encoded = packets.len();
-    if encoded as u64 != end - start {
+    if encoded != submitted {
         return refuse("encoder_packet_count");
     }
     Ok(Chunk {
@@ -374,7 +359,7 @@ pub(super) fn mux(
     );
     if video.composition_shift != 0 {
         track.edits.push(Edit {
-            segment_duration: video.packets * u64::from(AUDIO_RATE) / u64::from(v.fps),
+            segment_duration: frame(t.duration_s) * u64::from(AUDIO_RATE) / u64::from(v.fps),
             media_time: i64::try_from(video.composition_shift)?,
             media_rate: 0x0001_0000,
         });
@@ -390,7 +375,8 @@ pub(super) fn mux(
         .enumerate()
         .peekable();
     let mut keyframes = 0;
-    for dts in 0..video.packets {
+    let mut dts = 0;
+    for _ in 0..video.packets {
         let max_audio_dts = dts * u64::from(AUDIO_RATE) / u64::from(v.fps)
             + u64::from(audio.as_ref().map_or(0, |audio| audio.priming));
         while audio_packets
@@ -401,13 +387,14 @@ pub(super) fn mux(
             writer.write_sample(aid.ok_or("missing AAC track")?, aac_sample(data.as_slice()))?;
         }
         let packet = read_packet(spool)?;
+        let duration = video.duration(packet.pts);
         // Shift composition times uniformly so older readers get ctts v0.
         // The video edit removes the same shift from the presentation timeline.
         writer.write_sample(
             vid,
             WriteSample {
                 data: &packet.data,
-                duration: 1,
+                duration,
                 composition_offset: i32::try_from(
                     i64::try_from(packet.pts + video.composition_shift)? - i64::try_from(dts)?,
                 )?,
@@ -415,6 +402,7 @@ pub(super) fn mux(
             },
         )?;
         keyframes += usize::from(packet.key_frame);
+        dts += u64::from(duration);
     }
     for (_, data) in audio_packets {
         writer.write_sample(aid.ok_or("missing AAC track")?, aac_sample(data.as_slice()))?;

@@ -207,3 +207,17 @@ past the end. Every frame must match the first frame's size. Name order is
 byte order, so zero-pad frame numbers (`frame0009.png` before `frame0010.png`;
 unpadded, `frame10.png` sorts before `frame9.png`). A folder may hold up to
 three hours of frames at 30 fps, the longest a timeline may be.
+
+Set `"hold_identical": true` in `encode` to code one picture per run of
+identical slots in WebM or fast-start MP4. The default is false. The renderer
+compares every sample of the composed YUV planes after scaling and fades.
+The first picture is a keyframe. A hold can span a segment or keyframe
+boundary, in which case the next changed picture starts the new chunk.
+WebM block times use the original 30 fps grid in milliseconds. MP4 sample
+durations count slots. Both include the last hold.
+
+With this option, `frames_out` counts timeline slots, `frames_encoded` counts
+coded pictures and `repeats` counts slots covered by holds. For example,
+30 identical slots produce one picture lasting a second. Use presentation
+timestamps when playing the result. A lossy encoder can reconstruct a
+different picture when its prediction history changes.
