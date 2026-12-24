@@ -72,16 +72,12 @@ mod native_bus {
 
     #[test]
     fn app_focus_fixture_take_is_42_from_content_and_header_focus() {
-        // Fixture uses calc's real Mix handler and scene, with only the scene
-        // contract opted in. The shipped calculator remains unchanged.
+        // The calculator takes Tab, Space and Enter itself (`key_focus: "app"`).
         for drive in [false, true] {
             for parked in ["content", "header"] {
                 let broker = test_broker::Broker::start();
                 let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
                 let mut bundle = Bundle::load(&root, &[]).unwrap();
-                bundle.scene = bundle
-                    .scene
-                    .replacen("scene: 1", "scene: 1\nkey_focus: \"app\"", 1);
                 bundle.manifest.bus_url = Some(broker.url.clone());
                 let mut host = Harness::new(bundle);
                 settle(&mut host, |h| h.ready() && h.callbacks_idle());
@@ -554,6 +550,26 @@ mod native_bus {
             0
         );
         settle(&mut host, |h| h.state()["model"]["display"] == "0");
+        // One press of Space on a focused key types it once: the native button
+        // under it must not act on the same key.
+        for _ in 0..19 {
+            if host.state()["model"]["keys"]["7"]["focused"] == true {
+                break;
+            }
+            call(&mut host, &rt, &client, "calc.ui.key", json!({"key":"Tab"}));
+        }
+        assert_eq!(host.state()["model"]["keys"]["7"]["focused"], true);
+        call(
+            &mut host,
+            &rt,
+            &client,
+            "calc.ui.key",
+            json!({"key":"Space"}),
+        );
+        assert_eq!(
+            call(&mut host, &rt, &client, "calc.read", json!({})).1["display"],
+            "7"
+        );
         // Native drive aliases are normalised to the same logical names as
         // Wayland/winit input before app_host sends viu.key to Mix.
         for (key, display) in [
