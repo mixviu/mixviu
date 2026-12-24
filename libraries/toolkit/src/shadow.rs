@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use wayland_client::protocol::{
-    wl_buffer, wl_callback, wl_registry, wl_shm, wl_shm_pool, wl_surface,
+    wl_buffer, wl_callback, wl_compositor, wl_region, wl_registry, wl_shm, wl_shm_pool, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop};
 
@@ -28,6 +28,7 @@ use protocol::org_kde_kwin_shadow_manager::OrgKdeKwinShadowManager;
 
 #[derive(Default)]
 struct Globals {
+    compositor: Option<wl_compositor::WlCompositor>,
     manager: Option<OrgKdeKwinShadowManager>,
     shm: Option<wl_shm::WlShm>,
     done: bool,
@@ -49,6 +50,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Globals {
         } = event
         {
             match interface.as_str() {
+                "wl_compositor" => state.compositor = Some(registry.bind(name, 1, qh, ())),
                 "org_kde_kwin_shadow_manager" => {
                     state.manager = Some(registry.bind(name, version.min(2), qh, ()))
                 }
@@ -75,6 +77,23 @@ delegate_noop!(Globals: ignore OrgKdeKwinShadow);
 delegate_noop!(Globals: ignore wl_shm::WlShm);
 delegate_noop!(Globals: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(Globals: ignore wl_buffer::WlBuffer);
+delegate_noop!(Globals: ignore wl_compositor::WlCompositor);
+delegate_noop!(Globals: ignore wl_region::WlRegion);
+
+// The native frame pass clears to alpha one and only cuts the corners.
+// Regions are in surface coordinates. Round the size down and leave one
+// extra logical pixel around the mask for fractional scale and antialiasing.
+fn opaque_rects(size: [i32; 2], radius: f32) -> Vec<[i32; 4]> {
+    let [w, h] = size;
+    if radius == 0.0 {
+        return vec![[0, 0, i32::MAX, i32::MAX]];
+    }
+    let r = radius.ceil() as i32 + 1;
+    [[0, r, w, h - 2 * r], [r, 0, w - 2 * r, h]]
+        .into_iter()
+        .filter(|[_, _, w, h]| *w > 0 && *h > 0)
+        .collect()
+}
 
 #[derive(Clone, Copy, PartialEq)]
 struct ShadowSettings {
@@ -151,6 +170,7 @@ impl Drop for Attached {
 }
 
 struct NativeShadow {
+    opaque: Option<([u32; 2], f32, f32)>,
     attached: Option<Attached>,
     globals: Globals,
     surface: wl_surface::WlSurface,
@@ -216,6 +236,7 @@ impl NativeShadow {
         connection.display().sync(&qh, ());
         connection.flush().ok()?;
         Some(Self {
+            opaque: None,
             attached: None,
             globals: Globals::default(),
             surface,
@@ -330,6 +351,21 @@ impl egui::Plugin for NativeShadow {
             focused: ui.input(|i| i.viewport().focused.unwrap_or(i.focused)),
             size: [size.x.max(1.0) as u32, size.y.max(1.0) as u32],
         };
+        // Independent of KWin shadow support. Winit resets its transparency
+        // hint on resize, so include physical dimensions in the cache key.
+        let key = (settings.size, scale, settings.radius);
+        if self.opaque != Some(key)
+            && let Some(compositor) = &self.globals.compositor
+        {
+            let region = compositor.create_region(&self.queue.handle(), ());
+            let logical = settings.size.map(|v| (v as f32 / scale).floor() as i32);
+            for [x, y, w, h] in opaque_rects(logical, settings.radius) {
+                region.add(x, y, w, h);
+            }
+            self.surface.set_opaque_region(Some(&region));
+            region.destroy();
+            self.opaque = Some(key);
+        }
         if !visible
             || self
                 .attached
@@ -371,6 +407,22 @@ impl Drop for NativeShadow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opaque_frame_excludes_corners_and_covers_square_windows() {
+        let contains = |radius, x, y| {
+            opaque_rects([100, 60], radius)
+                .into_iter()
+                .any(|[l, t, w, h]| x >= l && x - l < w && y >= t && y - t < h)
+        };
+        for (x, y) in [(0, 0), (99, 0), (0, 59), (99, 59)] {
+            assert!(!contains(8.5, x, y));
+            assert!(contains(0.0, x, y));
+        }
+        assert!(contains(8.5, 50, 0));
+        assert!(contains(8.5, 0, 30));
+        assert!(opaque_rects([8, 8], 8.5).is_empty());
+    }
 
     #[test]
     fn protocol_geometry_stays_logical_at_every_native_scale() {
