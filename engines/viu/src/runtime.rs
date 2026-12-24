@@ -226,6 +226,8 @@ struct State {
     look_revision: u64,
     corner_events: u64,
     corner_phases: Vec<String>,
+    // Each seat has one corner detector. Keep its output name and corner.
+    engaged_corners: BTreeMap<String, (String, String)>,
     outputs: Value,
     publish: Vec<String>,
     hover: Value,
@@ -313,6 +315,7 @@ impl State {
             look_revision: 0,
             corner_events: 0,
             corner_phases: Vec::new(),
+            engaged_corners: BTreeMap::new(),
             outputs: Value::Null,
             publish: Vec::new(),
             hover: Value::Null,
@@ -346,8 +349,52 @@ impl State {
         if self.bus_connected != Some(connected) {
             self.bus_connected = Some(connected);
             self.bus_outage_warned = false;
+            if !connected {
+                self.engaged_corners.clear();
+            }
             self.wake();
         }
+    }
+
+    fn clear_corners(&mut self) {
+        if !self.engaged_corners.is_empty() {
+            self.engaged_corners.clear();
+            self.wake();
+        }
+    }
+
+    fn registry_changed(&mut self, comp: &str, body: &Value, gap: bool) -> bool {
+        let registered = body["path"] == "services.registered";
+        if registered
+            && let Some(names) = body["new"].as_array()
+        {
+            self.release_absent_holders(names);
+        }
+        let contains = |names: &Value| {
+            names
+                .as_array()
+                .is_some_and(|names| names.iter().any(|name| name == comp))
+        };
+        let was_present = registered && contains(&body["old"]);
+        let present = registered && contains(&body["new"]);
+        if present || was_present {
+            self.window_previews = false;
+        }
+        // Unrelated registrations also include the compositor in both lists.
+        if gap || present != was_present {
+            self.clear_corners();
+        }
+        present || gap
+    }
+
+    fn outputs_changed(&mut self) {
+        self.engaged_corners.retain(|_, (output, _)| {
+            self.outputs
+                .as_object()
+                .is_some_and(|rows| rows.values().any(|row| row["name"] == *output))
+        });
+        self.observe_panels();
+        self.wake();
     }
 
     fn project_bus_outage(&mut self, name: &str, content: &mut Arc<Content>) {
@@ -1491,6 +1538,8 @@ impl LayerProgram for TooltipProgram {
                 );
             }
             Some((at.anchor, at.tip.clone()))
+        } else if shared.engaged_corners.values().any(|(o, _)| o == output) {
+            None
         } else {
             shared.tips.get(output).map(|(edge, at)| {
                 let mut tip = at.tip.clone();
@@ -1551,11 +1600,9 @@ impl LayerProgram for TooltipProgram {
     fn removed(&mut self, _: &egui::Context, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default");
         self.cards.remove(output);
-        self.state
-            .lock()
-            .unwrap()
-            .contexts
-            .remove(&(output.into(), "tooltip".into()));
+        let mut shared = self.state.lock().unwrap();
+        shared.contexts.remove(&(output.into(), "tooltip".into()));
+        shared.engaged_corners.retain(|_, (o, _)| o != output);
     }
 }
 
@@ -2253,6 +2300,8 @@ async fn worker_connected(
         // Compositor work below is gated directly on the live Bus connection.
         if let Some(live) = settings::native::live_generation(&client) {
             if generation != Some(live) {
+                // The connection watch can coalesce a disconnect and reconnect.
+                state.lock().unwrap().clear_corners();
                 pending_scene_deltas.clear();
                 scene_floor = None;
                 scenes_stale = true;
@@ -2289,7 +2338,7 @@ async fn worker_connected(
                     .unwrap_or(250);
                 drop(previews);
                 shared.outputs = outputs;
-                shared.observe_panels();
+                shared.outputs_changed();
                 Ok::<_, bus::SupervisedError>(())
             };
             comp_dirty = !matches!(
@@ -2505,15 +2554,8 @@ async fn worker_connected(
                             // Names-only native registry hints cannot identify
                             // which incarnation changed. Re-sync per delivery
                             // until native discovery carries registration ids.
-                            if body["path"] == "services.registered" && let Some(names) = body["new"].as_array() {
-                                state.lock().unwrap().release_absent_holders(names);
-                            }
-                            let arrived = body["path"] == "services.registered" && body["new"].as_array().is_some_and(|names| names.contains(&json!(comp)));
-                            let left = body["path"] == "services.registered" && !arrived && body["old"].as_array().is_some_and(|names| names.contains(&json!(comp)));
-                            if arrived || left {
-                                state.lock().unwrap().window_previews = false;
-                            }
-                            if arrived || body["gap"] == true || command.header("gap")==Some("true") {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
+                            let gap = body["gap"] == true || command.header("gap")==Some("true");
+                            if state.lock().unwrap().registry_changed(&comp, &body, gap) {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
                     }
                     if generation==Some(command.generation)
                         && let Some((gap, delta))=scene_notice(&command,&scenes,&scenes_topic,&mut last_scene_seq)
@@ -2545,8 +2587,14 @@ async fn worker_connected(
                     }
                     if command.header("broker_service")==Some(comp.as_str()) && command.header("broker_origin")==Some("local")
                         && let Ok(body)=serde_json::from_str::<Value>(&command.body) {
-                            if command.topic()==Some(format!("{comp}.props.changed").as_str()) && (body["gap"]==true || command.header("gap")==Some("true")) {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
-                            topic(&state,&comp,command.topic().unwrap_or(""),&body);
+                            let name = command.topic().unwrap_or("");
+                            let gap = body["gap"]==true || command.header("gap")==Some("true");
+                            if name == format!("{comp}.props.changed") && gap {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
+                            if matches!(name.strip_prefix(&comp), Some(".corner.entered" | ".corner.left")) {
+                                if generation != Some(command.generation) {continue;}
+                                if gap {state.lock().unwrap().clear_corners();}
+                            }
+                            topic(&state,&comp,name,&body);
                     }
                     if let Some(next)=consumer.native_delivery(&command) {work=Some(next);}
                     continue;
@@ -2626,8 +2674,7 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
         } else {
             return;
         }
-        shared.observe_panels();
-        shared.wake();
+        shared.outputs_changed();
         return;
     }
     if topic == format!("{comp}.corner.input") {
@@ -2647,6 +2694,28 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
         .map(|(o, _)| o)
         .find(|o| o.as_str() == key || comp_model::snapshot::output_key(o) == key)
         .cloned();
+    let entered = topic == format!("{comp}.corner.entered");
+    if entered || topic == format!("{comp}.corner.left") {
+        let name = || shared.outputs[key]["name"].as_str().map(String::from);
+        let Some(output) = output.or_else(name) else {
+            return;
+        };
+        let (Some(seat @ ("human" | "agent")), Some(corner @ ("tl" | "tr" | "bl" | "br"))) =
+            (body["seat"].as_str(), body["corner"].as_str())
+        else {
+            return;
+        };
+        let engagement = (output, corner.to_owned());
+        if entered {
+            shared.engaged_corners.insert(seat.into(), engagement);
+        } else if shared.engaged_corners.get(seat) == Some(&engagement) {
+            shared.engaged_corners.remove(seat);
+        } else {
+            return;
+        }
+        shared.wake();
+        return;
+    }
     let Some(output) = output else {
         return;
     };

@@ -203,3 +203,67 @@ fn corner_hides_panel_tips_only_on_its_output() {
     assert!(!tip_visible(&mut program, "DP-1"));
     assert!(tip_visible(&mut program, "DP-2"));
 }
+
+#[test]
+fn corner_leave_restores_only_a_still_requested_tip() {
+    let mut program = panel_tips();
+    corner(&program, "entered", "human");
+    assert!(!tip_visible(&mut program, "DP-1"));
+    corner(&program, "left", "human");
+    assert!(tip_visible(&mut program, "DP-1"));
+
+    corner(&program, "entered", "human");
+    program.state.lock().unwrap().tips.remove("DP-1");
+    corner(&program, "left", "human");
+    assert!(!tip_visible(&mut program, "DP-1"));
+}
+
+#[test]
+fn corner_does_not_survive_output_removal_or_restart() {
+    let mut program = panel_tips();
+    let state = program.state.clone();
+    state.lock().unwrap().set_bus_connected(true);
+    let row = state.lock().unwrap().outputs["o_dp_1"].clone();
+    corner(&program, "entered", "human");
+    assert!(!tip_visible(&mut program, "DP-1"));
+    for new in [Value::Null, row] {
+        topic(
+            &state,
+            "comp",
+            "comp.props.changed",
+            &json!({"path":"outputs.o_dp_1", "new":new}),
+        );
+    }
+    assert!(tip_visible(&mut program, "DP-1"));
+
+    corner(&program, "entered", "human");
+    assert!(!tip_visible(&mut program, "DP-1"));
+    state.lock().unwrap().set_bus_connected(false);
+    state.lock().unwrap().set_bus_connected(true);
+    assert!(tip_visible(&mut program, "DP-1"));
+
+    corner(&program, "entered", "human");
+    let registry = |old: &[&str], new: &[&str]| {
+        state.lock().unwrap().registry_changed(
+            "comp",
+            &json!({"path":"services.registered", "old":old, "new":new}),
+            false,
+        );
+    };
+    registry(&["comp"], &["comp", "other"]);
+    assert!(!tip_visible(&mut program, "DP-1"));
+    registry(&["comp", "other"], &["other"]);
+    registry(&["other"], &["comp", "other"]);
+    assert!(tip_visible(&mut program, "DP-1"));
+}
+
+#[test]
+fn corner_waits_for_both_seats_to_leave() {
+    let mut program = panel_tips();
+    corner(&program, "entered", "human");
+    corner(&program, "entered", "agent");
+    corner(&program, "left", "human");
+    assert!(!tip_visible(&mut program, "DP-1"));
+    corner(&program, "left", "agent");
+    assert!(tip_visible(&mut program, "DP-1"));
+}
