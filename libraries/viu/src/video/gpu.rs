@@ -316,3 +316,55 @@ impl egui_wgpu::CallbackTrait for Draw {
         }
     }
 }
+
+#[test]
+fn hidden_devices_never_upload_and_formats_reuse_their_own_planes() {
+    use egui_wgpu::CallbackTrait;
+    use wgpu::TextureFormat::{Bgra8Unorm, Rgba8Unorm};
+
+    let source = Arc::new(Source::default());
+    let ctx = egui::Context::default();
+    let frame = Arc::new(super::tests::picture(0, 16));
+    let a = wgpu::Device::noop(&Default::default());
+    let b = wgpu::Device::noop(&Default::default());
+    let prepare = |(device, queue): &(wgpu::Device, wgpu::Queue), format: wgpu::TextureFormat| {
+        let draw = Draw {
+            source: Arc::downgrade(&source),
+            ctx: ctx.clone(),
+            frame: frame.clone(),
+            params: [0.; 8],
+            tile: false,
+            prepared: Mutex::default(),
+        };
+        let mut resources = egui_wgpu::CallbackResources::default();
+        resources.insert(format);
+        draw.prepare(
+            device,
+            queue,
+            &egui_wgpu::ScreenDescriptor {
+                size_in_pixels: [2, 2],
+                pixels_per_point: 1.,
+            },
+            &mut device.create_command_encoder(&Default::default()),
+            &mut resources,
+        );
+        draw.prepared.into_inner().unwrap()
+    };
+    let visible = |v| source.stream.state.lock().unwrap().outputs = vec![(ctx.clone(), v)];
+    visible(true);
+    let (pipeline, first) = prepare(&a, Rgba8Unorm).unwrap();
+    visible(false);
+    assert!(prepare(&b, Rgba8Unorm).is_none());
+    assert!(prepare(&a, Bgra8Unorm).is_none());
+    assert_eq!(source.textures.0.lock().unwrap().len(), 1);
+    let (_, concurrent) = prepare(&a, Rgba8Unorm).unwrap();
+    assert_ne!(first.params, concurrent.params);
+    let params = first.params.clone();
+    drop(first);
+    visible(true);
+    assert!(prepare(&a, Bgra8Unorm).is_some());
+    let (again, reused) = prepare(&a, Rgba8Unorm).unwrap();
+    assert_eq!(pipeline, again);
+    assert_eq!(params, reused.params);
+    assert_eq!(source.textures.0.lock().unwrap().len(), 2);
+}

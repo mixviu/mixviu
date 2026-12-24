@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
 
-fn picture(ms: i64, pixel: u8) -> Frame {
+pub(super) fn picture(ms: i64, pixel: u8) -> Frame {
     Frame {
         width: 2,
         height: 2,
@@ -175,7 +175,9 @@ fn only_last_output_pauses_decode_and_clock_until_visibility_edge() {
     assert!(!job.is_finished());
     assert!(stream.state.lock().unwrap().queue.is_empty());
     for _ in 0..3 {
-        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+        ctx.run_ui(Default::default(), |_| {})
+            .textures_delta
+            .clear();
     }
     let (tx, rx) = std::sync::mpsc::channel();
     ctx.set_request_repaint_callback(move |_| {

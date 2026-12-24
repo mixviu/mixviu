@@ -78,6 +78,7 @@ tokio = { version = "=1.54.2", features = ["rt", "time", "macros", "sync"] }
 egui = { version = "=0.37.0", default-features = false, features = ["default_fonts"] }
 
 [dev-dependencies]
+wgpu = { workspace = true, features = ["noop"] }
 inputd-core = { path = "../inputd-core" }
 editd = { path = "../../services/editd" }
 model.workspace = true
