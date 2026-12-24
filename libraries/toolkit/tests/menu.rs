@@ -1097,6 +1097,139 @@ fn help_opens_with_a_focused_empty_search_that_lists_ranked_matches() {
     );
 }
 
+/// A window whose one menu, Help, has a search field above these rows.
+fn help_only(
+    compact: bool,
+    height: f32,
+    entries: fn() -> Vec<Entry>,
+) -> Harness<'static, Vec<String>> {
+    let mut h = test_harness::configure(Harness::builder())
+        .with_size(egui::vec2(800.0, height))
+        .build_ui_state(
+            move |ui, ran: &mut Vec<String>| {
+                let menus = [Menu {
+                    title: "Help".into(),
+                    entries: entries(),
+                }];
+                ui.horizontal(|ui| {
+                    let search = menu::Search::new(0);
+                    let fired = if compact {
+                        let button = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(60.0, 24.0));
+                        menu::compact_picked(ui, &menus, Some(&search), button)
+                    } else {
+                        menu::bar_picked(ui, &menus, Some(&search))
+                    };
+                    ran.extend(fired.map(|(id, _)| id.to_owned()));
+                });
+            },
+            Vec::new(),
+        );
+    toolkit::install(&h.ctx, &fixture::theme(Scheme::Ocean, Mode::Light));
+    h.run();
+    h
+}
+
+/// Open it: a click on the title, or by path in the compact form.
+fn open_help_only(h: &mut Harness<'_, Vec<String>>, compact: bool) {
+    if compact {
+        menu::open_path(&h.ctx, &["Help".into()]).unwrap();
+    } else {
+        h.get_by_label("Help").click();
+    }
+    h.run();
+    assert!(h.get_by_role(Role::TextInput).is_focused());
+}
+
+fn help_row(id: &'static str) -> Entry {
+    Entry::Row(Row::command(id, id, None, true))
+}
+
+/// Where the menu holding the search field ends.
+fn help_bottom(h: &Harness<'_, Vec<String>>) -> f32 {
+    let mut at = h.get_by_role(Role::TextInput).rect().center();
+    let menu = h.ctx.layer_id_at(at).expect("the field is in a menu");
+    while h.ctx.layer_id_at(at) == Some(menu) {
+        at.y += 1.0;
+    }
+    at.y
+}
+
+#[test]
+fn every_row_of_help_shows_below_its_search_field() {
+    let entries = || {
+        vec![
+            help_row("Macros"),
+            Entry::Separator,
+            help_row("Shortcuts"),
+            Entry::Separator,
+            help_row("About"),
+        ]
+    };
+    for compact in [false, true] {
+        let mut h = help_only(compact, 600.0, entries);
+        for id in ["Macros", "Shortcuts", "About"] {
+            open_help_only(&mut h, compact);
+            let row = h.get_by_label(id).rect();
+            assert!(row.bottom() <= help_bottom(&h), "{id}");
+            // A row scrolled out of view would leave this press to the window.
+            let at = row.center();
+            for pressed in [true, false] {
+                h.event(Event::PointerMoved(at));
+                h.event(Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+                h.run();
+            }
+            assert!(!menu::is_open(&h.ctx), "{id}");
+            assert_eq!(h.state().last().map(String::as_str), Some(id));
+        }
+        // The menu follows its rows: fewer matches make it shorter.
+        open_help_only(&mut h, compact);
+        let all = help_bottom(&h);
+        h.event(Event::Text("Abo".into()));
+        h.run();
+        assert!(help_bottom(&h) < all - 20.0);
+    }
+}
+
+#[test]
+fn a_long_help_menu_stays_inside_a_short_window() {
+    let entries = || {
+        [
+            "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten",
+        ]
+        .map(help_row)
+        .into()
+    };
+    for compact in [false, true] {
+        let mut h = help_only(compact, 200.0, entries);
+        open_help_only(&mut h, compact);
+        let bottom = help_bottom(&h);
+        assert!(bottom > 150.0 && bottom < 200.0, "{compact}: {bottom}");
+        // Its last row can be brought into view and clicked.
+        for _ in 0..10 {
+            h.key_press(Key::ArrowDown);
+            h.run();
+        }
+        let row = h.get_by_label("Ten").rect();
+        assert!(row.bottom() <= bottom, "{compact}: {row:?}");
+        for pressed in [true, false] {
+            h.event(Event::PointerMoved(row.center()));
+            h.event(Event::PointerButton {
+                pos: row.center(),
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            h.run();
+        }
+        assert_eq!(h.state().last().map(String::as_str), Some("Ten"));
+    }
+}
+
 #[test]
 fn compact_help_keeps_search_and_empty_results_in_the_menu() {
     for style in [design::MenuStyle::Button, design::MenuStyle::Titlebar] {

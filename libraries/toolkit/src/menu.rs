@@ -2189,13 +2189,23 @@ fn render_picked(
             } else {
                 level_bottom - origin.y
             };
-            let gutter = if layout.size.y + margin.sum().y > room {
+            // The search menu's field and its separator band sit above the rows.
+            let header = searching(&st).filter(|_| level == search_level);
+            // The field, the separator and their item spacing come to about
+            // one row and a separator band; the no-matches line is a row.
+            let header_height = header.map_or(0.0, |_| {
+                let empty = entries.is_empty() && !st.query.trim().is_empty();
+                metrics.menu_row_height * if empty { 2.0 } else { 1.0 }
+                    + metrics.menu_separator_height
+                    + 6.0
+            });
+            let gutter = if layout.size.y + header_height + margin.sum().y > room {
                 ui.spacing().scroll.allocated_width()
             } else {
                 0.0
             };
             let max_width = max_width.map(|width| width.min(layout.size.x + gutter));
-            let mut outer = layout.size + margin.sum() + vec2(gutter, 0.0);
+            let mut outer = layout.size + margin.sum() + vec2(gutter, header_height);
             if let Some(width) = compact_width {
                 outer.x = outer.x.min(width);
             }
@@ -2223,20 +2233,9 @@ fn render_picked(
                     .max(screen.left());
             }
             let rect = Rect::from_min_size(origin, outer);
-            // The search menu's field and its separator band sit above the rows.
-            let header = searching(&st).filter(|_| level == search_level);
-            // The field, the separator and their item spacing come to about
-            // one row and a separator band; the no-matches line is a row.
-            let header_height = header.map_or(0.0, |_| {
-                let empty = entries.is_empty() && !st.query.trim().is_empty();
-                metrics.menu_row_height * if empty { 2.0 } else { 1.0 }
-                    + metrics.menu_separator_height
-                    + 6.0
-            });
             let max_height = (level_bottom - origin.y)
                 .max(metrics.menu_row_height + margin.sum().y)
-                - margin.sum().y
-                - header_height;
+                - margin.sum().y;
             let deeper = st
                 .frames
                 .get(level + 1)
@@ -2646,10 +2645,17 @@ fn show_level(
                     // Area size is cached between openings. Grow to this
                     // menu's measured, bounded frame even after a shorter
                     // catalogue, without forcing scrollbars past its edge.
-                    ui.set_min_size(vec2(width, max_height.min(layout.size.y)));
+                    ui.set_min_width(width);
                 }
                 if let Some((search, query)) = header {
                     search_header(ui, chrome, search, query, layout.size.x, entries.is_empty());
+                }
+                // The search field, as drawn, takes its height out of the
+                // level, not out of rows that have room below it.
+                let header = ui.cursor().top() - ui.min_rect().top();
+                let max_height = (max_height - header).max(0.0);
+                if max_width.is_some() {
+                    ui.set_min_height(max_height.min(layout.size.y));
                 }
                 // At least the rows, up to the window: an egui area
                 // starts at the style's default area size (400 pt high),
