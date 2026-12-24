@@ -30,6 +30,22 @@ fn check_params($params,$allowed,$required)
   end
   for $key in $required if not contains(keys($params),$key) then raise("ARGUMENT","missing field `"..$key.."`") end end
 end
+fn key_argument($args)
+  check_params($args,["key"],["key"])
+  if type($args.key)!="string" then raise("ARGUMENT","key must be a string") end
+  return $args.key
+end
+fn key_refusal($command,$message,$error)
+  $body={error_code:$error.code,message:$message}
+  $hint=($error.details ?? {}).hint
+  if $hint==nil and contains(["ARGUMENT","KEY"],$error.code) then
+    $hint={command:$command,body:{key:"appearance.density"},reason:"Give one settings key as `key`; settings.describe lists them"}
+  elif $hint==nil and $error.code=="NOT_WRITABLE" then
+    $hint={command:"prefs.refresh",body:{},reason:"Read the settings again, then retry"}
+  end
+  if $hint!=nil then $body.hint=$hint end
+  return $body
+end
 fn action_result($s,$id,$params)
   if $id=="page.open" then return {page:$s.nav.page,row:$params.row,drawer:$s.nav.drawer} end
   if $id=="set" then return {key:$params.key,value:stored($s,$params.key),writing:store_view($s).writing} end

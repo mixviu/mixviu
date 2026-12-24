@@ -569,7 +569,8 @@ on prefs.page.open
   $state=execute_direct($state,"page.open",$event.args)
 end
 on prefs.registry.select
-  $state=$core.choose($state,$event.args.key);publish_prefs($state);reply(0,"{}")
+  try $state=$core.choose($state,$pages.key_argument($event.args));publish_prefs($state);reply(0,"{}")
+  catch $message, $error reply(10,json_encode($pages.key_refusal("prefs.registry.select",$message,$error))) end
 end
 on prefs.set
   $state=execute_direct($state,"set",$event.args)
@@ -578,7 +579,8 @@ on prefs.item
   $state=execute_direct($state,"item",$event.args)
 end
 on prefs.reset
-  $state=set_prefs($state,$event.args.key,nil);publish_prefs($state);reply(0,json_encode({accepted:true}))
+  try $state=set_prefs($state,$pages.key_argument($event.args),nil);publish_prefs($state);reply(0,json_encode({accepted:true}))
+  catch $message, $error reply(10,json_encode($pages.key_refusal("prefs.reset",$message,$error))) end
 end
 on viu.job.completed
   $d=$event.args
