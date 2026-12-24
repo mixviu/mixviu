@@ -177,11 +177,13 @@ fn reset_and_registry_select_refuse_with_a_working_hint() {
             assert_eq!(reply.body["message"], message);
         }
         // A hint must be safe to follow as it stands.
-        let hint = reply.body["hint"]["command"].as_str().unwrap();
+        let hint = &reply.body["hint"];
+        let lookups = ["settings.describe", "prefs.refresh", "prefs.actions"];
         assert!(
-            ["settings.describe", "prefs.refresh", "prefs.info"].contains(&hint),
+            lookups.contains(&hint["command"].as_str().unwrap()),
             "{command} {args}: {hint}"
         );
+        assert_eq!(hint["body"], json!({}), "{command} {args}");
     }
 }
 

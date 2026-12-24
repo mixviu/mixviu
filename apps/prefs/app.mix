@@ -534,7 +534,7 @@ on prefs.refresh
   try
     $state=refresh_prefs($state);$state.dirty=false
     publish_prefs($state);reply(0,json_encode({accepted:true}))
-  catch $message, $error reply(10,json_encode({error_code:$error.code,message:$message,hint:{command:"prefs.info",body:{},reason:"Try again when the running operation has finished"}})) end
+  catch $message, $error reply(10,json_encode($pages.refresh_refusal($message,$error))) end
 end
 on prefs.section
   try

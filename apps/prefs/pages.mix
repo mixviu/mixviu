@@ -35,6 +35,7 @@ fn key_argument($args)
   if type($args.key)!="string" then raise("ARGUMENT","key must be a string") end
   return $args.key
 end
+$busy_hint={command:"prefs.actions",body:{},reason:"A settings operation is running; try again once `view.refresh` is listed as enabled"}
 -- A refused key command. The hint only ever looks something up: a retry of a
 -- reset with an example key would clear a setting nobody asked about.
 fn key_refusal($s,$message,$error)
@@ -43,16 +44,23 @@ fn key_refusal($s,$message,$error)
   if $hint!=nil then
     -- the raise knew better
   elif $unread and $s.busy then
-    $hint={command:"prefs.info",body:{},reason:"A settings operation is running; try again when it has finished"}
+    $hint=$busy_hint
   elif $unread then
     $hint={command:"prefs.refresh",body:{},reason:"Read the settings again, then retry"}
   elif contains(["ARGUMENT","KEY"],$error.code) then
     $hint={command:"settings.describe",body:{},reason:"Look the key up in this list, then send it as `key`"}
-  elif contains(["READ_ONLY","RETIRED_KEY"],$error.code) then
+  elif $error.code=="RETIRED_KEY" then
+    $hint={command:"prefs.pages",body:{},reason:"This key is no longer used and cannot be reset; prefs.page lists the settings there are now"}
+  elif $error.code=="READ_ONLY" then
     $hint={command:"prefs.pages",body:{},reason:"Preferences changes this through a page: prefs.page lists its rows and their keys"}
   end
   $body={error_code:$error.code,message:$message}
   if $hint!=nil then $body.hint=$hint end
+  return $body
+end
+fn refresh_refusal($message,$error)
+  $body={error_code:$error.code,message:$message}
+  if $error.code=="BUSY" then $body.hint=$busy_hint end
   return $body
 end
 fn action_result($s,$id,$params)

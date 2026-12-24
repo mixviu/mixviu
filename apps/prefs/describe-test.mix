@@ -35,20 +35,22 @@ for $case in [{args:{path:"appearance.density"},text:"unknown field `path`, expe
   try $pages.key_argument($case.args)
   catch $message, $error $refused=$pages.key_refusal($read,$message,$error) end
   if $refused==nil or $refused.error_code!="ARGUMENT" or $refused.message!=$case.text then raise("KEY_ARGUMENT","Wrong refusal, expected: "..$case.text) end
-  if $refused.hint.command!="settings.describe" then raise("KEY_ARGUMENT","A wrong argument must point to the list of keys") end
+  if $refused.hint.command!="settings.describe" or not deep_eq($refused.hint.body,{}) then raise("KEY_ARGUMENT","A wrong argument must point to the list of keys") end
 end
-for $case in [{state:$read,key:"no.such.key",code:"KEY",hint:"settings.describe"},{state:$fresh,key:"no.such.key",code:"KEY",hint:"prefs.refresh"},{state:$busy,key:"no.such.key",code:"KEY",hint:"prefs.info"}]
+for $case in [{state:$read,key:"no.such.key",code:"KEY",hint:"settings.describe"},{state:$fresh,key:"no.such.key",code:"KEY",hint:"prefs.refresh"},{state:$busy,key:"no.such.key",code:"KEY",hint:"prefs.actions"}]
   $refused=nil
   try $core.choose($case.state,$case.key)
   catch $message, $error $refused=$pages.key_refusal($case.state,$message,$error) end
-  if $refused==nil or $refused.error_code!=$case.code or $refused.hint.command!=$case.hint then raise("KEY_ARGUMENT","An unknown key must hint "..$case.hint) end
+  if $refused==nil or $refused.error_code!=$case.code or $refused.hint.command!=$case.hint or not deep_eq($refused.hint.body,{}) then raise("KEY_ARGUMENT","An unknown key must hint "..$case.hint) end
 end
-for $case in [{state:$read,key:"email.accounts",code:"READ_ONLY",hint:"prefs.pages"},{state:$fresh,key:"window.gaps",code:"NOT_WRITABLE",hint:"prefs.refresh"},{state:$busy,key:"window.gaps",code:"NOT_WRITABLE",hint:"prefs.info"}]
+for $case in [{state:$read,key:"email.accounts",code:"READ_ONLY",hint:"prefs.pages"},{state:$fresh,key:"window.gaps",code:"NOT_WRITABLE",hint:"prefs.refresh"},{state:$busy,key:"window.gaps",code:"NOT_WRITABLE",hint:"prefs.actions"},{state:$read,key:"shell.panels.top.opacity",code:"RETIRED_KEY",hint:"prefs.pages"}]
   $refused=nil
   try $core.admitted($case.state,$case.key,nil)
   catch $message, $error $refused=$pages.key_refusal($case.state,$message,$error) end
-  if $refused==nil or $refused.error_code!=$case.code or $refused.hint.command!=$case.hint then raise("KEY_ARGUMENT",$case.key.." must be refused "..$case.code.." and hint "..$case.hint) end
+  if $refused==nil or $refused.error_code!=$case.code or $refused.hint.command!=$case.hint or not deep_eq($refused.hint.body,{}) then raise("KEY_ARGUMENT",$case.key.." must be refused "..$case.code.." and hint "..$case.hint) end
 end
+if $pages.refresh_refusal("A settings operation is active",{code:"BUSY"}).hint.command!="prefs.actions" then raise("REFRESH","A busy refresh must say when to retry") end
+if has_key($pages.refresh_refusal("closed",{code:"JOB"}),"hint") then raise("REFRESH","A job that did not start is not a running one") end
 $surface=$actions.described_surface({catalog:$catalog},{commands:[{name:"prefs.appearance.set",args:{mode:{settings_key:"appearance.mode"}}}]})
 if not deep_eq($surface.commands[0].args.mode.registry.variants,$look.definition($catalog,"mode").variants) then raise("DESCRIPTOR","Command metadata must describe registry options") end
 -- Reusing a prior reply must not retain metadata after the catalogue disappears.
