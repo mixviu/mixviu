@@ -15,7 +15,7 @@ $seen.listed = [
 ]
 $spaces = {count: 2, current: 1, list: [{index: 1, windows: 2, name: "Home"}, {index: 2, windows: 0, name: nil}]}
 $state = {windows: [], ws_count: 1, ws_current: 1, ws_names: [], windows_dirty: true, windows_watch_dirty: true,
-  windows_retrying: false, windows_delay: 0.25, comp: $t.comp_state([], {}), comp_reads: 0, comp_log: [], comp_lost: 0}
+  windows_retrying: false, windows_delay: 0.25, comp: $t.comp_state([], {}), comp_reads: 0, comp_log: [], comp_lost: 0, comp_seq: nil}
 
 fn answer($command)
   $seen.calls = push($seen.calls, $command)
@@ -111,7 +111,18 @@ fn fold_cases($props, $fetch, $read)
   $fetch()
   changed("windows.s1.title", "Late", {gap: "true"})
   check($state.windows_dirty and $seen.resyncs == $gaps + 1, "a gap lists again")
-  print("PASS panel applies compositor changes; only a start, a gap or an unknown window lists again")
+  $fetch()
+  $seen.scheduled = 0
+  changed("windows.s1.x", 42, {topic_seq: "7"})
+  changed("windows.s1.x", 43, {topic_seq: "8"})
+  check(not $state.windows_dirty and $seen.scheduled == 0, "records in order list nothing")
+  changed("windows.s1.x", 44, {topic_seq: "10"})
+  check($state.windows_dirty and $seen.scheduled == 1, "a dropped record, seen only by its missing number, lists again")
+  $fetch()
+  changed("windows.s1.x", 45, {topic_seq: "1"})
+  changed("windows.s1.x", 46, {topic_seq: "2"})
+  check(not $state.windows_dirty, "a new broker counts from the start again")
+  print("PASS panel applies compositor changes; only a start, a lost record or an unknown window lists again")
 end
 
 fn lose()
