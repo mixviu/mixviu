@@ -86,5 +86,25 @@ $s.sound_message="";$s.sound_read_task=8;$s.sound_serial=8
 $failed=$sound.completed($s,{tag:{id:"prefs-sound-read",owner:8},body:{message:"pw-dump failed",state:{ok:false,reason:"timeout"}}})
 check($failed.sound_message=="pw-dump failed","a failed read says why: "..$failed.sound_message)
 check(read_back($failed,[$empty]).sound_message=="","a read that works clears it")
+-- An answer to a request stays for 5 s, whatever is read meanwhile.
+$s.sound_message="";$s.sound_task=9
+$said=$sound.completed($s,{tag:{id:"prefs-sound",owner:9},body:{message:"Test sound finished",state:{ok:true,sinks:[],sources:[],streams:[]}}})
+$said.nav={page:"sound"}
+check(read_back($said,[]).sound_message=="Test sound finished","a read just after leaves the answer")
+check($sound.tick($said,monotonic()+1).sound_message=="Test sound finished" and $sound.tick($said,monotonic()+6).sound_message=="","the answer goes after its time")
+-- The page asks when it opens, when told, and after a failure; never on a timer.
+$p={connected:true,nav:{page:"displays"},sound:{ok:true,sinks:[],sources:[],streams:[]}}
+$p=$sound.tick($p,100);check(not $sound.read_due($sound.changed($p,100),1000),"another page never asks")
+$p.nav.page="sound";$p=$sound.tick($p,101);check($sound.read_due($p,101),"opening the page asks")
+$p.sound_due=nil;$p=$sound.tick($p,102);check(not $sound.read_due($p,99999),"nothing changed: no question")
+$p.sound_read_task=1;$p=$sound.changed($p,103);check(not $sound.read_due($p,103),"one read at a time")
+$p.sound_read_task=nil;check($sound.read_due($p,103),"a change during a read asks again after it")
+$p.sound_due=nil;$waits=[];$now=200
+for $i=1 to 5
+  $p=$sound.failed($p,$now);push($waits,$p.sound_due-$now);$now=$p.sound_due;$p.sound_due=nil
+end
+check(deep_eq($waits,[5,10,20,40,60]),"failures wait longer each time, to a minute: "..to_string($waits))
+check($sound.failed($sound.changed($p,300),300).sound_due==300,"a failure does not put off a change")
+$p.connected=false;$p=$sound.tick($p,301);$p.connected=true;check($sound.read_due($sound.tick($p,302),302),"back on the Bus: ask")
 $s.sound_read_task=4;$s.sound_serial=5;$s.sound_task=5
 check($sound.completed($s,{tag:{id:"prefs-sound-read",owner:4},body:{state:{ok:false}}}).sound.ok,"read cannot overwrite newer write")

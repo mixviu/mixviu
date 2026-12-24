@@ -71,6 +71,32 @@ fn request($row,$value)
   if $row=="sound.test" then return {id:"test",params:{}} end
   raise("ARGUMENT","Unknown sound control")
 end
+-- The page reads the state when it opens, when the service says that something
+-- changed, and after a failed read, from 5 to 60 seconds apart. Otherwise it
+-- does not ask. sound_due is when to read next, or nil.
+fn tick($s,$now)
+  $shown=$s.nav.page=="sound" and $s.connected
+  if $shown!=($s.sound_shown ?? false) then
+    $s.sound_shown=$shown;$s.sound_delay=5
+    $s.sound_due=if $shown then $now else nil end
+  end
+  -- What a request said goes after its time.
+  if ($s.sound_line_until ?? nil)!=nil and $now>=$s.sound_line_until then $s.sound_line_until=nil;$s.sound_message="" end
+  return $s
+end
+fn read_due($s,$now)
+  return ($s.sound_due ?? nil)!=nil and $now>=$s.sound_due and ($s.sound_task ?? nil)==nil and ($s.sound_read_task ?? nil)==nil
+end
+fn changed($s,$now)
+  if $s.sound_shown ?? false then $s.sound_due=$now end
+  return $s
+end
+fn failed($s,$now)
+  $delay=$s.sound_delay ?? 5
+  if $s.sound_shown ?? false then $s.sound_due=min($s.sound_due ?? $now+$delay,$now+$delay) end
+  $s.sound_delay=min($delay*2,60)
+  return $s
+end
 fn completed($s,$d)
   if $d.tag.id=="prefs-sound-read" then
     if ($s.sound_read_task ?? nil)!=$d.tag.owner then return $s end
@@ -80,13 +106,16 @@ fn completed($s,$d)
     if ($s.sound_task ?? nil)!=$d.tag.owner then return $s end
     $s.sound_task=nil
   end
-  $s.sound_read_at=monotonic()
+  $now=monotonic()
   $s.sound=$d.body.state ?? {ok:false,reason:$d.body.message ?? "Sound unavailable"}
+  if $s.sound.ok==true then $s.sound_delay=5 else $s=failed($s,$now) end
   $message=$d.body.message ?? ""
   -- A state read has nothing to say, so the line about an empty socket stays
-  -- for as long as it is true. A failed read cannot tell, so any line stays.
+  -- for as long as it is true, and any other answer to a request for 5 s.
+  -- A failed read cannot tell, so any line stays.
   $line=$s.sound_message ?? ""
-  $keep=if $s.sound.ok==true then $message=="" and $audio.still_empty($s.sound,$line) else $line!="" end
+  $keep=if $s.sound.ok==true then $message=="" and ($now<($s.sound_line_until ?? 0) or $audio.still_empty($s.sound,$line)) else $line!="" end
   if $d.tag.id!="prefs-sound-read" or not $keep then $s.sound_message=$message end
+  if $d.tag.id!="prefs-sound-read" then $s.sound_line_until=if $message=="" or $audio.still_empty($s.sound,$message) then nil else $now+5 end end
   return $s
 end
