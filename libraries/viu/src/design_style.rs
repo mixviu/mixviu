@@ -231,6 +231,7 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
     if value["reduced_motion"] == true {
         style.animation_time = 0.0;
         style.scroll_animation = egui::style::ScrollAnimation::none();
+        style.visuals.text_cursor.blink = false;
     }
     let mut colours = std::collections::BTreeMap::new();
     // Semantic primitives and terminal entries remain exported for highlighting.
@@ -410,6 +411,15 @@ mod tests {
                     assert!(style.spacing.interact_size.is_finite());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn reduced_motion_steadies_the_text_caret() {
+        for (reduced, blink) in [(false, true), (true, false)] {
+            let style = resolve(&json!({"reduced_motion": reduced})).unwrap().style;
+            assert_eq!(style.visuals.text_cursor.blink, blink);
+            assert_eq!(style.animation_time == 0.0, reduced);
         }
     }
 
