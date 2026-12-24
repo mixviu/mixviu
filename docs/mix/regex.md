@@ -213,12 +213,42 @@ print(re_replace('joe@acme', '(?P<user>\w+)@(?P<host>\w+)', '${host}/${user}'))
 acme/joe
 ```
 
-To insert a **literal `$`**, double it: `$$`.
+To insert a **literal `$`**, double it: `$$`. When the replacement is data (a
+password, a line of source, a file name), escape it first:
 
-Two more replacement-parser rules (both verified):
+```mix
+$line = 'price: $5'
+print(re_replace("price: ?", "price: .*", replace($line, '$', '$$')))
+```
+```text
+price: $5
+```
 
-- **Group names parse greedily.** `$1x` reads as one reference to the (nonexistent) group *named* `1x` — `re_replace('10', '(\d+)', '$1x')` returns `""`, not `10x`. Brace the number whenever a word character follows: `'${1}x'` → `10x`. (`'$2.$1'` works only because `.` isn't a word char.)
-- **An unknown group substitutes the empty string**, never an error — a typoed backref silently deletes the match.
+**Group names parse greedily.** `$1x` is one reference to a group *named* `1x`,
+not group 1 and an `x`. Brace the number or name when a letter, digit or
+underscore follows: `'${1}x'`. (`'$2.$1'` needs no
+braces, because without them a name stops at the `.`.)
+
+**A reference to a group the pattern does not have raises `GROUP_UNKNOWN`**,
+whether or not anything matches. The message names the reference, the groups
+there are, and what to write instead:
+
+```mix
+try
+  print(re_replace("10", "([0-9]+)", '$1x'))
+catch $e
+  print($e.code)
+end
+print(re_replace("10", "([0-9]+)", '${1}x'))
+```
+```text
+GROUP_UNKNOWN
+10x
+```
+
+Older versions turned such a reference into empty text, so a mistyped one
+deleted what it matched. A group the pattern has but which took no part in the match
+is still empty: `re_replace("ab", "(a)|(z)", "[$2]")` gives `[]b`.
 
 **A pattern that matches nothing is also silent** — `re_replace` hands back the
 subject unchanged, so in a read-modify-write file edit the input is written

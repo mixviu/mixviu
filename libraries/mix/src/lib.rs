@@ -52,6 +52,8 @@ pub mod json;
 
 #[cfg(feature = "regex")]
 mod regex_cache;
+#[cfg(feature = "regex")]
+mod regex_replacement;
 
 #[cfg(feature = "json")]
 pub mod jq;
