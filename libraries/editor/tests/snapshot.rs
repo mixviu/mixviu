@@ -351,7 +351,8 @@ fn escape_keeps_the_keyboard_and_lets_the_next_tab_leave() {
     // something it closed.
     h.ctx.memory_mut(|m| m.surrender_focus(editor));
     h.run();
-    h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("back"), editor));
+    h.ctx
+        .data_mut(|d| d.insert_temp(egui::Id::unique("back"), editor));
     key(&mut h, Key::Escape, Modifiers::NONE);
     assert_eq!(focused(&h), Some(editor), "handed over in that frame");
     key(&mut h, Key::Tab, Modifiers::NONE);
@@ -362,7 +363,11 @@ fn escape_keeps_the_keyboard_and_lets_the_next_tab_leave() {
     key(&mut h, Key::Escape, Modifiers::NONE);
     key(&mut h, Key::Tab, Modifiers::NONE);
     assert_ne!(focused(&h), Some(editor), "Tab after Escape leaves");
-    assert_eq!(h.state().doc.contents(), after_handover, "and does not indent");
+    assert_eq!(
+        h.state().doc.contents(),
+        after_handover,
+        "and does not indent"
+    );
 }
 
 /// A press and its release delivered in one frame still place the caret.
