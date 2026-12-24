@@ -705,6 +705,7 @@ mod tests {
             assert!(ui.button("Open").clicked());
             let sent = capture_scene_events(ui.ctx(), true, false, false);
             assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].0, "viu.key");
             assert_eq!(sent[0].1["key"], "Enter");
             assert!(!ui.input(|i| i.key_pressed(egui::Key::Enter)));
         })
@@ -736,6 +737,72 @@ mod tests {
             let sent = scene_events(ui.ctx(), true, false, false);
             assert_eq!(sent.len(), 1);
             assert_eq!(sent[0].1["key"], "Enter");
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn host_activation_distinguishes_actions_from_numeric_controls() {
+        for key in [egui::Key::Enter, egui::Key::Space] {
+            let check = |acts: bool, draw: &mut dyn FnMut(&mut egui::Ui) -> egui::Response| {
+                let ctx = egui::Context::default();
+                toolkit::install(&ctx, &toolkit::Theme::embedded());
+                key_focus(&ctx, false);
+                ctx.run_ui(Default::default(), |ui| draw(ui).request_focus())
+                    .drop_without_applying_deltas();
+                let input = egui::RawInput {
+                    events: vec![key_event(key, true, egui::Modifiers::NONE)],
+                    ..Default::default()
+                };
+                ctx.run_ui(input, |ui| {
+                    let response = draw(ui);
+                    let sent = scene_events(ui.ctx(), true, false, false);
+                    if acts {
+                        assert!(response.clicked());
+                        assert!(sent.is_empty(), "{sent:?}");
+                    } else {
+                        assert!(!response.changed());
+                        assert_eq!(sent.len(), 1, "{key:?} on {response:?}");
+                        assert_eq!(sent[0].0, "viu.key");
+                        assert_eq!(sent[0].1["key"], key_name(key));
+                    }
+                })
+                .drop_without_applying_deltas();
+            };
+            check(true, &mut |ui| ui.button("Open"));
+            check(true, &mut |ui| ui.checkbox(&mut false, "Show"));
+            check(true, &mut |ui| ui.radio(false, "Choice"));
+            check(true, &mut |ui| ui.selectable_label(false, "Row"));
+            check(true, &mut |ui| ui.link("Details"));
+            let mut value = 50.;
+            check(false, &mut |ui| {
+                ui.add(toolkit::slider::Slider::new(&mut value, 0.0..=100.0))
+            });
+            check(false, &mut |ui| ui.add(egui::DragValue::new(&mut value)));
+            assert_eq!(value, 50.);
+        }
+    }
+
+    #[test]
+    fn host_activation_tab_and_enter_can_pass_focus_on() {
+        let ctx = egui::Context::default();
+        key_focus(&ctx, false);
+        let input = egui::RawInput {
+            events: vec![
+                key_event(egui::Key::Tab, true, egui::Modifiers::NONE),
+                key_event(egui::Key::Enter, true, egui::Modifiers::NONE),
+            ],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            assert!(ui.button("Open").clicked());
+            let passive = egui::Sense::focusable_noninteractive();
+            ui.allocate_response(egui::vec2(20., 20.), passive)
+                .request_focus();
+            let sent = scene_events(ui.ctx(), true, false, false);
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert_eq!(sent[0].0, "viu.key");
+            assert_eq!(sent[0].1["key"], "Tab");
         })
         .drop_without_applying_deltas();
     }
@@ -866,6 +933,79 @@ mod tests {
         key_focus(&ctx, true);
         menu_frame(&ctx, vec![], false);
         ctx
+    }
+
+    #[test]
+    fn host_activation_alt_space_opens_window_menu_or_clicks_button() {
+        for available in [true, false] {
+            let ctx = if available {
+                menu_context()
+            } else {
+                egui::Context::default()
+            };
+            key_focus(&ctx, false);
+            ctx.run_ui(Default::default(), |ui| ui.button("Open").request_focus())
+                .drop_without_applying_deltas();
+            let input = egui::RawInput {
+                events: vec![key_event(egui::Key::Space, true, egui::Modifiers::ALT)],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                assert_eq!(ui.button("Open").clicked(), !available);
+                assert!(scene_events(ui.ctx(), true, false, false).is_empty());
+            })
+            .drop_without_applying_deltas();
+            assert_eq!(
+                toolkit::titlebar::window_menu_open(&ctx, ctx.viewport_id()),
+                available
+            );
+        }
+    }
+
+    #[test]
+    fn host_activation_focused_menu_row_acts_once() {
+        use toolkit::menu::{self, Entry, Menu, Row};
+        let menus = [Menu {
+            title: "File".into(),
+            entries: vec![Entry::Row(Row::command("open", "Open", None, true))],
+        }];
+        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::CTRL] {
+            let ctx = egui::Context::default();
+            toolkit::install(&ctx, &toolkit::Theme::embedded());
+            key_focus(&ctx, false);
+            let frame = |events| {
+                let mut picks = Vec::new();
+                let mut sent = Vec::new();
+                let input = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                ctx.run_ui(input, |ui| {
+                    picks.extend(menu::bar(ui, &menus));
+                    sent.extend(scene_events(ui.ctx(), true, false, false));
+                })
+                .drop_without_applying_deltas();
+                (picks, sent)
+            };
+            frame(vec![]);
+            menu::open_path(&ctx, &["File".into(), "Open".into()]).unwrap();
+            frame(vec![]);
+            let row = ctx.viewport(|v| {
+                v.prev_pass
+                    .widgets
+                    .layers()
+                    .filter(|(layer, _)| layer.order == egui::Order::Foreground)
+                    .flat_map(|(_, widgets)| widgets)
+                    .find(|w| w.sense.senses_click() && w.sense.is_focusable())
+                    .expect("focusable menu row")
+                    .id
+            });
+            ctx.memory_mut(|m| m.request_focus(row));
+            assert!(menu::is_open(&ctx));
+            let (picks, sent) = frame(vec![key_event(egui::Key::Enter, true, modifiers)]);
+            assert_eq!(picks, ["open"]);
+            assert!(sent.is_empty(), "{sent:?}");
+        }
     }
 
     #[test]
