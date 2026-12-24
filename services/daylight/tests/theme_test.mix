@@ -1,0 +1,202 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
+-- theme_test: overlay themes against a real settingsd on a private Bus.
+-- Round trip, what an overlay refuses, skips, omits and keeps, the size and
+-- batch bounds, one settings.apply per apply, a refused apply changing
+-- nothing, and reset saving the look it replaces.
+-- Run from the checkout root: mix services/daylight/tests/theme_test.mix
+-- MIX_TEST_MIX_EXE / MIX_TEST_NODED_EXE / MIX_TEST_SETTINGSD_EXE choose the binaries.
+
+$pb = require("../../../tests/lib/private_bus.mix")
+$test_bins = require("../../../tests/lib/binaries.mix")
+$t = require("../scripts/lib/theme.mix")
+$here = dirname(realpath($0))
+$cli = realpath($here .. "/../scripts/theme.mix")
+$mix = env("MIX_TEST_MIX_EXE", realpath("/proc/self/exe"))
+$noded = $test_bins.binary("noded")
+$settingsd = $test_bins.binary("settingsd")
+$tmp = env("TMPDIR", "/tmp") .. "/theme-test." .. uuid()
+$binding = {instance: "themetest", profile: "default"}
+$SIX = ["appearance.mode", "appearance.scheme", "appearance.roundness", "appearance.density",
+  "appearance.ink_tint", "appearance.border_tint"]
+$results = []
+
+fn check($name, $ok)
+  push($results, $ok)
+  print((if $ok then "PASS " else "FAIL " end) .. $name)
+end
+
+fn call($command, $body)
+  $wire = json_encode($body)
+  send settingsd $command body=$wire timeout=15
+  $reply = $result
+  if type($reply) == "string" and $reply != "" then
+    try
+      $reply = json_parse($reply)
+    catch $m
+    end
+  end
+  return {rc: $rc, reply: $reply}
+end
+
+fn state()
+  return call("settings.get", {binding: $binding, keys: concat($SIX, ["appearance.source"]), prefixes: ["tune"]}).reply
+end
+
+fn set_look($changes, $reset = [])
+  $s = state()
+  $r = call("settings.apply", {binding: $binding, expected_incarnation: $s.incarnation, expected_revision: $s.revision,
+    operation_id: "test-" .. uuid(), changes: $changes, reset: $reset})
+  if $r.rc != 0 then raise("TEST_APPLY", to_string($r.reply)) end
+end
+
+fn file($name, $values, $extra = {})
+  $path = $tmp .. "/" .. $name
+  write_file($path, data_encode(merge({mixviu_theme: 1, kind: "overlay", name: $name, values: $values}, $extra), true) .. "\n")
+  return $path
+end
+
+fn applies($r)
+  return len(filter($r.calls ?? [], fn($c) = $c.command == "settings.apply"))
+end
+
+$sd = nil
+$bus = nil
+try
+  mkdir($tmp .. "/home", {parents: true})
+  $bus = $pb.start({dir: $tmp .. "/bus", name: "theme-test", noded: $noded})
+  $env = merge($pb.client_env($bus), {HOME: $tmp .. "/home"})
+  $init = run_argv([$settingsd, "init", "--instance", "themetest", "--root", $tmp .. "/settings"], {env: $env, timeout: 30, stderr: "stdout"})
+  if $init.exit_code != 0 then raise("TEST_INIT", $init.stdout) end
+  $sd = spawn([$settingsd, "serve", "--instance", "themetest", "--root", $tmp .. "/settings"],
+    {detach: true, env: $env, stdout: {file: $tmp .. "/settingsd.log", append: true}, stderr: "stdout"})
+  $up = false
+  for $i = 1 to 200
+    if call("settings.status", {binding: $binding}).rc == 0 then
+      $up = true
+      break
+    end
+    sleep(0.05)
+  end
+  if not $up then raise("TEST_SETTINGSD", read_file($tmp .. "/settingsd.log")) end
+  $ctx = $t.new_context({instance: "themetest", previous: $tmp .. "/state/previous.theme.conf.mix"})
+
+  -- Every tunable's class comes from settings.describe. The names here are
+  -- only the test's independent oracle for that rule.
+  $tunables = call("settings.describe", {prefix: "tune"}).reply.tunables
+  $colours = filter($tunables, fn($x) = $x.kind == "colour")
+  $alphas = filter($tunables, fn($x) = contains($x.name, "_alpha"))
+  check("describe lists colour and alpha tunables", len($colours) > 0 and len($alphas) > 0)
+  check("every colour tunable is classed out", all($colours, fn($x) = $t.kind_of($x) == "colour"))
+  check("every alpha tunable is classed out", all($alphas, fn($x) = $t.kind_of($x) == "alpha"))
+  check("a kind this code does not know is refused", $t.kind_of({kind: "gradient", domains: ["paint"]}) == "unknown" and
+    $t.kind_of({kind: "number"}) == "unknown")
+
+  -- Round trip, with a colour and an alpha tune left to the desk.
+  $look = {"appearance.scheme": "ocean", "appearance.mode": "light", "appearance.ink_tint": 0.3, "tune.style.radius": 4}
+  set_look(merge($look, {"tune.chrome.text": "#101010", "tune.style.weak_alpha": 0.5}))
+  $path = $tmp .. "/saved.theme.conf.mix"
+  $x = $t.export_look($ctx, {name: "Saved", author: "A. Person", licence: "CC0-1.0"})
+  check("export succeeds", $x.ok)
+  check("export carries exactly the changes", deep_eq($x.theme.values, $look))
+  check("export lists colour and alpha tunes as omitted", deep_eq($x.omitted, ["tune.chrome.text", "tune.style.weak_alpha"]))
+  check("export names its base", $x.theme.base.design != nil and $x.theme.base.registry != nil)
+  write_file($path, $x.text)
+  set_look({"appearance.scheme": "crimson", "appearance.density": "compact", "tune.style.space_xs": 5,
+    "tune.chrome.text": "#202020"}, ["appearance.mode", "tune.style.radius"])
+  $before = state().revision
+  $c = $t.check($ctx, $path)
+  check("check validates and writes nothing", $c.ok and $c.validate.status == "valid" and state().revision == $before)
+  $a = $t.apply($ctx, $path)
+  $s = state()
+  check("apply restores the saved look", $a.ok and all(keys($look), fn($k) = deep_eq($s.values[$k], $look[$k])))
+  check("apply resets scope keys the file does not carry", $s.values["appearance.density"] == "comfortable" and $s.values["tune.style.space_xs"] == nil)
+  check("apply keeps the desk's colour and alpha tunes", $s.values["tune.chrome.text"] == "#202020" and $s.values["tune.style.weak_alpha"] == 0.5 and
+    deep_eq($a.kept, ["tune.chrome.text", "tune.style.weak_alpha"]))
+  check("apply is exactly one settings.apply", applies($a) == 1 and to_number($s.revision) == to_number($before) + 1)
+
+  -- Refusals name the keys, and nothing is written.
+  $before = state().revision
+  $r = $t.apply($ctx, file("scope", {"appearance.contrast": "high", "appearance.source": "x", "appearance.scheme": "stone"}))
+  check("an out-of-scope key refuses the file by name", not $r.ok and $r.code == "out_of_scope" and
+    deep_eq($r.refused, ["appearance.contrast", "appearance.source"]) and $r.hint != nil)
+  $r = $t.apply($ctx, file("colour", {"tune.chrome.text": "#2e2e2e", "appearance.scheme": "stone"}))
+  check("a colour tune is refused by name", not $r.ok and deep_eq($r.refused, ["tune.chrome.text"]) and
+    $r.hint == "colour and alpha tunes join overlays once they are floor-checked")
+  $r = $t.apply($ctx, file("alpha", {"tune.style.disabled_alpha": 0.1}))
+  check("an alpha tune is refused by name", not $r.ok and deep_eq($r.refused, ["tune.style.disabled_alpha"]) and
+    $r.hint == "colour and alpha tunes join overlays once they are floor-checked")
+  $r = $t.apply($ctx, file("header", {}, {extra_field: 1}))
+  check("an unknown header field is refused", not $r.ok and $r.code == "bad_header")
+  write_file($tmp .. "/big", read_file(file("big-base", {})) .. "-- " .. repeat("x", 16400) .. "\n")
+  $r = $t.apply($ctx, $tmp .. "/big")
+  check("a file over 16 KiB is refused", not $r.ok and $r.code == "too_large")
+  $many = {}
+  for $i = 1 to 57
+    $many["tune.style.none_" .. to_string($i)] = 1
+  end
+  $r = $t.apply($ctx, file("many", $many))
+  check("over 56 values is refused", not $r.ok and $r.code == "too_many_values")
+  check("no refusal wrote anything", state().revision == $before)
+
+  $r = $t.apply($ctx, file("unknown", {"tune.style.no_such_token": 3, "tune.style.fieldradius": 6}))
+  check("an unknown tunable is skipped and listed, an alias mapped", $r.ok and deep_eq($r.skipped, ["tune.style.no_such_token"]) and
+    state().values["tune.style.field_radius"] == 6)
+
+  $before = state()
+  $r = $t.apply($ctx, file("invalid", {"appearance.scheme": "nope", "appearance.mode": "dark"}))
+  $s = state()
+  check("a refused apply changes neither the revision nor the look", not $r.ok and $r.code == "validation_failed" and
+    $s.revision == $before.revision and deep_eq($s.values, $before.values))
+
+  -- Reset saves the look, then applying that file brings it back.
+  set_look({"appearance.scheme": "forest", "tune.style.radius": 7, "tune.chrome.text": "#303030"})
+  $before = state()
+  $r = $t.reset($ctx)
+  $s = state()
+  check("reset restores the shipped look", $r.ok and $r.changed and $s.values["appearance.scheme"] == "mono" and $s.values["tune.style.radius"] == nil)
+  check("reset keeps the desk's colour and alpha tunes", $s.values["tune.chrome.text"] == "#303030" and contains($r.kept, "tune.chrome.text"))
+  check("reset names the saved previous look", $r.previous == $ctx.previous and is_file($r.previous))
+  $r = $t.reset($ctx)
+  check("a second reset writes nothing", $r.ok and not $r.changed and state().revision == $s.revision)
+  $r = $t.apply($ctx, $ctx.previous)
+  check("the previous look applies again", $r.ok and deep_eq(state().values, $before.values))
+
+  -- More than one batch: refused with the two steps, which then work.
+  $numbers = filter($tunables, fn($x) = $x.kind == "number" and deep_eq($x.domains, ["layout"]) and $x.range.min <= 4 and $x.range.max >= 4)
+  $desk = {}
+  $wide = {}
+  for $i = 0 to 39
+    $desk["tune." .. $numbers[$i].name] = 4
+    $wide["tune." .. $numbers[$i + 40].name] = 4
+  end
+  set_look($desk)
+  $path = file("wide", $wide)
+  $before = state().revision
+  $r = $t.apply($ctx, $path)
+  check("over 64 changes is refused with the two-step hint", not $r.ok and $r.code == "batch_limit" and
+    $r.hint == "run `theme reset`, then `theme apply " .. $path .. "`" and state().revision == $before)
+  check("the two steps apply it", $t.reset($ctx).ok and $t.apply($ctx, $path).ok)
+
+  -- A custom design source cannot travel in an overlay.
+  set_look({}, ["tune.*"])
+  $digest = state().resolved.source_digest
+  $source = call("settings.source", {binding: $binding, digest: $digest}).reply.source
+  set_look({"appearance.source": $source})
+  $r = $t.export_look($ctx, {})
+  check("export refuses a custom design source", not $r.ok and $r.code == "custom_source" and $r.hint != nil)
+
+  -- The command line, as a script runs it.
+  $cli_env = merge($env, {MIX_SETTINGS_INSTANCE: "themetest"})
+  $r = run_argv([$mix, $cli, "apply", file("cli", {"appearance.scheme": "stone"}), "--json"], {env: $cli_env, timeout: 15})
+  check("theme apply --json from the command line", $r.exit_code == 0 and json_parse($r.stdout).ok and state().values["appearance.scheme"] == "stone")
+  $r = run_argv([$mix, $cli, "apply", file("cli-bad", {"appearance.source": "x"})], {env: $cli_env, timeout: 15})
+  check("a command line refusal exits 1 with a hint", $r.exit_code == 1 and contains($r.stderr, "appearance.source") and contains($r.stderr, "hint: "))
+finally
+  if $sd != nil then kill($sd, 15) end
+  if $bus != nil then $pb.stop($bus) end
+  if len(filter($results, fn($ok) = not $ok)) == 0 then remove_dir($tmp) end
+end
+$failed = len(filter($results, fn($ok) = not $ok))
+print("theme_test: " .. to_string(len($results) - $failed) .. " passed, " .. to_string($failed) .. " failed")
+exit(if $failed == 0 then 0 else 1 end)
