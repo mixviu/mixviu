@@ -2164,6 +2164,10 @@ impl Host {
                 }
                 self.window_frame.content_edges(ui);
             }
+            if !self.error.is_empty() {
+                error_line(ui, &self.error);
+            }
+            let error_shown = self.error.clone();
             let started = Instant::now();
             let mut input_headers = self.facilities.input_headers(ui.ctx());
             if self.input_reply.is_some() {
@@ -2349,6 +2353,9 @@ impl Host {
                 }
             }
             self.dispatching_ui = false;
+            if self.error != error_shown {
+                ui.ctx().request_repaint();
+            }
             if let Some((scene, revision, geometry)) = self.view.take_scene_layout()
                 && !ui.ctx().will_discard()
             {
@@ -2401,7 +2408,7 @@ impl Host {
                     .store(true, std::sync::atomic::Ordering::Release);
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
-        } else if !self.error.is_empty() {
+        } else if !self.ready && !self.error.is_empty() {
             ui.colored_label(ui.visuals().error_fg_color, &self.error);
         }
         if !self.design_validation.notice.is_empty() {
@@ -2449,6 +2456,43 @@ impl Host {
             self.file_theme = candidate;
         }
     }
+}
+
+/// The application's own error, on a line of its own at the foot of the window.
+///
+/// Called before the page, which is then laid out in the room that is left, so
+/// the line never lies over a status bar. It is not a child of `ui`: a child
+/// would shift the ids of the page's widgets, and a field would lose the
+/// keyboard when an error comes or goes. At most three rows; the rest of a
+/// longer message shows on hover.
+fn error_line(ui: &mut egui::Ui, message: &str) {
+    let margin = egui::vec2(8.0, 6.0);
+    let area = ui.available_rect_before_wrap();
+    let mut job = egui::text::LayoutJob::simple(
+        message.into(),
+        egui::TextStyle::Body.resolve(ui.style()),
+        ui.visuals().error_fg_color,
+        (area.width() - 2.0 * margin.x).max(0.0),
+    );
+    job.wrap.max_rows = 3;
+    let text = ui.painter().layout_job(job);
+    let mut foot = area;
+    foot.min.y = (area.max.y - (text.size().y + 2.0 * margin.y).ceil()).max(area.min.y);
+    ui.painter().rect_filled(
+        foot,
+        0.0,
+        crate::appearance::root_surface(ui.ctx(), ui.visuals()),
+    );
+    egui::Ui::new(
+        ui.ctx().clone(),
+        egui::Id::unique("viu-app-error"),
+        egui::UiBuilder::new()
+            .layer_id(ui.layer_id())
+            .max_rect(foot.shrink2(margin))
+            .style(ui.style().clone()),
+    )
+    .label(text);
+    ui.set_max_height(foot.min.y - area.min.y);
 }
 
 fn macro_answer(answer: macros::commands::Answer) -> (u8, Value) {
@@ -4263,6 +4307,52 @@ mod tests {
         assert_eq!(app.host.model["values"]["right-tree"]["active"], true);
         let focused = app.ctx.memory(|m| m.focused()).unwrap();
         assert_ne!(focused, row);
+    }
+
+    #[test]
+    fn an_app_error_takes_its_own_room_below_the_page() {
+        let mut app = HostedApp::dopus();
+        app.click("left-tree.row.0");
+        let focused = app.ctx.memory(|m| m.focused());
+        assert!(focused.is_some());
+        let before = app.host.view.geometry.clone();
+        // One pass, and where the text that starts with "broken" was painted.
+        let draw = |app: &mut HostedApp| {
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(980.0, 640.0));
+            let input = egui::RawInput {
+                screen_rect: Some(window),
+                ..Default::default()
+            };
+            let output = app.ctx.run_ui(input, |ui| app.host.frame(ui));
+            let line = output.shapes.iter().find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text().starts_with("broken") => {
+                    Some((text.visual_bounding_rect(), text.galley.rows.len()))
+                }
+                _ => None,
+            });
+            output.drop_without_applying_deltas();
+            assert_eq!(app.ctx.memory(|m| m.focused()), focused);
+            line
+        };
+        for (message, rows) in [
+            ("broken".to_owned(), 1),
+            ("broken promise ".repeat(80), 3),
+            ("broken\n".repeat(9), 3),
+        ] {
+            app.host.error = message;
+            draw(&mut app);
+            let (line, shown) = draw(&mut app).expect("the error is painted");
+            assert_eq!(shown, rows);
+            let page = app.host.view.geometry["root"];
+            assert!(page.bottom() <= line.top(), "{page:?} {line:?}");
+            assert!(line.bottom() <= 640.0 && line.right() <= 980.0, "{line:?}");
+            let row = "left-tree.row.0";
+            assert_eq!(app.host.view.geometry[row], before[row]);
+        }
+        app.host.error.clear();
+        draw(&mut app);
+        assert!(draw(&mut app).is_none());
+        assert_eq!(app.host.view.geometry["root"], before["root"]);
     }
 
     #[test]
