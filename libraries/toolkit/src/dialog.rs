@@ -161,7 +161,9 @@ struct Placement {
     body_height: f32,
     /// Moved by its title, so it stays where it was put.
     dragged: bool,
-    /// The last pass had a size that will not be shown.
+    /// The body was in the scroll area when last drawn.
+    scrolled: bool,
+    /// The last pass had a size or a place that will not be shown.
     remeasured: bool,
 }
 
@@ -437,10 +439,14 @@ impl Dialog {
                     None => body(ui),
                 };
                 place.body_height = body_height;
-                remeasure = !compact && place.shown && scrolls != too_tall(body_height);
-                if remeasure && !scrolls {
+                // The body has just outgrown its room, or fits again, because
+                // it or the window changed.
+                let stays = scrolls == too_tall(body_height);
+                remeasure = !compact && place.shown && !(stays && scrolls == place.scrolled);
+                if remeasure && !scrolls && !stays {
                     excess = body_height - body_max.y;
                 }
+                place.scrolled = scrolls;
                 if !choices.is_empty() {
                     ui.add_space(region_gap - ui.spacing().item_spacing.y);
                     chosen = button_row(ui, &choices, os, &mut buttons, &mut button_ids);
@@ -454,8 +460,7 @@ impl Dialog {
             });
         let rect = modal.response.rect;
         if remeasure {
-            // The body has just outgrown its room, or fits again: this size is
-            // wrong, so draw again before anyone sees it.
+            // This size or place is wrong, so draw again before anyone sees it.
             ctx.request_discard("the dialog body starts or stops scrolling");
         }
         place.remeasured = remeasure;
@@ -847,7 +852,13 @@ mod tests {
             dialog.rect
         );
         let off = (dialog.rect.center().y - screen.center().y).abs();
-        assert!(off < 6.0, "{when}: {off} points from the middle");
+        assert!(
+            off < 6.0,
+            "{when}: {off} points from the middle, {:?}, body {:?}, last line {:?}",
+            dialog.rect,
+            tall.clip,
+            tall.last
+        );
     }
 
     #[test]
@@ -961,7 +972,7 @@ mod tests {
                     tall = tall_dialog(&ctx, height, body, vec![]);
                 }
                 let settled = tall.dialog.rect;
-                assert!(settled.height() > height - 120.0, "{height}: {settled:?}");
+                assert_placed(&tall, height, &format!("window {height}"));
                 for _ in 0..3 {
                     tall = tall_dialog(&ctx, height, body, vec![]);
                     assert!(window(height).contains_rect(tall.dialog.rect), "{height}");
