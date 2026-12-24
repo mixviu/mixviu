@@ -74,11 +74,11 @@ fn tree()
   return $out
 end
 -- Every setting lib/cosmic_map.mix names: quoted keys, and the panel keys it
--- builds from a suffix.
+-- builds from a suffix (`$p .. "gap"`, `"shell.panels." .. $p[0] .. ".enabled"`).
 fn mapped_keys()
   $source = read_file($here .. "/../scripts/lib/cosmic_map.mix")
   $named = map(re_find($source, '"((?:appearance|window|wallpaper)\.[a-z_][a-z_.]*[a-z_])"'), fn($hit) = $hit.groups[0])
-  for $hit in re_find($source, '\$p \.\. "([a-z_.]+)"')
+  for $hit in concat(re_find($source, '\$p \.\. "([a-z_.]+)"'), re_find($source, '"shell\.panels\." \.\. \$p\[0\] \.\. "\.([a-z_.]+)"'))
     for $panel in ["top", "bottom"]
       push($named, "shell.panels." .. $panel .. "." .. $hit.groups[0])
     end
@@ -141,9 +141,10 @@ try
   $spent = cost($s, $all, true)
   check("a new record reads once", $spent.get == 1 and $spent.palette == 1)
   $asked = calls().last_get
-  -- A read with no selector asks for everything.
-  $missed = if $asked.keys == nil then [] else filter(mapped_keys(), fn($k) = not contains($asked.keys, $k) and
-    len(filter($asked.prefixes, fn($p) = starts_with($k, $p .. "."))) == 0) end
+  -- A read with no selector would ask for everything: that is the regression.
+  check("the read names its keys", type($asked.keys) == "list" and len($asked.keys) > 0)
+  $missed = filter(mapped_keys(), fn($k) = not contains($asked.keys, $k) and
+    len(filter($asked.prefixes ?? [], fn($p) = starts_with($k, $p .. "."))) == 0)
   check("every mapped key is asked for", len(mapped_keys()) > 30 and len($missed) == 0)
   $map = require($here .. "/../scripts/lib/cosmic_map.mix")
   $plan = $map.plan($s.values, $s.mode, $pal)
@@ -186,6 +187,23 @@ try
   $s.digest = "source-b"
   $spent = cost($s, ["appearance"], true)
   check("a new design source reads one palette", $spent.get == 1 and $spent.palette == 1)
+
+  -- A late delivery changes nothing: revision 18 is exported with source X,
+  -- revision 17 (source Z) arrives after it, then revision 19 moves the
+  -- source to Z and nothing else. 19 must still read the palette.
+  $s.revision = "18"
+  $s.values["appearance.source"] = '{"x":1}'
+  $s.digest = "source-x"
+  $spent = cost($s, ["appearance"], true)
+  check("source X reads one palette", $spent.get == 1 and $spent.palette == 1)
+  $s.revision = "17"
+  $s.values["appearance.source"] = '{"z":1}'
+  $s.digest = "source-z"
+  $spent = cost($s, ["appearance"], false)
+  check("a late revision reads nothing", $spent.get == 0 and $spent.palette == 0)
+  $s.revision = "19"
+  $spent = cost($s, ["appearance"], true)
+  check("the late revision's source is still a move", $spent.get == 1 and $spent.palette == 1)
 
   $registry = load_data($here .. "/../../../docs/docs/spec/bus/commands.conf.mix")
   $expected = sort(map(filter($registry.commands, fn($r) = starts_with($r.name, "exportd.cosmic.")), fn($r) = $r.name))

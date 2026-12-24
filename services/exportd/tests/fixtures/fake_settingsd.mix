@@ -4,11 +4,33 @@
 -- settings.get and settings.palette from JSON files the test writes (in the
 -- live answers' shapes), counts the calls and their body bytes, and publishes a
 -- retained keys topic on request, as settingsd does on a revision. A get that
--- names `keys` or `prefixes` is answered with those alone, as settingsd does.
+-- names `keys` or `prefixes` is answered with those alone, as settingsd does,
+-- and one naming a key the registry lacks (or a live key) is refused.
 $dir = env("FAKE_SETTINGS_DIR", "")
 if $dir == "" then raise("FIXTURE", "FAKE_SETTINGS_DIR is required") end
 $calls = {get: 0, palette: 0, bytes: 0, last_get: nil}
 $skew = {count: 0}
+-- The registry's stored paths, split on dots; `<panel>`-style parts match any.
+$REGISTRY = []
+for $line in lines(read_file(dirname(script_path()) .. "/../../../../libraries/settings/tests/registry_describe.golden"))
+  if trim($line) == "" then continue end
+  $def = json_parse($line)
+  if $def.class != "live" then push($REGISTRY, split($def.path, ".")) end
+end
+if len($REGISTRY) < 100 then raise("FIXTURE", "the settings registry golden was not found") end
+
+fn registered($key)
+  $parts = split($key, ".")
+  for $path in $REGISTRY
+    if len($path) != len($parts) then continue end
+    $ok = true
+    for $i = 0 to len($path) - 1
+      if not starts_with($path[$i], "<") and $path[$i] != $parts[$i] then $ok = false end
+    end
+    if $ok then return true end
+  end
+  return false
+end
 
 fn selected($values, $keys, $prefixes)
   $out = {}
@@ -23,6 +45,11 @@ end
 on settings.get
   $calls.get = $calls.get + 1
   $calls.last_get = $event.args
+  $unknown = filter($event.args.keys ?? [], fn($k) = not registered($k))
+  if len($unknown) > 0 then
+    reply(10, json_encode({error_code: "UNKNOWN_KEY", error: "not registered settings: " .. join($unknown, ", ")}))
+    return nil
+  end
   $answer = json_parse(read_file($dir .. "/get.json"))
   if $event.args.keys != nil or $event.args.prefixes != nil then
     $answer.values = selected($answer.values, $event.args.keys ?? [], $event.args.prefixes ?? [])

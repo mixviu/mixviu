@@ -84,10 +84,9 @@ $FAMILY = "wallpaper.outputs"
 -- Topics are hints, never pieces of a snapshot. Only a fenced read can drive a
 -- write; publication of one prefix may precede the other ones. A hint that
 -- repeats what was last written needs no read.
---   held     the values, mode and accent of the last completed export
+--   held     the values, mode, accent and source of the last completed export
 --   palette  the last palette read and what it was derived from
---   source   the authored `appearance.source` the last topic carried
-$S = {last: nil, held: nil, palette: nil, source: nil}
+$S = {last: nil, held: nil, palette: nil}
 
 fn same_binding($b)
   return type($b) == "map" and $b.instance == $BINDING.instance and $b.profile == $BINDING.profile
@@ -131,8 +130,23 @@ fn read_record()
   raise("MOVED", "the record kept moving between the values and palette reads")
 end
 
--- One export: the whole plan, written where it differs.
-fn export_once($dry)
+-- The source text an export used, as {text, digest}, or nil when unknown. The
+-- read carries only the digest, so the text is the one a topic carried for
+-- the revision read, or the previous export's while the digest is unchanged.
+fn exported_source($got, $topic, $before)
+  $digest = ($got.resolved ?? {}).source_digest ?? nil
+  if $digest == nil then return nil end
+  if $topic != nil and $topic.incarnation == $got.incarnation and to_string($topic.revision) == to_string($got.revision) then
+    return {text: $topic.text, digest: $digest}
+  end
+  if $before != nil and $before.digest == $digest then return $before end
+  return nil
+end
+
+-- One export: the whole plan, written where it differs. `$topic` is the
+-- appearance topic that asked for it ({incarnation, revision, text}), or nil.
+fn export_once($dry, $topic = nil)
+  $before = ($S.held ?? {}).source ?? nil
   -- A failed export must leave the next topic something to read for.
   if not $dry then $S.held = nil end
   $rec = read_record()
@@ -140,7 +154,8 @@ fn export_once($dry)
   $revision = $rec.values.revision
   $resolved = $rec.values.resolved ?? {}
   $mode = resolved_member($resolved, "mode")
-  $held = {incarnation: $rec.values.incarnation, values: $v, mode: $mode, accent: resolved_member($resolved, "accent")}
+  $held = {incarnation: $rec.values.incarnation, values: $v, mode: $mode, accent: resolved_member($resolved, "accent"),
+    source: exported_source($rec.values, $topic, $before)}
   if $v["appearance.export_desktop"] == false then
     $skipped = {revision: $revision, incarnation: $rec.values.incarnation, skipped: "appearance.export_desktop is false"}
     if not $dry then
@@ -159,10 +174,10 @@ fn export_once($dry)
   return $out
 end
 
-fn reconcile($why)
+fn reconcile($why, $topic = nil)
   if is_file($PAUSED) then return nil end
   try
-    $r = export_once($DRY)
+    $r = export_once($DRY, $topic)
     if $r.skipped == nil then
       eprint("exportd-cosmic: " .. $why .. ": revision " .. to_string($r.revision) .. ", " .. to_string(len($r.changed)) .. " key(s) " .. if $DRY then "would change" else "written" end)
     end
@@ -202,18 +217,21 @@ fn on_topic($prefix, $body)
     try $body = json_parse($body) catch $m return nil end
   end
   if type($body) != "map" or not same_binding($body.binding) then return nil end
-  -- The source is too big to read back for comparison: compare the topic's
-  -- with the one before. Every delivery is noted, the retained one included.
-  $source_moved = false
-  if $prefix == "appearance" then
-    $source = if type($body.values) == "map" then $body.values["appearance.source"] ?? nil else nil end
-    $source_moved = $S.source == nil or $S.source.text != $source
-    $S.source = {text: $source}
-  end
+  -- A delivery older than the last export changes nothing.
   $last = $S.last ?? {}
   if $body.incarnation == $last.incarnation and $last.revision != nil and $body.revision != nil and to_number($body.revision) <= to_number($last.revision) then return nil end
+  -- The source is too big to read back for comparison: compare the topic's
+  -- with the one the last export used, when that is known.
+  $topic = nil
+  $source_moved = false
+  if $prefix == "appearance" then
+    $text = if type($body.values) == "map" then $body.values["appearance.source"] ?? nil else nil end
+    $topic = {incarnation: $body.incarnation, revision: $body.revision, text: $text}
+    $was = ($S.held ?? {}).source ?? nil
+    $source_moved = $was == nil or $was.text != $text
+  end
   if not $source_moved and not moved($prefix, $body) then return nil end
-  reconcile("settings " .. $prefix)
+  reconcile("settings " .. $prefix, $topic)
 end
 
 fn answer($v)
