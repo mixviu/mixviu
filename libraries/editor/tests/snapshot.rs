@@ -313,6 +313,15 @@ fn escape_keeps_the_keyboard_and_lets_the_next_tab_leave() {
         .build_ui_state(
             |ui, app: &mut App| {
                 let _ = ui.button("Other");
+                // Stands for a bar that closes on Escape and hands back the
+                // keyboard.
+                let back = ui.data(|d| d.get_temp(egui::Id::unique("back")));
+                if let Some(id) = back
+                    && ui.input(|i| i.key_pressed(Key::Escape))
+                    && ui.memory(|m| m.focused().is_none())
+                {
+                    ui.memory_mut(|m| m.request_focus(id));
+                }
                 app.doc.show(ui, &app.palette, &app.view);
             },
             app,
@@ -326,13 +335,28 @@ fn escape_keeps_the_keyboard_and_lets_the_next_tab_leave() {
     text(&mut h, "s");
     assert_eq!(h.state().doc.contents(), "ones", "typing goes on");
 
-    // With another key in between, Tab indents as before.
+    // With text or another key in between, Tab indents as before.
+    key(&mut h, Key::Tab, Modifiers::NONE);
+    assert_eq!(focused(&h), Some(editor));
+    let after_text = h.state().doc.contents();
+    assert_ne!(after_text, "ones");
     key(&mut h, Key::Escape, Modifiers::NONE);
     key(&mut h, Key::Home, Modifiers::NONE);
     key(&mut h, Key::Tab, Modifiers::NONE);
     assert_eq!(focused(&h), Some(editor));
     let indented = h.state().doc.contents();
-    assert_ne!(indented, "ones");
+    assert_ne!(indented, after_text);
+
+    // Nor does an Escape count that arrives with the keyboard itself, from
+    // something it closed.
+    h.ctx.memory_mut(|m| m.surrender_focus(editor));
+    h.run();
+    h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("back"), editor));
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    assert_eq!(focused(&h), Some(editor), "handed over in that frame");
+    key(&mut h, Key::Tab, Modifiers::NONE);
+    assert_eq!(focused(&h), Some(editor));
+    let indented = h.state().doc.contents();
 
     key(&mut h, Key::Escape, Modifiers::NONE);
     key(&mut h, Key::Tab, Modifiers::NONE);

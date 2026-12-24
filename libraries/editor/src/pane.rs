@@ -444,11 +444,19 @@ impl Pane<'_, '_> {
                 egui::Event::Key {
                     key, pressed: true, ..
                 } => Some(*key == egui::Key::Escape),
-                egui::Event::PointerButton { pressed: true, .. } => Some(false),
+                egui::Event::PointerButton { pressed: true, .. }
+                | egui::Event::Text(_)
+                | egui::Event::Paste(_)
+                | egui::Event::Ime(_) => Some(false),
                 _ => None,
             })
         });
-        self.st.escaped = focused && !self.st.ime.active() && last.unwrap_or(self.st.escaped);
+        // An Escape that closed something else and brought the keyboard here
+        // does not count.
+        self.st.escaped = focused
+            && !r.gained_focus()
+            && !self.st.ime.active()
+            && last.unwrap_or(self.st.escaped);
         if focused {
             let id = r.id;
             let tab = !self.st.escaped;
