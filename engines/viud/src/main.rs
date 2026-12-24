@@ -730,6 +730,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if state.state.protocol_pending {
             state.drain_protocol();
         }
+        #[cfg(feature = "backend-native")]
+        if let Some(handles) = drm_restore.as_ref()
+            && let Some(native) = handles.borrow().as_ref()
+        {
+            let context = native.ctx.borrow();
+            frames::scene::background_visibility::native_outputs_off(
+                context.outputs.iter().filter(|pipe| pipe.drm_output.is_none()).map(|pipe| pipe.output.clone()),
+            );
+        }
+        comp::service_background_visibility(state);
         // Then the Bus, so a read never sees state the drain has not applied.
         #[cfg(feature = "wlcs")]
         if let Some(wlcs) = wlcs.as_mut() {

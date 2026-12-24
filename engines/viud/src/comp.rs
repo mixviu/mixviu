@@ -163,6 +163,14 @@ pub(crate) fn reconcile_scene_geometry(lp: &mut Loop) {
     }
 }
 
+pub(crate) fn service_background_visibility(lp: &mut Loop) {
+    #[cfg(feature = "backend-native")]
+    let (parked, off) = (native::render::execute::frames_parked(lp), native::render::execute::display_off(lp));
+    #[cfg(not(feature = "backend-native"))]
+    let (parked, off) = (false, false);
+    frames::scene::background_visibility::service(lp, parked, off);
+}
+
 /// Renderer-free placement prerequisites, also needed before parked lifecycle work.
 pub(crate) fn refresh_placement_geometry(lp: &mut Loop) {
     refresh_scene_reserved(lp);
@@ -630,6 +638,7 @@ impl Bus {
         // the hit driver before the next input dispatch (E5).
         world::comp::visibility::sync_hidden(lp);
         policy_host::project::service_inhibitors(lp);
+        service_background_visibility(lp);
         // What the port's commands and the chords changed this pass reaches the
         // topics NOW, with its noted causes. The pass above ran before them,
         // so observers see the applied control before its next frame. This

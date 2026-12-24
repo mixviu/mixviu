@@ -21,6 +21,7 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Physical, Point, Scale};
 
 type UI = ui_surface::UiRenderElement;
+type BackgroundObserver<'a, R> = dyn FnMut(&WlSurface, &[SceneElement<R>], &[SceneElement<R>]) + 'a;
 
 /// One unit of drawable content, generic over the active renderer `R`.
 /// A renderer-agnostic wl_surface tree to draw: systems/contributors carry the
@@ -105,14 +106,25 @@ where
     /// content) and whether it's a client `window` (only those feed the shader
     /// pipeline's window-rects/window-textures set).
     pub fn lower(
+        self,
+        renderer: &mut R,
+    ) -> (Vec<SceneElement<R>>, Vec<dispatcher::frame::ElementMeta>) {
+        self.lower_observing_backgrounds(renderer, None)
+    }
+
+    /// Visit each background tree with its lowered elements and the elements
+    /// in strictly higher bands, in the same coordinates used for rendering.
+    pub fn lower_observing_backgrounds(
         mut self,
         renderer: &mut R,
+        mut observe: Option<&mut BackgroundObserver<'_, R>>,
     ) -> (Vec<SceneElement<R>>, Vec<dispatcher::frame::ElementMeta>) {
         use dispatcher::frame::ElementMeta;
         self.nodes.sort_by_key(|n| std::cmp::Reverse(n.0));
         let mut elements = Vec::new();
         let mut meta = Vec::new();
-        for (_, node) in self.nodes {
+        let mut higher = None;
+        for (band, node) in self.nodes {
             // World content is exactly windows + UI-world panels; everything
             // else (bevy, parallax, screen UI, layershell, pointer, solids) is
             // screen-space. Client windows are tagged WINDOW (a subset of world):
@@ -125,9 +137,18 @@ where
                 DrawNode::UiCropped { .. } => ElementMeta::WORLD,
                 _ => ElementMeta::SCREEN,
             };
-            for e in node.lower(renderer) {
-                elements.push(e);
-                meta.push(m);
+            let start = elements.len();
+            let background = match &node {
+                DrawNode::Surface(node) if observe.is_some() && band == slots::world::frame::base::LAYER_BACKGROUND => {
+                    Some(node.surface.clone())
+                }
+                _ => None,
+            };
+            elements.extend(node.lower(renderer));
+            meta.resize(elements.len(), m);
+            if let (Some(surface), Some(observe)) = (background, observe.as_mut()) {
+                let higher = *higher.get_or_insert(start);
+                observe(&surface, &elements[start..], &elements[..higher]);
             }
         }
         (elements, meta)

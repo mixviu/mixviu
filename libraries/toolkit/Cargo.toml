@@ -75,7 +75,7 @@ xkbcommon = { version = "0.7", default-features = false, optional = true }
 default = ["portal", "shadow"]
 shadow = ["dep:wayland-scanner", "dep:winit"]
 portal = ["dep:zbus", "dep:futures-util"]
-layer = ["dep:smithay-client-toolkit", "dep:wgpu", "dep:egui-wgpu", "dep:futures", "dep:xkbcommon"]
+layer = ["dep:smithay-client-toolkit", "dep:wayland-scanner", "dep:wgpu", "dep:egui-wgpu", "dep:futures", "dep:xkbcommon"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true

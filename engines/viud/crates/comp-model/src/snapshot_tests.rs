@@ -99,6 +99,7 @@ fn fixture() -> CompSnapshot {
             interactivity: "exclusive",
             exclusive_zone: 30,
             binding: "explicit",
+            visibility: None,
         }),
         foreign_id: None,
         generation: 3,

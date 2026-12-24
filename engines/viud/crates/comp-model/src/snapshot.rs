@@ -302,6 +302,47 @@ pub struct LayerSnapshot {
     pub interactivity: &'static str,
     pub exclusive_zone: i32,
     pub binding: &'static str,
+    pub visibility: Option<LayerVisibility>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct LayerVisibility {
+    pub visible: bool,
+    pub reason: LayerVisibilityReason,
+}
+
+impl LayerVisibility {
+    pub fn new(reason: LayerVisibilityReason) -> Self {
+        Self { visible: reason == LayerVisibilityReason::Exposed, reason }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LayerVisibilityReason {
+    Unmapped,
+    Concealed,
+    Parked,
+    OutputOff,
+    Blanked,
+    Locked,
+    Covered,
+    Exposed,
+}
+
+impl LayerVisibilityReason {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Unmapped => "unmapped",
+            Self::Concealed => "concealed",
+            Self::Parked => "parked",
+            Self::OutputOff => "output_off",
+            Self::Blanked => "blanked",
+            Self::Locked => "locked",
+            Self::Covered => "covered",
+            Self::Exposed => "exposed",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -1767,6 +1808,9 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         format = "logical_px"
     ),
     descriptor!(&[L("surfaces"), S, L("layer"), L("binding")], String, "Layer output binding", enum = &["explicit", "default"]),
+    descriptor!(&[L("surfaces"), S, L("layer"), L("visibility")], Object, "Background layer visibility or null"),
+    descriptor!(&[L("surfaces"), S, L("layer"), L("visibility"), L("visible")], Bool, "Whether a background layer can contribute visible pixels"),
+    descriptor!(&[L("surfaces"), S, L("layer"), L("visibility"), L("reason")], String, "Background layer visibility reason", enum = &["exposed", "covered", "output_off", "blanked", "parked", "locked", "unmapped", "concealed"]),
     descriptor!(
         &[L("surfaces"), S, L("foreign_id")],
         String,

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="mixviu_surface_visibility_v1">
+  <copyright>SPDX-License-Identifier: MIT OR Apache-2.0</copyright>
+  <interface name="mixviu_surface_visibility_manager_v1" version="1">
+    <description summary="visibility of a background layer surface"/>
+    <request name="destroy" type="destructor"/>
+    <request name="get_visibility">
+      <arg name="id" type="new_id" interface="mixviu_surface_visibility_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+  </interface>
+  <interface name="mixviu_surface_visibility_v1" version="1">
+    <description summary="whether the surface can contribute visible pixels">
+      Intended for background layer-shell surfaces. The compositor sends an
+      initial state, then an event whenever the boolean state changes, even
+      while the client has no outstanding commit or frame request. Reason
+      describes the state at that edge. Events stop when the surface dies.
+    </description>
+    <request name="destroy" type="destructor"/>
+    <enum name="reason">
+      <entry name="exposed" value="0"/>
+      <entry name="covered" value="1"/>
+      <entry name="output_off" value="2"/>
+      <entry name="blanked" value="3"/>
+      <entry name="parked" value="4"/>
+      <entry name="locked" value="5"/>
+      <entry name="unmapped" value="6"/>
+      <entry name="concealed" value="7"/>
+    </enum>
+    <event name="visibility">
+      <arg name="visible" type="uint" summary="1 if visible, 0 otherwise"/>
+      <arg name="reason" type="uint" enum="reason"/>
+    </event>
+  </interface>
+</protocol>
