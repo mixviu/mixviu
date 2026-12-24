@@ -68,6 +68,10 @@ pub struct Documents(Arc<Mutex<State>>);
 pub(crate) struct Focus {
     previous: HashMap<egui::Id, (egui::Id, u64)>,
     panes: Vec<FocusPane>,
+    /// The control whose pane last had the keyboard.
+    last: Option<egui::Id>,
+    /// A search bar was closed in this frame.
+    search_closed: bool,
 }
 
 struct FocusPane {
@@ -78,6 +82,12 @@ struct FocusPane {
 }
 
 impl Focus {
+    /// The user closed a search bar: the document they searched gets the
+    /// keyboard, unless something else has it by the end of the frame.
+    pub(crate) fn search_closed(&mut self) {
+        self.search_closed = true;
+    }
+
     /// A dialog can outlive the document that opened it. Resolve a document
     /// opener to the pane now shown by that control.
     pub(crate) fn dialog_opener(
@@ -108,6 +118,15 @@ impl Focus {
     pub(crate) fn finish_frame(&mut self, dialog_open: bool) -> bool {
         let mut focused = false;
         let mut shown = HashMap::new();
+        let mut back = None;
+        if std::mem::take(&mut self.search_closed) {
+            let mut usable = self.panes.iter().filter(|p| p.response.enabled());
+            back = usable
+                .clone()
+                .find(|p| Some(p.owner) == self.last)
+                .or_else(|| usable.next())
+                .map(|p| p.owner);
+        }
         for pane in self.panes.drain(..) {
             let response = pane.response;
             let ctx = &response.ctx;
@@ -115,7 +134,7 @@ impl Focus {
             shown.insert(pane.owner, current);
             let previous = self.previous.get(&pane.owner).copied();
             if response.enabled()
-                && previous != Some(current)
+                && (previous != Some(current) || back == Some(pane.owner))
                 && !dialog_open
                 && ctx.memory(|m| {
                     // A replaced tab has no response this frame. Its old
@@ -131,6 +150,7 @@ impl Focus {
             }
             if response.has_focus() {
                 focused = true;
+                self.last = Some(pane.owner);
                 ctx.data_mut(|d| {
                     d.insert_temp(egui::Id::unique("viu-editor-focused"), true);
                     d.insert_temp(crate::widgets::focus_key(), pane.widget);

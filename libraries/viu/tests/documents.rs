@@ -16,6 +16,15 @@ struct Keyboard {
 
 impl Keyboard {
     fn frame(&mut self, controls: &[Widget], text: &str) -> Vec<Intent> {
+        let events = if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![egui::Event::Text(text.into())]
+        };
+        self.events(controls, events)
+    }
+
+    fn events(&mut self, controls: &[Widget], events: Vec<egui::Event>) -> Vec<Intent> {
         self.widgets.set_documents(self.docs.clone());
         let mut intents = Vec::new();
         self.ctx
@@ -25,11 +34,7 @@ impl Keyboard {
                         egui::Pos2::ZERO,
                         egui::vec2(1000.0, 720.0),
                     )),
-                    events: if text.is_empty() {
-                        Vec::new()
-                    } else {
-                        vec![egui::Event::Text(text.into())]
-                    },
+                    events,
                     ..Default::default()
                 },
                 |ui| {
@@ -115,6 +120,52 @@ fn document_focus_leaves_find_in_charge_and_does_not_retry_after_find_hides() {
     h.frame(&controls, "");
     h.frame(&controls, "");
     h.frame(&controls, "ignored");
+    assert_eq!(h.text("one"), "");
+}
+
+#[test]
+fn closing_find_gives_the_keyboard_back_to_the_document() {
+    let mut h = Keyboard::default();
+    seed(&h.docs, "one", "/tmp/one.txt", "");
+    seed(&h.docs, "two", "/tmp/two.txt", "");
+    let mut second = document("two");
+    second.id = "second".into();
+    let panes = [document("one"), second];
+    h.frame(&panes, "");
+    // The keyboard is in the second pane before the search.
+    let pane = h.widgets.geometry["second"].center();
+    for pressed in [true, false] {
+        h.events(
+            &panes,
+            vec![
+                egui::Event::PointerMoved(pane),
+                egui::Event::PointerButton {
+                    pos: pane,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    let [first, second] = panes.clone();
+    let searching = [find(), first, second];
+    h.frame(&searching, "");
+    h.frame(&searching, "needle");
+    assert_eq!(h.text("two"), "", "the field has the keyboard");
+    let events = h.events(
+        &searching,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert!(events.iter().any(|e| e.id == "find" && e.action == "close"));
+    h.frame(&panes, "back");
+    assert_eq!(h.text("two"), "back");
     assert_eq!(h.text("one"), "");
 }
 
