@@ -737,6 +737,15 @@ fn descriptor_table_and_serialised_fixture_have_exact_parity() {
         width: 64.0,
         height: 48.0,
     });
+    let layer = snapshot
+        .surfaces
+        .get_mut("s1")
+        .unwrap()
+        .layer
+        .as_mut()
+        .unwrap();
+    layer.stratum = "background";
+    layer.visibility = Some(LayerVisibility::new(LayerVisibilityReason::Exposed));
     leaves.extend(flattened_paths(&serde_json::to_value(snapshot).unwrap()));
     for leaf in &leaves {
         let matches = DESCRIPTORS
