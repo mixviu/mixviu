@@ -226,13 +226,17 @@ async fn create_submission(
     crate::submission_guard::admit(db, account_id, &to_addrs).await?;
     let ms = mailstore.clone();
     let hash = record.blob_hash;
-    let authserv_id = mailstore.authserv_id().to_owned();
     let blob_hash = tokio::task::spawn_blocking(move || -> Result<_> {
         let bytes = ms.read_blob(hash)?;
-        let bytes = crate::smtp::headers::strip_own_results(&bytes, &authserv_id).0;
-        ms.put_blob(&crate::sieve::delivery::strip_headers(&bytes, |n| {
+        let (clean, _) = crate::smtp::headers::strip_own_results(&bytes, ms.authserv_id());
+        let stripped = crate::sieve::delivery::strip_headers(&clean, |n| {
             n.eq_ignore_ascii_case("Bcc") || n.eq_ignore_ascii_case("Resent-Bcc")
-        }))
+        });
+        if stripped == bytes {
+            Ok(hash)
+        } else {
+            ms.put_blob(&stripped)
+        }
     })
     .await??;
     let submission_id = Uuid::new_v4();
