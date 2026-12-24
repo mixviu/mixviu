@@ -1,0 +1,37 @@
+$input = require("headless_input.mix")
+
+fn expect($ok, $message)
+  if not $ok then raise("HEADLESS_INPUT_CLASSIFIER", $message) end
+end
+
+$listing = "one: test\nsupport::two: test\n\n2 tests, 0 benchmarks\n"
+expect($input.listed({ok: true, stdout: $listing}) == 2, "a listing counts its tests")
+expect($input.listed({ok: true, stdout: "\n0 tests, 0 benchmarks\n"}) == 0, "an empty listing counts none")
+for $cut in [{ok: false}, {ok: false, timed_out: true}, {ok: true, stdout_truncated: true}]
+  expect($input.listed(merge({stdout: $listing}, $cut)) == 0, json_encode($cut) .. ": a listing cut short is not trusted")
+end
+
+$pass = "test one ... ok\ntest support::two ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 1.00s\n"
+expect($input.proven({ok: true, stdout: $pass}, 2), "every listed test passing proves the run")
+expect(not $input.proven({ok: true, stdout: $pass}, 3), "a test that never ran is red")
+expect(not $input.proven({ok: true, stdout: replace($pass, "2 passed", "0 passed")}, 0), "an empty listing proves nothing")
+expect(not $input.proven({ok: true, stdout: $pass .. $pass}, 2), "two summaries are not one run")
+expect(not $input.proven({ok: true, stdout: replace($pass, "0 failed", "1 failed")}, 2), "a failed test is red whatever the exit code")
+expect(not $input.proven({ok: false, stdout: $pass}, 2), "a failing exit is red")
+expect(not $input.proven({ok: true, timed_out: true, stdout: $pass}, 2), "a timeout is red")
+-- What a harness ended by owner_process prints: exit 0 and no summary.
+expect(not $input.proven({ok: true, stdout: "running 3 tests\ntest one ... ok\ntest owner_process ... "}, 2), "a harness that stops early is red")
+expect(deep_eq($input.selection("2026-12-24"), ["--ignored", "--exact", "--skip", "bus::owned_bus::owner_process"]), "only owner_process sits out")
+$late = [{name: "a::b", reason: "flaky", until: "2027-01-10"}]
+expect(contains($input.selection("2027-01-09", $late), "a::b"), "a dated skip holds until its date")
+expect(not contains($input.selection("2027-01-10", $late), "a::b"), "a dated skip ends on its date")
+for $until in [nil, "31-12-2026", "2027-13-01", "soon"]
+  $code = ""
+  try
+    $input.selection("2026-12-24", [{name: "a::b", reason: "flaky", until: $until}])
+  catch $message, $error
+    $code = $error.code
+  end
+  expect($code == "HEADLESS_INPUT_SKIP", json_encode($until) .. ": a skip without a real date is refused")
+end
+print("headless input classifier passed")
