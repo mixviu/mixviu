@@ -1066,7 +1066,9 @@ impl<A: WireTrait + 'static> Wire<A> {
                     // Ordering between queues is unaffected: this takes whatever is queued
                     // so far, in arrival order, and the end-of-iteration drain takes the rest.
                     wire.drain_protocol();
-                    wire.state.schedule_redraw(RedrawReason::Commit);
+                    // The commit handler already classified each released
+                    // surface. Keep the wake without a second invalidation.
+                    wire.state.schedule_redraw(RedrawReason::Rearm);
                     Ok(())
                 });
             if let Err(err) = result {

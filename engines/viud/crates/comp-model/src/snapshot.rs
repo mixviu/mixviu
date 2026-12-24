@@ -320,6 +320,8 @@ impl LayerVisibility {
     }
 }
 
+/// Declaration order is the cross-output merge priority. The greatest reason
+/// wins, so exposure on any output keeps the client visible.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LayerVisibilityReason {

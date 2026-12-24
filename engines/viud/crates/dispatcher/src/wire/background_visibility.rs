@@ -20,19 +20,37 @@ use protocol::mixviu_surface_visibility_manager_v1::{
     self as manager, MixviuSurfaceVisibilityManagerV1,
 };
 use protocol::mixviu_surface_visibility_v1::{self as watch, MixviuSurfaceVisibilityV1};
+use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, Weak,
 };
-use smithay::wayland::compositor::with_states;
 use smithay::utils::{Logical, Rectangle, Size};
-use smithay::wayland::compositor::RegionAttributes;
-use smithay::wayland::shell::wlr_layer::{Layer, LayerSurfaceCachedState};
+use smithay::wayland::compositor::{RectangleKind, RegionAttributes, SurfaceAttributes, with_states};
+use smithay::wayland::shell::wlr_layer::{
+    Anchor, ExclusiveZone, LAYER_SURFACE_ROLE, Layer, LayerSurfaceCachedState,
+};
 
 use crate::state::RedrawReason;
 
+#[derive(PartialEq)]
+struct Placement {
+    requested: Size<i32, Logical>,
+    // The renderer's destination after buffer scale, transform and viewport.
+    // None is an unmapped surface.
+    size: Option<Size<i32, Logical>>,
+    anchor: Anchor,
+    margins: [i32; 4],
+    zone: ExclusiveZone,
+    edge: Option<Anchor>,
+}
+
 #[derive(Default)]
-struct CommitHistory;
+struct CommitHistory {
+    background: Option<Placement>,
+    declared: Vec<(bool, Rectangle<i32, Logical>)>,
+    opaque: Vec<Rectangle<i32, Logical>>,
+}
 
 impl CommitHistory {
     fn record(
@@ -42,58 +60,60 @@ impl CommitHistory {
         declared: Option<&RegionAttributes>,
         opaque: &[Rectangle<i32, Logical>],
     ) -> RedrawReason {
+        if layer.layer != Layer::Background {
+            self.background = None;
+            return RedrawReason::Commit;
+        }
+        let margin = layer.margin;
+        let placement = Placement {
+            requested: layer.size,
+            size,
+            anchor: layer.anchor,
+            margins: [margin.top, margin.right, margin.bottom, margin.left],
+            zone: layer.exclusive_zone,
+            edge: layer.exclusive_edge,
+        };
+        // A region-only commit can precede the renderer refreshing its opaque
+        // rectangles. A buffer format change can also change opacity on its own.
+        let rects = declared
+            .into_iter()
+            .flat_map(|region| &region.rects)
+            .map(|(kind, rect)| (matches!(kind, RectangleKind::Add), *rect));
+        if self.background.as_ref() == Some(&placement)
+            && self.opaque == opaque
+            && self.declared.iter().copied().eq(rects.clone())
+        {
+            return RedrawReason::Background;
+        }
+        self.background = Some(placement);
+        self.declared.clear();
+        self.declared.extend(rects);
+        opaque.clone_into(&mut self.opaque);
         RedrawReason::Commit
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use protocols::redraw::schedule::Schedule;
-    use smithay::wayland::compositor::RectangleKind;
-    use smithay::wayland::shell::wlr_layer::Anchor;
-
-    #[test]
-    fn only_background_content_commits_reuse_coverage() {
-        let mut history = CommitHistory::default();
-        let mut schedule = Schedule::new();
-        let mut commit = |layer, size, declared: &RegionAttributes, opaque: &[_]| {
-            let before = schedule.coverage_revision();
-            let capture = schedule.capture_request_revision();
-            schedule.request_for(history.record(layer, size, Some(declared), opaque));
-            assert_ne!(capture, schedule.capture_request_revision());
-            schedule.coverage_revision() != before
-        };
-        let mut layer = LayerSurfaceCachedState {
-            layer: Layer::Background,
-            ..Default::default()
-        };
-        let mut region = RegionAttributes::default();
-        let size = Some((100, 80).into());
-        assert!(commit(layer, None, &region, &[]));
-        assert!(commit(layer, size, &region, &[]), "map");
-        assert!(!commit(layer, size, &region, &[]), "next video frame");
-        assert!(commit(layer, None, &region, &[]), "unmap");
-        assert!(commit(layer, size, &region, &[]), "remap");
-        let size = Some((120, 80).into());
-        assert!(commit(layer, size, &region, &[]), "viewport resize");
-        layer.size.w = 120;
-        assert!(commit(layer, size, &region, &[]), "requested size");
-        layer.anchor = Anchor::TOP;
-        assert!(commit(layer, size, &region, &[]), "anchor");
-        layer.margin.top = 1;
-        assert!(commit(layer, size, &region, &[]), "margin");
-        let rect = Rectangle::from_size(size.unwrap());
-        region.rects.push((RectangleKind::Add, rect));
-        assert!(commit(layer, size, &region, &[]), "declared opacity");
-        assert!(commit(layer, size, &region, &[rect]), "buffer opacity");
-        assert!(!commit(layer, size, &region, &[rect]));
-        layer.layer = Layer::Bottom;
-        assert!(commit(layer, size, &region, &[rect]), "raise");
-        assert!(commit(layer, size, &region, &[rect]), "higher content");
-        layer.layer = Layer::Background;
-        assert!(commit(layer, size, &region, &[rect]), "lower");
-    }
+/// Classify after Smithay has applied this commit. Buffer identity and damage
+/// still drive redraw and capture, but cannot change the wallpaper's coverage.
+pub(crate) fn commit_reason(surface: &WlSurface) -> RedrawReason {
+    with_states(surface, |states| {
+        if states.role != Some(LAYER_SURFACE_ROLE) {
+            return RedrawReason::Commit;
+        }
+        let layer = *states.cached_state.get::<LayerSurfaceCachedState>().current();
+        let mut attrs = states.cached_state.get::<SurfaceAttributes>();
+        let renderer = states
+            .data_map
+            .get::<RendererSurfaceStateUserData>()
+            .map(|data| data.lock().unwrap());
+        let history = states.data_map.get_or_insert_threadsafe(Mutex::<CommitHistory>::default);
+        history.lock().unwrap().record(
+            layer,
+            renderer.as_ref().and_then(|r| r.surface_size()),
+            attrs.current().opaque_region.as_ref(),
+            renderer.as_ref().and_then(|r| r.opaque_regions()).unwrap_or_default(),
+        )
+    })
 }
 
 type Server = crate::state::Dispatch;
@@ -233,5 +253,55 @@ impl Dispatch<MixviuSurfaceVisibilityV1, Weak<WlSurface>> for Server {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocols::redraw::schedule::Schedule;
+    use smithay::wayland::compositor::RectangleKind;
+    use smithay::wayland::shell::wlr_layer::Anchor;
+
+    #[test]
+    fn only_background_content_commits_reuse_coverage() {
+        let mut history = CommitHistory::default();
+        let mut schedule = Schedule::new();
+        let mut commit = |layer, size, declared: &RegionAttributes, opaque: &[_]| {
+            let before = schedule.coverage_revision();
+            let capture = schedule.capture_request_revision();
+            schedule.request_for(history.record(layer, size, Some(declared), opaque));
+            assert_ne!(capture, schedule.capture_request_revision());
+            schedule.coverage_revision() != before
+        };
+        let mut layer = LayerSurfaceCachedState {
+            layer: Layer::Background,
+            ..Default::default()
+        };
+        let mut region = RegionAttributes::default();
+        let size = Some((100, 80).into());
+        assert!(commit(layer, None, &region, &[]));
+        assert!(commit(layer, size, &region, &[]), "map");
+        assert!(!commit(layer, size, &region, &[]), "next video frame");
+        assert!(commit(layer, None, &region, &[]), "unmap");
+        assert!(commit(layer, size, &region, &[]), "remap");
+        let rect = Rectangle::from_size((120, 80).into());
+        let size = Some(rect.size);
+        assert!(commit(layer, size, &region, &[]), "viewport resize");
+        layer.size.w = 120;
+        assert!(commit(layer, size, &region, &[]), "requested size");
+        layer.anchor = Anchor::TOP;
+        assert!(commit(layer, size, &region, &[]), "anchor");
+        layer.margin.top = 1;
+        assert!(commit(layer, size, &region, &[]), "margin");
+        region.rects.push((RectangleKind::Add, rect));
+        assert!(commit(layer, size, &region, &[]), "declared opacity");
+        assert!(commit(layer, size, &region, &[rect]), "buffer opacity");
+        assert!(!commit(layer, size, &region, &[rect]));
+        layer.layer = Layer::Bottom;
+        assert!(commit(layer, size, &region, &[rect]), "raise");
+        assert!(commit(layer, size, &region, &[rect]), "higher content");
+        layer.layer = Layer::Background;
+        assert!(commit(layer, size, &region, &[rect]), "lower");
     }
 }

@@ -35,6 +35,15 @@ use crate::observation::{SetValidationError as SetError, validate_set_request};
 use surfaces::{AGENT_SEAT_NAME, HUMAN_SEAT_NAME};
 
 #[test]
+fn layer_visibility_merge_priority_is_least_to_most_visible() {
+    use LayerVisibilityReason::*;
+    let order = [
+        Unmapped, Concealed, Parked, OutputOff, Blanked, Locked, Covered, Exposed,
+    ];
+    assert!(order.windows(2).all(|pair| pair[0] < pair[1]));
+}
+
+#[test]
 fn background_visibility_uses_targeted_reads_and_layer_deltas() {
     let mut before = fixture();
     let layer = before

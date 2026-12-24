@@ -2926,9 +2926,10 @@ mod handler_impls {
             {
                 use protocols::tearing::gate;
                 use protocols::tearing::pacer;
+                let reason = crate::wire::background_visibility::commit_reason(surface);
                 let g = gate::get();
                 if g == gate::Gate::Off {
-                    self.schedule_redraw(RedrawReason::Commit);
+                    self.schedule_redraw(reason);
                 } else {
                     // Each gate asks a different question of the surface, so the
                     // properties are resolved here rather than assuming the tag:
@@ -3022,7 +3023,11 @@ mod handler_impls {
                     // The surface passed the commit admission gate. Event-driven
                     // redraws do not consult that gate a second time.
                     if advanced && g.admits(tagged, focused, visible) {
-                        self.schedule_redraw_unchecked(RedrawReason::Commit);
+                        self.schedule_redraw_unchecked(reason);
+                    } else if reason == RedrawReason::Commit {
+                        // The gate withholds the wake, but the next admitted
+                        // frame must still see this change to coverage.
+                        self.redraw.invalidate_coverage();
                     }
                 }
             }

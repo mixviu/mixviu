@@ -219,6 +219,14 @@ impl Schedule {
     pub fn coverage_revision(&self) -> u64 {
         self.coverage_revision
     }
+    /// Also used for commits whose redraw is withheld by exclusive pacing.
+    pub fn invalidate_coverage(&mut self) {
+        self.coverage_revision = self.coverage_revision.wrapping_add(1);
+    }
+    /// One trace event per output actually re-sampled, excluding cache hits.
+    pub fn trace_coverage_sample(&self) {
+        ledger::frame_trace::event("comp_coverage_sample", || (self.coverage_revision, 0, 0));
+    }
     /// Changed submitted scenes on this output. A sibling's empty render and
     /// capture-only redraws do not invalidate an idle recording.
     pub fn capture_revision(&self, key: &str) -> u64 {
@@ -250,7 +258,7 @@ impl Schedule {
         if Self::scene_reason(reason) {
             self.capture_revision = self.capture_revision.wrapping_add(1);
             if !matches!(reason, RedrawReason::Background | RedrawReason::Cursor) {
-                self.coverage_revision = self.coverage_revision.wrapping_add(1);
+                self.invalidate_coverage();
             }
         }
     }

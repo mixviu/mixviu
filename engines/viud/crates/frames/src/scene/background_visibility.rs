@@ -26,6 +26,7 @@ type Rect = Rectangle<i32, Physical>;
 struct Coverage {
     revision: u64,
     covered: HashSet<WlSurface>,
+    deferred: bool,
 }
 
 #[derive(Default)]
@@ -42,16 +43,25 @@ thread_local! {
 }
 
 /// Native may retain an advertised output after its scanout pipe goes away.
-pub fn native_outputs_off(outputs: impl Iterator<Item = Output>) {
+pub fn native_outputs_off(outputs: impl Iterator<Item = Output> + Clone) {
     BACKGROUNDS.with_borrow_mut(|state| {
-        let off: HashSet<_> = outputs.collect();
-        if state.output_off != off {
-            state.output_off = off;
-            state.stamp = None;
+        // One pipe per output. Compare before collecting on this loop hot path.
+        let mut count = 0;
+        if outputs.clone().all(|output| {
+            count += 1;
+            state.output_off.contains(&output)
+        }) && count == state.output_off.len()
+        {
+            return;
         }
+        state.output_off.clear();
+        state.output_off.extend(outputs);
+        state.stamp = None;
     });
 }
 
+// Match the damage tracker. Window elements already carry their zoom and crop.
+// The later preferred-scale event only requests future client buffers.
 fn output_geometry(output: &Output, size: Size<i32, Physical>) -> (Rect, Scale<f64>) {
     let bounds = Rectangle::from_size(output.current_transform().invert().transform_size(size));
     (bounds, Scale::from(output.current_scale().fractional_scale()))
@@ -79,6 +89,7 @@ where
     {
         return plan.lower(renderer);
     }
+    lp.state.redraw.trace_coverage_sample();
     let (bounds, scale) = output_geometry(output, size);
     let mut opaque = None;
     let mut covered = HashSet::new();
@@ -97,7 +108,8 @@ where
     BACKGROUNDS.with_borrow_mut(|state| {
         let entry = state.by_output.entry(output.clone()).or_default();
         entry.revision = revision;
-        state.sampled |= entry.covered != covered;
+        // The same cover after unlock still needs to replace Locked.
+        state.sampled |= std::mem::take(&mut entry.deferred) || entry.covered != covered;
         entry.covered = covered;
     });
     result
@@ -138,13 +150,8 @@ pub fn service(lp: &mut Loop, parked: bool, dpms_off: bool) {
     let locked = world::comp::session_lock::active(lp);
     let blanked = lp.inner.comp.blank.blanked();
     let parked = parked || matches!(lp.inner.status_session, StatusSession::Paused);
-    let stamp = (
-        lp.state.redraw.coverage_revision(),
-        locked,
-        blanked,
-        parked,
-        dpms_off,
-    );
+    let revision = lp.state.redraw.coverage_revision();
+    let stamp = (revision, locked, blanked, parked, dpms_off);
     BACKGROUNDS.with_borrow_mut(|state| {
         if state.stamp == Some(stamp) && !state.sampled {
             return;
@@ -166,10 +173,8 @@ pub fn service(lp: &mut Loop, parked: bool, dpms_off: bool) {
                 let surface = layer.wl_surface();
                 let mapped = with_renderer_surface_state(surface, |state| state.buffer().is_some())
                     .unwrap_or(false);
-                let covered = state
-                    .by_output
-                    .get(output)
-                    .is_some_and(|entry| entry.covered.contains(surface));
+                let entry = state.by_output.get_mut(output);
+                let covered = entry.as_ref().is_some_and(|e| e.covered.contains(surface));
                 let reason = output_reason(
                     locked,
                     blanked,
@@ -179,8 +184,15 @@ pub fn service(lp: &mut Loop, parked: bool, dpms_off: bool) {
                     world::comp::panels::concealed(surface),
                     covered,
                 );
+                let reason = if let Some(entry) = entry {
+                    let current = current_reason(reason, entry.revision, revision);
+                    entry.deferred |= current.is_none();
+                    current
+                } else {
+                    Some(reason)
+                };
                 next.entry(surface.clone())
-                    .and_modify(|other: &mut Reason| *other = (*other).max(reason))
+                    .and_modify(|other| *other = merge(*other, reason))
                     .or_insert(reason);
             }
         }
@@ -190,10 +202,26 @@ pub fn service(lp: &mut Loop, parked: bool, dpms_off: bool) {
             }
         }
         for (surface, reason) in next {
-            publish(lp, &surface, reason);
+            // A deferred surface is still mapped. Preserve its previous edge.
+            if let Some(reason) = reason {
+                publish(lp, &surface, reason);
+            }
             state.previous.insert(surface);
         }
     });
+}
+
+fn current_reason(reason: Reason, sampled: u64, revision: u64) -> Option<Reason> {
+    (reason != Reason::Covered || sampled == revision).then_some(reason)
+}
+
+// Only a definite exposure can settle the result while another output waits.
+fn merge(a: Option<Reason>, b: Option<Reason>) -> Option<Reason> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(Reason::Exposed), _) | (_, Some(Reason::Exposed)) => Some(Reason::Exposed),
+        _ => None,
+    }
 }
 
 fn output_reason(
@@ -307,6 +335,19 @@ mod tests {
     #[test]
     fn fractional_window_coverage() {
         window_coverage(Transform::Normal, 1.5, (300, 150));
+    }
+
+    #[test]
+    fn unlock_waits_for_a_fresh_cover_even_if_the_set_will_be_unchanged() {
+        assert_eq!(current_reason(Reason::Locked, 3, 4), Some(Reason::Locked));
+        assert_eq!(current_reason(Reason::Covered, 3, 4), None);
+        assert_eq!(current_reason(Reason::Covered, 4, 4), Some(Reason::Covered));
+        assert_eq!(current_reason(Reason::Exposed, 4, 4), Some(Reason::Exposed));
+        for other in [Reason::Covered, Reason::OutputOff, Reason::Locked] {
+            assert_eq!(merge(None, Some(other)), None);
+            assert_eq!(merge(Some(other), None), None);
+        }
+        assert_eq!(merge(None, Some(Reason::Exposed)), Some(Reason::Exposed));
     }
 
     fn cover(geometry: Rect, alpha: f32) -> SceneElement<GlesRenderer> {
