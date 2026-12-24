@@ -67,6 +67,7 @@ struct WindowOwner {
     surface: u64,
     server_pid: u64,
     same_display: Option<bool>,
+    instance: Option<String>,
     publisher: Option<String>,
     topic_seq: Option<u64>,
     window: Option<String>,
@@ -81,6 +82,7 @@ impl WindowOwner {
             surface: surface.into(),
             server_pid: server_pid.into(),
             same_display: None,
+            instance: None,
             publisher: None,
             topic_seq: None,
             window: None,
@@ -123,6 +125,19 @@ impl WindowOwner {
         }
     }
 
+    async fn rebind(&mut self, get: &mut impl AsyncFnMut(&str) -> Option<Value>) {
+        // A new broker connection can still belong to the same Wayland server.
+        let instance = get("info.instance")
+            .await
+            .and_then(|value| value.as_str().map(str::to_owned));
+        if instance.is_none() || self.instance != instance {
+            self.same_display = None;
+            self.instance = instance;
+        }
+        self.topic_seq = None;
+        self.resync(get).await;
+    }
+
     async fn event(
         &mut self,
         event: BoundedIncomingEvent,
@@ -133,26 +148,28 @@ impl WindowOwner {
             self.resync(get).await;
             return Some(self.clipped);
         };
-        if event.topic() != Some(self.topic.as_str()) {
+        if event.topic() != Some(self.topic.as_str())
+            || event.header("broker_service") != self.topic.strip_suffix(".props.changed")
+        {
             return None;
         }
+        // event_seq spans all compositor topics. The broker's topic_seq
+        // tracks delivery on this subscription.
+        let sequence = event.header("topic_seq").and_then(|seq| seq.parse().ok());
         if let Some(publisher) = event.header("broker_connection")
             && self.publisher.as_deref() != Some(publisher)
             && self.publisher.replace(publisher.to_owned()).is_some()
         {
-            self.same_display = None;
-            self.topic_seq = None;
+            self.rebind(get).await;
+            self.topic_seq = sequence;
+            return Some(self.clipped);
         }
-
-        // event_seq spans all compositor topics. The broker's topic_seq
-        // tracks delivery on this subscription.
-        let sequence = event.header("topic_seq").and_then(|seq| seq.parse().ok());
         let missed = self
             .topic_seq
             .zip(sequence)
             .is_some_and(|(last, next)| last.checked_add(1) != Some(next));
         self.topic_seq = sequence;
-        let body = event.args;
+        let body = &event.args;
         if missed || body["gap"] == true || self.same_display.is_none() {
             self.resync(get).await;
             return Some(self.clipped);
@@ -161,7 +178,10 @@ impl WindowOwner {
             return None;
         }
 
-        let path = body["path"].as_str()?.strip_prefix("windows.")?;
+        let path = body["path"]
+            .as_str()
+            .or_else(|| event.header("path"))?
+            .strip_prefix("windows.")?;
         let (id, leaf) = path.split_once('.').unwrap_or((path, ""));
         let own = self.window.as_deref() == Some(id);
         // An added row can bind an owner whose surface mapped after the read.
@@ -328,10 +348,8 @@ async fn follow(
                 client.call(&comp, "comp.props.watch", json!({})),
             )
             .await;
-            window.same_display = None;
             window.publisher = None;
-            window.topic_seq = None;
-            window.resync(&mut get).await;
+            window.rebind(&mut get).await;
             owner.set(
                 client.is_connected() && client.connection_generation() == generation
                     && window.clipped,
@@ -370,14 +388,19 @@ mod tests {
     use bus::native_client::IncomingCommand;
 
     fn event(topic: &str, args: Value) -> BoundedIncomingEvent {
+        let publisher = topic.strip_suffix(".props.changed").unwrap();
         BoundedIncomingEvent::Command(IncomingCommand {
             generation: 1,
-            from: "comp".into(),
+            from: publisher.into(),
             command: "props.changed".into(),
             id: None,
             body: args.to_string(),
             args,
-            headers: [("topic".into(), topic.into())].into(),
+            headers: [
+                ("topic".into(), topic.into()),
+                ("broker_service".into(), publisher.into()),
+            ]
+            .into(),
         })
     }
 
@@ -391,6 +414,7 @@ mod tests {
             self.requests.push(path.into());
             let row = json!({"pid": 42, "wayland_surface_id": 9, "content_clipped": true});
             match path {
+                "info.instance" => Some(json!("instance-1")),
                 "info.wayland_server_pid" => Some(json!(123)),
                 "windows" => Some(json!({"s1": row})),
                 "windows.s1" => Some(row),
@@ -402,10 +426,22 @@ mod tests {
     async fn subscribed() -> WindowOwner {
         let mut window = WindowOwner::new("comp", 42, 9, 123);
         let mut props = Props::default();
-        window.resync(&mut async |path: &str| props.get(path).await).await;
+        window.rebind(&mut async |path: &str| props.get(path).await).await;
         assert!(window.clipped);
-        assert_eq!(props.requests, ["info.wayland_server_pid", "windows"]);
+        assert_eq!(
+            props.requests,
+            ["info.instance", "info.wayland_server_pid", "windows"]
+        );
         window
+    }
+
+    #[tokio::test]
+    async fn reconnect_to_same_compositor_keeps_the_pid() {
+        let mut window = subscribed().await;
+        let mut props = Props::default();
+        window.rebind(&mut async |path: &str| props.get(path).await).await;
+        assert_eq!(props.requests, ["info.instance", "windows"]);
+        assert!(window.clipped);
     }
 
     #[tokio::test]
