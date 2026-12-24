@@ -174,7 +174,7 @@ for each $day, $column in $feb
 end
 check(deep_eq($models.calendar($nine_pm, 0, false, "someday"), $models.calendar($nine_pm, 0)), "an unknown first day is Monday")
 -- The calendar's own registration handler: a gap reads the clock setting once and
--- completes a handshake that is owed; an ordinary delivery does neither.
+-- completes a handshake that is owed; an activity update does neither.
 $cal_source = read_file($root .. "/share/scenes/calendar/behaviour.mix")
 $cal_handler = "fn delivered($event)" .. before(after($cal_source, "on props.changed"), "subscribe(")
 $cal_probe = trim(run_argv_must(["mktemp", "/tmp/calendar-gap.XXXXXXXX.mix"]))
@@ -212,9 +212,9 @@ expect("settingsd", {}, {path: "services.registered", old: [], new: ["settingsd"
 $answers.changed = false
 expect("gap with the same setting", {gap: "true"}, $activity, {reads: 1, asks: 0, draws: 0})
 $state.ready = false
-$answers.ok = false
-expect("gap while the host is away", {gap: "true"}, $activity, {reads: 1, asks: 1, draws: 0})
-$answers.ok = true
+$answers = {changed: true, ok: false}
+expect("gap with a new setting while the host is away", {gap: "true"}, $activity, {reads: 1, asks: 1, draws: 0})
+$answers = {changed: false, ok: true}
 expect("activity before the handshake", {}, $activity, {reads: 0, asks: 0, draws: 0})
 expect("gap before the handshake", {gap: "true"}, $activity, {reads: 1, asks: 1, draws: 1})
 expect("gap after the handshake", {gap: "true"}, $activity, {reads: 1, asks: 0, draws: 0})
