@@ -459,7 +459,10 @@ pub(crate) fn draw(
             // The dialog scrolls a body with more than its room: stay inside it,
             // or a long list would have two scroll bars.
             let max_body_height = body_height(ui).min(ui.available_height());
-            let mut body_scroll = scroll(ui, draft.dialog.with("body"), fresh);
+            if fresh {
+                toolkit::dialog::rewind(ui, draft.dialog.with("body"));
+            }
+            let mut body_scroll = egui::ScrollArea::vertical();
             if items.is_some() {
                 // Measure item layouts against the body limit even if the
                 // dialog was shorter on the previous frame. The body still
@@ -467,6 +470,7 @@ pub(crate) fn draw(
                 body_scroll = body_scroll.min_scrolled_height(max_body_height);
             }
             body_scroll
+                .id_salt(draft.dialog.with("body"))
                 .max_height(max_body_height)
                 .show(ui, |ui| {
                     if (draft.field.is_none() || widget.properties["presentation"] == "form")
@@ -600,38 +604,38 @@ pub(crate) fn draw(
                         crate::command_palette::shortcuts(ui, commands);
                     }
                     if let Some(rows) = value["grid"].as_array() {
-                                egui::Grid::new(draft.dialog.with("grid"))
-                                    .striped(value["grid_striped"] == true)
-                                    .show(ui, |ui| {
-                                        for row in rows {
-                                            ui.label(text(row, "label"));
-                                            let keys = row["keys"]
-                                                .as_array()
-                                                .map(|keys| {
-                                                    keys.iter()
-                                                        .filter_map(Value::as_str)
-                                                        .map(|key| {
-                                                            toolkit::keymap::parse_chord(key)
-                                                                .map_or_else(
-                                                                    || key.to_owned(),
-                                                                    |key| {
-                                                                        ui.ctx()
-                                                                            .format_shortcut(&key)
-                                                                    },
-                                                                )
-                                                        })
-                                                        .collect::<Vec<_>>()
-                                                        .join(", ")
+                        egui::Grid::new(draft.dialog.with("grid"))
+                            .striped(value["grid_striped"] == true)
+                            .show(ui, |ui| {
+                                for row in rows {
+                                    ui.label(text(row, "label"));
+                                    let keys = row["keys"]
+                                        .as_array()
+                                        .map(|keys| {
+                                            keys.iter()
+                                                .filter_map(Value::as_str)
+                                                .map(|key| {
+                                                    toolkit::keymap::parse_chord(key)
+                                                        .map_or_else(
+                                                            || key.to_owned(),
+                                                            |key| {
+                                                                ui.ctx()
+                                                                    .format_shortcut(&key)
+                                                            },
+                                                        )
                                                 })
-                                                .unwrap_or_else(|| text(row, "shortcut").into());
-                                            if value["grid_monospace"] == true {
-                                                ui.monospace(keys);
-                                            } else {
-                                                ui.weak(keys);
-                                            }
-                                            ui.end_row();
-                                        }
-                                    });
+                                                .collect::<Vec<_>>()
+                                                .join(", ")
+                                        })
+                                        .unwrap_or_else(|| text(row, "shortcut").into());
+                                    if value["grid_monospace"] == true {
+                                        ui.monospace(keys);
+                                    } else {
+                                        ui.weak(keys);
+                                    }
+                                    ui.end_row();
+                                }
+                            });
                     }
                     for row in value["details"].as_array().into_iter().flatten() {
                         let mut label = egui::RichText::new(text(row, "text"));
@@ -731,29 +735,29 @@ pub(crate) fn draw(
                     let refused = reason(&draft, value, &primary);
                     gate(&mut choices, refused.as_deref(), value);
                     if list {
-                                for (index, item) in choices.iter().enumerate() {
-                                    let response = item.show(ui, ui.available_width());
-                                    focus.control(
-                                        &response,
-                                        item.role == Role::Default,
-                                        item.destructive,
-                                    );
-                                    geometry.insert(
-                                        format!(
-                                            "{}.choice.{}",
-                                            widget.id,
-                                            text(&value["choices"][index], "id")
-                                        ),
-                                        response.rect,
-                                    );
-                                    if item.activated(ui, &response) {
-                                        picked = Some((
-                                            value["choices"][index]["id"].clone(),
-                                            AnswerFields::Draft
-                                                .unless_cancelled(item.role == Role::Cancel),
-                                        ));
-                                    }
-                                }
+                        for (index, item) in choices.iter().enumerate() {
+                            let response = item.show(ui, ui.available_width());
+                            focus.control(
+                                &response,
+                                item.role == Role::Default,
+                                item.destructive,
+                            );
+                            geometry.insert(
+                                format!(
+                                    "{}.choice.{}",
+                                    widget.id,
+                                    text(&value["choices"][index], "id")
+                                ),
+                                response.rect,
+                            );
+                            if item.activated(ui, &response) {
+                                picked = Some((
+                                    value["choices"][index]["id"].clone(),
+                                    AnswerFields::Draft
+                                        .unless_cancelled(item.role == Role::Cancel),
+                                ));
+                            }
+                        }
                     } else {
                         footer.clone_from_slice(&choices);
                     }
