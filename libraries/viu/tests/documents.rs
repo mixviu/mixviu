@@ -39,8 +39,26 @@ impl Keyboard {
                 },
                 |ui| {
                     self.widgets.begin_frame();
+                    // An editor takes all the room there is: two of them get
+                    // half the window each, under any bar.
+                    let split = controls.iter().filter(|w| w.kind == "editor").count() > 1;
+                    let mut top = 120.0;
                     for widget in controls {
-                        intents.extend(self.widgets.widget(ui, widget, &json!({})));
+                        let draw = |ui: &mut egui::Ui| self.widgets.widget(ui, widget, &json!({}));
+                        intents.extend(if split && widget.kind == "editor" {
+                            let half = egui::Rect::from_min_size(
+                                egui::pos2(0.0, top),
+                                egui::vec2(1000.0, 300.0),
+                            );
+                            top += 300.0;
+                            ui.scope_builder(
+                                egui::UiBuilder::new().id_salt(&widget.id).max_rect(half),
+                                draw,
+                            )
+                            .inner
+                        } else {
+                            draw(ui)
+                        });
                     }
                     self.widgets.finish_frame().unwrap();
                 },
@@ -148,11 +166,13 @@ fn closing_find_gives_the_keyboard_back_to_the_document() {
             ],
         );
     }
+    h.frame(&panes, "x");
+    assert_eq!(h.text("two"), "x", "the second pane has the keyboard");
     let [first, second] = panes.clone();
     let searching = [find(), first, second];
     h.frame(&searching, "");
     h.frame(&searching, "needle");
-    assert_eq!(h.text("two"), "", "the field has the keyboard");
+    assert_eq!(h.text("two"), "x", "the field has the keyboard");
     let events = h.events(
         &searching,
         vec![egui::Event::Key {
@@ -165,7 +185,7 @@ fn closing_find_gives_the_keyboard_back_to_the_document() {
     );
     assert!(events.iter().any(|e| e.id == "find" && e.action == "close"));
     h.frame(&panes, "back");
-    assert_eq!(h.text("two"), "back");
+    assert_eq!(h.text("two"), "xback");
     assert_eq!(h.text("one"), "");
 }
 
