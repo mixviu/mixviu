@@ -2270,7 +2270,10 @@ fn render_picked(
             );
             if level == search_level {
                 st.search_header = shown.search_header;
-                if st.search_header != previous_header {
+                if st
+                    .search_header
+                    .is_some_and(|drawn| !drawn.is(previous_header))
+                {
                     // Placed from an estimate or from an older style: lay it
                     // out again, in this frame if egui has a pass left.
                     ctx.request_discard("menu search header");
@@ -2779,13 +2782,20 @@ fn paint_scroll_arrow(ui: &Ui, chrome: &Chrome, strip: Rect, up: bool, enabled: 
     ));
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 struct SearchHeader {
     height: f32,
     gap: f32,
 }
 
 impl SearchHeader {
+    /// The same header, give or take rounding: the height is the difference of
+    /// two screen positions, so it can move by a last bit with the menu.
+    fn is(self, other: Option<Self>) -> bool {
+        other.is_some_and(|other| {
+            (self.height - other.height).abs() < 0.001 && (self.gap - other.gap).abs() < 0.001
+        })
+    }
     fn estimate(ctx: &Context) -> Self {
         let style = ctx.global_style();
         let gap = style.spacing.item_spacing.y;
@@ -3130,6 +3140,14 @@ mod tests {
         }
         let first = draw_help(&ctx, true, vec2(800.0, height)).unwrap();
         assert_eq!(first, full);
+    }
+
+    #[test]
+    fn a_search_header_moved_by_rounding_is_the_same_header() {
+        let at = |height| SearchHeader { height, gap: 4.0 };
+        assert!(at(46.0).is(Some(at(46.0 - 1.0 / 65536.0))));
+        assert!(!at(46.0).is(Some(at(46.01))));
+        assert!(!at(46.0).is(None));
     }
 
     #[test]
