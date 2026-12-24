@@ -11,7 +11,8 @@ fn registry_digest_follows_catalogue_content_across_reopens() {
         profile: "default".into(),
     };
     let status_request = json!({"binding": binding}).to_string();
-    let (store, accepted) = Store::create(root.path(), binding.clone(), Default::default()).unwrap();
+    let (store, accepted) =
+        Store::create(root.path(), binding.clone(), Default::default()).unwrap();
     let mut authority = Authority::new(store, accepted).unwrap();
 
     let full = dispatch(&mut authority, "settings.describe", "{}").unwrap();
@@ -19,7 +20,10 @@ fn registry_digest_follows_catalogue_content_across_reopens() {
     let digest = settings::digest(&catalogue).unwrap();
     assert_eq!(full["registry_digest"], digest);
     catalogue["keys"][0]["since"] = "changed".into();
-    assert_ne!(full["registry_digest"], settings::digest(&catalogue).unwrap());
+    assert_ne!(
+        full["registry_digest"],
+        settings::digest(&catalogue).unwrap()
+    );
     assert_eq!(
         dispatch(&mut authority, "settings.status", &status_request).unwrap()["registry_digest"],
         digest
