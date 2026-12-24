@@ -843,12 +843,10 @@ fn help_opens_with_a_focused_empty_search_that_lists_ranked_matches() {
 
 /// A window whose one menu, Help, has a search field above these rows.
 fn help_only(
-    style: design::MenuStyle,
+    compact: bool,
     height: f32,
     entries: fn() -> Vec<Entry>,
 ) -> Harness<'static, Vec<String>> {
-    let theme =
-        fixture::theme(Scheme::Ocean, Mode::Light).with_menus(style, design::MenuSide::Left);
     let mut h = test_harness::configure(Harness::builder())
         .with_size(egui::vec2(800.0, height))
         .build_ui_state(
@@ -858,15 +856,32 @@ fn help_only(
                     entries: entries(),
                 }];
                 ui.horizontal(|ui| {
-                    let fired = menu::bar_with(ui, &menus, Some(&menu::Search::new(0)));
-                    ran.extend(fired.map(str::to_owned));
+                    let search = menu::Search::new(0);
+                    let fired = if compact {
+                        let button = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(60.0, 24.0));
+                        menu::compact_picked(ui, &menus, Some(&search), button)
+                    } else {
+                        menu::bar_picked(ui, &menus, Some(&search))
+                    };
+                    ran.extend(fired.map(|(id, _)| id.to_owned()));
                 });
             },
             Vec::new(),
         );
-    toolkit::install(&h.ctx, &theme);
+    toolkit::install(&h.ctx, &fixture::theme(Scheme::Ocean, Mode::Light));
     h.run();
     h
+}
+
+/// Open it: a click on the title, or by path in the compact form.
+fn open_help_only(h: &mut Harness<'_, Vec<String>>, compact: bool) {
+    if compact {
+        menu::open_path(&h.ctx, &["Help".into()]).unwrap();
+    } else {
+        h.get_by_label("Help").click();
+    }
+    h.run();
+    assert!(h.get_by_role(Role::TextInput).is_focused());
 }
 
 fn help_row(id: &'static str) -> Entry {
@@ -894,12 +909,10 @@ fn every_row_of_help_shows_below_its_search_field() {
             help_row("About"),
         ]
     };
-    for style in [design::MenuStyle::Button, design::MenuStyle::Titlebar] {
-        let mut h = help_only(style, 600.0, entries);
+    for compact in [false, true] {
+        let mut h = help_only(compact, 600.0, entries);
         for id in ["Macros", "Shortcuts", "About"] {
-            menu::open_path(&h.ctx, &["Help".into()]).unwrap();
-            h.run();
-            assert!(h.get_by_role(Role::TextInput).is_focused(), "{id}");
+            open_help_only(&mut h, compact);
             let row = h.get_by_label(id).rect();
             assert!(row.bottom() <= help_bottom(&h), "{id}");
             // A row scrolled out of view would leave this press to the window.
@@ -918,8 +931,7 @@ fn every_row_of_help_shows_below_its_search_field() {
             assert_eq!(h.state().last().map(String::as_str), Some(id));
         }
         // The menu follows its rows: fewer matches make it shorter.
-        menu::open_path(&h.ctx, &["Help".into()]).unwrap();
-        h.run();
+        open_help_only(&mut h, compact);
         let all = help_bottom(&h);
         h.event(Event::Text("Abo".into()));
         h.run();
@@ -936,12 +948,11 @@ fn a_long_help_menu_stays_inside_a_short_window() {
         .map(help_row)
         .into()
     };
-    for style in [design::MenuStyle::Button, design::MenuStyle::Titlebar] {
-        let mut h = help_only(style, 200.0, entries);
-        menu::open_path(&h.ctx, &["Help".into()]).unwrap();
-        h.run();
+    for compact in [false, true] {
+        let mut h = help_only(compact, 200.0, entries);
+        open_help_only(&mut h, compact);
         let bottom = help_bottom(&h);
-        assert!(bottom > 150.0 && bottom < 200.0, "{style:?}: {bottom}");
+        assert!(bottom > 150.0 && bottom < 200.0, "{compact}: {bottom}");
     }
 }
 
