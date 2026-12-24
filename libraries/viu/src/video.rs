@@ -76,6 +76,16 @@ fn wake(outputs: Vec<egui::Context>) {
 }
 
 impl Stream {
+    fn run_decoder(
+        &self,
+        file: &str,
+        decode: impl FnOnce(&str, &Stream) -> Result<(), Box<dyn std::error::Error>>,
+    ) {
+        if let Err(e) = decode(file, self) {
+            self.fail(format!("{file}: {e}. Showing poster"));
+        }
+    }
+
     fn fail(&self, message: String) {
         let mut s = self.state.lock().unwrap();
         s.error = Some(message);
@@ -356,11 +366,7 @@ impl Player {
                 .and_then(|_| {
                     thread::Builder::new()
                         .name("video-decode".into())
-                        .spawn(move || {
-                            if let Err(e) = decode(&file, &worker) {
-                                worker.fail(format!("{file}: {e}. Showing poster"));
-                            }
-                        })
+                        .spawn(move || worker.run_decoder(&file, decode))
                 })
             {
                 stream.fail(e.to_string());

@@ -15,6 +15,54 @@ fn picture(ms: i64, pixel: u8) -> Frame {
 }
 
 #[test]
+fn stall_resets_clock_at_newest_due_picture() {
+    let stream = Stream::default();
+    let mut time = Timeline::default();
+    for ms in [0, 40, 80] {
+        time.picture(&stream, picture(ms, ms as u8)).unwrap();
+    }
+    let mut s = stream.state.lock().unwrap();
+    let epoch = Instant::now();
+    s.epoch = Some(epoch);
+    assert!(s.advance(Duration::from_millis(500)));
+    assert_eq!(s.current.as_ref().unwrap().planes[0][0], 80);
+    assert_eq!(s.epoch, Some(epoch + Duration::from_millis(420)));
+}
+
+#[test]
+fn second_timestamp_must_not_precede_first() {
+    let stream = Stream::default();
+    let mut time = Timeline::default();
+    time.picture(&stream, picture(10, 16)).unwrap();
+    assert!(time.picture(&stream, picture(9, 16)).is_err());
+}
+
+#[test]
+fn decoder_panic_releases_presenter_and_restores_poster() {
+    let stream = Arc::new(Stream::default());
+    stream.state.lock().unwrap().current = Some(Arc::new(picture(0, 16)));
+    let clock = stream.clone();
+    let presenter = thread::spawn(move || clock.present());
+    let worker = stream.clone();
+    let result = thread::spawn(move || {
+        worker.run_decoder("test.webm", |_, _| panic!("bad packet"));
+    })
+    .join();
+    let mut s = stream.state.lock().unwrap();
+    let error = s.error.clone();
+    let cleared = s.current.is_none();
+    // Release the clock even if the failure path is broken.
+    if error.is_none() {
+        s.cancelled = true;
+        stream.event.notify_all();
+    }
+    drop(s);
+    presenter.join().unwrap();
+    assert!(error.unwrap_or_default().contains("Showing poster"));
+    assert!(cleared && result.is_ok());
+}
+
+#[test]
 fn repeated_planes_leave_one_upload_and_late_pictures_coalesce() {
     let stream = Stream::default();
     let mut time = Timeline::default();
