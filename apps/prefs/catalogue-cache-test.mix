@@ -1,0 +1,97 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$reader=require("settings-read.mix")
+$core=require("core.mix")
+$calls=[];$reply_bytes=0
+$digest=repeat("a",64);$incarnation="first"
+$dir=trim(run_argv_must(["mktemp","-d"]))
+
+fn check($condition,$message)
+  if not $condition then raise("CATALOGUE_CACHE",$message) end
+end
+
+fn fake_settings($command,$body)
+  global $calls,$reply_bytes
+  push($calls,{command:$command,body:$body})
+  if $command=="settings.status" then
+    $reply={role:"authority",incarnation:$incarnation,revision:"0"}
+    if $digest!=nil then $reply.registry_digest=$digest end
+  elif $command=="settings.get" then
+    $reply={incarnation:$incarnation,revision:"0",values:{"appearance.mode":"dark"}}
+    if $body.prefixes==nil then
+      $reply.values["email.accounts"]=repeat("x",7500)
+    end
+  elif $command=="settings.describe" then
+    $mode="dark"
+    if $digest==repeat("b",64) then $mode="light" end
+    $keys=[{path:"appearance.mode",kind:"enum",default:$mode},{path:"terminal.font.family",kind:"string"}]
+    $reply={keys:$keys,registry_digest:$digest}
+    if $body.prefix==nil then
+      $reply.legacy_metadata=repeat("x",127000)
+    else
+      $reply.keys=filter($keys,fn($key)=starts_with($key.path,$body.prefix.."."))
+    end
+  else
+    raise("CATALOGUE_CACHE","Unexpected command "..$command)
+  end
+  $reply_bytes=$reply_bytes+byte_length(json_encode($reply))
+  return {rc:0,answer:$reply}
+end
+
+fn describe_bodies()
+  return map(filter($calls,fn($call)=$call.command=="settings.describe"),fn($call)=$call.body)
+end
+
+fn open_catalogue($state)
+  global $calls,$reply_bytes
+  $calls=[];$reply_bytes=0
+  $job=$reader.read_settings($core.read_request($state),fn($command,$body)=fake_settings($command,$body),$dir)
+  check($job.rc==0,json_encode($job))
+  $state=$core.load_catalogue($state,$job.body)
+  $state.incarnation=$job.body.read.incarnation
+  $state.catalogue_page=$state.nav.page
+  $state.needs_read=false
+  return $state
+end
+
+try
+  $cold=open_catalogue($core.initial("fixture"))
+  check(deep_eq(describe_bodies(),[{prefix:"appearance"}]),"cold start must only describe the initial prefix")
+  check($cold.catalog[0].path=="appearance.mode","initial prefix must populate the catalogue")
+  $cold.nav.page="term"
+  check($core.want_page($cold).needs_read,"opening Terminal must schedule a read")
+  $cold=open_catalogue($cold)
+  check(deep_eq(describe_bodies(),[{prefix:"terminal"}]),"opening Terminal must only describe its prefix")
+  check(len($cold.catalog)==2,"opening Terminal must retain the Appearance catalogue")
+  $cold=open_catalogue($cold)
+  check(len(describe_bodies())==0,"an open prefix must reuse its catalogue in memory")
+  check($core.tick_read($cold)==nil,"an idle page must have no read scheduled")
+
+  $warm=open_catalogue($core.initial("fixture"))
+  check(deep_eq(map($calls,fn($call)=$call.command),["settings.status","settings.get"]),"warm start must read status and values with zero describe calls")
+  check($reply_bytes<4000,"warm start must read under 4 KB of settings replies")
+  check($warm.catalog[0].default=="dark","warm start must load the on-disk entry")
+  print("Warm settings reply bytes="..to_string($reply_bytes)..", describe calls=0, describe bytes=0")
+
+  $incarnation="second"
+  $warm=open_catalogue($warm)
+  check(len(describe_bodies())==0,"same registry after service reincarnation must keep the cache")
+
+  $digest=repeat("b",64)
+  $warm=open_catalogue($warm)
+  check(deep_eq(describe_bodies(),[{prefix:"appearance"}]),"a digest change must refill the current prefix")
+  check($warm.catalog[0].default=="light","the old digest's data must be replaced")
+  $warm=open_catalogue($core.initial("fixture"))
+  check(len(describe_bodies())==0 and $warm.catalog[0].default=="light","the new digest must be warm on the next start")
+
+  $digest=nil
+  $legacy=open_catalogue($core.initial("fixture"))
+  check(deep_eq(describe_bodies(),[{}]) and len($legacy.catalog)==2,"legacy settingsd must still supply the full catalogue")
+  check($reply_bytes>127000,"the legacy read must include the full fixture")
+  $legacy=open_catalogue($legacy)
+  check(len(describe_bodies())==0,"legacy settingsd reuses the catalogue within the same incarnation")
+  $incarnation="third"
+  $legacy=open_catalogue($legacy)
+  check(deep_eq(describe_bodies(),[{}]),"legacy settingsd reloads the whole catalogue on reincarnation")
+finally
+  remove_dir($dir)
+end

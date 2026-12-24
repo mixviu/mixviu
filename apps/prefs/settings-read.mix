@@ -1,0 +1,102 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+
+-- The home page has no settings rows. Its frame uses the Look catalogue.
+$page_prefixes={
+  desktop:["appearance"],appearance:["appearance","accessibility","window.gaps","shell.panels"],
+  appearance_experimental:["appearance"],wallpaper:["wallpaper"],
+  dock:["shell.panels"],left_panel:["shell.panels"],right_panel:["shell.panels"],
+  window_management:["window","menu"],workspaces:["workspaces"],power:["power"],
+  keyboard:["input.keyboard"],wifi:["network.wifi"],sound:["sound"],startup_apps:["apps_startup"],
+  term:["terminal"],email:["email"],ced:["ced"],date_time:["time"],region:["region"],agent_seat:["agent_seat"]
+}
+-- Values used by the frame and Look even away from the Appearance page.
+$frame_prefixes=["appearance","accessibility","window","menu","state.appearance","apps.prefs"]
+
+fn prefixes($page)
+  return $page_prefixes[$page] ?? []
+end
+
+fn value_prefixes($page)
+  if $page=="appearance" then return ["shell.panels.bottom.gap","shell.panels.left.gap","shell.panels.right.gap"] end
+  if $page=="dock" then return ["shell.panels.bottom"] end
+  if $page=="left_panel" then return ["shell.panels.left"] end
+  if $page=="right_panel" then return ["shell.panels.right"] end
+  if $page=="wifi" then return [] end
+  return prefixes($page)
+end
+
+fn covers($prefix,$path)
+  return $path==$prefix or starts_with($path,$prefix..".")
+end
+
+fn disk_cache()
+  $base=env("XDG_CACHE_HOME","")
+  if not starts_with($base,"/") then $base=path_join(env("HOME"),".cache") end
+  return path_join($base,"mixviu/prefs/catalogue")
+end
+
+fn valid_keys($entries,$prefix)
+  return type($entries)=="list" and len($entries)<=2048 and all($entries,fn($entry)=type($entry.path)=="string" and covers($prefix,$entry.path))
+end
+
+fn slice_reply($call,$dir,$digest,$prefix)
+  $path=path_join($dir,$prefix..".json")
+  try
+    if is_file($path) and stat($path).size<=1024*1024 then
+      $saved=json_parse(read_file($path))
+      if $saved.registry_digest==$digest and valid_keys($saved.keys,$prefix) then return {rc:0,answer:$saved} end
+    end
+  catch $ignored end
+  $found=$call("settings.describe",{prefix:$prefix})
+  if $found.rc!=0 then return $found end
+  if $found.answer.registry_digest!=$digest or not valid_keys($found.answer.keys,$prefix) then
+    return {rc:10,answer:{message:"Settings catalogue changed during the read or returned invalid entries"}}
+  end
+  $entry={registry_digest:$digest,keys:$found.answer.keys}
+  if len($entry.keys)>0 then
+    try
+      mkdir($dir,{parents:true})
+      write_atomic($path,json_encode($entry),{max_bytes:1024*1024})
+    catch $ignored end
+  end
+  return {rc:0,answer:$entry}
+end
+
+fn rpc($command,$body)
+  send "settingsd" $command body=$body timeout=5
+  return {rc:$rc,answer:$reply ?? {message:to_string($result)}}
+end
+
+fn failed($stage,$reply)
+  return {rc:10,body:{op:"read",stage:$stage,peer_rc:$reply.rc,answer:$reply.answer}}
+end
+
+fn read_settings($a,$call,$dir)
+  $status=$call("settings.status",{binding:$a.binding})
+  if $status.rc!=0 then return failed("status",$status) end
+  $digest=$status.answer.registry_digest
+  $selector={binding:$a.binding,view:"values"}
+  if $a.prefix!=nil then $selector.prefix=$a.prefix
+  elif $digest!=nil then $selector.prefixes=$a.value_prefixes end
+  $read=$call("settings.get",$selector)
+  if $read.rc!=0 then return failed("get",$read) end
+  $out={op:"read",prefix:$a.prefix,read:$read.answer,status:$status.answer}
+  if $digest==nil then
+    if not $a.legacy_catalogue or $a.incarnation!=$read.answer.incarnation then
+      $catalogue=$call("settings.describe",{})
+      if $catalogue.rc!=0 then return failed("describe",$catalogue) end
+      $out.catalogue=$catalogue.answer.keys
+    end
+  else
+    $known=[]
+    if $digest==$a.catalogue_digest then $known=$a.known_prefixes end
+    $out.catalogue_parts={}
+    for $prefix in $a.catalogue_prefixes
+      if any($known,fn($parent)=covers($parent,$prefix)) then continue end
+      $slice=slice_reply($call,$dir,$digest,$prefix)
+      if $slice.rc!=0 then return failed("describe",$slice) end
+      $out.catalogue_parts[$prefix]=$slice.answer.keys
+    end
+  end
+  return {rc:0,body:$out}
+end
