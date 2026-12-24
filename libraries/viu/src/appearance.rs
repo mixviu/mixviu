@@ -281,6 +281,11 @@ pub fn session_base(
     } else {
         &snapshot["state"]["values"]
     };
+    // Settings have not arrived yet (or there is no Bus): the theme file is
+    // the whole base, and a local choice still applies over it.
+    if raw.is_null() {
+        return Ok((file.clone(), last_ui.clone()));
+    }
     let values: settings::registry::Values =
         serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
     let look = settings::view::Look::of(&values);

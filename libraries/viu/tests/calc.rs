@@ -199,6 +199,29 @@ mod native_bus {
     }
 
     #[test]
+    fn local_mode_works_before_the_first_settings_arrive() {
+        let broker = test_broker::Broker::start();
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
+        let mut bundle = Bundle::load(&root, &[]).unwrap();
+        bundle.manifest.bus_url = Some(broker.url.clone());
+        let mut host = Harness::new(bundle);
+        host.withhold_session();
+        settle(&mut host, |h| h.ready());
+        host.windowed();
+        // `settle` also fails on any error the window would show.
+        for _ in 0..2 {
+            let before = host.state()["model"]["local_mode"].clone();
+            host.owner_event("viu.frame.intent", json!({"value":{"command":"mode"}}));
+            settle(&mut host, |h| {
+                h.callbacks_idle() && h.state()["model"]["local_mode"] != before
+            });
+            let mode = host.state()["model"]["local_mode"].clone();
+            settle(&mut host, |h| h.dark_visuals() == (mode == "dark"));
+        }
+        assert_eq!(host.state()["session"], json!({}), "no settings came");
+    }
+
+    #[test]
     fn calculator_actions_and_native_input_cross_the_real_broker() {
         let broker = test_broker::Broker::start();
         let clip = viu::native_bus::Endpoint::start(

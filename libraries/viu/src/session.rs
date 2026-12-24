@@ -235,6 +235,13 @@ impl Session {
         }
         changed
     }
+    /// No settings are ever delivered, as while the Bus is out of reach.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn withhold(&mut self) {
+        // A reply that never comes: no answer matches it, and none is asked.
+        self.pending = Some(u64::MAX);
+        self.snapshot = json!({});
+    }
     pub fn deadline(&self) -> Option<Instant> {
         self.retry
     }
