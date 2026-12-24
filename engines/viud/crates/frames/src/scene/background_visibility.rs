@@ -440,6 +440,15 @@ mod tests {
     }
 
     #[test]
+    fn visibility_requires_the_whole_output_even_under_an_opaque_cover() {
+        let output = rect(0, 0, 200, 100);
+        let covered = |root| fully_covered([root], &[output]);
+        assert!(covered(output));
+        assert!(!covered(rect(20, 10, 1, 1)));
+        assert!(!covered(rect(0, 0, 199, 100)));
+    }
+
+    #[test]
     fn an_opaque_fullscreen_cover_hides_until_it_moves_or_unmaps() {
         let output = rect(0, 0, 200, 100);
         let hidden = |elements: &[SceneElement<GlesRenderer>]| {
