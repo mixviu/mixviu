@@ -12,13 +12,16 @@ end
 fn active($s) return $model.resolve($s.layout,nil,nil) end
 fn target_handle($s,$target) return $s.layout.panes[to_string($target.pane)].handle end
 fn refresh($s,$native)
+  $handles=[]
   for $key in keys($s.layout.panes)
-    $p=$s.layout.panes[$key];$n=$native("state",$p.handle,{track:true})
+    $p=$s.layout.panes[$key];$n=$native("state",$p.handle,{stage:true})
+    push($handles,$p.handle)
     $s.layout.panes[$key]=merge($p,$n)
     if $p.binding!=$n.binding or $p.pid!=$n.pid then $s.layout=$model.changed($s.layout,"pane.changed",$model.tab_of($s.layout,$p.id),$p.id,"binding") end
     if $p.cols!=$n.cols or $p.rows!=$n.rows then $s.layout=$model.changed($s.layout,"pane.changed",$model.tab_of($s.layout,$p.id),$p.id,"resized") end
   end
   $s.layout=$model.refresh_titles($s.layout)
+  $acked=$native("ack","",{handles:$handles})
   return $s
 end
 fn shut($s,$native)

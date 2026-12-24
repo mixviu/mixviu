@@ -4623,19 +4623,46 @@ mod tests {
     }
 
     #[test]
-    fn terminal_damage_wakes_once_without_a_settling_frame() {
+    fn terminal_damage_wakes_from_idle_and_during_a_pass() {
+        use std::time::Duration;
+
         let ctx = egui::Context::default();
-        let frame = || {
+        let terminal = crate::terminal::Terminal::from_test_vt(80, 24, b"");
+        terminal.set_wake(super::terminal_wake(ctx.clone()));
+        for _ in 0..3 {
             ctx.run_ui(egui::RawInput::default(), |_| {})
                 .drop_without_applying_deltas();
-        };
-        for _ in 0..3 {
-            frame();
         }
-        let wake = super::terminal_wake(ctx.clone());
-        wake();
-        assert!(ctx.has_requested_repaint());
-        frame();
+        let (tx, rx) = std::sync::mpsc::channel();
+        ctx.set_request_repaint_callback(move |info| tx.send(info).unwrap());
+        let damage = || {
+            let listener = terminal.listener.clone();
+            std::thread::spawn(move || listener.wake()).join().unwrap();
+        };
+        damage();
+        for during_pass in [true, false] {
+            // Like eframe's RequestRepaint handler, only run on a callback
+            // for this pass (idle) or the one just finished (mid-pass).
+            let request = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            assert_eq!(request.viewport_id, egui::ViewportId::ROOT);
+            assert_eq!(request.delay, Duration::from_nanos(1));
+            let age = ctx.cumulative_pass_nr() - request.current_cumulative_pass_nr;
+            assert_eq!(age, u64::from(!during_pass));
+            let out = ctx.run_ui(egui::RawInput::default(), |_| {
+                if during_pass {
+                    damage();
+                }
+            });
+            let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            out.drop_without_applying_deltas();
+            let expected = if during_pass {
+                request.delay
+            } else {
+                Duration::MAX
+            };
+            assert_eq!(delay, expected);
+        }
+        assert!(rx.try_recv().is_err());
         assert!(!ctx.has_requested_repaint());
     }
 
