@@ -2516,6 +2516,7 @@ fn create_with_probe(
         #[cfg(feature = "test-support")]
         test_cpu_probe,
         None,
+        None,
     )
 }
 
@@ -2524,6 +2525,7 @@ fn create_with_theme(
     wake: crate::runtime::Wake,
     #[cfg(feature = "test-support")] test_cpu_probe: bool,
     file_theme: Option<toolkit::Theme>,
+    terminal_wake: Option<crate::runtime::Wake>,
 ) -> Host {
     let headless = bundle.manifest.surface == "headless" && bundle.startup.is_some();
     let service = bundle.manifest.service.clone();
@@ -2722,7 +2724,8 @@ fn create_with_theme(
     };
     let documents = crate::documents::Documents::default();
     let rasters = crate::raster::Rasters::default();
-    let terminals = crate::terminal::sessions::Sessions::with_native(wake.clone());
+    let terminal_wake = terminal_wake.unwrap_or_else(|| wake.clone());
+    let terminals = crate::terminal::sessions::Sessions::with_native(terminal_wake);
     let http_streams = crate::http_stream::Streams::new(wake.clone());
     let timers = crate::timers::Timers::default();
     let calls = crate::calls::Calls::default();
@@ -3418,7 +3421,14 @@ pub fn run(mut args: Vec<String>) -> eframe::Result {
                     .insert(state.target_format);
             }
             let wake = owner_wake(cc.egui_ctx.clone());
-            let mut host = create(bundle, wake.clone());
+            let mut host = create_with_theme(
+                bundle,
+                wake.clone(),
+                #[cfg(feature = "test-support")]
+                false,
+                None,
+                Some(terminal_wake(cc.egui_ctx.clone())),
+            );
             host.clear_context = Some(cc.egui_ctx.clone());
             crate::appearance::install_theme(&cc.egui_ctx, &host.file_theme)
                 .map_err(std::io::Error::other)?;
@@ -3550,7 +3560,7 @@ pub mod test_support {
             crate::appearance::install(&ctx);
             toolkit::drive::install(&ctx, bundle.manifest.app());
             Self {
-                host: create_with_theme(bundle, Arc::new(|| {}), true, theme),
+                host: create_with_theme(bundle, Arc::new(|| {}), true, theme, None),
                 ctx,
             }
         }
@@ -3864,6 +3874,12 @@ fn owner_wake(ctx: egui::Context) -> crate::runtime::Wake {
     Arc::new(move || ctx.request_repaint_of(egui::ViewportId::ROOT))
 }
 
+// egui schedules a second settling pass for a zero delay. PTY pixels
+// are ready on the first pass. Keep model and input wakes independent.
+fn terminal_wake(ctx: egui::Context) -> crate::runtime::Wake {
+    Arc::new(move || ctx.request_repaint_after_for(Duration::from_nanos(1), egui::ViewportId::ROOT))
+}
+
 struct LayerHost {
     bundle: Option<Bundle>,
     host: Option<Host>,
@@ -4122,6 +4138,7 @@ mod tests {
                 #[cfg(feature = "test-support")]
                 false,
                 Some(toolkit::Theme::embedded()),
+                None,
             );
             let ctx = egui::Context::default();
             toolkit::install(&ctx, &toolkit::Theme::embedded());
@@ -4625,6 +4642,50 @@ mod tests {
     #[test]
     fn held_registry_negative_control_times_out() {
         assert!(!registry_during_repaint(true));
+    }
+
+    #[test]
+    fn terminal_damage_wakes_from_idle_and_during_a_pass() {
+        use std::time::Duration;
+
+        let ctx = egui::Context::default();
+        let terminal = crate::terminal::Terminal::from_test_vt(80, 24, b"");
+        terminal.set_wake(super::terminal_wake(ctx.clone()));
+        for _ in 0..3 {
+            ctx.run_ui(egui::RawInput::default(), |_| {})
+                .drop_without_applying_deltas();
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        ctx.set_request_repaint_callback(move |info| tx.send(info).unwrap());
+        let damage = || {
+            let listener = terminal.listener.clone();
+            std::thread::spawn(move || listener.wake()).join().unwrap();
+        };
+        damage();
+        for during_pass in [true, false] {
+            // Like eframe's RequestRepaint handler, only run on a callback
+            // for this pass (idle) or the one just finished (mid-pass).
+            let request = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            assert_eq!(request.viewport_id, egui::ViewportId::ROOT);
+            assert_eq!(request.delay, Duration::from_nanos(1));
+            let age = ctx.cumulative_pass_nr() - request.current_cumulative_pass_nr;
+            assert_eq!(age, u64::from(!during_pass));
+            let out = ctx.run_ui(egui::RawInput::default(), |_| {
+                if during_pass {
+                    damage();
+                }
+            });
+            let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            out.drop_without_applying_deltas();
+            let expected = if during_pass {
+                request.delay
+            } else {
+                Duration::MAX
+            };
+            assert_eq!(delay, expected);
+        }
+        assert!(rx.try_recv().is_err());
+        assert!(!ctx.has_requested_repaint());
     }
 
     #[test]
