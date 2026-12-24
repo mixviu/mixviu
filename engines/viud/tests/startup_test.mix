@@ -35,7 +35,7 @@ try
   -- the case does not depend on where in the second the stop fell. The batch
   -- must wait for the new settingsd, not give up on the old one.
   -- The caller kills this test at 10 s: fail before that, by name.
-  $deadline=monotonic()+5
+  $deadline=monotonic()+4
   $settings=[$mix,"--serve",$root.."/engines/viud/tests/fixtures/startup_ports.mix","--name","settingsd"]
   $again=$tmp.."/again"
   mkdir($again)
@@ -59,6 +59,8 @@ try
   $read=$reply==nil ? "no answer" : $reply.error_code
   if $ready!="UNKNOWN_COMMAND" or $sent!=0 or $read!="UNKNOWN_COMMAND" or not process_alive($run) or read_file($tmp.."/calls")!="" then raise("STARTUP_TEST","a stale service list must launch nothing and not end the run: "..$ready.." "..$sent.." "..$read.." "..read_file($tmp.."/restart.log")) end
   $pids[2]=spawn($settings,{env:$client,stdout:{file:$tmp.."/settingsd-2.log"},stderr:"stdout"})
+  -- Its own time: settingsd has to register, then noded's next refresh is up to a second away.
+  $deadline=monotonic()+3
   while process_alive($run) and monotonic()<$deadline sleep(0.01) end
   $calls=filter(split(read_file($tmp.."/calls"),"\n"),fn($s)=$s!="")
   if process_alive($run) or len($calls)!=3 or not is_file($again.."/apps-startup.done") then raise("STARTUP_TEST","a restart must wait for the new settingsd: "..read_file($tmp.."/restart.log")) end

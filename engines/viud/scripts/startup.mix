@@ -16,9 +16,15 @@ subscribe("world.noded")
 on noded
   -- The event only says that something changed. noded refreshes the retained
   -- snapshot at most once a second, so after a quick session restart it can
-  -- still list the last session's services. Ask the broker itself; a port that
-  -- is missing now brings another event when it registers.
-  if not all(["comp", "apps", "settingsd"], fn($name) = port_exists($name)) then return end
+  -- still list the last session's services. Ask the broker itself, once, so all
+  -- three are there at the same moment; a port that is missing now brings
+  -- another event when it registers.
+  $live = rpc("noded", "noded.props.get", {path: "services.registered"})
+  if $live.rc != 0 then
+    eprint("apps-startup: no service list from noded; waiting for the next change")
+    return
+  end
+  if not all(["comp", "apps", "settingsd"], fn($name) = contains($live.body, $name)) then return end
   unsubscribe("world.noded")
   try
     $migrated = $apps.migrate_mimeapps()
