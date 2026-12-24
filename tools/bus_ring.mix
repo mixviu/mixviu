@@ -112,6 +112,7 @@ end
 $before = {}
 $allowsets = {}
 $modes = {}
+$trusted = {}
 $statuses = []
 $epochs = {}
 $identity_before = {}
@@ -127,6 +128,7 @@ for $node in $nodes
     $ring.demand($status.body.admission == "enforce" and $status.body.frame_policy == "enforce","enforce mode interlock")
   end
   $modes[$node.name] = $status.body.remote_policy
+  $trusted[$node.name] = $status.body.trusted ?? []
   push($statuses, $status.body)
   $inventory = node_call($node,"noded","noded.inventory",{},{})
   $ring.demand($inventory.rc == 0 and $inventory.body.posture == "verified" and $inventory.body.epoch > 0,
@@ -147,7 +149,15 @@ for $source in $nodes
     $stem = $source.name .. "@" .. $target.name
     try
       $opts = {audit:true,epoch:$epochs[$source.name]}
-      $third = filter($nodes, fn($n) = $n.name != $source.name and $n.name != $target.name and $n.role != "none")
+      -- noded.remote.trusted admits an exact node and account with no allow. Pass the
+      -- target's entries for this source; the pair matches transport and agent marker.
+      $entries = $trusted[$target.name] ?? []
+      $source_entries = filter($entries, fn($e) = $e.node == $source.name and $e.account == $source.account)
+      if len($source_entries) > 0 then $opts.trusted = $source_entries end
+      -- T5's third origin must hold no entry on the target, so it still proves a refusal
+      -- for an account without an entry while a trusted source is admitted.
+      $third = filter($nodes, fn($n) = $n.name != $source.name and $n.name != $target.name and $n.role != "none" and
+        not any($entries, fn($e) = $e.node == $n.name and $e.account == $n.account))
       if len($third) > 0 then $opts.third = $third[0] end
       if $modes[$target.name] == "enforce" and $source.role != "none" and not $second_checked[$source.name] then
         $opts.second_account = $second_accounts[$source.name]
