@@ -502,7 +502,7 @@ end
         -- while the independent boot writer is still behind the barrier.
         $done = '  $state = schedule_library_retry($loader.changed($state))'
         $fixture = replace($fixture, $done, $done .. '
-  write_file($ROOT .. "/retried", json_encode({held:$state.boot_held, rc:$state.rc, response:$state.response}))')
+  write_atomic($ROOT .. "/retried", json_encode({held:$state.boot_held, rc:$state.rc, response:$state.response}))')
         $fixture = $fixture .. '
 on fixture.library
   $state.library_retry = true
@@ -528,6 +528,7 @@ end
     $ok = true
     if $case == "refusal" then
       $diagnostic = call("scenes", "scenes.list").value.diagnostic
+      print("boot task refusal diagnostic " .. json_encode($diagnostic))
       $ok = deep_eq($diagnostic.started_unchecked, ["probe"]) and contains(read_file($root .. "/probe/scene.mix"), "original")
     elif $case == "unreadable" then
       write_file($root .. "/state.conf.mix", "{broken")

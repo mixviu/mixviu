@@ -188,8 +188,18 @@ end
 fn upgrade_aborted($s, $message, $error)
   $s.upgrade_armed = false
   $s.upgrade_boot = false
+  -- A failed call discards its state copy. Restore the read guard before
+  -- allowing any fallback launches or subsequent writes.
+  $s = $loader.load_state($s)
+  $held = keys($s.boot_held ?? {})
   $s = $loader.release_boot($s)
+  if len($held) != 0 and not $s.state_ok then
+    $message = $message .. ". Held behaviours not started because state.conf.mix is unreadable and the saved enablement may be stale"
+  end
   $s.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
+  if len($held) != 0 then
+    $s.diagnostic.started_unchecked = filter($held, fn($name) = ($s.scenes[$name] ?? {}).pid != nil)
+  end
   eprint("scenes upgrade aborted: " .. json_encode($s.diagnostic))
   return $s
 end
@@ -273,10 +283,6 @@ on scenes.upgrade.retry
       $state.upgrade_boot = true
     end
   catch $message, $error
-    -- Commit the read guard on the surviving state: the failed call's copy
-    -- was discarded. A later command must not persist stale desired state
-    -- over the file this retry could not read.
-    $state = $loader.load_state($state)
     $state = upgrade_aborted($state, $message, $error)
     -- The failed function's state copy did not commit. Keep the diagnostic
     -- and stop pending work explicitly, rather than leaving retryable flags
