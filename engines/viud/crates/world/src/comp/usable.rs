@@ -9,7 +9,12 @@
 //! logical) bounds a new window directly. With no layer zones the usable area
 //! is the whole output, and a window that fits stays where the engine put it.
 
-use smithay::utils::{Logical, Rectangle, Size};
+use dispatcher::wire::trait_::surface_event::SurfaceHandle;
+use policy::{placement, x11::Area};
+use smithay::{
+    desktop::Window,
+    utils::{Logical, Point, Rectangle, Size},
+};
 
 /// The space compositor-drawn panels reserve on one output's edges (logical
 /// px): a DOCKED Mix Scenes panel edge, as Quoin's layer exclusive zone did.
@@ -88,6 +93,47 @@ pub fn inside_usable(
         clamp(at.0, area.loc.x, area.size.w, size.w),
         clamp(at.1, area.loc.y, area.size.h, size.h),
     )
+}
+
+/// Step a default Wayland placement around visible, already placed
+/// toplevels in the Space receiving the new window.
+pub fn step_aside(
+    lp: &crate::state::Loop,
+    window: &Window,
+    base: Point<i32, Logical>,
+    size: Size<i32, Logical>,
+) -> Point<i32, Logical> {
+    let comp = &lp.inner.comp;
+    let Some(area) = comp.default_usable() else {
+        return base;
+    };
+    let space = &lp.inner.space_state().state;
+    let occupied: Vec<_> = space
+        .elements()
+        .filter(|other| *other != window)
+        .filter_map(|other| {
+            let handle = SurfaceHandle::of_window(other)?;
+            let id = comp.registry.id_for_handle(&handle)?;
+            let record = comp.registry.get(id)?;
+            if !record.is_window_row() || comp.hidden_id(id) {
+                return None;
+            }
+            let at = space.element_location(other)?;
+            Some((at.x, at.y))
+        })
+        .collect();
+    placement::step_aside(
+        (base.x, base.y),
+        (size.w, size.h),
+        Area {
+            x: area.loc.x as f32,
+            y: area.loc.y as f32,
+            width: area.size.w as f32,
+            height: area.size.h as f32,
+        },
+        &occupied,
+    )
+    .into()
 }
 
 #[cfg(test)]
