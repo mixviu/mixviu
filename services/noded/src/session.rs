@@ -2084,6 +2084,84 @@ pub(super) mod queue_tests {
         assert!(receivers[2].try_recv().is_ok());
     }
 
+    /// A recipient refused a record lost nothing to its queue: it is neither
+    /// counted into a pending drop marker nor the start of one.
+    #[tokio::test]
+    async fn refused_recipient_records_are_not_counted_into_a_drop_marker() {
+        let (mut s, _, p, id) = allocated();
+        let now = now_ms().unwrap();
+        s.records.get_mut(&id).unwrap().deadline = now + LEASE_MS;
+        let p = s.principal(p.connection_id, now).unwrap();
+        let other = RecordRef {
+            record_id: HexBytes([99; 16]),
+            incarnation: HexBytes([99; 16]),
+            binding_generation: DecimalU64(1),
+        };
+        let at_capacity = vec![(other, now + LEASE_MS); 256];
+        let broker = subscription::SubscriptionBroker::new();
+        let (slow, never) = (HexBytes([10; 16]), HexBytes([11; 16]));
+        let mut receivers = Vec::new();
+        for (cid, peer) in [(slow, "slow"), (never, "never")] {
+            let (tx, rx) = mpsc::channel(1);
+            s.open_outbox(cid, &tx, Default::default());
+            broker
+                .subscribe_topic_verified("session.test", peer, tx.clone(), None, true)
+                .await;
+            if cid == never {
+                s.outboxes.get_mut(&cid).unwrap().dependencies = at_capacity.clone();
+                tx.try_send("occupied".into()).unwrap();
+            }
+            receivers.push(rx);
+        }
+        let sessions = Arc::new(tokio::sync::Mutex::new(s));
+        broker.set_native_sessions(sessions.clone());
+        let (publisher, _rx) = mpsc::channel(8);
+        let wire = BusMessage::new()
+            .with_header("type", "event")
+            .with_header("command", "snapshot")
+            .to_wire();
+        let publish = || {
+            broker.publish_with_principal(
+                "session.test",
+                &wire,
+                "publisher",
+                publisher.clone(),
+                subscription::BrokerOrigin::Local,
+                false,
+                Some(&p),
+            )
+        };
+        for (delivered, dropped) in [(1, 0), (0, 1)] {
+            let outcome = publish().await.unwrap();
+            assert_eq!(
+                (outcome.delivered, outcome.refused, outcome.dropped),
+                (delivered, 1, dropped)
+            );
+        }
+        sessions
+            .lock()
+            .await
+            .outboxes
+            .get_mut(&slow)
+            .unwrap()
+            .dependencies = at_capacity;
+        let outcome = publish().await.unwrap();
+        assert_eq!((outcome.refused, outcome.dropped), (2, 0));
+
+        let mut receivers = receivers.into_iter();
+        let (mut slow, mut never) = (receivers.next().unwrap(), receivers.next().unwrap());
+        slow.recv().await.unwrap();
+        let marker = bus::parse(&slow.recv().await.unwrap()).unwrap();
+        assert_eq!(marker.body.trim_end(), r#"{"gap":true,"lost_count":1}"#);
+        assert_eq!(marker.get("topic_seq"), Some("3"));
+        assert_eq!(bus::native_session::read_principal(&marker).unwrap(), None);
+        assert_eq!(never.recv().await.unwrap(), "occupied");
+        for _ in 0..32 {
+            tokio::task::yield_now().await;
+        }
+        assert!(never.try_recv().is_err());
+    }
+
     #[test]
     fn dispatch_expires_without_caller_maintenance() {
         let (mut s, mut reg, p, id) = allocated();

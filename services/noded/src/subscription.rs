@@ -16,13 +16,19 @@
 //! interprets the body's content — it only injects reserved routing headers
 //! (`topic`, `topic_seq`, `topic_stale`, `topic_op`, `broker_origin`) and
 //! forwards the annotated inner message verbatim.
+//!
+//! A record that finds a subscriber's queue full is dropped, and a marker
+//! tells that subscriber once the queue drains ([`gap`]).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bus::wire::BusMessage;
 use tokio::sync::{RwLock, mpsc};
+
+mod gap;
 
 /// Maximum cached snapshot body size in bytes (§ 3.11.2).
 pub const MAX_SNAPSHOT_BYTES: usize = 1024 * 1024;
@@ -135,7 +141,6 @@ pub struct BodyFilter {
     pub namespace: String,
 }
 
-#[derive(Clone)]
 pub struct Subscription {
     verified_destination: bool,
     pub id: SubscriptionId,
@@ -146,6 +151,8 @@ pub struct Subscription {
     /// `Some(BodyFilter{namespace})` = receive only publishes whose
     /// body JSON's top-level `namespace` field equals the filter.
     pub filter: Option<BodyFilter>,
+    /// Records lost to a full queue and not yet told to the subscriber.
+    gap: Mutex<gap::Gap>,
 }
 
 /// Metadata exposed by `topic.list`.
@@ -503,11 +510,95 @@ struct BrokerInner {
     by_peer: HashMap<String, HashSet<SubscriptionId>>,
 }
 
+/// Where [`dispatch`] puts one delivery.
+enum Slot<'a> {
+    /// The next free place in the queue, if there is one.
+    Next,
+    /// Nowhere: a drop marker is pending and nothing may go in front of it.
+    BehindMarker,
+    /// The place the marker waiter reserved.
+    Reserved(mpsc::Permit<'a, String>),
+}
+
+/// The one way a topic delivery reaches a subscriber's queue. Protected
+/// fan-out/replay never enters tap. Its optional observer gets metadata only,
+/// with the cached class rather than a live publisher lookup.
+fn dispatch(
+    observe: Option<&crate::observe::ObserveManager>,
+    tx: &mpsc::Sender<String>,
+    wire: &str,
+    class: crate::protection::TrafficClass,
+    verified_destination: bool,
+    slot: Slot<'_>,
+) -> Result<(), mpsc::error::TrySendError<String>> {
+    let observe =
+        observe.filter(|observe| class.protected() && observe.is_active());
+    // A record lost behind a marker costs no allocation unless it is observed.
+    if matches!(slot, Slot::BehindMarker) && observe.is_none() {
+        return Err(if tx.is_closed() {
+            mpsc::error::TrySendError::Closed(String::new())
+        } else {
+            mpsc::error::TrySendError::Full(String::new())
+        });
+    }
+    let delivery = if !verified_destination {
+        let mut message = bus::parse(wire).expect("broker-owned snapshot");
+        if message
+            .headers
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case("broker_principal"))
+        {
+            bus::native_session::strip_principal(&mut message);
+            message.to_wire()
+        } else {
+            wire.to_owned()
+        }
+    } else {
+        wire.to_owned()
+    };
+    let result = match slot {
+        Slot::Next => tx.try_send(delivery.clone()),
+        Slot::BehindMarker if tx.is_closed() => {
+            Err(mpsc::error::TrySendError::Closed(delivery.clone()))
+        }
+        Slot::BehindMarker => Err(mpsc::error::TrySendError::Full(delivery.clone())),
+        Slot::Reserved(permit) => {
+            permit.send(delivery.clone());
+            Ok(())
+        }
+    };
+    if let Some(observe) = observe
+        && let Ok(message) = bus::parse(&delivery)
+    {
+        use crate::observe::{Direction, Observation, Outcome};
+        let outcome = match &result {
+            Ok(()) => Outcome::Delivered,
+            Err(mpsc::error::TrySendError::Full(_)) => Outcome::Dropped,
+            Err(mpsc::error::TrySendError::Closed(_)) => Outcome::Rejected,
+        };
+        observe.observe(
+            Observation::from_message(
+                Direction::Local,
+                outcome,
+                &message,
+                &delivery,
+                message.get("id"),
+            )
+            .with_class(class),
+        );
+    }
+    result
+}
+
 /// The shared subscription broker.
 ///
 /// Lock order: `inner` before `topics`, whenever both are held — and only
 /// through [`Self::read_both`] / [`Self::read_inner_write_topics`], never by
-/// nesting the two fields by hand. tokio's `RwLock` is fair, so a queued
+/// nesting the two fields by hand (the exceptions, in the same order, are
+/// `publish` and `clear`, which keep `inner.read` across their fan-out, and
+/// the marker waiter in [`gap`]). `publish` and `clear` take it before they
+/// assign or read a `topic_seq`, so under `inner.write` every assigned number
+/// has finished fanning out. tokio's `RwLock` is fair, so a queued
 /// writer blocks later readers: a reader holding `topics` while waiting for
 /// `inner` deadlocks against `remove_peer` (holds `inner.read`, wants
 /// `topics.write`) as soon as any `inner.write` queues between them, which a
@@ -520,8 +611,9 @@ pub struct SubscriptionBroker {
     native_sessions:
         std::sync::OnceLock<std::sync::Arc<tokio::sync::Mutex<crate::noded::session::Sessions>>>,
     observe: Option<std::sync::Arc<crate::observe::ObserveManager>>,
-    inner: RwLock<BrokerInner>,
-    topics: RwLock<HashMap<String, TopicState>>,
+    inner: Arc<RwLock<BrokerInner>>,
+    topics: Arc<RwLock<HashMap<String, TopicState>>>,
+    waiting: gap::Waiting,
 }
 
 impl Default for SubscriptionBroker {
@@ -542,11 +634,11 @@ impl SubscriptionBroker {
     /// publish-time attribution and cannot refresh recipient authority.
     async fn send_live_snapshot(
         &self,
-        tx: &mpsc::Sender<String>,
+        sub: &Subscription,
         wire: &str,
-        class: crate::protection::TrafficClass,
-        verified: bool,
+        record: gap::Record<'_>,
     ) -> Result<Result<(), mpsc::error::TrySendError<String>>, PublishError> {
+        let tx = &sub.tx;
         if let Some(sessions) = self.native_sessions.get() {
             let mut message = bus::parse(wire).map_err(|_| PublishError::MalformedPayload)?;
             if let Some(p) = bus::native_session::read_principal(&message)
@@ -558,20 +650,21 @@ impl SubscriptionBroker {
                     .map_err(PublishError::Session)?;
                 bus::native_session::stamp_principal(&mut message, fresh.as_ref())
                     .map_err(|_| PublishError::MalformedPayload)?;
-                return Ok(self.send_snapshot(tx, &message.to_wire(), class, verified));
+                return Ok(self.offer(sub, &message.to_wire(), record));
             }
         }
-        Ok(self.send_snapshot(tx, wire, class, verified))
+        Ok(self.offer(sub, wire, record))
     }
     pub fn new() -> Self {
         Self {
             observe: None,
             native_sessions: Default::default(),
-            inner: RwLock::new(BrokerInner {
+            inner: Arc::new(RwLock::new(BrokerInner {
                 subscriptions: HashMap::new(),
                 by_peer: HashMap::new(),
-            }),
-            topics: RwLock::new(HashMap::new()),
+            })),
+            topics: Default::default(),
+            waiting: Default::default(),
         }
     }
 
@@ -582,8 +675,7 @@ impl SubscriptionBroker {
         }
     }
 
-    /// Protected fan-out/replay never enters tap. Its optional observer gets
-    /// metadata only, with the cached class rather than a live publisher lookup.
+    /// A replay whose subscription is no longer in the table: no gap to keep.
     fn send_snapshot(
         &self,
         tx: &mpsc::Sender<String>,
@@ -591,45 +683,14 @@ impl SubscriptionBroker {
         class: crate::protection::TrafficClass,
         verified_destination: bool,
     ) -> Result<(), mpsc::error::TrySendError<String>> {
-        let delivery = if !verified_destination {
-            let mut message = bus::parse(wire).expect("broker-owned snapshot");
-            if message
-                .headers
-                .keys()
-                .any(|name| name.eq_ignore_ascii_case("broker_principal"))
-            {
-                bus::native_session::strip_principal(&mut message);
-                message.to_wire()
-            } else {
-                wire.to_owned()
-            }
-        } else {
-            wire.to_owned()
-        };
-        let result = tx.try_send(delivery.clone());
-        if class.protected()
-            && let Some(observe) = &self.observe
-            && observe.is_active()
-            && let Ok(message) = bus::parse(&delivery)
-        {
-            use crate::observe::{Direction, Observation, Outcome};
-            let outcome = match &result {
-                Ok(()) => Outcome::Delivered,
-                Err(mpsc::error::TrySendError::Full(_)) => Outcome::Dropped,
-                Err(mpsc::error::TrySendError::Closed(_)) => Outcome::Rejected,
-            };
-            observe.observe(
-                Observation::from_message(
-                    Direction::Local,
-                    outcome,
-                    &message,
-                    &delivery,
-                    message.get("id"),
-                )
-                .with_class(class),
-            );
-        }
-        result
+        dispatch(
+            self.observe.as_deref(),
+            tx,
+            wire,
+            class,
+            verified_destination,
+            Slot::Next,
+        )
     }
 
     // ── Identity helpers ──
@@ -785,6 +846,10 @@ impl SubscriptionBroker {
         // always receive them regardless.
         let body_namespace = Self::extract_body_namespace(&inner.body);
 
+        // Held from before the seq is assigned until the fan-out ends, so the
+        // marker waiter (`inner.write`) never reads a seq still in flight.
+        let inner_state = self.inner.read().await;
+
         // Allocate seq, inject reserved headers, optionally cache. All under
         // the topics write lock so publishes to the same topic serialize.
         let (seq, wire) = {
@@ -862,8 +927,8 @@ impl SubscriptionBroker {
         let eligible;
         let mut failure = None;
         let mut to_prune: Vec<SubscriptionId> = Vec::new();
+        let record = gap::Record::of(&inner, traffic_class);
         'fanout: {
-            let inner_state = self.inner.read().await;
             eligible = inner_state
                 .subscriptions
                 .values()
@@ -902,10 +967,7 @@ impl SubscriptionBroker {
                         }
                         continue;
                     }
-                    match self
-                        .send_live_snapshot(&sub.tx, &wire, traffic_class, sub.verified_destination)
-                        .await
-                    {
+                    match self.send_live_snapshot(sub, &wire, record).await {
                         Err(error) if error.recipient_scoped() => {
                             refused += 1;
                             if sub.tx.is_closed() {
@@ -917,14 +979,7 @@ impl SubscriptionBroker {
                             break;
                         }
                         Ok(Ok(())) => delivered += 1,
-                        Ok(Err(mpsc::error::TrySendError::Full(_))) => {
-                            dropped += 1;
-                            tracing::warn!(
-                                peer = %sub.peer,
-                                topic = %name,
-                                "Topic delivery dropped: subscriber outbound full"
-                            );
-                        }
+                        Ok(Err(mpsc::error::TrySendError::Full(_))) => dropped += 1,
                         Ok(Err(mpsc::error::TrySendError::Closed(_))) => {
                             dropped += 1;
                             to_prune.push(sub.id.clone());
@@ -933,6 +988,8 @@ impl SubscriptionBroker {
                 }
             }
         }
+        // Pruning takes `inner.write`.
+        drop(inner_state);
 
         let notifications = if !to_prune.is_empty() {
             // Guarded prune (SPEC 12 C10b): a concurrent re-subscribe
@@ -1077,6 +1134,7 @@ impl SubscriptionBroker {
                     },
                     tx: tx.clone(),
                     filter: filter.clone(),
+                    gap: Default::default(),
                 },
             );
             inner
@@ -1105,6 +1163,15 @@ impl SubscriptionBroker {
                         msg.set("topic_stale", "true");
                     }
                     Some((msg.to_wire(), snap.traffic_class))
+                });
+                // A replay lost to a full queue is owed a marker too.
+                let replay_record = state
+                    .snapshot
+                    .as_ref()
+                    .map(|snap| gap::Record::of(&snap.body, snap.traffic_class));
+                let replay_wire = replay_wire.zip(replay_record).map(|((wire, class), r)| {
+                    let command = r.command.to_owned();
+                    (wire, class, command, r.owner_stamped)
                 });
                 let seq = state.snapshot.as_ref().map(|s| s.seq).unwrap_or(0);
 
@@ -1150,12 +1217,25 @@ impl SubscriptionBroker {
         // tick is the catch-all for that path; this only handles the
         // narrow race where replay is the very first delivery attempt
         // and tells us authoritatively that the channel is dead.
-        if let Some((wire, class)) = &replay
-            && matches!(
-                self.send_snapshot(&tx, wire, *class, verified_destination),
-                Err(mpsc::error::TrySendError::Closed(_))
-            )
-        {
+        let replayed = match &replay {
+            Some((wire, class, command, owner_stamped)) => {
+                let inner = self.inner.read().await;
+                match inner.subscriptions.get(&id) {
+                    Some(sub) if sub.tx.same_channel(&tx) => self.offer(
+                        sub,
+                        wire,
+                        gap::Record {
+                            command,
+                            class: *class,
+                            owner_stamped: *owner_stamped,
+                        },
+                    ),
+                    _ => self.send_snapshot(&tx, wire, *class, verified_destination),
+                }
+            }
+            None => Ok(()),
+        };
+        if matches!(replayed, Err(mpsc::error::TrySendError::Closed(_))) {
             // Guarded prune: a concurrent re-subscribe could have
             // replaced our entry with a fresh live tx between our
             // insert (above) and this `try_send` failure (the
@@ -1438,6 +1518,8 @@ impl SubscriptionBroker {
     /// unfiltered subscriber, and a filtered one whose filter matches
     /// the cleared snapshot's namespace, both receive the delete.
     pub async fn clear(&self, name: &str, notify: bool) -> (usize, Vec<Notification>) {
+        // As in `publish`: taken before the seq is read, held over the fan-out.
+        let inner = self.inner.read().await;
         let prepared: Option<(String, Option<String>)> = {
             let mut topics = self.topics.write().await;
             let Some(state) = topics.get_mut(name) else {
@@ -1456,7 +1538,7 @@ impl SubscriptionBroker {
                 return (0, Vec::new());
             }
             let mut msg = BusMessage::new();
-            msg.set("command", "ui.noop"); // placeholder inner command
+            msg.set("command", gap::PLACEHOLDER_COMMAND);
             msg.set("topic", name);
             msg.set("topic_op", "delete");
             msg.set("topic_seq", &state.next_seq.to_string());
@@ -1470,7 +1552,11 @@ impl SubscriptionBroker {
         let mut delivered = 0usize;
         let mut to_prune: Vec<SubscriptionId> = Vec::new();
         {
-            let inner = self.inner.read().await;
+            let record = gap::Record {
+                command: gap::PLACEHOLDER_COMMAND,
+                class: Default::default(),
+                owner_stamped: false,
+            };
             for sub in inner.subscriptions.values() {
                 if let SubKind::Topic { name: topic_name } = &sub.kind
                     && topic_name == name
@@ -1490,11 +1576,9 @@ impl SubscriptionBroker {
                         }
                         continue;
                     }
-                    match sub.tx.try_send(wire.clone()) {
+                    match self.offer(sub, &wire, record) {
                         Ok(()) => delivered += 1,
-                        Err(mpsc::error::TrySendError::Full(_)) => {
-                            tracing::warn!(peer = %sub.peer, topic = %name, "topic.clear delete delivery dropped: full");
-                        }
+                        Err(mpsc::error::TrySendError::Full(_)) => {}
                         Err(mpsc::error::TrySendError::Closed(_)) => {
                             to_prune.push(sub.id.clone());
                         }
@@ -1502,6 +1586,7 @@ impl SubscriptionBroker {
                 }
             }
         }
+        drop(inner);
         let notifications = if !to_prune.is_empty() {
             // Guarded prune (SPEC 12 C10b) — see `publish()` for the
             // concurrent re-subscribe race rationale.
@@ -1541,6 +1626,7 @@ impl SubscriptionBroker {
                 },
                 tx,
                 filter: None,
+                gap: Default::default(),
             },
         );
         inner

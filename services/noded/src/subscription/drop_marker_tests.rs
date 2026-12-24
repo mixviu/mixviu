@@ -72,3 +72,262 @@ async fn a_dropped_tail_is_announced_once_the_queue_drains() {
     }
     assert_marker(&next(&mut rx).await, 261, 5);
 }
+
+/// Let the waiter task run until it blocks or finishes.
+async fn settle() {
+    for _ in 0..32 {
+        tokio::task::yield_now().await;
+    }
+}
+
+fn waiters(broker: &SubscriptionBroker) -> usize {
+    broker.waiting.lock().unwrap().len()
+}
+
+#[tokio::test]
+async fn nothing_later_goes_in_front_of_a_pending_marker() {
+    let broker = SubscriptionBroker::new();
+    let (tx, mut rx) = mpsc::channel(2);
+    broker.subscribe_topic(TOPIC, "slow", tx).await;
+    for _ in 0..5 {
+        publish(&broker, TOPIC, "a").await;
+    }
+    settle().await;
+
+    // A slot is free here and the next publish runs before the waiter does or
+    // after it has taken the slot. Either way the record is not queued first.
+    assert_eq!(seq(&next(&mut rx).await), 1);
+    assert_eq!(publish(&broker, TOPIC, "a").await.dropped, 1);
+    assert_eq!(seq(&next(&mut rx).await), 2);
+    // Four records, one marker, then the next record follows its number.
+    assert_marker(&next(&mut rx).await, 6, 4);
+    assert_eq!(publish(&broker, TOPIC, "a").await.delivered, 1);
+    assert_eq!(seq(&next(&mut rx).await), 7);
+    settle().await;
+    assert!(rx.try_recv().is_err());
+    assert_eq!(waiters(&broker), 0);
+}
+
+#[tokio::test]
+async fn a_free_slot_before_the_waiter_runs_is_not_taken_by_a_later_record() {
+    let broker = SubscriptionBroker::new();
+    let (tx, mut rx) = mpsc::channel(1);
+    broker.subscribe_topic(TOPIC, "slow", tx).await;
+    publish(&broker, TOPIC, "a").await;
+    publish(&broker, TOPIC, "a").await;
+    // No yield since the drop: the waiter has not been polled.
+    assert_eq!(seq(&bus::parse(&rx.try_recv().unwrap()).unwrap()), 1);
+    assert_eq!(publish(&broker, TOPIC, "a").await.dropped, 1);
+    assert!(rx.try_recv().is_err(), "record 3 went ahead of the marker");
+    assert_marker(&next(&mut rx).await, 3, 2);
+}
+
+#[tokio::test]
+async fn one_waiter_serves_a_connections_markers_oldest_first() {
+    let broker = SubscriptionBroker::new();
+    let (tx, mut rx) = mpsc::channel(1);
+    broker.subscribe_topic("first.changed", "slow", tx.clone()).await;
+    broker.subscribe_topic("second.changed", "slow", tx).await;
+    publish(&broker, "first.changed", "a").await;
+    publish(&broker, "second.changed", "a").await;
+    publish(&broker, "first.changed", "a").await;
+    assert_eq!(waiters(&broker), 1);
+
+    assert_eq!(next(&mut rx).await.get("topic"), Some("first.changed"));
+    let marker = next(&mut rx).await;
+    assert_eq!(marker.get("topic"), Some("second.changed"));
+    assert_marker(&marker, 1, 1);
+    let marker = next(&mut rx).await;
+    assert_eq!(marker.get("topic"), Some("first.changed"));
+    assert_marker(&marker, 2, 1);
+    settle().await;
+    assert_eq!(waiters(&broker), 0);
+}
+
+#[tokio::test]
+async fn a_closed_peer_gets_no_marker_and_leaves_no_state() {
+    let broker = SubscriptionBroker::new();
+    let (tx, rx) = mpsc::channel(1);
+    broker.subscribe_topic(TOPIC, "gone", tx).await;
+    publish(&broker, TOPIC, "a").await;
+    publish(&broker, TOPIC, "a").await;
+    settle().await;
+    assert_eq!(waiters(&broker), 1);
+
+    drop(rx);
+    settle().await;
+    assert_eq!(waiters(&broker), 0);
+    broker.janitor_tick().await;
+    assert!(broker.inner.read().await.subscriptions.is_empty());
+}
+
+#[tokio::test]
+async fn a_new_subscription_gets_no_old_marker() {
+    let broker = SubscriptionBroker::new();
+    let (tx, mut rx) = mpsc::channel(1);
+    broker.subscribe_topic(TOPIC, "slow", tx.clone()).await;
+    publish(&broker, TOPIC, "a").await;
+    publish(&broker, TOPIC, "a").await;
+    broker.unsubscribe_topic(TOPIC, "slow").await;
+    broker.subscribe_topic(TOPIC, "slow", tx).await;
+
+    assert_eq!(seq(&next(&mut rx).await), 1);
+    settle().await;
+    assert!(rx.try_recv().is_err());
+    assert_eq!(waiters(&broker), 0);
+
+    // A replacement connection under the same id starts clean too.
+    let (old, old_rx) = mpsc::channel(1);
+    broker.subscribe_topic("replaced.changed", "slow", old).await;
+    publish(&broker, "replaced.changed", "a").await;
+    publish(&broker, "replaced.changed", "a").await;
+    drop(old_rx);
+    let (new, mut new_rx) = mpsc::channel(4);
+    broker.subscribe_topic("replaced.changed", "slow", new).await;
+    settle().await;
+    assert!(new_rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn only_records_that_passed_the_filter_are_counted() {
+    let broker = SubscriptionBroker::new();
+    let (tx, mut rx) = mpsc::channel(1);
+    let filter = BodyFilter {
+        namespace: "mine".into(),
+    };
+    broker
+        .subscribe_topic_filtered(TOPIC, "slow", tx, Some(filter))
+        .await;
+    publish(&broker, TOPIC, "mine").await;
+    for _ in 0..3 {
+        assert_eq!(publish(&broker, TOPIC, "other").await.dropped, 0);
+    }
+    assert_eq!(seq(&next(&mut rx).await), 1);
+    settle().await;
+    assert!(rx.try_recv().is_err(), "nothing of ours was lost");
+
+    publish(&broker, TOPIC, "mine").await;
+    publish(&broker, TOPIC, "mine").await;
+    publish(&broker, TOPIC, "other").await;
+    assert_eq!(seq(&next(&mut rx).await), 5);
+    // The newest number on the topic, and no namespace in the body.
+    assert_marker(&next(&mut rx).await, 7, 1);
+}
+
+#[tokio::test]
+async fn another_subscriber_sees_no_hole() {
+    let broker = SubscriptionBroker::new();
+    let (slow, mut slow_rx) = mpsc::channel(1);
+    let (fast, mut fast_rx) = mpsc::channel(16);
+    broker.subscribe_topic(TOPIC, "slow", slow).await;
+    broker.subscribe_topic(TOPIC, "fast", fast).await;
+    for _ in 0..3 {
+        publish(&broker, TOPIC, "a").await;
+    }
+    next(&mut slow_rx).await;
+    assert_marker(&next(&mut slow_rx).await, 3, 2);
+    publish(&broker, TOPIC, "a").await;
+    for expected in 1..=4 {
+        let message = next(&mut fast_rx).await;
+        assert_eq!(seq(&message), expected);
+        assert_eq!(message.get("gap"), None);
+    }
+}
+
+#[tokio::test]
+async fn a_marker_keeps_the_command_and_owner_of_the_lost_records() {
+    let broker = SubscriptionBroker::new();
+    let (tx, mut rx) = mpsc::channel(1);
+    broker
+        .subscribe_topic("noded.props.changed", "slow", tx)
+        .await;
+    let (publisher, _publisher_rx) = mpsc::channel(1);
+    for _ in 0..2 {
+        broker
+            .publish_with_context(
+                "noded.props.changed",
+                &record("a"),
+                "noded",
+                publisher.clone(),
+                BrokerOrigin::Mesh,
+                false,
+                None,
+                Some("connection-1"),
+            )
+            .await
+            .unwrap();
+    }
+    let first = next(&mut rx).await;
+    assert_eq!(first.get("broker_service"), Some("noded"));
+    let marker = next(&mut rx).await;
+    assert_eq!(marker.get("command"), Some("props.changed"));
+    assert_eq!(marker.get("topic"), Some("noded.props.changed"));
+    assert_eq!(marker.get("type"), Some("event"));
+    assert_eq!(marker.get("id"), None);
+    // The broker's own statement: not the publisher's origin or identity.
+    assert_eq!(marker.get("broker_origin"), Some("local"));
+    assert_eq!(marker.get("broker_service"), Some("noded"));
+    assert_eq!(marker.get("broker_connection"), None);
+    assert_eq!(marker.get("broker_principal"), None);
+    assert_marker(&marker, 2, 1);
+}
+
+#[tokio::test]
+async fn a_dropped_delete_notice_and_a_dropped_replay_are_marked() {
+    let broker = SubscriptionBroker::new();
+    let (publisher, _publisher_rx) = mpsc::channel(8);
+    broker
+        .publish(TOPIC, &record("a"), "producer", publisher, true)
+        .await
+        .unwrap();
+
+    let (tx, mut rx) = mpsc::channel(1);
+    tx.try_send("occupied".into()).unwrap();
+    broker.subscribe_topic(TOPIC, "slow", tx).await;
+    assert_eq!(rx.recv().await.unwrap(), "occupied");
+    let marker = next(&mut rx).await;
+    assert_eq!(marker.get("command"), Some("props.changed"));
+    assert_marker(&marker, 1, 1);
+
+    publish(&broker, TOPIC, "a").await;
+    let (delivered, _) = broker.clear(TOPIC, true).await;
+    assert_eq!(delivered, 0);
+    assert_eq!(seq(&next(&mut rx).await), 2);
+    assert_marker(&next(&mut rx).await, 2, 1);
+}
+
+#[tokio::test]
+async fn a_million_drops_hold_one_count_and_one_waiter() {
+    let broker = SubscriptionBroker::new();
+    let (tx, mut rx) = mpsc::channel(4);
+    let (id, ..) = broker
+        .subscribe_topic_verified(TOPIC, "stuck", tx, None, true)
+        .await;
+    let wire = record("a");
+    let message = bus::parse(&wire).unwrap();
+    let lost = gap::Record::of(&message, Default::default());
+    let inner = broker.inner.read().await;
+    let sub = &inner.subscriptions[&id];
+    for _ in 0..1_000_004 {
+        let _ = broker.offer(sub, &wire, lost);
+    }
+    assert_eq!(rx.len(), 4);
+    assert_eq!(waiters(&broker), 1);
+    assert_eq!(sub.gap.lock().unwrap().lost, 1_000_000);
+
+    // The count stops at the top instead of wrapping to "nothing pending".
+    sub.gap.lock().unwrap().lost = u64::MAX - 1;
+    for _ in 0..2 {
+        let _ = broker.offer(sub, &wire, lost);
+    }
+    assert_eq!(sub.gap.lock().unwrap().lost, u64::MAX);
+    drop(inner);
+
+    for _ in 0..4 {
+        next(&mut rx).await;
+    }
+    assert_eq!(
+        next(&mut rx).await.body.trim_end(),
+        format!(r#"{{"gap":true,"lost_count":{}}}"#, u64::MAX)
+    );
+}
