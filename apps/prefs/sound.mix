@@ -36,14 +36,27 @@ fn sections($s)
   return [{id:"volume",title:nil,plain:true,shown:true,rows:[$fragment]},{id:"sound",title:"Preferences",shown:true,rows:$rows}]
 end
 -- prefs.set may write what the page row can: nothing while it is blocked, and
--- only an output that is there, once the outputs have been read.
+-- only an output that is there. The page may never have been opened, so the
+-- outputs may not have been read: wants_outputs says to read them, and until
+-- then only the stored output or none can be set.
+fn wants_outputs($s,$key,$value)
+  return $key=="sound.preferred_output" and $value!=nil and ($s.sound ?? {}).ok!=true and $s.connected and ($s.sound_task ?? nil)==nil and ($s.sound_read_task ?? nil)==nil
+end
+fn output_hint($value,$reason)
+  return {hint:{command:"prefs.set",body:{key:"sound.preferred_output",value:$value},reason:$reason}}
+end
 fn check_set($s,$key,$value)
   $row=filter(sections($s)[1].rows,fn($r)=$r.id==$key)[0]
   if $row.blocked!=nil then raise("FAILED",$row.blocked) end
-  if $key!="sound.preferred_output" or $value==nil or ($s.sound ?? {}).ok!=true then return nil end
-  if any($row.choices,fn($c)=$c.value==$value) then return nil end
-  $names=map($s.sound.sinks ?? [],fn($d)=$d.name)
-  raise("ARGUMENT","There is no output named "..to_string($value).."; "..if len($names)>0 then "use "..join($names," or ").." or nil for none" else "connect one first, or use nil for none" end)
+  if $key!="sound.preferred_output" or any($row.choices,fn($c)=$c.value==$value) then return nil end
+  $live=$s.sound ?? {}
+  if $live.ok!=true then
+    if ($s.sound_read_task ?? nil)!=nil then raise("NOT_READY","The sound outputs are being read; try again in a few seconds",output_hint($value,"Send it again once the outputs have been read")) end
+    raise("NOT_READY","The sound outputs cannot be read: "..($live.reason ?? "Sound unavailable"),output_hint(nil,"Without the outputs, only no preferred output can be set"))
+  end
+  $names=map($live.sinks ?? [],fn($d)=$d.name)
+  $hint=output_hint($names[0] ?? nil,if len($names)>0 then "The outputs are "..join($names,", ") else "No output is connected" end)
+  raise("ARGUMENT","There is no output named "..to_string($value).."; "..(if len($names)>0 then "use "..join($names," or ").." or nil for none" else "connect one first, or use nil for none" end),$hint)
 end
 fn fragment_request($s,$command,$body)
   if not contains($v.commands(),$command) then raise("ARGUMENT","Unknown volume event") end

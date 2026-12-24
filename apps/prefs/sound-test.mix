@@ -32,7 +32,27 @@ $why=set_refusal($plain,"sound.preferred_output","Headphones (unavailable)")
 check(contains($why,"There is no output named Headphones (unavailable); use speakers or headphones or nil"),"a label is refused with the names: "..$why)
 check(set_refusal($plain,"sound.test_enabled",false)=="","a switch can be set")
 $plain.uncertain=true;check(set_refusal($plain,"sound.test_enabled",false)=="Settings unavailable","blocked like the row")
-$plain.uncertain=false;$plain.sound=nil;check(set_refusal($plain,"sound.preferred_output","dock")=="","outputs not read yet: not judged")
+$plain.uncertain=false
+fn set_hint($s,$value)
+  try $sound.check_set($s,"sound.preferred_output",$value) catch $m,$e return $e.details.hint end
+  return nil
+end
+check(set_hint($plain,"dock").body.value==$snap.sinks[0].name,"the hint names an output that is there: "..json_encode(set_hint($plain,"dock")))
+check(not $sound.wants_outputs($plain,"sound.preferred_output","dock"),"outputs already read: no second read")
+-- The page was never opened, so nothing has read the outputs.
+$plain.sound=nil;$plain.values["sound.preferred_output"]="headphones"
+check($sound.wants_outputs($plain,"sound.preferred_output","dock"),"an output to check: read them")
+check(not $sound.wants_outputs($plain,"sound.preferred_output",nil) and not $sound.wants_outputs($plain,"sound.test_enabled",true),"nothing to check: no read")
+for each $ok in ["headphones",nil]
+  check(set_refusal($plain,"sound.preferred_output",$ok)=="","not read: the stored output, or none, can be set")
+end
+$plain.sound_read_task=4
+check(contains(set_refusal($plain,"sound.preferred_output","dock"),"being read; try again"),"not read: a name is refused, not stored")
+check(set_hint($plain,"dock").body.value=="dock","being read: the hint is to send it again")
+check(not $sound.wants_outputs($plain,"sound.preferred_output","dock"),"one read at a time")
+$plain.sound_read_task=nil;$plain.sound={ok:false,reason:"PipeWire is not running"}
+check(contains(set_refusal($plain,"sound.preferred_output","dock"),"cannot be read: PipeWire is not running"),"a failed read says why")
+check(set_hint($plain,"dock").body.value==nil,"a failed read: none can still be set")
 check($sound.fragment_request($s,"vol_out_up",{}).params.delta==5,"output step")
 check($sound.fragment_request($s,"vol_in_mute",{}).params.mute==false,"input mute")
 check($sound.fragment_request($s,"vol_output_pick",{item:{id:"sink_2"}}).params.output=="headphones","output pick is live only")
