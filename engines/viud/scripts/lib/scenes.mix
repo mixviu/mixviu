@@ -1925,8 +1925,9 @@ fn live_review_paths($s, $name, $index = nil)
   if not $index.valid then return [] end
   if $name == nil then return sort($index.all) end
   $paths = map(($s.desired.reviews ?? {})[$name] ?? [], fn($p) = $s.root .. "/" .. $p)
-  $paths = filter($paths, fn($p) = exists($p, {follow_symlinks:false}))
-  return sort(unique(concat($paths, $index.owners[$name] ?? [])))
+  -- A copy can be removed after the index was read.
+  $paths = unique(concat($paths, $index.owners[$name] ?? []))
+  return sort(filter($paths, fn($p) = exists($p, {follow_symlinks:false})))
 end
 
 fn review_usage($s, $name)
