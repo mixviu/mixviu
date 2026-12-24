@@ -489,10 +489,10 @@ end
       -- task completion so the failed pass runs with a live boot plan.
       $fixture = replace($fixture, "on scenes.upgrade.retry\n", "on fixture.unused\n")
       $fixture = replace($fixture, "on lifecycle.commit\n", "on scenes.upgrade.retry\n")
-      $fixture = replace($fixture, "    $state = schedule_upgrade($loader.upgrade($state))", '    write_file($ROOT .. "/entered", "")
+      $fixture = replace($fixture, '    $state = schedule_upgrade($loader.upgrade($state))', '    write_file($ROOT .. "/entered", "")
     raise("FIXTURE", "commit upgrade failed")')
     else
-      $fixture = replace($fixture, "  sleep($event.args.delay)", '  write_file($ROOT .. "/entered", "")
+      $fixture = replace($fixture, '  sleep($event.args.delay)', '  write_file($ROOT .. "/entered", "")
   while not is_file($ROOT .. "/release") sleep(0.01) end')
       $fixture = replace($fixture, "on scenes.upgrade.retry\n", 'on scenes.upgrade.retry
   write_file($ROOT .. "/completed", "")
@@ -545,7 +545,7 @@ end
       wait_file($root .. "/retried")
       $retry = json_parse(read_file($root .. "/retried"))
       $after = rows().probe
-      print("boot task retry " .. json_encode($retry))
+      print("boot task retry " .. json_encode({before:$before, after:$retry, generation:$after.generation}))
       $ok = $retry.rc == 0 and $retry.response.revisions.probe != nil and $before.probe == true and deep_eq($before, $retry.held) and $after.boot_held and ($after.generation ?? 0) == 0
       write_file($root .. "/release", "")
       wait_file($root .. "/completed")
