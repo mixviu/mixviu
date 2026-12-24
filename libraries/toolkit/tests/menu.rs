@@ -842,6 +842,52 @@ fn help_opens_with_a_focused_empty_search_that_lists_ranked_matches() {
 }
 
 #[test]
+fn every_row_of_help_shows_below_its_search_field() {
+    let mut h = test_harness::configure(Harness::builder())
+        .with_size(egui::vec2(800.0, 600.0))
+        .build_ui_state(
+            |ui, ran: &mut Vec<String>| {
+                let row = |id: &str| Entry::Row(Row::command(id, id, None, true));
+                let menus = [Menu {
+                    title: "Help".into(),
+                    entries: vec![
+                        row("Macros"),
+                        Entry::Separator,
+                        row("Shortcuts"),
+                        Entry::Separator,
+                        row("About"),
+                    ],
+                }];
+                ui.horizontal(|ui| {
+                    ran.extend(menu::bar_with(ui, &menus, Some(&menu::Search::new(0))));
+                });
+            },
+            Vec::new(),
+        );
+    toolkit::install(&h.ctx, &toolkit::Theme::embedded());
+    h.run();
+    for id in ["Macros", "Shortcuts", "About"] {
+        h.get_by_label("Help").click();
+        h.run();
+        assert!(h.get_by_role(Role::TextInput).is_focused(), "{id}");
+        // A row scrolled out of view would leave this press to the window.
+        let at = h.get_by_label(id).rect().center();
+        for pressed in [true, false] {
+            h.event(Event::PointerMoved(at));
+            h.event(Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            h.run();
+        }
+        assert!(!menu::is_open(&h.ctx), "{id}");
+        assert_eq!(h.state().last().map(String::as_str), Some(id));
+    }
+}
+
+#[test]
 fn compact_help_keeps_search_and_empty_results_in_the_menu() {
     for style in [design::MenuStyle::Button, design::MenuStyle::Titlebar] {
         let theme =

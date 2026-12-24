@@ -2603,10 +2603,15 @@ fn show_level(
                     // Area size is cached between openings. Grow to this
                     // menu's measured, bounded frame even after a shorter
                     // catalogue, without forcing scrollbars past its edge.
-                    ui.set_min_size(vec2(width, max_height.min(layout.size.y)));
+                    ui.set_min_width(width);
                 }
                 if let Some((search, query)) = header {
                     search_header(ui, chrome, search, query, layout.size.x, entries.is_empty());
+                }
+                if max_width.is_some() {
+                    // Below the search field, which would take its height
+                    // out of the rows otherwise.
+                    ui.set_min_height(max_height.min(layout.size.y));
                 }
                 // At least the rows, up to the window: an egui area
                 // starts at the style's default area size (400 pt high),
