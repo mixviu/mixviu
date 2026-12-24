@@ -90,7 +90,7 @@ $state = {ready: false, windows: [], ws_count: 1, ws_current: 1, ws_names: [], t
   tray_dirty: false, tray_retrying: false, tray_delay: 0.25,
   notes_dirty: false, notes_retrying: false, notes_delay: 0.25, windows_dirty: true,
   windows_watch_dirty: true, windows_retrying: false, windows_delay: 0.25,
-  comp: $t.comp_state([], {}), comp_reads: 0, comp_log: []}
+  comp: $t.comp_state([], {}), comp_reads: 0, comp_log: [], comp_lost: 0}
 $first = read_settings()
 $state.tasks_scope = $first.scope ?? "all"
 if $first.scope == nil then eprint("panel: " .. $SETTINGS .. ": " .. $first.why .. "; using \"all\"") end
@@ -237,21 +237,27 @@ fn read_windows()
   end
   -- A change can arrive while the lists are on their way and be newer than
   -- they are. Those changes are logged and applied again on top; one that is
-  -- older than the lists is put right by its own later record.
-  $from = len($state.comp_log)
+  -- older than the lists is put right by its own later record. Changes lost
+  -- on the way are in no log, so lists asked for before the loss do not count.
   $state.comp_reads = $state.comp_reads + 1
   try
-    $out = $r.call($COMP, "comp.windows.list", {})
-    if not $out.ok or type($out.value) != "map" or type($out.value.windows) != "list" then return false end
-    $ws = read_workspaces()
-    if $ws == nil then return false end
-    $comp = $t.comp_state($out.value.windows, $ws)
-    for each $change in slice($state.comp_log, $from)
-      $comp = $t.comp_changed($comp, $change.path, $change.new).state
+    for each $pass in [1, 2]
+      $lost = $state.comp_lost
+      $from = len($state.comp_log)
+      $out = $r.call($COMP, "comp.windows.list", {})
+      if not $out.ok or type($out.value) != "map" or type($out.value.windows) != "list" then return false end
+      $ws = read_workspaces()
+      if $ws == nil then return false end
+      if $lost != $state.comp_lost then continue end
+      $comp = $t.comp_state($out.value.windows, $ws)
+      for each $change in slice($state.comp_log, $from)
+        $comp = $t.comp_changed($comp, $change.path, $change.new).state
+      end
+      $state.comp = $comp
+      show_comp()
+      return true
     end
-    $state.comp = $comp
-    show_comp()
-    return true
+    return false
   finally
     $state.comp_reads = $state.comp_reads - 1
     if $state.comp_reads == 0 then $state.comp_log = [] end
@@ -261,6 +267,13 @@ end
 fn show_comp()
   $state.windows = $t.normal_windows(values($state.comp.rows))
   apply_workspaces($state.comp.workspaces)
+end
+
+-- Changes were lost (a gap) or belong to an earlier compositor (a restart):
+-- the kept state and any lists still on their way are out of date.
+fn comp_lost()
+  $state.comp_lost = $state.comp_lost + 1
+  $state.windows_dirty = true
 end
 
 -- One comp.props.changed record. True when the panel has something to redraw.
@@ -688,6 +701,7 @@ fn services_changed($live)
   if contains($live, $APPS) then $state.icons = empty_icons() end
   if contains($live, $COMP) then
     $state.windows_watch_dirty = true
+    comp_lost()
     $state.windows_dirty = not fetch_windows()
   end
   if contains($live, "settingsd") and not contains($previous, "settingsd") then $state.clock = $r.read_clock($state.clock) end
@@ -1032,7 +1046,7 @@ on props.changed
     return
   end
   if gap($event) then
-    if $event.headers.topic == $COMP .. ".props.changed" then $state.windows_dirty = true end
+    if $event.headers.topic == $COMP .. ".props.changed" then comp_lost() end
     resync()
   else
     if $event.headers.topic == $COMP .. ".props.changed" and not comp_change($a) then return end
@@ -1047,7 +1061,7 @@ end
 -- gap needs work here.
 on workspace.changed
   if gap($event) then
-    $state.windows_dirty = true
+    comp_lost()
     resync()
   end
 end
