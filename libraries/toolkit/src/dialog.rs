@@ -157,14 +157,6 @@ struct Placement {
     at: Option<Pos2>,
     shown: bool,
     opened_at: Option<std::time::Instant>,
-    /// The height the body took when last drawn, to know if it must scroll.
-    body_height: f32,
-    /// Moved by its title, so it stays where it was put.
-    dragged: bool,
-    /// The body was in the scroll area when last drawn.
-    scrolled: bool,
-    /// The last pass had a size or a place that will not be shown.
-    remeasured: bool,
 }
 
 /// A modal dialog.
@@ -286,8 +278,7 @@ impl Dialog {
             .fade_in(!quick_entrance)
             .interactable(true);
         area = match place.at {
-            // The area would fit a size that was never shown into the window.
-            Some(at) => area.fixed_pos(at).constrain(!place.remeasured),
+            Some(at) => area.fixed_pos(at),
             None => area.anchor(
                 Align2::CENTER_CENTER,
                 Vec2::new(0.0, tokens.dialog_centre_drop as f32),
@@ -303,8 +294,6 @@ impl Dialog {
         let mut button_ids = Vec::new();
         let mut title_drag = Vec2::ZERO;
         let mut close_clicked = false;
-        let mut remeasure = false;
-        let mut excess = 0.0;
         // Measure the short entrance in wall time. After a slow frame or a
         // pause between paints, the next frame draws at the current opacity.
         let duration =
@@ -361,12 +350,6 @@ impl Dialog {
                 let vertical = title_height + region_gap + footer + f32::from(pad);
                 let body_max =
                     (ctx.content_rect().size() - egui::vec2(32.0, vertical + 32.0)).max(Vec2::ZERO);
-                // A body with more than its room scrolls, so the buttons stay in
-                // the window. The first pass only finds the size to centre by, so
-                // it is bounded too. A point of slack allows for rounding.
-                let too_tall = |height: f32| height > body_max.y + 1.0;
-                let scrolls = compact || !place.shown || too_tall(place.body_height);
-                let mut body_height = 0.0;
                 let body = |ui: &mut Ui| {
                     let mut font = egui::TextStyle::Body.resolve(ui.style());
                     font.size = design::family::style::DIALOG_BODY_SIZE * scale.text_scale as f32;
@@ -374,51 +357,31 @@ impl Dialog {
                         .text_styles
                         .insert(egui::TextStyle::Body, font);
                     ui.spacing_mut().item_spacing.y = tokens.space_sm as f32;
-                    // One id in and out of the scroll area, so a field keeps the
-                    // keyboard when the body starts or stops scrolling.
-                    let content = |ui: &mut Ui| {
-                        let shown = ui.scope_builder(
-                            egui::UiBuilder::new().scope_id(id.with("body")),
-                            |ui| {
-                                // The same room in and out of the scroll area, or a
-                                // body that fills its room would go in and out for ever.
-                                ui.set_max_height(ui.available_height().min(body_max.y));
-                                body(ui, &mut choices)
-                            },
-                        );
-                        body_height = shown.response.rect.height();
-                        shown.inner
-                    };
-                    if !scrolls {
-                        return content(ui);
+                    // A resizable body is given its size, which leaves room for
+                    // the buttons. Any other scrolls when it outgrows the window.
+                    if resize.is_some() && !compact {
+                        return body(ui, &mut choices);
                     }
-                    // The bar sits at the edge of the dialog, not of a short line.
-                    // The dialog may have been shorter when last drawn, so ask for
-                    // the whole room; a resized body keeps to its own size.
-                    let (min_width, room) = if compact || resize.is_some() {
-                        (0.0, 0.0)
-                    } else {
-                        let bar = ui.spacing().scroll.allocated_width();
-                        (width.min - bar, body_max.y)
-                    };
-                    let fill = if resize.is_some() && !compact {
-                        ui.available_height().min(body_max.y)
-                    } else {
-                        body_max.y
-                    };
                     egui::ScrollArea::new([compact, true])
                         .id_salt(id.with("scrolled-body"))
                         .max_height(body_max.y)
-                        .min_scrolled_height(room)
+                        // The dialog may have been shorter when last drawn.
+                        .min_scrolled_height(if compact { 0.0 } else { body_max.y })
                         .min_scrolled_width(0.0)
                         .auto_shrink(resize.is_none())
                         .show(ui, |ui| {
-                            ui.set_max_height(fill);
                             if compact {
-                                ui.set_max_width(body_max.x);
+                                ui.set_max_size(body_max);
+                            } else {
+                                // The bar sits at the edge of the dialog, not of a
+                                // short line, and a focus ring keeps its top edge.
+                                ui.set_min_width(
+                                    width.min - ui.spacing().scroll.allocated_width(),
+                                );
+                                let clip = ui.clip_rect().expand2(egui::vec2(0.0, 3.0));
+                                ui.set_clip_rect(clip);
                             }
-                            ui.set_min_width(min_width);
-                            content(ui)
+                            body(ui, &mut choices)
                         })
                         .inner
                 };
@@ -438,15 +401,6 @@ impl Dialog {
                     }
                     None => body(ui),
                 };
-                place.body_height = body_height;
-                // The body has just outgrown its room, or fits again, because
-                // it or the window changed.
-                let stays = scrolls == too_tall(body_height);
-                remeasure = !compact && place.shown && !(stays && scrolls == place.scrolled);
-                if remeasure && !scrolls && !stays {
-                    excess = body_height - body_max.y;
-                }
-                place.scrolled = scrolls;
                 if !choices.is_empty() {
                     ui.add_space(region_gap - ui.spacing().item_spacing.y);
                     chosen = button_row(ui, &choices, os, &mut buttons, &mut button_ids);
@@ -459,23 +413,10 @@ impl Dialog {
                 inner
             });
         let rect = modal.response.rect;
-        if remeasure {
-            // This size or place is wrong, so draw again before anyone sees it.
-            ctx.request_discard("the dialog body starts or stops scrolling");
-        }
-        place.remeasured = remeasure;
-        place.dragged |= title_drag != Vec2::ZERO;
         if place.shown || place.at.is_some() {
             let screen = ctx.content_rect();
-            // The size the next pass will have.
-            let size = rect.size() - egui::vec2(0.0, excess);
-            let at = if remeasure && !place.dragged {
-                screen.center() - size / 2.0
-                    + egui::vec2(0.0, tokens.dialog_centre_drop as f32)
-            } else {
-                place.at.unwrap_or(rect.min) + title_drag
-            };
-            let max = (screen.max - size).max(screen.min);
+            let at = place.at.unwrap_or(rect.min) + title_drag;
+            let max = (screen.max - rect.size()).max(screen.min);
             place.at = Some(at.clamp(screen.min, max));
         }
         place.shown = true;
@@ -759,9 +700,7 @@ mod tests {
         Lines(usize),
         /// 60 lines in a scroll area of its own, as a scene dialog has.
         OwnScroll,
-        /// A resizable dialog of this height that fills its room.
-        Fills(f32),
-        /// 60 lines in a resizable dialog twice the size of the window.
+        /// A resizable dialog twice the size of the window, filled.
         Resizable,
     }
 
@@ -771,7 +710,6 @@ mod tests {
         /// The last line, and the part of the window the body shows.
         last: egui::Rect,
         clip: egui::Rect,
-        room: f32,
     }
 
     fn window(height: f32) -> egui::Rect {
@@ -788,22 +726,15 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                let (mut field, mut room) = (Id::NULL, 0.0);
+                let mut field = Id::NULL;
                 let (mut last, mut clip) = (egui::Rect::NOTHING, egui::Rect::NOTHING);
                 let mut dialog =
                     Dialog::new(Id::unique("tall-body"), "Replace files").buttons(choices());
-                match body {
-                    Body::Fills(height) => {
-                        dialog = dialog.resizable(egui::vec2(500.0, height), Vec2::splat(100.0));
-                    }
-                    Body::Resizable => {
-                        dialog = dialog.resizable(screen.size() * 2.0, Vec2::splat(100.0));
-                    }
-                    _ => {}
+                if body == Body::Resizable {
+                    dialog = dialog.resizable(screen.size() * 2.0, Vec2::splat(100.0));
                 }
                 let dialog = dialog.show(ui.ctx(), |ui| {
                     clip = ui.clip_rect();
-                    room = ui.available_height();
                     let mut lines = |ui: &mut Ui, count: usize| {
                         field = ui.text_edit_singleline(&mut String::new()).id;
                         for line in 1..count {
@@ -813,13 +744,12 @@ mod tests {
                     };
                     match body {
                         Body::Lines(count) => lines(ui, count),
-                        Body::Resizable => lines(ui, 60),
                         Body::OwnScroll => {
                             egui::ScrollArea::vertical()
                                 .max_height(screen.height() * 0.9)
                                 .show(ui, |ui| lines(ui, 60));
                         }
-                        Body::Fills(_) => {
+                        Body::Resizable => {
                             ui.allocate_space(ui.available_size());
                         }
                     }
@@ -829,7 +759,6 @@ mod tests {
                     field,
                     last,
                     clip,
-                    room,
                 });
             },
         )
@@ -909,20 +838,22 @@ mod tests {
     }
 
     #[test]
-    fn a_body_that_grows_keeps_the_buttons_the_keyboard_and_the_middle() {
+    fn a_body_that_grows_keeps_the_buttons_and_the_keyboard() {
         let ctx = Context::default();
         for _ in 0..3 {
             tall_dialog(&ctx, 720.0, Body::Lines(3), vec![]);
         }
         let short = tall_dialog(&ctx, 720.0, Body::Lines(3), vec![]);
         ctx.memory_mut(|m| m.request_focus(short.field));
-        for (lines, height) in [(3, 0.0..300.0), (60, 600.0..720.0), (3, 0.0..300.0)] {
-            for frame in 0..4 {
+        for (lines, height) in [(60, 600.0..720.0), (3, 0.0..300.0)] {
+            // As ever, the dialog is moved into the window one frame later.
+            tall_dialog(&ctx, 720.0, Body::Lines(lines), vec![]);
+            for frame in 1..4 {
                 let tall = tall_dialog(&ctx, 720.0, Body::Lines(lines), vec![]);
                 let when = format!("{lines} lines, frame {frame}");
-                assert_placed(&tall, 720.0, &when);
-                let now = tall.dialog.rect.height();
-                assert!(height.contains(&now), "{when}: {now} high");
+                let rect = tall.dialog.rect;
+                assert!(window(720.0).contains_rect(rect), "{when}: {rect:?}");
+                assert!(height.contains(&rect.height()), "{when}: {rect:?}");
                 assert_eq!(tall.field, short.field, "{when}: the field changed its id");
                 let focused = ctx.memory(|m| m.focused());
                 assert_eq!(focused, Some(short.field), "{when}: the keyboard");
@@ -931,66 +862,22 @@ mod tests {
     }
 
     #[test]
-    fn a_dialog_that_was_moved_stays_put_when_its_body_grows() {
-        let ctx = Context::default();
-        for _ in 0..3 {
-            tall_dialog(&ctx, 720.0, Body::Lines(3), vec![]);
-        }
-        let short = tall_dialog(&ctx, 720.0, Body::Lines(3), vec![]).dialog.rect;
-        let grab = short.left_top() + egui::vec2(60.0, 10.0);
-        let button = |pos, pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
-        let to = grab + egui::vec2(-300.0, 0.0);
-        for events in [
-            vec![egui::Event::PointerMoved(grab)],
-            vec![button(grab, true)],
-            vec![egui::Event::PointerMoved(to)],
-            vec![button(to, false)],
-        ] {
-            tall_dialog(&ctx, 720.0, Body::Lines(3), events);
-        }
-        let moved = tall_dialog(&ctx, 720.0, Body::Lines(3), vec![]).dialog.rect;
-        assert!((moved.left() - (short.left() - 300.0)).abs() < 2.0, "{moved:?}");
-        for _ in 0..3 {
-            let grown = tall_dialog(&ctx, 720.0, Body::Lines(60), vec![]).dialog;
-            assert!((grown.rect.left() - moved.left()).abs() < 2.0, "{:?}", grown.rect);
-            assert!(window(720.0).contains_rect(grown.rect), "{:?}", grown.rect);
-        }
-    }
-
-    #[test]
     fn a_window_that_changes_height_never_loses_the_buttons() {
         for body in [Body::Lines(60), Body::OwnScroll] {
             let ctx = Context::default();
-            for height in [500.0, 1080.0, 720.0] {
-                let mut tall = tall_dialog(&ctx, height, body, vec![]);
+            for (height, least) in [(500.0, 400.0), (1080.0, 740.0), (720.0, 640.0)] {
                 for _ in 0..3 {
-                    tall = tall_dialog(&ctx, height, body, vec![]);
+                    tall_dialog(&ctx, height, body, vec![]);
                 }
-                let settled = tall.dialog.rect;
-                assert_placed(&tall, height, &format!("window {height}"));
+                let settled = tall_dialog(&ctx, height, body, vec![]).dialog.rect;
+                assert!(window(height).contains_rect(settled), "{height}: {settled:?}");
+                assert!(settled.height() > least, "{height}: {settled:?}");
                 for _ in 0..3 {
-                    tall = tall_dialog(&ctx, height, body, vec![]);
-                    assert!(window(height).contains_rect(tall.dialog.rect), "{height}");
-                    assert_eq!(tall.dialog.rect, settled, "{height}: it moved");
+                    let rect = tall_dialog(&ctx, height, body, vec![]).dialog.rect;
+                    assert_eq!(rect, settled, "{height}: it moved");
                 }
             }
         }
-    }
-
-    #[test]
-    fn a_resizable_body_that_fits_gets_its_own_size_from_the_first_pass() {
-        let ctx = Context::default();
-        let first = tall_dialog(&ctx, 1080.0, Body::Fills(500.0), vec![]).room;
-        for _ in 0..3 {
-            let tall = tall_dialog(&ctx, 1080.0, Body::Fills(500.0), vec![]);
-            assert_eq!(tall.room, first);
-        }
-        assert!((first - 500.0).abs() < 1.0, "{first}");
     }
 
     #[test]
