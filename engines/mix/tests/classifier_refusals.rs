@@ -111,6 +111,105 @@ fn a_bareword_assignment_suggests_the_sigil() {
 }
 
 #[test]
+fn a_bash_assignment_before_a_command_suggests_the_sigil() {
+    let (code, out, err) = run(&["-c", "echo first; zqx=5; echo $zqx"]);
+    assert_eq!(code, 1, "stderr={err}");
+    assert!(out.is_empty(), "nothing may run: {out}");
+    assert!(
+        err.contains("`zqx=5` is bash, not Mix — write `$zqx = 5`"),
+        "{err}"
+    );
+    let (code, out, err) = run(&["-c", "zqx=5; echo $zqx"]);
+    assert_eq!((code, out.as_str()), (1, ""), "stderr={err}");
+    assert!(err.contains("write `$zqx = 5`"), "{err}");
+    let (code, _, err) = run(&["-c", "echo first\nzqx=world\necho $zqx"]);
+    assert_eq!(code, 1, "stderr={err}");
+    assert!(err.contains("line 2: `zqx=world`"), "{err}");
+    // The form it names runs, and gives the value bash would.
+    for (value, expected) in [
+        ("5", "5"),
+        ("a-b", "a-b"),
+        ("'a b'", "a b"),
+        ("\"a b\"", "a b"),
+        ("\"~/a\"", "~/a"),
+        ("\"~\"", "~"),
+        ("'~/a'", "~/a"),
+        ("$(echo a b)", "a b"),
+        ("$(echo hi | tr i o)", "ho"),
+        ("", ""),
+    ] {
+        // A command first: a line that opens with a quoted assignment is
+        // read as Mix, and the parser gives its own hint.
+        let (_, _, err) = run(&["-c", &format!("echo first; zqx={value}")]);
+        let form = err
+            .split("write `")
+            .nth(1)
+            .and_then(|s| s.split('`').next());
+        let program = format!("{}\nprint($zqx)", form.expect(&err));
+        let (code, out, err) = run(&["-c", &program]);
+        assert_eq!(
+            (code, out),
+            (0, format!("{expected}\n")),
+            "{program}: {err}"
+        );
+    }
+    // An environment prefix with a program stays a command.
+    let (code, out, err) = run(&["-c", "ZQX=5 printenv ZQX; echo done"]);
+    assert_eq!((code, out.as_str()), (0, "5\ndone\n"), "stderr={err}");
+}
+
+#[test]
+fn bash_case_and_tests_name_the_mix_form_in_a_file_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("probe.mix");
+    for (source, hint) in [
+        (
+            "case $x in\n a) echo one ;;\nesac",
+            "bash `case`? Write `select $x when",
+        ),
+        (
+            "case foo in a) echo a;; esac",
+            "bash `case`? Write `select $x when",
+        ),
+        ("[[ -z \"a\" ]] && print(1)", "a bash test?"),
+        ("if [ -n \"a\" ] then print(1) end", "a bash test?"),
+        ("if [  -n \"a\" ] then print(1) end", "a bash test?"),
+        ("if [ $x = 1 ] then print(1) end", "a bash test?"),
+        ("if [ \"$x\" = \"a\" ] then print(1) end", "a bash test?"),
+        ("if [ $x -eq 1 ] then print(1) end", "a bash test?"),
+        ("if [ $x -ne 1 ] then print(1) end", "a bash test?"),
+        ("if [ $x -lt 5 ] then print(1) end", "a bash test?"),
+        ("if [ a -nt b ] then print(1) end", "a bash test?"),
+        ("if [\t-n \"a\" ] then print(1) end", "a bash test?"),
+    ] {
+        std::fs::write(&path, source).unwrap();
+        for args in [vec!["-c", source], vec![path.to_str().unwrap()]] {
+            let (code, out, err) = run(&args);
+            assert_ne!(code, 0, "{source}: {err}");
+            assert!(out.is_empty(), "{source}: {out}");
+            assert!(err.contains(hint), "{source}: {err}");
+            assert!(err.contains("mix man from-bash"), "{source}: {err}");
+        }
+    }
+    // Other words and lists keep their own message.
+    std::fs::write(&path, "zqxcase $x").unwrap();
+    let (_, _, err) = run(&[path.to_str().unwrap()]);
+    assert!(err.contains("shell-style arguments?"), "{err}");
+    assert!(!err.contains("bash `case`"), "{err}");
+    for source in [
+        "$x = [1 2]",
+        "$x = [ -1 2 ]",
+        "$x = [ 1 - 2 3 ]",
+        "$x = [ \"a = b\" 1 ]",
+        "$x = [[ 1 2 ], [ 3, 4 ]]",
+    ] {
+        let (_, _, err) = run(&["-c", source]);
+        assert!(err.contains("expected RBracket"), "{source}: {err}");
+        assert!(!err.contains("bash test"), "{source}: {err}");
+    }
+}
+
+#[test]
 fn a_keyword_refusal_names_its_line() {
     let (code, out, err) = run(&["-c", "echo a\nfor x in 1; do echo hi; done"]);
     assert_eq!(code, 2, "stderr={err}");

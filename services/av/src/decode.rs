@@ -1,7 +1,7 @@
 use crate::audio_file::{self, Samples};
 use md5::{Digest, Md5};
 use media_audio::pending::Pending;
-use media_opus::{Channels, Decoder as _, OpusDecoder};
+use media_opus::{Decoder as _, OpusDecoder};
 use media_webm::Demuxer;
 use serde_json::json;
 use std::{
@@ -924,19 +924,11 @@ fn audio(d: &Demuxer<'_>, output: &mut File, budget: &mut OutputBudget) -> Resul
         .iter()
         .find(|t| t.codec == "A_OPUS")
         .ok_or("no Opus track")?;
-    let h = t.codec_private;
-    if h.len() != 19 || &h[..8] != b"OpusHead" || h[8] > 15 || h[18] != 0 {
-        return Err("unsupported OpusHead".into());
-    }
-    let channels = match h[9] {
-        1 => Channels::Mono,
-        2 => Channels::Stereo,
-        _ => return Err("unsupported Opus channels".into()),
-    };
-    let n = channels.count();
-    let mut skip = usize::from(u16::from_le_bytes([h[10], h[11]]));
-    let gain = 10f32.powf(i16::from_le_bytes([h[16], h[17]]) as f32 / (256.0 * 20.0));
-    let mut decoder = OpusDecoder::new(channels)?;
+    let head = audio_file::OpusInfo::parse(t.codec_private)?;
+    let n = head.channels.count();
+    let mut skip = usize::from(head.pre_skip);
+    let gain = head.gain;
+    let mut decoder = OpusDecoder::new(head.channels)?;
     let spec = hound::WavSpec {
         channels: n as u16,
         sample_rate: 48_000,
@@ -1041,7 +1033,7 @@ pub fn visit_video(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use media_opus::{Encoder as _, OpusEncoder};
+    use media_opus::{Channels, Encoder as _, OpusEncoder};
     use std::{io::Cursor, process::Command};
 
     fn timing_packets(timestamps: &[i64], duration: Option<u64>) -> Vec<media_webm::Packet<'_>> {

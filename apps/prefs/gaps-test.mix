@@ -16,7 +16,7 @@ for $case in [{density:"compact",window:"0",panel:"Off"},{density:"comfortable",
     if $browser.kind!="choice" or not deep_eq(map($browser.choices,fn($c)=$c.value),$entry.values) then raise("GAPS","Gap options lost") end
     if $browser.choices[0].label!="Auto ("..$entry.auto..")" or $browser.value!=nil then raise("GAPS","Auto must show the effective value") end
     for $value in $entry.values
-      $write=$core.admitted($s,$entry.key,$value)
+      $write=$core.admitted($s,$entry.key,$value,"appearance")
       $keys=if $entry.id=="panel_gaps" then ["shell.panels.bottom.gap","shell.panels.left.gap","shell.panels.right.gap"] else [$entry.key] end
       if $value==nil then
         if not deep_eq($write.reset,$keys) or len(keys($write.changes))!=0 then raise("GAPS","Reset must return all row keys to Auto") end
@@ -31,6 +31,15 @@ for $case in [{density:"compact",window:"0",panel:"Off"},{density:"comfortable",
     end
   end
 end
+-- prefs.reset and the setting list name no page: one key, with the Look row in view.
+$s.nav.page="appearance"
+$s.values={"shell.panels.bottom.gap":true,"shell.panels.left.gap":true,"shell.panels.right.gap":true}
+for $value in [nil,false]
+  $one=$core.admitted($s,"shell.panels.bottom.gap",$value)
+  if not deep_eq(concat($one.reset,keys($one.changes)),["shell.panels.bottom.gap"]) then raise("GAPS","A key set without a page must be one key") end
+end
+-- prefs.set works the first control for the key: the Look row, though the Dock page has one too.
+if $pages.control_for($s,"shell.panels.bottom.gap").page.id!="appearance" then raise("GAPS","prefs.set must work the Look row") end
 -- An authored value keeps Auto's label tied to density; queued density updates
 -- change it immediately, without an app restart or a second table in Mix.
 $s.values={"appearance.density":"compact","window.gaps":12,"shell.panels.bottom.gap":true}
@@ -45,4 +54,29 @@ $s.queue_changes={"appearance.density":"spacious"}
 if $pages.described_choices($s,"window.gaps")[0].label!="Auto (8)" then raise("GAPS","Auto label ignored queued density") end
 $s.queue_changes={"appearance.density":nil}
 if $pages.described_choices($s,"window.gaps")[0].label!="Auto (0)" then raise("GAPS","Reset density must restore comfortable") end
-print("prefs gaps: rows, density Auto labels, explicit writes and grouped resets pass")
+-- The Dock page has a plain switch, and a click sends the opposite of what it
+-- shows. Auto must show what it comes to; the row on the Bus still says nil.
+fn dock_row($s)
+  $p=$pages.page_view($s,"dock")
+  for $sec in $p.sections
+    for $r in $sec.rows if $r.id=="gap" then return {page:$p,row:$r} end end
+  end
+  raise("GAPS","Missing Dock gap row")
+end
+fn dock_gap($s)
+  $found=dock_row($s)
+  return $pages.browser_row($s,$found.page,$found.row)
+end
+$s.queue_changes={};$s.nav.page="dock"
+for $case in [{density:"comfortable",auto:false},{density:"spacious",auto:true}]
+  $s.values={"appearance.density":$case.density}
+  if dock_gap($s).kind!="toggle" or not deep_eq(dock_gap($s).value,$case.auto) then raise("GAPS","The Dock switch must show what Auto comes to at "..$case.density) end
+  if dock_row($s).row.value!=nil then raise("GAPS","The reported row must say Auto") end
+  for $stored in [true,false]
+    $s.values["shell.panels.bottom.gap"]=$stored
+    if not deep_eq(dock_gap($s).value,$stored) then raise("GAPS","The Dock switch must show a stored choice") end
+  end
+end
+$s.values={};$s.queue_changes={"appearance.density":"spacious"}
+if not deep_eq(dock_gap($s).value,true) then raise("GAPS","The Dock switch ignored a queued density") end
+print("prefs gaps: rows, density Auto labels, explicit writes, grouped resets and the Dock switch pass")

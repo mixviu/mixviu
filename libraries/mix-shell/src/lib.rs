@@ -240,12 +240,31 @@ fn trailing_flag_args(
     })
 }
 
-fn warn_trailing_flag_args(script_args: &[String], version_flag_script: bool) {
-    for a in trailing_flag_args(script_args, version_flag_script) {
-        eprintln!(
-            "mix: warning: '{a}' after the source is a script argument, not a flag — \
-             mix flags go BEFORE the script/-c source"
-        );
+/// The warning for each mix flag in `script_args`. `--help` and `-h` draw none
+/// when the script handles them, and another text when it seems not to.
+fn trailing_flag_warnings(script_args: &[String], source: &str) -> Vec<String> {
+    let opted_out = mix::parse_script_header(source).version_flag_script;
+    trailing_flag_args(script_args, opted_out)
+        .filter_map(|a| {
+            if !matches!(a, "--help" | "-h") {
+                return Some(format!(
+                    "'{a}' after the source is a script argument, not a flag — \
+                     mix flags go BEFORE the script/-c source"
+                ));
+            }
+            (!mix::script_answers_help(source, a)).then(|| {
+                format!(
+                    "'{a}' goes to the script, which does not seem to handle it \
+                     and runs as normal; for mix's help, run `mix --help`"
+                )
+            })
+        })
+        .collect()
+}
+
+fn warn_trailing_flag_args(script_args: &[String], source: &str) {
+    for warning in trailing_flag_warnings(script_args, source) {
+        eprintln!("mix: warning: {warning}");
     }
 }
 
@@ -2744,10 +2763,7 @@ fn real_main() -> i32 {
                 }
                 let code = &args[i];
                 let script_args: Vec<String> = args[i + 1..].to_vec();
-                warn_trailing_flag_args(
-                    &script_args,
-                    mix::parse_script_header(code).version_flag_script,
-                );
+                warn_trailing_flag_args(&script_args, code);
                 if let Some(exit) = exec_lint_gate(code, no_lint, agent_mode) {
                     return exit;
                 }
@@ -2911,10 +2927,7 @@ fn real_main() -> i32 {
                     return 1;
                 };
                 let script_args: Vec<String> = args[i + 1..].to_vec();
-                warn_trailing_flag_args(
-                    &script_args,
-                    mix::parse_script_header(&source).version_flag_script,
-                );
+                warn_trailing_flag_args(&script_args, &source);
                 if let Some(exit) = exec_lint_gate(&source, no_lint, agent_mode) {
                     return exit;
                 }
@@ -3011,10 +3024,7 @@ fn real_main() -> i32 {
                     return code;
                 }
                 let script_args: Vec<String> = args[i + 1..].to_vec();
-                warn_trailing_flag_args(
-                    &script_args,
-                    mix::parse_script_header(&source).version_flag_script,
-                );
+                warn_trailing_flag_args(&script_args, &source);
                 return run_source(
                     &source,
                     Some(filename),
@@ -3049,7 +3059,33 @@ mod reserved_command_tests {
 
 #[cfg(test)]
 mod trailing_flag_tests {
-    use super::{KNOWN_MIX_FLAGS, trailing_flag_args};
+    use super::{KNOWN_MIX_FLAGS, trailing_flag_args, trailing_flag_warnings};
+
+    #[test]
+    fn a_script_with_help_of_its_own_draws_no_help_warning() {
+        let warnings = |source: &str, args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            trailing_flag_warnings(&args, source)
+        };
+        let spec = r#"$g = getopt(args(), {help: {short: "h"}})"#;
+        assert!(warnings(spec, &["--help", "-h"]).is_empty());
+        // Any other mix flag still draws its warning there.
+        let strict = warnings(spec, &["--help", "--strict-arity"]);
+        assert_eq!(strict.len(), 1, "{strict:?}");
+        assert!(strict[0].starts_with("'--strict-arity' after the source is a script argument"));
+        // The flag in a usage text only.
+        for flag in ["--help", "-h"] {
+            let none = warnings(r#"print("usage: tool [--help | -h]")"#, &[flag]);
+            assert_eq!(none.len(), 1, "{none:?}");
+            assert!(none[0].starts_with(&format!("'{flag}' goes to the script")));
+            assert!(none[0].contains("does not seem to handle it"), "{none:?}");
+            assert!(none[0].contains("`mix --help`"), "{none:?}");
+        }
+        // Each flag by itself: this script knows no `-h`.
+        let long = "$g = getopt(args(), {help: {}})";
+        assert!(warnings(long, &["--help"]).is_empty());
+        assert_eq!(warnings(long, &["-h"]).len(), 1);
+    }
 
     #[test]
     fn script_version_flag_opt_out_only_suppresses_version_flags() {

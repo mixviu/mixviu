@@ -233,7 +233,14 @@ pub fn parse_command_list(
     // callers passing `NoVars`, or single-shot uses — execution paths with a
     // live resolver must use `split_command_list` + `execute_command_list_outcome`
     // so a `$(...)` in a short-circuited branch never runs.
-    split_command_list(line)?
+    let items = split_command_list(line)?;
+    if let Some(refusal) = items
+        .iter()
+        .find_map(|(_, piece)| refuse_bare_assignment(Some(line), piece))
+    {
+        return Err(refusal);
+    }
+    items
         .into_iter()
         .map(|(conn, part)| Ok((conn, parse_pipeline(part, vars)?)))
         .collect()
@@ -601,6 +608,9 @@ pub fn refuse_bash_keywords_in(
                 at(piece)
             ));
         }
+        if let Some(refusal) = refuse_bare_assignment(source, piece) {
+            return Err(refusal);
+        }
     }
     for (_, piece) in items {
         // A literal `$?` is bash's last-status — Mix has `$rc` and
@@ -705,6 +715,90 @@ fn foreign_assignment(piece: &str) -> Option<String> {
         return None;
     }
     Some(format!("${name} = {}", value.join(" ")))
+}
+
+/// The refusal of a [`bare_assignment`]. Without it the piece is an environment
+/// prefix with nothing to run, and the error speaks of an empty command.
+fn refuse_bare_assignment(source: Option<&str>, piece: &str) -> Option<String> {
+    let mix_form = bare_assignment(piece)?;
+    Some(format!(
+        "{}`{piece}` is bash, not Mix — write `{mix_form}` (a variable carries the `$` sigil). \
+         The whole command list was refused.",
+        line_prefix(source, piece)
+    ))
+}
+
+/// The bash assignment `name=value` with no program after it, as its Mix form.
+/// `None` for more than one word. A value that Mix would read differently is
+/// shown as `…`.
+fn bare_assignment(piece: &str) -> Option<String> {
+    let (name, value) = piece.trim().split_once('=')?;
+    let ident = |s: &str| {
+        s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    if !ident(name) || value.starts_with('=') || !is_one_shell_word(value) {
+        return None;
+    }
+    let digits = !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+    let quoted = |q: char| {
+        value.len() > 1
+            && value.starts_with(q)
+            && value.ends_with(q)
+            && !value[1..value.len() - 1].contains([q, '$', '`', '\\'])
+    };
+    let plain = |c: char| c.is_alphanumeric() || "_-./:,+@%~".contains(c);
+    // Mix expands `~` and `~/…` as bash does, but not `~user` or `a:~/b`.
+    let other_home =
+        value.contains(":~") || value.starts_with('~') && value != "~" && !value.starts_with("~/");
+    // Mix expands `~` inside double quotes too, where bash keeps it.
+    let quoted_home = value == "\"~\"" || value.starts_with("\"~/");
+    let value = if quoted('"') && quoted_home {
+        match &value[1..value.len() - 1] {
+            inner if inner.contains('\'') => "…".to_string(),
+            inner => format!("'{inner}'"),
+        }
+    } else if quoted('"')
+        || quoted('\'')
+        || digits && (value.len() == 1 || !value.starts_with('0'))
+        // Bash fills `$_` itself.
+        || value != "$_" && value.strip_prefix('$').is_some_and(ident)
+        // The command inside does not see Mix variables.
+        || value.starts_with("$(") && value.ends_with(')') && !value[2..].contains(['$', '(', '`', '\\'])
+    {
+        value.to_string()
+    } else if value == "$?" {
+        "$rc".to_string()
+    } else if value.chars().all(plain) && !other_home {
+        format!("\"{value}\"")
+    } else {
+        "…".to_string()
+    };
+    Some(format!("${name} = {value}"))
+}
+
+/// Whether `text` is at most one shell word: no space, pipe, `&` or redirect
+/// outside quotes and `(…)`, and every quote and bracket paired.
+fn is_one_shell_word(text: &str) -> bool {
+    let mut quote = None;
+    let mut depth = 0usize;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (None | Some('"'), '\\') => {
+                chars.next();
+            }
+            (Some(q), _) if q == c => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'' | '`') => quote = Some(c),
+            (None, '(') => depth += 1,
+            (None, ')' | '|' | '&' | '<' | '>') if depth == 0 => return false,
+            (None, ')') => depth -= 1,
+            (None, _) if depth == 0 && c.is_whitespace() => return false,
+            _ => {}
+        }
+    }
+    quote.is_none() && depth == 0
 }
 
 pub fn execute_command_list_with_policy(
@@ -2429,6 +2523,56 @@ mod refusal_tests {
         assert_eq!(foreign_assignment("i=1"), None);
         assert_eq!(foreign_assignment("let"), None);
         assert_eq!(foreign_assignment("1x = 2"), None);
+    }
+
+    #[test]
+    fn a_bare_bash_assignment_gets_its_mix_form() {
+        for (piece, form) in [
+            ("x=5", "$x = 5"),
+            ("NAME=world", "$NAME = \"world\""),
+            ("dir=~/src", "$dir = \"~/src\""),
+            ("s=\"a b\"", "$s = \"a b\""),
+            ("s='a b'", "$s = 'a b'"),
+            ("d=$(git log | head -1)", "$d = $(git log | head -1)"),
+            ("y=$x", "$y = $x"),
+            ("x=", "$x = \"\""),
+            // Mix would read these another way, or not at all.
+            ("m=0755", "$m = \"0755\""),
+            ("d=~", "$d = \"~\""),
+            ("d=~sam/src", "$d = …"),
+            ("p=/bin:~/bin", "$p = …"),
+            ("s=\"hi $x\"", "$s = …"),
+            ("n=$((1 + 2))", "$n = …"),
+            ("v=${1:-x}", "$v = …"),
+            ("d=$(pwd)/src", "$d = …"),
+            ("d=$(echo $x)", "$d = …"),
+            ("d=$(a)$(b)", "$d = …"),
+            ("d=$(a (b) c)", "$d = …"),
+            ("d=$(echo `x`)", "$d = …"),
+            ("d=$(echo a\\ b)", "$d = …"),
+            ("r=$?", "$r = $rc"),
+            ("d=\"~/src\"", "$d = '~/src'"),
+            ("d=\"~\"", "$d = '~'"),
+            ("d='~/src'", "$d = '~/src'"),
+            ("d=\"~/it's\"", "$d = …"),
+            ("y=$_", "$y = …"),
+        ] {
+            assert_eq!(bare_assignment(piece).as_deref(), Some(form), "{piece}");
+        }
+        for piece in [
+            "X=1 make",
+            "X=1 Y=2",
+            "x=1 > f",
+            "x=1|cat",
+            "x=$(pwd))",
+            "x==5",
+            "x=$(pwd",
+            "make X=1",
+            "--x=1",
+            "echo",
+        ] {
+            assert_eq!(bare_assignment(piece), None, "{piece}");
+        }
     }
 
     #[test]

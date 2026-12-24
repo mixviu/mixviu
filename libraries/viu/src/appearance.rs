@@ -281,6 +281,11 @@ pub fn session_base(
     } else {
         &snapshot["state"]["values"]
     };
+    // The first snapshot, before the session worker has published anything:
+    // the theme file is the whole base, and a local choice applies over it.
+    if !raw.is_object() {
+        return Ok((file.clone(), last_ui.clone()));
+    }
     let values: settings::registry::Values =
         serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
     let look = settings::view::Look::of(&values);

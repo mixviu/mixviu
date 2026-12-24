@@ -151,3 +151,87 @@ fn amp_scene_envelope_lints_as_strict_data() {
     assert!(!stdout.contains("MIX-E1003"), "stdout:\n{stdout}");
     assert!(out.stderr.is_empty());
 }
+
+/// A script that writes a scene or a manual page holds the fence in a string.
+/// Lint used to check the text inside the fence and nothing else.
+#[test]
+fn a_script_that_holds_a_mix_fence_is_linted_as_a_script() {
+    let dir = TempDir::new();
+    let script = "$page = \"```mix\nroot: {}\n```\n\"\nprint(len())\n";
+    for (name, header) in [
+        ("plain.mix", ""),
+        // A comment line of dashes is not front matter.
+        ("divider.mix", "---\n-- about this script\n"),
+    ] {
+        let path = dir.write(name, &format!("{header}{script}"));
+        let out = lint(&path);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(1), "{name}:\n{stdout}");
+        assert!(stdout.contains("MIX-E1201"), "{name}:\n{stdout}");
+    }
+    // A whole scene in a string, under a dashed comment line. Its first
+    // "front matter" is Mix code, not headers.
+    let path = dir.write(
+        "writer.mix",
+        "---\n-- writes the panel scene\n$page = \"\n---\nname: panel\n---\n```mix\nroot: {}\n```\"\nprint(len())\n",
+    );
+    let out = lint(&path);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "stdout:\n{stdout}");
+    assert!(stdout.contains("MIX-E1201"), "stdout:\n{stdout}");
+}
+
+/// The same writer with its closing quote forgotten: the script does not lex,
+/// and that is what lint has to say about it.
+#[test]
+fn a_broken_script_that_holds_a_scene_is_not_passed_as_one() {
+    let dir = TempDir::new();
+    let scene = "---\nname: panel\n---\n```mix\nroot: {}\n```\n";
+    for (name, source) in [
+        (
+            "unclosed.mix",
+            format!("---\n-- writes the panel scene\n$page = \"\n{scene}print(len())\n"),
+        ),
+        // A `key: value` pair in a comment is not a header.
+        (
+            "comment.mix",
+            format!("---\n--note: writes a scene\n---\n$page = \"\n{scene}print(len())\n"),
+        ),
+        // Nor is one in the text a statement prints.
+        (
+            "statement.mix",
+            format!("---\nprint(\"note: writing\")\n---\n$page = \"\n{scene}print(len())\n"),
+        ),
+        // Two dashed lines with nothing between them are not front matter.
+        (
+            "bare.mix",
+            format!("---\n---\n$page = \"\n{scene}print(len())\n"),
+        ),
+    ] {
+        let path = dir.write(name, &source);
+        let out = lint(&path);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(1), "{name}:\n{stdout}");
+        assert!(stdout.contains("MIX-E1001"), "{name}:\n{stdout}");
+        assert!(stdout.contains("unterminated string"), "{name}:\n{stdout}");
+    }
+}
+
+/// Guards against reading too few files as scenes. Any key the scene parser
+/// takes will do, and header values and the prose before the fence are not
+/// Mix, so an odd quote, an empty value or another fence there is fine.
+#[test]
+fn a_scene_may_hold_quotes_and_backticks_outside_its_fence() {
+    let dir = TempDir::new();
+    let path = dir.write(
+        "notes.scene.mix",
+        "---\nscene: 1\n\nname: today's\ntitle: say \"hi\nnote: \n_id: 7\n404: x\nspaced : x\n---\nPorts (`on_click`) name the handlers.\n\n```mixed\nnot the scene\n```\n\n```mix\nroot: {}\n```\n\"\n",
+    );
+    let out = lint(&path);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "stdout:\n{stdout}");
+    assert!(
+        stdout.contains("validated as strict data (not as a script)"),
+        "stdout:\n{stdout}"
+    );
+}

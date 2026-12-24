@@ -573,11 +573,21 @@ fn diff_layer(
     let new_zone = new.map_or_else(PropValue::null, |row| PropValue::I32(row.exclusive_zone));
     let old_binding = old.map_or_else(PropValue::null, |row| prop_str(row.binding));
     let new_binding = new.map_or_else(PropValue::null, |row| prop_str(row.binding));
+    let visible = |row: Option<&LayerSnapshot>| {
+        row.and_then(|row| row.visibility)
+            .map_or_else(PropValue::null, |state| PropValue::Bool(state.visible))
+    };
+    let reason = |row: Option<&LayerSnapshot>| {
+        row.and_then(|row| row.visibility)
+            .map_or_else(PropValue::null, |state| prop_str(state.reason.name()))
+    };
     for (leaf, old, new) in [
         ("stratum", old_stratum, new_stratum),
         ("interactivity", old_interactivity, new_interactivity),
         ("exclusive_zone", old_zone, new_zone),
         ("binding", old_binding, new_binding),
+        ("visibility.visible", visible(old), visible(new)),
+        ("visibility.reason", reason(old), reason(new)),
     ] {
         queue_prop_change(pending, format!("{prefix}.layer.{leaf}"), old, new, cause);
     }

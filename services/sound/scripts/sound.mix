@@ -9,9 +9,20 @@ $binding={instance:$node.node,profile:"default"}
 $values={};$seen=nil;$connected=false
 $watch=nil;$watch_from=0;$unavailable=false;$retry=$s.retry_none()
 $preferred=nil
+-- What to say in the next sound.changed, and whether its wait is running.
+$told=[];$telling=false
 fn execute($id,$p)
+  global $unavailable
   $s.check_action($id,$p)
-  if contains(["state","devices","streams"],$id) then return $audio.snapshot($runtime) end
+  if contains(["state","devices","streams"],$id) then
+    $read=$audio.snapshot($runtime)
+    -- It worked, so pw-dump has arrived since the watch gave up on it.
+    if $read.ok and $unavailable then
+      $unavailable=false
+      if not watch() then retry(true) end
+    end
+    return $read
+  end
   if contains(["step_volume","toggle_mute"],$id) then
     $snap=$audio.snapshot($runtime,false)
     $argv=if $id=="step_volume" then $s.step_command($p,$snap) else $s.toggle_command($p,$snap) end
@@ -69,13 +80,23 @@ fn reconcile()
     return false
   end
 end
+-- Tell the Bus which kinds of thing changed; whoever cares reads the state again.
+-- The message goes out after a short wait, so a volume drag is at most four a
+-- second and its last step is always covered. At rest there is none.
+fn announce($kinds)
+  global $told, $telling
+  $told=unique(concat($told,$kinds))
+  if $telling or len($told)==0 then return end
+  task_start("sound.announce","{}")
+  $telling=true
+end
 -- Only an I/O failure is worth another try; without pw-dump there is none until a
 -- read works or the Bus connects again.
 fn watch()
   global $watch, $watch_from, $unavailable
   if $watch!=nil or $unavailable then return true end
   try
-    $watch=audio_watch({runtime_dir:$runtime,facilities:["sink"]});$watch_from=monotonic()
+    $watch=audio_watch({runtime_dir:$runtime,facilities:$s.watched()});$watch_from=monotonic()
     return true
   catch $m,$error
     eprint("sound: audio_watch failed: "..to_string($m))
@@ -97,6 +118,8 @@ end
 on bus.connected
   -- pw-dump may have been installed since, so look for it again.
   $connected=true;$retry=$s.retry_reset($retry);$unavailable=false
+  -- Changes while the Bus was away were not told.
+  announce(["server"])
   start()
 end
 on bus.disconnected
@@ -108,6 +131,7 @@ end
 on audio.changed
   if len(keys($event.headers ?? {}))!=0 then return end
   $n=$s.notice($event.args,$watch,monotonic()-$watch_from,$retry.delay)
+  announce($n.touched)
   if $n.act=="ignore" then return end
   if $n.act=="closed" then
     try
@@ -119,6 +143,15 @@ on audio.changed
     return
   end
   if $seen!=nil and not follow() then retry(true) end
+end
+on sound.announce async
+  if len(keys($event.headers ?? {}))!=0 then return end
+  sleep(0.25)
+end
+on sound.announce
+  if len(keys($event.headers ?? {}))!=0 then return end
+  $kinds=$told;$told=[];$telling=false
+  if $connected then publish("sound.changed",json_encode({facilities:$kinds})) end
 end
 on sound.retry async
   if len(keys($event.headers ?? {}))!=0 then return end

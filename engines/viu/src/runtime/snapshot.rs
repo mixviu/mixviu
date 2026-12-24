@@ -70,6 +70,47 @@ impl State {
         row["name"].as_str().map(|_| id.clone())
     }
 
+    /// Why `resolve_output` found nothing, and what to send instead.
+    pub(super) fn output_refusal(&self, selector: Option<&str>) -> Value {
+        let names: Vec<_> = self
+            .outputs
+            .as_object()
+            .into_iter()
+            .flat_map(|rows| rows.values())
+            .filter_map(|row| row["name"].as_str())
+            .map(|name| json!(name).to_string())
+            .collect();
+        if names.is_empty() {
+            return json!({
+                "error_code":"OUTPUT_NOT_READY",
+                "message":"No output is ready yet",
+                "hint":"Send the same command again in a moment",
+            });
+        }
+        let message = match selector {
+            // The row is there, but the compositor has not named it yet.
+            Some(selector) if self.outputs.get(selector).is_some() => {
+                format!("Output {} is not ready yet", json!(selector))
+            }
+            Some(selector) => format!("There is no output {}", json!(selector)),
+            None => "The default output is not ready yet".into(),
+        };
+        let mut hint = format!("Use {}", names.join(" or "));
+        if self.resolve_output(None).is_some() {
+            hint.push_str(", or leave output out for the default");
+        }
+        json!({"error_code":"OUTPUT_NOT_READY","message":message,"hint":hint})
+    }
+
+    /// The refusal while the first settings snapshot is still on its way.
+    pub(super) fn settings_refusal() -> Value {
+        json!({
+            "error_code":"SETTINGS_NOT_READY",
+            "message":"The settings have not arrived yet",
+            "hint":"Send the same command again in a moment",
+        })
+    }
+
     pub(super) fn page_order(&self, output_name: &str, edge: &str) -> Vec<String> {
         let pages: Vec<_> = self
             .store

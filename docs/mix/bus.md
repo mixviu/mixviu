@@ -736,7 +736,7 @@ Bus self-emits. A task is a local continuation, not a separate service or
 transport, and does not provide exactly-once remote effects.
 
 A trailing `async` on the handler header marks it **Class C** — the dispatch
-*yields* at every `send`/`reply`/`sleep`/`sleep_ms`, and while `http_get`,
+*yields* at every `send`/`reply`/`sleep`, and while `http_get`,
 `http_post`, `http_request` or `http_stream` waits for network I/O, so concurrent invocations interleave
 instead of head-of-line-blocking each other behind a slow downstream call. Plain
 (non-`async`) handlers are **Class S**: run-to-completion, one at a time. Use
@@ -943,7 +943,7 @@ Sharp edges:
 - [collections](collections.md) — field access into `$result` / `$event` maps
 - [functions](functions.md) — handler bodies, lambdas, the pass-in/return/reassign state idiom
 - [running commands](system.md) — `run` / `run_rc` / `ssh_run` for non-Bus I/O
-- [builtins index](builtins.md) — `port_exists`, `subscribe`, `reply`, `bus_reconnect`, `sleep_ms`
+- [builtins index](builtins.md) — `port_exists`, `subscribe`, `reply`, `bus_reconnect`, `sleep`
 - The [cos repo](https://github.com/markc/mixos) — `noded`, the Bus broker
 - The [mix repo](https://github.com/markc/mixos) — [AGENTS.md](https://github.com/markc/mixos/blob/main/AGENTS.md) is the agent orientation sheet; this manual is the language reference
 - ARexx background — [Wikipedia: ARexx](https://en.wikipedia.org/wiki/ARexx)

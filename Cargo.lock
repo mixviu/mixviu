@@ -10969,6 +10969,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-scanner",
+ "wayland-server",
  "wgpu",
  "winit 0.30.13",
  "xkbcommon 0.7.0",
