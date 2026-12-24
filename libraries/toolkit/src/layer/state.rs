@@ -355,7 +355,12 @@ impl<P: LayerProgram + 'static> State<P> {
                         &mut surface.repaint_at,
                         &mut surface.dirty,
                     );
-                    visibility::inferred(&mut self.program, &surface.ctx, surface.visibility.is_some(), false);
+                    visibility::inferred(
+                        &mut self.program,
+                        &surface.ctx,
+                        surface.visibility.is_some(),
+                        false,
+                    );
                 }
                 surface.requested = next;
                 continue;
@@ -388,7 +393,12 @@ impl<P: LayerProgram + 'static> State<P> {
                 surface.unmapped = false;
                 surface.dirty = true;
                 surface.requested = next;
-                visibility::inferred(&mut self.program, &surface.ctx, surface.visibility.is_some(), true);
+                visibility::inferred(
+                    &mut self.program,
+                    &surface.ctx,
+                    surface.visibility.is_some(),
+                    true,
+                );
             } else if input_changed {
                 // Present the new pixels and input policy together: switching
                 // to transparent backing must not expose clicks while the
@@ -437,7 +447,10 @@ impl<P: LayerProgram + 'static> State<P> {
             let _ = sender.send((id, info.delay));
         });
         self.program.setup(&ctx);
-        let visibility = self.visibility.as_ref().filter(|_| self.options.layer == super::Layer::Background)
+        let visibility = self
+            .visibility
+            .as_ref()
+            .filter(|_| self.options.layer == super::Layer::Background)
             .map(|manager| manager.get_visibility(layer.wl_surface(), qh, id));
         let output_name = output
             .as_ref()

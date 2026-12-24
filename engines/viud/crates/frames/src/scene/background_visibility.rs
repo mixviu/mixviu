@@ -66,7 +66,10 @@ where
     let revision = lp.state.redraw.coverage_revision();
     if matches!(lp.inner.status_session, StatusSession::Paused)
         || BACKGROUNDS.with_borrow(|state| {
-            state.by_output.get(output).is_some_and(|entry| entry.revision == revision)
+            state
+                .by_output
+                .get(output)
+                .is_some_and(|entry| entry.revision == revision)
         })
     {
         return plan.lower(renderer);
@@ -75,13 +78,18 @@ where
     let scale = Scale::from(output.current_scale().fractional_scale());
     let mut opaque = None;
     let mut covered = HashSet::new();
-    let result = plan.lower_observing_backgrounds(renderer, Some(&mut |surface, tree, higher| {
-        let opaque = opaque.get_or_insert_with(|| opaque_pixels(higher, scale, bounds));
-        let pixels = tree.iter().filter_map(|element| element.geometry(scale).intersection(bounds));
-        if fully_covered(pixels, opaque) {
-            covered.insert(surface.clone());
-        }
-    }));
+    let result = plan.lower_observing_backgrounds(
+        renderer,
+        Some(&mut |surface, tree, higher| {
+            let opaque = opaque.get_or_insert_with(|| opaque_pixels(higher, scale, bounds));
+            let pixels = tree
+                .iter()
+                .filter_map(|element| element.geometry(scale).intersection(bounds));
+            if fully_covered(pixels, opaque) {
+                covered.insert(surface.clone());
+            }
+        }),
+    );
     BACKGROUNDS.with_borrow_mut(|state| {
         let entry = state.by_output.entry(output.clone()).or_default();
         entry.revision = revision;
@@ -126,7 +134,13 @@ pub fn service(lp: &mut Loop, parked: bool, dpms_off: bool) {
     let locked = world::comp::session_lock::active(lp);
     let blanked = lp.inner.comp.blank.blanked();
     let parked = parked || matches!(lp.inner.status_session, StatusSession::Paused);
-    let stamp = (lp.state.redraw.coverage_revision(), locked, blanked, parked, dpms_off);
+    let stamp = (
+        lp.state.redraw.coverage_revision(),
+        locked,
+        blanked,
+        parked,
+        dpms_off,
+    );
     BACKGROUNDS.with_borrow_mut(|state| {
         if state.stamp == Some(stamp) && !state.sampled {
             return;
@@ -134,16 +148,36 @@ pub fn service(lp: &mut Loop, parked: bool, dpms_off: bool) {
         state.stamp = Some(stamp);
         state.sampled = false;
         let space = &lp.inner.space_state().state;
-        state.by_output.retain(|output, _| space.outputs().any(|current| current == output));
+        state
+            .by_output
+            .retain(|output, _| space.outputs().any(|current| current == output));
         let mut next = HashMap::new();
         for output in space.outputs() {
-            let off = dpms_off || output.current_mode().is_none() || state.output_off.contains(output);
-            for layer in layer_map_for_output(output).layers().filter(|layer| layer.layer() == Layer::Background) {
+            let off =
+                dpms_off || output.current_mode().is_none() || state.output_off.contains(output);
+            for layer in layer_map_for_output(output)
+                .layers()
+                .filter(|layer| layer.layer() == Layer::Background)
+            {
                 let surface = layer.wl_surface();
-                let mapped = with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false);
-                let covered = state.by_output.get(output).is_some_and(|entry| entry.covered.contains(surface));
-                let reason = output_reason(locked, blanked, off, parked, mapped, world::comp::panels::concealed(surface), covered);
-                next.entry(surface.clone()).and_modify(|other: &mut Reason| *other = (*other).max(reason)).or_insert(reason);
+                let mapped = with_renderer_surface_state(surface, |state| state.buffer().is_some())
+                    .unwrap_or(false);
+                let covered = state
+                    .by_output
+                    .get(output)
+                    .is_some_and(|entry| entry.covered.contains(surface));
+                let reason = output_reason(
+                    locked,
+                    blanked,
+                    off,
+                    parked,
+                    mapped,
+                    world::comp::panels::concealed(surface),
+                    covered,
+                );
+                next.entry(surface.clone())
+                    .and_modify(|other: &mut Reason| *other = (*other).max(reason))
+                    .or_insert(reason);
             }
         }
         for old in state.previous.drain() {
@@ -158,20 +192,41 @@ pub fn service(lp: &mut Loop, parked: bool, dpms_off: bool) {
     });
 }
 
-fn output_reason(locked: bool, blanked: bool, off: bool, parked: bool, mapped: bool, concealed: bool, covered: bool) -> Reason {
-    if locked { Reason::Locked }
-    else if blanked { Reason::Blanked }
-    else if off { Reason::OutputOff }
-    else if parked { Reason::Parked }
-    else if !mapped { Reason::Unmapped }
-    else if concealed { Reason::Concealed }
-    else if covered { Reason::Covered }
-    else { Reason::Exposed }
+fn output_reason(
+    locked: bool,
+    blanked: bool,
+    off: bool,
+    parked: bool,
+    mapped: bool,
+    concealed: bool,
+    covered: bool,
+) -> Reason {
+    if locked {
+        Reason::Locked
+    } else if blanked {
+        Reason::Blanked
+    } else if off {
+        Reason::OutputOff
+    } else if parked {
+        Reason::Parked
+    } else if !mapped {
+        Reason::Unmapped
+    } else if concealed {
+        Reason::Concealed
+    } else if covered {
+        Reason::Covered
+    } else {
+        Reason::Exposed
+    }
 }
 
 fn publish(lp: &mut Loop, surface: &WlSurface, reason: Reason) {
     if wire::set(surface, LayerVisibility::new(reason))
-        && let Some(id) = lp.inner.comp.registry.id_for_handle(&SurfaceHandle::wl(surface))
+        && let Some(id) = lp
+            .inner
+            .comp
+            .registry
+            .id_for_handle(&SurfaceHandle::wl(surface))
     {
         lp.inner.comp.layer_visibility_changed(id);
     }
@@ -190,7 +245,11 @@ mod tests {
 
     fn cover(geometry: Rect, alpha: f32) -> SceneElement<GlesRenderer> {
         SceneElement::Sentinel(SolidColorRenderElement::new(
-            Id::new(), geometry, CommitCounter::default(), [0.0, 0.0, 0.0, alpha], Kind::Unspecified,
+            Id::new(),
+            geometry,
+            CommitCounter::default(),
+            [0.0, 0.0, 0.0, alpha],
+            Kind::Unspecified,
         ))
     }
 
@@ -204,13 +263,18 @@ mod tests {
         assert!(!hidden(&[cover(rect(1, 0, 200, 100), 1.0)]));
         assert!(!hidden(&[]));
         assert!(!hidden(&[cover(output, 0.99)]));
-        assert!(hidden(&[cover(rect(0, 0, 100, 100), 1.0), cover(rect(100, 0, 100, 100), 1.0)]));
+        assert!(hidden(&[
+            cover(rect(0, 0, 100, 100), 1.0),
+            cover(rect(100, 0, 100, 100), 1.0)
+        ]));
     }
 
     #[test]
     fn display_and_lock_reasons_hide_and_restore_without_new_pixels() {
         let state = |locked, blanked, off, parked| {
-            LayerVisibility::new(output_reason(locked, blanked, off, parked, true, false, false))
+            LayerVisibility::new(output_reason(
+                locked, blanked, off, parked, true, false, false,
+            ))
         };
         let exposed = state(false, false, false, false);
         for (hidden, reason) in [
@@ -219,7 +283,10 @@ mod tests {
             (state(false, false, true, false), Reason::OutputOff),
             (state(false, false, false, true), Reason::Parked),
         ] {
-            assert_eq!([exposed.visible, hidden.visible, exposed.visible], [true, false, true]);
+            assert_eq!(
+                [exposed.visible, hidden.visible, exposed.visible],
+                [true, false, true]
+            );
             assert_eq!(hidden.reason, reason);
         }
     }
@@ -230,6 +297,9 @@ mod tests {
         for outputs in [[true, false], [false, true]] {
             assert_eq!(outputs.into_iter().map(reason).max(), Some(Reason::Exposed));
         }
-        assert_eq!([true, true].into_iter().map(reason).max(), Some(Reason::Covered));
+        assert_eq!(
+            [true, true].into_iter().map(reason).max(),
+            Some(Reason::Covered)
+        );
     }
 }

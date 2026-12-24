@@ -313,7 +313,10 @@ pub struct LayerVisibility {
 
 impl LayerVisibility {
     pub fn new(reason: LayerVisibilityReason) -> Self {
-        Self { visible: reason == LayerVisibilityReason::Exposed, reason }
+        Self {
+            visible: reason == LayerVisibilityReason::Exposed,
+            reason,
+        }
     }
 }
 
@@ -1011,7 +1014,9 @@ impl LayerSnapshot {
     fn node_kind(&self, path: &[&str]) -> Option<SnapshotNodeKind> {
         match path {
             [] => Some(SnapshotNodeKind::Object),
-            ["stratum" | "interactivity" | "exclusive_zone" | "binding"] => Some(SnapshotNodeKind::Leaf),
+            ["stratum" | "interactivity" | "exclusive_zone" | "binding"] => {
+                Some(SnapshotNodeKind::Leaf)
+            }
             ["visibility"] if self.visibility.is_none() => Some(SnapshotNodeKind::Leaf),
             ["visibility", tail @ ..] => self.visibility.as_ref()?.node_kind(tail),
             _ => None,
@@ -1827,8 +1832,16 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         format = "logical_px"
     ),
     descriptor!(&[L("surfaces"), S, L("layer"), L("binding")], String, "Layer output binding", enum = &["explicit", "default"]),
-    descriptor!(&[L("surfaces"), S, L("layer"), L("visibility")], Object, "Background layer visibility or null"),
-    descriptor!(&[L("surfaces"), S, L("layer"), L("visibility"), L("visible")], Bool, "Whether a background layer can contribute visible pixels"),
+    descriptor!(
+        &[L("surfaces"), S, L("layer"), L("visibility")],
+        Object,
+        "Background layer visibility or null"
+    ),
+    descriptor!(
+        &[L("surfaces"), S, L("layer"), L("visibility"), L("visible")],
+        Bool,
+        "Whether a background layer can contribute visible pixels"
+    ),
     descriptor!(&[L("surfaces"), S, L("layer"), L("visibility"), L("reason")], String, "Background layer visibility reason", enum = &["exposed", "covered", "output_off", "blanked", "parked", "locked", "unmapped", "concealed"]),
     descriptor!(
         &[L("surfaces"), S, L("foreign_id")],

@@ -835,7 +835,10 @@ impl CompState {
 
     pub fn layer_visibility_changed(&mut self, id: SurfaceId) {
         self.revision = self.revision.wrapping_add(1);
-        self.causes.note(format!("surfaces.s{}.layer.visibility", id.0), "wayland.visibility");
+        self.causes.note(
+            format!("surfaces.s{}.layer.visibility", id.0),
+            "wayland.visibility",
+        );
     }
 
     /// The `_NET_CURRENT_DESKTOP` requests queued since the last call.

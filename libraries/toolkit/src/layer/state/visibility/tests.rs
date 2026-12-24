@@ -3,8 +3,15 @@
 
 use std::{os::unix::net::UnixStream, sync::Arc, time::Duration};
 
-use wayland_client::{delegate_noop, globals::registry_queue_init, protocol::{wl_compositor, wl_surface}};
-use wayland_server::{Client, DataInit, Dispatch as ServerDispatch, Display, DisplayHandle, GlobalDispatch, New, protocol::{wl_compositor as server_compositor, wl_surface as server_surface}};
+use wayland_client::{
+    delegate_noop,
+    globals::registry_queue_init,
+    protocol::{wl_compositor, wl_surface},
+};
+use wayland_server::{
+    Client, DataInit, Dispatch as ServerDispatch, Display, DisplayHandle, GlobalDispatch, New,
+    protocol::{wl_compositor as server_compositor, wl_surface as server_surface},
+};
 
 use super::*;
 
@@ -14,14 +21,22 @@ mod server {
     use wayland_server::protocol::*;
     mod __interfaces {
         use wayland_server::protocol::__interfaces::*;
-        wayland_scanner::generate_interfaces!("../../engines/viud/crates/dispatcher/protocols/mixviu-surface-visibility-v1.xml");
+        wayland_scanner::generate_interfaces!(
+            "../../engines/viud/crates/dispatcher/protocols/mixviu-surface-visibility-v1.xml"
+        );
     }
     use self::__interfaces::*;
-    wayland_scanner::generate_server_code!("../../engines/viud/crates/dispatcher/protocols/mixviu-surface-visibility-v1.xml");
+    wayland_scanner::generate_server_code!(
+        "../../engines/viud/crates/dispatcher/protocols/mixviu-surface-visibility-v1.xml"
+    );
 }
 
-use server::mixviu_surface_visibility_manager_v1::{self as sm, MixviuSurfaceVisibilityManagerV1 as ServerManager};
-use server::mixviu_surface_visibility_v1::{self as sw, MixviuSurfaceVisibilityV1 as ServerWatcher};
+use server::mixviu_surface_visibility_manager_v1::{
+    self as sm, MixviuSurfaceVisibilityManagerV1 as ServerManager,
+};
+use server::mixviu_surface_visibility_v1::{
+    self as sw, MixviuSurfaceVisibilityV1 as ServerWatcher,
+};
 use server_compositor::WlCompositor;
 use server_surface::WlSurface;
 
@@ -37,26 +52,59 @@ where
     I: wayland_server::Resource + 'static,
     Server: ServerDispatch<I, ()>,
 {
-    fn bind(_: &mut Server, _: &DisplayHandle, _: &Client, id: New<I>, _: &(), init: &mut DataInit<'_, Server>) {
+    fn bind(
+        _: &mut Server,
+        _: &DisplayHandle,
+        _: &Client,
+        id: New<I>,
+        _: &(),
+        init: &mut DataInit<'_, Server>,
+    ) {
         init.init(id, ());
     }
 }
 
 impl ServerDispatch<WlCompositor, ()> for Server {
-    fn request(_: &mut Self, _: &Client, _: &WlCompositor, request: server_compositor::Request, _: &(), _: &DisplayHandle, init: &mut DataInit<'_, Self>) {
-        let server_compositor::Request::CreateSurface { id } = request else { panic!("unexpected compositor request") };
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &WlCompositor,
+        request: server_compositor::Request,
+        _: &(),
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        let server_compositor::Request::CreateSurface { id } = request else {
+            panic!("unexpected compositor request")
+        };
         init.init(id, ());
     }
 }
 
 impl ServerDispatch<WlSurface, ()> for Server {
-    fn request(_: &mut Self, _: &Client, _: &WlSurface, request: server_surface::Request, _: &(), _: &DisplayHandle, _: &mut DataInit<'_, Self>) {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &WlSurface,
+        request: server_surface::Request,
+        _: &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
         assert!(!matches!(request, server_surface::Request::Commit));
     }
 }
 
 impl ServerDispatch<ServerManager, ()> for Server {
-    fn request(_: &mut Self, _: &Client, _: &ServerManager, request: sm::Request, _: &(), _: &DisplayHandle, init: &mut DataInit<'_, Self>) {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &ServerManager,
+        request: sm::Request,
+        _: &(),
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
         if let sm::Request::GetVisibility { id, .. } = request {
             let watcher = init.init(id, ());
             watcher.visibility(0, sw::Reason::Covered);
@@ -66,7 +114,16 @@ impl ServerDispatch<ServerManager, ()> for Server {
 }
 
 impl ServerDispatch<ServerWatcher, ()> for Server {
-    fn request(_: &mut Self, _: &Client, _: &ServerWatcher, _: sw::Request, _: &(), _: &DisplayHandle, _: &mut DataInit<'_, Self>) {}
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &ServerWatcher,
+        _: sw::Request,
+        _: &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+    }
 }
 
 #[derive(Default)]
@@ -90,12 +147,32 @@ delegate_noop!(ClientProbe: ignore wl_compositor::WlCompositor);
 delegate_noop!(ClientProbe: ignore wl_surface::WlSurface);
 delegate_noop!(ClientProbe: ignore Manager);
 
-impl Dispatch<wayland_client::protocol::wl_registry::WlRegistry, wayland_client::globals::GlobalListContents> for ClientProbe {
-    fn event(_: &mut Self, _: &wayland_client::protocol::wl_registry::WlRegistry, _: wayland_client::protocol::wl_registry::Event, _: &wayland_client::globals::GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
+impl
+    Dispatch<
+        wayland_client::protocol::wl_registry::WlRegistry,
+        wayland_client::globals::GlobalListContents,
+    > for ClientProbe
+{
+    fn event(
+        _: &mut Self,
+        _: &wayland_client::protocol::wl_registry::WlRegistry,
+        _: wayland_client::protocol::wl_registry::Event,
+        _: &wayland_client::globals::GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
 }
 
 impl Dispatch<Watcher, ()> for ClientProbe {
-    fn event(state: &mut Self, _: &Watcher, event: Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+    fn event(
+        state: &mut Self,
+        _: &Watcher,
+        event: Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
         apply(&mut state.program, &state.ctx, event);
     }
 }
@@ -113,7 +190,9 @@ fn exercise(offer_visibility: bool) -> Vec<bool> {
     }
     let thread = std::thread::spawn(move || {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !server_done.load(std::sync::atomic::Ordering::Relaxed) && std::time::Instant::now() < deadline {
+        while !server_done.load(std::sync::atomic::Ordering::Relaxed)
+            && std::time::Instant::now() < deadline
+        {
             display.dispatch_clients(&mut Server).unwrap();
             display.flush_clients().unwrap();
             std::thread::sleep(Duration::from_millis(1));
@@ -125,7 +204,9 @@ fn exercise(offer_visibility: bool) -> Vec<bool> {
     let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 1..=1, ()).unwrap();
     let surface = compositor.create_surface(&qh, ());
     let manager: Option<Manager> = globals.bind(&qh, 1..=1, ()).ok();
-    let _watcher = manager.as_ref().map(|manager| manager.get_visibility(&surface, &qh, ()));
+    let _watcher = manager
+        .as_ref()
+        .map(|manager| manager.get_visibility(&surface, &qh, ()));
     let mut state = ClientProbe::default();
     let authoritative = manager.is_some();
     inferred(&mut state.program, &state.ctx, authoritative, false);

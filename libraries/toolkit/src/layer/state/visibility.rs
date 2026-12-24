@@ -11,17 +11,26 @@ mod protocol {
     use wayland_client::protocol::*;
     mod __interfaces {
         use wayland_client::protocol::__interfaces::*;
-        wayland_scanner::generate_interfaces!("../../engines/viud/crates/dispatcher/protocols/mixviu-surface-visibility-v1.xml");
+        wayland_scanner::generate_interfaces!(
+            "../../engines/viud/crates/dispatcher/protocols/mixviu-surface-visibility-v1.xml"
+        );
     }
     use self::__interfaces::*;
-    wayland_scanner::generate_client_code!("../../engines/viud/crates/dispatcher/protocols/mixviu-surface-visibility-v1.xml");
+    wayland_scanner::generate_client_code!(
+        "../../engines/viud/crates/dispatcher/protocols/mixviu-surface-visibility-v1.xml"
+    );
 }
 
 pub(super) use protocol::mixviu_surface_visibility_manager_v1::MixviuSurfaceVisibilityManagerV1 as Manager;
-pub(super) use protocol::mixviu_surface_visibility_v1::MixviuSurfaceVisibilityV1 as Watcher;
 use protocol::mixviu_surface_visibility_v1::Event;
+pub(super) use protocol::mixviu_surface_visibility_v1::MixviuSurfaceVisibilityV1 as Watcher;
 
-pub(super) fn inferred(program: &mut impl LayerProgram, ctx: &egui::Context, authoritative: bool, visible: bool) {
+pub(super) fn inferred(
+    program: &mut impl LayerProgram,
+    ctx: &egui::Context,
+    authoritative: bool,
+    visible: bool,
+) {
     if !authoritative {
         program.visibility(ctx, visible);
     }
@@ -33,11 +42,26 @@ fn apply(program: &mut impl LayerProgram, ctx: &egui::Context, event: Event) {
 }
 
 impl<P: LayerProgram + 'static> Dispatch<Manager, GlobalData> for State<P> {
-    fn event(_: &mut Self, _: &Manager, _: <Manager as wayland_client::Proxy>::Event, _: &GlobalData, _: &Connection, _: &QueueHandle<Self>) {}
+    fn event(
+        _: &mut Self,
+        _: &Manager,
+        _: <Manager as wayland_client::Proxy>::Event,
+        _: &GlobalData,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
 }
 
 impl<P: LayerProgram + 'static> Dispatch<Watcher, u64> for State<P> {
-    fn event(state: &mut Self, watcher: &Watcher, event: Event, id: &u64, _: &Connection, _: &QueueHandle<Self>) {
+    fn event(
+        state: &mut Self,
+        watcher: &Watcher,
+        event: Event,
+        id: &u64,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
         if let Some(surface) = state.surface_mut(*id)
             && surface.visibility.as_ref() == Some(watcher)
         {

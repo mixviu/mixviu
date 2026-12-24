@@ -574,10 +574,12 @@ fn diff_layer(
     let old_binding = old.map_or_else(PropValue::null, |row| prop_str(row.binding));
     let new_binding = new.map_or_else(PropValue::null, |row| prop_str(row.binding));
     let visible = |row: Option<&LayerSnapshot>| {
-        row.and_then(|row| row.visibility).map_or_else(PropValue::null, |state| PropValue::Bool(state.visible))
+        row.and_then(|row| row.visibility)
+            .map_or_else(PropValue::null, |state| PropValue::Bool(state.visible))
     };
     let reason = |row: Option<&LayerSnapshot>| {
-        row.and_then(|row| row.visibility).map_or_else(PropValue::null, |state| prop_str(state.reason.name()))
+        row.and_then(|row| row.visibility)
+            .map_or_else(PropValue::null, |state| prop_str(state.reason.name()))
     };
     for (leaf, old, new) in [
         ("stratum", old_stratum, new_stratum),

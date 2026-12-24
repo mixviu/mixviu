@@ -341,8 +341,7 @@ pub fn frames_parked(state: &Loop) -> bool {
     if matches!(state.inner.status_session, StatusSession::Paused) {
         return !headless::wire::available();
     }
-    display_off(state)
-        || NO_OUTPUT_PARKED.load(std::sync::atomic::Ordering::Relaxed)
+    display_off(state) || NO_OUTPUT_PARKED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 pub fn display_off(state: &Loop) -> bool {

@@ -139,7 +139,9 @@ where
             };
             let start = elements.len();
             let background = match &node {
-                DrawNode::Surface(node) if observe.is_some() && band == slots::world::frame::base::LAYER_BACKGROUND => {
+                DrawNode::Surface(node)
+                    if observe.is_some() && band == slots::world::frame::base::LAYER_BACKGROUND =>
+                {
                     Some(node.surface.clone())
                 }
                 _ => None,

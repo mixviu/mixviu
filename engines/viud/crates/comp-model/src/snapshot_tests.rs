@@ -37,15 +37,35 @@ use surfaces::{AGENT_SEAT_NAME, HUMAN_SEAT_NAME};
 #[test]
 fn background_visibility_uses_targeted_reads_and_layer_deltas() {
     let mut before = fixture();
-    let layer = before.surfaces.get_mut("s1").unwrap().layer.as_mut().unwrap();
+    let layer = before
+        .surfaces
+        .get_mut("s1")
+        .unwrap()
+        .layer
+        .as_mut()
+        .unwrap();
     layer.stratum = "background";
     layer.visibility = Some(LayerVisibility::new(LayerVisibilityReason::Exposed));
     let mut after = before.clone();
-    after.surfaces.get_mut("s1").unwrap().layer.as_mut().unwrap().visibility =
-        Some(LayerVisibility::new(LayerVisibilityReason::Covered));
+    after
+        .surfaces
+        .get_mut("s1")
+        .unwrap()
+        .layer
+        .as_mut()
+        .unwrap()
+        .visibility = Some(LayerVisibility::new(LayerVisibilityReason::Covered));
     let path = "surfaces.s1.layer.visibility";
-    for (suffix, expected) in [("", json!({"visible": false, "reason": "covered"})), (".visible", json!(false)), (".reason", json!("covered"))] {
-        let (rc, body) = dispatch_read(&after, "comp.props.get", &json!({"path": format!("{path}{suffix}")}));
+    for (suffix, expected) in [
+        ("", json!({"visible": false, "reason": "covered"})),
+        (".visible", json!(false)),
+        (".reason", json!("covered")),
+    ] {
+        let (rc, body) = dispatch_read(
+            &after,
+            "comp.props.get",
+            &json!({"path": format!("{path}{suffix}")}),
+        );
         assert_eq!(rc, 0);
         assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), expected);
     }

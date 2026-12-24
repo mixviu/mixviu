@@ -11,12 +11,12 @@ pub mod color_management {
     pub use crate::wire::color::*;
 }
 
+pub mod background_visibility;
 pub mod clipboard;
 pub mod color;
 pub mod colorsurf;
 pub mod icon;
 pub mod redraw;
-pub mod background_visibility;
 pub mod session;
 pub mod tablet;
 pub mod tearing;
