@@ -1,8 +1,9 @@
 -- Pure scene data helpers; no Bus or document emission.
 $MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "June", "July", "Aug", "Sept", "Oct", "Nov", "Dec"]
 $MONTHS_LONG = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
--- Weeks start on Monday.
 $WEEKDAYS_SHORT = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+-- ISO weekdays the "First day of the week" setting offers.
+$FIRST_DAYS = {monday: 1, friday: 5, saturday: 6, sunday: 7}
 
 -- "9:05 pm" -- unpadded 12-hour clock, lower-case meridiem; "21:05" with
 -- the 24-hour setting on.
@@ -60,12 +61,12 @@ fn shift_month($y, $m, $delta)
   return {year: floor($index / 12), month: ($index % 12) + 1}
 end
 
--- The month as 6 weeks x 7 days, Monday first. Each cell:
+-- The month as 6 weeks x 7 days, from ISO weekday $start. Each cell:
 -- {day, in_month, today, weekend}. Leading/trailing days come from the
 -- neighbouring months so the grid is always rectangular (Plasma does the
 -- same: greyed days either side).
-fn month_grid($y, $m, $today)
-  $first = iso_weekday($y, $m, 1)
+fn month_grid($y, $m, $today, $start = 1)
+  $lead = (iso_weekday($y, $m, 1) - $start + 7) % 7
   $prev = shift_month($y, $m, -1)
   $prev_days = days_in_month($prev.year, $prev.month)
   $days = days_in_month($y, $m)
@@ -74,7 +75,7 @@ fn month_grid($y, $m, $today)
   for $w = 0 to 5
     $week = []
     for $c = 0 to 6
-      $offset = $n - ($first - 1)
+      $offset = $n - $lead
       if $offset < 0 then
         $cell = {day: $prev_days + $offset + 1, in_month: false, today: false}
       elif $offset >= $days then
@@ -84,7 +85,7 @@ fn month_grid($y, $m, $today)
         $is_today = $today != nil and $today.year == $y and $today.month == $m and $today.day == $day
         $cell = {day: $day, in_month: true, today: $is_today}
       end
-      $cell.weekend = $c >= 5
+      $cell.weekend = ($start - 1 + $c) % 7 >= 5
       push($week, $cell)
       $n = $n + 1
     end
