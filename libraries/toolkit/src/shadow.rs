@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! KWin shadows on the root window's own connection. Winit owns socket reads;
+//! Opaque regions and KWin shadows on the window's own connection. Winit owns socket reads;
 //! we dispatch only our guest backend's dedicated queue, never winit's queue.
 use std::io::Write;
 use std::os::fd::AsFd;
@@ -187,6 +187,7 @@ pub(crate) fn install(ctx: &egui::Context, window: Arc<winit::window::Window>) {
     let Some(shadow) = NativeShadow::new(window) else {
         return;
     };
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("toolkit.wayland"), true));
     ctx.add_plugin(ShadowOwner(Some(shadow)));
 }
 
@@ -351,10 +352,19 @@ impl egui::Plugin for NativeShadow {
             focused: ui.input(|i| i.viewport().focused.unwrap_or(i.focused)),
             size: [size.x.max(1.0) as u32, size.y.max(1.0) as u32],
         };
-        // Independent of KWin shadow support. Winit resets its transparency
-        // hint on resize, so include physical dimensions in the cache key.
+        // Only the native wgpu frame pass guarantees an opaque foundation.
+        // Winit resets the hint on resize, so cache physical dimensions too.
+        let frame_key = egui::Id::unique(("egui-wgpu.window-frame", egui::ViewportId::ROOT));
+        let framed = ui.ctx().data(|d| {
+            d.get_temp::<(f32, f32, [f32; 4], [f32; 4])>(frame_key)
+                .is_some()
+        });
         let key = (settings.size, scale, settings.radius);
-        if self.opaque != Some(key)
+        if !framed {
+            if self.opaque.take().is_some() {
+                self.surface.set_opaque_region(None);
+            }
+        } else if self.opaque != Some(key)
             && let Some(compositor) = &self.globals.compositor
         {
             let region = compositor.create_region(&self.queue.handle(), ());

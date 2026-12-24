@@ -60,7 +60,6 @@ type Repaint = (u64, Duration);
 const REPEAT: (Duration, Duration) = (Duration::from_millis(600), Duration::from_millis(40));
 
 struct Surface {
-    opaque: bool,
     keyboard_request: Option<bool>,
     input_passthrough: bool,
     input_regions: Option<Vec<(i32, i32, i32, i32)>>,
@@ -426,7 +425,6 @@ impl<P: LayerProgram + 'static> State<P> {
             .and_then(|i| i.name);
         logging::debug!(id, namespace = %self.options.namespace, output = ?output_name, "layer viewport created");
         self.surfaces.push(Surface {
-            opaque: false,
             input_passthrough: false,
             input_regions: None,
             keyboard_request: None,
@@ -742,7 +740,6 @@ impl<P: LayerProgram + 'static> State<P> {
         };
         let program = &mut self.program;
         let output = s.ctx.run_ui(raw, |ui| program.show(ui, &info));
-        let opaque = opaque_bands(&output.shapes, s.ctx.content_rect());
         let cursor = output.platform_output.cursor_icon;
         let wl = s.layer.wl_surface().clone();
         // Each frame callback carries its frame's generation: a late one
@@ -750,17 +747,6 @@ impl<P: LayerProgram + 'static> State<P> {
         s.frame_gen += 1;
         let generation = s.frame_gen;
         let painted = self.gpu.paint(&mut s.target, output, &s.ctx, || {
-            // Commit the hint with its pixels, never with a failed draw.
-            if opaque != s.opaque {
-                let region = opaque
-                    .then(|| smithay_client_toolkit::compositor::Region::new(&self.compositor).ok())
-                    .flatten();
-                if let Some(region) = &region {
-                    region.add(0, 0, i32::MAX, i32::MAX);
-                }
-                wl.set_opaque_region(region.as_ref().map(|r| r.wl_region()));
-                s.opaque = region.is_some();
-            }
             // The present commits the surface: the frame callback goes in
             // with it, so the next pass waits for this one to be shown.
             wl.frame(qh, (id, generation));
@@ -891,67 +877,6 @@ impl<P: LayerProgram + 'static> State<P> {
             self.arm_timer(id);
         }
     }
-}
-
-// A horizontal panel paints a full-width border and a separate solid page.
-// Prove coverage from the clipped, post-animation fills, never from the
-// layer role, exclusive zone or visibility. Other shapes may be translucent.
-fn opaque_bands(shapes: &[egui::epaint::ClippedShape], bounds: egui::Rect) -> bool {
-    let mut top = bounds.top();
-    let mut bottom = bounds.bottom();
-    for item in shapes {
-        let egui::Shape::Rect(rect) = &item.shape else {
-            continue;
-        };
-        if item.transform_after_tessellation != egui::emath::TSTransform::IDENTITY
-            || rect.fill.a() != 255
-            || rect.corner_radius != egui::CornerRadius::ZERO
-            || rect.brush.is_some()
-            || rect.blur_width != 0.0
-            || !rect.stroke.is_empty()
-        {
-            continue;
-        }
-        let band = rect.rect.intersect(item.clip_rect);
-        if band.left() <= bounds.left() && band.right() >= bounds.right() {
-            if band.top() <= top {
-                top = top.max(band.bottom());
-            }
-            if band.bottom() >= bottom {
-                bottom = bottom.min(band.top());
-            }
-            if top >= bottom {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-#[test]
-fn a_reserved_strip_needs_opaque_pixels_all_the_way_to_the_edge() {
-    use egui::{Color32, Rect, Shape, epaint::ClippedShape, pos2};
-    let bounds = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 52.0));
-    let band = |y, end, alpha, radius: u8| ClippedShape {
-        transform_after_tessellation: egui::emath::TSTransform::IDENTITY,
-        clip_rect: bounds,
-        shape: Shape::rect_filled(
-            Rect::from_min_max(pos2(0.0, y), pos2(100.0, end)),
-            radius,
-            Color32::from_white_alpha(alpha),
-        ),
-    };
-    let covered = |page| opaque_bands(&[band(0.0, 1.0, 255, 0), page], bounds);
-    assert!(covered(band(1.0, 52.0, 255, 0)));
-    assert!(!covered(band(2.0, 52.0, 255, 0)));
-    assert!(!covered(band(1.0, 52.0, 254, 0)));
-    assert!(!covered(band(1.0, 52.0, 255, 3)));
-    let mut clipped = band(1.0, 52.0, 255, 0);
-    clipped.clip_rect.max.x -= 1.0;
-    assert!(!covered(clipped));
-    let mut shifted = band(1.0, 52.0, 255, 0);
-    shifted.transform_after_tessellation.translation.x = 1.0;
-    assert!(!covered(shifted));
 }
 
 /// Only deltas are queued momentum. A pending Cancel must never cancel itself.
