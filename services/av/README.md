@@ -214,7 +214,8 @@ compares every sample of the composed YUV planes after scaling and fades.
 The first picture is a keyframe. A hold can span a segment or keyframe
 boundary, in which case the next changed picture starts the new chunk.
 WebM block times use the original 30 fps grid in milliseconds. MP4 sample
-durations count slots. Both include the last hold.
+durations count slots, switching to 48 kHz ticks for a fractional final
+slot. Both include the last hold.
 
 With this option, `frames_out` counts timeline slots, `frames_encoded` counts
 coded pictures and `repeats` counts slots covered by holds. For example,

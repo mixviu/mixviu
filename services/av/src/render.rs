@@ -1428,6 +1428,7 @@ struct VideoResult {
     config: Vec<u8>,
     packets: u64,
     composition_shift: u64,
+    ticks_per_slot: u32,
     durations: Vec<u32>,
     encoded: usize,
     scaling: ScaleStats,
@@ -1443,7 +1444,16 @@ impl VideoResult {
 
     // Durations belong to pictures in presentation order. MP4's decode
     // clock advances by those same durations in encoder output order.
-    fn time_holds(&mut self, order: &[u64], slots: u64) -> Result<()> {
+    fn time_holds(&mut self, order: &[u64], t: &Timeline, format: Format) -> Result<()> {
+        let slots = frame(t.duration_s);
+        let samples = (t.duration_s * 48_000.0).round() as u32;
+        // Keep MP4's original timebase wherever possible, including every
+        // unchanged stream. A partial final slot needs the movie clock.
+        let mut end = slots as u32;
+        if matches!(format, Format::Mp4(_)) && self.packets < slots && samples != end * 1600 {
+            self.ticks_per_slot = 1600;
+            end = samples;
+        }
         self.durations.resize(slots as usize, 0);
         for &pts in order {
             let Some(d @ 0) = self.durations.get_mut(pts as usize) else {
@@ -1451,16 +1461,17 @@ impl VideoResult {
             };
             *d = 1;
         }
-        let mut end = slots as u32;
         for (i, d) in self.durations.iter_mut().enumerate().rev() {
             if *d != 0 {
-                *d = end - i as u32;
-                end = i as u32;
+                let start = i as u32 * self.ticks_per_slot;
+                *d = end - start;
+                end = start;
             }
         }
         let mut dts = 0u64;
         for &pts in order {
-            self.composition_shift = self.composition_shift.max(dts.saturating_sub(pts));
+            let start = pts * u64::from(self.ticks_per_slot);
+            self.composition_shift = self.composition_shift.max(dts.saturating_sub(start));
             dts += u64::from(self.duration(pts));
         }
         Ok(())
@@ -1509,6 +1520,7 @@ fn encode_video(
         config: Vec::new(),
         packets: 0,
         composition_shift: 0,
+        ticks_per_slot: 1,
         durations: Vec::new(),
         encoded: 0,
         scaling: ScaleStats::default(),
@@ -1588,7 +1600,7 @@ fn encode_video(
     }
     spool.flush()?;
     if t.encode.hold_identical {
-        result.time_holds(&order, frame(t.duration_s))?;
+        result.time_holds(&order, t, format)?;
     }
     result.wall_s = wall.elapsed().as_secs_f64();
     progress.event("video", "end", serde_json::json!({}));
@@ -1645,7 +1657,9 @@ fn mux_webm(
     )?;
     let mut keyframes = 0;
     let mut packets = audio_packets.iter().enumerate().peekable();
-    for _ in 0..video.packets {
+    let held = video.packets < frame(t.duration_s);
+    let samples = (t.duration_s * 48_000.0).round() as u64;
+    for i in 0..video.packets {
         let packet = read_packet(spool)?;
         let ms = packet.pts * 1000 / 30;
         while packets.peek().is_some_and(|(i, _)| *i as u64 * 20 <= ms) {
@@ -1653,21 +1667,20 @@ fn mux_webm(
             writer.opus_packet(i as u64 * 20, &a.data, a.discard_padding)?;
         }
         keyframes += usize::from(packet.key_frame);
-        writer.packet(
-            1,
-            ms,
-            (packet.pts + u64::from(video.duration(packet.pts))) * 1000 / 30 - ms,
-            packet.key_frame,
-            &packet.data,
-        )?;
+        let end_ms = if held && i + 1 == video.packets {
+            samples / 48
+        } else {
+            (packet.pts + u64::from(video.duration(packet.pts))) * 1000 / 30
+        };
+        writer.packet(1, ms, end_ms - ms, packet.key_frame, &packet.data)?;
     }
     for (i, a) in packets {
         writer.opus_packet(i as u64 * 20, &a.data, a.discard_padding)?;
     }
     if head.is_some() {
         writer.set_duration_samples(audio_samples as u64);
-    } else if video.packets < frame(t.duration_s) {
-        writer.set_duration_samples((t.duration_s * 48_000.0).round() as u64);
+    } else if held {
+        writer.set_duration_samples(samples);
     }
     writer.finish()?.flush()?;
     Ok(keyframes)

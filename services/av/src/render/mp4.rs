@@ -360,13 +360,18 @@ pub(super) fn mux(
     let mut writer = Mp4Writer::new(file, opts)?;
     let v = &t.video;
     let avc = AvcConfig::parse(&video.config)?;
+    let timescale = v.fps * video.ticks_per_slot;
     let mut track = TrackConfig::new(
         SampleEntry::avc(avc, v.width as u16, v.height as u16),
-        v.fps,
+        timescale,
     );
     if video.composition_shift != 0 {
         track.edits.push(Edit {
-            segment_duration: frame(t.duration_s) * u64::from(AUDIO_RATE) / u64::from(v.fps),
+            segment_duration: if video.ticks_per_slot == 1 {
+                frame(t.duration_s) * u64::from(AUDIO_RATE) / u64::from(v.fps)
+            } else {
+                (t.duration_s * f64::from(AUDIO_RATE)).round() as u64
+            },
             media_time: i64::try_from(video.composition_shift)?,
             media_rate: 0x0001_0000,
         });
@@ -384,7 +389,7 @@ pub(super) fn mux(
     let mut keyframes = 0;
     let mut dts = 0;
     for _ in 0..video.packets {
-        let max_audio_dts = dts * u64::from(AUDIO_RATE) / u64::from(v.fps)
+        let max_audio_dts = dts * u64::from(AUDIO_RATE) / u64::from(timescale)
             + u64::from(audio.as_ref().map_or(0, |audio| audio.priming));
         while audio_packets
             .peek()
@@ -395,6 +400,7 @@ pub(super) fn mux(
         }
         let packet = read_packet(spool)?;
         let duration = video.duration(packet.pts);
+        let pts = packet.pts * u64::from(video.ticks_per_slot);
         // Shift composition times uniformly so older readers get ctts v0.
         // The video edit removes the same shift from the presentation timeline.
         writer.write_sample(
@@ -403,7 +409,7 @@ pub(super) fn mux(
                 data: &packet.data,
                 duration,
                 composition_offset: i32::try_from(
-                    i64::try_from(packet.pts + video.composition_shift)? - i64::try_from(dts)?,
+                    i64::try_from(pts + video.composition_shift)? - i64::try_from(dts)?,
                 )?,
                 is_sync: packet.key_frame,
             },
