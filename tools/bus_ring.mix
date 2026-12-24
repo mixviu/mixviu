@@ -208,8 +208,8 @@ end
 -- target that does not trust that account. A source that never completed it
 -- fails the run rather than finishing green without the check.
 for $source in $nodes
-  $eligible = $second_accounts[$source.name] != nil and $source.role != "none" and
-    any($nodes, fn($t) = $t.name != $source.name and $modes[$t.name] == "enforce")
+  $enforce_target = any($nodes, fn($t) = $t.name != $source.name and $modes[$t.name] == "enforce")
+  $eligible = $second_accounts[$source.name] != nil and $source.role != "none" and $enforce_target
   if $eligible and not $second_checked[$source.name] then
     push($errors, "T8 never completed for " .. $source.name .. ": every enforce target trusted its second account, or its pairs failed")
   end
