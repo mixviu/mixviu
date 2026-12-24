@@ -43,14 +43,25 @@ fn texture_refusal_stops_decoder_and_preserves_reason() {
     let mut frame = picture(0, 16);
     frame.width = usize::MAX;
     stream.state.lock().unwrap().current = Some(Arc::new(frame));
-    let _ = ctx.run_ui(Default::default(), |ui| {
+    let mut output = ctx.run_ui(Default::default(), |ui| {
         let error = player.paint(ui, ui.max_rect(), Fit::Tile, 1.0).unwrap_err();
         assert!(error.contains("texture size"));
     });
+    output.textures_delta.clear();
     assert!(stream.ready(Duration::ZERO).is_err());
     stream.fail("stopped".into());
     let s = stream.state.lock().unwrap();
     assert!(s.current.is_none() && s.error.as_ref().unwrap().contains("texture size"));
+}
+
+#[test]
+fn missing_format_fails_the_stream_for_next_paint() {
+    let source = Source::default();
+    source.stream.state.lock().unwrap().current = Some(Arc::new(picture(0, 16)));
+    assert!(source.surface_format(&Default::default()).is_none());
+    let s = source.stream.state.lock().unwrap();
+    assert!(s.current.is_none());
+    assert!(s.error.as_ref().unwrap().contains("surface format"));
 }
 
 #[test]
@@ -163,8 +174,16 @@ fn only_last_output_pauses_decode_and_clock_until_visibility_edge() {
     thread::sleep(Duration::from_millis(20));
     assert!(!job.is_finished());
     assert!(stream.state.lock().unwrap().queue.is_empty());
+    for _ in 0..3 {
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    ctx.set_request_repaint_callback(move |_| {
+        let _ = tx.send(());
+    });
     let before = Instant::now();
     visibility(&ctx, true);
+    assert!(rx.try_recv().is_ok());
     job.join().unwrap().unwrap();
     let s = stream.state.lock().unwrap();
     assert!(s.epoch.unwrap() >= epoch + (before - paused));

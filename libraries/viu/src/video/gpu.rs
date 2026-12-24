@@ -54,6 +54,18 @@ pub(super) fn coefficients(frame: &Frame) -> Result<(f32, f32), &'static str> {
 }
 
 impl Source {
+    pub(super) fn surface_format(
+        &self,
+        resources: &egui_wgpu::CallbackResources,
+    ) -> Option<wgpu::TextureFormat> {
+        let format = resources.get::<wgpu::TextureFormat>().copied();
+        if format.is_none() {
+            self.stream
+                .fail("Missing video surface format. Showing poster".into());
+        }
+        format
+    }
+
     pub(super) fn paint(
         self: &Arc<Self>,
         ui: &egui::Ui,
@@ -144,7 +156,9 @@ impl Planes {
                 view_formats: &[],
             })
         });
-        let views = textures.each_ref().map(|t| t.create_view(&Default::default()));
+        let views = textures
+            .each_ref()
+            .map(|t| t.create_view(&Default::default()));
         let samplers = [wgpu::AddressMode::ClampToEdge, wgpu::AddressMode::Repeat].map(|mode| {
             device.create_sampler(&wgpu::SamplerDescriptor {
                 address_mode_u: mode,
@@ -188,7 +202,11 @@ impl Planes {
     fn binding(&mut self, tile: bool) -> Arc<Binding> {
         // Concurrent draws can have different placement or opacity. A uniform
         // is reusable only when no prepared callback still references it.
-        if let Some(b) = self.bindings.iter().find(|b| b.tile == tile && Arc::strong_count(b) == 1) {
+        if let Some(b) = self
+            .bindings
+            .iter()
+            .find(|b| b.tile == tile && Arc::strong_count(b) == 1)
+        {
             return b.clone();
         }
         let views = &self.views;
@@ -225,7 +243,11 @@ impl Planes {
                 },
             ],
         });
-        let binding = Arc::new(Binding { tile, params, group });
+        let binding = Arc::new(Binding {
+            tile,
+            params,
+            group,
+        });
         self.bindings.push(binding.clone());
         binding
     }
@@ -243,8 +265,7 @@ impl egui_wgpu::CallbackTrait for Draw {
         let Some(source) = self.source.upgrade() else {
             return vec![];
         };
-        let Some(&format) = resources.get::<wgpu::TextureFormat>() else {
-            source.stream.fail("Missing video surface format. Showing poster".into());
+        let Some(format) = source.surface_format(resources) else {
             return vec![];
         };
         let s = source.stream.state.lock().unwrap();
@@ -252,9 +273,15 @@ impl egui_wgpu::CallbackTrait for Draw {
         drop(s);
         let size = [self.frame.width as u32, self.frame.height as u32];
         let mut cache = source.textures.0.lock().unwrap();
-        let entry = cache.iter_mut().find(|p| p.device == *device && p.format == format);
+        let entry = cache
+            .iter_mut()
+            .find(|p| p.device == *device && p.format == format);
         // Only here do we know which device will actually paint this output.
-        if !visible && !entry.as_ref().is_some_and(|p| p.uploaded.ptr_eq(&Arc::downgrade(&self.frame))) {
+        if !visible
+            && !entry
+                .as_ref()
+                .is_some_and(|p| p.uploaded.ptr_eq(&Arc::downgrade(&self.frame)))
+        {
             return vec![];
         }
         let planes = if let Some(p) = entry {
@@ -268,7 +295,11 @@ impl egui_wgpu::CallbackTrait for Draw {
         };
         planes.upload(queue, &self.frame);
         let binding = planes.binding(self.tile);
-        queue.write_buffer(&binding.params, 0, self.params.map(f32::to_ne_bytes).as_flattened());
+        queue.write_buffer(
+            &binding.params,
+            0,
+            self.params.map(f32::to_ne_bytes).as_flattened(),
+        );
         *self.prepared.lock().unwrap() = Some((planes.pipeline.clone(), binding));
         vec![]
     }

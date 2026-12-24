@@ -43,7 +43,9 @@ fn loop_restart_matches_fresh_decoder() {
                 Ok(())
             };
             for packet in webm.packets() {
-                decoder.submit(packet.data, packet.timestamp, &mut emit).unwrap();
+                decoder
+                    .submit(packet.data, packet.timestamp, &mut emit)
+                    .unwrap();
             }
             if reuse {
                 decoder.finish_loop(emit).unwrap();
@@ -58,7 +60,10 @@ fn loop_restart_matches_fresh_decoder() {
             }
         }
         seams.sort();
-        println!("reuse={reuse} median loop seam {:?}", seams[seams.len() / 2]);
+        println!(
+            "reuse={reuse} median loop seam {:?}",
+            seams[seams.len() / 2]
+        );
     }
 }
 
