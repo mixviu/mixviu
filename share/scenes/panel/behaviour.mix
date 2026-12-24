@@ -90,7 +90,7 @@ $state = {ready: false, windows: [], ws_count: 1, ws_current: 1, ws_names: [], t
   tray_dirty: false, tray_retrying: false, tray_delay: 0.25,
   notes_dirty: false, notes_retrying: false, notes_delay: 0.25, windows_dirty: true,
   windows_watch_dirty: true, windows_retrying: false, windows_delay: 0.25,
-  comp: $t.comp_state([], {}), comp_reads: 0, comp_log: [], comp_lost: 0}
+  comp: $t.comp_state([], {}), comp_reads: 0, comp_log: [], comp_lost: 0, comp_seq: nil}
 $first = read_settings()
 $state.tasks_scope = $first.scope ?? "all"
 if $first.scope == nil then eprint("panel: " .. $SETTINGS .. ": " .. $first.why .. "; using \"all\"") end
@@ -268,7 +268,7 @@ fn show_comp()
   apply_workspaces($state.comp.workspaces)
 end
 
--- Changes were lost (a gap), or the service registry changed, which can hide a
+-- Changes were lost (a gap or a hole), or the service registry changed, which can hide a
 -- compositor restart: the kept state and any lists still on their way may be
 -- out of date.
 fn comp_lost()
@@ -1033,6 +1033,17 @@ fn gap($event)
   return $event.headers.gap == "true" or ($r.event_args($event).gap == true)
 end
 
+-- noded numbers a topic before it delivers, and drops a record for a client
+-- that is too far behind. Nothing says so: the next number is just too high.
+-- A lower number is a new broker, and bus.connected reads everything.
+fn comp_hole($event)
+  $seq = to_number($event.headers.topic_seq)
+  if $seq == nil then return false end
+  $last = $state.comp_seq
+  $state.comp_seq = $seq
+  return $last != nil and $seq > $last + 1
+end
+
 -- Compositor (windows, workspaces), tray and notification diffs all arrive
 -- with the inner command props.changed; broker registrations too.
 on props.changed
@@ -1045,9 +1056,13 @@ on props.changed
     end
     return
   end
+  $hole = $event.headers.topic == $COMP .. ".props.changed" and comp_hole($event)
   if gap($event) then
     if $event.headers.topic == $COMP .. ".props.changed" then comp_lost() end
     resync()
+  elif $hole then
+    comp_lost()
+    schedule()
   else
     if $event.headers.topic == $COMP .. ".props.changed" and not comp_change($a) then return end
     if $event.headers.topic == $TRAY .. ".props.changed" then service_seen($TRAY); fetch_tray() end
