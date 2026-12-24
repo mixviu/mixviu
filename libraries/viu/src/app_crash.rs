@@ -6,10 +6,49 @@ use std::{
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
-        Once,
+        Mutex, Once,
         atomic::{AtomicI64, Ordering},
     },
+    time::{Duration, Instant},
 };
+
+/// A panic that repeats, such as a handler that fails on every tick, is
+/// recorded once in this time. The clock is monotonic: setting the date
+/// neither repeats a record nor holds one back.
+const REPEAT: Duration = Duration::from_secs(60);
+/// Places remembered at once; past this the oldest is forgotten.
+const PLACES: usize = 32;
+
+/// Where a panic happened. Held in memory only, never written or sent.
+/// The thread is part of it, so a caught panic on a worker does not hide the
+/// same one ending the main thread.
+#[derive(Clone, PartialEq)]
+struct Place {
+    file: String,
+    line: u32,
+    column: u32,
+    thread: Option<String>,
+}
+
+/// The places recorded lately, oldest first.
+#[derive(Default)]
+struct Recent(Vec<(Place, Instant)>);
+
+impl Recent {
+    fn due(&self, place: &Place, now: Instant) -> bool {
+        !self
+            .0
+            .iter()
+            .any(|(p, at)| p == place && now.saturating_duration_since(*at) < REPEAT)
+    }
+    fn note(&mut self, place: Place, now: Instant) {
+        self.0.retain(|(p, _)| *p != place);
+        if self.0.len() == PLACES {
+            self.0.remove(0);
+        }
+        self.0.push((place, now));
+    }
+}
 
 fn directory(app: &str) -> Option<PathBuf> {
     if app.is_empty()
@@ -72,22 +111,41 @@ fn next_sequence(now: i64) -> i64 {
 
 pub fn install(app: &str) {
     static INSTALL: Once = Once::new();
+    static RECENT: Mutex<Recent> = Mutex::new(Recent(Vec::new()));
     let dir = directory(app);
     let app = app.to_owned();
     INSTALL.call_once(move || {
         // Do not chain the default hook: it prints the unredacted panic payload.
-        std::panic::set_hook(Box::new(move |_| {
-            if let Some(dir) = &dir {
+        std::panic::set_hook(Box::new(move |info| {
+            let place = info.location().map(|l| Place {
+                file: l.file().to_owned(),
+                line: l.line(),
+                column: l.column(),
+                thread: std::thread::current().name().map(str::to_owned),
+            });
+            let now = Instant::now();
+            // Held while saving, so two threads cannot both record one place.
+            let mut recent = RECENT.lock().unwrap_or_else(|e| e.into_inner());
+            if place.as_ref().is_some_and(|place| !recent.due(place, now)) {
+                return;
+            }
+            let saved = dir.as_ref().is_none_or(|dir| {
                 let hostname = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
-                let _ = save(
+                save(
                     dir,
                     &record(
                         &app,
                         &hostname,
                         std::backtrace::Backtrace::force_capture().to_string(),
                     ),
-                );
+                )
+                .is_ok()
+            });
+            // A record that could not be saved is tried again next time.
+            if saved && let Some(place) = place {
+                recent.note(place, now);
             }
+            drop(recent);
             let _ = writeln!(
                 std::io::stderr().lock(),
                 "internal error; local crash record requested"
@@ -313,12 +371,46 @@ mod tests {
     }
 
     #[test]
+    fn a_repeating_panic_is_due_once_a_minute() {
+        let place = |line, thread: Option<&str>| Place {
+            file: "handler.rs".into(),
+            line,
+            column: 1,
+            thread: thread.map(Into::into),
+        };
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut recent = Recent::default();
+        assert!(recent.due(&place(1, None), start));
+        recent.note(place(1, None), start);
+        assert!(!recent.due(&place(1, None), start));
+        assert!(!recent.due(&place(1, None), at(59)));
+        assert!(recent.due(&place(1, None), at(61)));
+        // Another place, or another thread, is due and changes nothing here.
+        assert!(recent.due(&place(2, None), at(1)));
+        assert!(recent.due(&place(1, Some("main")), at(1)));
+        recent.note(place(2, None), at(1));
+        assert!(!recent.due(&place(1, None), at(59)));
+        // The next minute counts from the new record.
+        recent.note(place(1, None), at(61));
+        assert!(!recent.due(&place(1, None), at(120)));
+        for line in 0..100 {
+            recent.note(place(line, None), at(121));
+        }
+        assert_eq!(recent.0.len(), PLACES);
+        assert!(!recent.due(&place(99, None), at(122)));
+    }
+
+    #[test]
     fn installed_hook_redacts_panics_even_without_a_valid_app_id() {
         const APP: &str = "VIU_CRASH_HOOK_TEST_APP";
         const PAYLOAD: &str = "private panic payload marker";
         if let Ok(app) = std::env::var(APP) {
             install(&app);
-            assert!(std::panic::catch_unwind(|| panic!("{PAYLOAD}")).is_err());
+            // The same place three times leaves one record.
+            for _ in 0..3 {
+                assert!(std::panic::catch_unwind(|| panic!("{PAYLOAD}")).is_err());
+            }
             return;
         }
         for app in ["example", "../invalid"] {
