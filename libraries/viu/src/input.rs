@@ -36,7 +36,7 @@ pub(crate) fn key_focus_for_viewport(ctx: &egui::Context, viewport: egui::Viewpo
 #[derive(Clone, Copy, Default)]
 struct FocusOwner {
     app: bool,
-    menu: bool,
+    app_menu: bool,
     initial_focus: Option<egui::Id>,
 }
 
@@ -64,7 +64,7 @@ impl egui::Plugin for AppKeyFocus {
         let app = ctx.data(|d| d.get_temp::<bool>(app_id)).unwrap_or(false);
         // App focus must leave native menus their keys up front. Host focus
         // checks what remains after menu navigation and widget activation.
-        let menu = app
+        let app_menu = app
             && (toolkit::titlebar::window_menu_open(ctx, raw.viewport_id)
                 || toolkit::menu::is_open(ctx)
                 || raw.events.iter().any(|e| {
@@ -82,12 +82,12 @@ impl egui::Plugin for AppKeyFocus {
                 owner_id,
                 FocusOwner {
                     app,
-                    menu,
+                    app_menu,
                     initial_focus: None,
                 },
             );
         });
-        if !app || menu {
+        if !app || app_menu {
             return;
         }
         ctx.data_mut(|d| d.insert_temp(id, raw.events.clone()));
@@ -204,9 +204,8 @@ fn keyboard_click(ctx: &egui::Context, before: Option<egui::Id>) -> bool {
     })
 }
 
-/// Use the same batch ownership as the raw hook, including capture-mode
-/// delivery before widgets and menu dismissal during the current frame.
-/// On menu frames, capture exclusivity is lifted for all keys, not only the menu's.
+/// Keep the raw hook's app reservation even if a menu closes during drawing.
+/// In either focus mode, a native click owns the activation presses egui saw.
 pub(crate) fn scene_events(
     ctx: &egui::Context,
     keyboard: bool,
@@ -215,15 +214,17 @@ pub(crate) fn scene_events(
 ) -> Vec<(&'static str, Value)> {
     let owner = focus_owner(ctx);
     let mut events = focus_events(ctx).unwrap_or_else(|| ctx.input(|i| i.events.clone()));
-    if owner.app && owner.menu {
+    if owner.app_menu {
         events.retain(|event| !app_key(event));
-    } else if !owner.app
-        && keyboard
+    }
+    // focus_events also restored app presses that never reached the widgets.
+    let native_press = |e: &egui::Event| activation_press(e) && !(owner.app && app_key(e));
+    if keyboard
         && !typing
-        && events.iter().any(activation_press)
+        && events.iter().any(native_press)
         && keyboard_click(ctx, owner.initial_focus)
     {
-        events.retain(|event| !activation_press(event));
+        events.retain(|event| !native_press(event));
     }
     scene_owner_events(
         &events,
@@ -231,7 +232,7 @@ pub(crate) fn scene_events(
         keyboard,
         text,
         typing,
-        owner.app && !owner.menu,
+        owner.app && !owner.app_menu,
     )
 }
 
@@ -242,7 +243,6 @@ pub(crate) fn capture_scene_events(
     typing: bool,
 ) -> Vec<(&'static str, Value)> {
     let owner = focus_owner(ctx);
-    let menu = owner.app && owner.menu;
     // Host capture owns the remaining input regardless of earlier widget
     // output. App focus still needs its reserved keys and menu handling.
     let events = if owner.app {
@@ -250,9 +250,11 @@ pub(crate) fn capture_scene_events(
     } else {
         ctx.input(|i| owner_events(&i.events, i.modifiers, keyboard, text, typing))
     };
+    // Only app focus leaves keys for menus drawn after capture.
+    let capture_keys = keyboard && !owner.app_menu;
     ctx.input_mut(|input| {
         input.events.retain(|event| {
-            !(!menu && keyboard && matches!(event, egui::Event::Key { .. })
+            !(capture_keys && matches!(event, egui::Event::Key { .. })
                 || text && matches!(event, egui::Event::Text(_)))
         });
     });

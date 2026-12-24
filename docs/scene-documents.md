@@ -152,15 +152,29 @@ button or app can act. Otherwise Alt+Space follows the usual activation rule.
 
 With `keyboard_events` enabled, the app still receives unconsumed presses
 when nothing has focus or the target has no keyboard click action, as with
-the picture canvas, a slider or a drag value. A primary pointer click in the
-same batch also leaves key delivery unchanged because the click source is
-ambiguous.
+the picture canvas or a slider. A drag value enters edit mode on focus.
+Enter ends editing and Space leaves the editor open.
+
+egui's click report has no widget ID. If another control reports an action
+click in the same batch as Enter or Space on a click target such as the
+picture canvas, the host can mistake that report for keyboard activation
+and withhold the key. A primary pointer click in the batch leaves key
+delivery unchanged because the click source is ambiguous.
+
+With host focus and `keyboard_capture`, the scene takes the remaining keys
+it subscribes to before widgets draw. An open window menu handles its keys
+before capture. A menu bar drawn afterwards cannot use captured keys.
 
 `key_focus: "app"` gives the Mix app its content focus:
 Tab, Shift+Tab, Space and Enter (also with Shift) arrive as `viu.key`, without
 host traversal, widget activation or a host focus ring in the content.
 The declaration enables reserved key delivery without requiring `keyboard_events` in
 the model. Real keyboard input and drive `ui.key` use the same input route.
+Modified Enter and Space outside that reserved set follow the same native
+activation rule as under host focus, including on a focused menu row.
+Presses reserved for the app before widgets draw survive a native activation
+in the same batch. A native menu or Alt+Space suspends that reservation for
+the whole batch, even if the window menu cannot open.
 Other keys, pointer input and opt-in `viu.text` retain their existing behaviour.
 CSD controls and Alt+Space's native window menu retain their own behaviour
 while a native menu is open. A parked header focus cannot steal app keys.
