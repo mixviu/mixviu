@@ -908,7 +908,9 @@ impl Host {
         // A refused first model must still have the accepted file/session
         // surface, fonts and captions, including transparent native windows.
         if self.framed && !self.startup_theme_installed {
-            let _ = crate::appearance::install_theme(ctx, &self.file_theme);
+            if !crate::appearance::theme_installed(ctx, &self.file_theme) {
+                let _ = crate::appearance::install_theme(ctx, &self.file_theme);
+            }
             self.startup_theme_installed = true;
         }
         self.design_validation.poll();
