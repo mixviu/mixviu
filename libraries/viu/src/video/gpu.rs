@@ -24,6 +24,11 @@ struct Draw {
 }
 
 impl Cache {
+    pub fn contains(&self, frame: &Arc<Frame>) -> bool {
+        let id = Arc::downgrade(frame);
+        self.0.lock().unwrap().iter().any(|p| p.uploaded.ptr_eq(&id))
+    }
+
     pub fn paint(&self, ui: &egui::Ui, rect: egui::Rect, fit: Fit, alpha: f32, frame: Arc<Frame>) {
         let p = crate::raster_fit::placement(
             [frame.width as u32, frame.height as u32],
@@ -36,8 +41,12 @@ impl Cache {
             rect.min + egui::Vec2::from(p.max),
         );
         let (kr, kb) = match frame.matrix {
+            4 => (0.30, 0.11),
             5 | 6 => (0.299, 0.114),
+            7 => (0.212, 0.087),
             9 => (0.2627, 0.0593),
+            12 if frame.primaries == 9 => (0.2627, 0.0593),
+            12 if frame.primaries == 12 => (0.22897, 0.07929),
             _ => (0.2126, 0.0722),
         };
         let limited = if frame.full_range { 0. } else { 1. };

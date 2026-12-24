@@ -9,8 +9,9 @@ use crate::raster_fit::Fit;
 use media_av1::{DecodedFrame as Frame, Decoder};
 use std::{
     collections::{HashMap, VecDeque},
-    fs::File,
+    fs::OpenOptions,
     io::BufReader,
+    os::unix::fs::OpenOptionsExt,
     sync::{Arc, Condvar, LazyLock, Mutex, Weak},
     thread,
     time::{Duration, Instant},
@@ -140,8 +141,23 @@ struct Timeline {
 
 impl Timeline {
     fn picture(&mut self, stream: &Stream, frame: Frame) -> Result<(), media_av1::Error> {
-        let first = *self.first.get_or_insert(frame.timestamp_ns);
-        let pts = Duration::from_nanos(frame.timestamp_ns.saturating_sub(first).max(0) as u64);
+        let pts = frame.timestamp_ns;
+        // Decoder drain emits owned pictures, including possible repeats.
+        let repeat = self.adjacent.as_ref().is_some_and(|p| {
+            p.width == frame.width
+                && p.height == frame.height
+                && p.matrix == frame.matrix
+                && p.primaries == frame.primaries
+                && p.transfer == frame.transfer
+                && p.full_range == frame.full_range
+                && p.planes == frame.planes
+        });
+        self.changed(stream, pts, (!repeat).then(|| Arc::new(frame)))
+    }
+
+    fn changed(&mut self, stream: &Stream, timestamp_ns: i64, frame: Option<Arc<Frame>>) -> Result<(), media_av1::Error> {
+        let first = *self.first.get_or_insert(timestamp_ns);
+        let pts = Duration::from_nanos(timestamp_ns.saturating_sub(first).max(0) as u64);
         if pts < self.last {
             return Err(media_av1::Error("backwards presentation time".into()));
         }
@@ -151,16 +167,7 @@ impl Timeline {
         self.last = pts;
         let at = self.base + pts;
         stream.ready(at)?;
-        if self.adjacent.as_ref().is_some_and(|p| {
-            p.width == frame.width
-                && p.height == frame.height
-                && p.matrix == frame.matrix
-                && p.full_range == frame.full_range
-                && p.planes == frame.planes
-        }) {
-            return Ok(());
-        }
-        let frame = Arc::new(frame);
+        let Some(frame) = frame else { return Ok(()) };
         self.adjacent = Some(frame.clone());
         stream.state.lock().unwrap().queue.push_back((at, frame));
         stream.event.notify_all();
@@ -193,10 +200,11 @@ impl Timeline {
 
 fn decode(path: &str, stream: &Stream) -> Result<(), Box<dyn std::error::Error>> {
     stream.ready(Duration::ZERO)?;
-    if !std::fs::metadata(path)?.is_file() {
+    let file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path)?;
+    if !file.metadata()?.is_file() {
         return Err("expected a regular file".into());
     }
-    let mut reader = media_webm::Reader::open(BufReader::new(File::open(path)?))?;
+    let mut reader = media_webm::Reader::open(BufReader::new(file))?;
     let meta = reader.metadata()?;
     let track = meta
         .tracks
@@ -238,7 +246,8 @@ fn decode(path: &str, stream: &Stream) -> Result<(), Box<dyn std::error::Error>>
                 .duration
                 .and_then(|ticks| ticks.checked_mul(scale as u64))
                 .map(Duration::from_nanos);
-            decoder.submit(&packet.data, pts, &mut |f| time.picture(stream, f))?;
+            let mut previous = time.adjacent.clone();
+            decoder.submit_changes(&packet.data, pts, &mut previous, |ts,frame| time.changed(stream,ts,frame))?;
         }
         decoder.finish(&mut |f| time.picture(stream, f))?;
         time.rewind(duration, default)?;
@@ -368,10 +377,13 @@ impl Player {
         let Some(frame) = s.current.clone() else {
             return Ok(false);
         };
-        if !s.outputs.iter().any(|(ctx, v)| ctx == ui.ctx() && *v) {
+        let visible = s.outputs.iter().any(|(ctx, v)| ctx == ui.ctx() && *v);
+        drop(s);
+        // An unrelated host wake while hidden may redraw the retained
+        // picture. Never initiate a fresh upload for a hidden consumer.
+        if !visible && !self.source.textures.contains(&frame) {
             return Ok(false);
         }
-        drop(s);
         let max = ui.input(|i| i.max_texture_side);
         if frame.width.max(frame.height) > max {
             return Err("Video exceeds texture size limit. Showing poster".into());
