@@ -64,7 +64,10 @@ pub fn native_outputs_off(outputs: impl Iterator<Item = Output> + Clone) {
 // The later preferred-scale event only requests future client buffers.
 fn output_geometry(output: &Output, size: Size<i32, Physical>) -> (Rect, Scale<f64>) {
     let bounds = Rectangle::from_size(output.current_transform().invert().transform_size(size));
-    (bounds, Scale::from(output.current_scale().fractional_scale()))
+    (
+        bounds,
+        Scale::from(output.current_scale().fractional_scale()),
+    )
 }
 
 pub(super) fn sample<R>(
@@ -321,7 +324,9 @@ mod tests {
             let higher = [SceneElement::Canvas(Canvas::Window(window))];
             let opaque = opaque_pixels(&higher, scale, bounds);
             let covered = fully_covered([wallpaper], &opaque);
-            LayerVisibility::new(output_reason(false, false, false, false, true, false, covered))
+            LayerVisibility::new(output_reason(
+                false, false, false, false, true, false, covered,
+            ))
         };
         assert_eq!(visible(0), LayerVisibility::new(Reason::Covered));
         assert_eq!(visible(-1), LayerVisibility::new(Reason::Exposed));

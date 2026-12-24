@@ -26,7 +26,9 @@ use smithay::reexports::wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, Weak,
 };
 use smithay::utils::{Logical, Rectangle, Size};
-use smithay::wayland::compositor::{RectangleKind, RegionAttributes, SurfaceAttributes, with_states};
+use smithay::wayland::compositor::{
+    RectangleKind, RegionAttributes, SurfaceAttributes, with_states,
+};
 use smithay::wayland::shell::wlr_layer::{
     Anchor, ExclusiveZone, LAYER_SURFACE_ROLE, Layer, LayerSurfaceCachedState,
 };
@@ -100,18 +102,26 @@ pub(crate) fn commit_reason(surface: &WlSurface) -> RedrawReason {
         if states.role != Some(LAYER_SURFACE_ROLE) {
             return RedrawReason::Commit;
         }
-        let layer = *states.cached_state.get::<LayerSurfaceCachedState>().current();
+        let layer = *states
+            .cached_state
+            .get::<LayerSurfaceCachedState>()
+            .current();
         let mut attrs = states.cached_state.get::<SurfaceAttributes>();
         let renderer = states
             .data_map
             .get::<RendererSurfaceStateUserData>()
             .map(|data| data.lock().unwrap());
-        let history = states.data_map.get_or_insert_threadsafe(Mutex::<CommitHistory>::default);
+        let history = states
+            .data_map
+            .get_or_insert_threadsafe(Mutex::<CommitHistory>::default);
         history.lock().unwrap().record(
             layer,
             renderer.as_ref().and_then(|r| r.surface_size()),
             attrs.current().opaque_region.as_ref(),
-            renderer.as_ref().and_then(|r| r.opaque_regions()).unwrap_or_default(),
+            renderer
+                .as_ref()
+                .and_then(|r| r.opaque_regions())
+                .unwrap_or_default(),
         )
     })
 }
