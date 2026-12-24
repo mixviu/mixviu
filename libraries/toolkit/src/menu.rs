@@ -2989,6 +2989,113 @@ fn configure_scroll(ui: &mut Ui, chrome: &Chrome) {
 mod tests {
     use super::*;
 
+    fn draw_help(ctx: &Context, compact: bool, size: Vec2) -> Option<Rect> {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            let menus = [Menu {
+                title: "Help".into(),
+                entries: ["One", "Two", "Three", "Four", "About"]
+                    .map(|id| Entry::Row(Row::command(id, id, None, true)))
+                    .into(),
+            }];
+            let search = Search::new(0);
+            if compact {
+                let anchor = Rect::from_min_size(Pos2::ZERO, vec2(60.0, 24.0));
+                compact_picked(ui, &menus, Some(&search), anchor);
+            } else {
+                ui.horizontal(|ui| {
+                    ui.add_space(size.x - 90.0);
+                    bar_picked(ui, &menus, Some(&search));
+                });
+            }
+        })
+        .drop_without_applying_deltas();
+        let key = state_id(ctx);
+        let state = ctx.data(|d| d.get_temp::<State>(key)).unwrap();
+        state.frames.last().copied()
+    }
+
+    fn open_help(ctx: &Context, compact: bool) -> Rect {
+        let size = vec2(800.0, 600.0);
+        draw_help(ctx, compact, size);
+        open_path(ctx, &["Help".into()]).unwrap();
+        draw_help(ctx, compact, size);
+        draw_help(ctx, compact, size).unwrap()
+    }
+
+    #[test]
+    fn search_header_leaves_no_gutter_when_the_drawn_rows_fit() {
+        let ctx = Context::default();
+        crate::install(&ctx, &crate::Theme::embedded());
+        ctx.global_style_mut(|style| {
+            style.spacing.interact_size.y = 80.0;
+            style.spacing.scroll = egui::style::ScrollStyle::solid();
+        });
+        let full = open_help(&ctx, false);
+        let height = full.bottom() + Chrome::of(&ctx).metrics.edge_gap + 1.0;
+        let fit = draw_help(&ctx, false, vec2(800.0, height)).unwrap();
+        assert_eq!(fit.width(), full.width(), "{fit:?} vs {full:?}");
+    }
+
+    #[test]
+    fn compact_search_fits_after_the_window_narrows() {
+        for form in [NarrowForm::DrillIn, NarrowForm::Cascade] {
+            let ctx = Context::default();
+            crate::install(&ctx, &crate::Theme::embedded());
+            let mut chrome = Chrome::of(&ctx);
+            chrome.narrow_form = form;
+            crate::chrome::install(&ctx, &chrome);
+            open_help(&ctx, true);
+            let width = if form == NarrowForm::Cascade {
+                380.0
+            } else {
+                180.0
+            };
+            let size = vec2(width, 600.0);
+            draw_help(&ctx, true, size);
+            let menu = draw_help(&ctx, true, size).unwrap();
+            let field = ctx.read_response(search_field_id()).unwrap().rect;
+            assert!(menu.contains_rect(field), "{form:?} {menu:?} {field:?}");
+            assert!(menu.right() <= width, "{form:?} {menu:?}");
+        }
+    }
+
+    #[test]
+    fn bar_search_reserves_the_field_width_at_the_right_edge() {
+        let ctx = Context::default();
+        crate::install(&ctx, &crate::Theme::embedded());
+        let mut chrome = Chrome::of(&ctx);
+        chrome.metrics.menu_min_width = 160.0;
+        chrome.style.menu_search_width = 220.0;
+        crate::chrome::install(&ctx, &chrome);
+        let menu = open_help(&ctx, false);
+        let field = ctx.read_response(search_field_id()).unwrap().rect;
+        assert_eq!(field.width(), 220.0, "{menu:?} {field:?}");
+        assert!(menu.right() <= 800.0 - chrome.metrics.edge_gap, "{menu:?}");
+    }
+
+    #[test]
+    fn probe_first_frame_after_clearing_help() {
+        let ctx = Context::default();
+        crate::install(&ctx, &crate::Theme::embedded());
+        let full = open_help(&ctx, true);
+        let key = state_id(&ctx);
+        let size = vec2(800.0, 600.0);
+        for query in ["Abo", ""] {
+            ctx.data_mut(|d| d.get_temp_mut_or_default::<State>(key).query = query.into());
+            let menu = draw_help(&ctx, true, size).unwrap();
+            if query.is_empty() {
+                assert_eq!(menu.height(), full.height());
+            } else {
+                assert!(menu.height() < full.height());
+                draw_help(&ctx, true, size);
+            }
+        }
+    }
+
     #[test]
     fn command_menu_corners_are_independent_of_other_surfaces() {
         let ctx = Context::default();
