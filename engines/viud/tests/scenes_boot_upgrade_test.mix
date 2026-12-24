@@ -449,7 +449,7 @@ end
   -- Run the real dispatch chain, including the async-to-writer handoff.
   -- Only the fault site and the barrier before the writer are substituted.
   $failures = []
-  for $case in ["refusal", "commit", "reload"]
+  for $case in ["refusal", "commit", "reload", "never-ready"]
     stop($children.loader)
     $root = $tmp .. "/" .. $case
     $vars.SCENES_DIR = $root
@@ -465,7 +465,19 @@ end
     $fixture = replace(read_file($loader_script), 'require("lib/', 'require("' .. dirname($loader_script) .. '/lib/')
     $fixture = replace($fixture, "on fs.changed\n", "on fs.changed\n  return\n")
     $fixture = replace($fixture, 'subscribe("noded.props.changed")', "")
-    if $case == "refusal" then
+    if $case == "never-ready" then
+      -- An enabled local child with no template starts immediately and
+      -- never calls ready. No registration or filesystem events can help.
+      mkdir($root .. "/stuck")
+      write_file($root .. "/stuck/scene.mix", fixture_source("stuck", "idle"))
+      write_file($root .. "/stuck/template.conf.mix", "{title:'Stuck'}\n")
+      write_file($root .. "/stuck/behaviour.mix", 'write_file(dirname(env("SCENE_DIR")) .. "/entered", "")
+on ping
+  reply(0, {})
+end
+')
+      write_file($root .. "/state.conf.mix", data_encode({schema_version:1, enabled:["probe","stuck"], origins:{probe:"probe"}, recovery:{}}, true))
+    elif $case == "refusal" then
       $fixture = replace($fixture, 'task_start("scenes.upgrade.retry",', 'write_file($ROOT .. "/entered", "")
     task_start("fixture.missing",')
     elif $case == "commit" then
@@ -485,6 +497,15 @@ end
     write_file($tmp .. "/task.mix", $fixture)
     $children.loader = start("scenes", $tmp .. "/task.mix")
     wait_file($root .. "/entered")
+    if $case == "never-ready" then
+      $until = monotonic() + 4
+      while monotonic() < $until and data_parse(read_file($root .. "/.generation")).value < 2 sleep(0.02) end
+      $snapshot = rows()
+      check($snapshot.stuck.generation == 1 and not $snapshot.stuck.converged and $snapshot.probe.generation == 2 and not $snapshot.probe.boot_held,
+        "never-ready child must not block the held launch for four seconds")
+      print("PASS held launch before the unrelated readiness deadline")
+      continue
+    end
     $row = rows().probe
     $ok = true
     if $case == "reload" then

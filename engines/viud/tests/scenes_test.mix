@@ -507,6 +507,28 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
     end
     check($claim.boot_held == nil and len(since($mark,"launch")) == 1 and len(since($mark,"stop")) == 0, "single start for " .. $action)
   end
+  -- A command can start a held child and an install can add another one
+  -- before the original task takes the writer back.
+  $window = se_fresh("boot-window", $catalogue)
+  install_fixture($catalogue, "early", true)
+  install_fixture($catalogue, "late", true)
+  $window = $l.request($window, "install", {template:"early", enable:true})
+  write_file($catalogue .. "/early/scene.mix", fixture_source("early", "updated"))
+  $window = $l.initial($window.root, $catalogue, "test-shell", "test-scenes", $io)
+  $window.first_run_enabled = false
+  $window.upgrade_boot = true
+  $window = $l.services($window, ["test-shell"], false)
+  check($window.boot_held.early == true, "changed template held before manual start")
+  $window = $l.request($window, "reload", {name:"early"})
+  $window = $l.request($window, "install", {template:"late", enable:true})
+  check($window.rc == 0 and $window.scenes.early.pid != nil and $window.scenes.late.pid != nil, "manual start and mid-boot install")
+  $late_pid = $window.scenes.late.pid
+  write_file($catalogue .. "/late/scene.mix", fixture_source("late", "advanced"))
+  $window.upgrade_boot = false
+  $window = $l.upgrade($window)
+  $compared = contains(read_file($window.root .. "/early/scene.mix"), "updated") or $window.upgrades.early != nil
+  $intact = $window.scenes.late.pid == $late_pid and $window.boot_held == nil
+  check($compared and $intact, "boot window " .. json_encode({released_compared:$compared, live_install_preserved:$intact}))
   write_file($log, "")
   -- All shipped templates use the desk loader's admission. The host RPC is
   -- injected above; the Rust store tests independently exercise its real port.
