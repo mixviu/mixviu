@@ -70,7 +70,10 @@ fn visibility_rejects_a_non_layer_surface() {
     let surface = h.client.create_surface();
     let _watcher = watch(&h, &surface);
     let error = h.roundtrip_expecting_error();
-    assert_eq!(error.object_interface, "mixviu_surface_visibility_manager_v1");
+    assert_eq!(
+        error.object_interface,
+        "mixviu_surface_visibility_manager_v1"
+    );
     assert_eq!(error.code, 0);
     // The system Wayland client does not retain the diagnostic text.
     assert!(error.message.is_empty() || error.message.contains("layer surface"));

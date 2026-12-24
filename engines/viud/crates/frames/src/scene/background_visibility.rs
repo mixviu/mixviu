@@ -151,7 +151,10 @@ pub fn background_covered(
         return false;
     };
     let layer = with_states(surface, |states| {
-        *states.cached_state.get::<LayerSurfaceCachedState>().current()
+        *states
+            .cached_state
+            .get::<LayerSurfaceCachedState>()
+            .current()
     });
     if layer.layer != Layer::Background {
         return false;

@@ -318,10 +318,8 @@ mod tests {
         let mut commit = |layer, size, declared: &RegionAttributes, opaque: &[_]| {
             let before = schedule.coverage_revision();
             let capture = schedule.capture_request_revision();
-            let attrs = SurfaceAttributes {
-                opaque_region: Some(declared.clone()),
-                ..Default::default()
-            };
+            let mut attrs = SurfaceAttributes::default();
+            attrs.opaque_region = Some(declared.clone());
             schedule.request_for(history.record(layer, size, &attrs, opaque));
             assert_ne!(capture, schedule.capture_request_revision());
             schedule.coverage_revision() != before
