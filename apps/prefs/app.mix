@@ -1021,7 +1021,8 @@ on settingsd.desktop.look.default
   $state=hint_prefs($state)
 end
 on bus.connected
-  $state.connected=true;$state=$panel.refresh($state);$state=hint_prefs($state)
+  -- A change may have been missed while the Bus was away.
+  $state.connected=true;$state=$sound.changed($state,monotonic());$state=$panel.refresh($state);$state=hint_prefs($state)
 end
 on scenes.changed
   $change=$event.args ?? {}

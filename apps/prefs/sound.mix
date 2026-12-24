@@ -35,13 +35,20 @@ fn sections($s)
   for $i=0 to len($rows)-1 $rows[$i].shown=true;$rows[$i].inline=true end
   return [{id:"volume",title:nil,plain:true,shown:true,rows:[$fragment]},{id:"sound",title:"Preferences",shown:true,rows:$rows}]
 end
+-- The outputs last read are current if that read began after the last change.
+fn outputs_current($s)
+  return ($s.sound ?? {}).ok==true and ($s.sound_seen ?? 0)>($s.sound_changed ?? -1)
+end
+fn output_kept($s,$value)
+  return $value==nil or $value==$s.values["sound.preferred_output"] or $value==setting_value($s,"sound.preferred_output")
+end
 -- prefs.set may write what the page row can: nothing while it is blocked, and
--- only an output that is there. The page may never have been opened, so the
--- outputs may not have been read: wants_outputs says to read them, and until
--- then only the stored output or none can be set. A read that failed says why
--- on every try, while the next one runs.
+-- only an output that is there. The page reads the outputs while it is open;
+-- when it is closed, wants_outputs says to read them for the caller. Until they
+-- are current, only the stored output or none can be set.
 fn wants_outputs($s,$key,$value)
-  return $key=="sound.preferred_output" and $value!=nil and ($s.sound ?? {}).ok!=true and $s.connected and ($s.sound_task ?? nil)==nil and ($s.sound_read_task ?? nil)==nil
+  if $key!="sound.preferred_output" or output_kept($s,$value) or outputs_current($s) then return false end
+  return $s.connected and not ($s.sound_shown ?? false) and ($s.sound_task ?? nil)==nil and ($s.sound_read_task ?? nil)==nil
 end
 fn output_hint($value,$reason)
   return {hint:{command:"prefs.set",body:{key:"sound.preferred_output",value:$value},reason:$reason}}
@@ -49,16 +56,18 @@ end
 fn check_set($s,$key,$value)
   $row=filter(sections($s)[1].rows,fn($r)=$r.id==$key)[0]
   if $row.blocked!=nil then raise("FAILED",$row.blocked) end
-  if $key!="sound.preferred_output" or any($row.choices,fn($c)=$c.value==$value) then return nil end
-  -- A queued change hides the stored output from the choices.
-  if $value==($s.values[$key] ?? nil) then return nil end
+  if $key!="sound.preferred_output" or output_kept($s,$value) then return nil end
+  -- Nothing can be written now, and the write itself says what to do.
+  if not $s.connected or ($s.stale ?? false) then return nil end
   $live=$s.sound ?? {}
-  if $live.ok!=true then
-    if ($s.sound ?? nil)==nil and (($s.sound_read_task ?? nil)!=nil or ($s.sound_task ?? nil)!=nil) then raise("NOT_READY","The sound outputs are being read; try again in a few seconds",output_hint($value,"Send it again once the outputs have been read")) end
+  if not outputs_current($s) then
+    $failed=($s.sound ?? nil)!=nil and $live.ok!=true
+    if not $failed and (($s.sound_read_task ?? nil)!=nil or ($s.sound_task ?? nil)!=nil) then raise("NOT_READY","The sound outputs are being read; try again in a few seconds",output_hint($value,"Send it again once the outputs have been read")) end
     $said=$s.sound_message ?? ""
     raise("NOT_READY","The sound outputs cannot be read: "..($live.reason ?? (if $said!="" then $said else "Sound unavailable" end)),output_hint(nil,"Until they can be read, only the stored output or null can be set"))
   end
   $names=map($live.sinks ?? [],fn($d)=$d.name)
+  if contains($names,$value) then return nil end
   $hint=output_hint($names[0] ?? nil,if len($names)>0 then "The outputs are "..join($names,", ") else "No output is connected" end)
   raise("ARGUMENT","There is no output named "..to_string($value).."; "..(if len($names)>0 then "use "..join($names," or ").." or nil for none" else "connect one first, or use nil for none" end),$hint)
 end
@@ -115,6 +124,7 @@ fn read_due($s,$now)
   return ($s.sound_due ?? nil)!=nil and $now>=$s.sound_due and ($s.sound_task ?? nil)==nil and ($s.sound_read_task ?? nil)==nil
 end
 fn changed($s,$now)
+  $s.sound_changed=$s.sound_serial ?? 0
   if $s.sound_shown ?? false then $s.sound_due=$now end
   return $s
 end
@@ -134,6 +144,7 @@ fn completed($s,$d)
     $s.sound_task=nil
   end
   $now=monotonic()
+  $s.sound_seen=$d.tag.owner
   $s.sound=$d.body.state ?? {ok:false,reason:$d.body.message ?? "Sound unavailable"}
   if $s.sound.ok==true then $s.sound_delay=5 else $s=failed($s,$now) end
   $message=$d.body.message ?? ""
