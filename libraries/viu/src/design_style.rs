@@ -109,7 +109,11 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
             .ok_or("unknown design contrast")?,
         ..Default::default()
     };
-    if let Some(style) = value["style"].as_str().filter(|s| *s != "default") {
+    // "own" is how `native_theme::describe` names a theme without a style.
+    if let Some(style) = value["style"]
+        .as_str()
+        .filter(|s| !matches!(*s, "default" | "own"))
+    {
         context.style = Some(design::Style::from_name(style).ok_or("unknown design style")?);
     }
     if let Some(accent) = value["accent"].as_str() {
@@ -231,6 +235,7 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
     if value["reduced_motion"] == true {
         style.animation_time = 0.0;
         style.scroll_animation = egui::style::ScrollAnimation::none();
+        style.visuals.text_cursor.blink = false;
     }
     let mut colours = std::collections::BTreeMap::new();
     // Semantic primitives and terminal entries remain exported for highlighting.
@@ -410,6 +415,15 @@ mod tests {
                     assert!(style.spacing.interact_size.is_finite());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn reduced_motion_steadies_the_text_caret() {
+        for (reduced, blink) in [(false, true), (true, false)] {
+            let style = resolve(&json!({"reduced_motion": reduced})).unwrap().style;
+            assert_eq!(style.visuals.text_cursor.blink, blink);
+            assert_eq!(style.animation_time == 0.0, reduced);
         }
     }
 

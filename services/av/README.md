@@ -16,7 +16,7 @@ It runs locally without the MixViu Bus, a desktop session or ffmpeg.
 | Audio container | M4A | AAC-LC | AAC-LC | Lossy |
 | Audio | MP3 | MP3 | MPEG-1 Layer III, CBR or VBR | Lossy |
 | Audio | FLAC | FLAC | 16- or 24-bit FLAC | Lossless at the coded sample depth |
-| Audio container | Ogg | Vorbis | Vorbis | Lossy |
+| Audio container | Ogg | Vorbis, and mono or stereo Opus | Vorbis (`.ogg`) or Opus (`.opus`) | Lossy |
 | Audio container | WAV | PCM as a timeline source or for inspection | Float PCM for masters and most decodes, integer PCM for FLAC decode | Uncompressed |
 | Raw video | Y4M | — | 8-bit 4:2:0 decoded frames | Uncompressed |
 | Still image | PNG | Still PNG | 8- or 16-bit still PNG | Lossless |
@@ -26,8 +26,8 @@ It runs locally without the MixViu Bus, a desktop session or ffmpeg.
 | Still image or animation | GIF | Still and animated GIF | Still and animated GIF | Lossless for indexed pixels. Encoding can lose colour when choosing the palette. |
 | Vector image | SVG | Convert inputs and render timeline stills | — | Rasterised at the requested size |
 
-`av audio` also accepts the `.opus` output extension and writes Opus in WebM
-under that name. Use `.ogg` for Ogg Vorbis.
+For `av audio`, `.opus` writes Ogg Opus, `.webm` writes Opus in WebM and `.ogg`
+writes Ogg Vorbis. Opus is 128 kbit/s stereo.
 
 ## Everyday examples
 
@@ -83,8 +83,7 @@ is cleaned up. Existing files are never overwritten. Use a fresh output
 directory to retry after a partial export.
 
 `av decode` can also write Y4M video and [frame hashes](FRAMEMD5.md). Video
-WebM requires one of those outputs. Audio WebM, including av's `.opus`
-files, and MP4 support `--wav` alone.
+WebM requires one of those outputs. Audio files and MP4 support `--wav` alone.
 See `av --help` for codec options and the
 [audio timeline format](../../libraries/media/audio/README.md#episode-timelines)
 for `av audio`.
@@ -96,8 +95,8 @@ filter graphs, capture and streaming. HEVC (H.265) is patent-encumbered and
 will stay out of av.
 
 `av render` writes MP4 and WebM. Use `av audio` for an audio-only output.
-The `.opus` files that av writes contain Opus in WebM. Probe recognises
-them by their container header, and decode accepts `--wav` alone.
+Older versions of av wrote Opus in WebM under the `.opus` name. Those files
+still probe and decode, because av goes by the content and not the name.
 MP3 writes a seek table and LAME-style gapless metadata. MP3 and FLAC read
 audio followed by ID3v1 or APEv2 metadata or zero padding.
 
@@ -116,9 +115,9 @@ ffmpeg -i 'phone clip.mp4' -c:v libaom-av1 -c:a libopus 'phone clip.mp4.av1.webm
 
 | Input family | File size cap |
 | --- | --- |
-| WebM (video or Opus audio, including `.opus`) | 256 MiB |
+| WebM (video or Opus audio) | 256 MiB |
 | MP4 and M4A | 256 MiB |
-| MP3, FLAC and Ogg Vorbis | 256 MiB |
+| MP3, FLAC, Ogg Vorbis and Ogg Opus | 256 MiB |
 | WAV (probe) | 256 MiB |
 | PNG, JPEG, AVIF, WebP and GIF | 64 MiB |
 | PNG stills used by a render timeline | 64 MiB per still |
@@ -207,3 +206,29 @@ past the end. Every frame must match the first frame's size. Name order is
 byte order, so zero-pad frame numbers (`frame0009.png` before `frame0010.png`;
 unpadded, `frame10.png` sorts before `frame9.png`). A folder may hold up to
 three hours of frames at 30 fps, the longest a timeline may be.
+
+Set `"hold_identical": true` in `encode` to code one picture per run of
+identical slots in WebM or fast-start MP4. The default is false. The renderer
+compares every sample of the composed YUV planes after scaling and fades.
+The first picture is a keyframe. A hold can span a segment or keyframe
+boundary, in which case the next changed picture starts the new chunk.
+WebM block starts use the original 30 fps grid in milliseconds. The last
+block ends at the nearest millisecond and the container records the exact
+48 kHz sample duration. MP4 sample durations count slots, switching to
+48 kHz ticks for a fractional final slot even if no pictures merged.
+
+MP4 holds disable B-frames, including when requested with `--bframes`.
+The receipt reports `encode.bframes` as zero. Keeping decode and display
+order identical prevents a long hold from delaying earlier pictures or
+advancing audio past them. This can cost some compression on moving scenes.
+
+Both containers keep audio timestamps intact. During a hold, a whole
+hold's worth of Opus or AAC packets can appear together. A streaming
+reader may need to read through that audio to reach the next picture.
+
+With this option, `frames_out` counts timeline slots, `frames_encoded` counts
+coded pictures and `repeats` counts slots covered by holds. Only chunks
+that emit pictures count towards `chunks` and video `codec_attempts`. For example,
+30 identical slots produce one picture lasting a second. Use presentation
+timestamps when playing the result. A lossy encoder can reconstruct a
+different picture when its prediction history changes.

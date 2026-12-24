@@ -49,6 +49,9 @@ use smithay_client_toolkit::{
 use super::gpu::{Gpu, Skipped, Target};
 use super::{LayerOptions, LayerProgram, Outputs, SurfaceInfo, input, kinetic, scale, timing};
 
+mod visibility;
+use visibility::{Manager, Watcher};
+
 /// A repaint asked for: which surface, and in how long.
 type Repaint = (u64, Duration);
 
@@ -79,6 +82,7 @@ struct Surface {
     layer: LayerSurface,
     viewport: Option<WpViewport>,
     fractional: Option<WpFractionalScaleV1>,
+    visibility: Option<Watcher>,
     ctx: egui::Context,
     events: Vec<egui::Event>,
     size: (u32, u32),
@@ -116,6 +120,9 @@ impl Drop for Surface {
         if let Some(fractional) = self.fractional.take() {
             fractional.destroy();
         }
+        if let Some(watcher) = self.visibility.take() {
+            watcher.destroy();
+        }
     }
 }
 
@@ -127,6 +134,7 @@ struct State<P> {
     outputs: OutputState,
     compositor: CompositorState,
     shell: LayerShell,
+    visibility: Option<Manager>,
     fractional: Option<WpFractionalScaleManagerV1>,
     viewporter: Option<WpViewporter>,
     cursor_shapes: Option<CursorShapeManager>,
@@ -235,6 +243,7 @@ pub(super) fn run<P: LayerProgram + 'static>(
         compositor: CompositorState::bind(&globals, &qh)
             .map_err(|e| format!("wl_compositor: {e}"))?,
         shell: LayerShell::bind(&globals, &qh).map_err(|e| format!("layer shell: {e}"))?,
+        visibility: globals.bind(&qh, 1..=1, GlobalData).ok(),
         fractional: globals.bind(&qh, 1..=1, GlobalData).ok(),
         viewporter: globals.bind(&qh, 1..=1, GlobalData).ok(),
         cursor_shapes: CursorShapeManager::bind(&globals, &qh).ok(),
@@ -258,7 +267,7 @@ pub(super) fn run<P: LayerProgram + 'static>(
             .map_err(|e| format!("dispatch: {e}"))?;
         state.expire_frames();
         state.program.service();
-        state.presentations();
+        state.presentations(&qh);
         state.draw_due(&qh);
         if state.program.should_close() {
             break;
@@ -268,7 +277,7 @@ pub(super) fn run<P: LayerProgram + 'static>(
 }
 
 impl<P: LayerProgram + 'static> State<P> {
-    fn presentations(&mut self) {
+    fn presentations(&mut self, qh: &QueueHandle<Self>) {
         let mut hidden = Vec::new();
         for surface in &mut self.surfaces {
             let info = SurfaceInfo {
@@ -346,7 +355,12 @@ impl<P: LayerProgram + 'static> State<P> {
                         &mut surface.repaint_at,
                         &mut surface.dirty,
                     );
-                    self.program.visibility(&surface.ctx, false);
+                    visibility::inferred(
+                        &mut self.program,
+                        &surface.ctx,
+                        surface.visibility.is_some(),
+                        false,
+                    );
                 }
                 surface.requested = next;
                 continue;
@@ -363,6 +377,15 @@ impl<P: LayerProgram + 'static> State<P> {
                     .set_margin(margin.0, margin.1, margin.2, margin.3);
                 surface.margin = margin;
                 surface.layer.commit();
+                if next.layer == super::Layer::Background {
+                    if surface.visibility.is_none() {
+                        surface.visibility = self.visibility.as_ref().map(|manager| {
+                            manager.get_visibility(surface.layer.wl_surface(), qh, surface.id)
+                        });
+                    }
+                } else if let Some(watcher) = surface.visibility.take() {
+                    watcher.destroy();
+                }
                 if surface.unmapped || next.size != surface.requested.size {
                     surface.configured = false;
                 }
@@ -370,7 +393,12 @@ impl<P: LayerProgram + 'static> State<P> {
                 surface.unmapped = false;
                 surface.dirty = true;
                 surface.requested = next;
-                self.program.visibility(&surface.ctx, true);
+                visibility::inferred(
+                    &mut self.program,
+                    &surface.ctx,
+                    surface.visibility.is_some(),
+                    true,
+                );
             } else if input_changed {
                 // Present the new pixels and input policy together: switching
                 // to transparent backing must not expose clicks while the
@@ -419,6 +447,11 @@ impl<P: LayerProgram + 'static> State<P> {
             let _ = sender.send((id, info.delay));
         });
         self.program.setup(&ctx);
+        let visibility = self
+            .visibility
+            .as_ref()
+            .filter(|_| self.options.layer == super::Layer::Background)
+            .map(|manager| manager.get_visibility(layer.wl_surface(), qh, id));
         let output_name = output
             .as_ref()
             .and_then(|o| self.outputs.info(o))
@@ -440,6 +473,7 @@ impl<P: LayerProgram + 'static> State<P> {
             layer,
             viewport,
             fractional,
+            visibility,
             ctx,
             events: Vec::new(),
             size: (0, 0),
@@ -671,7 +705,7 @@ impl<P: LayerProgram + 'static> State<P> {
         let now = Instant::now();
         for s in &mut self.surfaces {
             if s.frame_pending && s.pending_since.is_some_and(|t| timing::expired(t, now)) {
-                self.program.visibility(&s.ctx, false);
+                visibility::inferred(&mut self.program, &s.ctx, s.visibility.is_some(), false);
                 s.frame_pending = false;
                 s.pending_since = None;
                 // Wallpaper rescues once and leaves future data events
@@ -2193,7 +2227,8 @@ impl<P: LayerProgram + 'static> Dispatch<wl_callback::WlCallback, (u64, u64)> fo
                 scale: s.scale,
             };
             s.retry_at = None;
-            state.program.visibility(&ctx, true);
+            let authoritative = s.visibility.is_some();
+            visibility::inferred(&mut state.program, &ctx, authoritative, true);
             state.program.frame(&info, callback_data);
         }
     }

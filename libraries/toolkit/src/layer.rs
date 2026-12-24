@@ -112,7 +112,8 @@ pub trait LayerProgram {
     fn presentation(&mut self, _ctx: &egui::Context, _surface: &SurfaceInfo) -> LayerPresentation {
         LayerPresentation::default()
     }
-    /// Callback withholding/resumption, per surface. No visibility polling.
+    /// Per-surface compositor visibility for backgrounds on viud. On other
+    /// compositors, inferred from frame callback withholding and resumption.
     fn visibility(&mut self, _ctx: &egui::Context, _visible: bool) {}
     /// Optional host policy for egui requests, including internally generated
     /// requests from widgets. A hidden or idle host can suppress them entirely.

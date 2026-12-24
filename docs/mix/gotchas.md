@@ -23,6 +23,9 @@ must appear in the error.
 |---|---|---|---|
 | a bare name reads the variable | a bare word is a **string literal** — `$` is not optional, and omitting it is silent | `$x = 5; print(x)` | `x` |
 | `null` (or `None`, `undefined`) is null | it is a bare word, so it is the **string** `"null"`; Mix's null is `nil` (`mix lint` warns, MIX-W2312, and `--fix` rewrites it) | `print(json_encode({a: null}))` | `{"a":"null"}` |
+| `if ready then` reads the variable, or calls the function | a bare word is text, and text that is not empty is **true**: write `$ready` or `ready()` (`mix lint` warns, MIX-W2317) | `if False then print("ran") end` | `ran` |
+| `if [ $x == 2 ] then` tests `$x` | brackets make a **list**, and a list with anything in it is true: write the condition without them (`mix lint` warns, MIX-W2317) | `$x = 1; if [ $x == 2 ] then print("ran") end` | `ran` |
+| `$x == 2 && …` runs the right side when the test holds | `&&` looks at `$rc`, the last exit code, not at the value: write `if … then … end` (`mix lint` warns, MIX-W2318) | `$x = 1; $x == 2 && print("ran")` | `ran` |
 | `let i = 0` declares a variable | Mix has no `let`, `var` or `const`: write `$i = 0` (and `$i = $i + 1`, never a bare `i = …`) | `let i = 0` | `!$i =` |
 | `"hi $name"` interpolates | only `${...}` interpolates; a bare `$name` in a string is **literal text** | `$n = "world"; print("hi $n")` | `hi $n` |
 | — so use braces | `${name}` — and it is the **same rule everywhere** a string is built, heredocs included | `$n = "world"; print("hi ${n}")` | `hi world` |

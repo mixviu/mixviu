@@ -55,10 +55,13 @@ fn choice_definition($s,$key)
   end
   return $meta
 end
+-- The stored values with every write still on its way laid over them.
+fn pending_values($s)
+  return merge(merge($s.values ?? {},$s.inflight_changes ?? {}),$s.queue_changes ?? {})
+end
 fn described_choices($s,$key)
   if contains(["window.gaps","shell.panels.bottom.gap"],$key) then
-    $values=merge(merge($s.values ?? {},$s.inflight_changes ?? {}),$s.queue_changes ?? {})
-    return $look.gap_choices($values,$key)
+    return $look.gap_choices(pending_values($s),$key)
   end
   $meta=choice_definition($s,$key);$out=[]
   for $value in $meta.variants ?? $meta.known_values ?? $meta.words ?? ($meta.domain ?? {}).enum ?? ($meta.domain ?? {}).names ?? []

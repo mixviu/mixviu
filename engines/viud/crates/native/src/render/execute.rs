@@ -341,8 +341,11 @@ pub fn frames_parked(state: &Loop) -> bool {
     if matches!(state.inner.status_session, StatusSession::Paused) {
         return !headless::wire::available();
     }
+    display_off(state) || NO_OUTPUT_PARKED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn display_off(state: &Loop) -> bool {
     *state.inner.kernel.get(&drivers::lid::base::DISPLAY_OFF)
-        || NO_OUTPUT_PARKED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Set by [`execute`]'s no-output gate, cleared by the first frame past it.
@@ -1713,7 +1716,7 @@ fn present(
         } else {
             gate::Gate::Off
         };
-        if gate::set(g) {
+        if state.state.redraw.set_pacing_gate(g) {
             info!("tearing: redraw gate = {g:?} ({excl:?}, scene={scene:?})");
             // The floor watchdog exists only to rescue a gated loop, so it lives
             // exactly as long as the gate does.
