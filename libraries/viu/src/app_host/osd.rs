@@ -1115,6 +1115,198 @@ mod tests {
         }
     }
 
+    mod placement {
+        use super::*;
+        use egui::{Pos2, Rect, pos2, vec2};
+
+        struct Frame {
+            program: Program,
+            ctx: egui::Context,
+        }
+
+        impl Frame {
+            fn new(scene: Value, edge: &str, margin: u32) -> Self {
+                let mut program = started();
+                let ctx = egui::Context::default();
+                program.setup(&ctx);
+                accepted(
+                    &mut program,
+                    "osd.show",
+                    json!({"id":"test","scene":scene,
+                        "anchor":{"output":"HEADLESS-1","edge":edge,"margin":margin}}),
+                );
+                Self { program, ctx }
+            }
+
+            fn caption(edge: &str, margin: u32) -> Self {
+                Self::new(json!({"kind":"caption","text":"Short"}), edge, margin)
+            }
+
+            fn draw(&mut self) -> Value {
+                let info = SurfaceInfo {
+                    output: Some("HEADLESS-1".into()),
+                    width: 1536,
+                    height: 864,
+                    scale: 2.5,
+                };
+                let mut input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1536., 864.))),
+                    ..Default::default()
+                };
+                input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point =
+                    Some(info.scale);
+                let (reply, mut rx) = tokio::sync::oneshot::channel();
+                let request = crate::native_bus::Request {
+                    dispatch: Default::default(),
+                    from: "test".into(),
+                    command: "osd.scene.layout".into(),
+                    args: json!({}),
+                    body: "{}".into(),
+                    headers: Default::default(),
+                    caller: None,
+                    reply,
+                    close_after_reply: Default::default(),
+                    delivery: Default::default(),
+                    deferred: Default::default(),
+                };
+                self.program.host.as_mut().unwrap().request(request, &self.ctx);
+                self.ctx
+                    .run_ui(input, |ui| self.program.show(ui, &info))
+                    .drop_without_applying_deltas();
+                self.program.presented(&info);
+                let (rc, result) = rx.try_recv().unwrap();
+                assert_eq!(rc, 0, "{result}");
+                let item = &result["items"]["test"];
+                let rect = bounds(&item["rect"]);
+                let drawn = bounds(&item["drawn_bounds"]);
+                assert!(rect.expand(0.5).contains_rect(drawn), "{item}");
+                item.clone()
+            }
+
+            fn drawn(&mut self) -> Rect {
+                bounds(&self.draw()["drawn_bounds"])
+            }
+        }
+
+        fn bounds(value: &Value) -> Rect {
+            let n = |key: &str| value[key].as_f64().unwrap() as f32;
+            Rect::from_min_size(pos2(n("x"), n("y")), vec2(n("width"), n("height")))
+        }
+
+        fn near(actual: Pos2, expected: Pos2) {
+            let delta = actual - expected;
+            assert!(
+                delta.x.abs() <= 0.5 && delta.y.abs() <= 0.5,
+                "{actual:?} expected {expected:?}"
+            );
+        }
+
+        #[test]
+        fn bottom_caption_at_both_widths() {
+            let wide = json!({"kind":"caption","text":"Short","width":960});
+            for mut frame in [Frame::caption("bottom", 72), Frame::new(wide, "bottom", 72)] {
+                let r = frame.drawn();
+                near(r.min, pos2(728.4, 750.4));
+                near(r.max, pos2(807.6, 792.));
+            }
+        }
+
+        #[test]
+        fn bottom_title() {
+            let r = Frame::new(json!({"kind":"title","text":"Short"}), "bottom", 72).drawn();
+            near(r.min, pos2(718.6, 744.8));
+            near(r.max, pos2(817.4, 792.));
+        }
+
+        #[test]
+        fn bottom_right_caption() {
+            let r = Frame::caption("bottom-right", 72).drawn();
+            near(r.min, pos2(1384.8, 750.4));
+            near(r.max, pos2(1464., 792.));
+        }
+
+        #[test]
+        fn top_left_left_and_centre() {
+            near(Frame::caption("top-left", 16).drawn().min, pos2(16., 16.));
+            let r = Frame::caption("left", 16).drawn();
+            near(r.min, pos2(16., 411.2));
+            near(r.max, pos2(95.2, 452.8));
+            near(Frame::caption("center", 99).drawn().center(), pos2(768., 432.));
+        }
+
+        #[test]
+        fn window_anchors_keep_only_the_title_box() {
+            for kind in ["card", "caption", "title"] {
+                let mut frame = Frame::new(json!({"kind":kind,"text":"Short"}), "bottom", 72);
+                let model = &mut frame.program.host.as_mut().unwrap().model;
+                model["windows"] = json!({"1":{"generation":7,"visible":true,
+                    "output":"HEADLESS-1","x":100,"y":200}});
+                model["items"][0]["anchor"] =
+                    json!({"window":{"id":1,"generation":7},"offset":{"x":520,"y":24}});
+                let r = frame.drawn();
+                if kind == "title" {
+                    near(r.center(), pos2(860., 264.));
+                } else {
+                    near(r.min, pos2(620., 224.));
+                }
+            }
+        }
+
+        #[test]
+        fn sized_card() {
+            let card = json!({"kind":"card","text":"Short","width":352,"height":212});
+            let r = Frame::new(card, "bottom-right", 16).drawn();
+            near(r.min, pos2(1168., 636.));
+            near(r.max, pos2(1520., 848.));
+        }
+
+        #[test]
+        fn first_frame_after_update() {
+            let mut frame = Frame::caption("bottom", 72);
+            let short = frame.drawn();
+            accepted(
+                &mut frame.program,
+                "osd.update",
+                json!({"id":"test","scene":{"kind":"caption","text":"A much longer line"}}),
+            );
+            let long = frame.drawn();
+            assert!(long.width() > short.width() + 100.);
+            near(long.center_bottom(), pos2(768., 792.));
+        }
+
+        #[test]
+        fn transparent_caption_keeps_its_text_position() {
+            let mut frame = Frame::caption("bottom", 72);
+            let backed = frame.draw();
+            accepted(
+                &mut frame.program,
+                "osd.update",
+                json!({"id":"test","backing":"none","pointer_input":false}),
+            );
+            let plain = frame.draw();
+            assert_eq!(plain["text_rect"], backed["text_rect"]);
+            assert_eq!(plain["drawn_bounds"], plain["text_rect"]);
+        }
+
+        #[test]
+        fn pop_keeps_the_resting_centre() {
+            let mut frame = Frame::caption("bottom", 72);
+            let rest = frame.drawn();
+            // Freeze pop at half scale and full opacity, independent of the clock.
+            let mut pop = motion::presets().into_iter().find(|p| p.name == "pop").unwrap();
+            for track in &mut pop.tracks {
+                for key in &mut track.keyframes {
+                    key.value = if track.property == motion::Property::Scale { 0.5 } else { 1. };
+                }
+            }
+            frame.program.presets.insert("pop".into(), pop);
+            accepted(&mut frame.program, "osd.update", json!({"id":"test","enter":"pop"}));
+            let half = frame.draw();
+            assert_eq!(half["scale"], 0.5);
+            near(bounds(&half["drawn_bounds"]).center(), rest.center());
+        }
+    }
+
     fn paint_text_item(
         scene: &Value,
         info: &SurfaceInfo,
