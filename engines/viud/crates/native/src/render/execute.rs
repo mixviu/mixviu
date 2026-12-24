@@ -1716,7 +1716,7 @@ fn present(
         } else {
             gate::Gate::Off
         };
-        if gate::set(g) {
+        if state.state.redraw.set_pacing_gate(g) {
             info!("tearing: redraw gate = {g:?} ({excl:?}, scene={scene:?})");
             // The floor watchdog exists only to rescue a gated loop, so it lives
             // exactly as long as the gate does.

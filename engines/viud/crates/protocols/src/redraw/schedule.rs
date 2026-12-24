@@ -223,6 +223,9 @@ impl Schedule {
     pub fn invalidate_coverage(&mut self) {
         self.coverage_revision = self.coverage_revision.wrapping_add(1);
     }
+    pub fn set_pacing_gate(&mut self, gate: crate::tearing::gate::Gate) -> bool {
+        crate::tearing::gate::set(gate)
+    }
     /// One trace event per output actually re-sampled, excluding cache hits.
     pub fn trace_coverage_sample(&self) {
         ledger::frame_trace::event("comp_coverage_sample", || (self.coverage_revision, 0, 0));
@@ -439,6 +442,23 @@ mod tests {
     use super::*;
     use smithay::reexports::calloop::EventLoop;
     use std::time::Duration;
+    #[test]
+    fn gate_release_rearms_a_sibling_that_missed_the_presenting_frame() {
+        use crate::tearing::gate::Gate;
+        let mut s = Schedule::new();
+        s.rendering("idle");
+        s.set_pacing_gate(Gate::Tagged);
+        s.invalidate_coverage();
+        let withheld = s.coverage_revision();
+        s.request_pipe_silent("presenting", RedrawReason::Rearm);
+        s.begin_render();
+        s.rendering("presenting");
+        s.set_pacing_gate(Gate::Off);
+        assert!(s.end_render(), "wake owed after the render");
+        assert!(s.needs("idle"));
+        assert_eq!(s.coverage_revision(), withheld);
+    }
+
     #[test]
     fn pacing_watchdog_presents_the_invalidated_revision() {
         let mut s = Schedule::new();
