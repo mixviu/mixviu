@@ -40,7 +40,7 @@ $busy_hint={command:"prefs.actions",body:{},reason:"A settings operation is runn
 -- reset with an example key would clear a setting nobody asked about.
 fn key_refusal($s,$message,$error)
   $hint=($error.details ?? {}).hint
-  $unread=$error.code=="NOT_WRITABLE" or ($error.code=="KEY" and len($s.catalog ?? [])==0)
+  $unread=$error.code=="NOT_WRITABLE" or ($error.code=="KEY" and ($s.stale or len($s.catalog ?? [])==0))
   if $hint!=nil then
     -- the raise knew better
   elif $unread and $s.uncertain then
