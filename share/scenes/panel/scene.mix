@@ -39,5 +39,5 @@ clock_slot: {"align":"center","children":["clock"],"shrink":0,"widget":"column"}
 clock: {"align":"center","background":"= $model.clock.background","children":["clock_col"],"height":40,"hover":"= if $model.clock.background == \"panel.selected\" then \"panel.selected-hover\" else \"panel.hover\" end","justify":"center","min_width":40,"on_click":"calendar","padding":8,"radius":6,"tooltip":"= $model.clock.tip","widget":"row"}
 clock_col: {"align":"center","children":["clock_time","clock_date"],"gap":0,"widget":"column"}
 clock_time: {"bold":true,"color":"= if $model.clock.background == \"panel.selected\" then \"panel.selected-foreground\" else \"panel.foreground\" end","size":19,"text":"= $model.clock.time","widget":"text"}
-clock_date: {"color":"= if $model.clock.background == \"panel.selected\" then \"panel.selected-foreground\" else \"panel.foreground\" end","size":11,"text":"= $model.clock.date","widget":"text"}
+clock_date: {"color":"= if $model.clock.background == \"panel.selected\" then \"panel.selected-foreground\" else \"panel.foreground\" end","hidden":"= $model.clock.date == nil","size":11,"text":"= $model.clock.date ?? \"\"","widget":"text"}
 ```
