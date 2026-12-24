@@ -37,6 +37,10 @@ licences; LICENSE-MIT and LICENSE-APACHE are from that upstream revision.
 - Glow marks offscreen capture unsupported in context data so toolkit can
   immediately refuse a known hidden window with an actionable message.
 - Uses the matching egui-wgpu patch, without changing public eframe APIs.
+- On native wgpu passes the toolkit can set a per-viewport
+  `eframe.compositor-hidden` hint. Feed it into the same logic-only and
+  offscreen decisions as native occlusion. Preserve winit's own state.
+  Drop when winit reports full coverage and workspace visibility on Wayland.
 - Preserve the root's explicitly requested visibility across first paint and
   logic-only passes. Wgpu paints an explicitly hidden root offscreen even
   when the native backend cannot report visibility. This lets chooser-only

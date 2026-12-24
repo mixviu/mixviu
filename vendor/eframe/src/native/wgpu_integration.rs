@@ -701,10 +701,18 @@ impl WgpuWinitRunning<'_> {
                 return Ok(EventResult::Wait);
             };
             egui_winit::update_viewport_info(info, &integration.egui_ctx, window, false);
+            // Keep winit's own occlusion bit intact. The toolkit follows
+            // compositor visibility per native surface, including workspaces.
+            let hidden_key = egui::Id::unique(("eframe.compositor-hidden", viewport_id));
+            let hidden = integration
+                .egui_ctx
+                .data(|d| d.get_temp::<bool>(hidden_key))
+                .unwrap_or(false);
 
             // A hidden window is not painted, since nothing would be shown — unless someone
             // wants the pixels anyway, e.g. to screenshot an app that is in the background:
-            let is_visible = (viewport.info.visible().unwrap_or(true)
+            let is_visible = (!hidden
+                && viewport.info.visible().unwrap_or(true)
                 && (viewport_id != ViewportId::ROOT || integration.root_visible))
                 || viewport
                     .actions_requested
@@ -721,6 +729,12 @@ impl WgpuWinitRunning<'_> {
             };
             let mut raw_input = egui_winit.take_egui_input(window);
 
+            // Apply the hint only to this visibility decision and input
+            // snapshot. Explicit pixel requests still paint offscreen.
+            let native_occlusion = viewport.info.occluded;
+            if hidden {
+                viewport.info.occluded = Some(true);
+            }
             let show_ui = (mode == PassMode::Full
                 || (mode == PassMode::Offscreen
                     && viewport
@@ -736,6 +750,9 @@ impl WgpuWinitRunning<'_> {
                 .iter()
                 .map(|(id, viewport)| (*id, viewport.info.clone()))
                 .collect();
+            if hidden {
+                viewports.get_mut(&viewport_id).unwrap().info.occluded = native_occlusion;
+            }
 
             (viewport_ui_cb, raw_input, is_visible, show_ui)
         };

@@ -39,23 +39,35 @@ pub(super) fn key(ctx: &egui::Context) -> egui::Id {
     egui::Id::unique(("toolkit.viud-content-clip", ctx.viewport_id()))
 }
 
-// Any follower exit restores client masking, including failed setup and unwind.
+// Any follower exit restores client masking and painting.
 struct FollowerOwner {
     ctx: egui::Context,
     viewport: egui::ViewportId,
 }
 
 impl FollowerOwner {
-    fn clear(&self) {
+    fn publish(&self, decision: Decision) {
         let key = egui::Id::unique(("toolkit.viud-content-clip", self.viewport));
-        let changed = self.ctx.data_mut(|d| {
-            let changed = d.get_temp::<bool>(key) == Some(true);
-            d.insert_temp(key, false);
-            changed
+        let follow = egui::Id::unique(("toolkit.follow-occlusion", self.viewport));
+        let hidden = egui::Id::unique(("eframe.compositor-hidden", self.viewport));
+        let repaint = self.ctx.data_mut(|d| {
+            let was_hidden = d.get_temp::<bool>(hidden).unwrap_or(false);
+            let hide = decision.hidden && d.get_temp::<bool>(follow) == Some(true);
+            let changed = d.get_temp::<bool>(key).unwrap_or(false) != decision.clipped;
+            d.insert_temp(key, decision.clipped);
+            d.insert_temp(hidden, hide);
+            !hide && (was_hidden || changed)
         });
-        if changed {
-            self.ctx.request_repaint_of(self.viewport);
+        if repaint {
+            // A zero delay also asks for a settling frame. One pass can
+            // consume all the damage accumulated while the window was hidden.
+            self.ctx
+                .request_repaint_after_for(Duration::from_nanos(1), self.viewport);
         }
+    }
+
+    fn clear(&self) {
+        self.publish(Decision::default());
     }
 }
 
@@ -65,16 +77,26 @@ impl Drop for FollowerOwner {
     }
 }
 
-fn decision(windows: &Value, pid: u32, surface: u32) -> bool {
+#[derive(Default)]
+struct Decision {
+    clipped: bool,
+    hidden: bool,
+}
+
+fn decision(windows: &Value, pid: u32, surface: u32) -> Decision {
     windows
         .as_object()
         .into_iter()
         .flat_map(|rows| rows.values())
-        .any(|row| {
+        .find(|row| {
             row["pid"].as_u64() == Some(u64::from(pid))
                 && row["wayland_surface_id"].as_u64() == Some(u64::from(surface))
-                && row["content_clipped"] == true
         })
+        .map(|row| Decision {
+            clipped: row["content_clipped"] == true,
+            hidden: row["visible"] == false || row["minimized"] == true || row["occluded"] == true,
+        })
+        .unwrap_or_default()
 }
 
 type Hook = Arc<
@@ -121,8 +143,6 @@ fn bind(
         wayland_backend::client::Backend::from_foreign_display(display.display.as_ptr().cast())
     };
     let server_pid = peer_pid(backend.poll_fd())?;
-    let ctx = ctx.clone();
-    let key = egui::Id::unique(("toolkit.viud-content-clip", viewport));
     let live = Arc::new(AtomicBool::new(true));
     let running = live.clone();
     let owner = FollowerOwner {
@@ -193,17 +213,13 @@ fn bind(
                         )
                         .await;
                         let reply_ok = matches!(&reply, Ok(Ok(_)));
-                        let clipped = reply.ok().and_then(Result::ok).is_some_and(|rows| {
-                            same_display && decision(&rows, std::process::id(), surface)
-                        });
-                        let changed = ctx.data_mut(|d| {
-                            let changed = d.get_temp::<bool>(key) != Some(clipped);
-                            d.insert_temp(key, clipped);
-                            changed
-                        });
-                        if changed {
-                            ctx.request_repaint_of(viewport);
-                        }
+                        let state = reply
+                            .ok()
+                            .and_then(Result::ok)
+                            .filter(|_| same_display)
+                            .map(|rows| decision(&rows, std::process::id(), surface))
+                            .unwrap_or_default();
+                        owner.publish(state);
                         refresh = !reply_ok;
                     }
                     connected = client.is_connected();
@@ -271,15 +287,44 @@ mod tests {
     #[test]
     fn only_matching_viud_surface_can_own_the_mask() {
         let mut rows = json!({"s1":{"pid":42,"wayland_surface_id":9,"content_clipped":true}});
-        assert!(decision(&rows, 42, 9));
-        assert!(!decision(&rows, 41, 9));
-        assert!(!decision(&rows, 42, 10));
+        assert!(decision(&rows, 42, 9).clipped);
+        assert!(!decision(&rows, 41, 9).clipped);
+        assert!(!decision(&rows, 42, 10).clipped);
         rows["s1"]["content_clipped"] = false.into();
-        assert!(!decision(&rows, 42, 9));
-        assert!(!decision(
-            &json!({"s1":{"pid":42,"wayland_surface_id":9}}),
-            42,
-            9
-        ));
+        assert!(!decision(&rows, 42, 9).clipped);
+        rows["s1"].as_object_mut().unwrap().remove("content_clipped");
+        assert!(!decision(&rows, 42, 9).clipped);
+    }
+
+    #[test]
+    fn only_a_hidden_matching_surface_suspends_an_opted_in_viewport() {
+        let ctx = egui::Context::default();
+        let viewport = egui::ViewportId::ROOT;
+        let hidden = egui::Id::unique(("eframe.compositor-hidden", viewport));
+        let suspended = || ctx.data(|d| d.get_temp::<bool>(hidden)) == Some(true);
+        let owner = FollowerOwner {
+            ctx: ctx.clone(),
+            viewport,
+        };
+        let mut rows = json!({"s1":{"pid":42,"wayland_surface_id":9,"occluded":true}});
+        owner.publish(decision(&rows, 42, 9));
+        assert!(!suspended());
+        crate::decorations::follow_occlusion(&ctx);
+        for state in [
+            json!({"occluded":true}),
+            json!({"visible":false}),
+            json!({"minimized":true}),
+        ] {
+            rows["s1"] = state;
+            rows["s1"]["pid"] = json!(42);
+            rows["s1"]["wayland_surface_id"] = json!(9);
+            owner.publish(decision(&rows, 42, 9));
+            assert!(suspended());
+            owner.publish(decision(&rows, 42, 10));
+            assert!(!suspended());
+        }
+        owner.publish(decision(&rows, 42, 9));
+        drop(owner);
+        assert!(!suspended());
     }
 }

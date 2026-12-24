@@ -17,6 +17,7 @@ fn hidden_window_vendor_patch_guard() {
         "glow keeps logic-only fallback"
     );
     assert!(integration.contains("any(ActionRequested::wants_paint)"));
+    assert!(integration.contains("eframe.compositor-hidden"));
     assert!(integration.contains("paint_offscreen_and_update_textures("));
     assert!(epi.contains("root_visible: native_options.viewport.visible.unwrap_or(true)"));
     assert!(epi.contains("self.track_root_visibility(commands)"));

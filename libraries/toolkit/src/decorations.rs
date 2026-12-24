@@ -16,6 +16,13 @@ use wayland_client::{Connection, Dispatch, QueueHandle};
 // Leave scheduling and reply overhead inside AD-5's 250 ms ceiling.
 const BUDGET: Duration = Duration::from_millis(200);
 
+/// Let the native host run logic only while viud hides this viewport.
+/// Opt in once a real frame has been produced, never before mapping.
+pub fn follow_occlusion(ctx: &egui::Context) {
+    let key = egui::Id::unique(("toolkit.follow-occlusion", ctx.viewport_id()));
+    ctx.data_mut(|d| d.insert_temp(key, true));
+}
+
 /// Install root-window integration while retaining the native window owner.
 /// This is a no-op without the optional shadow feature or on other backends.
 #[cfg(all(target_os = "linux", feature = "shadow"))]

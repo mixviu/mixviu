@@ -1712,6 +1712,7 @@ impl Views {
         sessions: &Sessions,
         events: &mut Vec<Intent>,
     ) -> Response {
+        toolkit::decorations::follow_occlusion(ui.ctx());
         self.mouse_seen.insert(widget.id.clone());
         self.placements.clear();
         self.layout_origin = ui.available_rect_before_wrap().min;
