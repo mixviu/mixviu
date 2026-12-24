@@ -1237,21 +1237,17 @@ fn a_mirror_on_a_second_broker_republishes_forwards_serves_stale_and_catches_up(
         a.since();
         b.since();
 
-        // Forged control traffic changes nothing. A validly sealed record at
-        // a far higher revision, which would wedge the mirror if it were
-        // taken, is refused from a local caller naming itself the authority
-        // (the broker overwrites those headers) and from the authority's
-        // node by a service that is not settingsd (or, where noded stamps no
-        // service, because the authority does not hold it). An attach for the mirror's
-        // node from elsewhere is refused too.
-        let stored = fs::read_to_string(mirror_root.join("mirror.conf.mix")).unwrap();
-        let mut forged: settingsd::mirror::Cache = strict::from_str(&stored).unwrap();
-        forged.revision = settings::Revision(999);
-        forged.design_revision = settings::Revision(999);
-        forged.seal().unwrap();
-        let push = json!({"binding": binding("alpha"), "authority": "alpha", "cache": forged,
+        // Use a notice that fits the lane so sender verification handles it.
+        // A local caller and another service on the authority's node cannot
+        // advertise a revision for settingsd.
+        let push = json!({"binding": binding("alpha"), "authority": "alpha",
             "changed": [], "changed_at": {}});
-        let spoofed = BTreeMap::from([
+        let notice_headers = BTreeMap::from([(
+            settingsd::mirroring::NOTICE_REVISION.into(),
+            format!("{}/999", status["incarnation"].as_str().unwrap()),
+        )]);
+        let mut spoofed = notice_headers.clone();
+        spoofed.extend([
             ("broker_peer".to_owned(), "alpha".to_owned()),
             ("broker_service".to_owned(), "settingsd".to_owned()),
             ("mesh_from".to_owned(), "settingsd".to_owned()),
@@ -1267,21 +1263,17 @@ fn a_mirror_on_a_second_broker_republishes_forwards_serves_stale_and_catches_up(
             .await
             .unwrap();
         assert!(rc >= 10 && text.contains("wrong_sender"), "{rc} {text}");
-        // From the authority's node: refused by the stamped service where the
-        // broker stamps one (wrong_sender), else by the authority itself,
-        // which does not hold that record (not_confirmed).
-        let (rc, body) = raw(
-            &a.client,
-            "settingsd.beta.bus",
-            "settings.mirror.revision",
-            &push,
-        )
-        .await;
-        assert!(rc >= 10, "{rc} {body}");
-        assert!(
-            body["status"] == "wrong_sender" || body["status"] == "not_confirmed",
-            "{body}"
-        );
+        let (rc, text, _) = a
+            .client
+            .call_with_headers_raw(
+                "settingsd.beta.bus",
+                "settings.mirror.revision",
+                &notice_headers,
+                &push.to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(rc >= 10 && text.contains("wrong_sender"), "{rc} {text}");
         let mut stop = push.clone();
         stop["stopping"] = json!(true);
         let (rc, body) = raw(&b.client, "settingsd", "settings.mirror.revision", &stop).await;
@@ -1300,9 +1292,10 @@ fn a_mirror_on_a_second_broker_republishes_forwards_serves_stale_and_catches_up(
         let unmoved = status_until(&b.client, "settingsd", "alpha", "unmoved", |_| true).await;
         assert_eq!(
             unmoved["revision"], first,
-            "the forged record was not taken"
+            "the forged revision did not advance the mirror"
         );
         assert_eq!(unmoved["stale"], false, "nor did it touch stale");
+        let mirror_log_before_commit = fs::metadata(&mirror_log).unwrap().len() as usize;
 
         // An authority commit: the mirror republishes the same topics (and so
         // was not wedged by the forged revision).
@@ -1339,7 +1332,7 @@ fn a_mirror_on_a_second_broker_republishes_forwards_serves_stale_and_catches_up(
         assert_eq!(b.deltas[0]["revision"], second);
 
         let received = fs::read_to_string(&mirror_log).unwrap();
-        let notices: Vec<_> = received.lines().filter(|line|
+        let notices: Vec<_> = received[mirror_log_before_commit..].lines().filter(|line|
             line.contains("settings request received") && line.contains("command=settings.mirror.revision")
         ).collect();
         assert_eq!(notices.len(), 1, "{received}");
@@ -1348,6 +1341,7 @@ fn a_mirror_on_a_second_broker_republishes_forwards_serves_stale_and_catches_up(
         let sent = fs::read_to_string(&authority_log).unwrap();
         let pulls = sent.lines().filter(|line|
             line.contains("settings request received") && line.contains("command=settings.mirror.attach")
+                && line.contains("from=bridge-beta")
         ).count();
         assert_eq!(pulls, 2, "one bootstrap and one pull after the commit");
         eprintln!("v2 notice case: 1 notice ({bytes} bytes with headers), 1 attach pull after commit, 1 bootstrap pull");
