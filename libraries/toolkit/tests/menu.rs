@@ -859,7 +859,8 @@ fn every_row_of_help_shows_below_its_search_field() {
                     ],
                 }];
                 ui.horizontal(|ui| {
-                    ran.extend(menu::bar_with(ui, &menus, Some(&menu::Search::new(0))));
+                    let fired = menu::bar_with(ui, &menus, Some(&menu::Search::new(0)));
+                    ran.extend(fired.map(str::to_owned));
                 });
             },
             Vec::new(),
