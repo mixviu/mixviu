@@ -299,6 +299,32 @@ print("PASS legacy app-call and scene runtime absence on the real Bus")
   print($compat.stdout)
   $children.host = start("fakeshell", $host_script)
   wait_service("fakeshell")
+  -- Suppress native delivery for this fixture only. Deliver the burst in
+  -- one handler so no machine speed can let the timer run halfway through.
+  $burst = replace(read_file($loader_script), 'require("lib/', 'require("' .. dirname($loader_script) .. '/lib/')
+  $burst = replace($burst, "on fs.changed", "on fixture.unused")
+  write_file($tmp .. "/burst.mix", $burst .. '
+on fixture.burst
+  $ids = []
+  for $i = 1 to 43
+    $state = filesystem_notice($state, {overflow:true,changes:[]})
+    push($ids,$state.rescan_timer)
+  end
+  mkdir($ROOT .. "/late")
+  write_file($ROOT .. "/late/scene.mix",read_file($TEMPLATES .. "/alpha/scene.mix"))
+  reply(0,json_encode({timers:unique($ids),early:$state.scenes.late != nil}))
+end
+')
+  $children.loader = start("scenes", $tmp .. "/burst.mix")
+  wait_service("scenes")
+  $burst = call("scenes","fixture.burst").value
+  check(not $burst.early and len($burst.timers) == 1 and $burst.timers[0] != nil, "one pending rescan for a burst")
+  $deadline = monotonic() + 5
+  while monotonic() < $deadline and rows().late == nil sleep(0.02) end
+  check(rows().late.installed, "overflow rescan includes change after last notification")
+  stop($children.loader)
+  remove_dir($tmp .. "/scenes/late")
+  print("PASS overflow burst and late edit")
   $children.loader = start("scenes", $loader_script)
   wait_service("scenes")
   -- Cross the real Bus boundary: read validation retains the bare-source

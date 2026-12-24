@@ -54,6 +54,13 @@ fn panel_progress($s)
 end
 
 on timer.tick
+  if $event.args.tag == "scene-rescan" and $state.rescan_timer != nil and $event.args.id == $state.rescan_timer then
+    $state.rescan_timer = nil
+    -- Overflow means that paths may be missing. Read the library and all
+    -- scenes from disk, including edits made after the first notification.
+    $state = apply_filesystem($state, {overflow:true, changes:[]})
+    return
+  end
   if $event.args.tag != "panel-read" or $event.args.id != $state.panel_retry_timer then return end
   $state.panel_retry_timer = nil
   $state.panel_retry_armed = false
@@ -284,17 +291,37 @@ on scenes.library.retry
   $state = schedule_library_retry($loader.changed($state))
 end
 
+fn apply_filesystem($s, $batch)
+  try
+    $s = $loader.filesystem($s, $batch)
+  catch $message, $error
+    $s.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
+  end
+  $s = panel_progress($s)
+  $s = schedule_library_retry($s)
+  return schedule_editor_diagnostics($s)
+end
+
+fn filesystem_notice($s, $batch)
+  -- Recursive watches invalidate their inventory when a directory appears.
+  -- Bound a burst from its first overflow. Later events cannot postpone it.
+  if $batch.overflow then
+    if $s.rescan_timer == nil then
+      try
+        $s.rescan_timer = timer_once(0.1, "scene-rescan")
+      catch $message
+        return apply_filesystem($s, $batch)
+      end
+    end
+    return $s
+  end
+  return apply_filesystem($s, $batch)
+end
+
 on fs.changed
   if len(keys($event.headers)) != 0 then return end
   if contains([$WATCH, $PARENT_WATCH, $LIB_WATCH, $EXTRA_LIB_WATCH], $event.args.watch) then
-    try
-      $state = $loader.filesystem($state, $event.args)
-    catch $message, $error
-      $state.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
-    end
-    $state = panel_progress($state)
-    $state = schedule_library_retry($state)
-    $state = schedule_editor_diagnostics($state)
+    $state = filesystem_notice($state, $event.args)
   end
 end
 
