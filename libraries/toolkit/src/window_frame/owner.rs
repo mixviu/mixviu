@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! viud's applied decision, not a second interpretation of window placement.
-use bus::native_client::SupervisedClient;
+use bus::native_client::{BoundedIncomingReceiver, SupervisedClient};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use serde_json::{Value, json};
 use std::os::fd::{AsRawFd, BorrowedFd};
@@ -88,15 +88,66 @@ fn decision(windows: &Value, pid: u32, surface: u32) -> Decision {
         .as_object()
         .into_iter()
         .flat_map(|rows| rows.values())
-        .find(|row| {
+        .filter(|row| {
             row["pid"].as_u64() == Some(u64::from(pid))
                 && row["wayland_surface_id"].as_u64() == Some(u64::from(surface))
         })
         .map(|row| Decision {
             clipped: row["content_clipped"] == true,
+            // viud's occlusion record requires complete opaque coverage.
             hidden: row["visible"] == false || row["minimized"] == true || row["occluded"] == true,
         })
+        .reduce(|a, b| Decision {
+            clipped: a.clipped || b.clipped,
+            hidden: a.hidden && b.hidden,
+        })
         .unwrap_or_default()
+}
+
+// An empty windows map is authoritative. A missing or malformed reply, or
+// one from another display, tells us nothing about this surface.
+fn snapshot(
+    server_pid: u32,
+    surface: u32,
+    info: Option<Value>,
+    rows: Option<Value>,
+) -> Option<Decision> {
+    if info?.as_u64()? != u64::from(server_pid) {
+        return None;
+    }
+    let rows = rows.filter(Value::is_object)?;
+    Some(decision(&rows, std::process::id(), surface))
+}
+
+async fn follow(
+    running: &AtomicBool,
+    incoming: &mut BoundedIncomingReceiver,
+    mut refresh: impl AsyncFnMut(),
+) {
+    // The first tick is immediate. Both notifications and the backstop
+    // read current state, even after an apparently successful subscription.
+    let mut timer = tokio::time::interval(Duration::from_secs(1));
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    while running.load(Ordering::Acquire) {
+        tokio::select! {
+            event = incoming.recv() => if event.is_none() { break; },
+            _ = timer.tick() => {}
+        }
+        refresh().await;
+    }
+}
+
+async fn subscribe(client: &SupervisedClient, comp: &str) {
+    let topic = format!("{comp}.props.changed");
+    let limit = Duration::from_secs(2);
+    let (props, noded, watch) = tokio::join!(
+        tokio::time::timeout(limit, client.subscribe_topic(&topic)),
+        tokio::time::timeout(limit, client.subscribe_topic("noded.props.changed")),
+        tokio::time::timeout(limit, client.call(comp, "comp.props.watch", json!({}))),
+    );
+    if !matches!(props, Ok(Ok(_))) || !matches!(noded, Ok(Ok(_))) || !matches!(watch, Ok(Ok(_))) {
+        logging::info!(?props, ?noded, ?watch, "visibility watch incomplete, polling");
+    }
 }
 
 type Hook = Arc<
@@ -173,67 +224,35 @@ fn bind(
                     return;
                 };
                 let comp = std::env::var("MIX_VIU_COMP_SERVICE").unwrap_or_else(|_| "comp".into());
-                let mut connected = false;
-                let mut refresh = true;
-                while running.load(Ordering::Acquire) {
-                    if client.is_connected() && (refresh || !connected) {
-                        if !connected {
-                            let _ = tokio::time::timeout(
-                                Duration::from_secs(2),
-                                client.subscribe_topic(&format!("{comp}.props.changed")),
-                            )
-                            .await;
-                            let _ = tokio::time::timeout(
-                                Duration::from_secs(2),
-                                client.subscribe_topic("noded.props.changed"),
-                            )
-                            .await;
-                            let _ = tokio::time::timeout(
-                                Duration::from_secs(2),
-                                client.call(&comp, "comp.props.watch", json!({})),
-                            )
-                            .await;
-                        }
-                        let info = tokio::time::timeout(
-                            Duration::from_secs(2),
-                            client.call(
-                                &comp,
-                                "comp.props.get",
-                                json!({"path":"info.wayland_server_pid"}),
-                            ),
-                        )
-                        .await;
-                        let same_display = info
-                            .ok()
-                            .and_then(Result::ok)
-                            .is_some_and(|path| path.as_u64() == Some(u64::from(server_pid)));
-                        let reply = tokio::time::timeout(
-                            Duration::from_secs(2),
-                            client.call(&comp, "comp.props.get", json!({"path":"windows"})),
-                        )
-                        .await;
-                        let reply_ok = matches!(&reply, Ok(Ok(_)));
-                        let state = reply
-                            .ok()
-                            .and_then(Result::ok)
-                            .filter(|_| same_display)
-                            .map(|rows| decision(&rows, std::process::id(), surface))
-                            .unwrap_or_default();
-                        owner.publish(state);
-                        refresh = !reply_ok;
-                    }
-                    connected = client.is_connected();
-                    if !connected {
+                let mut generation = None;
+                follow(&running, &mut incoming, async || {
+                    if !client.is_connected() {
+                        generation = None;
                         owner.clear();
+                        return;
                     }
-                    tokio::select! {
-                        event = incoming.recv() => {
-                            refresh = true;
-                            if event.is_none() { break; }
-                        }
-                        _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                    let current = client.connection_generation();
+                    if generation != Some(current) {
+                        subscribe(&client, &comp).await;
+                        generation = Some(current);
                     }
-                }
+                    let get = async |path: &str| {
+                        tokio::time::timeout(
+                            Duration::from_secs(2),
+                            client.call(&comp, "comp.props.get", json!({"path":path})),
+                        )
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                    };
+                    let (info, rows) = tokio::join!(get("info.wayland_server_pid"), get("windows"));
+                    if !client.is_connected() || client.connection_generation() != current {
+                        owner.clear();
+                    } else if let Some(state) = snapshot(server_pid, surface, info, rows) {
+                        owner.publish(state);
+                    }
+                })
+                .await;
                 // Release once, before close can await while a replacement
                 // follower starts for the same viewport.
                 drop(owner);
@@ -247,6 +266,43 @@ fn bind(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn lost_show_notification_recovers_on_the_next_tick() {
+        let ctx = egui::Context::default();
+        let viewport = egui::ViewportId::ROOT;
+        crate::decorations::follow_occlusion(&ctx);
+        let owner = FollowerOwner {
+            ctx: ctx.clone(),
+            viewport,
+        };
+        let hidden = egui::Id::unique(("eframe.compositor-hidden", viewport));
+        let (_sender, mut incoming) = bus::native_client::bounded_incoming_injector(1);
+        let running = AtomicBool::new(true);
+        let start = tokio::time::Instant::now();
+        let mut first = true;
+        follow(&running, &mut incoming, async || {
+            let rows = json!({"a":{"pid":std::process::id(),"wayland_surface_id":9,"visible":!first}});
+            owner.publish(snapshot(42, 9, Some(json!(42)), Some(rows)).unwrap());
+            assert_eq!(ctx.data(|d| d.get_temp::<bool>(hidden)), Some(first));
+            if !first {
+                running.store(false, Ordering::Release);
+            }
+            first = false;
+        })
+        .await;
+        assert_eq!(start.elapsed(), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn only_an_authoritative_snapshot_can_clear_a_hidden_surface() {
+        assert!(snapshot(42, 9, None, Some(json!({}))).is_none());
+        assert!(snapshot(42, 9, Some(json!(41)), Some(json!({}))).is_none());
+        assert!(snapshot(42, 9, Some(json!(42)), None).is_none());
+        assert!(snapshot(42, 9, Some(json!(42)), Some(Value::Null)).is_none());
+        let unknown = snapshot(42, 9, Some(json!(42)), Some(json!({}))).unwrap();
+        assert!(!unknown.hidden && !unknown.clipped);
+    }
 
     #[tokio::test]
     async fn ended_follower_stream_restores_client_mask_for_its_viewport() {
