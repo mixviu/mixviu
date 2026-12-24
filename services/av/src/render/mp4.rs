@@ -172,7 +172,9 @@ pub(super) fn chunk(
         }
         Ok(())
     };
-    let mut submitted = 0;
+    // craft-video requires a uniform input clock for B-frames. Keep its
+    // presentation indices dense, then restore slot times after reordering.
+    let mut slots = Vec::new();
     let scaling = visit_pictures(t, directories, start, end, progress, |k, yuv, _| {
         let input = YuvFrame {
             y: &yuv.y,
@@ -181,14 +183,19 @@ pub(super) fn chunk(
             y_stride: v.width,
             uv_stride: v.width / 2,
         };
-        collect(encoder.encode(&input, i64::try_from(k)?)?)?;
-        submitted += 1;
+        let index = start + slots.len() as u64;
+        slots.push(k);
+        collect(encoder.encode(&input, i64::try_from(index)?)?)?;
         Ok(())
     })?;
     collect(encoder.flush())?;
     let encoded = packets.len();
-    if encoded != submitted {
+    if encoded != slots.len() {
         return refuse("encoder_packet_count");
+    }
+    for packet in &mut packets {
+        let index = packet.pts.checked_sub(start).ok_or("invalid_h264_pts")?;
+        packet.pts = *slots.get(index as usize).ok_or("invalid_h264_pts")?;
     }
     Ok(Chunk {
         packets,
