@@ -291,11 +291,13 @@ end
 -- Try each waiting click once, outside the event handler. One that still finds
 -- no apps waits on, from the same click.
 fn open_waiting()
-  if len(keys($state.waiting)) == 0 then return end
-  try
-    task_start("launch.waiting", "{}")
-  catch $message
-    eprint("topbar launch: waiting clicks not scheduled: " .. to_string($message))
+  -- One task for each button, so a slow answer does not use up another's wait.
+  for $key in keys($state.waiting)
+    try
+      task_start("launch.waiting", json_encode({key: $key}))
+    catch $message
+      eprint("topbar launch: waiting click not scheduled: " .. to_string($message))
+    end
   end
 end
 
@@ -408,7 +410,11 @@ end
 
 on launch.waiting async
   if len(keys($event.headers)) != 0 then return end
-  for $key in keys($state.waiting) retry($key) end
+  try
+    retry($r.event_args($event).key)
+  catch $message
+    eprint("topbar launch: " .. to_string($message))
+  end
 end
 
 on apps.changed
@@ -434,11 +440,12 @@ on props.changed
   -- Ask again on its arrival, including a missed registration.
   $gap = $event.headers.gap == "true" or $a.gap == true
   $registered = $a.path == "services.registered"
-  $arrived = $r.arrived($a, $APPS)
+  -- A quick restart can come as one event with the same list before and after.
+  $arrived = $r.arrived($a, $APPS) or ($registered and $a.cause == "register:" .. $APPS)
   if $gap or $arrived then
     apps_here()
   elif $registered and type($a.new) == "list" and contains($a.new, $APPS) then
-    -- A quick restart: apps is in both lists, but a click may have missed it.
+    -- Another service changed the list, but a restart of apps may be in it too.
     retry_clicks()
   end
   -- A gap can hide settingsd arriving, whatever path it came with.

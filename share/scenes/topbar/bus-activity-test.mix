@@ -72,7 +72,10 @@ registration({headers:{topic:"noded.props.changed"},args:{path:"services.registe
 if $state.themed.miss != nil or $state.pushes != 3 or $state.syncs != nil then raise("TEST","apps restart refreshes icons only") end
 $retries = $state.retries
 registration({headers:{topic:"noded.props.changed"},args:{path:"services.registered",old:["apps"],new:["apps"]}})
-if $state.retries != $retries + 1 or $state.pushes != 3 then raise("TEST","a quick restart of apps retries clicks and draws nothing") end
+if $state.retries != $retries + 1 or $state.pushes != 3 then raise("TEST","a list change with apps in both retries clicks and draws nothing") end
+$state.themed = {miss:true}
+registration({headers:{topic:"noded.props.changed"},args:{path:"services.registered",old:["apps"],new:["apps"],cause:"register:apps"}})
+if $state.themed.miss != nil or $state.pushes != 4 then raise("TEST","a restart in one event renews the mark") end
 $state.ready = false
 for $header in [true,false]
   $before = $state.pushes
@@ -91,8 +94,8 @@ if $state.clock.reads != $reads then raise("TEST","an activity update is no reas
   -- The shipped launch and icon code, with apps absent, back, slow and refusing.
   $icons = "fn apps_icon(" .. before(after($source, "fn apps_icon("), "fn button(")
   $launch = "fn launch(" .. before(after($source, "fn launch("), "fn read_bus_activity()")
-  $launch = replace_must($launch, 'task_start("launch.waiting", "{}")', '$state.tasks = $state.tasks + 1')
-  $waiting = "fn waiting($event)\n" .. before(after($source, "on launch.waiting async\n"), "\non apps.changed")
+  $launch = replace_must($launch, 'task_start("launch.waiting", json_encode({key: $key}))', '$state.tasks = $state.tasks + 1')
+  $waiting = "fn waiting_one($event)\n" .. before(after($source, "on launch.waiting async\n"), "\non apps.changed")
   write_file($probe, '
 $APPS = "apps"
 $ICON_THEME = ""
@@ -114,6 +117,8 @@ fn answer($c, $a)
       $bus.joined = launch("term")
       waiting({headers:{}})
       $bus.reply = $was
+    elif $what == "raise" then
+      raise("GONE", "the call raised")
     elif $what == "newer icon" then
       renew_icons()
       $state.icon_due = false
@@ -124,7 +129,10 @@ fn answer($c, $a)
   if $bus.reply == nil then return {ok:true, rc:0, value:{path:$bus.path}} end
   return {ok:false, rc:21, value:{error_code:"upstream_refused", context:{rc:$bus.rc, reply:$bus.reply}}}
 end
-$r = {call:fn($t,$c,$a) = answer($c,$a)}
+$r = {call:fn($t,$c,$a) = answer($c,$a), event_args:fn($e) = $e.args}
+fn waiting($event)
+  for $key in keys($state.waiting) waiting_one(merge($event, {args:{key:$key}})) end
+end
 fn check($ok, $what)
   if not $ok then raise("TEST", $what .. ": " .. json_encode({state:$state, bus:$bus})) end
 end
@@ -202,6 +210,16 @@ check(deep_eq($bus.calls, ["apps.launch mix.term", "apps.launch mix.term"]) and 
 $state.waiting = {term:{since:monotonic() - 31, asking:false}}
 $bus.reply = ""
 check(not launch("term").ok and len(keys($state.waiting)) == 0, "an old wait does not hide a new failure")
+-- Each button has its own task, and a call that raises stays with its button.
+$bus.reply = nil
+$bus.calls = []
+$bus.during = "raise"
+$state.tasks = 0
+$state.waiting = {term:{since:monotonic(), asking:false}, files:{since:monotonic(), asking:false}}
+apps_here()
+check($state.tasks == 2, "one task for each button")
+waiting($task)
+check(len($bus.calls) == 2 and len(keys($state.waiting)) == 0, "a raise stays with its button")
 -- Any other failure may have opened the app already, so it is reported.
 $state.waiting = {}
 for $reply in ["Service \'apps\' disconnected", "", {error_code:"UNKNOWN_APP"}]
