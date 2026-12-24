@@ -51,6 +51,9 @@ fn try_runs_the_embedded_help_and_dry_run() {
         assert!(String::from_utf8_lossy(&embedded.stdout).contains(expected));
         assert_eq!(embedded.status, file.status);
         assert_eq!(embedded.stderr, file.stderr);
+        if args[0] == "--help" {
+            assert!(embedded.stderr.is_empty(), "{embedded:?}");
+        }
         let embedded_stdout = String::from_utf8(embedded.stdout).unwrap();
         let file_stdout = String::from_utf8(file.stdout).unwrap();
         if args[0] == "--help" {
