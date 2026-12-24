@@ -144,7 +144,12 @@ not Mix map syntax. Required headers are `scene: 1`, `name`, `citizen`;
 `window`, `subscribe`, `targets`, `model`, `key_focus` are JSON-valued optional headers.
 
 `key_focus: "host"` is the default and keeps native widget focus traversal
-and activation. `key_focus: "app"` gives the Mix app its content focus:
+and activation. When Enter or Space activates a focused native control, the
+app receives no `viu.key` for that press. With `keyboard_events` enabled, the
+app still receives the key when nothing has focus or the focused target
+leaves it unused, as the picture canvas does.
+
+`key_focus: "app"` gives the Mix app its content focus:
 Tab, Shift+Tab, Space and Enter (also with Shift) arrive as `viu.key`, without
 host traversal, widget activation or a host focus ring in the content.
 The declaration enables reserved key delivery without requiring `keyboard_events` in

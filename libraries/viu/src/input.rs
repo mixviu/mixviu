@@ -63,7 +63,7 @@ impl egui::Plugin for AppKeyFocus {
         let app = ctx.data(|d| d.get_temp::<bool>(app_id)).unwrap_or(false);
         // Native window/menu input retains its existing ownership, including
         // activation after Alt+Space. A parked header focus is not an open menu.
-        let menu = app
+        let menu = (app || raw.events.iter().any(activation_press))
             && (toolkit::titlebar::window_menu_open(ctx, raw.viewport_id)
                 || toolkit::menu::is_open(ctx)
                 || raw.events.iter().any(|e| {
@@ -110,6 +110,31 @@ pub(crate) fn focus_events(ctx: &egui::Context) -> Option<Vec<egui::Event>> {
     }))
 }
 
+fn activation_press(event: &egui::Event) -> bool {
+    matches!(
+        event,
+        egui::Event::Key {
+            key: egui::Key::Enter | egui::Key::Space,
+            pressed: true,
+            ..
+        }
+    )
+}
+
+// egui synthesises a primary click for every focused click target, even a
+// canvas that only handles double clicks and drags. Require a reported widget
+// click as well. Capture runs before widgets, so it sees no such output.
+fn keyboard_click(ctx: &egui::Context) -> bool {
+    ctx.output(|o| {
+        o.events
+            .iter()
+            .any(|e| matches!(e, egui::output::OutputEvent::Clicked(_)))
+    }) && ctx
+        .memory(|m| m.focused())
+        .and_then(|id| ctx.read_response(id))
+        .is_some_and(|r| r.clicked() && !r.clicked_by(egui::PointerButton::Primary))
+}
+
 /// Use the same batch ownership as the raw hook, including capture-mode
 /// delivery before widgets and menu dismissal during the current frame.
 /// On menu frames, capture exclusivity is lifted for all keys, not only the menu's.
@@ -121,8 +146,16 @@ pub(crate) fn scene_events(
 ) -> Vec<(&'static str, Value)> {
     let owner = focus_owner(ctx);
     let mut events = focus_events(ctx).unwrap_or_else(|| ctx.input(|i| i.events.clone()));
-    if owner.menu {
+    if owner.app && owner.menu {
         events.retain(|event| !app_key(event));
+    } else if !owner.app
+        && !owner.menu
+        && keyboard
+        && !typing
+        && events.iter().any(activation_press)
+        && keyboard_click(ctx)
+    {
+        events.retain(|event| !activation_press(event));
     }
     scene_owner_events(
         &events,
@@ -140,7 +173,8 @@ pub(crate) fn capture_scene_events(
     text: bool,
     typing: bool,
 ) -> Vec<(&'static str, Value)> {
-    let menu = focus_owner(ctx).menu;
+    let owner = focus_owner(ctx);
+    let menu = owner.app && owner.menu;
     let events = scene_events(ctx, keyboard, text, typing);
     ctx.input_mut(|input| {
         input.events.retain(|event| {

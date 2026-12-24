@@ -4261,6 +4261,44 @@ end
     }
 
     #[test]
+    fn host_key_drive_activates_only_the_button() {
+        let mut app = keyboard_scene();
+        toolkit::drive::install(&app.ctx, "keyboard");
+        app.key(egui::Key::Tab, egui::Modifiers::NONE);
+        for (id, key) in [(1, "Enter"), (2, "Space")] {
+            let args = serde_json::json!({"key":key});
+            assert!(toolkit::drive::request(&app.ctx, id, "ui.key", &args).is_none());
+            let mut dispatched = 0;
+            for _ in 0..8 {
+                dispatched += app.frame(vec![]);
+                let _ = toolkit::drive::logic(&app.ctx);
+            }
+            assert_eq!(dispatched, 1, "{key}");
+            assert_eq!(app.host.model["last"], "button");
+        }
+    }
+
+    #[test]
+    fn host_key_button_focus_keeps_other_keys() {
+        use egui::{Key, Modifiers};
+        let mut app = keyboard_scene();
+        app.key(Key::Tab, Modifiers::NONE);
+        for key in [
+            Key::ArrowLeft,
+            Key::ArrowRight,
+            Key::Home,
+            Key::End,
+            Key::Plus,
+            Key::Minus,
+            Key::Escape,
+        ] {
+            assert!(app.ctx.memory(|m| m.focused()).is_some());
+            assert_eq!(app.key(key, Modifiers::NONE), 1);
+            assert_eq!(app.host.model["last"], crate::input::key_name(key));
+        }
+    }
+
+    #[test]
     fn host_key_without_focus_reaches_the_app_once() {
         let mut app = keyboard_scene();
         for key in [egui::Key::Enter, egui::Key::Space] {
@@ -4287,16 +4325,19 @@ end
         assert_eq!(app.host.model["values"]["picture"]["phase"], "ready");
         app.frame(vec![]);
         let actual = app.host.view.geometry["gold-toolbar.command.actual"];
+        let focused_rect = |app: &HostedApp| {
+            app.ctx
+                .memory(|m| m.focused())
+                .and_then(|id| app.ctx.read_response(id))
+                .map(|r| r.rect)
+        };
         for _ in 0..24 {
             app.key(Key::Tab, Modifiers::NONE);
-            if app.ctx.memory(|m| m.focused()).and_then(|id| app.ctx.read_response(id))
-                .is_some_and(|r| r.rect == actual)
-            {
+            if focused_rect(&app) == Some(actual) {
                 break;
             }
         }
-        let focused = app.ctx.memory(|m| m.focused()).unwrap();
-        assert_eq!(app.ctx.read_response(focused).unwrap().rect, actual);
+        assert_eq!(focused_rect(&app), Some(actual));
         assert_eq!(app.key(Key::Enter, Modifiers::NONE), 1);
         assert_eq!(app.host.model["viewer_state"]["actual"], true);
         assert_eq!(app.host.model["fullscreen"], false);
