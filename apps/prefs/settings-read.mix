@@ -1,65 +1,45 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Prefs settings read: values, status and the whole catalogue. settingsd
+-- names its registry with registry_digest; the catalogue is kept on disk under
+-- that digest, so a start with an unchanged registry makes no describe call.
+-- A settingsd without the digest keeps the old rule: describe once per
+-- incarnation.
 
--- The home page has no settings rows. Its frame uses the Look catalogue.
-$page_prefixes={
-  desktop:["appearance"],appearance:["appearance","accessibility","window.gaps","shell.panels"],
-  appearance_experimental:["appearance"],wallpaper:["wallpaper"],
-  dock:["shell.panels"],left_panel:["shell.panels"],right_panel:["shell.panels"],
-  window_management:["window","menu"],workspaces:["workspaces"],power:["power"],
-  keyboard:["input.keyboard"],wifi:["network.wifi"],sound:["sound"],startup_apps:["apps_startup"],
-  term:["terminal"],email:["email"],ced:["ced"],date_time:["time"],region:["region"],agent_seat:["agent_seat"]
-}
--- Values used by the frame and Look even away from the Appearance page.
-$frame_prefixes=["appearance","accessibility","window","menu","state.appearance","apps.prefs"]
+$max_catalogue_bytes=4*1024*1024
 
-fn prefixes($page)
-  return $page_prefixes[$page] ?? []
-end
-
-fn value_prefixes($page)
-  if $page=="appearance" then return ["shell.panels.bottom.gap","shell.panels.left.gap","shell.panels.right.gap"] end
-  if $page=="dock" then return ["shell.panels.bottom"] end
-  if $page=="left_panel" then return ["shell.panels.left"] end
-  if $page=="right_panel" then return ["shell.panels.right"] end
-  if $page=="wifi" then return [] end
-  return prefixes($page)
-end
-
-fn covers($prefix,$path)
-  return $path==$prefix or starts_with($path,$prefix..".")
-end
-
+-- The cache file, or nil when there is no absolute cache directory.
 fn disk_cache()
   $base=env("XDG_CACHE_HOME","")
-  if not starts_with($base,"/") then $base=path_join(env("HOME"),".cache") end
-  return path_join($base,"mixviu/prefs/catalogue")
+  if not starts_with($base,"/") then
+    $home=env("HOME","")
+    if not starts_with($home,"/") then return nil end
+    $base=path_join($home,".cache")
+  end
+  return path_join($base,"mixviu/prefs/catalogue.json")
 end
 
-fn valid_keys($entries,$prefix)
-  return type($entries)=="list" and len($entries)<=2048 and all($entries,fn($entry)=type($entry.path)=="string" and covers($prefix,$entry.path))
+fn valid_keys($keys)
+  return type($keys)=="list" and len($keys)<=2048 and all($keys,fn($entry)=type($entry)=="map" and type($entry.path)=="string")
 end
 
-fn slice_reply($call,$dir,$digest,$prefix)
-  $path=path_join($dir,$prefix..".json")
+fn load_disk($path,$digest)
+  if $path==nil then return nil end
   try
-    if is_file($path) and stat($path).size<=1024*1024 then
+    if is_file($path) and stat($path).size<=$max_catalogue_bytes then
       $saved=json_parse(read_file($path))
-      if $saved.registry_digest==$digest and valid_keys($saved.keys,$prefix) then return {rc:0,answer:$saved} end
+      if type($saved)=="map" and $saved.registry_digest==$digest and valid_keys($saved.keys) then return $saved.keys end
     end
   catch $ignored end
-  $found=$call("settings.describe",{prefix:$prefix})
-  if $found.rc!=0 then return $found end
-  if $found.answer.registry_digest!=$digest or not valid_keys($found.answer.keys,$prefix) then
-    return {rc:10,answer:{message:"Settings catalogue changed during the read or returned invalid entries"}}
-  end
-  $entry={registry_digest:$digest,keys:$found.answer.keys}
-  if len($entry.keys)>0 then
-    try
-      mkdir($dir,{parents:true})
-      write_atomic($path,json_encode($entry),{max_bytes:1024*1024})
-    catch $ignored end
-  end
-  return {rc:0,answer:$entry}
+  return nil
+end
+
+fn save_disk($path,$digest,$keys)
+  if $path==nil then return nil end
+  try
+    mkdir(dirname($path),{parents:true})
+    write_atomic($path,json_encode({registry_digest:$digest,keys:$keys}),{max_bytes:$max_catalogue_bytes})
+  catch $ignored end
+  return nil
 end
 
 fn rpc($command,$body)
@@ -71,32 +51,61 @@ fn failed($stage,$reply)
   return {rc:10,body:{op:"read",stage:$stage,peer_rc:$reply.rc,answer:$reply.answer}}
 end
 
-fn read_settings($a,$call,$dir)
+-- $a: {binding, prefix, incarnation, catalog_held, catalogue_digest}.
+-- The body carries catalog:{keys} only when the held catalogue must change,
+-- and catalogue_digest when that catalogue is named by a registry digest.
+fn read_settings($a,$call,$cache)
   $status=$call("settings.status",{binding:$a.binding})
   if $status.rc!=0 then return failed("status",$status) end
-  $digest=$status.answer.registry_digest
   $selector={binding:$a.binding,view:"values"}
-  if $a.prefix!=nil then $selector.prefix=$a.prefix
-  elif $digest!=nil then $selector.prefixes=$a.value_prefixes end
+  if $a.prefix!=nil then $selector.prefix=$a.prefix end
   $read=$call("settings.get",$selector)
   if $read.rc!=0 then return failed("get",$read) end
+  $trusted=true
+  if $status.answer.incarnation!=$read.answer.incarnation then
+    -- settingsd changed between status and get: ask status once more. If it
+    -- still disagrees, describe in full rather than trust a cached catalogue.
+    $status=$call("settings.status",{binding:$a.binding})
+    if $status.rc!=0 then return failed("status",$status) end
+    $trusted=$status.answer.incarnation==$read.answer.incarnation
+  end
   $out={op:"read",prefix:$a.prefix,read:$read.answer,status:$status.answer}
+  $digest=$status.answer.registry_digest
   if $digest==nil then
-    if not $a.legacy_catalogue or $a.incarnation!=$read.answer.incarnation then
-      $catalogue=$call("settings.describe",{})
-      if $catalogue.rc!=0 then return failed("describe",$catalogue) end
-      $out.catalogue=$catalogue.answer.keys
+    if not $a.catalog_held or $a.incarnation!=$read.answer.incarnation then
+      $found=$call("settings.describe",{})
+      if $found.rc!=0 then return failed("describe",$found) end
+      $out.catalog=$found.answer
     end
-  else
-    $known=[]
-    if $digest==$a.catalogue_digest then $known=$a.known_prefixes end
-    $out.catalogue_parts={}
-    for $prefix in $a.catalogue_prefixes
-      if any($known,fn($parent)=covers($parent,$prefix)) then continue end
-      $slice=slice_reply($call,$dir,$digest,$prefix)
-      if $slice.rc!=0 then return failed("describe",$slice) end
-      $out.catalogue_parts[$prefix]=$slice.answer.keys
+    return {rc:0,body:$out}
+  end
+  if $trusted then
+    if $a.catalog_held and $a.catalogue_digest==$digest then
+      $out.catalogue_digest=$digest
+      return {rc:0,body:$out}
     end
+    $keys=load_disk($cache,$digest)
+    if $keys!=nil then
+      $out.catalog={keys:$keys};$out.catalogue_digest=$digest
+      return {rc:0,body:$out}
+    end
+  end
+  $found=$call("settings.describe",{})
+  if $found.rc!=0 then return failed("describe",$found) end
+  if not valid_keys($found.answer.keys) then return failed("describe",{rc:10,answer:{message:"Malformed or oversized settings catalogue"}}) end
+  $described=$found.answer.registry_digest
+  if $described!=$digest then
+    -- The registry changed between status and describe: ask status once more.
+    -- If it still disagrees, the catalogue stays unnamed and the next read
+    -- describes in full again.
+    $fresh=$call("settings.status",{binding:$a.binding})
+    if $fresh.rc!=0 then return failed("status",$fresh) end
+    $out.status=$fresh.answer
+  end
+  $out.catalog={keys:$found.answer.keys}
+  if $described!=nil and $described==$out.status.registry_digest then
+    save_disk($cache,$described,$found.answer.keys)
+    $out.catalogue_digest=$described
   end
   return {rc:0,body:$out}
 end

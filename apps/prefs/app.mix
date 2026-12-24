@@ -13,7 +13,6 @@ $actions=require("actions.mix")
 $look=require("look.mix")
 $seat=require("agent-seat.mix")
 $email=require("email.mix")
-$settings=require("settings-read.mix")
 $software=require("software.mix")
 $gallery=require("gallery.mix")
 $wallpaper_files=require("wallpaper-files.mix")
@@ -82,35 +81,6 @@ end
 fn refresh_prefs($s,$prefix=nil)
   return start_read($s,$core.read_request($s,$prefix))
 end
-fn describe_keys($s,$paths)
-  if $s.catalogue_digest==nil then return $s end
-  $parts=$s.catalogue_parts ?? {}
-  for $key in $paths
-    if any(keys($parts),fn($prefix)=$settings.covers($prefix,$key)) then continue end
-    if not re_match($key,"^[a-z][a-z0-9_]*(\\.[a-z0-9_-]+)+$") then continue end
-    $prefix=$key
-    if starts_with($key,"shell.panels.") then $prefix="shell.panels" end
-    $request=fn($command,$body)=$settings.rpc($command,$body)
-    $slice=$settings.slice_reply($request,$settings.disk_cache(),$s.catalogue_digest,$prefix)
-    if $slice.rc!=0 then raise("KEY",$slice.answer.message ?? "Could not read the settings catalogue") end
-    $parts[$prefix]=$slice.answer.keys
-  end
-  return $core.load_catalogue($s,{status:{registry_digest:$s.catalogue_digest},catalogue_parts:$parts})
-end
-fn read_page_view($s,$page)
-  if $s.catalogue_digest==nil or $s.catalogue_page==$page then return $s end
-  $request=fn($command,$body)=$settings.rpc($command,$body)
-  $read=$settings.read_settings($core.read_request($s,nil,$page),$request,$settings.disk_cache())
-  if $read.rc!=0 then raise("READ",$read.body.answer.message ?? "Could not read the page settings") end
-  $s=$core.load_catalogue($s,$read.body)
-  $s.values=merge($s.values,$read.body.read.values)
-  return $s
-end
-fn choose_theme($s,$args)
-  $axes={scheme:"appearance.scheme",mode:"appearance.mode",decorations:"window.decorations",caption_side:"window.caption_side"}
-  if type($args)=="map" then $s=describe_keys($s,map(filter(keys($axes),fn($axis)=$args[$axis]!=nil),fn($axis)=$axes[$axis])) end
-  return $actions.choose_theme($s,$args)
-end
 fn queued_prefs($s)
   $s=$writes.prune($s)
   if $s.busy or len(keys($s.queue_changes))==0 or $s.uncertain then return $s end
@@ -160,7 +130,6 @@ fn execute_direct($s,$id,$params)
         if $s.look.current==nil then raise("NOT_READY",$blocked) end
         raise("BUSY",$nav.text_for("busy"))
       end
-      $s=describe_keys($s,map(filter(keys($params),fn($axis)=has_key($look.paths,$axis)),fn($axis)=$look.paths[$axis]))
       $s.look=$look.edit($s.look,$params)
       $s=pump_look($s);publish_prefs($s)
       reply(0,json_encode($look.view($s)))
@@ -204,7 +173,6 @@ fn execute_origin($s,$id,$params,$origin)
     send comp comp.windows.forget timeout=2 body="{}"
     $s.failed=$rc!=0;$s.status=if $rc==0 then "Saved window positions forgotten" else "Could not forget window positions" end
   elif $id=="terminal.reset" then
-    $s=read_page_view($s,"term")
     for $k in $s.catalog if starts_with($k.path,"terminal.") then $s.queue_changes[$k.path]=nil end end
     $s=queued_prefs($s)
   elif $id=="email.account.add" then $s.ui.email_account=nil;$s.email.form=$email.blank_form();$s.email.dirty=false;$s.email.password="";$s.email.secret_epoch=($s.email.secret_epoch ?? 0)+1
@@ -236,13 +204,13 @@ fn execute_origin($s,$id,$params,$origin)
   elif $id=="apps.install" then
     $r=$actions.selected($s)
     $s=if $r.installed!=nil then release_request($s,"releases.update",{apps:[$r.app]}) else release_request($s,"releases.install",{app:$r.app}) end
-  elif $id=="view.mode" then $s=choose_theme($s,{mode:if $actions.theme_view($s).effective.mode=="light" then "dark" else "light" end})
+  elif $id=="view.mode" then $s=$actions.choose_theme($s,{mode:if $actions.theme_view($s).effective.mode=="light" then "dark" else "light" end})
   elif starts_with($id,"view.section.") then $s=$nav.set_section($s,{name:substr($id,13)})
   elif starts_with($id,"view.") then
     $parts=split($id,".");$axis={theme:"scheme",style:"style",mode:"mode",decorations:"decorations",captions:"caption_side"}[$parts[1]]
     if $axis==nil then raise("UNKNOWN_COMMAND","Unknown theme action") end
     $choice={};$choice[$axis]=if $parts[2]=="session" then nil else $parts[2] end
-    $s=choose_theme($s,$choice)
+    $s=$actions.choose_theme($s,$choice)
   else raise("UNKNOWN_COMMAND","Action implementation pending: "..$id) end
   $s=enter_page($s)
   send "viu-local" "native.executed" body={id:$id,origin:$origin,params:if contains(["page.open","set","item"],$id) then $params else nil end,result:$pages.action_result($s,$id,$params)}
@@ -326,7 +294,6 @@ fn follow_sound($s)
   return $s
 end
 fn enter_page($s)
-  $s=$core.want_page($s)
   $s=pump_sound($s)
   if $s.nav.page=="panel" then $s=$panel.refresh($s) end
   $s=wallpaper_page($s)
@@ -387,7 +354,6 @@ fn confirm_dialog($s,$answer)
 end
 fn set_prefs($s,$key,$value,$page=nil,$require_control=false)
   $wallpaper_files.check_setting($key,$value)
-  if not any($s.catalog,fn($entry)=$entry.path==$key) then $s=describe_keys($s,[$key]) end
   if $require_control then
     -- The Sound page builds its own rows, so control_for does not know them.
     if contains($sound.setting_keys(),$key) then $sound.check_set($s,$key,$value) else $page=$pages.control_for($s,$key).page.id end
@@ -514,7 +480,7 @@ on viu.decorations.changed
 end
 on prefs.theme
   try
-    $state=choose_theme($state,$event.args);publish_prefs($state);reply(0,json_encode($actions.theme_view($state)))
+    $state=$actions.choose_theme($state,$event.args);publish_prefs($state);reply(0,json_encode($actions.theme_view($state)))
   catch $message, $error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
 on prefs.dialog
@@ -536,14 +502,12 @@ on prefs.info
   reply(0,json_encode($core.info($state)))
 end
 on prefs.email
-  try reply(0,json_encode($email.view(read_page_view($state,"email"))))
-  catch $message, $error reply(10,json_encode({error_code:$error.code,message:$message})) end
+  reply(0,json_encode($email.view($state)))
 end
 on prefs.email.set
   try
     if $state.revision==nil then raise("NOT_READY",$nav.text_for("email-not-ready")) end
-    $email_state=read_page_view($state,"email")
-    if not $email.view($email_state).can_edit then raise("BUSY",$nav.text_for("busy")) end
+    if not $email.view($state).can_edit then raise("BUSY",$nav.text_for("busy")) end
     if $event.args.op=="remove" and $state.email.service!="absent" then
       if $email.account($state,$event.args.id)==nil then raise("ARGUMENT",$nav.text_for("email-unknown-account")) end
       $token=viu_token()
@@ -551,7 +515,7 @@ on prefs.email.set
       send "viu-local" "requests.defer" token=$token
       publish_prefs($state);return
     end
-    $plan=$email.plan($email_state,$event.args)
+    $plan=$email.plan($state,$event.args)
     $state.queue_changes=merge($state.queue_changes,$plan.changes);$state.email.added=$plan.added
     if $event.args.op=="remove" then $state.email.removed=$email.removal($state,$event.args.id) end
     $state=queued_prefs($state);publish_prefs($state)
@@ -592,7 +556,7 @@ on prefs.refresh
 end
 on prefs.section
   try
-    $state=$core.want_page($nav.set_section($state,$event.args));publish_prefs($state)
+    $state=$nav.set_section($state,$event.args);publish_prefs($state)
     reply(0,json_encode({section:$state.ui.section,category:$nav.section($state.ui.section).category,ui:$state.ui}))
   catch $message, $error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
@@ -618,18 +582,14 @@ on prefs.pages
   reply(0,json_encode($pages.pages_view($state)))
 end
 on prefs.page
-  try
-    $page=$nav.page($event.args.page ?? $state.nav.page).id
-    reply(0,json_encode($pages.page_view(read_page_view($state,$page),$page)))
+  try reply(0,json_encode($pages.page_view($state,$event.args.page)))
   catch $message, $error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
 on prefs.page.open
   $state=execute_direct($state,"page.open",$event.args)
 end
 on prefs.registry.select
-  try
-    $key=$pages.key_argument($event.args)
-    $state=$core.choose(describe_keys($state,[$key]),$key)
+  try $state=$core.choose($state,$pages.key_argument($event.args))
   catch $message, $error reply(10,json_encode($pages.key_refusal($state,$message,$error)));return end
   publish_prefs($state);reply(0,"{}")
 end
@@ -760,16 +720,15 @@ on viu.job.completed
       $b=$d.body
       if type($b.read.values)!="map" or type($b.read.revision)!="string" or not re_match($b.read.revision,"^(0|[1-9][0-9]*)$") or type($b.read.incarnation)!="string" then raise("REPLY","Malformed or oversized settings reply") end
       $state=$core.load_catalogue($state,$b)
-      $state.catalogue_page=$state.pending.page
-      $state=$core.want_page($state)
       $state.values=$core.read_values($state.values,$b)
       if $b.prefix!="wallpaper" then
+        $state.look.catalog=$state.catalog
         $state.look=$look.observe($state.look,$b.read)
-        if has_key($b.read.values,"agent_seat.default") then $state.agent_seat=$seat.observe($state.agent_seat,$b.read) end
-        if has_key($b.read.values,"email.accounts") then $state=$email.observed($state) end
+        $state.agent_seat=$seat.observe($state.agent_seat,$b.read)
+        $state=$email.observed($state)
       end
       $state.revision=$b.read.revision;$state.incarnation=$b.read.incarnation
-      if has_key($b.read.values,"email.accounts") and ($state.email.removed ?? nil)!=nil and $email.account($state,$state.email.removed.id)==nil then
+      if ($state.email.removed ?? nil)!=nil and $email.account($state,$state.email.removed.id)==nil then
         $removed=$state.email.removed;$state.email.removed=nil
         if $state.email.service=="absent" then
           $text=replace(replace($nav.text_for("email-forget-after-remove-failed"),"{ $account }",$removed.name),"{ $message }",$nav.text_for("email-not-running"))
@@ -791,7 +750,7 @@ on viu.job.completed
         $state=start_read($state,$core.tick_read($state))
       else $state=refresh_prefs($state) end
     elif $answer.status=="wrong_target" and not $state.retargeted and ($answer.binding ?? {}).profile=="default" then
-      $state.binding=$answer.binding;$state.catalog=[];$state.catalog_all=[];$state.catalogue_parts={};$state.catalogue_digest=nil;$state.look.catalog=[];$state.incarnation=nil;$state.retargeted=true;$state=refresh_prefs($state)
+      $state.binding=$answer.binding;$state.catalog=[];$state.catalog_all=[];$state.catalogue_digest=nil;$state.look.catalog=[];$state.incarnation=nil;$state.retargeted=true;$state=refresh_prefs($state)
     else
       $state.status="Settings failed: "..json_encode($d.body)
       if $state.pending.op=="read" then
@@ -940,7 +899,6 @@ on prefs.intent
         $state=set_prefs($state,$r.key,$v,$p.id)
       end
     end
-    $state=$core.want_page($state)
     publish_prefs($state);reply(0,"{}");return
   end
   if $state.busy then raise("BUSY","Wait for the current settings operation") end
