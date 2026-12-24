@@ -186,13 +186,14 @@ impl Focus {
                 });
             }
         }
-        self.previous = shown;
         // A dialog keeps the answer from before it opened.
         if !dialog_open {
-            let other = ctx.as_ref().and_then(keyboard);
-            self.elsewhere = !focused
-                && !granted
-                && other.is_some_and(|held| !bars.iter().any(|bar| inside(&held, bar)));
+            // `focused` is false while the window itself has no focus, so ask
+            // whether the control is one of the panes.
+            self.elsewhere = ctx.as_ref().and_then(keyboard).is_some_and(|held| {
+                !shown.values().any(|(pane, _)| *pane == held.id)
+                    && !bars.iter().any(|bar| inside(&held, bar))
+            });
             if focused || granted || self.elsewhere {
                 self.search_closed = 0;
             } else if self.search_closed > 0
@@ -201,6 +202,7 @@ impl Focus {
                 ctx.request_repaint();
             }
         }
+        self.previous = shown;
         focused
     }
 }

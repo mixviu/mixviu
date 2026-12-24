@@ -12,6 +12,8 @@ struct Keyboard {
     ctx: egui::Context,
     widgets: Widgets,
     docs: Documents,
+    /// The window itself has no focus.
+    away: bool,
 }
 
 impl Keyboard {
@@ -64,6 +66,7 @@ impl Keyboard {
                         egui::vec2(1000.0, 720.0),
                     )),
                     events,
+                    focused: !self.away,
                     ..Default::default()
                 },
                 |ui| {
@@ -311,6 +314,26 @@ fn closing_find_prefers_the_last_document_to_a_new_one() {
     h.frame(&[document("three"), second], "back");
     assert_eq!(h.text("three"), "");
     assert_eq!(h.text("two"), "xback");
+}
+
+#[test]
+fn closing_find_after_the_window_was_away_gives_the_keyboard_back() {
+    let mut h = Keyboard::default();
+    seed(&h.docs, "one", "/tmp/one.txt", "");
+    let searching = [find(), document("one")];
+    h.frame(&[document("one")], "");
+    h.frame(&searching, "");
+    h.click(&searching, "editor");
+    h.frame(&searching, "x");
+    assert_eq!(h.text("one"), "x", "the document has the keyboard");
+    // The window loses the focus for a frame; Escape comes as it returns.
+    h.away = true;
+    h.frame(&searching, "");
+    h.away = false;
+    h.key(&searching, egui::Key::Escape);
+    h.frame(&searching, "");
+    h.frame(&[document("one")], "back");
+    assert_eq!(h.text("one"), "xback");
 }
 
 #[test]
