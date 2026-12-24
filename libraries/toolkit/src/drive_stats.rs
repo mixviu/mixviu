@@ -139,7 +139,10 @@ mod tests {
         let stored = ctx
             .data(|d| d.get_temp::<Samples>(egui::Id::unique(("ui.stats.v3", viewport))))
             .unwrap();
-        assert_eq!((stored.1.len(), stored.9.iter().flatten().count()), (256, 3));
+        assert_eq!(
+            (stored.1.len(), stored.9.iter().flatten().count()),
+            (256, 3)
+        );
         let stats = read(&ctx, viewport);
         assert_eq!(stats["frames_drawn"], 301);
         assert_eq!(stats["sample_count"], 256);
