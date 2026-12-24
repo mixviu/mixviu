@@ -74,7 +74,7 @@ pub(crate) struct Focus {
     /// take a keyboard that nothing has.
     search_closed: u8,
     /// Where search bars were drawn in this frame.
-    bars: Vec<egui::Rect>,
+    bars: Vec<(egui::LayerId, egui::Rect)>,
     /// At the end of the last frame the keyboard was in a control that is
     /// neither a document nor in a search bar.
     elsewhere: bool,
@@ -92,17 +92,19 @@ impl Focus {
     /// had the keyboard, or else the first one, gets it back, unless another
     /// control has it by the end of the frame. Escape in a field outside the
     /// bar closes it too, and that field's keys are not for the document.
-    pub(crate) fn note_search(&mut self, ctx: &egui::Context, bar: egui::Rect, closed: bool) {
+    pub(crate) fn note_search(&mut self, bar: &egui::Response, closed: bool) {
+        let ctx = &bar.ctx;
+        let bar = (bar.layer_id, bar.rect);
         self.bars.push(bar);
         if !closed {
             return;
         }
         // Close pressed by key, and Escape with a modifier, leave the
         // keyboard in a bar that is about to go.
-        if let Some((id, rect)) = keyboard(ctx)
-            && bar.contains(rect.center())
+        if let Some(held) = keyboard(ctx)
+            && inside(&held, &bar)
         {
-            ctx.memory_mut(|m| m.surrender_focus(id));
+            ctx.memory_mut(|m| m.surrender_focus(held.id));
         }
         // A dialog that closes next can hand the keyboard to the field of the
         // bar, which has gone by then. egui drops that after a frame or two.
@@ -190,7 +192,7 @@ impl Focus {
             let other = ctx.as_ref().and_then(keyboard);
             self.elsewhere = !focused
                 && !granted
-                && other.is_some_and(|(_, at)| !bars.iter().any(|b| b.contains(at.center())));
+                && other.is_some_and(|held| !bars.iter().any(|bar| inside(&held, bar)));
             if focused || granted || self.elsewhere {
                 self.search_closed = 0;
             } else if self.search_closed > 0
@@ -203,11 +205,16 @@ impl Focus {
     }
 }
 
-/// The control that has the keyboard and where it is, if it was drawn in this
-/// frame. The ID of a control that has gone can linger for a frame or two.
-fn keyboard(ctx: &egui::Context) -> Option<(egui::Id, egui::Rect)> {
+/// The control that has the keyboard, if it was drawn in this frame. The ID of
+/// a control that has gone can linger for a frame or two.
+fn keyboard(ctx: &egui::Context) -> Option<egui::WidgetRect> {
     let id = ctx.memory(|m| m.focused())?;
-    ctx.viewport(|v| v.this_pass.widgets.get(id).map(|w| (id, w.rect)))
+    ctx.viewport(|v| v.this_pass.widgets.get(id).copied())
+}
+
+/// Whether a control is part of a bar, not of something drawn over it.
+fn inside(control: &egui::WidgetRect, bar: &(egui::LayerId, egui::Rect)) -> bool {
+    control.layer_id == bar.0 && bar.1.contains(control.rect.center())
 }
 
 fn menu_open(ctx: &egui::Context) -> bool {
