@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 pub mod analyzer;
+mod argv_split;
 pub mod ast;
 pub mod builtin_info;
 pub mod builtins;

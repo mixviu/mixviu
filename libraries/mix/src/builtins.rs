@@ -361,6 +361,7 @@ builtin_table! {
     ("run_pipeline_must", CapabilityClass::Process, "system", "Fail-fast run_pipeline twin: returns final stdout unchanged when the pipeline is ok and no captured output truncated; otherwise raises PIPELINE_* with the complete pipeline_result in $err.details.result", contract!((stages: list, opts?: any_of(map("run_pipeline_options", {timeout: number, max_output: number, allow_signal: bool}), nil)) -> string; effects[blocking]; failure[raises])),
     ("spawn", CapabilityClass::Process, "system", "Start a child and return its PID. String form uses a shell and optional stdout/stderr paths. Argv form runs directly with options: detach, die_with_parent, exit_event, tag, cwd, env, clear_env, stdout, stderr. exit_event:true (Linux pidfd) registers the sole reaper in this evaluator and emits proc.exited {pid,tag,exit_code,signal}; tag is a string up to 4096 bytes, default empty. Cannot detach a managed child. Managed children are killed and reaped when their evaluator retires, after handler drain; failed reload leaves old managed children intact. die_with_parent additionally arms kernel parent-death SIGKILL. Without exit_event, existing detached/owned/plain spawn semantics apply. Stdio defaults null, capture is refused; journal optionally routes stderr to journald under an identifier (1-255 bytes, no control characters), keeping the original stderr route and warning once per launch if unavailable; cwd/env/clear_env match run_argv. See system manual for lifetime rules", contract!((cmd: any_of(string, list(string)), stdout?: any_of(string, map("spawn_options", {detach: bool, die_with_parent: bool, exit_event: bool, tag: string, cwd: any_of(string, nil), env: map, clear_env: bool, journal: string, stdout: any_of(string, map), stderr: any_of(string, map)})), stderr?: string) -> number; effects[shell]; failure[raises])),
     ("kill", CapabilityClass::Process,            "system",  "Send signal to process (default SIGTERM); returns false when the signal could not be delivered. Both arguments must be whole NUMBERS and neither is coerced — a bool/string pid raises TYPE_MISMATCH rather than becoming 0 (which signals this process's whole group), and an unrecognised signal raises rather than silently defaulting to SIGTERM (strict since v0.52.0)", contract!((pid: number, signal?: number) -> bool; effects[must_use]; failure[returns_result]; hints[pid: "no coercion — a coerced pid of 0 addresses this process's entire group", signal: "no coercion — pass the signal number, e.g. 9 for SIGKILL; names are not accepted"])),
+    ("argv_split", CapabilityClass::Pure,      "system",  "Split a command line into an argument list, the inverse of shell_quote: argv_split(\"cargo test -p 'a b'\") -> [\"cargo\", \"test\", \"-p\", \"a b\"]. POSIX quoting and backslashes; nothing runs or expands. Raises ARGV_SPLIT, with offset and hint in $err.details, on an open quote, a trailing backslash, a NUL and unquoted shell syntax (| & ; < > ( ) $ ` * ? [, a leading ~ or #, FOO=1 before the command, a line break between words): quote it to pass it as text", contract!((s: string) -> list(string); failure[raises])),
     ("shell_quote", CapabilityClass::Pure,     "system",  "Single-quote-wrap a string for safe interpolation into a POSIX shell command", contract!((s: string) -> string)),
     ("sql_quote", CapabilityClass::Pure,       "system",  "Escape a string for SQL string literals: doubles ' and escapes \\ (MySQL/MariaDB-safe — the documented target; also safe for SQLite, where a literal backslash arrives doubled — use sqlexec binds for exact bytes); NUL bytes stripped", contract!((s: string) -> string)),
     ("random_password", CapabilityClass::Pure, "system",  "Generate an alphanumeric password (default len 16, no O/o, guaranteed upper+lower+digit)", contract!((len?: number) -> string)),
@@ -633,6 +634,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> MixResult<Option<Value>> {
         "nonblank" => builtin_nonblank(args),
         "get_or" => builtin_get_or(args),
         "validate" => builtin_validate(args),
+        "argv_split" => builtin_argv_split(args),
         "shell_quote" => builtin_shell_quote(args),
         "sql_quote" => builtin_sql_quote(args),
         "random_password" => builtin_random_password(args),
@@ -8486,6 +8488,37 @@ pub fn shell_quote(s: &str) -> String {
     }
     out.push('\'');
     out
+}
+
+fn builtin_argv_split(args: Vec<Value>) -> MixResult<Option<Value>> {
+    expect_args("argv_split", &args, 1)?;
+    let Value::String(line) = &args[0] else {
+        return Err(MixError::structured(
+            "TYPE_MISMATCH",
+            format!(
+                "argv_split(): the command line must be a string, got {}",
+                args[0].type_name()
+            ),
+        ));
+    };
+    let words = crate::argv_split::split(line).map_err(|refusal| {
+        let mut details = indexmap::IndexMap::new();
+        details.insert("offset".into(), Value::Number(refusal.offset as f64));
+        details.insert("hint".into(), Value::String(refusal.hint.into()));
+        MixError::Structured(Box::new(
+            crate::error::ErrorInfo::new(
+                "ARGV_SPLIT",
+                format!(
+                    "argv_split(): {} at offset {}; {}",
+                    refusal.problem, refusal.offset, refusal.hint
+                ),
+            )
+            .with_details(Value::map(details)),
+        ))
+    })?;
+    Ok(Some(Value::list(
+        words.into_iter().map(Value::String).collect(),
+    )))
 }
 
 fn builtin_shell_quote(args: Vec<Value>) -> MixResult<Option<Value>> {
@@ -32071,6 +32104,33 @@ mod ssh_helpers_tests {
         assert_eq!(shell_quote("a\nb"), "'a\nb'");
     }
 
+    #[test]
+    fn argv_split_answers_a_list_or_a_hint() {
+        let call = |v: Value| super::builtin_argv_split(vec![v]);
+        let words = call(Value::String("echo 'a b'".into())).unwrap().unwrap();
+        assert_eq!(words.to_string(), "[echo, a b]");
+        let err = call(Value::String("a && b".into())).unwrap_err();
+        let info = err.info().expect("structured");
+        assert_eq!(info.code, "ARGV_SPLIT");
+        assert_eq!(
+            info.message,
+            "argv_split(): an unquoted & at offset 2; quote it to pass it as text; to run several commands, call run_argv() for each; to run one in the background, use spawn()"
+        );
+        let Value::Map(details) = &info.details else {
+            panic!("details must be a map");
+        };
+        assert_eq!(details.get("offset"), Some(&Value::Number(2.0)));
+        assert_eq!(
+            details.get("hint"),
+            Some(&Value::String(
+                "quote it to pass it as text; to run several commands, call run_argv() for each; to run one in the background, use spawn()"
+                    .into()
+            ))
+        );
+        let err = call(Value::Number(1.0)).unwrap_err();
+        assert_eq!(err.info().map(|i| i.code.as_str()), Some("TYPE_MISMATCH"));
+    }
+
     /// Round-trip: feeding the quoted form through `bash -c "printf '%s' …"`
     /// must reproduce the original byte-for-byte. `printf '%s'` is the
     /// safe choice — `echo` mangles leading `-` and backslash escapes.
@@ -40323,6 +40383,7 @@ mod char_aware_tests {
             "sanitize",
             // The evaluator's own serve-runtime name (0.91.0) — no host read.
             "serve_name",
+            "argv_split",
             "shell_quote",
             "shift",
             "sleep",
