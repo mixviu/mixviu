@@ -3009,7 +3009,13 @@ end
 -- Bump the format when staging or the fingerprint contract changes.
 fn boot_context($s)
   try
-    return "v1:" .. hash_file("/proc/self/exe", "sha256") .. ":" .. library_signature($s)
+    -- Checks and children use this running executable. A replacement has
+    -- a new inode, and rewriting one between boots changes its ctime.
+    -- Reading the entire debug executable can take several seconds.
+    $exe = stat("/proc/self/exe")
+    if not $exe.is_file or $exe.nlink == 0 then return nil end
+    return hash_sha256(json_encode(["v2", mix_version(), $exe.dev, $exe.ino,
+      $exe.size, $exe.ctime, $exe.ctime_nsec, library_signature($s)]))
   catch $ignored
     return nil
   end
