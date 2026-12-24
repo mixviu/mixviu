@@ -22,6 +22,10 @@ mod_module_files = "deny"
 name = "mix"
 path = "src/main.rs"
 
+[[test]]
+name = "arena_commit"
+path = "../arena_commit.rs"
+
 [dependencies]
 mix-shell = { path = "../../libraries/mix-shell" }
 mimalloc.workspace = true
