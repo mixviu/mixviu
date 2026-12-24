@@ -1794,7 +1794,10 @@ mod tests {
 
     #[test]
     fn bind_proof_refuses_unspecified_even_as_mesh_addr() {
-        assert_refused_as("unspecified", &[("0.0.0.0:4210", "0.0.0.0"), ("[::]:4210", "::")]);
+        assert_refused_as(
+            "unspecified",
+            &[("0.0.0.0:4210", "0.0.0.0"), ("[::]:4210", "::")],
+        );
     }
 
     #[test]
