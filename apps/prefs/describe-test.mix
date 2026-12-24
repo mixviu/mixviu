@@ -29,6 +29,7 @@ if $hint.body.id!="view.search" or $hint.body.params!=nil or $hint.reason!="This
 $fresh=$core.initial("example")
 $read=$fresh;$read.catalog=$catalog;$read.revision="1";$read.incarnation="keys";$read.role="authority";$read.stale=false
 $busy=$fresh;$busy.busy=true
+$held=$read;$held.uncertain=true
 if $pages.key_argument({key:"appearance.density"})!="appearance.density" then raise("KEY_ARGUMENT","A key must come through") end
 for $case in [{args:{path:"appearance.density"},text:"unknown field `path`, expected `key`"},{args:{},text:"missing field `key`"},{args:{key:7},text:"key must be a string"},{args:nil,text:"parameters must be an object"}]
   $refused=nil
@@ -43,7 +44,7 @@ for $case in [{state:$read,key:"no.such.key",code:"KEY",hint:"settings.describe"
   catch $message, $error $refused=$pages.key_refusal($case.state,$message,$error) end
   if $refused==nil or $refused.error_code!=$case.code or $refused.hint.command!=$case.hint or not deep_eq($refused.hint.body,{}) then raise("KEY_ARGUMENT","An unknown key must hint "..$case.hint) end
 end
-for $case in [{state:$read,key:"email.accounts",code:"READ_ONLY",hint:"prefs.pages"},{state:$fresh,key:"window.gaps",code:"NOT_WRITABLE",hint:"prefs.refresh"},{state:$busy,key:"window.gaps",code:"NOT_WRITABLE",hint:"prefs.actions"},{state:$read,key:"shell.panels.top.opacity",code:"RETIRED_KEY",hint:"prefs.pages"}]
+for $case in [{state:$read,key:"email.accounts",code:"READ_ONLY",hint:"settings.describe"},{state:$held,key:"window.gaps",code:"NOT_WRITABLE",hint:"prefs.info"},{state:$fresh,key:"window.gaps",code:"NOT_WRITABLE",hint:"prefs.refresh"},{state:$busy,key:"window.gaps",code:"NOT_WRITABLE",hint:"prefs.actions"},{state:$read,key:"shell.panels.top.opacity",code:"RETIRED_KEY",hint:"prefs.pages"}]
   $refused=nil
   try $core.admitted($case.state,$case.key,nil)
   catch $message, $error $refused=$pages.key_refusal($case.state,$message,$error) end

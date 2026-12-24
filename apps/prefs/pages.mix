@@ -43,6 +43,8 @@ fn key_refusal($s,$message,$error)
   $unread=$error.code=="NOT_WRITABLE" or ($error.code=="KEY" and len($s.catalog ?? [])==0)
   if $hint!=nil then
     -- the raise knew better
+  elif $unread and $s.uncertain then
+    $hint={command:"prefs.info",body:{},reason:"The settings service stopped answering. `store.waiting` lists the changes that prefs.refresh will send once it is back"}
   elif $unread and $s.busy then
     $hint=$busy_hint
   elif $unread then
@@ -50,9 +52,9 @@ fn key_refusal($s,$message,$error)
   elif contains(["ARGUMENT","KEY"],$error.code) then
     $hint={command:"settings.describe",body:{},reason:"Look the key up in this list, then send it as `key`"}
   elif $error.code=="RETIRED_KEY" then
-    $hint={command:"prefs.pages",body:{},reason:"This key is no longer used and cannot be reset; prefs.page lists the settings there are now"}
+    $hint={command:"prefs.pages",body:{},reason:"This key is no longer used and cannot be reset; prefs.pages lists the pages there are now"}
   elif $error.code=="READ_ONLY" then
-    $hint={command:"prefs.pages",body:{},reason:"Preferences changes this through a page: prefs.page lists its rows and their keys"}
+    $hint={command:"settings.describe",body:{},reason:"This key cannot be reset here; its entry in this list names its `writer`, if it has one"}
   end
   $body={error_code:$error.code,message:$message}
   if $hint!=nil then $body.hint=$hint end
