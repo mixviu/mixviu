@@ -1,6 +1,7 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $catalog=require("catalog.mix")
+$writes=require("write-policy.mix")
 $v=require("../../share/scenes/lib/volume-view.mix")
 $m=require("../../share/scenes/lib/models.mix")
 $audio=require("../../share/scenes/lib/audio.mix")
@@ -39,8 +40,9 @@ end
 fn outputs_current($s)
   return ($s.sound ?? {}).ok==true and ($s.sound_seen ?? 0)>($s.sound_changed ?? -1)
 end
+-- A queued output is not kept: it may be unplugged before the queue is written.
 fn output_kept($s,$value)
-  return $value==nil or $value==$s.values["sound.preferred_output"] or $value==setting_value($s,"sound.preferred_output")
+  return $value==nil or $value==$s.values["sound.preferred_output"]
 end
 -- prefs.set may write what the page row can: nothing while it is blocked, and
 -- only an output that is there. The page reads the outputs while it is open;
@@ -59,7 +61,7 @@ fn recovery_hint($s)
   return {command:"prefs.refresh",body:{},reason:"Refresh once the Bus is back, then send the original request again"}
 end
 fn check_set($s,$key,$value)
-  if $key=="sound.preferred_output" and not $s.quitting and (not $s.connected or ($s.stale ?? false) or $s.uncertain or $s.revision==nil) then raise("NOT_READY","Settings are disconnected or out of date, so nothing was changed",{hint:recovery_hint($s)}) end
+  if $key=="sound.preferred_output" and not $s.quitting and (not $s.connected or $writes.unsettled($s)) then raise("NOT_READY","Settings are disconnected or out of date, so nothing was changed",{hint:recovery_hint($s)}) end
   $row=filter(sections($s)[1].rows,fn($r)=$r.id==$key)[0]
   if $row.blocked!=nil then raise("FAILED",$row.blocked) end
   if $key!="sound.preferred_output" then return nil end

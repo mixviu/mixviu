@@ -45,3 +45,8 @@ fn refused($s,$answer,$retryable)
   $s.store_error=$n.text_for("write-refused").." "..($answer.message ?? json_encode($answer))
   return prune($s)
 end
+-- Why no write can be admitted now, whatever the key: the store is unread, out
+-- of date or out of reach. A successful prefs.refresh clears all of it.
+fn unsettled($s)
+  return $s.uncertain or $s.revision==nil or $s.incarnation==nil or ($s.stale ?? false) or not contains(["authority","mirror"],$s.role)
+end

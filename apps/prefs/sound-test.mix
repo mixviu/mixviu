@@ -24,7 +24,7 @@ fn set_refusal($s,$key,$value)
   try $sound.check_set($s,$key,$value) catch $m return $m end
   return ""
 end
-$plain=$s;$plain.queue_changes={};$plain.sound_seen=1;$plain.values["sound.preferred_output"]=nil
+$plain=merge($s,{incarnation:"a",role:"authority",stale:false});$plain.queue_changes={};$plain.sound_seen=1;$plain.values["sound.preferred_output"]=nil
 for each $ok in ["headphones",nil]
   check(set_refusal($plain,"sound.preferred_output",$ok)=="","an output that is there, or none, can be set")
 end
@@ -84,8 +84,13 @@ $late=plugged($sound.changed($plain,401),8,"speakers")
 check($sound.wants_outputs($late,"sound.preferred_output","dock"),"a change during a read: read again")
 $plain=plugged($plain,8,"dock")
 check(set_refusal($plain,"sound.preferred_output","dock")=="" and contains(set_refusal($plain,"sound.preferred_output","speakers"),"use dock"),"the new output can be set, the old one not")
+-- An output waiting to be written goes: asking again reads, then refuses.
+$waiting=$sound.changed(merge($plain,{busy:true,queue_changes:{"sound.preferred_output":"dock"}}),402)
+check($sound.wants_outputs($waiting,"sound.preferred_output","dock") and set_refusal($waiting,"sound.preferred_output","dock")!="","a queued output is not taken on trust")
+$waiting=plugged($waiting,9,"speakers")
+check(contains(set_refusal($waiting,"sound.preferred_output","dock"),"use speakers"),"a queued output that has gone is refused")
 -- Either alone refuses: a refresh that ends after the Bus went clears stale.
-for each $gone in [{connected:false,stale:false},{connected:true,stale:true},{connected:true,stale:true,revision:nil},{uncertain:true},{revision:nil}]
+for each $gone in [{connected:false,stale:false},{connected:true,stale:true},{connected:true,stale:true,revision:nil},{uncertain:true},{revision:nil},{incarnation:nil},{role:"unknown"}]
   $off=merge($plain,$gone)
   for each $v in ["dock","nowhere",nil]
     check(contains(set_refusal($off,"sound.preferred_output",$v),"nothing was changed") and set_hint($off,$v).command=="prefs.refresh","out of reach: refused, and the hint is to refresh")
