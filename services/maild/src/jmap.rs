@@ -5,6 +5,7 @@
 
 pub mod calendar;
 pub mod contact;
+pub mod contact_card;
 pub mod email;
 pub mod mailbox;
 mod mutation;
@@ -31,6 +32,7 @@ use crate::mailstore::{MailStore, SqliteMailStore};
 use types::*;
 
 const PUSH_CHANNEL_CAPACITY: usize = 256;
+const MAX_OBJECTS_PER_CALL: usize = 500;
 
 /// Push is advisory: poisoned locks must never fail an already committed write.
 pub(crate) fn recover_push_lock<T>(name: &'static str, error: std::sync::PoisonError<T>) -> T {
@@ -193,8 +195,8 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
             "maxSizeRequest": 10_000_000,
             "maxConcurrentRequests": 4,
             "maxCallsInRequest": 16,
-            "maxObjectsInGet": 500,
-            "maxObjectsInSet": 500,
+            "maxObjectsInGet": MAX_OBJECTS_PER_CALL,
+            "maxObjectsInSet": MAX_OBJECTS_PER_CALL,
             "collationAlgorithms": [],
         }),
     );
@@ -202,6 +204,7 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
     capabilities.insert(CAPABILITY_SUBMISSION.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_CONTACTS.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_PIM.into(), serde_json::json!({}));
+    capabilities.insert(CAPABILITY_MIME_LIMITS.into(), serde_json::json!({}));
 
     let mut account_caps = HashMap::new();
     account_caps.insert(
@@ -222,14 +225,21 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
             "submissionExtensions": {},
         }),
     );
-    account_caps.insert(CAPABILITY_PIM.into(), serde_json::json!({}));
+    account_caps.insert(
+        CAPABILITY_PIM.into(),
+        serde_json::json!({
+            "maxSizeContactCard": db::contact::MAX_CARD_BYTES,
+            "maxSizeContactMedia": contact_card::MAX_MEDIA_BYTES,
+        }),
+    );
     account_caps.insert(
         CAPABILITY_CONTACTS.into(),
         serde_json::json!({
-            "maxAddressBooksPerCard": null,
+            "maxAddressBooksPerCard": 1,
             "mayCreateAddressBook": true,
         }),
     );
+    account_caps.insert(CAPABILITY_MIME_LIMITS.into(), serde_json::json!({}));
 
     let mut accounts = HashMap::new();
     accounts.insert(
@@ -321,6 +331,10 @@ pub async fn api(
     let session_state = session_document(account_id, account.email, &state.base_url).state;
 
     let mut responses = Vec::new();
+    let report_mime_limits = request
+        .using
+        .iter()
+        .any(|cap| cap == CAPABILITY_MIME_LIMITS);
     let return_created_ids = request.created_ids.is_some();
     let mut created_ids = request.created_ids.clone().unwrap_or_default();
 
@@ -346,7 +360,13 @@ pub async fn api(
             mutation::call(&state, account_id, method, resolved_args, &mut created_ids).await;
 
         match result {
-            Ok((value, extra)) => {
+            Ok((mut value, extra)) => {
+                if method == "Email/get"
+                    && !report_mime_limits
+                    && let Some(response) = value.as_object_mut()
+                {
+                    response.remove(email::MIME_LIMITS_MEMBER);
+                }
                 if let Some(created) = value.get("created").and_then(serde_json::Value::as_object) {
                     for (creation_id, object) in created {
                         if let Some(id) = object.get("id").and_then(serde_json::Value::as_str) {
@@ -356,16 +376,32 @@ pub async fn api(
                 }
                 // Mail mutations are announced by the committed store transaction.
                 // PIM/submission types still use their legacy changelog.
-                if (method.ends_with("/set") || method.ends_with("/import"))
+                if (method.ends_with("/set")
+                    || method.ends_with("/import")
+                    || method == "ContactCard/copy")
                     && !matches!(method.split('/').next(), Some("Email" | "Mailbox"))
                 {
-                    let object_type = method.split('/').next().unwrap_or("");
+                    let object_type = match method.split('/').next().unwrap_or("") {
+                        "Contact" => "ContactCard",
+                        kind => kind,
+                    };
                     if let Ok(new_state) =
                         db::changelog::current_state(&state.db.conn, account_id, object_type).await
                     {
                         let _ = state.state_tx.send(StateChange::single(
                             account_id,
                             object_type.into(),
+                            new_state,
+                        ));
+                    }
+                    if method == "AddressBook/set"
+                        && let Ok(new_state) =
+                            db::changelog::current_state(&state.db.conn, account_id, "ContactCard")
+                                .await
+                    {
+                        let _ = state.state_tx.send(StateChange::single(
+                            account_id,
+                            "ContactCard".into(),
                             new_state,
                         ));
                     }
@@ -474,10 +510,17 @@ async fn dispatch(
         "CalendarEvent/set" => calendar::event_set(db, account_id, args).await,
         "CalendarEvent/changes" => calendar::event_changes(db, account_id, args).await,
 
-        "AddressBook/get" => contact::get(db, account_id, args).await,
+        "AddressBook/get"
+        | "ContactCard/get"
+        | "ContactCard/query"
+        | "ContactCard/queryChanges"
+        | "ContactCard/set"
+        | "ContactCard/copy" => {
+            contact_card::call(db, mailstore, account_id, method, args, None).await
+        }
         "AddressBook/query" => contact::query(db, account_id, args).await,
-        "AddressBook/set" => contact::set(db, account_id, args).await,
-        "AddressBook/changes" => contact::changes(db, account_id, args).await,
+        "AddressBook/changes" => contact_card::changes(db, account_id, "AddressBook", args).await,
+        "ContactCard/changes" => contact_card::changes(db, account_id, "ContactCard", args).await,
 
         "Contact/get" => contact::contact_get(db, account_id, args).await,
         "Contact/query" => contact::contact_query(db, account_id, args).await,

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Process-level oracles. Unsafe below is fixture setup in isolated processes,
-//! never pre_exec and never a change to the test runner's signal state.
+//! Process-level oracles. Unsafe below is confined to fixture setup in
+//! isolated processes and a signal-zero probe of an isolated process group.
 #![cfg(target_os = "linux")]
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
@@ -25,6 +25,143 @@ fn run(source: &str) -> Output {
 fn text(out: &Output) -> String {
     assert!(out.status.success(), "{out:?}");
     String::from_utf8(out.stdout.clone()).unwrap()
+}
+
+fn shell_command(source: &str) -> Command {
+    let mut command = Command::new(MIX);
+    command
+        .args(["--no-prelude", "-c", source])
+        .env("MIX_STATS", "off");
+    command
+}
+
+#[test]
+fn shell_exec_accepts_path_lookup_absolute_path_and_no_command() {
+    for source in ["exec true", "exec /usr/bin/true", "exec"] {
+        let child = Command::new(MIX)
+            .args(["-c", source])
+            .env("MIX_STATS", "off")
+            .env("PATH", "/usr/bin")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pgid = i32::try_from(child.id()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{source}: {out:?}");
+        assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+        // SAFETY: signal 0 only probes the process group; it sends no signal.
+        assert_eq!(
+            unsafe { libc::kill(-pgid, 0) },
+            -1,
+            "{source}: group still exists"
+        );
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
+    }
+}
+
+#[test]
+fn shell_exec_preserves_pid_argv_and_proxy_stdio() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("proxy.mix"),
+        "eprint(json_encode([pid(), args()]))\nwrite_stdout(read_stdin_bytes())\n",
+    )
+    .unwrap();
+    for name in ["a.proxy-arg", "b.proxy-arg"] {
+        std::fs::write(dir.path().join(name), "").unwrap();
+    }
+    let mut child = shell_command(
+        r#"exec "$PROXY_FIXTURE" --no-prelude ./proxy.mix "" "two words" '$HOME' '*.proxy-arg' *.proxy-arg ";" "$PROXY_WORD""#,
+    )
+    .env("PROXY_FIXTURE", MIX)
+    .env("PROXY_WORD", "expanded word")
+    .current_dir(dir.path())
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+    let pid = child.id();
+    let bytes = b"SSH-2.0-proxy\r\n\0\xff\xfe";
+    child.stdin.take().unwrap().write_all(bytes).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, bytes);
+    let identity: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(
+        identity,
+        serde_json::json!([
+            pid,
+            [
+                "",
+                "two words",
+                "$HOME",
+                "*.proxy-arg",
+                "a.proxy-arg",
+                "b.proxy-arg",
+                ";",
+                "expanded word"
+            ]
+        ])
+    );
+}
+
+#[test]
+fn shell_exec_reports_missing_and_non_executable_targets() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("denied"), "target").unwrap();
+    std::fs::set_permissions(
+        dir.path().join("denied"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    for (target, status, reason) in [
+        ("missing-proxy", 127, "No such file or directory"),
+        ("denied", 126, "Permission denied"),
+    ] {
+        let out = shell_command(&format!("exec {target}"))
+            .env("PATH", dir.path())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(status), "{stderr}");
+        assert!(
+            stderr.contains(target) && stderr.contains(reason),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn shell_exec_refuses_unsupported_plumbing() {
+    let dir = tempfile::tempdir().unwrap();
+    for (source, reason) in [
+        ("exec>out", "redirect the target"),
+        ("exec true | cat", "pipelines"),
+        ("printf ignored | exec true", "pipelines"),
+        ("exec true &", "background jobs"),
+        ("exec true && printf ignored", "command lists"),
+        ("exec true; printf ignored", "command lists"),
+        ("printf ignored; exec true", "command lists"),
+    ] {
+        let out = shell_command(source)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{source}: {out:?}");
+        assert!(out.stdout.is_empty(), "{source}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(reason),
+            "{source}: {out:?}"
+        );
+    }
+    assert!(!dir.path().join("out").exists());
 }
 
 fn fixture_command(mode: &str) -> Command {

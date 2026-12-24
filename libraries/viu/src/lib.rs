@@ -11,6 +11,7 @@ pub fn registration_provenance() -> bus::RegisterProvenance {
 }
 
 pub mod annotation;
+mod app_crash;
 pub mod app_facilities;
 pub mod app_host;
 pub mod appearance;
@@ -66,6 +67,7 @@ pub mod lengths;
 pub(crate) mod model_patch;
 pub mod rich;
 pub mod runtime;
+pub mod scene_layout;
 pub mod session;
 mod shortcuts;
 mod startup;

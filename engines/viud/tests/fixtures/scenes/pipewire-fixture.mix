@@ -3,12 +3,19 @@
 fn graph($state)
   $out=[{id:9000,type:"PipeWire:Interface:Metadata",props:{"metadata.name":"default"},metadata:[
     {key:"default.audio.sink",value:{name:$state.info.default_sink_name ?? ""}},
-    {key:"default.audio.source",value:{name:$state.info.default_source_name ?? ""}}]}]
+    {key:"default.audio.source",value:{name:$state.info.default_source_name ?? ""}},
+    {key:"default.configured.audio.sink",value:{name:$state.info.configured_sink_name ?? ""}},
+    {key:"default.configured.audio.source",value:{name:$state.info.configured_source_name ?? ""}}]}]
   $link=9001
   for $list in ["sinks","sources","sink_inputs"]
     for $d in $state[$list] ?? []
       $props=merge($d.properties ?? {},{"node.name":$d.name ?? ($d.properties ?? {})["node.name"] ?? "","node.description":$d.description ?? "",
         "media.class":if $list=="sinks" then "Audio/Sink" elif $list=="sources" then "Audio/Source" else "Stream/Output/Audio" end})
+      if $d.plugged==false then
+        $props=merge($props,{"device.id":80000+$d.index,"card.profile.device":0})
+        push($out,{id:80000+$d.index,type:"PipeWire:Interface:Device",info:{params:{EnumRoute:[
+          {index:0,direction:if $list=="sources" then "Input" else "Output" end,available:"no",devices:[0]}]}}})
+      end
       $channels=[]
       for $c,$v in $d.volume ?? {}
         push($channels,pow($v.value/65536,3))

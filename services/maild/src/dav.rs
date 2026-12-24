@@ -223,6 +223,8 @@ pub(super) fn sync_token_string(state: &str) -> String {
 /// `None`/empty → `Some(0)` (initial sync). A non-empty token that doesn't
 /// resolve to an integer → `None` (the caller answers 403 valid-sync-token,
 /// forcing a full resync).
+/// REPORT must also check that the parsed state exists in the collection's
+/// changelog stream. A recognised URI prefix alone cannot validate a token.
 pub(super) fn parse_sync_token(token: Option<&str>) -> Option<i64> {
     match token {
         None => Some(0),
@@ -243,7 +245,7 @@ pub(super) fn parse_sync_token(token: Option<&str>) -> Option<i64> {
 
 /// `403 Forbidden` with a `valid-sync-token` precondition body — the
 /// client's sync-token is stale/unrecognised and it must do a full resync
-/// (RFC 6578 §3.7).
+/// (RFC 6578 §3.2).
 pub(super) fn invalid_sync_token() -> Response {
     let body = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
                 <D:error xmlns:D=\"DAV:\"><D:valid-sync-token/></D:error>";

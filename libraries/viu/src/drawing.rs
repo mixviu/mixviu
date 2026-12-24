@@ -507,7 +507,7 @@ fn raster_shadow(
         let egui::epaint::Primitive::Mesh(mesh) = primitive.primitive else {
             continue;
         };
-        for triangle in mesh.indices.chunks_exact(3) {
+        for triangle in mesh.indices.as_chunks::<3>().0 {
             let mut path = tiny_skia::PathBuilder::new();
             let mut alpha = 0.;
             for (i, index) in triangle.iter().enumerate() {

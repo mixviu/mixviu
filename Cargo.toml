@@ -6,12 +6,12 @@
 resolver = "3"
 exclude = ["vendor/tungstenite-0.26.2","vendor/tungstenite-0.29.0","vendor/pipewire","vendor", "vendor/smithay", "vendor/eframe", "vendor/egui-wgpu", "vendor/calloop", "vendor/input"]
 # libs/* includes maildoc and every other shared library component.
-members = ["libraries/media/out","libraries/media/quality","services/av","libraries/media/webm","libraries/motion","libraries/datetime","libraries/media/vfl","libraries/media/av1","libraries/media/frame","libraries/media/audio","libraries/media/opus","services/portald","libraries/maildoc","engines/viud/crates/*","libraries/ui","engines/viu","engines/viud","libraries/viu","libraries/fonts","libraries/theme","libraries/toolkit","libraries/thumbs","libraries/action","libraries/icons","libraries/editor","libraries/editor-model","libraries/macros","libraries/syntax","libraries/inputd-core","libraries/inputd-schema","libraries/expr","libraries/scene","libraries/strict","libraries/mix","libraries/bus","libraries/props","libraries/logging","libraries/config","libraries/buildinfo","libraries/paths","libraries/mimedb","libraries/test-broker","libraries/mesh","libraries/mesh-trust","libraries/mix-shell","engines/mix","engines/mixd","services/noded","libraries/design","libraries/settings","libraries/edit","services/settingsd","services/editd","libraries/mds","services/monitord","services/dnsd","services/dnsd/crates/dns-core","services/blobd","services/hostd","services/mixtrayd","libraries/assets","libraries/daemon","libraries/davproto","libraries/files","services/maild","services/maild/crates/maild-auth","services/maild/crates/maild-bayesian","services/maild/crates/maild-rules","services/webd","services/indexd","services/inputd","services/mix-mcp"]
+members = ["libraries/media/out","libraries/media/quality","services/av","libraries/media/webm","libraries/motion","libraries/datetime","libraries/media/vfl","libraries/media/av1","libraries/media/frame","libraries/media/audio","libraries/media/opus","services/portald","libraries/maildoc","engines/viud/crates/*","libraries/ui","engines/viu","engines/viud","libraries/viu","libraries/svg-image","libraries/fonts","libraries/theme","libraries/toolkit","libraries/thumbs","libraries/action","libraries/icons","libraries/editor","libraries/editor-model","libraries/macros","libraries/syntax","libraries/inputd-core","libraries/inputd-schema","libraries/expr","libraries/scene","libraries/strict","libraries/mix","libraries/bus","libraries/props","libraries/logging","libraries/config","libraries/buildinfo","libraries/paths","libraries/mimedb","libraries/test-broker","libraries/mesh","libraries/mesh-trust","libraries/mix-shell","engines/mix","engines/mixd","services/noded","libraries/design","libraries/settings","libraries/edit","services/settingsd","services/editd","libraries/mds","services/monitord","services/dnsd","services/dnsd/crates/dns-core","services/blobd","services/hostd","services/mixtrayd","libraries/assets","libraries/daemon","libraries/davproto","libraries/files","services/maild","services/maild/crates/maild-auth","services/maild/crates/maild-bayesian","services/maild/crates/maild-rules","services/webd","services/indexd","services/inputd","services/mix-mcp"]
 
 [workspace.package]
 version = "0.1.2"
 edition = "2024"
-rust-version = "1.96"
+rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/mixviu/mixviu"
 
@@ -25,8 +25,6 @@ wayland-protocols = "=0.32.13"
 wayland-protocols-wlr = "=0.3.12"
 rfd = { version = "=0.17.2", default-features = false, features = ["xdg-portal"] }
 maildoc = { path = "libraries/maildoc" }
-input = { path = "vendor/input" }
-calloop = { path = "vendor/calloop" }
 inputd-core = { path = "libraries/inputd-core" }
 inputd-schema = { path = "libraries/inputd-schema" }
 world = { path = "engines/viud/crates/world" }
@@ -81,9 +79,11 @@ hickory-resolver = { version = "0.26.1", features = ["tokio", "system-config"] }
 hyper = { version = "1", features = ["server"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "service"] }
 linkify = "0.10"
-mail-auth = { version = "=0.11.0", default-features = false, features = ["ring", "generate", "arc"] }
+mail-auth = { version = "=0.17.3", default-features = false, features = ["rust-crypto", "generate", "dns-hickory", "arc"] }
 mail-builder = "0.4"
-mail-parser = "=0.11.5"
+# Keep the vendored app parser's legacy charset decoding (encoding_rs), which
+# mail-auth 0.11 used to enable on this version through Cargo feature unification.
+mail-parser = { version = "=0.11.5", features = ["full_encoding"] }
 quick-xml = "0.41"
 regex = "1"
 rpassword = "7"
@@ -137,7 +137,7 @@ candle-nn = { version = "=0.11.1" }
 candle-transformers = { version = "=0.11.1" }
 tokenizers = { version = "=0.23.2", default-features = false, features = ["onig"] }
 sqlite-vec = { version = "=0.1.9" }
-serde = { version = "=1.0.229", features = ["derive", "rc"] }
+serde = { version = "=1.0.230", features = ["derive", "rc"] }
 # serde_json must never gain `preserve_order` (indexmap): frozen wire formats
 # rely on BTreeMap key order.
 # Every engine must decode finite doubles exactly, independent of feature unification.
@@ -146,11 +146,11 @@ schemars = { version = "=1.2.3" }
 sha2 = { version = "=0.10.9" }
 tempfile = "=3.27.0"
 thiserror = { version = "=2.0.21" }
-tokio = { version = "=1.54.1", features = ["macros", "rt", "sync", "time"] }
+tokio = { version = "=1.54.2", features = ["macros", "rt", "sync", "time"] }
 tokio-tungstenite = "=0.26.2"
-tracing = { version = "=0.1.44" }
+tracing = { version = "=0.1.45" }
 tracing-appender = "0.2"
-tracing-subscriber = { version = "=0.3.23", features = ["env-filter"] }
+tracing-subscriber = { version = "=0.3.24", features = ["env-filter"] }
 uuid = { version = "=1.29.3", features = ["fast-rng", "serde", "v7"] }
 # D-Bus for the session portal (services/portald). Pinned to the version the
 # lock already resolves; the tokio backend only, no async-io or blocking API.
@@ -174,8 +174,6 @@ pulldown-cmark = { version = "=0.12.2", default-features = false }
 buildinfo = { path = "libraries/buildinfo" }
 bus = { path = "libraries/bus", default-features = false }
 config = { path = "libraries/config" }
-# The Mix lexer is opt-in (ced enables it); a plain-text editor does not need Mix.
-expr = { path = "libraries/expr" }
 logging = { path = "libraries/logging" }
 mix = { path = "libraries/mix", package = "lib-mix" }
 props = { path = "libraries/props" }
@@ -197,7 +195,7 @@ wgpu = { version = "=30.0.2", default-features = false, features = ["gles", "par
 egui-wgpu = { version = "=0.37.0", default-features = false }
 bindgen = "=0.71.1"
 bitflags = "=2.13.2"
-cc = "=1.12.0"
+cc = "=1.14.0"
 crossbeam-channel = "=0.5.17"
 drm-ffi = "=0.9.1"
 gbm = "=0.18.0"
@@ -205,10 +203,11 @@ glow = "=0.17.0"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 pkg-config = "=0.3.34"
 pollster = "=1.0.3"
-xcursor = "=0.3.11"
+xcursor = "=0.3.12"
 # Flexbox layout of Mix Scenes in viu.
 taffy = { version = "=0.15.1", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "content_size"] }
 # Scene icons: SVG rasterised at draw size (the version egui_extras already uses).
+svg-image = { path = "libraries/svg-image" }
 resvg = { version = "=0.45.1", default-features = false, features = ["raster-images"] }
 # Window-title shaping in decor (embedded faces only, so no fontconfig).
 cosmic-text = { version = "=0.19.0", default-features = false, features = ["std", "swash"] }
@@ -238,7 +237,7 @@ calloop = { path = "vendor/calloop" }
 input = { path = "vendor/input" }
 # dirs-sys without option-ext (MixViu vendor/README.md).
 dirs-sys = { path = "vendor/dirs-sys" }
-# maild's parser nesting safeguard (MixViu vendor/mail-parser/PATCHES.md).
+# maild's MIME depth and part-count limits (MixViu vendor/mail-parser/PATCHES.md).
 mail-parser = { path = "vendor/mail-parser" }
 
 [patch."https://github.com/raphamorim/rio"]

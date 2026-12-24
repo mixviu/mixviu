@@ -1,5 +1,6 @@
 ---
 scene: 1
+key_focus: "app"
 name: calc
 citizen: calc
 ---
@@ -31,8 +32,7 @@ citizen: calc
       "label-0"
     ],
     "cross_align": "center",
-    "fill": true,
-    "height": 54,
+    "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
     "radius": 8,
@@ -46,8 +46,7 @@ citizen: calc
       "label-1"
     ],
     "cross_align": "center",
-    "fill": true,
-    "height": 54,
+    "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
     "radius": 8,
@@ -61,8 +60,7 @@ citizen: calc
       "label-2"
     ],
     "cross_align": "center",
-    "fill": true,
-    "height": 54,
+    "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
     "radius": 8,
@@ -76,8 +74,7 @@ citizen: calc
       "label-3"
     ],
     "cross_align": "center",
-    "fill": true,
-    "height": 54,
+    "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
     "radius": 8,
@@ -91,8 +88,7 @@ citizen: calc
       "label-4"
     ],
     "cross_align": "center",
-    "fill": true,
-    "height": 54,
+    "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
     "radius": 8,
@@ -106,8 +102,7 @@ citizen: calc
       "label-5"
     ],
     "cross_align": "center",
-    "fill": true,
-    "height": 54,
+    "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
     "radius": 8,
@@ -121,8 +116,7 @@ citizen: calc
       "label-6"
     ],
     "cross_align": "center",
-    "fill": true,
-    "height": 54,
+    "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
     "radius": 8,
@@ -136,8 +130,7 @@ citizen: calc
       "label-7"
     ],
     "cross_align": "center",
-    "fill": true,
-    "height": 54,
+    "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
     "radius": 8,
@@ -151,8 +144,7 @@ citizen: calc
       "label-8"
     ],
     "cross_align": "center",
-    "fill": true,
-    "height": 54,
+    "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
     "radius": 8,
@@ -166,8 +158,7 @@ citizen: calc
       "label-9"
     ],
     "cross_align": "center",
-    "fill": true,
-    "height": 54,
+    "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
     "radius": 8,
@@ -181,8 +172,7 @@ citizen: calc
       "label-add"
     ],
     "cross_align": "center",
-    "fill": true,
-    "height": 54,
+    "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
     "radius": 8,
@@ -196,8 +186,7 @@ citizen: calc
       "label-clear"
     ],
     "cross_align": "center",
-    "fill": true,
-    "height": 54,
+    "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
     "radius": 8,
@@ -211,8 +200,7 @@ citizen: calc
       "label-decimal"
     ],
     "cross_align": "center",
-    "fill": true,
-    "height": 54,
+    "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
     "radius": 8,
@@ -226,8 +214,7 @@ citizen: calc
       "label-divide"
     ],
     "cross_align": "center",
-    "fill": true,
-    "height": 54,
+    "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
     "radius": 8,
@@ -243,8 +230,7 @@ citizen: calc
       "label-equals"
     ],
     "cross_align": "center",
-    "fill": true,
-    "height": 54,
+    "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
     "radius": 8,
@@ -258,8 +244,7 @@ citizen: calc
       "label-multiply"
     ],
     "cross_align": "center",
-    "fill": true,
-    "height": 54,
+    "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
     "radius": 8,
@@ -273,8 +258,7 @@ citizen: calc
       "label-percent"
     ],
     "cross_align": "center",
-    "fill": true,
-    "height": 54,
+    "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
     "radius": 8,
@@ -288,8 +272,7 @@ citizen: calc
       "label-sign"
     ],
     "cross_align": "center",
-    "fill": true,
-    "height": 54,
+    "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
     "radius": 8,
@@ -303,8 +286,7 @@ citizen: calc
       "label-subtract"
     ],
     "cross_align": "center",
-    "fill": true,
-    "height": 54,
+    "grow": 1,
     "justify": "center",
     "on_click": "calc.key",
     "radius": 8,
@@ -472,6 +454,7 @@ citizen: calc
   },
   "readout": {
     "background": "design.card",
+    "context_menu": [{"id":"calc.copy","label":"Copy result","shortcut":"Ctrl+C"},{"id":"calc.paste","label":"Paste expression","shortcut":"Ctrl+V"}],
     "children": [
       "pending",
       "display"
@@ -694,7 +677,7 @@ citizen: calc
   "root": {"widget": "dock", "children": ["shortcut-help","body"], "placements": {"shortcut-help": {"edge": "top","size": 0}, "body": {"edge": "fill"}}},
   "shortcut-help": {"widget": "control", "definition": {id:"shortcut-help",kind:"dialog-form",label:"Keyboard shortcuts",initial:{open:false,title:"Keyboard shortcuts",body:"",choices:[]},properties:{style:"gold"}}, "on_intent": "calc.help.close"},
   "body": {"widget": "column", "background": "design.canvas", "padding": 18, "reserve_height": 0, "children": ["layout"]},
-  "layout": {"widget": "dock", "children": ["hint","keypad","readout"], "placements": {"hint": {"edge": "bottom","size": "content"}, "keypad": {"edge": "bottom","size": "content"}, "readout": {"edge": "fill"}}},
+  "layout": {"widget": "dock", "children": ["hint","readout","keypad"], "placements": {"hint": {"edge": "bottom","size": "content"}, "readout": {"edge": "top","size": "content"}, "keypad": {"edge": "fill"}}},
   "keypad": {
     "background": "design.canvas",
     "children": [
@@ -717,9 +700,11 @@ citizen: calc
       "ringpercent",
       "ringdivide"
     ],
-    "cross_align": "start",
-    "fill": true,
+    "align": "stretch",
+    "basis": 0,
     "gap": 8,
+    "grow": 1,
+    "min_height": 32,
     "widget": "row"
   },
   "row1": {
@@ -729,9 +714,11 @@ citizen: calc
       "ring9",
       "ringmultiply"
     ],
-    "cross_align": "start",
-    "fill": true,
+    "align": "stretch",
+    "basis": 0,
     "gap": 8,
+    "grow": 1,
+    "min_height": 32,
     "widget": "row"
   },
   "row2": {
@@ -741,9 +728,11 @@ citizen: calc
       "ring6",
       "ringsubtract"
     ],
-    "cross_align": "start",
-    "fill": true,
+    "align": "stretch",
+    "basis": 0,
     "gap": 8,
+    "grow": 1,
+    "min_height": 32,
     "widget": "row"
   },
   "row3": {
@@ -753,9 +742,11 @@ citizen: calc
       "ring3",
       "ringadd"
     ],
-    "cross_align": "start",
-    "fill": true,
+    "align": "stretch",
+    "basis": 0,
     "gap": 8,
+    "grow": 1,
+    "min_height": 32,
     "widget": "row"
   },
   "row4": {
@@ -764,9 +755,11 @@ citizen: calc
       "ringdecimal",
       "ringequals"
     ],
-    "cross_align": "start",
-    "fill": true,
+    "align": "stretch",
+    "basis": 0,
     "gap": 8,
+    "grow": 1,
+    "min_height": 32,
     "widget": "row"
   }
 }

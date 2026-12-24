@@ -1,5 +1,5 @@
 {
-  "app_id": "dev.mix.workshop",
+  "app_id": "mix.workshop",
   "commands": [
     {
       "description": "List every command",

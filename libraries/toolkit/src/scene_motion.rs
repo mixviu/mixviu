@@ -53,7 +53,15 @@ pub struct Capture {
     outer: egui::emath::TSTransform,
     offset: [f64; 2],
 }
+
+type ExitObserver<'a> = &'a mut dyn FnMut(&str, Rect, f64);
+
 impl SceneMotion {
+    /// Current entrance opacity, including inherited fades.
+    pub fn opacity(&self, key: &str) -> f64 {
+        self.nodes.get(key).map_or(1.0, |node| node.opacity)
+    }
+
     /// A laid-out node outside its paint viewport is still present. Do not
     /// turn scrolling into an exit, or retain a stale visible image for it.
     pub fn keep_unpainted(&mut self, key: &str) {
@@ -348,12 +356,17 @@ impl SceneMotion {
         }
     }
     pub fn end(&mut self, ui: &Ui) {
+        self.end_with_exits(ui, None);
+    }
+
+    /// Observe the boxes of retained exits as they are replayed this pass.
+    pub fn end_with_exits(&mut self, ui: &Ui, mut observe: Option<ExitObserver<'_>>) {
         if self.reduced {
             self.nodes.clear();
             return;
         }
         let now = self.now;
-        self.nodes.retain(|_, n| {
+        self.nodes.retain(|key, n| {
             if n.seen {
                 return true;
             }
@@ -370,6 +383,15 @@ impl SceneMotion {
                 return false;
             }
             let values = p.sample(now);
+            if let Some(observe) = observe.as_deref_mut() {
+                let rect = preset_transform(n.paint_rect, &values).mul_rect(n.paint_rect);
+                let visible = n.shapes.iter().fold(Rect::NOTHING, |bounds, shape| {
+                    bounds.union(rect.intersect(shape.clip_rect).intersect(ui.clip_rect()))
+                });
+                if visible.is_positive() {
+                    observe(key, visible, n.opacity * values.get(Property::Opacity));
+                }
+            }
             for shape in &n.shapes {
                 let mut shape = shape.clone();
                 transform(&mut shape, n.paint_rect, &values);
@@ -585,16 +607,20 @@ pub fn highlight(
         });
     }
 }
-fn transform(shape: &mut ClippedShape, rect: Rect, values: &motion::Values) {
+fn preset_transform(rect: Rect, values: &motion::Values) -> egui::emath::TSTransform {
     let scale = values.get(Property::Scale) as f32;
     let offset = egui::vec2(
         values.get(Property::Tx) as f32,
         values.get(Property::Ty) as f32,
     );
-    shape.shape.transform(egui::emath::TSTransform {
+    egui::emath::TSTransform {
         scaling: scale,
         translation: rect.center().to_vec2() * (1.0 - scale) + offset,
-    });
+    }
+}
+
+fn transform(shape: &mut ClippedShape, rect: Rect, values: &motion::Values) {
+    shape.shape.transform(preset_transform(rect, values));
     let opacity = values.get(Property::Opacity).clamp(0.0, 1.0) as f32;
     if opacity != 1.0 {
         egui::epaint::shape_transform::adjust_colors(&mut shape.shape, move |c| {
@@ -671,6 +697,22 @@ pub fn paint_effect(
 
 #[path = "scene_blur.rs"]
 mod scene_blur;
+
+/// Modulate the node's opacity using the renderer's clock. Steady and
+/// reduced-motion nodes request no animation frames.
+pub fn pulse_opacity(ctx: &Context, hz: Option<&Value>, enabled: bool) -> f64 {
+    let Some(hz) = hz.and_then(Value::as_f64).filter(|hz| *hz > 0.0) else {
+        return 1.0;
+    };
+    if !enabled || ctx.global_style().animation_time == 0.0 {
+        return 1.0;
+    }
+    let phase = ctx.input(|i| i.time) * hz.min(motion::scene::MAX_PULSE_HZ);
+    ctx.request_repaint_after(std::time::Duration::from_millis(
+        motion::scene::PULSE_FRAME_MS,
+    ));
+    0.7 + 0.3 * (std::f64::consts::TAU * phase).cos()
+}
 
 /// Shared deterministic state transition for built-in widgets. Retargets from
 /// the value sampled at this frame; settled widgets request no repaint.
@@ -904,6 +946,40 @@ mod tests {
         let ctx = Context::default();
         ctx.global_style_mut(|style| style.animation_time = 0.2);
         ctx
+    }
+
+    #[test]
+    fn pulse_uses_render_time_and_leaves_steady_nodes_asleep() {
+        let ctx = motion_context();
+        let hz = json!(2);
+        let off = json!(0);
+        for (time, expected) in [(0.0, 1.0), (0.25, 0.4), (0.5, 1.0)] {
+            ctx.run_ui(raw(time), |ui| {
+                let opacity = pulse_opacity(ui.ctx(), Some(&hz), true);
+                assert!((opacity - expected).abs() < 1e-9);
+                assert!(ui.ctx().has_requested_repaint());
+            })
+            .drop_without_applying_deltas();
+        }
+        for (frequency, enabled, reduced) in [
+            (None, true, false),
+            (Some(&off), true, false),
+            (Some(&hz), false, false),
+            (Some(&hz), true, true),
+        ] {
+            let ctx = motion_context();
+            if reduced {
+                ctx.global_style_mut(|s| s.animation_time = 0.0);
+            }
+            for time in [0.0, 0.05, 0.1, 0.15, 0.2] {
+                ctx.run_ui(raw(time), |_| {}).drop_without_applying_deltas();
+            }
+            ctx.run_ui(raw(0.25), |ui| {
+                assert_eq!(pulse_opacity(ui.ctx(), frequency, enabled), 1.0);
+            })
+            .drop_without_applying_deltas();
+            assert!(!ctx.has_requested_repaint());
+        }
     }
 
     #[test]

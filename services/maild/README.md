@@ -35,6 +35,20 @@ physical header lines below 998 octets. Blob creation/import accepts only
 refused by name. Oversized reply-id headers project as null with a warning;
 bodies and attachments remain available.
 
+When stored mail exceeds a MIME structure limit, `Email/get` returns the
+email and its headers. The default property set includes an empty `preview`,
+`hasAttachment: false`, an empty `bodyValues` object and empty `textBody`,
+`htmlBody` and `attachments` arrays. These values are also returned when
+requested explicitly. If the client requests `bodyStructure` explicitly,
+maild represents the original as one opaque `message/rfc822` part with the
+raw message's `blobId` and size in octets.
+
+The session advertises `https://mixviu.ai/jmap/mime-limits`. Include this
+capability in the request's `using` array to receive `maildMimeLimits` on
+affected `Email/get` responses. It maps each affected Email id to an object
+with `type` (`mimeLimit`), `description` and the raw message `blobId`. Use
+that blob id with the session's `downloadUrl` to retrieve the original.
+
 In the node's Mix config, `maild.jmap_origins` optionally lists HTTPS origins
 that may appear in session URLs:
 

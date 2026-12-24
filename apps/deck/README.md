@@ -65,7 +65,7 @@ No executable source or converter is involved. The top-level object is:
 Each `scene` is the node map from a scene document's strict-data fence.
 The app supplies the envelope. Ordinary scene schema validation still applies.
 Scene data cannot contain bindings or `on_*` handlers, including nested data.
-Image nodes accept known `icon:` names or PNG/JPEG paths, relative to the deck
+Image nodes accept known `icon:` names or PNG/JPEG/AVIF paths, relative to the deck
 directory or absolute within it (including `assets/`). Open checks the opened
 file's resolved path; outside paths and escaping symlinks refuse. Files must
 be regular and at most 32 MiB, dimensions at most 16,384 per side and 32 Mi

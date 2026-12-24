@@ -1,7 +1,8 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $mix = env("MIX_TEST_MIX_EXE", "/usr/local/bin/mix")
+$key_out = env("MIX_TRY_LAB_KEY_DIR","")
 if uid() == 0 then
-  print(run_argv_must(["runuser","-u","nobody","--",$mix,realpath(script_path())], {timeout:30,env:{MIX_TEST_MIX_EXE:$mix,GIT_CONFIG_COUNT:"1",GIT_CONFIG_KEY_0:"safe.directory",GIT_CONFIG_VALUE_0:cwd()}}))
+  print(run_argv_must(["runuser","-u","nobody","--",$mix,realpath(script_path())], {timeout:60,env:{MIX_TEST_MIX_EXE:$mix,MIX_TRY_LAB_KEY_DIR:$key_out,GIT_CONFIG_COUNT:"1",GIT_CONFIG_KEY_0:"safe.directory",GIT_CONFIG_VALUE_0:cwd()}}))
   exit(0)
 end
 if which("ssh-keygen") == nil then
@@ -13,38 +14,128 @@ fn invoke($mix, $argv)
   $r = run_argv(concat([$mix],$argv), {timeout:5})
   if not $r.ok then raise("CHILD",$r.stdout .. $r.stderr) end
   print($r.stdout .. $r.stderr)
-  return $r.stdout
+  return $r.stdout .. $r.stderr
+end
+fn assert_no_indexd($label, $paths, $root = "")
+  for $path in $paths
+    if contains(substr($path,len($root)),"indexd") then
+      raise("TEST",$label .. " included " .. $path)
+    end
+  end
+end
+fn check_release_directory_modes($prefix)
+  $dest = read_link($prefix)
+  for $dir in [dirname($dest),$dest]
+    if stat($dir).perm != 0o755 then raise("TEST","release directory is not mode 0755: " .. $dir) end
+  end
+  for $path in walk($dest,{include_dirs:true,follow_symlinks:false,strict:true})
+    $st = stat($path,{follow_symlinks:false})
+    if $st.is_dir and $st.perm != 0o755 then raise("TEST","release directory is not mode 0755: " .. $path) end
+  end
+end
+$layout_rows = require("layout_rows.mix")
+$kept = "# note\n\nd  @{etc}/webd   0755 root  webd -"
+if $layout_rows.rows($kept .. "\nd @{var}/dlnad 0755 dlnad dlnad -\nd @{var}/x 0750 root dlnad -",["root","webd"]) != $kept then
+  raise("TEST","an aligned row was lost, or a row kept for an account that is missing")
+end
+for $row in ["d @{var}/webd 0750 webd webd","f @{var}/webd/seed 0644 dlnad dlnad -","d @{var}/web d 0750 webd webd -","d @{var}/webd 0750 root\u{a0}webd -","d @{var}/webd 0750 webd webd -\r","d! @{var}/webd 0750 webd webd -"]
+  $refused = false
+  try $layout_rows.rows($row,["root","webd"]) catch $message,$error $refused = $error.code == "LAYOUT" and ends_with($message,$row) end
+  if not $refused then raise("TEST","an unreadable directory rule was accepted: " .. $row) end
 end
 try
   -- PATH shims are confined to this fixture process and refuse mutations.
   mkdir($tmp .. "/shim")
   $fixture_pkg = load_data("etc/release/deps.conf.mix").desktop[0]
-  write_file($tmp .. "/shim/ldd", "#!" .. $mix .. "\nprint(\"libc.so.6 => /usr/lib/libc.so.6 (0x0)\")\nif contains([\"viud\",\"viu\",\"inputd\",\"portald\",\"av\"],basename(args()[0])) then print(\"fixture => \" .. args()[0] .. \" (0x0)\") end\n")
-  write_file($tmp .. "/shim/pacman", "#!" .. $mix .. "\nif args()[0] == \"-Qoq\" then\n  print(if ends_with(args()[1],\"/libc.so.6\") then \"glibc\" else " .. json_encode($fixture_pkg) .. " end)\n  exit(0)\nend\nif args()[0] == \"-T\" then\n  if is_file(" .. json_encode($tmp .. "/missing") .. ") then print(" .. json_encode($fixture_pkg) .. "); exit(127) end\n  exit(0)\nend\nraise(\"TEST\",\"fixture refuses package mutations\")\n")
+  write_file($tmp .. "/shim/ldd", "#!" .. $mix .. "\nprint(\"libc.so.6 => /usr/lib/libc.so.6 (0x0)\")\nif basename(args()[0]) == \"mix\" then print(\"/lib64/ld-linux-x86-64.so.2 => /usr/lib/ld-linux-x86-64.so.2 (0x0)\") end\nif basename(args()[0]) == \"mixd\" then print(\"/usr/lib/ld-linux-x86-64.so.2 (0x0)\") end\nif contains([\"viud\",\"viu\",\"inputd\",\"portald\",\"av\"],basename(args()[0])) then print(\"fixture => \" .. args()[0] .. \" (0x0)\") end\n")
+  write_file($tmp .. "/shim/pacman", "#!" .. $mix .. "\nif args()[0] == \"-Qoq\" then\n  print(if contains([\"libc.so.6\",\"ld-linux-x86-64.so.2\"],basename(args()[1])) then \"glibc\" else " .. json_encode($fixture_pkg) .. " end)\n  exit(0)\nend\nif args()[0] == \"-T\" then\n  if is_file(" .. json_encode($tmp .. "/missing") .. ") then print(" .. json_encode($fixture_pkg) .. "); exit(127) end\n  exit(0)\nend\nraise(\"TEST\",\"fixture refuses package mutations\")\n")
   chmod($tmp .. "/shim/ldd",0o755)
-  write_file($tmp .. "/shim/readelf", "#!" .. $mix .. "\nprint(\" 0x1 (NEEDED) Shared library: [libc.so.6]\")\nif contains([\"viud\",\"viu\",\"inputd\",\"portald\",\"av\"],basename(args()[1])) then print(\" 0x1 (NEEDED) Shared library: [fixture]\") end\n")
+  write_file($tmp .. "/shim/readelf", "#!" .. $mix .. "\nprint(\" 0x1 (NEEDED) Shared library: [libc.so.6]\")\nif contains([\"mix\",\"mixd\"],basename(args()[1])) then print(\" 0x1 (NEEDED) Shared library: [ld-linux-x86-64.so.2]\") end\nif contains([\"viud\",\"viu\",\"inputd\",\"portald\",\"av\"],basename(args()[1])) then print(\" 0x1 (NEEDED) Shared library: [fixture]\") end\n")
   chmod($tmp .. "/shim/readelf",0o755)
+  write_file($tmp .. "/shim/curl", "#!" .. $mix .. "\nif not ends_with(args()[-1], \"/main/etc/release/revoked_signers\") then raise(\"TEST\", \"unexpected network request\") end\nexit(to_number(env(\"MIX_TEST_CURL_RC\",\"6\")))\n")
+  chmod($tmp .. "/shim/curl",0o755)
   chmod($tmp .. "/shim/pacman",0o755)
   export PATH = $tmp .. "/shim:" .. env("PATH")
   mkdir($tmp .. "/bin")
+  write_file($tmp .. "/bin/mixit", "static bootstrap fixture")
+  write_file($tmp .. "/bin/mixit-aarch64", "static aarch64 bootstrap fixture")
   for $b in load_data("tools/release-set.conf.mix").binaries write_file($tmp .. "/bin/" .. $b.name, "fixture " .. $b.name) end
-  write_file($tmp .. "/bin/mixd", "#!" .. $mix .. "\nprint(\"mixd fixture\\nnoded fixture\")\n")
+  -- These four each keep a plain units/sysusers.conf.
+  $services = ["maild","monitord","noded","webd"]
+  write_file($tmp .. "/bin/mixd", "#!" .. $mix .. "\nprint(\"mixd fixture\\n" .. join(map($services,fn($n) = $n .. " fixture"),"\\n") .. "\")\n")
   chmod($tmp .. "/bin/mixd",0o755)
   run_argv_must(["ssh-keygen","-q","-t","ed25519","-N","","-f",$tmp .. "/key"])
-  write_file($tmp .. "/allowed_signers", "release@mixviu namespaces=\"mixviu-release\" " .. trim(read_file($tmp .. "/key.pub")) .. "\n")
+  $pub = join(slice(split(trim(read_file($tmp .. "/key.pub"))," "),0,2)," ")
+  write_file($tmp .. "/allowed_signers", "release@mixviu namespaces=\"mixviu-release\" " .. $pub .. "\n")
+  write_file($tmp .. "/revoked_signers", "# no fixture revocations\n")
   write_file($tmp .. "/sign.mix", "#!" .. $mix .. "\nprint(run_argv_must([\"ssh-keygen\",\"-Y\",\"sign\",\"-f\"," .. json_encode($tmp .. "/key") .. ",\"-n\",\"mixviu-release\",args()[0]]))\n")
   chmod($tmp .. "/sign.mix",0o755)
   mkdir($tmp .. "/bundle/share/mixviu/licenses",{parents:true})
   write_file($tmp .. "/bundle/share/mixviu/THIRD-PARTY-NOTICES","fixture notices")
   write_file($tmp .. "/bundle/share/mixviu/licenses/fixture","fixture licence")
+  $toolkit_licences = ["libraries/toolkit/scripts/install_licenses.mix"]
+  invoke($mix, concat($toolkit_licences, ["--root", $tmp .. "/bundle/share"]))
   write_file($tmp .. "/bundle/app-fixture","desktop")
+  chmod($tmp .. "/bundle",0o700)
+  chmod($tmp .. "/bundle/share/mixviu/licenses",0o700)
+  chmod($tmp .. "/bundle/app-fixture",0o640)
+  $units = require("bundle_units.mix")
+  $units.install($tmp .. "/bundle",filter(lines(run_argv_must(["git","ls-files"])),fn($f) = not starts_with($f,"services/indexd/units/")))
   tar_pack($tmp .. "/bundle",$tmp .. "/apps.tar",{codec:"none"})
-  $stage = ["tools/release_stage.mix","--version","1.0.0-preview.1","--bin",$tmp .. "/bin","--apps",$tmp .. "/apps.tar","--sign-cmd",$tmp .. "/sign.mix","--out"]
+  $stage = ["tools/release_stage.mix","--version","1.0.0-preview.1","--bin",$tmp .. "/bin","--apps",$tmp .. "/apps.tar","--sign-cmd",$tmp .. "/sign.mix","--lab-allowed-signers",$tmp .. "/allowed_signers","--out"]
   invoke($mix,concat($stage,[$tmp .. "/assets"]))
   invoke($mix,concat($stage,[$tmp .. "/again"]))
   if read_file($tmp .. "/assets/SHA256SUMS") != read_file($tmp .. "/again/SHA256SUMS") then raise("TEST","non-deterministic release") end
-  $install = [$tmp .. "/assets/install.mix","--from",$tmp .. "/assets","--trust",$tmp .. "/allowed_signers","--prefix",$tmp .. "/prefix","--yes"]
+  $allowed = read_file($tmp .. "/allowed_signers")
+  if read_file($tmp .. "/assets/allowed_signers") != $allowed then raise("TEST","lab signer missing beside staged installer") end
+  for $profile in ["server","desktop"]
+    $archive = $tmp .. "/assets/mixviu-" .. $profile .. "-1.0.0-preview.1-x86_64.tar.zst"
+    assert_no_indexd($profile .. " archive",map(tar_list($archive),fn($entry) = $entry.name))
+    $unpacked = $tmp .. "/inspect-" .. $profile
+    tar_unpack($archive,$unpacked,{numeric_owner:false})
+    for $path in ["allowed_signers","etc/release/allowed_signers"]
+      if read_file($unpacked .. "/" .. $path) != $allowed then raise("TEST","wrong lab signer in " .. $profile .. "/" .. $path) end
+    end
+    -- Each service keeps its own rules in the flat units directory, under
+    -- these names in both archives.
+    $shipped = $unpacked .. "/share/mixviu/units/"
+    $rules = {"maild.sysusers.conf":"maild/units/sysusers.conf","monitord.sysusers.conf":"monitord/units/sysusers.conf","noded.sysusers.conf":"noded/units/sysusers.conf","webd.sysusers.conf":"webd/units/sysusers.conf","webd.tmpfiles.conf":"webd/units/tmpfiles.conf"}
+    for $name in keys($rules)
+      if not is_file($shipped .. $name) or read_file($shipped .. $name) != read_file("services/" .. $rules[$name]) then
+        raise("TEST",$profile .. " archive does not carry services/" .. $rules[$name] .. " as " .. $name)
+      end
+    end
+    if $profile == "server" then
+      $layout = $unpacked .. "/share/layout/host.tmpfiles.conf"
+      $rows = if is_file($layout) then lines(read_file($layout)) else [] end
+      for $row in ["d @{var}/noded 0750 noded noded -","d @{var}/log/noded 0700 noded noded -","d @{etc}/maild 0750 root maild -","d @{var}/session 0755 root root -"]
+        if not contains($rows,$row) then raise("TEST","server archive lacks the directory rule " .. $row) end
+      end
+      if any($rows,fn($row) = starts_with($row,"d ") and (contains($row," dlnad ") or contains($row," blobd "))) then
+        raise("TEST","server directory rules name an account the archive cannot create")
+      end
+    end
+    for $name in ["sysusers.conf","tmpfiles.conf"]
+      if exists($shipped .. $name) then raise("TEST",$profile .. " archive has an unowned " .. $name) end
+    end
+  end
+  $prefix = $tmp .. "/prefix"
+  $install_base = [$tmp .. "/assets/install.mix","--from",$tmp .. "/assets","--trust",$tmp .. "/allowed_signers","--prefix",$prefix]
+  $install = concat($install_base,["--yes"])
   $sums = read_file($tmp .. "/assets/SHA256SUMS")
+  $manifest = load_data($tmp .. "/assets/MANIFEST.conf.mix")
+  for $asset in [{name:"mixit-1.0.0-preview.1-x86_64-linux",src:$tmp .. "/bin/mixit"},
+                 {name:"mixit-1.0.0-preview.1-aarch64-linux",src:$tmp .. "/bin/mixit-aarch64"},
+                 {name:"try-mixviu.mix",src:"share/quickstart/try-mixviu.mix"}]
+    $hash = hash_file($asset.src,"sha256")
+    $rows = filter($manifest.members,fn($m)= $m.path == $asset.name)
+    if len($rows) != 1 or $rows[0].archive != nil or $rows[0].sha256 != $hash then
+      raise("TEST","Invalid standalone manifest entry for " .. $asset.name)
+    end
+    if not contains($sums,$hash .. "  " .. $asset.name .. "\n") then
+      raise("TEST","Missing signed checksum for " .. $asset.name)
+    end
+  end
   $sig = read_file($tmp .. "/assets/SHA256SUMS.sig")
   -- A changed checksum list must fail before creating any installation.
   write_file($tmp .. "/assets/SHA256SUMS", $sums .. "tampered\n")
@@ -56,20 +147,211 @@ try
   $r = run_argv(concat([$mix],$install))
   if $r.ok or not contains($r.stderr,"SIGNATURE") or exists($tmp .. "/prefix.versions") then raise("TEST","wrong namespace accepted") end
   write_file($tmp .. "/assets/SHA256SUMS.sig", $sig)
+  $quickstart = ["share/quickstart/try-mixviu.mix","--dry-run","--test-root",$tmp .. "/host","--headless-host","--release-dir",$tmp .. "/assets","--trust-file",$tmp .. "/allowed_signers"]
+  mkdir($tmp .. "/host/etc",{parents:true})
+  mkdir($tmp .. "/host/sys/class/tty/tty0",{parents:true})
+  write_file($tmp .. "/host/etc/os-release","ID=debian\n")
+  write_file($tmp .. "/host/sys/class/tty/tty0/active","tty1\n")
+  $plan = invoke($mix,$quickstart)
+  $offline = contains($plan,"Published revocations are unreachable. Using the trust-side list only.")
+  if not contains($plan,"WARNING: LOCAL RELEASE TEST") or not contains($plan,"Headless host:") or not $offline or exists($tmp .. "/host/var") then
+    raise("TEST","local release dry run missed its warning, offline revocation notice, headless mode or read-only guarantee")
+  end
+  print("Local release dry run: offline trust-side verification PASS")
+  $http = run_argv(concat([$mix],$quickstart),{timeout:5,env:{MIX_TEST_CURL_RC:"22"}})
+  if $http.ok or not contains($http.stderr,"Could not fetch verification metadata") or contains($http.stdout,"Using the trust-side list only") then
+    raise("TEST","published HTTP failure was not refused")
+  end
+  print("Local release dry run: published HTTP error refused PASS")
+  $half = run_argv(concat([$mix],slice($quickstart,0,len($quickstart)-2)))
+  if $half.ok or not contains($half.stderr,"Supply both") then raise("TEST","unpaired local override accepted") end
+  $wrong = concat(slice($quickstart,0,len($quickstart)-1),[realpath("etc/release/allowed_signers")])
+  $r = run_argv(concat([$mix],$wrong))
+  if $r.ok or not contains($r.stderr,"SIGNATURE") then raise("TEST","local release accepted the wrong signer") end
+  write_file($tmp .. "/foreign-signers",replace(read_file($tmp .. "/allowed_signers"),"release@mixviu","someone@example.com"))
+  $wrong = concat(slice($quickstart,0,len($quickstart)-1),[$tmp .. "/foreign-signers"])
+  $r = run_argv(concat([$mix],$wrong))
+  if $r.ok or not contains($r.stderr,"TRUST") then raise("TEST","local release accepted the wrong principal") end
+  -- Prefix safety runs before receipt parsing, prompting or package handling.
+  mkdir($tmp .. "/foreign/bin",{parents:true})
+  write_file($tmp .. "/foreign/.mixviu-install","invalid receipt")
+  symlink("mixd",$tmp .. "/foreign/bin/indexd")
+  symlink($tmp .. "/foreign",$prefix)
+  $overlay_install = concat([$mix],$install,["--with-indexd"])
+  $r = run_argv($overlay_install)
+  if $r.ok or not contains($r.stderr,"PREFIX: existing prefix is unmanaged") or read_link($prefix) != $tmp .. "/foreign" or exists($prefix .. ".versions",{follow_symlinks:false}) then
+    raise("TEST","indexd opt-in accepted an unmanaged prefix symlink")
+  end
+  remove($prefix)
+  symlink($tmp .. "/foreign",$prefix .. ".versions")
+  symlink($prefix .. ".versions",$prefix)
+  $r = run_argv($overlay_install)
+  if $r.ok or not contains($r.stderr,"PREFIX: version directory is a symlink") or read_link($prefix .. ".versions") != $tmp .. "/foreign" then
+    raise("TEST","indexd opt-in accepted a version directory symlink")
+  end
+  -- --remove must refuse the symlinked version directory too, even when the
+  -- prefix looks managed through it, and leave what the link names alone.
+  remove($prefix)
+  mkdir($tmp .. "/foreign/v1")
+  write_file($tmp .. "/foreign/v1/.mixviu-install","receipt")
+  symlink($prefix .. ".versions/v1",$prefix)
+  $r = run_argv(concat([$mix],$install,["--remove"]))
+  if $r.ok or not contains($r.stderr,"PREFIX: version directory is a symlink") or not is_file($tmp .. "/foreign/v1/.mixviu-install") or read_link($prefix) != $prefix .. ".versions/v1" or read_link($prefix .. ".versions") != $tmp .. "/foreign" then
+    raise("TEST","--remove followed a version directory symlink")
+  end
+  remove($prefix)
+  remove($prefix .. ".versions")
+  -- Model a signed release whose manifest and checksums omit the overlay.
+  $no_overlay = $tmp .. "/again"
+  $overlay = "mixviu-indexd-1.0.0-preview.1-x86_64.tar.zst"
+  remove($no_overlay .. "/" .. $overlay)
+  $manifest.members = filter($manifest.members,fn($m) = $m.path != $overlay and $m.archive != $overlay)
+  write_file($no_overlay .. "/MANIFEST.conf.mix",data_encode($manifest,true) .. "\n")
+  remove($no_overlay .. "/SHA256SUMS")
+  remove($no_overlay .. "/SHA256SUMS.sig")
+  $no_overlay_sums = map(sort(glob($no_overlay .. "/*")),fn($f) = hash_file($f,"sha256") .. "  " .. basename($f))
+  write_file($no_overlay .. "/SHA256SUMS",join($no_overlay_sums,"\n") .. "\n")
+  run_argv_must([$tmp .. "/sign.mix",$no_overlay .. "/SHA256SUMS"])
+  $r = run_argv([$mix,$no_overlay .. "/install.mix","--from",$no_overlay,"--prefix",$prefix,"--yes","--with-indexd"])
+  if $r.exit_code != 1 or not contains($r.stderr,"INDEXD: release 1.0.0-preview.1 has no indexd overlay") or not contains($r.stderr,"mix install.mix --with-indexd --version V") or len(glob($prefix .. "*")) != 0 then
+    raise("TEST","release without an indexd overlay did not refuse without touching the prefix")
+  end
   -- Default trust is adjacent to the script, independent of cwd or --from.
   mkdir($tmp .. "/pinned")
   copy($tmp .. "/assets/install.mix",$tmp .. "/pinned/install.mix")
   copy($tmp .. "/allowed_signers",$tmp .. "/pinned/allowed_signers")
   copy($tmp .. "/assets/revoked_signers",$tmp .. "/pinned/revoked_signers")
   invoke($mix,[$tmp .. "/pinned/install.mix","--from",$tmp .. "/assets","--prefix",$tmp .. "/prefix","--yes","--profile","server"])
+  check_release_directory_modes($tmp .. "/prefix")
   if not is_file($tmp .. "/prefix/bin/mix") or is_file($tmp .. "/prefix/bin/viu") or read_link($tmp .. "/prefix/bin/noded") != "mixd" then raise("TEST","server layout") end
+  invoke($mix, concat($toolkit_licences, ["--verify", "--root", $tmp .. "/prefix/share"]))
   $previous = read_link($tmp .. "/prefix")
+  assert_no_indexd("server install",walk($previous,{include_dirs:true}),$previous .. "/")
+  $receipt = $prefix .. "/.mixviu-install"
+  $valid_receipt = read_file($receipt)
+  $corrupt_receipt = "invalid receipt"
+  write_file($receipt,$corrupt_receipt)
+  $versions_before = sort(glob($prefix .. ".versions/*"))
+  $r = run_argv(concat([$mix],$install,["--profile","server"]))
+  if $r.exit_code != 1 or not contains($r.stderr,"RECEIPT: cannot read or parse " .. $receipt) or not contains($r.stderr,"Restore a valid receipt and rerun with an explicit --profile") or read_link($prefix) != $previous or read_file($receipt) != $corrupt_receipt or not deep_eq(sort(glob($prefix .. ".versions/*")),$versions_before) then
+    raise("TEST","corrupt receipt did not refuse without touching the install")
+  end
+  -- C1 CSI, a bidi override and a line separator must not reach the terminal.
+  -- The parser quotes only the first bad character, so each gets its own receipt.
+  for $unsafe in ["\u{9b}", "\u{202e}", "\u{2028}"]
+    write_file($receipt,"invalid " .. $unsafe)
+    $quoted = ""
+    try
+      load_data($receipt)
+    catch $message
+      $quoted = to_string($message)
+    end
+    if not contains($quoted,$unsafe) then raise("TEST","parser error no longer quotes the bad character; the check below proves nothing") end
+    $r = run_argv(concat([$mix],$install,["--profile","server"]))
+    if $r.exit_code != 1 or not contains($r.stderr,"RECEIPT: cannot read or parse ") or contains($r.stderr,$unsafe) then raise("TEST","receipt error printed a control or bidi character") end
+  end
+  -- A receipt that parses but is not a map is refused the same way.
+  write_file($receipt,"[1, 2]")
+  $r = run_argv(concat([$mix],$install,["--profile","server"]))
+  if $r.exit_code != 1 or not contains($r.stderr,"RECEIPT: cannot read or parse " .. $receipt) or not contains($r.stderr,"(not a map)") or read_link($prefix) != $previous or not deep_eq(sort(glob($prefix .. ".versions/*")),$versions_before) then
+    raise("TEST","non-map receipt did not refuse without touching the install")
+  end
+  write_file($receipt,$valid_receipt)
   write_file($tmp .. "/missing", "missing")
   $r = run_argv(concat([$mix],concat($install,["--profile","desktop"])))
   if $r.ok or not contains($r.stdout,"sudo pacman -S --needed " .. $fixture_pkg) or read_link($tmp .. "/prefix") != $previous then raise("TEST","missing desktop packages accepted or sudo instruction absent") end
   invoke($mix,concat($install,["--profile","desktop","--skip-deps"]))
+  check_release_directory_modes($tmp .. "/prefix")
+  invoke($mix, concat($toolkit_licences, ["--verify", "--root", $tmp .. "/prefix/share"]))
+  if stat($tmp .. "/prefix/app-fixture").perm != 0o640 or stat($tmp .. "/prefix/bin/mixd").perm != 0o755 then raise("TEST","installer changed release file modes") end
+  $target = "/share/mixviu/units/session@.target"
+  if is_file($previous .. $target) or read_file($tmp .. "/prefix" .. $target) != read_file("share/session/units/session@.target") then
+    raise("TEST","signed desktop install lost its canonical session target")
+  end
+  $seatd = lines(read_file($prefix .. "/share/mixviu/units/seatd@.service"))
+  if not contains($seatd,"EnvironmentFile=-/opt/mix/etc/session/%i.env") or not contains($seatd,"BindPaths=-/opt/mix/run/seat/%i:/run") then
+    raise("TEST","installed seatd unit lost its optional private seat paths")
+  end
+  print("Installed server and desktop version directories are 0755 and release file modes are preserved")
   remove($tmp .. "/missing")
   if not is_file($tmp .. "/prefix/bin/viu") or not is_file($previous .. "/bin/mix") or read_file($tmp .. "/prefix/app-fixture") != "desktop" then raise("TEST","desktop upgrade") end
+  -- Re-running without --profile keeps the installed profile; an explicit
+  -- change warns even with --yes; a receipt that names no profile is refused.
+  $change = "WARNING: changing the profile at " .. $prefix .. " from "
+  $lost = " The new version has no desktop or Mix apps; the previous version stays in " .. $prefix .. ".versions."
+  $fresh_install = map($install,fn($a) = if $a == $prefix then $tmp .. "/default" else $a end)
+  invoke($mix,$fresh_install)
+  if load_data($tmp .. "/default/.mixviu-install").profile != "server" or is_file($tmp .. "/default/bin/viu") then raise("TEST","a fresh prefix did not default to server") end
+  invoke($mix,concat($fresh_install,["--remove"]))
+  $out = invoke($mix,$install)
+  if load_data($receipt).profile != "desktop" or not is_file($prefix .. "/bin/viu") or contains($out,$change) then raise("TEST","an upgrade without --profile did not keep the desktop") end
+  $out = invoke($mix,concat($install,["--profile","server"]))
+  if load_data($receipt).profile != "server" or is_file($prefix .. "/bin/viu") or not contains($out,$change .. "desktop to server." .. $lost) then raise("TEST","an explicit change to server did not warn") end
+  $out = invoke($mix,$install)
+  if load_data($receipt).profile != "server" or is_file($prefix .. "/bin/viu") or contains($out,$change) then raise("TEST","an upgrade without --profile did not keep the server") end
+  $overlay_install_yes = concat($install,["--with-indexd"])
+  $unnamed = [{version:"1.0.0-preview.1"},{version:"1.0.0-preview.1",profile:"bogus"}]
+  for $want in ["server","desktop"]
+    if is_file($prefix .. "/bin/viu") != ($want == "desktop") then raise("TEST","fixture is not a " .. $want .. " install") end
+    for $bad in $unnamed
+      write_file($receipt,data_encode($bad))
+      $before = read_link($prefix)
+      $r = run_argv(concat([$mix],$install))
+      $rerun = "RECEIPT: " .. $receipt .. " does not name a profile (server or desktop). Rerun with one: mix '" .. $tmp .. "/assets/install.mix' --profile " .. $want .. " --prefix '" .. $prefix .. "' --from '"
+      if $r.exit_code != 1 or not contains($r.stderr,$rerun) or contains($r.stderr," --yes") or read_link($prefix) != $before then raise("TEST","a receipt without a usable profile was not refused for " .. $want) end
+      $r = run_argv(concat([$mix],$overlay_install_yes))
+      if $r.exit_code != 1 or not contains($r.stderr," --profile " .. $want .. " --prefix '" .. $prefix .. "' --with-indexd --from '") or read_link($prefix) != $before then raise("TEST","the refusal dropped --with-indexd") end
+    end
+    -- The suggested explicit profile works and writes a good receipt.
+    $out = invoke($mix,concat($install,["--profile",$want]))
+    if load_data($receipt).profile != $want or contains($out,$change) then raise("TEST","an explicit profile did not repair the receipt") end
+    if $want == "server" then
+      $out = invoke($mix,concat($install,["--profile","desktop"]))
+      if load_data($receipt).profile != "desktop" or not contains($out,$change .. "server to desktop.") or contains($out,$lost) then raise("TEST","an explicit change to desktop did not warn") end
+    end
+  end
+  -- Model a pre-overlay desktop. The legacy receipt predates the indexd key.
+  $legacy = read_link($prefix)
+  assert_no_indexd("desktop install",walk($legacy,{include_dirs:true}),$legacy .. "/")
+  write_file($legacy .. "/.mixviu-install", data_encode({version:"1.0.0-preview.1",profile:"desktop"}))
+  symlink("mixd",$legacy .. "/bin/indexd")
+  $keep_indexd = "mix '" .. $tmp .. "/assets/install.mix' --with-indexd --prefix '" .. $prefix .. "' --profile "
+  -- The hint carries this run's --from, --trust, --skip-deps and --yes, so it
+  -- does the same upgrade.
+  $keep_source = " --from '" .. $tmp .. "/assets' --trust '" .. $tmp .. "/allowed_signers'"
+  $r = run_argv(concat([$mix],$install_base,["--profile","desktop"]), {stdin:"yes\n",timeout:5})
+  if $r.exit_code != 1 or not contains($r.stderr,"WARNING: The current install has indexd") or not contains($r.stderr,$keep_indexd .. "desktop" .. $keep_source .. "\n") or not contains($r.stderr,"INDEXD: pass --yes") or read_link($prefix) != $legacy or read_link($prefix .. "/bin/indexd") != "mixd" then
+    raise("TEST","legacy indexd upgrade without --yes changed the install or omitted the warning")
+  end
+  $r = run_argv(concat($overlay_install,["--insecure-no-sig"]))
+  if $r.ok or not contains($r.stderr,"SIGNATURE: --with-indexd requires a signed release") or read_link($prefix) != $legacy then
+    raise("TEST","indexd opt-in accepted the offline signature bypass")
+  end
+  $overlay = $tmp .. "/assets/" .. $overlay
+  rename($overlay,$overlay .. ".original")
+  write_file($overlay,"corrupt")
+  $r = run_argv($overlay_install)
+  if $r.ok or not contains($r.stderr,"CHECKSUM: SHA256SUMS mismatch: " .. basename($overlay)) or read_link($prefix) != $legacy then
+    raise("TEST","tampered indexd archive accepted")
+  end
+  remove($overlay)
+  rename($overlay .. ".original",$overlay)
+  $out = invoke($mix,concat($install,["--with-indexd"]))
+  if read_file($prefix .. "/bin/indexd") != "fixture indexd" or stat($prefix .. "/bin/indexd",{follow_symlinks:false}).is_symlink or not is_file($prefix .. "/bin/viu") or read_link($legacy .. "/bin/indexd") != "mixd" then raise("TEST","indexd overlay did not preserve the old version or install the standalone binary on the desktop") end
+  for $path in ["bin/indexd","share/mixviu/units/indexd.service","share/mixviu/units/indexd.sysusers.conf","share/mixviu/units/indexd.tmpfiles.conf","share/indexd/examples/config.conf.mix"]
+    if not is_file($prefix .. "/" .. $path) or not contains($out,basename($path)) then raise("TEST","indexd overlay omitted " .. $path .. " or its install notice") end
+  end
+  -- A missing binary still counts as a previous opt-in via the receipt.
+  $opted_in = read_link($prefix)
+  remove($prefix .. "/bin/indexd")
+  $r = run_argv(concat([$mix],$install_base,["--skip-deps"]), {stdin:{null:true},timeout:5})
+  if $r.exit_code != 1 or not contains($r.stderr,$keep_indexd .. "desktop" .. $keep_source .. " --skip-deps\n") or contains($r.stderr,$keep_indexd .. "server" .. $keep_source .. " --skip-deps\n") or not contains($r.stderr,"INDEXD: pass --yes") or read_link($prefix) != $opted_in then
+    raise("TEST","installer ignored the indexd receipt")
+  end
+  $out = invoke($mix,concat($install,["--profile","desktop"]))
+  if not contains($out,"WARNING: The current install has indexd") or not contains($out,$keep_indexd .. "desktop" .. $keep_source .. " --yes\n") or read_link($prefix) == $opted_in then raise("TEST","confirmed upgrade did not warn and switch the prefix") end
+  $installed = realpath($prefix)
+  assert_no_indexd("confirmed upgrade",walk($installed,{include_dirs:true}),$installed .. "/")
   -- Correctly signed but ambiguous checksum lists are still refused.
   $entry = filter(lines($sums),fn($l)=ends_with($l,"  mixviu-server-1.0.0-preview.1-x86_64.tar.zst"))[0]
   write_file($tmp .. "/assets/SHA256SUMS",$sums .. $entry .. "\n")
@@ -86,6 +368,13 @@ try
   if $r.ok or read_file($tmp .. "/prefix/app-fixture") != "desktop" then raise("TEST","corrupt archive changed install") end
   invoke($mix,concat($install,["--remove"]))
   if exists($tmp .. "/prefix",{follow_symlinks:false}) or is_dir($tmp .. "/prefix.versions") then raise("TEST","remove left installation") end
+  if $key_out != "" then
+    copy($tmp .. "/key",$key_out .. "/key")
+    chmod($key_out .. "/key",0o600)
+    copy($tmp .. "/allowed_signers",$key_out .. "/allowed_signers")
+    write_file($key_out .. "/sign.mix",replace(read_file($tmp .. "/sign.mix"),$tmp .. "/key",$key_out .. "/key"))
+    chmod($key_out .. "/sign.mix",0o755)
+  end
 catch $message, $error
   remove_dir($tmp); raise($error.code,$message)
 end

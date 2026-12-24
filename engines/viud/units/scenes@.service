@@ -10,8 +10,12 @@ PartOf=session@%i.target
 Type=simple
 User=mix
 EnvironmentFile=@{etc}/session/%i.env
+Environment=SCENES_FACTORY_DEFAULTS=1
 UnsetEnvironment=DBUS_SESSION_BUS_ADDRESS DBUS_STARTER_ADDRESS DBUS_STARTER_BUS_TYPE DBUS_SYSTEM_BUS_ADDRESS
 ExecStart=@{prefix}/bin/mix --serve @{share}/viud/scripts/scenes.mix --name scenes
+# A failed factory seed logs its error. Keep the loader available for repair.
+ExecStartPost=-@{prefix}/bin/mix --serve @{share}/viud/scripts/desktop_scenes.mix --name desktop-scenes-%i
+TimeoutStartSec=120
 KillMode=control-group
 TimeoutStopSec=10
 Restart=on-failure

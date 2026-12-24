@@ -2,6 +2,51 @@
 use super::*;
 
 #[test]
+fn scene_key_survives_layout_change_and_drives_the_scene_button() {
+    let source = "---\nscene: 1\nname: scene-keys\ncitizen: test\n---\n```mix\n{root:{widget:\"column\",children:[\"pick\"]},pick:{widget:\"button\",label:\"Choose\",on_click:\"pick\"}}\n```\n";
+    let ctx = egui::Context::default();
+    toolkit::drive::install(&ctx, "fixture");
+    let mut view = SceneView::new(source).unwrap();
+    let mut picked = false;
+    let mut answers = Vec::new();
+    for frame in 0..12 {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(if frame < 3 { 400.0 } else { 600.0 }, 300.0),
+                )),
+                time: Some(frame as f64 * 0.02),
+                ..Default::default()
+            },
+            |ui| {
+                picked |= view.show(ui).iter().any(|event| event.command == "pick");
+            },
+        )
+        .drop_without_applying_deltas();
+        answers.extend(toolkit::drive::logic(&ctx));
+        if frame == 2 {
+            let tree = toolkit::drive::request(&ctx, 1, "ui.tree", &json!({})).unwrap();
+            assert!(
+                tree.body["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|n| n["key"] == "pick")
+            );
+            assert!(
+                toolkit::drive::request(&ctx, 2, "ui.click", &json!({"key":"pick","trace":true}))
+                    .is_none()
+            );
+        }
+    }
+    assert!(
+        picked,
+        "stable scene key must produce the native button event: {answers:?}"
+    );
+}
+
+#[test]
 fn app_list_uses_its_viewport_and_targets_loaded_rows() {
     let source = "---\nscene: 1\nname: chat-scroll\ncitizen: test\n---\n```mix\n{root:{widget:\"dock\",children:[\"timeline\"],placements:{timeline:{edge:\"fill\"}}},timeline:{widget:\"list\",viewport:true,stick_to_bottom:true,scroll_to:'= $model.target',row:\"item\",row_height:100,rows:'= $model.rows'},item:{widget:\"column\",height:100,children:[]}}\n```\n";
     let mut rows: Vec<_> = (0..20)
@@ -103,8 +148,12 @@ fn clickable_scene_row_keeps_a_separate_keyboard_focus_ring() {
             },
         );
         if !tab && ctx.memory(|m| m.focused()).is_some() {
-            let stroke = ctx.global_style().visuals.selection.stroke;
-            assert!(output.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Rect(r) if r.stroke==stroke && r.rect==view.geometry["row"])));
+            let chrome = toolkit::chrome::Chrome::of(&ctx);
+            let stroke = egui::Stroke::new(chrome.style.focus_ring as f32, chrome.palette.accent);
+            let rect = view.geometry["row"];
+            assert!(output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Rect(r) if r.stroke == stroke && r.rect == rect)
+            }));
             return;
         }
         output.drop_without_applying_deltas();

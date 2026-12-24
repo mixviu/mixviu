@@ -48,10 +48,13 @@ fn launcher($apps, $query, $category, $icons)
   return {query: $query, category: $category, count: to_string(length($apps)) .. (length($apps) == 1 ? " application" : " applications"), rows: $rows, chips: $chips}
 end
 
-fn calendar($now, $offset)
+fn calendar($now, $offset, $h24 = false, $first_day = "monday")
   $today = $p.ymd($now)
   $shown = $p.shift_month($today.year, $today.month, $offset)
-  $grid = $p.month_grid($shown.year, $shown.month, $today)
+  $start = $p.FIRST_DAYS[$first_day] ?? 1
+  $weekdays = {}
+  for $c = 0 to 6 $weekdays["c" .. to_string($c)] = $p.WEEKDAYS_SHORT[($start - 1 + $c) % 7] end
+  $grid = $p.month_grid($shown.year, $shown.month, $today, $start)
   $cells = {}
   for $w = 0 to 5
     for $c = 0 to 6
@@ -64,21 +67,22 @@ fn calendar($now, $offset)
       }
     end
   end
-  return {day: date_format($now, "%A"), full: date_format($now, "%-d ") .. $p.month_title($today.year, $today.month) .. "  ·  " .. $p.clock_text($now), title: $p.month_title($shown.year, $shown.month), year: $shown.year, month: $shown.month, cells: $cells}
+  return {day: date_format($now, "%A"), full: date_format($now, "%-d ") .. $p.month_title($today.year, $today.month) .. "  ·  " .. $p.clock_text($now, $h24), title: $p.month_title($shown.year, $shown.month), year: $shown.year, month: $shown.month, weekdays: $weekdays, cells: $cells}
 end
 
--- Input is the service's oldest-first snapshot, as in the legacy builder.
-fn notes($notes, $armed = nil)
+$NOTES_PAGE_SIZE = 50
+
+-- The service returns one page in creation order, newest first, plus a lookahead.
+fn notes($notes, $armed = nil, $offset = 0, $page = nil)
   $rows = []
-  $history = []
   $count = 0
-  for each $n in reverse($notes)
+  for each $n in $page ?? slice($notes, 0, $NOTES_PAGE_SIZE)
     $app = $n.app ?? ""
     if $app == "" then $app = "Notification" end
     if $n.outcome == nil then
       $count = $count + 1
-      push($rows, note_row($n, $app, $armed))
-    elif length($history) < 50 then
+      if $n.read != true then $app = $app .. " · New" end
+    else
       $outcome = $n.outcome.kind
       if $outcome == "action" then
         $outcome = $n.outcome.action
@@ -86,10 +90,11 @@ fn notes($notes, $armed = nil)
           if $a.id == $n.outcome.action then $outcome = $a.label end
         end
       end
-      push($history, note_row($n, $app .. " · " .. $outcome, nil))
+      $app = $app .. " · " .. $outcome
     end
+    push($rows, note_row($n, $app, $armed))
   end
-  return {rows: $rows, history: $history, count: $count, empty: length($rows) == 0, history_empty: length($history) == 0}
+  return {rows: $rows, count: $count, empty: length($rows) == 0, older: length($notes) > $NOTES_PAGE_SIZE, newer: $offset > 0}
 end
 
 fn note_row($n, $app, $armed)
@@ -106,7 +111,7 @@ fn note_row($n, $app, $armed)
     end
   end
   return {id: to_string($n.id), cells: [$app, $plain.plain($n.summary ?? ""), $plain.plain($n.body ?? "")],
-    labels: $labels, shown: $shown, question: $n.outcome == nil and length($n.actions ?? []) > 0, history: $n.outcome != nil}
+    labels: $labels, shown: $shown}
 end
 
 -- A path from a name -> path map, trying one fallback name; "" when neither
@@ -131,6 +136,18 @@ end
 fn topbar_apps($themed)
   $apps = launcher_icon($themed)
   return {label: "Launch", icon: $apps.icon, has_icon: $apps.has_icon, background: nil, tip: {title: "Launch an application"}}
+end
+
+fn topbar_bus_activity($activity)
+  if $activity.level == "down" then
+    return {color: "panel.danger.mark", opacity: 1, pulse_hz: 0, tip: {title: "Bus: unavailable"}}
+  end
+  $levels = {idle: {label: "idle", color: "panel.muted", opacity: 0.55, pulse_hz: 0},
+    low: {label: "active", color: "panel.accent", opacity: 1, pulse_hz: 0.75},
+    busy: {label: "busy", color: "panel.danger", opacity: 1, pulse_hz: 3}}
+  $level = $levels[$activity.level ?? "idle"] ?? $levels.idle
+  return {color: $level.color, opacity: $level.opacity, pulse_hz: $level.pulse_hz,
+    tip: {title: "Bus: " .. $level.label .. " (" .. to_string($activity.rate ?? 0) .. " msg/s)"}}
 end
 
 -- A top bar power button. $p: {label, icon (a path or ""), desk, vt, left
@@ -192,6 +209,7 @@ $TEXT = {
   vol_mute: "Mute", vol_unmute: "Unmute", vol_down: "−", vol_up: "+",
   vol_no_device: "No audio device", vol_unavailable: "Audio service unavailable",
   vol_no_default_out: "Default output not found", vol_no_default_in: "Default input not found",
+  vol_none_plugged_out: "No output plugged in", vol_unplugged: "Not plugged in", vol_unplugged_chosen: "Not plugged in · chosen",
   vol_failed: "Change failed: {why}",
   network_title: "Network", wireless: "Connected (wireless)", wired: "Connected (wired)", offline: "Offline",
   network_hint: "Click for network details",
@@ -440,7 +458,7 @@ fn panel($snap, $icons, $now)
 
   return {settings: $settings, launcher: $launcher, workspaces: $workspaces, tasks: $tasks, tray: $tray,
     tray_empty: length($tray) == 0, notes: $notes, volume: $volume, network: $network,
-    clock: {time: $p.clock_text($now), date: $p.date_text($now), background: ($open.calendar ?? false) ? "panel.selected" : nil,
+    clock: {time: $p.clock_text($now, $snap.clock_24h == true), date: $p.date_text($now), background: ($open.calendar ?? false) ? "panel.selected" : nil,
       tip: tip(date_format($now, "%A %-d %B %Y"), text("zone", {offset: date_format($now, "%:z")}), [text("calendar_hint")])}}
 end
 
@@ -792,8 +810,11 @@ end
 fn vol_rows($devices, $prefix)
   $rows = []
   for each $d in $devices
+    -- An empty socket stays listed, dimmed: choosing it now is remembered.
+    $empty = $d.plugged == false
+    $sub = $empty ? text($d.chosen == true ? "vol_unplugged_chosen" : "vol_unplugged") : ($d.default ? text("vol_default") : "")
     push($rows, {id: $prefix .. to_string($d.index), cells: [], name: $d.description,
-      mark: $d.default ? "●" : "○", sub: $d.default ? text("vol_default") : "",
+      mark: $d.default ? "●" : "○", sub: $sub, color: $empty ? "panel.muted" : "panel.foreground",
       background: $d.default ? $C.accent_bg : $C.card})
   end
   return $rows
@@ -807,21 +828,24 @@ fn vol_stream($streams, $selected)
   return length($streams) > 0 ? $streams[0] : nil
 end
 
--- The volume popup's one write guard: true only when pactl's raw read (see
--- audio.from_pactl) has the default sink and, when it lists any source,
--- the default source. Anything else fails closed: no snapshot, a failed or
--- unparseable read, a field missing or of the wrong type. Every write
--- handler in volume/behaviour.mix checks it before building a pactl argv,
--- and the model shows no control card while it is false.
-fn vol_writes_allowed($snap)
+-- The volume popup's write guard, one answer per kind of write, so a missing
+-- default input never locks the output, and a default can still be chosen:
+--   out, in   level and mute: only the default device that the raw read (see
+--             audio.from_devices) names and lists;
+--   stream, pick   the read worked; the caller matches the row in the lists.
+-- No snapshot or a failed read gives false, and so does a default that an
+-- unparseable list or a missing field hides. Every write handler in volume/behaviour.mix asks for its own kind
+-- before building a PipeWire argv; a card is shown only while it may be used.
+fn vol_writes_allowed($snap, $kind)
   if type($snap) != "map" or $snap.ok != true then return false end
-  if $snap.default_sink_found != true or type($snap.raw_sources) != "number" then return false end
-  return $snap.raw_sources == 0 or $snap.default_source_found == true
+  if $kind == "out" then return $snap.default_sink_found == true end
+  if $kind == "in" then return $snap.default_source_found == true end
+  return contains(["stream", "pick"], $kind)
 end
 
 -- The stream the controls act on: nil while writes are not allowed.
 fn vol_stream_target($snap, $selected)
-  if not vol_writes_allowed($snap) then return nil end
+  if not vol_writes_allowed($snap, "stream") then return nil end
   return vol_stream($snap.streams ?? [], $selected)
 end
 
@@ -831,22 +855,24 @@ fn volume($snap, $ui = nil)
   $sinks = $ok ? $snap.sinks ?? [] : []
   $sources = $ok ? $snap.sources ?? [] : []
   $streams = $ok ? $snap.streams ?? [] : []
-  -- No control card while the write guard is false: nothing to click.
-  $allowed = vol_writes_allowed($snap)
-  $sink = $allowed ? vol_default($sinks) : nil
-  $source = $allowed ? vol_default($sources) : nil
+  -- No control card while its write guard is false: nothing to click.
+  $sink = vol_writes_allowed($snap, "out") ? vol_default($sinks) : nil
+  $source = vol_writes_allowed($snap, "in") ? vol_default($sources) : nil
   $stream = vol_stream_target($snap, $ui.selected)
   $status = ""
   if $snap != nil and not $ok then
     $status = text("vol_unavailable")
   elif $ok and length($sinks) == 0 then
     $status = text("vol_no_device")
+  elif $ok and $snap.sinks_plugged == false then
+    $status = text("vol_none_plugged_out")
   elif $ok and $snap.default_sink_found != true then
     $status = text("vol_no_default_out")
   elif $ok then
     $status = vol_default($sinks) != nil ? vol_default($sinks).description : ""
   end
-  if $ok and not (($snap.raw_sources ?? -1) == 0 or $snap.default_source_found == true) then $status = $status .. " · " .. text("vol_no_default_in") end
+  -- An empty microphone socket is normal, so it is not reported.
+  if $ok and $snap.sources_plugged != false and not (($snap.raw_sources ?? -1) == 0 or $snap.default_source_found == true) then $status = $status .. " · " .. text("vol_no_default_in") end
   $rows = []
   for each $s in $streams
     push($rows, {id: "si_" .. to_string($s.index), cells: [], name: $s.name, sub: $s.media,
@@ -854,14 +880,18 @@ fn volume($snap, $ui = nil)
       background: ($stream != nil and $s.index == $stream.index) ? $C.accent_bg : $C.card})
   end
   $note = to_string($ui.note ?? "")
+  -- One device needs no list, unless no default is set and the list is how to
+  -- set it.
+  $pick_out = length($sinks) > 1 or (length($sinks) == 1 and $snap.default_sink_found != true)
+  $pick_in = length($sources) > 1 or (length($sources) == 1 and $snap.default_source_found != true)
   return {title: text("volume_title"), status: $status, note: $note, has_note: $note != "",
     down_label: text("vol_down"), up_label: text("vol_up"),
     out_label: text("vol_output"), has_out: $sink != nil,
     out: vol_control($sink, $sink != nil ? $sink.description : ""),
-    outputs: vol_rows($sinks, "sink_"), has_outputs: length($sinks) > 1,
+    outputs: vol_rows($sinks, "sink_"), has_outputs: $pick_out,
     in_label: text("vol_input"), has_in: $source != nil,
     inp: vol_control($source, $source != nil ? $source.description : ""),
-    inputs: vol_rows($sources, "source_"), has_inputs: length($sources) > 1,
+    inputs: vol_rows($sources, "source_"), has_inputs: $pick_in,
     apps_label: text("vol_apps"), has_streams: length($rows) > 0, streams: $rows,
     stream: vol_control($stream, $stream != nil ? $stream.name : "")}
 end

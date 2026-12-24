@@ -72,16 +72,12 @@ mod native_bus {
 
     #[test]
     fn app_focus_fixture_take_is_42_from_content_and_header_focus() {
-        // Fixture uses calc's real Mix handler and scene, with only the scene
-        // contract opted in. The shipped calculator remains unchanged.
+        // The calculator takes Tab, Space and Enter itself (`key_focus: "app"`).
         for drive in [false, true] {
             for parked in ["content", "header"] {
                 let broker = test_broker::Broker::start();
                 let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
                 let mut bundle = Bundle::load(&root, &[]).unwrap();
-                bundle.scene = bundle
-                    .scene
-                    .replacen("scene: 1", "scene: 1\nkey_focus: \"app\"", 1);
                 bundle.manifest.bus_url = Some(broker.url.clone());
                 let mut host = Harness::new(bundle);
                 settle(&mut host, |h| h.ready() && h.callbacks_idle());
@@ -196,6 +192,39 @@ mod native_bus {
             host.state()["model"]["values"]["gold-toolbar"][1]["icon"],
             "sun"
         );
+    }
+
+    #[test]
+    fn local_mode_works_before_the_first_settings_arrive() {
+        let broker = test_broker::Broker::start();
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
+        let mut bundle = Bundle::load(&root, &[]).unwrap();
+        bundle.manifest.bus_url = Some(broker.url.clone());
+        let mut host = Harness::new(bundle);
+        host.withhold_session();
+        settle(&mut host, |h| h.ready());
+        host.windowed();
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("theme.conf.mix");
+        std::fs::write(&path, "scheme: \"forest\"\n").unwrap();
+        let file = toolkit::Theme::load_from(&path);
+        assert!(file.load_error().is_none(), "{:?}", file.load_error());
+        assert_ne!(file.scheme(), toolkit::Theme::embedded().scheme());
+        host.reload_theme_file(&path);
+        // `settle` also fails on any error the window would show.
+        for _ in 0..2 {
+            let before = host.state()["model"]["local_mode"].clone();
+            host.owner_event("viu.frame.intent", json!({"value":{"command":"mode"}}));
+            settle(&mut host, |h| {
+                h.callbacks_idle() && h.state()["model"]["local_mode"] != before
+            });
+            let mode = host.state()["model"]["local_mode"].clone();
+            settle(&mut host, |h| h.dark_visuals() == (mode == "dark"));
+            let shown = viu::appearance::session_theme(&host.ctx);
+            assert_eq!(shown.scheme(), file.scheme(), "the theme file is the base");
+        }
+        assert_eq!(host.state()["session"], json!({}), "no settings came");
+        assert!(!host.session_told(), "an empty session is not announced");
     }
 
     #[test]
@@ -554,6 +583,26 @@ mod native_bus {
             0
         );
         settle(&mut host, |h| h.state()["model"]["display"] == "0");
+        // One press of Space on a focused key types it once: the native button
+        // under it must not act on the same key.
+        for _ in 0..19 {
+            if host.state()["model"]["keys"]["7"]["focused"] == true {
+                break;
+            }
+            call(&mut host, &rt, &client, "calc.ui.key", json!({"key":"Tab"}));
+        }
+        assert_eq!(host.state()["model"]["keys"]["7"]["focused"], true);
+        call(
+            &mut host,
+            &rt,
+            &client,
+            "calc.ui.key",
+            json!({"key":"Space"}),
+        );
+        assert_eq!(
+            call(&mut host, &rt, &client, "calc.read", json!({})).1["display"],
+            "7"
+        );
         // Native drive aliases are normalised to the same logical names as
         // Wayland/winit input before app_host sends viu.key to Mix.
         for (key, display) in [
@@ -665,7 +714,7 @@ mod native_bus {
 fn calculator_real_handlers_scene_and_keyboard() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
     let bundle = Bundle::load(&root, &[]).unwrap();
-    assert_eq!(bundle.manifest.app_id.as_deref(), Some("mixviu.calc"));
+    assert_eq!(bundle.manifest.app_id.as_deref(), Some("mix.calc"));
     let (tx, ready) = mpsc::channel();
     let mut runtime = Runtime::with_services(
         8,
@@ -964,7 +1013,12 @@ fn footer_margin_matches_keypad_sides_after_resize() {
                 "{mode} {height}: bottom={bottom} side={side} {:?}",
                 view.geometry
             );
-            assert_eq!(view.geometry["key-0"].height(), 54.);
+            // Keys share the window height (#825); 54 px stays the floor.
+            assert!(
+                view.geometry["key-0"].height() >= 54.,
+                "{:?}",
+                view.geometry["key-0"]
+            );
         }
     }
 }

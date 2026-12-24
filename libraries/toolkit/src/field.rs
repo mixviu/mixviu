@@ -14,14 +14,14 @@
 //! typed; arithmetic (`+ - * /`, `− × ÷`, parentheses) applies on Enter, Tab
 //! or click-away, and Escape abandons the edit.
 //!
-//! **Text fields** are egui's single-line text edit, which the chrome style
-//! already draws to §3.15: `field`, `radius_sm`, a 1 pt `field_border` at
-//! rest and on hover, and a 1 pt `accent_text` (the selection stroke) while
-//! focused. The search field adds a leading Lucide search icon.
+//! **Text fields** use the same geometry for native single-line, multiline
+//! and search inputs. Search adds a leading icon and a clear button when
+//! there is text. Egui owns editing, selection and the input method.
 
 use crate::button::paint_icon;
 use crate::chrome::{self, Chrome};
 use crate::icons::Icon;
+use crate::tooltip::TooltipResponse as _;
 use egui::emath::GuiRounding;
 use egui::{
     EventFilter, FontFamily, FontId, Key, Margin, Rect, Response, Sense, Stroke, StrokeKind,
@@ -91,6 +91,34 @@ pub fn format(value: f64, fine: bool) -> String {
 pub fn step(value: f64, step: f64, direction: f64) -> f64 {
     // In whole steps, so float noise (0.1 * 3) never accumulates.
     ((value / step).round() + direction) * step
+}
+
+/// `value` held inside `range`, on the nearest multiple of `step` from its
+/// start. Both ends stay reachable when the step does not divide the range.
+fn snap(value: f64, range: &RangeInclusive<f64>, step: Option<f64>) -> f64 {
+    let (start, end) = (*range.start(), *range.end());
+    let value = value.clamp(start, end);
+    match step {
+        Some(step) if value > start && value < end => {
+            (start + ((value - start) / step).round() * step).clamp(start, end)
+        }
+        _ => value,
+    }
+}
+
+/// `value` moved by `steps` whole steps of the grid from the range's start.
+/// Between two grid points, the nearer one in that direction is one step away.
+fn along(value: f64, range: &RangeInclusive<f64>, step: f64, steps: f64) -> f64 {
+    let at = (value - range.start()) / step;
+    // On a grid point, give or take float noise.
+    let at = if (at - at.round()).abs() < 1e-6 {
+        at.round()
+    } else if steps > 0.0 {
+        at.floor()
+    } else {
+        at.ceil()
+    };
+    range.start() + (at + steps) * step
 }
 
 /// `text` as a plain finite number ("NaN" and "inf" parse as `f64` but are
@@ -204,6 +232,7 @@ pub struct ValueField<'a> {
     range: RangeInclusive<f64>,
     unit: Option<&'a str>,
     width: Option<f32>,
+    step: Option<f64>,
 }
 
 impl<'a> ValueField<'a> {
@@ -213,7 +242,15 @@ impl<'a> ValueField<'a> {
             range,
             unit: None,
             width: None,
+            step: None,
         }
+    }
+
+    /// Keep values on multiples of `step` from the range's start, and make it
+    /// the size of one arrow press. Zero or less means no step.
+    pub fn step(mut self, step: f64) -> Self {
+        self.step = (step.is_finite() && step > 0.0).then_some(step);
+        self
     }
 
     /// A unit suffix such as "%" or "px".
@@ -236,6 +273,7 @@ impl Widget for ValueField<'_> {
             range,
             unit,
             width,
+            step: grid,
         } = self;
         let chrome = Chrome::of(ui.ctx());
         let field = Style::of(ui.ctx());
@@ -284,7 +322,7 @@ impl Widget for ValueField<'_> {
         let editing = ui.memory(|m| m.has_focus(id));
         let mut edit: Edit = ui.data(|d| d.get_temp(id)).unwrap_or_default();
         let before = *value;
-        let clamp = |v: f64| v.clamp(*range.start(), *range.end());
+        let clamp = |v: f64| snap(v, &range, grid);
 
         // Up and Down step while editing.
         if editing {
@@ -305,7 +343,7 @@ impl Widget for ValueField<'_> {
                     else {
                         return true;
                     };
-                    let size = if modifiers.shift {
+                    let size: f64 = if modifiers.shift {
                         10.0
                     } else if modifiers.command {
                         0.1
@@ -318,7 +356,11 @@ impl Widget for ValueField<'_> {
                 steps
             });
             for (size, direction) in steps {
-                *value = clamp(step(*value, size, direction));
+                *value = match grid {
+                    // A fine press is one whole step.
+                    Some(grid) => clamp(along(*value, &range, grid, size.max(1.0) * direction)),
+                    None => clamp(step(*value, size, direction)),
+                };
                 edit.text = Some(format(*value, fine));
             }
         }
@@ -440,93 +482,255 @@ impl Widget for ValueField<'_> {
     }
 }
 
-/// A single-line text field (§3.15), `width` wide and one control high.
+/// A single-line text field, `width` wide and one control high.
 pub fn text(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
     ui.add(text_edit(text, hint, width))
 }
 
-/// The text field [`text`] adds, for a caller that sets more on it (an
-/// id, to know its focus before it is drawn).
 pub fn text_edit<'t>(text: &'t mut String, hint: &str, width: f32) -> TextField<'t> {
     TextField {
-        edit: TextEdit::singleline(text)
-            .hint_text(hint)
-            .desired_width(width)
-            .align(egui::Align2::LEFT_CENTER),
+        text,
+        hint: hint.to_owned(),
+        width,
+        body_font: None,
+        id: None,
+        salt: None,
+        rows: None,
         search: false,
-        accessible_name: hint.to_owned(),
+        clear_label: None,
+        password: false,
+        interactive: true,
+        invalid: false,
+        weak: false,
     }
 }
 
-#[must_use = "add it with ui.add"]
+#[must_use = "call show or add it with ui.add"]
 pub struct TextField<'t> {
-    edit: TextEdit<'t>,
+    text: &'t mut String,
+    hint: String,
+    width: f32,
+    body_font: Option<FontId>,
+    id: Option<egui::Id>,
+    salt: Option<egui::IdSalt>,
+    rows: Option<usize>,
     search: bool,
-    accessible_name: String,
+    clear_label: Option<String>,
+    password: bool,
+    interactive: bool,
+    invalid: bool,
+    weak: bool,
 }
 
 impl TextField<'_> {
+    /// Use the body font the caller resolved for layout.
+    pub fn body_font(mut self, font: FontId) -> Self {
+        self.body_font = Some(font);
+        self
+    }
+
     pub fn id(mut self, id: egui::Id) -> Self {
-        self.edit = self.edit.id(id);
+        self.id = Some(id);
         self
     }
+
+    pub fn id_salt(mut self, salt: impl egui::AsIdSalt) -> Self {
+        self.salt = Some(egui::IdSalt::new(salt));
+        self
+    }
+
     pub fn password(mut self, password: bool) -> Self {
-        self.edit = self.edit.password(password);
+        self.password = password;
         self
     }
+
+    pub fn multiline(mut self, rows: usize) -> Self {
+        self.rows = Some(rows);
+        self
+    }
+
+    pub fn search(mut self, search: bool) -> Self {
+        self.search = search;
+        self
+    }
+
+    pub fn clear_label(mut self, label: &str) -> Self {
+        self.clear_label = Some(label.to_owned());
+        self
+    }
+
+    pub fn interactive(mut self, interactive: bool) -> Self {
+        self.interactive = interactive;
+        self
+    }
+
+    pub fn invalid(mut self, invalid: bool) -> Self {
+        self.invalid = invalid;
+        self
+    }
+
+    pub fn weak(mut self, weak: bool) -> Self {
+        self.weak = weak;
+        self
+    }
+
+    pub fn show(self, ui: &mut Ui) -> egui::text_edit::TextEditOutput {
+        use design::text_field as tokens;
+
+        let chrome = Chrome::of(ui.ctx());
+        let field = Style::of(ui.ctx());
+        let search = self.search && self.rows.is_none() && !self.password;
+        let show_clear = search && self.interactive && !self.text.is_empty();
+        let clear_space = (tokens::CLEAR_INSET + tokens::SMALL_CONTROL_HEIGHT) as i8;
+        let mut padding = Margin::symmetric(tokens::PADDING_X, tokens::PADDING_Y);
+        if search {
+            padding.left += tokens::SEARCH_ICON + tokens::ICON_GAP;
+        }
+        if show_clear {
+            padding.right = clear_space + tokens::ICON_GAP;
+        }
+        let mut edit = if let Some(rows) = self.rows {
+            TextEdit::multiline(self.text).desired_rows(rows)
+        } else {
+            TextEdit::singleline(self.text).align(egui::Align2::LEFT_CENTER)
+        };
+        if let Some(id) = self.id {
+            edit = edit.id(id);
+        } else if let Some(salt) = self.salt {
+            edit = edit.id(ui.make_persistent_id(salt));
+        }
+        if self.weak {
+            edit = edit.text_color(ui.visuals().weak_text_color());
+        }
+        let mut font = self
+            .body_font
+            .unwrap_or_else(|| egui::TextStyle::Body.resolve(ui.style()));
+        let rows = self.rows.unwrap_or(1);
+        let height = text_height(font.size, rows);
+        let scale = text_scale(font.size);
+        let line_height = tokens::BODY_LINE_HEIGHT * scale;
+        font.size = tokens::BODY_SIZE * scale;
+        let row_height = ui.fonts_mut(|fonts| fonts.row_height(&font));
+        let old_spacing = ui.spacing().extra_text_line_spacing;
+        let old_caret_width = ui.visuals().text_cursor.stroke.width;
+        // A tall font can require negative spacing to keep the Craft line advance.
+        ui.spacing_mut().extra_text_line_spacing = line_height - row_height;
+        ui.visuals_mut().text_cursor.stroke.width = tokens::CARET_WIDTH;
+        let mut output = edit
+            .hint_text(
+                egui::RichText::new(&self.hint)
+                    .font(font.clone())
+                    .line_height((row_height > line_height).then_some(line_height)),
+            )
+            .font(font)
+            .desired_width(self.width)
+            .password(self.password)
+            .interactive(self.interactive)
+            .frame(
+                egui::Frame::new()
+                    .inner_margin(padding)
+                    .corner_radius(tokens::CONTROL_RADIUS)
+                    .fill(ui.visuals().text_edit_bg_color()),
+            )
+            .min_size(vec2(0.0, height))
+            .show(ui);
+        ui.spacing_mut().extra_text_line_spacing = old_spacing;
+        ui.visuals_mut().text_cursor.stroke.width = old_caret_width;
+        let response = &mut output.response.response;
+        if !self.hint.is_empty() {
+            *response = response.clone().accessible_name(&self.hint);
+        }
+        let focused = self.interactive && response.enabled() && response.has_focus();
+        let palette = &chrome.palette;
+        let focus = field.stroke(palette, true).color;
+        let border = if focused {
+            focus
+        } else if self.invalid {
+            ui.visuals().error_fg_color
+        } else {
+            palette.field_border
+        };
+        let rect = response.rect;
+        ui.painter().rect_stroke(
+            rect,
+            tokens::CONTROL_RADIUS,
+            Stroke::new(
+                if focused {
+                    field.focus_width
+                } else {
+                    tokens::BORDER_WIDTH
+                },
+                border,
+            ),
+            StrokeKind::Inside,
+        );
+        if focused && self.invalid {
+            ui.painter().rect_stroke(
+                rect.shrink(field.focus_width),
+                tokens::CONTROL_RADIUS.saturating_sub(field.focus_width as u8),
+                Stroke::new(tokens::BORDER_WIDTH, ui.visuals().error_fg_color),
+                StrokeKind::Inside,
+            );
+        }
+        if search {
+            let side = f32::from(tokens::SEARCH_ICON);
+            let centre = pos2(
+                rect.left() + f32::from(tokens::PADDING_X) + side / 2.0,
+                rect.center().y,
+            );
+            paint_icon(ui, Icon::Search, centre, side, palette.text_faint);
+            if show_clear && !self.text.is_empty() {
+                let centre = pos2(
+                    rect.right() - f32::from(clear_space) + tokens::SMALL_CONTROL_HEIGHT / 2.0,
+                    rect.center().y,
+                );
+                let target =
+                    Rect::from_center_size(centre, egui::Vec2::splat(tokens::SMALL_CONTROL_HEIGHT));
+                let label = self.clear_label.as_deref().unwrap_or("Clear search");
+                let clear = ui
+                    .interact(target, response.id.with("clear"), Sense::click())
+                    .with_tooltip(label);
+                clear.widget_info(|| {
+                    WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
+                });
+                paint_icon(ui, Icon::X, centre, tokens::CLEAR_ICON, palette.text_faint);
+                if clear.clicked() {
+                    self.text.clear();
+                    response.request_focus();
+                    response.mark_changed();
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+        output
+    }
+}
+
+fn text_scale(body_size: f32) -> f32 {
+    body_size / design::default_typography(design::TypographyRole::Ui).font_size as f32
+}
+
+/// Minimum outer height for the resolved body size and requested line count.
+/// Round up to whole points so the scene layout can round its cell edges
+/// without cutting into the scaled line advance or its padding.
+pub fn text_height(body_size: f32, rows: usize) -> f32 {
+    use design::text_field as tokens;
+
+    let line_height = tokens::BODY_LINE_HEIGHT * text_scale(body_size);
+    (rows.max(1) as f32 * line_height + 2.0 * f32::from(tokens::PADDING_Y))
+        .ceil()
+        .max(tokens::height(rows))
 }
 
 impl Widget for TextField<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
-        let chrome = Chrome::of(ui.ctx());
-        let field = Style::of(ui.ctx());
-        let mut padding = field.padding;
-        if self.search {
-            padding.left = chrome.style.search_lead as i8;
-        }
-        let response = ui.add(
-            self.edit
-                .frame(
-                    egui::Frame::new()
-                        .inner_margin(padding)
-                        .corner_radius(field.radius)
-                        .fill(ui.visuals().text_edit_bg_color()),
-                )
-                .min_size(vec2(0.0, field.height)),
-        );
-        let response = if self.accessible_name.is_empty() {
-            response
-        } else {
-            response.accessible_name(&self.accessible_name)
-        };
-        if chrome.style.bevels {
-            chrome::bevel(ui.painter(), response.rect, false, &chrome.palette);
-        }
-        if !chrome.style.bevels || response.has_focus() {
-            ui.painter().rect_stroke(
-                response.rect,
-                field.radius,
-                field.stroke(&chrome.palette, response.has_focus()),
-                StrokeKind::Inside,
-            );
-        }
-        if self.search {
-            let side = chrome.style.search_icon as f32;
-            let centre = pos2(
-                response.rect.left() + f32::from(field.padding.left) + side / 2.0,
-                response.rect.center().y,
-            );
-            paint_icon(ui, Icon::Search, centre, side, chrome.palette.text_faint);
-        }
-        response
+        self.show(ui).response.response
     }
 }
 
-/// A search field: a text field led by the search icon in `text_faint`.
+/// A search field with leading search and trailing clear controls.
 pub fn search(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
-    let mut edit = text_edit(text, hint, width);
-    edit.search = true;
-    ui.add(edit)
+    ui.add(text_edit(text, hint, width).search(true))
 }
 
 /// The installed value of the former `HEIGHT` constant.
@@ -626,6 +830,64 @@ mod tests {
         assert_eq!(step(55.0, 1.0, 1.0), 56.0);
         assert_eq!(step(50.0, 10.0, -1.0), 40.0);
         assert!((step(0.2, 0.1, 1.0) - 0.3).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_stepped_field_stays_on_its_grid_and_reaches_both_ends() {
+        let range = -10.0..=12.0;
+        assert_eq!(snap(1.0, &range, Some(5.0)), 0.0);
+        assert_eq!(snap(3.0, &range, Some(5.0)), 5.0);
+        assert_eq!(snap(12.0, &range, Some(5.0)), 12.0);
+        assert_eq!(snap(99.0, &range, Some(5.0)), 12.0);
+        assert_eq!(snap(-99.0, &range, Some(5.0)), -10.0);
+        assert_eq!(snap(1.25, &range, None), 1.25);
+        // The end is off the grid: one step down is the grid point below it.
+        assert_eq!(along(12.0, &range, 5.0, -1.0), 10.0);
+        assert_eq!(along(12.0, &range, 5.0, -10.0), -35.0);
+        assert_eq!(along(7.0, &range, 5.0, 1.0), 10.0);
+        assert_eq!(along(7.0, &range, 5.0, -1.0), 5.0);
+        assert!((along(0.3, &(0.0..=1.0), 0.1, 1.0) - 0.4).abs() < 1e-9);
+    }
+
+    #[test]
+    fn an_arrow_press_moves_a_stepped_field_by_its_step() {
+        let ctx = egui::Context::default();
+        crate::install(&ctx, &crate::Theme::embedded());
+        let mut value = 40.0;
+        let mut press = |key: Option<Key>, modifiers: egui::Modifiers| {
+            let events = key
+                .map(|key| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                })
+                .into_iter()
+                .collect();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.add(ValueField::new(&mut value, 0.0..=498.0).step(5.0))
+                        .request_focus();
+                },
+            );
+            output.textures_delta.clear();
+            value
+        };
+        press(None, egui::Modifiers::NONE);
+        assert_eq!(press(Some(Key::ArrowUp), egui::Modifiers::NONE), 45.0);
+        assert_eq!(press(Some(Key::ArrowDown), egui::Modifiers::NONE), 40.0);
+        assert_eq!(press(Some(Key::ArrowUp), egui::Modifiers::SHIFT), 90.0);
+        assert_eq!(press(Some(Key::ArrowUp), egui::Modifiers::COMMAND), 95.0);
+        for _ in 0..9 {
+            press(Some(Key::ArrowUp), egui::Modifiers::SHIFT);
+        }
+        assert_eq!(press(None, egui::Modifiers::NONE), 498.0);
+        assert_eq!(press(Some(Key::ArrowDown), egui::Modifiers::NONE), 495.0);
     }
 
     #[test]

@@ -9,7 +9,87 @@ end
 fn shipped_unit($path)
   return (starts_with($path, "engines/") or starts_with($path, "services/") or starts_with($path, "apps/")) and not contains($path, "/tests/") and (re_match($path, '\.(service|socket|target|slice|timer|path)$') or (contains($path, "/units/") and ends_with($path, ".conf")))
 end
+fn quickstart_host_text($text)
+  -- Only the literal path argument is guest-relative. Scan the rest of the
+  -- call and line. Keep other strings and comments intact, even if they
+  -- contain text that looks like a guest_path call.
+  $resolver = '(?m)(?<call>(?:^|[^\w.$"\x27#])guest_path\([ \t]*\$(?:root|p\.root)[ \t]*,[ \t]*)'
+  -- A dot must be followed by a non-dot character, so a masked literal can
+  -- never hold `..` (parent traversal out of the guest root); such a path
+  -- stays unmasked and is scanned like any host path.
+  $literal = '/[-\w/@%+]*(?:\.[-\w/@%+]+)*'
+  $path_arg = '(?:"' .. $literal .. '"|\x27' .. $literal .. '\x27)(?<suffix>[ \t]*(?:\.\.|,|\)))'
+  $other = '(?<other>"(?:[^"\x5c]|\x5c.)*"|\x27[^\x27]*\x27|(?:--|#)[^\n]*)'
+  $text = re_replace($text, $resolver .. $path_arg .. '|' .. $other, '${call}${suffix}${other}')
+
+  -- Guest data that is resolved later or consumed inside the machine.
+  -- Match complete source lines so extra operations still get scanned.
+  -- Maintenance: editing any of these lines in try-mixviu.mix turns the
+  -- gate red (fail closed). Re-check that the path is still only consumed
+  -- inside the guest, then update the fragment here in the same change.
+  -- Limit: a variable defined on a masked line (for example $session)
+  -- loses its literal, so a later host write through that variable is not
+  -- seen by this text scan; review such uses by hand.
+  $guest_env = '  $envtext = join(["PATH=/opt/mix/bin:/usr/bin", "HOME=" .. $GUEST_HOME, "MIX_PREFIX=/opt/mix", "MIX_ETC=/etc/mix", "MIX_VAR=/var/lib/mix", "MIX_RUN=" .. $session,' .. "\n" ..
+    '    "MIX_SHARE=/opt/mix/share", "MIX_NODE_CONFIG=/etc/mix/node.conf.mix", "MIX_NODED_URL=unix://" .. $session .. "/noded/bus.sock",'
+  $guest_data = [
+    '    "--property=RuntimeMaxSec=45s","--property=EnvironmentFile=/etc/mix/session/" .. to_string($vt) .. ".env",',
+    'fn guest_session_dirs($vt)' .. "\n" ..
+      '  $session = "/run/mix/session/" .. to_string($vt)' .. "\n" ..
+      '  return [' .. "\n" ..
+      '    -- /var/lib/mix stays the session user\'s (its daemons create their own' .. "\n" ..
+      '    -- state there at run time) but is traversable: system services such as' .. "\n" ..
+      '    -- webd and maild keep state beside it in folders their installer makes.' .. "\n" ..
+      '    -- The private subfolders below stay 0700.' .. "\n" ..
+      '    {path:"/var/lib/mix",mode:0o755},{path:"/var/lib/mix/session/" .. to_string($vt),mode:0o700},' .. "\n" ..
+      '    {path:"/var/lib/mix/portald",mode:0o700},{path:"/etc/mix/settingsd",mode:0o700},' .. "\n" ..
+      '    -- apps/ (history) and editd/ hold session data; private now that the root is 0755.' .. "\n" ..
+      '    {path:"/var/lib/mix/apps",mode:0o700},{path:"/var/lib/mix/editd",mode:0o700},',
+    '  for $pair in [["prefix","/opt/mix"],["run","/run/mix"],["var","/var/lib/mix"],["etc","/etc/mix"],["share","/opt/mix/share"],["lib","/opt/mix/lib"]]',
+    'fn render_units($root,$vt,$graphics_groups,$audio_groups,$scale,$container={})' .. "\n" ..
+      '  mask_guest_gettys($root)' .. "\n" ..
+      '  $session = "/run/mix/session/" .. to_string($vt)',
+    $guest_env,
+    '  $runtime = ["d /run/mix 0755 root root -","d /run/mix/session 0755 root root -"]',
+    '  return ["runuser","-u","mix","--","env","MIX_ETC=/etc/mix","/opt/mix/bin/settingsd","seed","--instance",$instance,"--allow-create"]',
+    -- Fixture paths and the expected property in the readiness self-test.
+    '  $env = read_file($p.root .. "/etc/mix/session/3.env")',
+    '  symlink("/state",$p.root .. "/var/lib/mix")',
+    '      if not contains($argv,"--property=User=mix") or not contains($argv,"--property=EnvironmentFile=/etc/mix/session/2.env") or not contains($argv,"/opt/mix/share/viud/scripts/desktop_ready.mix") then'
+  ]
+  $text = "\n" .. $text .. "\n"
+  for $fragment in $guest_data
+    $text = replace($text, "\n" .. $fragment .. "\n", "\n\n")
+  end
+  return $text
+end
+fn install_host_text($text)
+  -- install-mixviu.mix reads these guest files through `pct exec` (`$in`)
+  -- in install_upgrade_session; they are never host paths. Whole lines are
+  -- matched, so editing either line turns the gate red (fail closed):
+  -- re-check it is still a guest-only read, then update the fragment here.
+  -- Each fragment must be exactly one whole source line, present exactly
+  -- once: a copy elsewhere (another function, a host path) is refused too.
+  $guest_reads = [
+    '  $env = "/etc/mix/session/" .. $vt .. ".env"',
+    '  if $scale == nil or not contains(lines($text),"MIX_RUN=/run/mix/session/" .. $vt) then'
+  ]
+  $source_lines = lines($text)
+  for $fragment in $guest_reads
+    $found = len(filter($source_lines, fn($l) = $l == $fragment))
+    if $found != 1 then
+      raise("HOST_ROOT", "install-mixviu.mix guest-read line must occur exactly once (found " .. to_string($found) .. "; edited or copied?): " .. trim($fragment))
+    end
+  end
+  $text = "\n" .. $text .. "\n"
+  for $fragment in $guest_reads
+    $text = replace($text, "\n" .. $fragment .. "\n", "\n\n")
+  end
+  return $text
+end
 fn check_text($path, $text)
+  if $path == "share/quickstart/try-mixviu.mix" then $text = quickstart_host_text($text) end
+  if $path == "share/quickstart/install-mixviu.mix" then $text = install_host_text($text) end
   if len(violations($text)) > 0 then raise("HOST_ROOT", "root outside the prefix in " .. $path) end
 end
 fn check_sources()

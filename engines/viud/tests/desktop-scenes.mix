@@ -1,0 +1,33 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$desktop = require("../scripts/lib/desktop_scenes.mix")
+$tmp = trim(run_argv_must(["mktemp","-d"]))
+$names = ["panel","topbar","launcher","calendar","notes","network","volume","toast"]
+try
+  write_file($tmp .. "/state.conf.mix","authored state")
+  $unexpected = fn($service,$command,$args)=raise("TEST","Factory seed touched an existing profile")
+  if $desktop.seed($tmp,$unexpected,fn()=raise("TEST","Factory seed touched an existing profile")) then raise("TEST","authored state was seeded") end
+  remove($tmp .. "/state.conf.mix")
+  fn seed_rpc($service,$command,$args)
+    if $service != "scenes" then raise("TEST","unexpected service") end
+    if $command == "scenes.list" then
+      $installed = filter($names,fn($name)=is_file($tmp .. "/" .. $name))
+      return {state_ok:true,scenes:map($installed,fn($n)={name:$n,template:$n,installed:true,enabled:true})}
+    end
+    if not deep_eq($args,{template:$args.name,name:$args.name,enable:true}) or $command != "scenes.install" or is_file($tmp .. "/" .. $args.name) then
+      raise("TEST","factory seed did not resume installed scenes: " .. $args.name)
+    end
+    if $args.name == "calendar" and not is_file($tmp .. "/retry") then raise("TEST_PAUSE","interrupt factory seed") end
+    write_file($tmp .. "/" .. $args.name,"seeded")
+    write_file($tmp .. "/state.conf.mix","installation has started")
+    return {}
+  end
+  $paused = false
+  try $desktop.seed($tmp,fn($s,$c,$a)=seed_rpc($s,$c,$a),fn()={}) catch $message,$error $paused = $error.code == "TEST_PAUSE" end
+  if not $paused or not $desktop.needs_seed($tmp) then raise("TEST","interrupted seed cannot resume") end
+  write_file($tmp .. "/retry","retry")
+  if not $desktop.seed($tmp,fn($s,$c,$a)=seed_rpc($s,$c,$a),fn()={}) or $desktop.needs_seed($tmp) then raise("TEST","resume did not finish") end
+  if not all($names,fn($n)=is_file($tmp .. "/" .. $n)) then raise("TEST","factory scenes missing") end
+  print("Desktop scene seeding tests PASS")
+finally
+  remove_dir($tmp)
+end

@@ -74,6 +74,8 @@ impl Dispatch<wl_output::WlOutput, ()> for OutputState {
 mod pattern;
 #[path = "support/process.rs"]
 mod process;
+#[path = "../../../../../tests/lib/binaries.rs"]
+mod test_binaries;
 use process::spawn;
 
 fn boot(scale: i32, explicit_node: bool) {

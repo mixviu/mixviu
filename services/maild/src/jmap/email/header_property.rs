@@ -258,6 +258,23 @@ fn after_cfws(mut value: &str) -> Option<&str> {
 fn parse_message_ids(mut raw: &str) -> Option<Vec<String>> {
     use crate::attachments::{MAX_MESSAGE_ID_BYTES, MAX_MESSAGE_ID_LIST_BYTES, MAX_MESSAGE_IDS};
 
+    // RFC 5322 §2.2.3 removes the CRLF from each fold and preserves the WSP.
+    // Reject every other newline before CFWS or quoted-pair parsing.
+    let mut unfolded = String::new();
+    let mut raw = if raw.contains(['\r', '\n']) {
+        while let Some(index) = raw.find(['\r', '\n']) {
+            unfolded.push_str(&raw[..index]);
+            raw = raw[index..].strip_prefix("\r\n")?;
+            if !raw.starts_with([' ', '\t']) {
+                return None;
+            }
+        }
+        unfolded.push_str(raw);
+        unfolded.as_str()
+    } else {
+        raw
+    };
+
     let mut ids = Vec::new();
     let mut bytes = 0;
     loop {
@@ -360,4 +377,43 @@ fn parse_urls(mut raw: &str) -> Option<Vec<String>> {
         raw = next;
     }
     (!urls.is_empty()).then_some(urls)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn message_ids_unfold_obsolete_local_parts_and_domain_literals() {
+        assert_eq!(
+            parse_value(
+                HeaderForm::MessageIds,
+                b" <\"old\r\n local\"@example.com>\r\n\t<old@[example\r\n\tliteral]>\r\n",
+            ),
+            json!(["\"old local\"@example.com", "old@[example\tliteral]"]),
+        );
+    }
+
+    #[test]
+    fn message_ids_reject_bare_newlines_and_preserve_modern_ids() {
+        for raw in [
+            "<\"old\r local\"@example.com>",
+            "<old@[example\n literal]>",
+            "<\"old\\\n local\"@example.com>",
+            "<old\r@example.com>",
+            "<old@[example\r\nliteral]>",
+        ] {
+            assert_eq!(
+                parse_value(HeaderForm::MessageIds, raw.as_bytes()),
+                Value::Null
+            );
+        }
+        assert_eq!(
+            parse_value(
+                HeaderForm::MessageIds,
+                b"<one.two+tag@example.com>\r\n\t<two@[IPv6:2001:db8::1]>\r\n",
+            ),
+            json!(["one.two+tag@example.com", "two@[IPv6:2001:db8::1]"]),
+        );
+    }
 }

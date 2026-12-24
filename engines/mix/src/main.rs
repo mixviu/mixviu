@@ -6,10 +6,9 @@
 
 use std::process::ExitCode;
 
+#[path = "../../allocator.rs"]
+mod allocator;
 mod mesh;
-
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 // The mix engine is the shell profile. A build that unified mixd's features
 // into mix-shell (`cargo build --workspace`) fails here instead of shipping a
@@ -23,7 +22,10 @@ fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     let command = args.next();
     if command.as_deref() == Some(std::ffi::OsStr::new(mix_shell::script_worker::ARG)) {
-        return ExitCode::from(mix_shell::script_worker::run() as u8);
+        return ExitCode::from(mix_shell::script_worker::run(false) as u8);
+    }
+    if command.as_deref() == Some(std::ffi::OsStr::new(mix_shell::script_worker::LINT_ARG)) {
+        return ExitCode::from(mix_shell::script_worker::run(true) as u8);
     }
     if command.as_deref() == Some(std::ffi::OsStr::new("mesh")) {
         return match mesh::run(args.collect()) {

@@ -40,12 +40,7 @@ impl Dialogs {
         self.visible.insert(key);
         self.contexts.insert(key, ctx.clone());
     }
-    pub fn hide(&mut self, ctx: &Context, id: &str) {
-        let key = key(ctx, id);
-        close(ctx, key);
-        self.contexts.remove(&key);
-    }
-    pub fn finish_frame(&mut self) {
+    pub fn finish_frame(&mut self, documents: &crate::documents::Focus) -> bool {
         let mut gone: Vec<_> = self
             .contexts
             .keys()
@@ -65,27 +60,55 @@ impl Dialogs {
                 })
                 .unwrap_or_default();
             let key = gone.remove(index);
-            close(&self.contexts.remove(&key).unwrap(), key);
+            let ctx = self.contexts.remove(&key).unwrap();
+            let retired = close(&ctx, key, |ctx, opener| {
+                if self.visible.is_empty() {
+                    documents.dialog_opener(ctx, opener)
+                } else {
+                    opener
+                }
+            });
+            // A dialog that replaced this one in the same frame saw its focus
+            // as the opener. Hand on the opener that is still there.
+            if let Some(retired) = retired {
+                for heir in &self.visible {
+                    ctx.data_mut(|d| {
+                        if let Some(mut next) = d.get_temp::<Draft>(*heir)
+                            && next.opener.is_some_and(|id| retired.owned.contains(&id))
+                        {
+                            next.opener = retired.opener;
+                            d.insert_temp(*heir, next);
+                        }
+                    });
+                }
+            }
         }
+        !self.visible.is_empty()
     }
 }
 
-fn close(ctx: &Context, key: Id) {
+fn close(
+    ctx: &Context,
+    key: Id,
+    opener: impl FnOnce(&Context, Option<Id>) -> Option<Id>,
+) -> Option<Draft> {
     let draft = ctx.data_mut(|d| {
         let draft = d.get_temp::<Draft>(key);
         d.remove::<Draft>(key);
         draft
     });
-    if let Some(draft) = draft {
+    if let Some(draft) = &draft {
         Dialog::reset(ctx, draft.dialog);
         // A replacement dialog may already have taken focus this pass.
         let focused = ctx.memory(|m| m.focused());
         if focused.is_none_or(|id| draft.owned.contains(&id))
-            && let Some(opener) = draft.opener
+            && let Some(target) = opener(ctx, draft.opener)
         {
-            ctx.memory_mut(|m| m.request_focus(opener));
+            ctx.memory_mut(|m| m.request_focus(target));
+            ctx.request_repaint();
         }
     }
+    draft
 }
 
 fn text<'a>(value: &'a Value, name: &str) -> &'a str {
@@ -133,6 +156,7 @@ fn options(widget: &Widget, value: &Value) -> Value {
         "multiline",
         "rows",
         "placeholder",
+        "field_selection",
     ] {
         if let Some(value) = value.get(name) {
             options[name] = value.clone();
@@ -140,7 +164,9 @@ fn options(widget: &Widget, value: &Value) -> Value {
     }
     // The single document field historically uses the code editor font;
     // multiline rows such as an Email signature retain the normal font.
-    options["code_editor"] = json!(value["multiline"] == true);
+    if options["code_editor"].is_null() {
+        options["code_editor"] = json!(value["multiline"] == true);
+    }
     options
 }
 
@@ -190,25 +216,43 @@ fn field(
 ) -> (Response, FieldResponse) {
     ui.vertical(|ui| {
         let multiline = options["multiline"] == true;
-        let mut edit = if multiline {
-            egui::TextEdit::multiline(buffer)
+        let enabled = options["enabled"] != false;
+        let rows = crate::widgets::whole(&options["rows"])
+            .unwrap_or(4)
+            .clamp(1, 32) as usize;
+        let hint = text(options, "placeholder");
+        let width = ui.available_width();
+        let response = if options["code_editor"] == true {
+            let edit = if multiline {
+                egui::TextEdit::multiline(buffer).desired_rows(rows)
+            } else {
+                egui::TextEdit::singleline(buffer)
+            };
+            let edit = edit
+                .code_editor()
+                .id(id)
+                .desired_width(width)
+                .hint_text(hint);
+            if multiline && enabled {
+                let output = edit.show(ui);
+                crate::widgets::multiline_page_keys(ui, output, buffer)
+            } else {
+                ui.add_enabled(enabled, edit)
+            }
         } else {
-            egui::TextEdit::singleline(buffer)
-        };
-        if options["code_editor"] == true {
-            edit = edit.code_editor();
+            let edit = toolkit::field::text_edit(buffer, hint, width)
+                .id(id)
+                .invalid(!text(options, "field_error").is_empty());
+            if multiline && enabled {
+                let output = edit.multiline(rows).show(ui);
+                crate::widgets::multiline_page_keys(ui, output, buffer)
+            } else if multiline {
+                ui.add_enabled(false, edit.multiline(rows))
+            } else {
+                ui.add_enabled(enabled, edit)
+            }
         }
-        if let Some(rows) = crate::widgets::whole(&options["rows"]) {
-            edit = edit.desired_rows(rows as usize);
-        }
-        let response = ui
-            .add_enabled(
-                options["enabled"] != false,
-                edit.id(id)
-                    .desired_width(ui.available_width())
-                    .hint_text(text(options, "placeholder")),
-            )
-            .accessible_name(name);
+        .accessible_name(name);
         focus.owned.insert(response.id);
         // A new ScrollArea measures its body with disabled responses. The
         // authored enabled flag still identifies the opening focus target;
@@ -217,11 +261,16 @@ fn field(
         if options["enabled"] != false && focus.field.is_none() {
             focus.field = Some(response.id);
             if opening && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), response.id) {
+                // The whole text unless the owner names a range, e.g. a
+                // file name's stem without its extension.
+                let len = buffer.chars().count();
+                let [start, end] =
+                    crate::rich::field_selection(&options["field_selection"]).unwrap_or([0, len]);
                 state
                     .cursor
                     .set_char_range(Some(egui::text::CCursorRange::two(
-                        egui::text::CCursor::new(0),
-                        egui::text::CCursor::new(buffer.chars().count()),
+                        egui::text::CCursor::new(start.min(len)),
+                        egui::text::CCursor::new(end.min(len)),
                     )));
                 state.store(ui.ctx(), response.id);
             }
@@ -402,6 +451,7 @@ pub(crate) fn draw(
     }
     let shown = dialog
         .enabled(ui.is_enabled())
+        .quick_entrance(value["quick_entrance"] == true)
         .buttons(if list { Vec::new() } else { choices.clone() })
         .show_with_choices(ui.ctx(), |ui, footer| {
             let max_body_height = body_height(ui);
@@ -799,6 +849,41 @@ fn body_height(ui: &Ui) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_line_code_field_keeps_monospace() {
+        let widget = Widget::new("dialog", "dialog-form", "", json!({}))
+            .with_properties(json!({"code_editor": true}));
+        let options = options(&widget, &json!({"multiline":false}));
+        let ctx = Context::default();
+        let mut buffer = "Code name".to_owned();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            field(
+                ui,
+                Id::unique("code-name"),
+                &mut buffer,
+                "Name",
+                &options,
+                false,
+                &mut Focus::default(),
+            );
+        });
+        output.textures_delta.clear();
+        let galley = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == buffer => Some(&text.galley),
+                _ => None,
+            })
+            .expect("the field text was painted");
+        assert_eq!(galley.rows.len(), 1);
+        assert_eq!(
+            galley.job.sections[0].format.font_id.family,
+            egui::FontFamily::Monospace
+        );
+    }
+
     #[test]
     fn local_reasons_count_unicode_and_accept_app_refusals() {
         assert!(field_reason(" \t", &json!({"required":true})).is_some());

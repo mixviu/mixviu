@@ -45,6 +45,15 @@ fn mark_missed() {
     META_MISSED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Exit code of the script file `dispatch` just ran. A script is a command
+/// like any other, so the REPL puts its code in `$status`.
+static SCRIPT_STATUS: std::sync::Mutex<Option<i32>> = std::sync::Mutex::new(None);
+
+/// The last script's exit code, once; `None` if the command ran no script.
+pub fn take_script_status() -> Option<i32> {
+    SCRIPT_STATUS.lock().ok().and_then(|mut code| code.take())
+}
+
 // Mix language keywords — the complete reserved-word set, read from the
 // lexer itself (`mix::lexer::KEYWORDS`) so the discovery surface
 // can never drift from the grammar. `mix keywords`, `mix what` and
@@ -99,7 +108,7 @@ const EXTRA_STATEMENTS: &[ExtraStatement] = &[
     ExtraStatement {
         name: "emit",
         category: "bus",
-        description: "Fire-and-forget Bus message (no reply is waited for): emit PORT COMMAND [ARGS...]",
+        description: "One-way Bus event: emit PORT COMMAND [ARGS...]",
         capability: "bus",
         contract: mix::contract!((target: string, command_name: string, args: ...any) -> nil),
     },
@@ -374,6 +383,23 @@ fn push_category(out: &mut String, cat: &str) {
             out.push_str(&format!("  {:32} {}\n", row.signature(), row.description));
         }
     }
+}
+
+fn builtins_brief_string(category: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    for row in all_builtin_rows().filter(|row| row.category == category) {
+        let mut words = row
+            .description
+            .split_once(". ")
+            .map_or(row.description, |(first, _)| first)
+            .split_whitespace();
+        let summary = words.by_ref().take(8).collect::<Vec<_>>().join(" ");
+        let ellipsis = if words.next().is_some() { "…" } else { "" };
+        let _ = writeln!(out, "{} — {summary}{ellipsis}", row.signature());
+    }
+    out
 }
 
 /// The human/agent-readable listing. `None` = every category in order (the
@@ -1005,6 +1031,12 @@ pub fn dispatch(args: &[&str], eval: &Evaluator, version: &str) -> Option<String
                 .arg(filename)
                 .args(&args[1..])
                 .status();
+            let code = status
+                .as_ref()
+                .map_or(127, |status| crate::exec::exit_code(*status));
+            if let Ok(mut last) = SCRIPT_STATUS.lock() {
+                *last = Some(code);
+            }
             match status {
                 Ok(status) if !status.success() => {
                     eprintln!("mix: script '{}' exited with {}", filename, status);
@@ -2993,8 +3025,19 @@ fn cmd_keywords() {
 /// remit for capability discovery. No argument = every builtin (the default
 /// an agent should reach for — no category steering required); `--json` = the
 /// machine-readable table; `--names` = the bare name list; a `<name>` = a
-/// detail block; a `<category>` = that group. Also reached via `mix --builtins`.
+/// detail block; a `<category>` = that group, with `--brief` for one line
+/// per entry. Also reached via `mix --builtins`.
 pub fn cmd_builtins(args: &[&str], version: &str) {
+    if let [category, "--brief"] = args {
+        if builtin_categories().contains(category) {
+            print!("{}", builtins_brief_string(category));
+        } else {
+            eprintln!("mix builtins: unknown category '{category}'");
+            mark_missed();
+            eprintln!("Categories: {}", builtin_categories().join(", "));
+        }
+        return;
+    }
     // At most one argument: a flag, a name, or a category. Reject trailing
     // junk (`mix builtins --json oops`) rather than silently ignoring it.
     if args.len() > 1 {

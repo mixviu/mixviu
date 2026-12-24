@@ -488,6 +488,37 @@ fn callback_fault_discards_partial_publish_and_reload_recovers() {
 }
 
 #[test]
+fn unavailable_behaviour_keeps_its_first_cause() {
+    let (mut runtime, wakes) = runtime(4);
+    runtime
+        .load(program("raise(\"LAB\",\"first cause\")"))
+        .unwrap();
+    assert!(
+        next(&runtime, &wakes)
+            .error
+            .unwrap()
+            .contains("first cause")
+    );
+    // The second refusal must not quote the first one instead of the cause.
+    for _ in 0..2 {
+        runtime.event("bump".into(), json!({})).unwrap();
+        let error = next(&runtime, &wakes).error.unwrap();
+        assert!(error.starts_with("behaviour_unavailable: "), "{error}");
+        assert!(error.contains("first cause"), "{error}");
+        assert_eq!(error.matches("behaviour_unavailable").count(), 1);
+    }
+    // A later failed load replaces the cause.
+    runtime
+        .load(program("raise(\"LAB\",\"second cause\")"))
+        .unwrap();
+    assert!(next(&runtime, &wakes).error.is_some());
+    runtime.event("bump".into(), json!({})).unwrap();
+    let error = next(&runtime, &wakes).error.unwrap();
+    assert!(error.contains("second cause"), "{error}");
+    assert!(!error.contains("first cause"), "{error}");
+}
+
+#[test]
 fn drop_cancels_sleeping_behaviour_and_reaps_worker() {
     let (mut runtime, wakes) = runtime(1);
     runtime

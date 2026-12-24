@@ -64,6 +64,7 @@ impl BusHandler for Bus {
 
 fn event(command: &str) -> IncomingEvent {
     IncomingEvent {
+        caller: None,
         generation: 0,
         command: command.into(),
         body: "{}".into(),

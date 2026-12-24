@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-//! The `comp.*` catalogue: 65 commands in three families and 14 base topics.
+//! The `comp.*` catalogue: 66 commands in three families and 14 base topics.
 
 pub use crate::observation::{
     CORNER_CLICKED_TOPIC_SUFFIX, CORNER_CLICKED_V2_TOPIC_SUFFIX, CORNER_ENTERED_TOPIC_SUFFIX,
@@ -94,6 +94,7 @@ pub fn command_class(command: &str) -> Option<CommandClass> {
         | "comp.display.blank"
         | "comp.region.select"
         | "comp.motion.run"
+        | "comp.panel.focus"
         | "comp.panel.hold"
         | "comp.panel.mode"
         | "comp.windows.snapshot"
@@ -149,7 +150,7 @@ pub fn read_only(command: &str) -> bool {
         )
 }
 
-/// The 27 commands the port answers directly (not a window or input
+/// The 28 commands the port answers directly (not a window or input
 /// family member).
 pub const DIRECT_COMMANDS: &[&str] = &[
     "comp.actions",
@@ -170,6 +171,7 @@ pub const DIRECT_COMMANDS: &[&str] = &[
     "comp.region.select",
     "comp.input.sequence",
     "comp.motion.run",
+    "comp.panel.focus",
     "comp.panel.hold",
     "comp.panel.mode",
     "comp.info",
@@ -181,8 +183,7 @@ pub const DIRECT_COMMANDS: &[&str] = &[
     "comp.workspaces.list",
 ];
 
-/// The 23 window-family commands (`{id, generation}`-addressed, plus the
-/// workspace switch, count and rename).
+/// Window, workspace and placement commands handled on the compositor thread.
 pub const WINDOW_COMMANDS: &[&str] = &[
     "comp.display.blank",
     "comp.windows.snapshot",
@@ -302,7 +303,7 @@ mod tests {
             counts,
             std::collections::BTreeMap::from([
                 ("read", 20),
-                ("window", 33),
+                ("window", 34),
                 ("input", 7),
                 ("capture", 4),
                 ("debug", 1)
@@ -312,12 +313,12 @@ mod tests {
     }
 
     #[test]
-    fn the_surface_is_65_commands_and_14_base_topics() {
-        assert_eq!(DIRECT_COMMANDS.len(), 27);
+    fn the_surface_is_66_commands_and_14_base_topics() {
+        assert_eq!(DIRECT_COMMANDS.len(), 28);
         assert_eq!(WINDOW_COMMANDS.len(), 32);
         assert_eq!(INPUT_COMMANDS.len(), 6);
         let commands = all_commands().collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(commands.len(), 65, "no command is in two families");
+        assert_eq!(commands.len(), 66, "no command is in two families");
         assert!(commands.iter().all(|command| command.starts_with("comp.")));
         assert!(
             READ_COMMANDS

@@ -78,3 +78,270 @@ $s.values["state.appearance.mode_override"]="dark"
 if $actions.theme_view($s).effective.mode!="dark" then raise("MODE","automatic session override wins over daylight") end
 $s.values={};$s.theme_effective={mode:"light"}
 if $actions.theme_view($s).effective.mode!="light" then raise("MODE","native mode is authoritative before the settings snapshot arrives") end
+
+$look=require("look.mix")
+$session=require("../../libraries/viu/mix/session.mix")
+$pages=require("pages.mix")
+fn mode_frame($s,$mode)
+  $model=$c.framed($s)
+  $rows=$model.browser.initial.sections[0].rows
+  $row=filter($rows,fn($r)=$r.id=="mode")[0]
+  if $row.value!=$mode or $session.session_appearance($model.theme_values,"prefs").mode!=$mode then
+    raise("MODE","The same model must select "..$mode.." and install its palette")
+  end
+  return $model.theme_refresh_key
+end
+$s=$pages.open_page($s,"appearance",nil)
+$s.values={"appearance.mode":"dark"};$s.look.catalog=$s.catalog
+$s.look=$look.observe($s.look,{incarnation:"inc",revision:"1",values:$s.values})
+$dark=mode_frame($s,"dark")
+$s.look=$look.edit($s.look,{mode:"light"})
+$preview=$s
+$s.look=$look.prepare($s.look,$s.binding,false)
+$pending=$s
+if $s.values["appearance.mode"]!="dark" then raise("MODE","Test must leave the settings readback behind the preview") end
+$light=mode_frame($s,"light")
+if deep_eq($dark,$light) then raise("MODE","The new model must invalidate the old palette") end
+$s.look=$look.finished($s.look,0,{})
+mode_frame($s,"light")
+$s.values={"appearance.mode":"light"}
+$s.look=$look.observe($s.look,{incarnation:"inc",revision:"2",values:$s.values})
+$light=mode_frame($s,"light")
+-- The generic settings write path projects the queued value into both too.
+$s.queue_changes={"appearance.mode":"dark"}
+if deep_eq($light,mode_frame($s,"dark")) then raise("MODE","A queued mode must invalidate the old palette") end
+$preview.queue_changes={"appearance.mode":"dark"}
+mode_frame($preview,"dark")
+$preview.inflight_changes=$preview.queue_changes
+$preview.queue_changes={"appearance.mode":"light"}
+mode_frame($preview,"light")
+$preview.queue_changes={}
+mode_frame($preview,"dark")
+for $failure in [{rc:10,answer:{status:"invalid",message:"refused"}},
+                 {rc:10,answer:{status:"conflict"}},
+                 {rc:20,answer:{message:"timeout"}}]
+  $failed=$pending
+  $failed.look=$look.finished($failed.look,$failure.rc,$failure.answer)
+  mode_frame($failed,"dark")
+  if $failure.rc==20 then
+    $failed.look=$look.prepare($failed.look,$failed.binding,false)
+    if $failed.look.job.command!="settings.status" then raise("MODE","Timeout must still recover the receipt") end
+    $failed.look=$look.finished($failed.look,0,{status:"unknown_operation"})
+    mode_frame($failed,"dark")
+    $failed.look=$look.observe($failed.look,{incarnation:"inc",revision:"1",values:$failed.values})
+    if $failed.look.sent!=nil then raise("MODE","Unconfirmed write must clear the sent mode") end
+    mode_frame($failed,"dark")
+  elif $failed.look.sent!=nil then raise("MODE","Refused write must clear the sent mode") end
+end
+$s.queue_changes={}
+$s.values["appearance.mode"]="dark"
+mode_frame($s,"dark")
+$unloaded=$c.initial("example")
+$unloaded.values["appearance.mode"]="dark"
+if $c.framed($unloaded).theme_values["appearance.mode"]!="dark" then raise("MODE","Use the snapshot before describe loads") end
+print("prefs appearance: mode selection and palette inputs share every model update")
+
+$wall_files=require("wallpaper-files.mix")
+$wall_gallery=require("gallery.mix")
+$wall_media=require("../../share/scenes/lib/wallpaper-media.mix")
+$reading=$c.initial("desktop")
+$reading.nav.page="wallpaper"
+$reading.wallpaper_refresh=true
+$reading.values={"appearance.mode":"dark","wallpaper.fit":"fill"}
+$request=$c.tick_read($reading)
+$read=$c.read_values($reading.values,{prefix:$request.prefix,read:{values:{"appearance.mode":"light","wallpaper.fit":"fit"}}})
+if $request.prefix!=nil or $read["appearance.mode"]!="light" then raise("PREFS_READ","A full tick read on Wallpaper must refresh appearance") end
+$reading.needs_read=false
+$request=$c.tick_read($reading)
+$read=$c.read_values($reading.values,{prefix:$request.prefix,read:{values:{"wallpaper.fit":"fit"}}})
+if $request.prefix!="wallpaper" or $read["appearance.mode"]!="dark" or $read["wallpaper.fit"]!="fit" then raise("PREFS_READ","The wallpaper tick must target wallpaper and preserve other settings") end
+$wall_tmp=trim(run_argv_must(["mktemp","-d"]))
+try
+  $personal=path_join($wall_tmp,"personal")
+  $bundle=path_join($wall_tmp,"bundle")
+  mkdir(path_join($bundle,"mixart"),{parents:true})
+  $welcome=path_join($bundle,"mixart/welcome-ailien.avif")
+  write_file($welcome,"welcome")
+  $first=path_join($wall_tmp,"A.jpg")
+  mkdir(path_join($wall_tmp,"other"))
+  $clash=path_join($wall_tmp,"other/A.jpg")
+  $duplicate=path_join($wall_tmp,"copy.jpg")
+  write_file($first,"first")
+  write_file($clash,"second")
+  write_file($duplicate,"first")
+  $saved=$wall_files.copy_items($personal,[$first,$clash,$duplicate])
+  if not deep_eq($saved,[path_join($personal,"A.jpg"),path_join($personal,"A-2.jpg"),path_join($personal,"A.jpg")]) then raise("COPY","Expected copy-on-add, suffix and hash dedupe") end
+  if read_file($saved[1])!="second" or read_file($clash)!="second" then raise("COPY","Copy changed bytes or source") end
+
+  $old_photo=path_join($bundle,"photos/nested/Photo.jpg")
+  $gone=path_join($bundle,"photos/etang-de-thau.jpg")
+  write_file(path_join($personal,basename($gone)),"different bytes")
+  $old_folder=dirname($old_photo)
+  $personal_photo=path_join($personal,"Photo.jpg")
+  write_file($personal_photo,"personal photo")
+  mkdir(dirname($old_photo),{parents:true})
+  write_file($old_photo,"bundle photo")
+  $missing=path_join($wall_tmp,"missing.jpg")
+  $old={"wallpaper.custom_images":[$first,$missing],"wallpaper.image":$first,"wallpaper.outputs.DP-1.image":$old_photo,"wallpaper.outputs.DP-2.image":$gone,"wallpaper.outputs.DP-3.image":nil,"wallpaper.slideshow.folder":$old_folder,"wallpaper.slideshow.enabled":true}
+  $adopted=$wall_files.adopt($personal,$bundle,$old)
+  $repointed=$adopted.changes["wallpaper.outputs.DP-1.image"]
+  if $adopted.changes["wallpaper.image"]!=$saved[0] or $repointed!=path_join($personal,"Photo-2.jpg") then raise("ADOPT","Nested bundle photos must use hash dedupe and suffix a basename clash") end
+  if has_key($adopted.changes,"wallpaper.outputs.DP-2.image") or contains($adopted.reset,"wallpaper.outputs.DP-2.image") or not deep_eq($adopted.unadopted,[$gone]) then raise("ADOPT","A different same-name personal file must leave the legacy reference unadopted") end
+  $colour=$wall_files.adopt($personal,$bundle,{"wallpaper.color":"#123456","wallpaper.slideshow.folder":$old_folder,"wallpaper.slideshow.enabled":true})
+  if has_key($colour.changes,"wallpaper.image") or $colour.changes["wallpaper.slideshow.enabled"]!=false then raise("ADOPT","Disabling a missing folder must preserve the explicit colour") end
+  if read_file($repointed)!="bundle photo" or read_file($personal_photo)!="personal photo" then raise("ADOPT","Adoption changed wallpaper bytes") end
+  if not deep_eq($adopted.reset,["wallpaper.custom_images","wallpaper.slideshow.folder"]) or $adopted.changes["wallpaper.slideshow.enabled"]!=false or not deep_eq($adopted.missing,[$missing]) then raise("ADOPT","Expected nested folder reset, deprecated key reset and missing file receipt") end
+  write_file($personal_photo,"bundle photo")
+  if $wall_files.adopt($personal,$bundle,{"wallpaper.image":$old_photo}).changes["wallpaper.image"]!=$personal_photo then raise("ADOPT","Same basename and hash must reuse the personal copy") end
+  write_file($personal_photo,"personal photo")
+  $before=sort(ls($personal))
+  $interrupted=$wall_files.adopt($personal,$bundle,$old)
+  if not deep_eq($adopted,$interrupted) or not deep_eq($before,sort(ls($personal))) then raise("ADOPT","A retry before apply must reuse the same copies") end
+  $updated=merge($old,$adopted.changes)
+  for $key in $adopted.reset $updated=delete($updated,$key) end
+  $updated=delete($updated,"wallpaper.outputs.DP-2.image")
+  $again=$wall_files.adopt($personal,$bundle,$updated)
+  if len(keys($again.changes))+len($again.reset)+len($again.missing)!=0 or not deep_eq($before,sort(ls($personal))) then raise("ADOPT","A committed adoption must be a no-op on the next run") end
+
+  $mp4=$wall_files.refusal(path_join($wall_tmp,"My clip.mp4"))
+  if not contains($mp4.hint.command,"My clip.mp4.av1.webm") or not starts_with($mp4.hint.still,"av frame ") then raise("MP4","Expected copyable conversion and frame hints") end
+  $tiff=$wall_files.refusal(path_join($wall_tmp,"My photo.tiff"))
+  if not contains($tiff.hint.command," -frames:v 1 ") or not contains($tiff.hint.command," && av convert ") then raise("TIFF","Expected a working path to av convert") end
+  $wall_state=$c.initial("desktop")
+  $wall_state.gallery.system=$bundle
+  $wall_state.gallery.personal=$personal
+  $wall_state.values=$old
+  if $wall_gallery.adopt_request($wall_state)==nil then raise("ADOPT","First entry requires an adoption request") end
+  $wall_state.values=$updated
+  if $wall_gallery.adopt_request($wall_state)!=nil then raise("ADOPT","Re-entry would start another settings operation") end
+  $wall_state.values={}
+  $view=$wall_gallery.view($wall_state)
+  if $view.groups[0].label!="MixViu" or $view.groups[1].label!="Yours" or $view.default!=$welcome then raise("GALLERY","Expected bundled and personal groups and welcome default") end
+  $webm=path_join($personal,"clip.webm")
+  $plan=$wall_gallery.action($wall_state,"slide",{path:$webm,checked:true})
+  if not deep_eq($plan.changes["wallpaper.slideshow.images"],[$webm]) or not $wall_media.supported($webm) then raise("SLIDES","Expected a selectable WebM") end
+  $wall_state.nav.page="wallpaper"
+  $wall_state.gallery.category={kind:"personal"}
+  $wall_state.gallery.results[$personal]={images:[$webm,$saved[0]]}
+  $pages=require("pages.mix")
+  $browser=$pages.browser($wall_state)
+  viu_widget_admit({id:"browser",kind:"settings-browser",label:"",initial:$browser},nil,"edit",{row:"gallery.video",value:$webm})
+  $wall_state.nav.drawer="gallery.slides"
+  $browser=$pages.browser($wall_state)
+  $row=$pages.wallpaper_slide_rows($wall_state)[0].id
+  viu_widget_admit({id:"browser",kind:"settings-browser",label:"",initial:$browser},nil,"edit",{row:$row,value:true})
+  $wall_state.gallery.results[$personal].images=[$saved[0],$webm]
+  if $pages.wallpaper_slide_edit($wall_state,$row).path!=$webm then raise("SLIDES","Reordering changed the path of a rendered row") end
+  $wall_state.gallery.results[$personal].images=[$saved[0]]
+  if $pages.wallpaper_slide_edit($wall_state,$row)!=nil then raise("SLIDES","A missing row must be a no-op") end
+
+  $wall_state.values={"wallpaper.slideshow.images":[$webm],"wallpaper.slideshow.source":"items","wallpaper.slideshow.enabled":true}
+  $changes=$wall_gallery.action($wall_state,"folder_slides",nil).changes
+  if has_key($changes,"wallpaper.slideshow.images") or $changes["wallpaper.slideshow.source"]!="folder" then raise("SLIDES","Playing the folder must keep the list") end
+  $wall_state.values=merge($wall_state.values,$changes)
+  $changes=$wall_gallery.action($wall_state,"item_slides",nil).changes
+  if has_key($changes,"wallpaper.slideshow.folder") or $changes["wallpaper.slideshow.source"]!="items" then raise("SLIDES","Playing the list must keep the folder") end
+
+  $wall_state.values=merge($wall_state.values,$changes)
+  $wall_state.inflight_changes={"wallpaper.image":$webm,"wallpaper.outputs.DP-1.image":$webm,"wallpaper.outputs.DP-2.image":$webm}
+  $wall_state.queue_changes={"wallpaper.outputs.DP-2.image":$saved[0],"wallpaper.outputs.DP-3.image":$webm,"wallpaper.slideshow.images":[$saved[0],$webm]}
+  $removed=$wall_gallery.removed($wall_state,$webm)
+  $expected={"wallpaper.image":nil,"wallpaper.outputs.DP-1.image":nil,"wallpaper.outputs.DP-3.image":nil,"wallpaper.slideshow.images":[$saved[0]]}
+  if not deep_eq($removed,$expected) then raise("REMOVE","Removal must repair effective pending values without overwriting a newer selection") end
+  $wall_state.inflight_changes["wallpaper.slideshow.images"]=[$webm]
+  $wall_state.queue_changes={}
+  $removed=$wall_gallery.removed($wall_state,$webm)
+  if $removed["wallpaper.slideshow.enabled"]!=false or not deep_eq($removed["wallpaper.slideshow.images"],[]) then raise("REMOVE","An emptied active item list must disable playback even with a stored folder") end
+
+  for $key in ["wallpaper.slideshow.images","wallpaper.custom_images"]
+    $hint=nil
+    try $wall_files.check_setting($key,[$webm,path_join($wall_tmp,"My clip.mp4")])
+    catch $message,$error $hint=$error.details.hint end
+    if $hint==nil or not contains($hint.command,"My clip.mp4") then raise("MP4","List validation must identify the file and give a command") end
+  end
+  $worker=require("wallpaper-operation.mix")
+  $unmatched=$worker.perform({op:"adopt",personal:$personal,system:$bundle,values:{"wallpaper.image":$gone}})
+  $wall_state.gallery.last_operation=$wall_gallery.outcome({op:"adopt",token:"unmatched"},$unmatched)
+  $receipt=$c.info($wall_state).gallery.last_operation.result
+  if $unmatched.rc!=0 or $receipt.changed or not deep_eq($receipt.unadopted,[$gone]) or not contains($receipt.note,"SHA-256") then raise("ADOPT","prefs.info must report a legacy reference with no matching digest") end
+  $effect={token:"copy-operation",op:"add"}
+  $completion=$worker.perform({op:"add",personal:$personal,paths:[$missing]})
+  $wall_state.gallery.last_operation=$wall_gallery.outcome($effect,$completion)
+  $status=$c.info($wall_state).gallery.last_operation
+  if $status.token!=$effect.token or $status.rc==0 or not contains($status.result.message,$missing) then raise("COPY","A failed copy must be readable by operation token in prefs.info") end
+
+  $scan=require("../../share/scenes/lib/wallpaper-scan.mix")
+  $inside=path_join($personal,"inside.jpg")
+  $outside=path_join($personal,"outside.jpg")
+  symlink($saved[0],$inside);symlink($first,$outside)
+  $canonical=viu_files("canonical",{path:$personal})
+  if not $scan.contained_file($inside,viu_files("stat",{path:$inside,follow:false}),$canonical) or $scan.contained_file($outside,viu_files("stat",{path:$outside,follow:false}),$canonical) then raise("SCAN","Only symlink targets inside the canonical root are accepted") end
+
+  $lock=path_join($personal,".mixviu-wallpapers.lock")
+  remove($lock);mkdir($lock)
+  $refused=false
+  try $wall_files.remove_item($personal,$saved[1]) catch $message $refused=true end
+  if not $refused or not exists($saved[1]) then raise("REMOVE","Removal must acquire the same lock as copy") end
+  remove_dir($lock)
+  $interrupted_remove=path_join($personal,".removed-wallpaper-"..uuid())
+  write_file($interrupted_remove,"interrupted removal")
+  $wall_files.copy_items($personal,[$first])
+  if exists($interrupted_remove) then raise("REMOVE","The next locked copy must clean up an interrupted removal") end
+  write_file($interrupted_remove,"interrupted removal")
+  $wall_files.remove_item($personal,$saved[1])
+  if exists($saved[1]) or exists($interrupted_remove) or not is_file($clash) then raise("REMOVE","Removal must delete the personal copy and clean up an interrupted removal") end
+
+  $folder=path_join($wall_tmp,"slides")
+  mkdir(path_join($folder,"a/b/c"),{parents:true})
+  $nested=path_join($folder,"a/b/nested.JPG")
+  write_file($nested,"fixture")
+  for $leaf in ["a/b/c/too-deep.jpg","a/b/.hidden.jpg","a/b/excluded.gif","a/b/excluded.svg"]
+    write_file(path_join($folder,$leaf),"fixture")
+  end
+  write_file(path_join($folder,"notes.txt"),"")
+  $entries=viu_files("entries",{path:$folder,limit:10,directory_type:true}).entries
+  if not any($entries,fn($entry)=$entry.name=="a" and $entry.is_dir==true) or not any($entries,fn($entry)=$entry.name=="notes.txt" and $entry.is_dir==false) then raise("SCAN","Listing must distinguish directories from non-media files") end
+  for $i=1 to 4097 write_file(path_join($folder,to_string($i)..".txt"),"") end
+  $gallery_items=$scan.scan_folder($folder).images
+  if not deep_eq($gallery_items,[$nested]) or not deep_eq($scan.slideshow_items($folder),$gallery_items) then raise("SCAN","Slideshow and gallery must share depth and media filters, and count only wallpaper candidates") end
+  $many_folders=path_join($wall_tmp,"many-folders")
+  mkdir($many_folders)
+  write_file(path_join($many_folders,"wallpaper.jpg"),"fixture")
+  for $i=1 to 128 mkdir(path_join($many_folders,to_string($i))) end
+  for $case in [{folder:$folder,limit:4097,reason:"4097-entry"},{folder:$many_folders,limit:100000,reason:"128-folder"}]
+    $result=$scan.scan_folder($case.folder,false,$case.limit)
+    $refusal=nil
+    try $scan.slideshow_items($case.folder,$case.limit) catch $message $refusal=$message end
+    $wall_state.gallery.category={kind:"folder",folder:$case.folder}
+    $wall_state.gallery.results[$case.folder]=$result
+    $chooser=$pages.browser($wall_state).sections[2].rows[0]
+    if not $result.truncated or len($result.images)!=0 or not contains($result.error,$case.folder) or not contains($result.error,$case.reason) or $refusal!=$result.error or $chooser.empty_label!=$result.error then
+      raise("SCAN","Gallery and slideshow must refuse an incomplete scan with the same folder and limit: "..json_encode({result:$result,refusal:$refusal}))
+    end
+  end
+  $unreadable=path_join($wall_tmp,"unreadable")
+  $refusal=nil
+  try $scan.slideshow_items($unreadable) catch $message $refusal=$message end
+  if not contains($refusal ?? "",$unreadable) or not contains($refusal,"No such file") or contains($refusal,"adopt") then raise("SCAN","A missing folder must report its path and reason without adoption advice") end
+finally
+  remove_dir($wall_tmp)
+end
+print("prefs: personal wallpaper copies, adoption retries, groups and MP4 hints pass")
+
+-- The tick rests only when none of its jobs is waiting.
+$calm=$c.initial("desktop")
+$calm.connected=true;$calm.subscribed=true;$calm.release_started=true;$calm.catalogue_started=true;$calm.needs_read=false
+if not $c.rests($calm) then raise("REST","A settled Prefs has nothing to wait for") end
+if $c.rests($c.initial("desktop")) then raise("REST","The first tick has its start-up work to do") end
+for each $why in [{connected:false},{subscribed:false},{release_started:false},{catalogue_started:false},{needs_read:true},{wallpaper_refresh:true},{queue_changes:{"appearance.mode":"dark"}},{sound_due:1},{sound_line_until:1},{panel_refresh_at:1}]
+  if $c.rests(merge($calm,$why)) then raise("REST","The tick must go on for "..json_encode($why)) end
+end
+$calm.nav.page="email"
+if $c.rests($calm) then raise("REST","The Email page has not asked for its accounts") end
+$calm.email.queried=true
+if not $c.rests($calm) then raise("REST","The Email page has asked") end
+$calm.nav.page="appearance";$calm.gallery.adopt_pending=true
+if not $c.rests($calm) then raise("REST","Another page does not wait for the wallpaper folder") end
+$calm.nav.page="wallpaper"
+if $c.rests($calm) then raise("REST","The Wallpaper page waits to adopt its folder") end
+print("prefs: the tick rests when nothing is waiting")

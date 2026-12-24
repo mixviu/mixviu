@@ -5,6 +5,7 @@
 mod corner_tests;
 mod mode;
 mod order;
+mod readback;
 mod snapshot;
 #[cfg(test)]
 mod tip_placement_tests;
@@ -20,7 +21,7 @@ use crate::{
 use edges::{PanelConfig, PanelInput, PanelMode, PanelStateMachine, PanelWake};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -31,6 +32,7 @@ use toolkit::layer::{
 
 type Shared = Arc<Mutex<State>>;
 type Key = (String, String);
+const TOPBAR_SCENE: &str = "topbar";
 fn supports_window_previews(info: &Value) -> bool {
     info["capture_window_max"]["width"]
         .as_u64()
@@ -68,6 +70,7 @@ mod sizing_tests {
                 views: BTreeMap::new(),
                 last: BTreeMap::new(),
                 cold: false,
+                surface_origins: BTreeMap::new(),
                 cold_frame: false,
             };
             let info = SurfaceInfo {
@@ -143,6 +146,7 @@ mod sizing_tests {
             views: BTreeMap::new(),
             last: BTreeMap::new(),
             cold: false,
+            surface_origins: BTreeMap::new(),
             cold_frame: false,
         };
         let info = SurfaceInfo {
@@ -195,6 +199,8 @@ struct PanelFit {
 }
 
 struct State {
+    bus_connected: Option<bool>,
+    bus_outage_warned: bool,
     window_menu: Option<Arc<window_menu::Popup>>,
     window_menu_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     panel_seats: BTreeMap<Key, String>,
@@ -213,6 +219,7 @@ struct State {
     panels: BTreeMap<Key, PanelStateMachine>,
     panel_fits: BTreeMap<Key, PanelFit>,
     contexts: BTreeMap<Key, egui::Context>,
+    layouts: readback::Layouts,
     wakes: Vec<Arc<dyn Fn() + Send + Sync>>,
     started: Instant,
     look: Option<Arc<appearance::Look>>,
@@ -226,6 +233,12 @@ struct State {
     preferences: crate::preferences::Preferences,
     selected: BTreeMap<Key, String>,
     holds: BTreeMap<Key, PanelHold>,
+    closing_notes: BTreeSet<String>,
+    notes_reveals: BTreeMap<String, toast::NotesReveal>,
+    visible_toast_cards: BTreeSet<String>,
+    /// Target, mapping and thickness of the right panel, per output, as last
+    /// presented: a toast beside it follows the panel.
+    right_motion: BTreeMap<String, (f32, bool, f32)>,
     errors: BTreeMap<String, String>,
     bus_wake: Arc<tokio::sync::Notify>,
 }
@@ -238,6 +251,12 @@ struct PanelHold {
 impl State {
     fn panel_anchor(&self, output: &str, edge: &str) -> Option<(f64, f64)> {
         self.holds.get(&(output.into(), edge.into()))?.anchor
+    }
+
+    fn held_scene(&self, output: &str, edge: &str, hold: &PanelHold) -> Option<String> {
+        let page = hold.page.as_ref()?;
+        let (name, content) = self.content(output, edge)?;
+        (mount::page_id(&content.tree) == *page).then_some(name)
     }
 
     fn output_geometry(&self, output: &str) -> Option<edges::LogicalSize> {
@@ -264,6 +283,8 @@ impl State {
     fn new() -> Self {
         use settings::view::View;
         Self {
+            bus_connected: None,
+            bus_outage_warned: false,
             window_menu: None,
             window_menu_wake: None,
             panel_seats: BTreeMap::new(),
@@ -285,6 +306,7 @@ impl State {
             panels: BTreeMap::new(),
             panel_fits: BTreeMap::new(),
             contexts: BTreeMap::new(),
+            layouts: Default::default(),
             wakes: Vec::new(),
             started: Instant::now(),
             look: None,
@@ -297,6 +319,10 @@ impl State {
             tips: BTreeMap::new(),
             selected: BTreeMap::new(),
             holds: BTreeMap::new(),
+            closing_notes: BTreeSet::new(),
+            notes_reveals: BTreeMap::new(),
+            visible_toast_cards: BTreeSet::new(),
+            right_motion: BTreeMap::new(),
             errors: BTreeMap::new(),
             bus_wake: Arc::new(tokio::sync::Notify::new()),
             preferences: crate::preferences::Preferences::prepare(&settings::view::Panels::of(
@@ -306,11 +332,45 @@ impl State {
         }
     }
     fn wake(&self) {
+        if self.window_menu.is_some() {
+            self.wake_window_menu();
+        }
         for wake in &self.wakes {
             wake();
         }
         for ctx in self.contexts.values() {
             ctx.request_repaint();
+        }
+    }
+    fn set_bus_connected(&mut self, connected: bool) {
+        if self.bus_connected != Some(connected) {
+            self.bus_connected = Some(connected);
+            self.bus_outage_warned = false;
+            self.wake();
+        }
+    }
+
+    fn project_bus_outage(&mut self, name: &str, content: &mut Arc<Content>) {
+        let Some(down) = content.tree.model.get("bus_activity_down") else {
+            return;
+        };
+        let entry = self.store.scene(name).expect("selected panel scene");
+        // Keep the loader's last activity model ready for reconnect.
+        let diagnostics = match scene::bindings::reevaluate(
+            &content.tree,
+            &entry.bindings,
+            "model.bus_activity",
+            down,
+        ) {
+            Ok(result) => {
+                Arc::make_mut(content).tree = result.tree;
+                result.diagnostics
+            }
+            Err(diagnostics) => diagnostics,
+        };
+        if !diagnostics.is_empty() && !self.bus_outage_warned {
+            eprintln!("viu: {name} Bus outage model diagnostics: {diagnostics:?}");
+            self.bus_outage_warned = true;
         }
     }
     fn panel(&mut self, output: &str, edge: &str) -> &mut PanelStateMachine {
@@ -387,39 +447,60 @@ impl State {
             self.input(&output, &edge, PanelInput::Hold(false));
         }
     }
-    fn fit_panel(&mut self, output: &str, edge: &str, scene: Option<String>, minimum: f32) {
-        let key = (output.into(), edge.into());
+    fn panel_fit(&self, output: &str, edge: &str, scene: Option<String>, minimum: f32) -> PanelFit {
         let preference = shell_edge(edge)
             .and_then(|e| self.preferences.record(e))
             .map(|r| r.preference);
         let requested = Self::requested_thickness(preference, edge, self.output_geometry(output));
-        let has_scene = scene.is_some();
-        let fit = PanelFit {
+        PanelFit {
             scene,
             requested,
             minimum,
-        };
+        }
+    }
+
+    fn fitted_thickness(&self, output: &str, edge: &str, fit: &PanelFit) -> f32 {
+        let key = (output.into(), edge.into());
+        if self.panel_fits.get(&key) == Some(fit)
+            && let Some(panel) = self.panels.get(&key)
+        {
+            return panel.snapshot().thickness_px.max(fit.minimum);
+        }
+        fit.requested.max(fit.minimum)
+    }
+
+    fn fit_panel(&mut self, output: &str, edge: &str, scene: Option<String>, minimum: f32) {
+        let key = (output.into(), edge.into());
+        let has_scene = scene.is_some();
+        let fit = self.panel_fit(output, edge, scene, minimum);
         // Keep live resizes across frames with the same sizing inputs.
         let changed = self
             .panel_fits
             .get(&key)
             .map_or(has_scene, |previous| previous != &fit);
+        let thickness = self.fitted_thickness(output, edge, &fit);
         self.panel_fits.insert(key, fit);
         let model = self.panel(output, edge);
-        if changed {
-            let _ = model.restore_thickness(requested.max(minimum));
-        } else if model.snapshot().thickness_px < minimum {
-            let _ = model.restore_thickness(minimum);
+        if changed || model.snapshot().thickness_px < minimum {
+            let _ = model.restore_thickness(thickness);
         }
     }
     fn input(&mut self, output: &str, edge: &str, input: PanelInput) {
         self.input_at(output, edge, input, None);
     }
     fn input_at(&mut self, output: &str, edge: &str, input: PanelInput, revision: Option<&Value>) {
-        let before = self.panel(output, edge).snapshot().mode;
+        let before = self.panel(output, edge).snapshot();
         let now = self.started.elapsed();
         let _ = self.panel(output, edge).apply(now, input);
-        let after = self.panel(output, edge).snapshot().mode;
+        let after = self.panel(output, edge).snapshot();
+        if edge == "right"
+            && before.target_fraction == 0.0
+            && after.target_fraction > 0.0
+            && self.notes_selected(output)
+        {
+            toast::begin_handover(self, output);
+        }
+        let (before, after) = (before.mode, after.mode);
         if before != after {
             self.panel_seats
                 .insert((output.into(), edge.into()), "human".into());
@@ -472,6 +553,129 @@ impl State {
             .min_by_key(|(accepted, name, _)| (*accepted, name.to_string()))
             .map(|(_, name, content)| (name, content))
     }
+
+    fn bar_inset(&self, output: &str, edge: edges::Edge, respect_reservation: bool) -> i32 {
+        let name = edge.as_str();
+        let Some(panel) = self.panels.get(&(output.into(), name.into())) else {
+            return 0;
+        };
+        let snap = panel.snapshot();
+        if !snap.mapped
+            || self.effective_page(output, name).is_none()
+            || (respect_reservation && self.bar_reservation(output, edge) > 0.0)
+        {
+            return 0;
+        }
+        let gap = self
+            .preferences
+            .record(edge)
+            .map_or(0, |r| r.preference.gap().min(i32::MAX as u32) as i32);
+        // Keep popups clear of the full bar while it opens or closes.
+        (snap.thickness_px as i32).saturating_add(gap)
+    }
+
+    /// The compositor adds this inset before applying a side panel's margin.
+    fn bar_reservation(&self, output: &str, edge: edges::Edge) -> f32 {
+        let name = edge.as_str();
+        let Some(panel) = self.panels.get(&(output.into(), name.into())) else {
+            return 0.0;
+        };
+        let gap = self
+            .preferences
+            .record(edge)
+            .map_or(0, |r| r.preference.gap());
+        let active = self.effective_page(output, name).is_some();
+        edges::panel_layout(edge, &panel.snapshot(), gap, active).reserved_px
+    }
+
+    fn panel_layout(
+        &self,
+        output: &str,
+        edge: edges::Edge,
+        snap: &edges::PanelSnapshot,
+        active: bool,
+    ) -> edges::PanelLayout {
+        self.panel_layout_for(
+            output,
+            edge,
+            snap,
+            active,
+            edge == edges::Edge::Right && self.notes_selected(output),
+        )
+    }
+
+    fn panel_layout_for(
+        &self,
+        output: &str,
+        edge: edges::Edge,
+        snap: &edges::PanelSnapshot,
+        active: bool,
+        notes: bool,
+    ) -> edges::PanelLayout {
+        let gap = self
+            .preferences
+            .record(edge)
+            .map_or(0, |r| r.preference.gap());
+        let mut geometry = *snap;
+        if notes {
+            // Keep the notification card at its destination during the fade.
+            geometry.visible_fraction = 1.0;
+        }
+        let mut layout = edges::panel_layout(edge, &geometry, gap, active);
+        if matches!(edge, edges::Edge::Left | edges::Edge::Right) {
+            // Every side page starts under the top bar (and ends above the
+            // bottom one), so switching pages never moves the frame. A
+            // reserving bar's inset already comes from the compositor,
+            // outside these margins; this clears bars over the usable area.
+            self.clear_overlay_bars(output, &mut layout.margin);
+        }
+        layout
+    }
+
+    fn clear_overlay_bars(&self, output: &str, margin: &mut (i32, i32, i32, i32)) {
+        margin.0 = margin
+            .0
+            .saturating_add(self.bar_inset(output, edges::Edge::Top, true));
+        margin.2 = margin
+            .2
+            .saturating_add(self.bar_inset(output, edges::Edge::Bottom, true));
+    }
+
+    fn notes_selected(&self, output: &str) -> bool {
+        self.effective_page(output, "right").as_deref() == Some("scene-notes")
+    }
+
+    fn notes_motion(&self, output: &str) -> Option<edges::PanelSnapshot> {
+        if !self.notes_selected(output) {
+            return None;
+        }
+        let snap = self
+            .panels
+            .get(&(output.into(), "right".into()))?
+            .snapshot();
+        snap.mapped.then_some(snap)
+    }
+
+    fn panel_tip_origin(&self, output: &str, name: &str, size: (f32, f32)) -> egui::Vec2 {
+        if let Some((x, y)) = self.panel_anchor(output, name) {
+            return egui::vec2(x.round() as f32, y.round() as f32);
+        }
+        let edge = shell_edge(name).expect("panel edge");
+        let Some(panel) = self.panels.get(&(output.into(), name.into())) else {
+            return egui::Vec2::ZERO;
+        };
+        let snap = panel.snapshot();
+        let (top, right, bottom, left) = self.panel_layout(output, edge, &snap, true).margin;
+        let side_top = || top as f32 + self.bar_reservation(output, edges::Edge::Top);
+        match edge {
+            edges::Edge::Top => egui::vec2(left as f32, top as f32),
+            edges::Edge::Bottom => {
+                egui::vec2(left as f32, size.1 - snap.thickness_px - bottom as f32)
+            }
+            edges::Edge::Left => egui::vec2(left as f32, side_top()),
+            edges::Edge::Right => egui::vec2(size.0 - snap.thickness_px - right as f32, side_top()),
+        }
+    }
 }
 enum Outgoing {
     #[cfg(test)]
@@ -486,11 +690,273 @@ struct Program {
     edge: String,
     state: Shared,
     send: tokio::sync::mpsc::UnboundedSender<Outgoing>,
-    views: BTreeMap<String, (String, SceneUi, u64)>,
+    views: BTreeMap<String, (String, SceneUi, u64, bool)>,
     last: BTreeMap<String, (String, u64)>,
+    surface_origins: BTreeMap<String, egui::Vec2>,
     cold: bool,
     cold_frame: bool,
 }
+
+#[cfg(test)]
+mod notes_handover_tests {
+    use super::*;
+
+    fn right_panel() -> Program {
+        let mut state = State::new();
+        state.outputs = json!({"o_test":{"name":"test","width":1280,"height":864}});
+        toast::tests::load_handover(&mut state, json!("7"));
+        let (send, _) = tokio::sync::mpsc::unbounded_channel();
+        Program {
+            edge: "right".into(),
+            state: Arc::new(Mutex::new(state)),
+            send,
+            views: BTreeMap::new(),
+            last: BTreeMap::new(),
+            cold: false,
+            surface_origins: BTreeMap::new(),
+            cold_frame: false,
+        }
+    }
+
+    fn hold_notes(state: &mut State, held: bool) {
+        let command = bus::IncomingCommand {
+            generation: 0,
+            from: "loader".into(),
+            command: "shell.panel.hold".into(),
+            id: None,
+            args: json!({}),
+            body: "{}".into(),
+            headers: BTreeMap::new(),
+        };
+        let (rc, reply) = dispatch_inner(
+            state,
+            "shell",
+            &command,
+            &json!({"output":"o_test","edge":"right","owner":"loader","held":held,"page":"scene-notes"}),
+        );
+        assert_eq!(rc, 0, "{reply}");
+    }
+
+    #[tokio::test]
+    async fn edge_layout_uses_the_presented_panel_origin() {
+        let mut panel = right_panel();
+        {
+            let mut state = panel.state.lock().unwrap();
+            state
+                .store
+                .set_toast_visible("toast", false, "o_test", None)
+                .unwrap();
+            hold_notes(&mut state, true);
+        }
+        let ctx = egui::Context::default();
+        panel.setup(&ctx);
+        let info = SurfaceInfo {
+            output: Some("test".into()),
+            width: 380,
+            height: 864,
+            scale: 2.0,
+        };
+        let presentation = panel.presentation(&ctx, &info);
+        assert!(presentation.visible);
+        let (_, right, _, _) = presentation.margin.unwrap();
+        let draw = |panel: &mut Program| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(info.width as f32, info.height as f32),
+                    )),
+                    ..Default::default()
+                },
+                |ui| panel.show(ui, &info),
+            )
+            .drop_without_applying_deltas();
+        };
+        draw(&mut panel);
+        panel.presented(&info);
+        // The frame should still be captured without the legacy menu temporary.
+        ctx.data_mut(|data| {
+            data.remove::<egui::Vec2>(egui::Id::unique("viu.panel-menu-origin"));
+        });
+        let state = panel.state.clone();
+        let pending = tokio::spawn(async move {
+            readback::query(&state, &json!({"scene":"notes","output":"o_test"})).await
+        });
+        tokio::task::yield_now().await;
+        draw(&mut panel);
+        assert!(!pending.is_finished());
+        panel.presented(&info);
+        let (rc, reply) = pending.await.unwrap();
+        assert_eq!(rc, 0, "{reply}");
+        assert_eq!(reply["page"], "scene-notes");
+        assert_eq!(reply["surface"]["x"], 1280.0 - 380.0 - f64::from(right));
+        assert_eq!(reply["surface"]["width"], 380.0);
+        assert_eq!(reply["scale"], 2.0);
+    }
+
+    #[test]
+    fn handover_panel_takes_input_during_an_unpaired_open() {
+        let mut panel = right_panel();
+        {
+            let mut state = panel.state.lock().unwrap();
+            state
+                .store
+                .set_toast_visible("toast", false, "o_test", None)
+                .unwrap();
+            hold_notes(&mut state, true);
+        }
+        let info = SurfaceInfo {
+            output: Some("test".into()),
+            width: 380,
+            height: 864,
+            scale: 1.0,
+        };
+        let presentation = panel.presentation(&egui::Context::default(), &info);
+        assert!(presentation.visible);
+        assert!(
+            !presentation.input_passthrough,
+            "Notes owns input while opening without a toast"
+        );
+    }
+
+    #[test]
+    fn handover_panel_tracks_input_while_the_toast_is_visible() {
+        let mut panel = right_panel();
+        let mut toast = toast::tests::paired_toast(panel.state.clone());
+        let panel_ctx = egui::Context::default();
+        let toast_ctx = egui::Context::default();
+        let info = SurfaceInfo {
+            output: Some("test".into()),
+            width: 380,
+            height: 864,
+            scale: 1.0,
+        };
+        {
+            let mut state = panel.state.lock().unwrap();
+            toast::tests::load_handover(&mut state, json!("6"));
+            assert!(state.visible_toast_cards.is_empty());
+        }
+        assert!(toast.presentation(&toast_ctx, &info).visible);
+        hold_notes(&mut panel.state.lock().unwrap(), true);
+        let presentation = panel.presentation(&panel_ctx, &info);
+        assert!(presentation.visible);
+        assert!(
+            presentation.input_passthrough,
+            "the waiting panel passes input through while the toast owns it"
+        );
+
+        let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let wake_count = wakes.clone();
+        panel.set_waker(Arc::new(move || {
+            wake_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }));
+        panel
+            .state
+            .lock()
+            .unwrap()
+            .store
+            .set_toast_visible("toast", false, "o_test", None)
+            .unwrap();
+        toast.presentation(&toast_ctx, &info);
+        assert!(
+            !panel.presentation(&panel_ctx, &info).input_passthrough,
+            "the waiting panel takes input as soon as the toast card drops"
+        );
+        assert!(wakes.load(std::sync::atomic::Ordering::Relaxed) > 0);
+    }
+
+    #[test]
+    fn a_panel_that_moves_on_its_own_timer_wakes_the_toast() {
+        let mut panel = right_panel();
+        let mut toast = toast::tests::paired_toast(panel.state.clone());
+        let ctx = egui::Context::default();
+        let info = SurfaceInfo {
+            output: Some("test".into()),
+            width: 380,
+            height: 864,
+            scale: 1.0,
+        };
+        {
+            let mut state = panel.state.lock().unwrap();
+            toast::tests::load_handover(&mut state, json!("7"));
+            toast::tests::open_volume(&mut state, Duration::from_secs(1));
+        }
+        assert!(panel.presentation(&ctx, &info).visible);
+        let beside = toast.presentation(&ctx, &info).margin.unwrap().1;
+        let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = wakes.clone();
+        panel.set_waker(Arc::new(move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }));
+        let woken = || wakes.load(std::sync::atomic::Ordering::Relaxed);
+        panel.presentation(&ctx, &info);
+        assert_eq!(woken(), 0, "a panel at rest wakes nobody");
+        {
+            // Straight to the model, as a timer does: State::input would wake.
+            let mut state = panel.state.lock().unwrap();
+            let now = state.started.elapsed();
+            let model = state.panel("test", "right");
+            model.apply(now, PanelInput::Hold(false)).unwrap();
+            assert_eq!(model.snapshot().target_fraction, 0.0);
+        }
+        panel.presentation(&ctx, &info);
+        assert!(woken() > 0, "the toast is told that the panel moves");
+        toast::tests::advance(&mut panel.state.lock().unwrap(), Duration::from_millis(100));
+        assert!(toast.presentation(&ctx, &info).margin.unwrap().1 < beside);
+    }
+
+    #[test]
+    fn handover_close_then_reopen_starts_a_fresh_reveal() {
+        let panel = right_panel();
+        let mut state = panel.state.lock().unwrap();
+        hold_notes(&mut state, true);
+        // Advance without sleeping, then hold a new question over the closing page.
+        let at = state.started.elapsed() + Duration::from_millis(250);
+        state.started = Instant::now() - at;
+        state.panel("test", "right").tick(at).unwrap();
+        state.notes_reveals.remove("test");
+        hold_notes(&mut state, false);
+        assert!(state.closing_notes.contains("test"));
+        assert!(state.notes_selected("test"));
+        let closing = state.notes_motion("test").unwrap();
+        assert_eq!(closing.target_fraction, 0.0);
+        assert!(closing.visible_fraction > 0.0);
+        toast::tests::show_question(&mut state, 8);
+        hold_notes(&mut state, true);
+        let opening = state.notes_motion("test").unwrap();
+        assert_eq!(opening.target_fraction, 1.0);
+        assert_eq!(toast::notes_fraction(&state, "test", &opening), 0.0);
+    }
+
+    #[test]
+    fn handover_panel_release_prunes_output_state() {
+        let mut panel = right_panel();
+        {
+            let mut state = panel.state.lock().unwrap();
+            hold_notes(&mut state, true);
+            assert!(state.notes_reveals.contains_key("test"));
+            hold_notes(&mut state, false);
+            assert!(state.closing_notes.contains("test"));
+        }
+        let info = SurfaceInfo {
+            output: Some("test".into()),
+            width: 380,
+            height: 864,
+            scale: 1.0,
+        };
+        panel.removed(&egui::Context::default(), &info);
+        let state = panel.state.lock().unwrap();
+        assert!(
+            !state.closing_notes.contains("test"),
+            "output release drops the close pin"
+        );
+        assert!(
+            !state.notes_reveals.contains_key("test"),
+            "output release drops the reveal"
+        );
+    }
+}
+
 impl LayerProgram for Program {
     fn set_waker(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
         self.state.lock().unwrap().wakes.push(wake);
@@ -508,7 +974,8 @@ impl LayerProgram for Program {
         let output = info.output.as_deref().unwrap_or("default");
         let mut state = self.state.lock().unwrap();
         let key = (output.into(), self.edge.clone());
-        if let std::collections::btree_map::Entry::Vacant(entry) = state.contexts.entry(key) {
+        if let std::collections::btree_map::Entry::Vacant(entry) = state.contexts.entry(key.clone())
+        {
             entry.insert(ctx.clone());
             let _ = self
                 .send
@@ -560,22 +1027,55 @@ impl LayerProgram for Program {
                 .as_f64()
             })
             .unwrap_or(0.0) as f32;
+        let edge = shell_edge(&self.edge).expect("panel edge");
+        let side = matches!(edge, edges::Edge::Left | edges::Edge::Right);
+        let before_inset = if side {
+            0
+        } else {
+            state.bar_inset(output, edge, false)
+        };
         let now = state.started.elapsed();
-        state.fit_panel(output, &self.edge, content.map(|(name, _)| name), minimum);
+        state.fit_panel(
+            output,
+            &self.edge,
+            content.as_ref().map(|(name, _)| name.clone()),
+            minimum,
+        );
         let model = state.panel(output, &self.edge);
         let before = model.snapshot().mode;
         let _ = model.tick(now);
         let snap = model.snapshot();
-        let mode_changed = before != snap.mode;
         if model.wake() == PanelWake::Animate {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
-        let edge = shell_edge(&self.edge).expect("panel edge");
-        let gap = state
-            .preferences
-            .record(edge)
-            .map_or(0, |r| r.preference.gap());
-        let layout = edges::panel_layout(edge, &snap, gap, has_content);
+        if edge == edges::Edge::Right {
+            // A hide delay ends on a timer of this surface, so nothing else
+            // tells the toast that the panel has started to move.
+            let motion = (snap.target_fraction, snap.mapped, snap.thickness_px);
+            if state.right_motion.insert(output.into(), motion) != Some(motion)
+                && state.store.toast_seat().is_some()
+            {
+                state.wake();
+            }
+        }
+        state.layouts.visibility(
+            &key,
+            content
+                .as_ref()
+                .filter(|_| snap.mapped)
+                .map(|(name, _)| name.as_str()),
+        );
+        let mode_changed = before != snap.mode;
+        if edge == edges::Edge::Right && (!snap.mapped || snap.target_fraction > 0.0) {
+            state.closing_notes.remove(output);
+        }
+        if edge == edges::Edge::Right {
+            toast::advance_handover(&mut state, output, ctx);
+        }
+        let layout = state.panel_layout(output, edge, &snap, has_content);
+        if !side && before_inset != state.bar_inset(output, edge, false) {
+            state.wake();
+        }
         state.observe_panels();
         if mode_changed {
             state.bus_wake.notify_one();
@@ -590,6 +1090,8 @@ impl LayerProgram for Program {
             state.wake();
         }
         if let Some((size, margin)) = popup {
+            self.surface_origins
+                .insert(output.into(), egui::vec2(margin.3 as f32, margin.0 as f32));
             return LayerPresentation {
                 visible: has_content && snap.mapped,
                 exclusive_zone: Some(-1),
@@ -600,12 +1102,43 @@ impl LayerProgram for Program {
                 ..Default::default()
             };
         }
+        if let Some(size) = state.output_geometry(output) {
+            let reserved =
+                |edge| state.bar_inset(output, edge, false) - state.bar_inset(output, edge, true);
+            let (top, right, bottom, left) = layout.margin;
+            let origin = egui::vec2(
+                if self.edge == "right" {
+                    size.width() - right as f32 - info.width as f32
+                } else {
+                    left as f32
+                },
+                if self.edge == "bottom" {
+                    size.height() - bottom as f32 - info.height as f32
+                } else {
+                    top as f32
+                        + if side {
+                            reserved(edges::Edge::Top) as f32
+                        } else {
+                            0.0
+                        }
+                },
+            );
+            self.surface_origins.insert(output.into(), origin);
+        } else {
+            self.surface_origins.remove(output);
+        }
         LayerPresentation {
-            input_passthrough: false,
+            keyboard_request: None,
+            // While the toast covers its card, the panel's exposed controls
+            // still need input as soon as the panel starts to show.
+            input_passthrough: edge == edges::Edge::Right
+                && state.notes_selected(output)
+                && state.visible_toast_cards.contains(output)
+                && toast::notes_fraction(&state, output, &snap) == 0.0,
             input_regions: None,
             visible: has_content && snap.mapped,
             exclusive_zone: Some(layout.exclusive_zone),
-            size: Some(if self.edge == "left" || self.edge == "right" {
+            size: Some(if side {
                 (snap.thickness_px as u32, 0)
             } else {
                 (0, snap.thickness_px as u32)
@@ -618,10 +1151,39 @@ impl LayerProgram for Program {
     }
     fn show(&mut self, ui: &mut egui::Ui, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default").to_owned();
-        let (content, look, look_revision, fully_visible, anchored) = {
-            let state = self.state.lock().unwrap();
+        let (
+            name,
+            content,
+            same_scene,
+            refresh,
+            bus_down,
+            look,
+            look_revision,
+            fully_visible,
+            held_page,
+            opacity,
+        ) = {
+            let mut state = self.state.lock().unwrap();
+            let Some((name, mut content)) = state.content(&output, &self.edge) else {
+                self.last.remove(&output);
+                return;
+            };
+            let bus_down = name == TOPBAR_SCENE && state.bus_connected == Some(false);
+            let previous = self.views.get(&output);
+            let same_scene = previous.is_some_and(|entry| entry.0 == name);
+            let refresh = !same_scene
+                || previous.is_some_and(|entry| {
+                    entry.1.revision() != content.revision || entry.3 != bus_down
+                });
+            if refresh && bus_down {
+                state.project_bus_outage(&name, &mut content);
+            }
             (
-                state.content(&output, &self.edge),
+                name,
+                content,
+                same_scene,
+                refresh,
+                bus_down,
                 state.look.clone(),
                 state.look_revision,
                 state
@@ -631,24 +1193,29 @@ impl LayerProgram for Program {
                         let snap = panel.snapshot();
                         snap.mapped && snap.visible_fraction == 1.0
                     }),
-                state.panel_anchor(&output, &self.edge).is_some(),
+                state
+                    .holds
+                    .get(&(output.clone(), self.edge.clone()))
+                    .and_then(|hold| hold.page.clone()),
+                if self.edge == "right" {
+                    state.notes_motion(&output).map_or(1.0, |snap| {
+                        (toast::notes_fraction(&state, &output, &snap) * 2.0).min(1.0)
+                    })
+                } else {
+                    1.0
+                },
             )
         };
-        let Some((name, content)) = content else {
-            return;
-        };
-        let entry = self.views.entry(output.clone()).or_insert_with(|| {
+        if !same_scene {
             let mut view = SceneUi::new(content.clone());
             view.setup(ui.ctx());
-            (name.clone(), view, 0)
-        });
-        if entry.0 != name {
-            let mut view = SceneUi::new(content.clone());
-            view.setup(ui.ctx());
-            *entry = (name.clone(), view, 0);
+            self.views
+                .insert(output.clone(), (name.clone(), view, 0, bus_down));
         }
-        if entry.1.revision() != content.revision {
+        let entry = self.views.get_mut(&output).expect("panel view");
+        if same_scene && refresh {
             entry.1.update(SceneMessage::Replace(content.clone()));
+            entry.3 = bus_down;
         }
         if entry.2 != look_revision {
             if let Some(look) = look {
@@ -658,6 +1225,7 @@ impl LayerProgram for Program {
         }
         let mut messages = Vec::new();
         let (content_rect, border_rect) = crate::panels::inner_edge(&self.edge, ui.max_rect());
+        ui.set_opacity(opacity);
         let theme = entry.1.theme();
         // The strip belongs to the layer surface, so it shares the panel's
         // offset and lifetime. During motion it remains plain panel surface.
@@ -674,9 +1242,20 @@ impl LayerProgram for Program {
             0.0,
             egui::Color32::from_rgba_unmultiplied(r, g, b, a),
         );
+        let held = held_page.is_some_and(|page| page == mount::page_id(&content.tree));
+        let mut close = false;
         let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
         content_ui.set_clip_rect(ui.clip_rect().intersect(content_rect));
-        entry.1.show(&mut content_ui, &mut messages);
+        let origin = self.surface_origins.get(&output).copied();
+        readback::paint(
+            &self.state,
+            (output.clone(), self.edge.clone()),
+            &name,
+            &mut entry.1,
+            &mut content_ui,
+            &mut messages,
+            (info, || origin),
+        );
         if let Some(error) = self.state.lock().unwrap().errors.get(&name)
             && crate::dev_loop::error_strip(ui, &format!("{error} — open Scene Editor"))
         {
@@ -687,6 +1266,16 @@ impl LayerProgram for Program {
             ));
         }
         for message in messages {
+            if let SceneMessage::Menu(route, point, entries) = message {
+                let mut state = self.state.lock().unwrap();
+                if let Some(key) = state.resolve_output(Some(&output))
+                    && let Some(origin) = origin
+                {
+                    let anchor = (point.to_vec2() * ui.ctx().zoom_factor() + origin).to_pos2();
+                    window_menu::open_scene(&mut state, key, anchor, &route, entries);
+                }
+                continue;
+            }
             if let Some((service, command, mut body)) = view::event_of(&message) {
                 stamp_output(&mut body, &self.state.lock().unwrap(), &output);
                 let _ = self
@@ -694,16 +1283,15 @@ impl LayerProgram for Program {
                     .send(Outgoing::Fire(service.into(), command.into(), body));
             }
             if matches!(message, SceneMessage::EscapeEdge) {
-                let action = if anchored {
-                    Outgoing::Fire(
-                        crate::dev_loop::scenes_service(),
-                        "scenes.close".into(),
-                        json!({"name":name}),
-                    )
+                if held {
+                    close = true;
                 } else {
-                    Outgoing::Mode(output.clone(), self.edge.clone(), "hidden".into())
-                };
-                let _ = self.send.send(action);
+                    let _ = self.send.send(Outgoing::Mode(
+                        output.clone(),
+                        self.edge.clone(),
+                        "hidden".into(),
+                    ));
+                }
             }
             if let SceneMessage::Tooltip(tip) = &message {
                 let mut state = self.state.lock().unwrap();
@@ -711,18 +1299,35 @@ impl LayerProgram for Program {
                     state
                         .tips
                         .insert(output.clone(), (self.edge.clone(), tip.clone()));
-                } else {
+                } else if state
+                    .tips
+                    .get(&output)
+                    .is_some_and(|(edge, _)| edge == &self.edge)
+                {
                     state.tips.remove(&output);
                 }
                 state.wake();
             }
             entry.1.update(message);
         }
+        if close {
+            let (command, body) = popup_close(&name);
+            let _ = self.send.send(Outgoing::Fire(
+                crate::dev_loop::scenes_service(),
+                command.into(),
+                body,
+            ));
+        }
         self.last.insert(output, (name, content.revision));
     }
     fn presented(&mut self, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default");
         if let Some((name, revision)) = self.last.get(output) {
+            self.state
+                .lock()
+                .unwrap()
+                .layouts
+                .presented((output.into(), self.edge.clone()), name);
             let _ = self
                 .send
                 .send(Outgoing::Presented(name.clone(), output.into(), *revision));
@@ -736,6 +1341,14 @@ impl LayerProgram for Program {
                 self.cold = true;
             }
         }
+    }
+    fn paint_skipped(&mut self, info: &SurfaceInfo) {
+        let output = info.output.as_deref().unwrap_or("default");
+        self.state
+            .lock()
+            .unwrap()
+            .layouts
+            .skipped(&(output.into(), self.edge.clone()));
     }
     fn frame(&mut self, info: &SurfaceInfo, time_ms: u32) {
         let output = info.output.as_deref().unwrap_or("default");
@@ -754,13 +1367,17 @@ impl LayerProgram for Program {
     }
     fn removed(&mut self, _: &egui::Context, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default");
-        self.state
-            .lock()
-            .unwrap()
-            .contexts
-            .remove(&(output.into(), self.edge.clone()));
+        let key = (output.into(), self.edge.clone());
+        let mut state = self.state.lock().unwrap();
+        state.contexts.remove(&key);
+        state.layouts.visibility(&key, None);
+        if self.edge == "right" {
+            state.closing_notes.remove(output);
+            state.notes_reveals.remove(output);
+        }
         self.views.remove(output);
         self.last.remove(output);
+        self.surface_origins.remove(output);
     }
 }
 
@@ -794,6 +1411,7 @@ impl LayerProgram for TooltipProgram {
             toolkit::install(&metrics, &toolkit::Theme::embedded());
             let mut view = crate::tooltip::TooltipUi {
                 tip: Tip::default(),
+                viewport_width: 0.0,
                 look: shared.look.clone(),
                 installed: None,
                 previews: shared.thumbnails.clone(),
@@ -841,29 +1459,21 @@ impl LayerProgram for TooltipProgram {
                 ..Tip::default()
             },
         });
-        let metrics = &card.metrics;
-        let ui_size = shared
-            .look
-            .as_ref()
-            .map_or(13.0, |l| appearance::ui_size(&l.theme, l.text_scale));
-        let measure = |tip: &Tip| {
-            tip::card(tip, ui_size, &|text, font| {
-                let size = metrics.fonts_mut(|f| {
-                    f.layout_no_wrap(text.into(), font.clone(), egui::Color32::WHITE)
-                        .size()
-                });
-                (size.x, size.y)
-            })
-        };
         match card.hover.pass(
-            Instant::now(),
+            shared.started.elapsed().as_secs_f64(),
             candidate,
             active && hover["pressed"] == true,
-            &measure,
+            // Title bars do not scroll.
+            false,
         ) {
             Outcome::Show(at) => card.shown = Some(at),
             Outcome::Hide => card.shown = None,
-            Outcome::Wait(delay) => ctx.request_repaint_after(delay),
+            Outcome::Wait { after, hide } => {
+                if hide {
+                    card.shown = None;
+                }
+                ctx.request_repaint_after(after);
+            }
             Outcome::Same => {}
         }
         // Panel configures describe the surface after exclusive-zone layout,
@@ -880,44 +1490,38 @@ impl LayerProgram for TooltipProgram {
                     values[1].as_f64().unwrap_or(0.0) as f32,
                 );
             }
-            let (x, y, w, h) = at.anchor;
-            let mut at = at.clone();
-            at.anchor = (0.0, 0.0, w, h);
-            Some(((x, y, w, h), at))
+            Some((at.anchor, at.tip.clone()))
         } else {
             shared.tips.get(output).map(|(edge, at)| {
-                let mut at = at.clone();
-                if !shared.window_previews && at.tip.thumbnail.take().is_some() {
-                    at.tip.lines.push("Window previews unavailable".into());
-                    let laid = measure(&at.tip);
-                    at.size = laid.size;
-                    at.thumb = None;
+                let mut tip = at.tip.clone();
+                if !shared.window_previews && tip.thumbnail.take().is_some() {
+                    tip.lines.push("Window previews unavailable".into());
                 }
-                let thickness = shared
-                    .panels
-                    .get(&(output.into(), edge.clone()))
-                    .map_or(40.0, |p| p.snapshot().thickness_px);
-                let scene = match edge.as_str() {
-                    "left" => (0.0, 0.0, thickness, size.1),
-                    "right" => (size.0 - thickness, 0.0, thickness, size.1),
-                    "top" => (0.0, 0.0, size.0, thickness),
-                    _ => (0.0, size.1 - thickness, size.0, thickness),
-                };
-                (scene, at)
+                let origin = shared.panel_tip_origin(output, edge, size);
+                (at.anchor.translate(origin), tip)
             })
         };
-        let Some((scene, at)) = want.filter(|_| size.0 > 0.0 && size.1 > 0.0) else {
+        let Some((anchor, tip)) = want.filter(|_| size.0 > 0.0 && size.1 > 0.0) else {
             return LayerPresentation {
                 visible: false,
                 input_passthrough: true,
                 ..Default::default()
             };
         };
-        let (x, y, w, h) = crate::tooltip::place(scene, &at, size);
-        if card.view.tip != at.tip {
-            card.view.update(crate::tooltip::Message::Replace(at.tip));
+        // The shadow must fit as well: the compositor narrows a surface that
+        // passes the output's far edge, and the card would lose that much text.
+        let bounds = egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(size.0, size.1) - egui::Vec2::splat(crate::tooltip::MARGIN),
+        );
+        let layout = tip.layout(&card.metrics, size.0, card.view.scale());
+        let rect = toolkit::tooltip::place(bounds, anchor, layout.size, None);
+        if card.view.viewport_width != size.0 || card.view.tip != tip {
+            card.view.viewport_width = size.0;
+            card.view.update(crate::tooltip::Message::Replace(tip));
             ctx.request_repaint();
         }
+        let (x, y, w, h) = (rect.left(), rect.top(), rect.width(), rect.height());
         let margin = crate::tooltip::MARGIN;
         LayerPresentation {
             visible: true,
@@ -1025,6 +1629,7 @@ pub fn run(service: String, comp: String) -> Result<(), String> {
             views: BTreeMap::new(),
             last: BTreeMap::new(),
             cold: false,
+            surface_origins: BTreeMap::new(),
             cold_frame: false,
         };
         threads.push(std::thread::spawn(move || {
@@ -1392,16 +1997,172 @@ mod baseline_tests {
             assert_eq!(ctx.cumulative_pass_nr(), 0);
         }
     }
+
+    #[test]
+    fn mesh_layout_query_is_refused_not_panicked() {
+        // worker_connected answers local layout queries itself; a mesh-origin
+        // one reaches dispatch, whose mesh guard must refuse it before the
+        // unreachable!() Layout arm.
+        let state = Arc::new(Mutex::new(State::new()));
+        let command = bus::IncomingCommand {
+            generation: 0,
+            from: "peer".into(),
+            command: "shell.scene.layout".into(),
+            id: Some("1".into()),
+            args: json!({"scene": "toast"}),
+            body: r#"{"scene":"toast"}"#.into(),
+            headers: BTreeMap::from([("broker_origin".into(), "mesh".into())]),
+        };
+        let (rc, reply) = dispatch(&state, "shell", &command, &json!({"scene": "toast"}));
+        assert_eq!(rc, 10);
+        assert_eq!(reply["error_code"], "FORBIDDEN");
+    }
+
+    #[test]
+    fn an_output_refusal_names_the_outputs_there_are() {
+        let mut state = State::new();
+        let call = |state: &mut State, args: Value| {
+            let command = bus::IncomingCommand {
+                generation: 0,
+                from: "local".into(),
+                command: "shell.props.get".into(),
+                id: Some("1".into()),
+                args: args.clone(),
+                body: args.to_string(),
+                headers: BTreeMap::new(),
+            };
+            dispatch_inner(state, "shell", &command, &args)
+        };
+        // Before the compositor has named an output, waiting is the answer.
+        for outputs in [Value::Null, json!({"o_a":{"default":true}})] {
+            state.outputs = outputs;
+            for args in [json!({}), json!({"output":"o_a"})] {
+                let (rc, reply) = call(&mut state, args);
+                assert_eq!(rc, 10);
+                assert_eq!(reply["error_code"], "OUTPUT_NOT_READY");
+                assert_eq!(reply["message"], "No output is ready yet");
+                assert_eq!(reply["hint"], "Send the same command again in a moment");
+            }
+        }
+        state.outputs = json!({"o_a":{"name":"DP-1","default":true},"o_b":{"name":"DP-2"}});
+        let (rc, reply) = call(&mut state, json!({"output":"HDMI-A-1"}));
+        assert_eq!(rc, 10);
+        assert_eq!(reply["error_code"], "OUTPUT_NOT_READY");
+        assert_eq!(reply["message"], "There is no output \"HDMI-A-1\"");
+        assert_eq!(
+            reply["hint"],
+            "Use \"DP-1\" or \"DP-2\", or leave output out for the default"
+        );
+        // Both ways out that the hint offers work.
+        assert_eq!(call(&mut state, json!({"output":"DP-2"})).0, 0);
+        assert_eq!(call(&mut state, json!({})).0, 0);
+
+        // A default output that has no name yet cannot be offered.
+        state.outputs = json!({"o_a":{"default":true},"o_b":{"name":"DP-2"}});
+        for (args, message) in [
+            (json!({}), "The default output is not ready yet"),
+            (json!({"output":"o_a"}), "Output \"o_a\" is not ready yet"),
+            (json!({"output":"DP-9"}), "There is no output \"DP-9\""),
+        ] {
+            let (rc, reply) = call(&mut state, args);
+            assert_eq!(rc, 10);
+            assert_eq!(reply["message"], message);
+            assert_eq!(reply["hint"], "Use \"DP-2\"");
+        }
+        assert_eq!(call(&mut state, json!({"output":"DP-2"})).0, 0);
+    }
+
+    #[test]
+    fn a_settings_refusal_says_to_try_again() {
+        let state = State::new();
+        let reply = order::transaction(&state, BTreeMap::new(), None)
+            .err()
+            .unwrap();
+        assert_eq!(reply["error_code"], "SETTINGS_NOT_READY");
+        assert_eq!(reply["message"], "The settings have not arrived yet");
+        assert_eq!(reply["hint"], "Send the same command again in a moment");
+    }
+
+    #[test]
+    fn layout_dispatch_fallback_refuses_without_panicking() {
+        let mut state = State::new();
+        let args = json!({"scene":"notes"});
+        let command = bus::IncomingCommand {
+            generation: 0,
+            from: "local".into(),
+            command: "shell.scene.layout".into(),
+            id: Some("1".into()),
+            args: args.clone(),
+            body: args.to_string(),
+            headers: BTreeMap::new(),
+        };
+        let (rc, reply) = dispatch_inner(&mut state, "shell", &command, &args);
+        assert_eq!(rc, 10);
+        assert_eq!(reply["error_code"], "SCENE_NOT_RENDERED");
+        assert_eq!(reply["scene"], "notes");
+        assert!(reply["hint"].is_string());
+    }
 }
 
-async fn scenes_snapshot(client: &bus::SupervisedClient, scenes: &str) -> Option<Value> {
-    tokio::time::timeout(
-        Duration::from_secs(1),
-        client.call(scenes, "scenes.list", json!({})),
-    )
-    .await
-    .ok()?
-    .ok()
+async fn scenes_snapshot(
+    client: &bus::SupervisedClient,
+    scenes: &str,
+    floor: Option<(Value, u64)>,
+) -> Option<Value> {
+    for attempt in 0..2 {
+        if attempt != 0 {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        if let Ok(Ok(body)) = tokio::time::timeout(
+            Duration::from_secs(1),
+            client.call(
+                scenes,
+                "scenes.list",
+                json!({"fields":["load_diagnostic","diagnostic"]}),
+            ),
+        )
+        .await
+            && body["scenes"].is_array()
+            && floor.as_ref().is_none_or(|(instance, revision)| {
+                // A fresh RPC may see a restarted loader. Revisions only
+                // compare within an instance.
+                !body["instance"].is_null()
+                    && (body["instance"] != *instance
+                        || body["revision"].as_u64().is_some_and(|at| at >= *revision))
+            })
+        {
+            return Some(body);
+        }
+    }
+    None
+}
+
+fn scene_notice(
+    command: &bus::IncomingCommand,
+    scenes: &str,
+    topic: &str,
+    last_seq: &mut Option<u64>,
+) -> Option<(bool, Option<Value>)> {
+    if command.header("broker_origin") != Some("local")
+        || command.header("broker_service") != Some(scenes)
+        || command.topic() != Some(topic)
+    {
+        return None;
+    }
+    let mut gap = command.header("gap") == Some("true");
+    // noded stamps a sequence before fan-out, so a dropped delivery can
+    // leave a sequence hole even when the next event has no gap header.
+    if let Some(seq) = command
+        .header("topic_seq")
+        .and_then(|seq| seq.parse::<u64>().ok())
+    {
+        gap |= last_seq.is_some_and(|last| seq > last.saturating_add(1));
+        *last_seq = Some(seq);
+    }
+    let delta = serde_json::from_str::<Value>(&command.body)
+        .ok()
+        .filter(|body| body["delta"] == true);
+    (gap || delta.is_some()).then_some((gap, delta))
 }
 
 async fn worker_connected(
@@ -1413,6 +2174,11 @@ async fn worker_connected(
     mut incoming: tokio::sync::mpsc::UnboundedReceiver<bus::IncomingCommand>,
 ) -> Result<(), String> {
     let scenes = std::env::var("SCENES_SERVICE").unwrap_or_else(|_| "scenes".into());
+    let scenes_topic = if scenes == "scenes" {
+        "scenes.changed".to_owned()
+    } else {
+        format!("{scenes}.scenes.changed")
+    };
     let client = Arc::new(client);
     let _previews = crate::thumbnails::start(
         client.clone(),
@@ -1420,7 +2186,7 @@ async fn worker_connected(
         state.lock().unwrap().thumbnails.clone(),
     );
     client
-        .subscribe_topic(&format!("{scenes}.changed"))
+        .subscribe_topic(&scenes_topic)
         .await
         .map_err(|e| e.to_string())?;
     for suffix in [
@@ -1443,6 +2209,10 @@ async fn worker_connected(
     let mut work = None;
     let mut generation = None;
     let mut states = client.subscribe_state();
+    state
+        .lock()
+        .unwrap()
+        .set_bus_connected(*states.borrow_and_update() == bus::ConnState::Connected);
     let wake = state.lock().unwrap().bus_wake.clone();
     let mut reported = BTreeMap::new();
     let mut comp_dirty = true;
@@ -1451,8 +2221,12 @@ async fn worker_connected(
     let mut panel_publish = PanelPublish::new();
     // Boot inventory is advisory, just like later refreshes. Poll it beside
     // commands so a silent scenes service cannot delay first validation.
-    let mut scenes_refresh = Some(Box::pin(scenes_snapshot(&client, &scenes)));
-    let mut scenes_refresh_again = false;
+    let mut scenes_refresh = None;
+    let mut scene_floor = None;
+    let mut scenes_stale = true;
+    let mut last_scene_seq = None;
+    let mut scene_diagnostics = crate::dev_loop::Diagnostics::default();
+    let mut pending_scene_deltas = Vec::new();
     #[cfg(test)]
     let mut checkpoints: Vec<bus::IncomingCommand> = Vec::new();
     #[cfg(test)]
@@ -1479,6 +2253,11 @@ async fn worker_connected(
         // Compositor work below is gated directly on the live Bus connection.
         if let Some(live) = settings::native::live_generation(&client) {
             if generation != Some(live) {
+                pending_scene_deltas.clear();
+                scene_floor = None;
+                scenes_stale = true;
+                last_scene_seq = None;
+                scenes_refresh = Some(Box::pin(scenes_snapshot(&client, &scenes, None)));
                 generation = Some(live);
                 work = consumer.connected(live);
                 reported.clear();
@@ -1488,6 +2267,7 @@ async fn worker_connected(
             }
         } else {
             generation = None;
+            scenes_refresh = None;
             state.lock().unwrap().window_previews = false;
             consumer.disconnected();
         }
@@ -1677,17 +2457,25 @@ async fn worker_connected(
                 }
             }=>{
                 scenes_refresh=None;
-                if scenes_refresh_again {
-                    scenes_refresh_again=false;
-                    scenes_refresh=Some(Box::pin(scenes_snapshot(&client,&scenes)));
-                }
                 if let Some(body)=body {
-                    let mut shared=state.lock().unwrap();
-                    shared.errors=crate::dev_loop::errors(&body);
-                    shared.wake();
+                    scenes_stale=false;
+                    scene_floor=None;
+                    scene_diagnostics.reset();
+                    scene_diagnostics.apply(&body);
+                    for delta in pending_scene_deltas.drain(..) {
+                        if !scene_diagnostics.reset_needed(&delta) {
+                            scene_diagnostics.apply(&delta);
+                        }
+                    }
+                    update_scene_errors(&state, &scene_diagnostics);
                 }
+                pending_scene_deltas.clear();
             }
-            changed=states.changed()=>{if changed.is_err(){break;} states.borrow_and_update();}
+            changed=states.changed()=>{
+                let connected = changed.is_ok() && *states.borrow_and_update() == bus::ConnState::Connected;
+                state.lock().unwrap().set_bus_connected(connected);
+                if changed.is_err(){break;}
+            }
             _=wake.notified()=>{}
             _=recovery_deadline(deadline)=>{
                 if consumer.retry_deadline().is_some_and(|at| Instant::now() >= at) {work=consumer.retry();}
@@ -1727,12 +2515,33 @@ async fn worker_connected(
                             }
                             if arrived || body["gap"] == true || command.header("gap")==Some("true") {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
                     }
-                    // This public topic is not broker-owner-stamped. Treat it
-                    // only as a hint; an authoritative read supplies errors.
-                    // Poll it alongside commands, never on their reply path.
-                    if command.header("broker_origin")==Some("local") && command.topic()==Some(format!("{scenes}.changed").as_str()) {
-                        if scenes_refresh.is_some() {scenes_refresh_again=true;}
-                        else {scenes_refresh=Some(Box::pin(scenes_snapshot(&client,&scenes)));}
+                    if generation==Some(command.generation)
+                        && let Some((gap, delta))=scene_notice(&command,&scenes,&scenes_topic,&mut last_scene_seq)
+                    {
+                        let restarted=delta.as_ref().is_some_and(|body| scene_diagnostics.reset_needed(body));
+                        if gap || restarted {
+                            // Fence off reads already in flight, including
+                            // legacy gaps without an instance or revision.
+                            pending_scene_deltas.clear();
+                            scene_floor=delta.as_ref().and_then(|body| {
+                                body["revision"].as_u64().map(|revision| (body["instance"].clone(),revision))
+                            });
+                            scenes_stale=true;
+                            scenes_refresh=None;
+                        }
+                        if scenes_stale && scenes_refresh.is_none() {
+                            scenes_refresh=Some(Box::pin(scenes_snapshot(&client,&scenes,scene_floor.clone())));
+                        }
+                        if restarted {
+                            scene_diagnostics.reset();
+                        }
+                        if let Some(body)=delta {
+                            scene_diagnostics.apply(&body);
+                            update_scene_errors(&state, &scene_diagnostics);
+                            if scenes_refresh.is_some() {
+                                pending_scene_deltas.push(body);
+                            }
+                        }
                     }
                     if command.header("broker_service")==Some(comp.as_str()) && command.header("broker_origin")==Some("local")
                         && let Ok(body)=serde_json::from_str::<Value>(&command.body) {
@@ -1743,6 +2552,19 @@ async fn worker_connected(
                     continue;
                 }
                 let args=serde_json::from_str::<Value>(&command.body).unwrap_or_else(|_|command.args.clone());
+                if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::Layout)
+                    && command.header("broker_origin") != Some("mesh")
+                {
+                    if command.id.is_some() {
+                        let state = state.clone();
+                        let client = client.clone();
+                        tokio::spawn(async move {
+                            let (rc, body) = readback::query(&state, &args).await;
+                            let _ = client.respond_parts(command.generation, &command.from, &command.command, command.id.as_deref(), rc, &body.to_string()).await;
+                        });
+                    }
+                    continue;
+                }
                 let (mut rc,mut body)=if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::PanelOrder) {
                     order::apply(&state, &client, &command, &args).await
                 } else { dispatch(&state,&service,&command,&args) };
@@ -1760,6 +2582,16 @@ async fn worker_connected(
     }
     Ok(())
 }
+
+fn update_scene_errors(state: &Shared, diagnostics: &crate::dev_loop::Diagnostics) {
+    let mut shared = state.lock().unwrap();
+    let errors = diagnostics.errors();
+    if shared.errors != errors {
+        shared.errors = errors;
+        shared.wake();
+    }
+}
+
 fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
     let mut shared = state.lock().unwrap();
     if topic == format!("{comp}.chrome.action.hover") {
@@ -1881,7 +2713,10 @@ fn dispatch(
         }
         // Presentation can register a context while holding its lock.
         // Release the host lock before reading any context data.
-        let contexts = state.lock().unwrap().contexts.clone();
+        let (contexts, layout_captures) = {
+            let state = state.lock().unwrap();
+            (state.contexts.clone(), state.layouts.captures)
+        };
         let surfaces: Vec<_> = contexts
             .iter()
             .filter(|((output, _), _)| args["output"].as_str().is_none_or(|o| o == output))
@@ -1894,7 +2729,7 @@ fn dispatch(
             .collect();
         return (
             0,
-            json!({"available":!surfaces.is_empty(),"surfaces":surfaces}),
+            json!({"available":!surfaces.is_empty(),"surfaces":surfaces,"layout_captures":layout_captures}),
         );
     }
     let mut shared = state.lock().unwrap();
@@ -1913,6 +2748,14 @@ fn stamp_output(body: &mut Value, state: &State, output: &str) {
         if let Some(key) = state.resolve_output(Some(output)) {
             body.insert("output".into(), json!(key));
         }
+    }
+}
+
+fn popup_close(name: &str) -> (&'static str, Value) {
+    if name == "editor" {
+        ("scenes.editor.close", json!({}))
+    } else {
+        ("scenes.close", json!({"name":name}))
     }
 }
 
@@ -1936,7 +2779,7 @@ fn dispatch_inner(
     }
     let resolved = shared.resolve_output(args["output"].as_str());
     if args.get("output").is_some_and(|value| !value.is_null()) && resolved.is_none() {
-        return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+        return (10, shared.output_refusal(args["output"].as_str()));
     }
     let output = resolved.clone().unwrap_or_default();
     // Bus callers may use the compositor's stable output key; layer clients
@@ -1980,7 +2823,7 @@ fn dispatch_inner(
             .list(&comp_model::snapshot::output_key(&output)),
         SceneCommand::PropsGet => {
             let Some(id) = resolved else {
-                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+                return (10, shared.output_refusal(args["output"].as_str()));
             };
             let mut snapshot = shared.panel_snapshot(&id);
             snapshot["corner_events"] = json!(shared.corner_events);
@@ -1995,7 +2838,7 @@ fn dispatch_inner(
         }
         SceneCommand::PanelState => {
             let Some(id) = resolved else {
-                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+                return (10, shared.output_refusal(args["output"].as_str()));
             };
             let mut snapshot = shared.panel_snapshot(&id);
             let row = snapshot["panels"][edge].as_object().unwrap().clone();
@@ -2004,7 +2847,7 @@ fn dispatch_inner(
         }
         SceneCommand::PanelHold => {
             if output.is_empty() {
-                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+                return (10, shared.output_refusal(args["output"].as_str()));
             }
             let (Some(owner), Some(held)) = (
                 args["owner"].as_str().filter(|s| !s.is_empty()),
@@ -2025,6 +2868,8 @@ fn dispatch_inner(
             if page.is_some_and(|p| p.as_str().is_none()) {
                 return (10, json!({"error_code":"BAD_ARGUMENT"}));
             }
+            let mut dismiss = false;
+            let was_notes = edge == "right" && shared.notes_selected(&output);
             if held {
                 if let Some(page) = page.and_then(Value::as_str)
                     && !shared.page_order(&output, edge).iter().any(|p| p == page)
@@ -2046,9 +2891,44 @@ fn dispatch_inner(
                     },
                 );
             } else {
-                shared.holds.remove(&key);
+                let hold = shared.holds.remove(&key);
+                if let Some(page) = hold.and_then(|hold| hold.page) {
+                    let now = shared.started.elapsed();
+                    let panel = shared.panel(&output, edge);
+                    // A popup only borrows visibility. Dismiss the panel live,
+                    // even under the pointer, unless it already has a dock.
+                    let mode = panel.snapshot().mode;
+                    dismiss = mode != PanelMode::Docked;
+                    if mode == PanelMode::Pinned {
+                        let _ = panel.apply(now, PanelInput::SetMode(PanelMode::Hidden));
+                    }
+                    if dismiss {
+                        let _ = panel.apply(now, PanelInput::Hold(false));
+                        if edge == "right" && page == "scene-notes" {
+                            // Keep painting this page through the close fade
+                            // before exposing the user's previous selection.
+                            shared.closing_notes.insert(output.clone());
+                        }
+                    }
+                }
             }
-            shared.input(&output, edge, PanelInput::Hold(held));
+            shared.input(
+                &output,
+                edge,
+                if dismiss {
+                    PanelInput::Escape
+                } else {
+                    PanelInput::Hold(held)
+                },
+            );
+            if held
+                && !was_notes
+                && edge == "right"
+                && shared.notes_selected(&output)
+                && !shared.notes_reveals.contains_key(&output)
+            {
+                toast::begin_handover(shared, &output);
+            }
             let id = resolved.as_deref().unwrap();
             let mut snapshot = shared.panel_snapshot(id);
             let row = snapshot["panels"][edge].as_object().unwrap().clone();
@@ -2057,7 +2937,7 @@ fn dispatch_inner(
         }
         SceneCommand::PanelPageSet => {
             if output.is_empty() {
-                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+                return (10, shared.output_refusal(args["output"].as_str()));
             }
             let Some(id) = args["id"].as_str() else {
                 return (10, json!({"error_code":"BAD_ARGUMENT"}));
@@ -2077,7 +2957,7 @@ fn dispatch_inner(
         }
         SceneCommand::PanelResize => {
             if output.is_empty() {
-                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+                return (10, shared.output_refusal(args["output"].as_str()));
             }
             let Some(px) = args["thickness_px"].as_f64().filter(|v| v.is_finite()) else {
                 return (10, json!({"error_code":"BAD_ARGUMENT"}));
@@ -2097,7 +2977,7 @@ fn dispatch_inner(
         }
         SceneCommand::PanelMode | SceneCommand::Panel { .. } => {
             if output.is_empty() {
-                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+                return (10, shared.output_refusal(args["output"].as_str()));
             }
             let input = match kind {
                 SceneCommand::PanelMode => match args["mode"].as_str().and_then(PanelMode::parse) {
@@ -2114,9 +2994,35 @@ fn dispatch_inner(
                 },
                 _ => unreachable!(),
             };
+            if kind == SceneCommand::PanelMode
+                && let Some(hold) = shared.holds.get(&(output.clone(), edge.into()))
+            {
+                let hint = if let Some(scene) = shared.held_scene(&output, edge, hold) {
+                    let (command, _) = popup_close(&scene);
+                    if scene == "editor" {
+                        format!("{command} {{}}")
+                    } else {
+                        format!("{command} {{name: {}}}", json!(scene))
+                    }
+                } else {
+                    format!(
+                        "shell.panel.hold {{edge: {}, output: {}, owner: {}, held: false}}",
+                        json!(edge),
+                        json!(resolved),
+                        json!(hold.owner)
+                    )
+                };
+                return (
+                    10,
+                    json!({
+                        "error_code":"PANEL_HELD", "edge":edge, "hold_owner":hold.owner,
+                        "message":"The hold takes precedence over mode changes. Release it to change the mode.",
+                        "hint":hint
+                    }),
+                );
+            }
             // A disabled record leaves its edge to Quoin's own model: the mode
-            // applies live and is not persisted, as on top. Refusing it broke
-            // the scenes loader, which pins an edge to open a popup scene.
+            // applies live and is not persisted, as on top.
             let unmanaged = edge != "top"
                 && shell_edge(edge)
                     .and_then(|e| shared.preferences.record(e))
@@ -2139,9 +3045,9 @@ fn dispatch_inner(
             Err(error) => return (10, error),
         },
         SceneCommand::Layout => {
-            return (
-                10,
-                json!({"error_code":"SCENE_NOT_RENDERED","message":"Client layout readback is pending"}),
+            return readback::refused(
+                args["scene"].as_str().unwrap_or_default(),
+                "Query the local shell service for layout after the scene is visible.",
             );
         }
         SceneCommand::ToastShow | SceneCommand::ToastHide => {
@@ -2163,7 +3069,7 @@ fn dispatch_inner(
                 None
             };
             if output.is_empty() {
-                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+                return (10, shared.output_refusal(args["output"].as_str()));
             }
             if let Err(error) = shared.store.set_toast_visible(
                 name,
@@ -2184,7 +3090,7 @@ fn dispatch_inner(
         | SceneCommand::Unload
         | SceneCommand::Watch => {
             if output.is_empty() {
-                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+                return (10, shared.output_refusal(args["output"].as_str()));
             }
             let output = comp_model::snapshot::output_key(&output);
             let mut mount = SceneMount {
@@ -2255,6 +3161,94 @@ mod idle_tests {
             }
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn topbar_bus_light_tracks_shell_disconnect_and_reconnect() {
+        let mut broker = test_broker::Broker::bounce_stable();
+        let state = Arc::new(Mutex::new(State::new()));
+        state
+            .lock()
+            .unwrap()
+            .store
+            .request_mounted(
+                SceneCommand::Load,
+                "",
+                &json!({"source": include_str!("../../../share/scenes/topbar/scene.mix")}),
+                Some(&SceneMount {
+                    output: "example",
+                    owner: "scenes",
+                    accepted_at: 1,
+                }),
+            )
+            .unwrap();
+        let (send, recv) = tokio::sync::mpsc::unbounded_channel();
+        let mut program = Program {
+            edge: "top".into(),
+            state: state.clone(),
+            send,
+            views: BTreeMap::new(),
+            last: BTreeMap::new(),
+            cold: false,
+            cold_frame: false,
+            surface_origins: BTreeMap::new(),
+        };
+        let ctx = egui::Context::default();
+        program.setup(&ctx);
+        let info = SurfaceInfo {
+            output: Some("example".into()),
+            width: 1366,
+            height: 32,
+            scale: 1.0,
+        };
+        let mut check_light = |colour: &str, opacity: f64, tip: &str| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1366.0, 32.0),
+                )),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| program.show(ui, &info))
+                .drop_without_applying_deltas();
+            let tree = program.views["example"].1.resolved_tree();
+            let dot = &tree.nodes["bus_dot"].ports;
+            assert_eq!(dot["background"], colour);
+            assert_eq!(dot["opacity"].as_f64(), Some(opacity));
+            assert_eq!(dot["pulse_hz"].as_f64(), Some(0.0));
+            assert_eq!(tree.nodes["bus_light"].ports["tooltip"]["title"], tip);
+        };
+        check_light("panel.muted", 0.55, "Bus: idle (0 msg/s)");
+
+        let (client, incoming, forward) = idle_bus::native(&broker, "shell").await;
+        let task = tokio::spawn(worker_connected(
+            client,
+            "shell".into(),
+            "comp".into(),
+            state.clone(),
+            recv,
+            incoming,
+        ));
+        state_ready(&state, "shell connected", |state| {
+            state.bus_connected == Some(true)
+        })
+        .await;
+        check_light("panel.muted", 0.55, "Bus: idle (0 msg/s)");
+        broker.stop();
+        state_ready(&state, "shell disconnected", |state| {
+            state.bus_connected == Some(false)
+        })
+        .await;
+        check_light("panel.danger.mark", 1.0, "Bus: unavailable");
+        check_light("panel.danger.mark", 1.0, "Bus: unavailable");
+        broker.bounce();
+        state_ready(&state, "shell reconnected", |state| {
+            state.bus_connected == Some(true)
+        })
+        .await;
+        check_light("panel.muted", 0.55, "Bus: idle (0 msg/s)");
+        task.abort();
+        forward.abort();
     }
 
     #[tokio::test]
@@ -2362,7 +3356,17 @@ mod idle_tests {
         let (scenes, mut requests, scenes_forward) = idle_bus::native(&broker, "scenes").await;
         let _settings = idle_bus::Service::start(&broker, "settingsd").await;
         let comp = idle_bus::Service::start(&broker, "comp").await;
-        let (client, incoming, forward) = idle_bus::native(&broker, "shell").await;
+        let (client, mut delivered, forward) = idle_bus::native(&broker, "shell").await;
+        let generation = client.connection_generation();
+        let (deliver, incoming) = tokio::sync::mpsc::unbounded_channel();
+        let relay = deliver.clone();
+        let relay = tokio::spawn(async move {
+            while let Some(command) = delivered.recv().await {
+                if relay.send(command).is_err() {
+                    break;
+                }
+            }
+        });
         let (_send, recv) = tokio::sync::mpsc::unbounded_channel();
         let state = Arc::new(Mutex::new(State::new()));
         let task = tokio::spawn(worker_connected(
@@ -2387,11 +3391,12 @@ mod idle_tests {
         )
         .await;
         assert!(reply.unwrap_err().to_string().contains("OUTPUT_NOT_READY"));
-        // A public notification is only a hint. Send it while boot is pending
-        // so it must coalesce into a separate authoritative refresh.
+        // A delta that arrives before the boot RPC answers must survive
+        // adoption of the older snapshot without another RPC.
         let mut notice = bus::BusMessage::new().with_header("command", "scenes.changed");
-        notice.body =
-            json!({"scenes":[{"name":"spoofed","diagnostic":{"message":"forged"}}]}).to_string();
+        notice.body = json!({"delta":true,"instance":"loader","revision":2,
+            "scenes":[{"name":"panel","diagnostic":{"message":"live error"}}]})
+        .to_string();
         scenes
             .call_with_headers_raw(
                 "noded",
@@ -2404,7 +3409,7 @@ mod idle_tests {
             )
             .await
             .unwrap();
-        // The broker queued the hint before acknowledging its publication;
+        // The broker queued the delta before acknowledging its publication;
         // this incoming FIFO checkpoint proves the worker processed it.
         comp.checkpoint("shell").await;
         scenes
@@ -2414,8 +3419,9 @@ mod idle_tests {
                 &request.command,
                 request.id.as_deref(),
                 0,
-                &json!({"scenes":[{"name":"boot","diagnostic":{"message":"boot error"}}]})
-                    .to_string(),
+                &json!({"instance":"loader","revision":1,
+                    "scenes":[{"name":"boot","diagnostic":{"message":"boot error"}}]})
+                .to_string(),
             )
             .await
             .unwrap();
@@ -2427,43 +3433,116 @@ mod idle_tests {
         })
         .await;
         assert!(state.lock().unwrap().errors["boot"].contains("boot error"));
-        assert!(!state.lock().unwrap().errors.contains_key("spoofed"));
-        // The coalesced refresh follows the adopted boot answer.
-        let refresh = idle_bus::ready("scenes refresh delivery", requests.recv())
+        assert!(state.lock().unwrap().errors["panel"].contains("live error"));
+        comp.checkpoint("shell").await;
+        assert!(
+            requests.try_recv().is_err(),
+            "a scene delta caused an inventory read"
+        );
+        let gap_notice = |owner: Option<&str>, body: Value| {
+            let mut headers = BTreeMap::from([
+                ("topic".into(), "scenes.changed".into()),
+                ("broker_origin".into(), "local".into()),
+                ("gap".into(), "true".into()),
+            ]);
+            if let Some(owner) = owner {
+                headers.insert("broker_service".into(), owner.into());
+            }
+            bus::IncomingCommand {
+                generation,
+                from: owner.unwrap_or("test").into(),
+                command: "scenes.changed".into(),
+                id: None,
+                args: Value::Null,
+                body: body.to_string(),
+                headers,
+            }
+        };
+        for owner in [None, Some("comp")] {
+            let forged = gap_notice(owner, json!({"delta":true, "scenes":[]}));
+            assert!(scene_notice(&forged, "scenes", "scenes.changed", &mut None).is_none());
+        }
+        // Skip sequence 2 and deliver a full legacy body without a gap header.
+        let mut legacy = gap_notice(Some("scenes"), json!({"scenes":[]}));
+        legacy.headers.remove("gap");
+        legacy.headers.insert("topic_seq".into(), "3".into());
+        deliver.send(legacy).unwrap();
+        let legacy_read = idle_bus::ready("legacy gap resync", requests.recv())
             .await
             .unwrap();
-        assert_eq!(refresh.command, "scenes.list");
-        assert!(!state.lock().unwrap().errors.contains_key("panel"));
-        // The authority may be slow too: commands still receive replies while
-        // this refresh is outstanding on the existing connection.
-        let reply = idle_bus::ready(
-            "validation reply while scenes refresh is silent",
-            scenes.call("shell", "shell.scene.validate", json!({"source":"invalid"})),
-        )
-        .await;
-        assert!(reply.unwrap_err().to_string().contains("OUTPUT_NOT_READY"));
+        assert_eq!(legacy_read.command, "scenes.list");
+
+        // A second gap supersedes that in-flight read. Even a reply to the
+        // replacement request has to cover revision 4 before adoption.
+        deliver
+            .send(gap_notice(
+                Some("scenes"),
+                json!({"delta":true,"instance":"loader","revision":4,"scenes":[]}),
+            ))
+            .unwrap();
+        let stale_read = idle_bus::ready("versioned gap resync", requests.recv())
+            .await
+            .unwrap();
+        let stale = json!({"instance":"loader","revision":3,"scenes":[
+            {"name":"stale","diagnostic":{"message":"pre-gap"}}]});
+        for request in [legacy_read, stale_read] {
+            scenes
+                .respond_parts(
+                    request.generation,
+                    &request.from,
+                    &request.command,
+                    request.id.as_deref(),
+                    0,
+                    &stale.to_string(),
+                )
+                .await
+                .unwrap();
+        }
+        let retry = idle_bus::ready("retry stale snapshot", requests.recv())
+            .await
+            .unwrap();
+        assert!(!state.lock().unwrap().errors.contains_key("stale"));
+        assert!(state.lock().unwrap().errors.contains_key("boot"));
         scenes
             .respond_parts(
-                refresh.generation,
-                &refresh.from,
-                &refresh.command,
-                refresh.id.as_deref(),
+                retry.generation,
+                &retry.from,
+                &retry.command,
+                retry.id.as_deref(),
                 0,
-                &json!({"scenes":[{"name":"panel","diagnostic":{"message":"late error"}}]})
-                    .to_string(),
+                r#"{"instance":"loader","revision":4,"scenes":[]}"#,
             )
             .await
             .unwrap();
-        // Refresh's causal bound: this distinct error can only be adopted if
-        // the second validation replied before this snapshot's deadline too.
-        state_ready(&state, "authoritative refresh scene errors", |state| {
-            state.errors.contains_key("panel")
-        })
-        .await;
-        assert!(state.lock().unwrap().errors["panel"].contains("late error"));
-        assert!(!state.lock().unwrap().errors.contains_key("boot"));
-        assert!(!state.lock().unwrap().errors.contains_key("spoofed"));
+        state_ready(&state, "gap repaired", |state| state.errors.is_empty()).await;
+
+        deliver
+            .send(gap_notice(Some("scenes"), json!({"scenes":[]})))
+            .unwrap();
+        for _ in 0..2 {
+            let request = idle_bus::ready("failed recovery read", requests.recv())
+                .await
+                .unwrap();
+            scenes
+                .respond_parts(
+                    request.generation,
+                    &request.from,
+                    &request.command,
+                    request.id.as_deref(),
+                    10,
+                    "{}",
+                )
+                .await
+                .unwrap();
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), requests.recv())
+                .await
+                .is_err(),
+            "recovery exceeded one retry without another event"
+        );
         task.abort();
+        relay.abort();
         forward.abort();
         scenes_forward.abort();
         scenes.close().await;

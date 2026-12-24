@@ -5,20 +5,32 @@
 -- pacman's job and differ between hosts (desk4's libinput links lua, the
 -- workers' does not), so listing them made staging host-dependent.
 -- glibc is the bootstrap prerequisite, not optional.
-fn profile($name)
-  return if contains(["mix", "mixd", "mix-mcp"], $name) then "server" else "desktop" end
+fn profile($binary)
+  return $binary.profile ?? (if contains(["mix", "mixd", "mix-mcp"], $binary.name) then "server" else "desktop" end)
 end
 fn derive($bin)
-  $packages = {schema:1, server:[], desktop:[]}
+  $packages = {schema:1, server:[], desktop:[], indexd:[]}
   $owners = {}
   for $b in load_data("tools/release-set.conf.mix").binaries
     $r = run_argv(["ldd", $bin .. "/" .. $b.name])
     if not $r.ok or contains($r.stdout, "not found") then raise("RELEASE_DEPS", "ldd failed for " .. $b.name .. ": " .. $r.stdout .. $r.stderr) end
-    -- soname => path, as this host's loader resolves it.
+    -- ldd can show the ELF interpreter by absolute path, even when
+    -- DT_NEEDED refers to it by soname.
     $where = {}
     for $line in lines($r.stdout)
       $m = re_find($line, "^\\s*(\\S+) => (/\\S+)")
-      if len($m) > 0 then $where[$m[0].groups[0]] = $m[0].groups[1] end
+      if len($m) > 0 then
+        $name = $m[0].groups[0]
+        $where[$name] = $m[0].groups[1]
+        if starts_with($name,"/") then $where[basename($name)] = $m[0].groups[1] end
+      else
+        $m = re_find($line, '^\s*(/\S+)\s+\(0x[0-9a-fA-F]+\)')
+        if len($m) > 0 then
+          $path = $m[0].groups[0]
+          $where[$path] = $path
+          $where[basename($path)] = $path
+        end
+      end
     end
     $e = run_argv(["readelf", "-d", $bin .. "/" .. $b.name])
     if not $e.ok then raise("RELEASE_DEPS", "readelf failed for " .. $b.name .. ": " .. $e.stdout .. $e.stderr) end
@@ -37,7 +49,7 @@ fn derive($bin)
         if not re_match($owner, '^[a-z0-9][a-z0-9@._+-]*$') then raise("RELEASE_DEPS", "invalid package owner for " .. $lib) end
         $owners[$lib] = $owner
       end
-      $pr = profile($b.name)
+      $pr = profile($b)
       if $owners[$lib] != "glibc" then $packages[$pr] = sort(unique(concat($packages[$pr], [$owners[$lib]]))) end
     end
   end
@@ -45,7 +57,7 @@ fn derive($bin)
 end
 fn check($bin, $conf)
   $derived = derive($bin)
-  for $pr in ["server", "desktop"]
+  for $pr in ["server", "desktop", "indexd"]
     for $pkg in $derived[$pr]
       if not contains($conf[$pr], $pkg) then raise("RELEASE_DEPS", $pr .. " requires unlisted Arch package " .. $pkg .. "; regenerate etc/release/deps.conf.mix on the release worker") end
     end
@@ -54,5 +66,7 @@ fn check($bin, $conf)
   return $derived
 end
 fn docs($conf)
-  return "<!-- release-deps:start -->\n## System packages\n\nGenerated from `etc/release/deps.conf.mix`. Arch x86_64 requires `glibc`\nand `openssh` for both profiles. Additional packages that provide the binaries'\ndirect dynamic libraries (pacman installs their own dependencies):\n\n- Server: " .. (if len($conf.server) == 0 then "none." else "`" .. join($conf.server, "`, `") .. "`." end) .. "\n- Desktop (in addition to server): `" .. join($conf.desktop, "`, `") .. "`.\n\nMesa supplies userspace graphics libraries; ensure the appropriate Mesa\ndrivers for the host GPU are installed and available to the desktop.\n<!-- release-deps:end -->"
+  $extra = filter($conf.indexd, fn($pkg) = not contains($conf.server, $pkg))
+  $indexd = if len($extra) == 0 then "" else "- Optional indexd (in addition to server): `" .. join($extra, "`, `") .. "`.\n" end
+  return "<!-- release-deps:start -->\n## System packages\n\nGenerated from `etc/release/deps.conf.mix`. Arch x86_64 requires `glibc`\nand `openssh` for both profiles. Additional packages that provide the binaries'\ndirect dynamic libraries (pacman installs their own dependencies):\n\n- Server: " .. (if len($conf.server) == 0 then "none." else "`" .. join($conf.server, "`, `") .. "`." end) .. "\n- Desktop (in addition to server): `" .. join($conf.desktop, "`, `") .. "`.\n" .. $indexd .. "\nMesa supplies userspace graphics libraries; ensure the appropriate Mesa\ndrivers for the host GPU are installed and available to the desktop.\n<!-- release-deps:end -->"
 end

@@ -2,9 +2,10 @@
 //! Renderer-neutral virtual tree/table. Rows, selection, commands and sorting
 //! belong to the application; this control only draws and emits intents.
 use crate::widgets::{Intent, Widget};
-use egui::{Align2, FontId, Id, Rect, Sense, TextStyle, Ui, pos2, vec2};
+use egui::{Align2, FontId, Id, Rect, Sense, TextStyle, Ui, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use toolkit::tooltip::TooltipResponse;
 
 fn table_rows(value: &Value) -> &[Value] {
     value["rows"].as_array().map(Vec::as_slice).unwrap_or(&[])
@@ -64,6 +65,7 @@ struct MeasurementKey {
     fonts: Vec<FontId>,
     generation: u64,
     scale: f32,
+    density: Option<f64>,
 }
 
 struct MeasurementInputs<'a> {
@@ -71,6 +73,7 @@ struct MeasurementInputs<'a> {
     fonts: &'a [FontId],
     generation: u64,
     scale: f32,
+    density: Option<f64>,
 }
 
 #[derive(Default)]
@@ -91,6 +94,7 @@ impl ColumnMeasurements {
         if !self.key.as_ref().is_some_and(|key| {
             key.generation == input.generation
                 && key.scale == input.scale
+                && key.density == input.density
                 && key.fonts == input.fonts
                 && &key.column == input.column
         }) {
@@ -103,6 +107,7 @@ impl ColumnMeasurements {
                 fonts: input.fonts.to_vec(),
                 generation: input.generation,
                 scale: input.scale,
+                density: input.density,
             });
         }
         let mut count = 0;
@@ -172,6 +177,7 @@ fn sample_width(ui: &Ui, id: &str, column: &Value, rows: &[Value], index: usize)
         fonts: &fonts,
         generation: font_generation(ui),
         scale: ui.ctx().pixels_per_point(),
+        density: None,
     };
     let cache_id = Id::unique((ui.ctx().viewport_id(), id, index, "sample-width"));
     let width = column_cache(ui, cache_id)
@@ -250,8 +256,237 @@ fn native_table_state(value: &Value) -> Result<toolkit::datatable::TableState, S
 }
 
 #[cfg(test)]
+mod focus_ring_tests {
+    use super::*;
+
+    #[test]
+    fn ring_marks_the_cursor_except_on_a_lone_selected_row() {
+        // Active table, focused unselected row: the ring is the only cue.
+        // The selection check must not run unless it decides the answer.
+        fn unused() -> bool {
+            panic!("selection checked needlessly")
+        }
+        assert!(focus_ring_shown(true, true, false, unused));
+        // The focused row is the whole selection: its fill is enough.
+        assert!(!focus_ring_shown(true, true, true, || true));
+        // Focused row inside a multi-row selection: the ring marks the cursor.
+        assert!(focus_ring_shown(true, true, true, || false));
+        // Inactive tables and unfocused rows never draw it.
+        assert!(!focus_ring_shown(false, true, true, unused));
+        assert!(!focus_ring_shown(true, false, true, unused));
+    }
+
+    #[test]
+    fn lone_selection_uses_the_fill_predicate() {
+        let rows = vec![
+            json!({"key":"a","selected":true}),
+            json!({"key":"b","selected":true}),
+            json!({"key":"c"}),
+        ];
+        assert!(!lone_selection(&json!({}), &rows));
+        assert!(lone_selection(&json!({"selected_keys":["c"]}), &rows));
+        assert!(!lone_selection(&json!({"selected_keys":null}), &rows));
+        // A key with no current row (filtered out or stale) is not counted.
+        assert!(lone_selection(
+            &json!({"selected_keys":["a","gone"]}),
+            &rows
+        ));
+        assert!(!lone_selection(&json!({"selected_keys":["a","b"]}), &rows));
+        // Value equality, not JSON text: -0.0 and 0.0 are the same key.
+        // Mixed key types take the exact fallback; a string never matches a
+        // number key.
+        assert!(lone_selection(&json!({"selected_keys":["a",7]}), &rows));
+        assert!(!lone_selection(
+            &json!({"selected_keys":["1"]}),
+            &[json!({"key":1})]
+        ));
+        let zero = vec![json!({"key":0.0})];
+        assert!(lone_selection(&json!({"selected_keys":[-0.0]}), &zero));
+    }
+}
+
+#[cfg(test)]
 mod numeric_state_tests {
     use super::*;
+
+    #[test]
+    fn tree_table_context_requires_explicit_enablement() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        let value = json!({
+            "columns": [{"id": "name", "label": "Name"}],
+            "rows": [{"key": "file", "cells": ["File row"]}],
+            "context": [
+                {"id": "omitted", "label": "Missing enabled"},
+                {"id": "disabled", "label": "Explicitly disabled", "enabled": false},
+                {"id": "invalid", "label": "String enabled", "enabled": "true"},
+                {"id": "enabled", "label": "Explicitly enabled", "enabled": true}
+            ]
+        });
+        let widget = Widget::new("file-table", "tree-table", "", json!({}));
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(500.0, 300.0))
+            .build_ui_state(
+                move |ui, ready: &mut bool| {
+                    if *ready {
+                        draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new());
+                    }
+                },
+                false,
+            );
+        toolkit::install(&harness.ctx, &toolkit::Theme::embedded());
+        *harness.state_mut() = true;
+        harness.run_steps(3);
+        let pos = harness.get_by_label("File row").rect().center();
+        harness.event(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.run();
+        }
+        for label in ["Missing enabled", "Explicitly disabled", "String enabled"] {
+            assert!(
+                harness.get_by_label(label).accesskit_node().is_disabled(),
+                "{label}"
+            );
+        }
+        assert!(
+            !harness
+                .get_by_label("Explicitly enabled")
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+
+    #[test]
+    fn collection_review_outline_label_can_be_mono_and_bold() {
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for row in [
+                json!({"cells":["Regular mono"],"mono":true}),
+                json!({"cells":["Bold mono"],"mono":true,"bold":true}),
+                json!({"cells":["Strong mono"],"mono":true,"strong":true}),
+            ] {
+                paint_outline_row(ui, &row, false, OutlineRow::Tree);
+            }
+        });
+        for (label, face) in [
+            ("Regular mono", FontId::monospace(12.0).family),
+            ("Bold mono", toolkit::fonts::mono_medium(12.0).family),
+            ("Strong mono", toolkit::fonts::mono_medium(12.0).family),
+        ] {
+            assert!(
+                out.shapes.iter().any(|shape| matches!(&shape.shape,
+                    egui::Shape::Text(text) if text.galley.job.text == label
+                        && text.galley.job.sections[0].format.font_id.family == face
+                )),
+                "{label}"
+            );
+        }
+        out.drop_without_applying_deltas();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.fonts(|fonts| {
+                let family = toolkit::fonts::mono_medium(12.0).family;
+                assert_eq!(
+                    fonts.definitions().families[&family][0],
+                    ::fonts::mono_face(500).0
+                );
+            });
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn collection_review_busy_table_does_not_paint_empty_text() {
+        let ctx = egui::Context::default();
+        let widget = Widget::new("files", "tree-table", "", json!({}));
+        for busy in [true, false] {
+            let value = json!({"columns":[{"id":"name","label":"Name"}],
+                "rows":[],"empty":"Test empty message","busy":busy});
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                draw(ui, &widget, &value, &mut BTreeMap::new(), &mut Vec::new());
+            });
+            let painted = out.shapes.iter().any(|shape| {
+                matches!(&shape.shape,
+                egui::Shape::Text(text) if text.galley.job.text == "Test empty message")
+            });
+            assert_eq!(painted, !busy);
+            out.drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn collection_review_drop_outline_uses_menu_highlight_ink() {
+        let ctx = egui::Context::default();
+        toolkit::install(&ctx, &toolkit::Theme::embedded());
+        let chrome = toolkit::chrome::Chrome::of(&ctx);
+        let expected = chrome.palette.menu_highlight_text;
+        let widget = Widget::new("files", "tree-table", "", json!({}));
+        let value = json!({
+            "columns":[{"id":"name","label":"Name"}],
+            "rows":[{"key":"folder","cells":["Folder"],"branch":true}]
+        });
+        let mut geometry = BTreeMap::new();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            draw(ui, &widget, &value, &mut geometry, &mut Vec::new());
+        })
+        .drop_without_applying_deltas();
+        let row = geometry["files.key.folder"];
+        let input = egui::RawInput {
+            events: vec![egui::Event::PointerMoved(row.center())],
+            ..Default::default()
+        };
+        let out = ctx.run_ui(input, |ui| {
+            egui::DragAndDrop::set_payload(
+                ui.ctx(),
+                DragRows {
+                    source: "other-pane".into(),
+                    keys: vec!["file".into()],
+                    label: "File".into(),
+                },
+            );
+            draw(ui, &widget, &value, &mut geometry, &mut Vec::new());
+        });
+        assert!(out.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Rect(shape) if shape.rect == row.shrink(1.0)
+                && shape.stroke.color == expected)));
+        out.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn collection_review_column_cache_remeasures_after_density_change() {
+        let ctx = egui::Context::default();
+        let value = json!({"columns":[{"label":"Name"},{"label":"Metadata column"}],
+            "rows":[{"cells":["Name","Sample metadata"]}]});
+        let mut compact = 0.0;
+        for (density, expect_layout) in [(1.0, true), (1.0, false), (1.2, true), (1.2, false)] {
+            if toolkit::ui_scale::of(&ctx).density != density || compact == 0.0 {
+                toolkit::install(
+                    &ctx,
+                    &toolkit::Theme::embedded().with_ui(toolkit::ui_scale::CommonUi {
+                        density,
+                        ..Default::default()
+                    }),
+                );
+            }
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                WIDTH_LAYOUTS.set(0);
+                let width = widths(ui, "files", &value, 1.0)[1];
+                assert_eq!(WIDTH_LAYOUTS.get(), if expect_layout { 3 } else { 0 });
+                if density == 1.0 {
+                    compact = width;
+                } else {
+                    assert!(width > compact);
+                }
+            })
+            .drop_without_applying_deltas();
+        }
+    }
 
     #[test]
     fn scroll_body_is_a_labelled_table_in_the_drive_tree() {
@@ -415,20 +650,22 @@ mod numeric_state_tests {
                         &strong
                     )
                 );
-                let small = TextStyle::Small.resolve(ui.style());
-                let mut metadata = body;
-                metadata.size *= 0.85;
+                let metrics = toolkit::collection::metrics(ui);
+                let header = toolkit::collection::font(ui, metrics.header);
+                let metadata = toolkit::collection::font(ui, metrics.caption * 0.85);
                 for (index, column) in value["columns"].as_array().unwrap().iter().enumerate() {
                     let mut full = ui
                         .painter()
                         .layout_no_wrap(
-                            format!("{} ▼", text(column, "label")),
-                            small.clone(),
+                            text(column, "label").into(),
+                            header.clone(),
                             ui.visuals().text_color(),
                         )
                         .size()
                         .x
-                        + 12.0;
+                        + 2.0 * metrics.gap
+                        + metrics.sort_icon
+                        + metrics.sort_gap;
                     if index > 0 {
                         for row in rows {
                             full = full.max(
@@ -440,13 +677,13 @@ mod numeric_state_tests {
                                     )
                                     .size()
                                     .x
-                                    + 12.0,
+                                    + 2.0 * metrics.pad,
                             );
                         }
                     }
                     assert_eq!(
                         measured[index],
-                        ((full - 12.0).ceil() + 12.0).max(number(column, "min_width", 40.0)),
+                        full.ceil().max(number(column, "min_width", 40.0)),
                         "frame {frame}"
                     );
                 }
@@ -747,6 +984,38 @@ pub fn validate(value: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether exactly one row in the list would be painted as selected (rows
+/// scrolled out of view count too), with the same equality as `selected`, so
+/// stale or filtered-out keys never count; it stops at the second match. The
+/// caller runs it only for a focused selected row in the active table. When
+/// every selected key is a string, a borrowed set makes each row O(1): a
+/// string `Value` never equals a non-string one, so this is exactly
+/// `selected`. Other keys fall back to `selected` row by row.
+fn lone_selection(value: &Value, rows: &[Value]) -> bool {
+    let keys = value.get("selected_keys").and_then(Value::as_array);
+    let strings: Option<std::collections::HashSet<&str>> =
+        keys.and_then(|keys| keys.iter().map(Value::as_str).collect());
+    let matches = |row: &&Value| match &strings {
+        Some(set) => row["key"].as_str().is_some_and(|key| set.contains(key)),
+        None => selected(value, row),
+    };
+    rows.iter().filter(matches).take(2).count() == 1
+}
+
+/// Whether the keyboard focus ring is drawn on a row. Only the active table
+/// shows it. A row that is the whole selection is already marked by its fill
+/// (Mark, 2026-12-19: the ring there was overkill), but inside a multi-row
+/// selection the ring is the only cue for the cursor row. Paint only: the row
+/// still reports focus to accessibility.
+fn focus_ring_shown(
+    active: bool,
+    focused: bool,
+    is_selected: bool,
+    lone: impl FnOnce() -> bool,
+) -> bool {
+    active && focused && !(is_selected && lone())
+}
+
 fn selected(value: &Value, row: &Value) -> bool {
     value
         .get("selected_keys")
@@ -860,14 +1129,16 @@ pub fn admit(value: &Value, action: &str, payload: &Value) -> Result<(), String>
 fn widths(ui: &Ui, id: &str, value: &Value, metadata_scale: f32) -> Vec<f32> {
     let columns = value["columns"].as_array().expect("validated columns");
     let rows = table_rows(value);
-    let body = {
-        let mut font = TextStyle::Body.resolve(ui.style());
-        font.size *= metadata_scale;
-        font
-    };
-    let small = TextStyle::Small.resolve(ui.style());
+    let metrics = toolkit::collection::metrics(ui);
+    let density = toolkit::ui_scale::of(ui.ctx()).density;
+    let body = toolkit::collection::font(ui, metrics.caption * metadata_scale);
+    let small = toolkit::collection::font(ui, metrics.header);
     let generation = font_generation(ui);
     let fonts = [body.clone(), small.clone()];
+    // Metadata cells are measured with every digit as the font's widest
+    // digit, so a column keeps one width whatever dates or sizes a folder
+    // holds and the columns beside it do not shift (Mark, 2026-12-20).
+    let mut widest_digit: Option<char> = None;
     let mut widths = Vec::with_capacity(columns.len());
     for (i, column) in columns.iter().enumerate() {
         let key = MeasurementInputs {
@@ -875,31 +1146,53 @@ fn widths(ui: &Ui, id: &str, value: &Value, metadata_scale: f32) -> Vec<f32> {
             fonts: &fonts,
             generation,
             scale: ui.ctx().pixels_per_point(),
+            density: Some(density),
         };
         let cache_id = Id::unique((ui.ctx().viewport_id(), id, i, "column-widths"));
-        let label = format!("{} ▼", text(column, "label"));
+        let label = text(column, "label");
         // The fixed header uses Small; row metadata uses the scaled Body font.
         let width = column_cache(ui, cache_id)
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .update(
                 key,
-                std::iter::once(label.as_str()),
+                std::iter::once(label),
                 rows.iter()
                     .filter(|_| i != 0)
                     .map(|row| row["cells"][i].as_str().unwrap_or("")),
                 |text, header| {
                     let font = if header { &small } else { &body };
+                    let layout = |text: String| {
+                        ui.painter()
+                            .layout_no_wrap(text, font.clone(), ui.visuals().text_color())
+                            .size()
+                            .x
+                    };
+                    let text = if header {
+                        text.to_owned()
+                    } else {
+                        let digit = *widest_digit.get_or_insert_with(|| {
+                            ('0'..='9')
+                                .max_by(|a, b| {
+                                    layout(a.to_string()).total_cmp(&layout(b.to_string()))
+                                })
+                                .unwrap_or('0')
+                        });
+                        text.chars()
+                            .map(|c| if c.is_ascii_digit() { digit } else { c })
+                            .collect()
+                    };
                     #[cfg(test)]
                     WIDTH_LAYOUTS.set(WIDTH_LAYOUTS.get() + 1);
-                    ui.painter()
-                        .layout_no_wrap(text.into(), font.clone(), ui.visuals().text_color())
-                        .size()
-                        .x
-                        + 12.0
+                    layout(text)
+                        + if header {
+                            2.0 * metrics.gap + metrics.sort_icon + metrics.sort_gap
+                        } else {
+                            2.0 * metrics.pad
+                        }
                 },
             );
-        widths.push(((width - 12.0).ceil() + 12.0).max(number(column, "min_width", 40.0)));
+        widths.push(width.ceil().max(number(column, "min_width", 40.0)));
     }
     widths
 }
@@ -935,32 +1228,43 @@ fn icon(ui: &Ui, name: &str, rect: Rect, colour: egui::Color32) {
 }
 fn context(
     ui: &mut Ui,
+    response: &egui::Response,
     items: &Value,
     key: &Value,
     id: &str,
     geometry: &mut BTreeMap<String, Rect>,
     events: &mut Vec<Intent>,
 ) {
-    for item in items.as_array().into_iter().flatten() {
-        if item["separator"] == true {
-            ui.separator();
-            continue;
-        }
-        let response = ui.add_enabled(
-            item["enabled"] == true,
-            egui::Button::new(text(item, "label")),
-        );
-        geometry.insert(format!("{id}.context.{}", text(item, "id")), response.rect);
-        if response.clicked() {
-            emit(
-                events,
-                id,
-                "command",
-                json!({"command":item["id"],"key":key}),
-            );
-            ui.close();
-        }
+    if !response.secondary_clicked() && !toolkit::menu::context_is_open(ui.ctx(), response.id) {
+        return;
     }
+    let entries = crate::native_menu::context_entries_with_enabled(items, None, |item| {
+        item["enabled"] == true
+    });
+    let picked = toolkit::menu::context(ui, response, &entries);
+    for (command, rect) in toolkit::menu::context_rows(ui.ctx(), response.id) {
+        geometry.insert(format!("{id}.context.{command}"), rect);
+    }
+    if let Some(command) = picked {
+        emit(events, id, "command", json!({"command":command,"key":key}));
+    }
+}
+
+/// Identify list focus from the previous pass before drawing widgets that
+/// turn Enter into a click. Headers and disclosure buttons stay out.
+pub(crate) fn begin_shortcut_frame(ctx: &egui::Context) -> bool {
+    let key = shortcut_focus_id(ctx);
+    let focused = ctx.memory(|m| m.focused());
+    ctx.data_mut(|d| {
+        let ids = d.get_temp_mut_or_default::<Vec<Id>>(key);
+        let list_focused = focused.is_some_and(|id| ids.contains(&id));
+        ids.clear();
+        list_focused
+    })
+}
+
+fn shortcut_focus_id(ctx: &egui::Context) -> Id {
+    Id::unique(("viu-tree-table-focus", ctx.viewport_id()))
 }
 
 pub(crate) fn draw(
@@ -982,56 +1286,33 @@ pub(crate) fn draw(
     if widget.properties["style"] == "sides" {
         return ui
             .scope(|ui| {
+                let id = &widget.id;
                 if value["busy"] == true {
                     ui.weak(value["loading"].as_str().unwrap_or("Loading…"));
                 }
                 egui::ScrollArea::vertical()
-                    .id_salt((&widget.id, "sides"))
+                    .id_salt((id, "sides"))
                     .auto_shrink(false)
                     .show(ui, |ui| {
                         let rows = table_rows(value);
-                        if rows.is_empty() && value["busy"] != true {
-                            ui.weak(value["empty"].as_str().unwrap_or("No items"));
-                        }
+                        ui.spacing_mut().item_spacing.y = 0.0;
                         for row in rows {
-                            egui::Sides::new().show(
-                                ui,
-                                |ui| {
-                                    if let Some(icon) =
-                                        crate::icons::Icon::from_name(text(row, "icon"))
-                                    {
-                                        ui.add(crate::icons::image_of(
-                                            ui.ctx(),
-                                            icon,
-                                            12.0,
-                                            ui.visuals().weak_text_color(),
-                                        ));
-                                    }
-                                    let chosen = selected(value, row);
-                                    let mut label = egui::RichText::new(
-                                        row["cells"][0].as_str().unwrap_or_default(),
-                                    );
-                                    if chosen {
-                                        label = label.strong();
-                                    }
-                                    let response = toolkit::selectable(ui, chosen, label);
-                                    geometry.insert(
-                                        format!("{}.key.{}", widget.id, text(row, "key")),
-                                        response.rect,
-                                    );
-                                    if response.clicked() {
-                                        emit(
-                                            events,
-                                            &widget.id,
-                                            "select",
-                                            json!({"key":text(row,"key")}),
-                                        );
-                                    }
-                                },
-                                |ui| {
-                                    ui.weak(row["cells"][1].as_str().unwrap_or_default());
-                                },
-                            );
+                            let key = text(row, "key");
+                            ui.push_id(key, |ui| {
+                                let (response, _) = paint_outline_row(
+                                    ui,
+                                    row,
+                                    selected(value, row),
+                                    OutlineRow::Sides,
+                                );
+                                geometry.insert(format!("{id}.key.{key}"), response.rect);
+                                if response.clicked() {
+                                    emit(events, id, "select", json!({"key":key}));
+                                }
+                            });
+                        }
+                        if value["busy"] != true {
+                            outline_empty(ui, value, rows.is_empty(), "No items");
                         }
                     });
             })
@@ -1047,12 +1328,16 @@ pub(crate) fn draw(
     let metadata_scale = number(&widget.properties, "metadata_scale", 1.0);
     let mut measured = widths(ui, id, value, metadata_scale);
     let available = ui.available_width();
+    // Keep the scroll bar's lane whether or not the rows overflow, so the
+    // columns never jump left when a long folder opens (Mark, 2026-12-20).
+    // A floating bar overlays the rows and allocates nothing.
+    let content = (available - ui.spacing().scroll.allocated_width()).max(20.0);
     let name_min = number(&widget.properties, "name_min", 140.0);
     let mut visible = columns.len();
-    while visible > 1 && measured[1..visible].iter().sum::<f32>() + name_min > available {
+    while visible > 1 && measured[1..visible].iter().sum::<f32>() + name_min > content {
         visible -= 1;
     }
-    measured[0] = (available - measured[1..visible].iter().sum::<f32>()).max(20.0);
+    measured[0] = (content - measured[1..visible].iter().sum::<f32>()).max(20.0);
     let compact =
         ui.ctx().content_rect().height() < number(&widget.properties, "compact_below_height", 0.0);
     let reserve = if !compact && widget.properties["reserve_bottom_style"] == "small" {
@@ -1067,14 +1352,19 @@ pub(crate) fn draw(
         ui.available_height() - reserve,
     )
     .max(32.0);
+    use toolkit::collection;
+    let metrics = collection::metrics(ui);
     let row_h = number(
         &widget.properties,
         "row_height",
-        (ui.text_style_height(&TextStyle::Body) + 6.0).round(),
+        collection::height(ui, metrics),
     );
+    let focus_key = shortcut_focus_id(ui.ctx());
+    let mut focus_ids = ui.ctx().data_mut(|d| d.remove_temp::<Vec<Id>>(focus_key));
     let result=ui.allocate_ui(vec2(available,height),|ui| {
         ui.set_min_size(vec2(available,height));
-        let header_h=if compact {0.0} else {ui.text_style_height(&TextStyle::Small)+8.0};
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let header_h=if compact {0.0} else {collection::height(ui, metrics)};
         if !compact {
         let (header,_)=ui.allocate_exact_size(vec2(available,header_h),Sense::hover());
         let mut x=header.left();
@@ -1084,20 +1374,19 @@ pub(crate) fn draw(
             let response=ui.interact(cell,Id::unique((ui.ctx().viewport_id(),id,"column",i)),Sense::click());
             response.widget_info(||egui::WidgetInfo::labeled(egui::Role::Button,true,text(column,"label")));
             geometry.insert(format!("{id}.column.{}",text(column,"id")),cell);
-            if response.hovered(){ui.painter().rect_filled(cell,2.0,ui.visuals().widgets.hovered.weak_bg_fill);}
-            let right=text(column,"align")=="right";
-            let arrow=if value["sort"]==column["id"] {if value["ascending"]==true {" ▲"}else{" ▼"}}else{""};
-            ui.painter().text(pos2(if right{cell.right()-6.0}else{cell.left()+6.0},cell.center().y),if right{Align2::RIGHT_CENTER}else{Align2::LEFT_CENTER},format!("{}{}",text(column,"label"),arrow),TextStyle::Small.resolve(ui.style()),ui.visuals().weak_text_color());
+            let descending = (value["sort"] == column["id"]).then(|| value["ascending"] != true);
+            collection::header(ui, &response, text(column,"label"), text(column,"align")=="right", descending, metrics, i + 1 < visible);
             if response.clicked(){emit(events,id,"sort",json!({"column":column["id"]}));}
         }
-        ui.painter().hline(header.x_range(),header.bottom(),ui.visuals().widgets.noninteractive.bg_stroke);
         }
-        let list_h=(height-header_h-if compact {0.0}else{ui.spacing().item_spacing.y}).max(row_h);
+        let list_h=(height-header_h).max(row_h);
         let body=Rect::from_min_size(ui.cursor().min,vec2(available,list_h));
         let background=ui.interact(body,Id::unique((ui.ctx().viewport_id(),id,"background")),Sense::click());
+        if let Some(ids) = &mut focus_ids { ids.push(background.id); }
         geometry.insert(format!("{id}.background"),body);
         if background.clicked(){background.request_focus();emit(events,id,"activate-pane",Value::Null);}
-        background.context_menu(|ui|context(ui,&value["background_context"],&Value::Null,id,geometry,events));
+        context(ui,&background,&value["background_context"],&Value::Null,id,geometry,events);
+        let active=value["active"]==true;
         egui::ScrollArea::vertical().id_salt((id,"rows")).auto_shrink([false,false]).max_height(list_h).show_rows(ui,row_h,rows.len(),|ui,range|{
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                 node.set_role(egui::accesskit::Role::Table);
@@ -1110,48 +1399,52 @@ pub(crate) fn draw(
             for index in range {
                 let row=&rows[index];
                 let key=text(row,"key");
-                let (rect,response)=ui.allocate_exact_size(vec2(ui.available_width(),row_h),Sense::click_and_drag());
+                let (rect,response)=ui.allocate_exact_size(vec2(ui.available_width().min(content),row_h),Sense::click_and_drag());
+                if let Some(ids) = &mut focus_ids { ids.push(response.id); }
                 geometry.insert(format!("{id}.row.{index}"),rect);
                 geometry.insert(format!("{id}.key.{key}"),rect);
                 response.widget_info(||egui::WidgetInfo::selected(egui::Role::Button,true,selected(value,row),row["cells"][0].as_str().unwrap_or("")));
                 let is_selected=selected(value,row);
-                let colour=if is_selected{ui.visuals().selection.stroke.color}else{ui.visuals().text_color()};
+                let colour=collection::row_ink(ui, is_selected, false);
+                let secondary=collection::row_ink(ui, is_selected, true);
                 let painter=ui.painter_at(rect);
-                if is_selected||response.hovered(){painter.rect_filled(rect,2.0,if is_selected{ui.visuals().selection.bg_fill}else{ui.visuals().widgets.hovered.weak_bg_fill});}
+                collection::row_surface(ui, rect, is_selected, response.hovered());
                 if row["branch"]==true && response.dnd_hover_payload::<DragRows>().is_some_and(|drag|drag.source!=*id) {
-                    painter.rect_stroke(rect.shrink(1.0),2.0,egui::Stroke::new(1.5,ui.visuals().selection.stroke.color),egui::StrokeKind::Inside);
+                    let ink = toolkit::chrome::Chrome::of(ui.ctx()).palette.menu_highlight_text;
+                    painter.rect_stroke(rect.shrink(1.0),2.0,egui::Stroke::new(1.5,ink),egui::StrokeKind::Inside);
                 }
-                if focused(value,row)&&value["active"]==true{painter.rect_stroke(rect.shrink(0.5),2.0,egui::Stroke::new(1.0,ui.visuals().selection.stroke.color.gamma_multiply(0.6)),egui::StrokeKind::Inside);}
-                let mut tx=rect.left()+4.0+number(row,"depth",0.0)*14.0;
-                let chevron=Rect::from_center_size(pos2(tx+8.0,rect.center().y),vec2(16.0,16.0));
+                if focus_ring_shown(active,focused(value,row),is_selected,||lone_selection(value,rows)){
+                    collection::focus(ui, rect, design::collection::ROW_RADIUS);
+                }
+                let mut tx=rect.left()+metrics.pad+number(row,"depth",0.0)*metrics.icon;
+                let chevron=Rect::from_center_size(pos2(tx+metrics.icon/2.0,rect.center().y),Vec2::splat(metrics.icon));
                 let mut toggled=false;
                 if row["branch"]==true {
                     let toggle=ui.interact(chevron,Id::unique((ui.ctx().viewport_id(),id,key,"expand")),Sense::click());
                     toggle.widget_info(||egui::WidgetInfo::labeled(egui::Role::Button,true,format!("{} {}",if row["expanded"]==true{"Collapse"}else{"Expand"},row["cells"][0].as_str().unwrap_or(""))));
                     geometry.insert(format!("{id}.expand.{index}"),chevron);
-                    if let Some(icon) = crate::icons::Icon::from_name(if row["expanded"]==true{"chevron-down"}else{"chevron-right"}) { crate::icons::image_of(ui.ctx(),icon,12.8,ui.visuals().weak_text_color()).paint_at(ui,chevron.shrink(1.0)); }
+                    collection::disclosure(ui, chevron, row["expanded"] == true, secondary);
                     if toggle.clicked(){emit(events,id,"expand",json!({"key":key}));toggled=true;}
                 }
-                tx+=18.0;
-                let icon_rect=Rect::from_center_size(pos2(tx+8.0,rect.center().y),vec2(16.0,16.0));
-                icon(ui,text(row,"icon"),icon_rect,if is_selected{colour}else if row["branch"]==true{ui.visuals().hyperlink_color}else{ui.visuals().weak_text_color()});
-                tx+=22.0;
+                tx+=metrics.icon;
+                let icon_rect=Rect::from_center_size(pos2(tx+metrics.icon/2.0,rect.center().y),Vec2::splat(metrics.icon));
+                icon(ui,text(row,"icon"),icon_rect,secondary);
+                tx+=metrics.icon+metrics.gap;
                 for i in 0..visible {
                     // The scroll area's row may snap its available width.
                     // Anchor metadata to that final rect, as native panels do.
                     let right=rect.right()-measured[i+1..visible].iter().sum::<f32>();
                     let cx=if i==0 {rect.left()} else {right-measured[i]};
                     let cell=Rect::from_min_max(pos2(cx,rect.top()),pos2(right,rect.bottom()));
-                    let mut font=TextStyle::Body.resolve(ui.style());
-                    if i>0 {font.size*=metadata_scale;}
+                    let font=collection::font(ui, if i == 0 { metrics.body } else { metrics.caption * metadata_scale });
                     let text=row["cells"][i].as_str().unwrap_or("");
                     if i==0 {
-                        let width=(right-tx-4.0).max(0.0);
+                        let width=(right-tx-metrics.pad).max(0.0);
                         let text=crate::elide::fit(ui,text,&font,width);
                         painter.with_clip_rect(cell.intersect(ui.clip_rect())).text(pos2(tx,rect.center().y),Align2::LEFT_CENTER,text,font,colour);
                     } else {
                         let right_align=text_value(&columns[i],"align")=="right";
-                        painter.with_clip_rect(cell.intersect(ui.clip_rect())).text(pos2(if right_align{right-6.0}else{cx+6.0},rect.center().y),if right_align{Align2::RIGHT_CENTER}else{Align2::LEFT_CENTER},text,font,if is_selected{colour}else{ui.visuals().weak_text_color()});
+                        painter.with_clip_rect(cell.intersect(ui.clip_rect())).text(pos2(if right_align{right-metrics.pad}else{cx+metrics.pad},rect.center().y),if right_align{Align2::RIGHT_CENTER}else{Align2::LEFT_CENTER},text,font,secondary);
                     }
                 }
                 let modifiers=ui.input(|i|i.modifiers);
@@ -1163,11 +1456,17 @@ pub(crate) fn draw(
                     response.dnd_set_drag_payload(DragRows{source:id.clone(),keys,label:row["cells"][0].as_str().unwrap_or("").into()});
                 }
                 if row["branch"]==true {drop_target(ui,&response,key,id,events);}
-                response.context_menu(|ui|context(ui,&value["context"],&row["key"],id,geometry,events));
+                context(ui,&response,&value["context"],&row["key"],id,geometry,events);
             }
         });
+        if rows.is_empty() && value["busy"] != true {
+            collection::empty(ui, body, value["empty"].as_str().unwrap_or("No items"), metrics);
+        }
         drop_target(ui,&background,text(value,"key"),id,events);
     });
+    if let Some(ids) = focus_ids {
+        ui.ctx().data_mut(|d| d.insert_temp(focus_key, ids));
+    }
     if let Some(payload) = egui::DragAndDrop::payload::<DragRows>(ui.ctx())
         && let Some(pos) = ui.ctx().pointer_hover_pos()
     {
@@ -1194,14 +1493,21 @@ fn draw_grid(
     events: &mut Vec<Intent>,
 ) -> egui::Response {
     use egui_extras::{Column, TableBuilder};
+    use toolkit::collection;
     let id = &widget.id;
-    let weak = ui.visuals().weak_text_color();
+    let metrics = collection::metrics(ui);
     let rows = table_rows(value);
     let columns = value["columns"].as_array().expect("validated columns");
-    let height = ui.text_style_height(&TextStyle::Body)
-        + number(&widget.properties, "row_padding", 6.0).clamp(0.0, 32.0);
+    let height = widget.properties["row_padding"].as_f64().map_or_else(
+        || collection::height(ui, metrics),
+        |padding| ui.text_style_height(&TextStyle::Body) + (padding as f32).clamp(0.0, 32.0),
+    );
     ui.scope(|ui| {
         let read_only = widget.properties["read_only"] == true;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let palette = toolkit::chrome::Chrome::of(ui.ctx()).palette;
+        ui.visuals_mut().selection.bg_fill = palette.menu_highlight;
+        ui.visuals_mut().selection.stroke.color = palette.menu_highlight_text;
         let room = (ui.available_width()
             - ui.spacing().item_spacing.x * (columns.len().saturating_sub(1) as f32))
             .max(1.0);
@@ -1210,6 +1516,7 @@ fn draw_grid(
             .enumerate()
             .map(|(index, column)| sample_width(ui, id, column, rows, index))
             .collect::<Vec<_>>();
+        let header_height = collection::height(ui, metrics);
         let mut table = TableBuilder::new(ui)
             .id_salt(id)
             .auto_shrink([widget.properties["auto_shrink"] == true; 2])
@@ -1236,34 +1543,42 @@ fn draw_grid(
             table = table.column(width.at_least(number(column, "min_width", 50.0)).clip(true));
         }
         table
-            .header(height, |mut header| {
-                for column in columns {
+            .header(header_height, |mut header| {
+                for (i, column) in columns.iter().enumerate() {
                     header.col(|ui| {
-                        let arrow = if value["sort"] == column["id"] {
-                            if value["reverse"] == true {
-                                " ↑"
+                        let rect = ui.max_rect();
+                        let sortable = !read_only && column["sortable"] != false;
+                        let response = ui.interact(
+                            rect,
+                            ui.scope_id().with("header"),
+                            if sortable {
+                                Sense::click()
                             } else {
-                                " ↓"
-                            }
-                        } else {
-                            ""
-                        };
-                        let label =
-                            egui::RichText::new(format!("{}{arrow}", text(column, "label")))
-                                .strong();
-                        let response = if read_only || column["sortable"] == false {
-                            ui.label(label)
-                        } else {
-                            ui.add(egui::Button::new(label).frame(false))
-                        };
+                                Sense::hover()
+                            },
+                        );
+                        let label = text(column, "label");
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, sortable, label)
+                        });
                         let response = if let Some(tip) = column["tooltip"].as_str() {
-                            response.on_hover_text(tip)
+                            response.with_tooltip(tip)
                         } else {
                             response
                         };
-                        geometry
-                            .insert(format!("{id}.column.{}", text(column, "id")), response.rect);
-                        if !read_only && response.clicked() && column["sortable"] != false {
+                        let descending =
+                            (value["sort"] == column["id"]).then(|| value["reverse"] != true);
+                        collection::header(
+                            ui,
+                            &response,
+                            label,
+                            column["align"] == "right",
+                            descending,
+                            metrics,
+                            i + 1 < columns.len(),
+                        );
+                        geometry.insert(format!("{id}.column.{}", text(column, "id")), rect);
+                        if sortable && response.clicked() {
                             emit(events, id, "sort", json!({"column":column["id"]}));
                         }
                     });
@@ -1273,36 +1588,41 @@ fn draw_grid(
                 body.rows(height, rows.len(), |mut row| {
                     let data = &rows[row.index()];
                     let key = text(data, "key");
-                    row.set_selected(selected(value, data));
+                    let selected = selected(value, data);
+                    row.set_selected(selected);
                     for (i, column) in columns.iter().enumerate() {
-                        row.col(|ui| {
-                            if i == 0 {
-                                ui.add_space(number(data, "depth", 0.0) * 14.0);
-                            }
-                            let label =
-                                egui::RichText::new(data["cells"][i].as_str().unwrap_or(""));
-                            let label = if data["tone"] == "danger" {
-                                label.color(toolkit::chrome::Chrome::of(ui.ctx()).palette.danger)
-                            } else if column["weak"] == true {
-                                label.color(weak)
+                        let (_, response) = row.col(|ui| {
+                            let mut rect = ui.max_rect().shrink2(vec2(metrics.pad, 0.0));
+                            let indent = if i == 0 {
+                                number(data, "depth", 0.0) * metrics.icon
+                            } else if column["leading_gap"] == true {
+                                metrics.gap
                             } else {
-                                label
+                                0.0
                             };
-                            if column["align"] == "right" {
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| ui.label(label),
-                                );
+                            rect.min.x = (rect.left() + indent).min(rect.right());
+                            let weak = column["weak"] == true;
+                            let ink = if !selected && data["tone"] == "danger" {
+                                palette.danger
                             } else {
-                                if column["leading_gap"] == true {
-                                    ui.add_space(ui.spacing().item_spacing.x);
-                                }
-                                let response = ui.label(label);
-                                if let Some(tip) = data["tooltips"][i].as_str() {
-                                    response.on_hover_text(tip);
-                                }
-                            }
+                                collection::row_ink(ui, selected, weak)
+                            };
+                            collection::label(
+                                ui,
+                                rect,
+                                data["cells"][i].as_str().unwrap_or(""),
+                                collection::font(
+                                    ui,
+                                    if weak { metrics.caption } else { metrics.body },
+                                ),
+                                ink,
+                                column["align"] == "right",
+                            );
+                            ui.allocate_space(ui.max_rect().size());
                         });
+                        if let Some(tip) = data["tooltips"][i].as_str() {
+                            response.with_tooltip(tip);
+                        }
                     }
                     let response = row.response();
                     geometry.insert(format!("{id}.key.{key}"), response.rect);
@@ -1504,16 +1824,47 @@ fn draw_outline(
         .id_salt((id, "outline"))
         .auto_shrink([false, false]);
     let mut draw = |ui: &mut Ui| {
-        let mut next = 0;
-        outline_rows(
-            ui,
-            widget,
-            table_rows(value),
-            &mut next,
-            0,
-            geometry,
-            events,
-        );
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let rows = table_rows(value);
+        for row in rows {
+            let key = text(row, "key");
+            ui.push_id(key, |ui| {
+                let (response, toggle) =
+                    paint_outline_row(ui, row, row["selected"] == true, OutlineRow::Tree);
+                let response = response.with_tooltip(text(row, "tooltip"));
+                geometry.insert(format!("{id}.row.{key}"), response.rect);
+                geometry.insert(format!("{id}.key.{key}"), response.rect);
+                if let Some(toggle) = toggle {
+                    geometry.insert(format!("{id}.expand.{key}"), toggle.rect);
+                    if toggle.clicked() {
+                        emit(
+                            events,
+                            id,
+                            "expand",
+                            json!({"key":key,"open":row["expanded"]!=true}),
+                        );
+                    }
+                }
+                if response.clicked() {
+                    emit(events, id, "select", json!({"key":key}));
+                }
+                if widget.properties["reveal_row"] == key {
+                    let marker = ui.scope_id().with((id, "revealed"));
+                    let serial = widget.properties["reveal_serial"].clone();
+                    let changed = ui.ctx().data_mut(|d| {
+                        if d.get_temp::<Value>(marker).as_ref() == Some(&serial) {
+                            return false;
+                        }
+                        d.insert_temp(marker, serial);
+                        true
+                    });
+                    if changed {
+                        response.scroll_to_me(Some(egui::Align::Center));
+                    }
+                }
+            });
+        }
+        outline_empty(ui, value, rows.is_empty(), "No items");
     };
     let rect = if let Some(name) = widget.properties["saved_scroll"].as_str() {
         toolkit::saved::widgets::scroll(
@@ -1531,115 +1882,125 @@ fn draw_outline(
     ui.interact(rect, ui.scope_id().with((id, "outline")), Sense::hover())
 }
 
-fn outline_rows(
-    ui: &mut Ui,
-    widget: &Widget,
-    rows: &[Value],
-    next: &mut usize,
-    depth: usize,
-    geometry: &mut BTreeMap<String, Rect>,
-    events: &mut Vec<Intent>,
-) {
-    let id = &widget.id;
-    while let Some(row) = rows.get(*next) {
-        let row_depth = number(row, "depth", 0.) as usize;
-        if row_depth < depth {
-            break;
-        }
-        if row_depth > depth {
-            ui.indent((id, "level", *next), |ui| {
-                outline_rows(ui, widget, rows, next, depth + 1, geometry, events)
-            });
-            continue;
-        }
-        *next += 1;
-        let key = text(row, "key");
-        let response = ui.horizontal(|ui| {
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-            let colour = ui.visuals().text_color();
-            if row["branch"] == true {
-                let icon = if row["expanded"] == true {
-                    crate::icons::Icon::ChevronDown
-                } else {
-                    crate::icons::Icon::ChevronRight
-                };
-                let toggle = ui.add(
-                    egui::Button::image(crate::icons::image_of(ui.ctx(), icon, 14., colour))
-                        .frame(false),
-                );
-                toggle.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::Role::Button,
-                        ui.is_enabled(),
-                        text(row, "toggle_label"),
-                    )
-                });
-                geometry.insert(format!("{id}.expand.{key}"), toggle.rect);
-                if toggle.clicked() {
-                    emit(
-                        events,
-                        id,
-                        "expand",
-                        json!({"key":key,"open":row["expanded"]!=true}),
-                    );
-                }
-            } else {
-                ui.add_space(14. + ui.spacing().item_spacing.x);
-            }
-            if let Some(icon) = row["icon"].as_str().and_then(crate::icons::Icon::from_name) {
-                ui.add(crate::icons::image_of(
-                    ui.ctx(),
-                    icon,
-                    14.,
-                    ui.visuals().weak_text_color(),
-                ));
-            }
-            let mut label = egui::RichText::new(row["cells"][0].as_str().unwrap_or(""));
-            if row["mono"] == true {
-                label = label.monospace();
-            }
-            if row["bold"] == true {
-                label = label.strong();
-            }
-            if row["weak"] == true {
-                label = label.weak();
-            }
-            if row["error"] == true {
-                label = label.color(ui.visuals().error_fg_color);
-            }
-            let r = toolkit::selectable(ui, row["selected"] == true, label)
-                .on_hover_text(text(row, "tooltip"));
-            if widget.properties["reveal_row"] == key {
-                let marker = ui.scope_id().with((id, "revealed"));
-                let serial = widget.properties["reveal_serial"].clone();
-                let changed = ui.ctx().data_mut(|d| {
-                    if d.get_temp::<Value>(marker).as_ref() != Some(&serial) {
-                        d.insert_temp(marker, serial);
-                        true
-                    } else {
-                        false
-                    }
-                });
-                if changed {
-                    r.scroll_to_me(Some(egui::Align::Center));
-                }
-            }
-            geometry.insert(format!("{id}.key.{key}"), r.rect);
-            if r.clicked() {
-                emit(events, id, "select", json!({"key":key}));
-            }
-        });
-        geometry.insert(format!("{id}.row.{key}"), response.response.rect);
-        if row["expanded"] == true
-            || rows
-                .get(*next)
-                .is_some_and(|row| number(row, "depth", 0.) as usize > depth)
-        {
-            ui.indent((id, key), |ui| {
-                outline_rows(ui, widget, rows, next, depth + 1, geometry, events)
-            });
-        }
+fn outline_empty(ui: &mut Ui, value: &Value, empty: bool, fallback: &str) {
+    if empty && value["busy"] != true {
+        let text = value["empty"].as_str().unwrap_or(fallback);
+        let metrics = toolkit::collection::metrics(ui);
+        let (rect, _) =
+            ui.allocate_exact_size(vec2(ui.available_width(), metrics.row), Sense::hover());
+        toolkit::collection::empty(ui, rect, text, metrics);
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OutlineRow {
+    Sides,
+    Tree,
+    Counted,
+}
+
+fn paint_outline_row(
+    ui: &mut Ui,
+    row: &Value,
+    selected: bool,
+    kind: OutlineRow,
+) -> (egui::Response, Option<egui::Response>) {
+    let counted = kind == OutlineRow::Counted;
+    use toolkit::collection;
+    let metrics = collection::metrics(ui);
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(ui.available_width(), collection::height(ui, metrics)),
+        Sense::click(),
+    );
+    let label = row["cells"][0].as_str().unwrap_or("");
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
+    });
+    let mut content = rect.shrink2(vec2(metrics.pad, 0.0));
+    let indent = (metrics.icon * number(row, "depth", 0.)).min(content.width());
+    content.min.x += indent;
+    let slot = |x| {
+        Rect::from_min_size(
+            pos2(x, rect.center().y - metrics.icon / 2.0),
+            Vec2::splat(metrics.icon),
+        )
+    };
+    let secondary = collection::row_ink(ui, selected, true);
+    let toggle = (kind != OutlineRow::Sides && row["branch"] == true).then(|| {
+        let disclosure = slot(content.left()).intersect(content);
+        let toggle = ui.interact(disclosure, response.id.with("expand"), Sense::click());
+        let name = if counted {
+            "disclosure_label"
+        } else {
+            "toggle_label"
+        };
+        toggle.accessible_name(text(row, name))
+    });
+    let hovered = response.hovered() || toggle.as_ref().is_some_and(egui::Response::hovered);
+    collection::row_surface(ui, rect, selected, hovered);
+    if let Some(toggle) = &toggle {
+        collection::disclosure(ui, toggle.rect, row["expanded"] == true, secondary);
+    }
+    if kind != OutlineRow::Sides {
+        content.min.x = (content.left() + metrics.icon).min(content.right());
+    }
+    if let Some(glyph) = crate::icons::Icon::from_name(text(row, "icon")) {
+        let icon_rect = slot(content.left()).intersect(content);
+        let ink = if row["error"] == true && counted && !selected {
+            ui.visuals().error_fg_color
+        } else {
+            secondary
+        };
+        crate::icons::image_of(ui.ctx(), glyph, metrics.icon, ink).paint_at(ui, icon_rect);
+        content.min.x = (content.left() + metrics.icon + metrics.gap).min(content.right());
+    }
+    let muted = row["weak"] == true;
+    let size = if muted { metrics.caption } else { metrics.body };
+    let mut font = collection::font(ui, size);
+    let mono = row["mono"] == true;
+    if mono {
+        font.family = TextStyle::Monospace.resolve(ui.style()).family;
+    }
+    if row["bold"] == true || row["strong"] == true {
+        font = toolkit::fonts::bound_or(
+            ui.ctx(),
+            if mono {
+                toolkit::fonts::mono_medium(font.size)
+            } else {
+                toolkit::fonts::medium(font.size)
+            },
+            font.family,
+        );
+    }
+    let tail = match kind {
+        OutlineRow::Counted => crate::widgets::whole(&row["count"])
+            .filter(|n| *n > 0)
+            .map(|n| n.to_string()),
+        OutlineRow::Sides => row["cells"][1].as_str().map(str::to_owned),
+        OutlineRow::Tree => None,
+    };
+    if let Some(count) = tail {
+        let caption = collection::font(ui, metrics.caption);
+        let width = ui
+            .painter()
+            .layout_no_wrap(count.clone(), caption.clone(), secondary)
+            .size()
+            .x;
+        let mut tail = content;
+        tail.min.x = (tail.right() - width).max(tail.left());
+        collection::label(ui, tail, &count, caption, secondary, true);
+        content.max.x = (tail.left() - metrics.gap).max(content.left());
+    }
+    let ink = if row["error"] == true && !counted && !selected {
+        ui.visuals().error_fg_color
+    } else {
+        collection::row_ink(ui, selected, muted)
+    };
+    collection::label(ui, content, label, font, ink, false);
+    if response.has_focus() || toggle.as_ref().is_some_and(egui::Response::has_focus) {
+        collection::focus(ui, rect, design::collection::ROW_RADIUS);
+    }
+    (response, toggle)
 }
 
 fn draw_counted_outline(
@@ -1697,89 +2058,40 @@ fn draw_counted_outline(
             .id_salt((id, "outline"))
             .auto_shrink(false)
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
                 for row in rows {
                     let key = text(row, "key");
-                    let shown = ui.scope(|ui| {
-                        egui::Sides::new().show(
-                            ui,
-                            |ui| {
-                                ui.add_space(ui.spacing().indent * number(row, "depth", 0.0));
-                                if row["branch"] == true {
-                                    let icon = if row["expanded"] == true {
-                                        crate::icons::Icon::ChevronDown
-                                    } else {
-                                        crate::icons::Icon::ChevronRight
-                                    };
-                                    let mut r = ui.add(
-                                        crate::icons::image_of(
-                                            ui.ctx(),
-                                            icon,
-                                            12.0,
-                                            ui.visuals().weak_text_color(),
-                                        )
-                                        .sense(Sense::click()),
-                                    );
-                                    if let Some(label) = row["disclosure_label"].as_str() {
-                                        r = r.accessible_name(label);
-                                    }
-                                    geometry.insert(format!("{id}.expand.{key}"), r.rect);
-                                    if r.clicked() {
-                                        if keyboard {
-                                            ui.memory_mut(|m| m.request_focus(focus_id));
-                                        }
-                                        emit(events, id, "expand", json!({"key":key}));
-                                    }
-                                } else {
-                                    ui.add_space(12.0 + ui.spacing().item_spacing.x);
+                    ui.push_id(key, |ui| {
+                        let (response, toggle) =
+                            paint_outline_row(ui, row, selected(value, row), OutlineRow::Counted);
+                        geometry.insert(format!("{id}.key.{key}"), response.rect);
+                        if let Some(toggle) = toggle {
+                            geometry.insert(format!("{id}.expand.{key}"), toggle.rect);
+                            if toggle.clicked() {
+                                if keyboard {
+                                    ui.memory_mut(|m| m.request_focus(focus_id));
                                 }
-                                if let Some(icon) = crate::icons::Icon::from_name(text(row, "icon"))
-                                {
-                                    ui.add(crate::icons::image_of(
-                                        ui.ctx(),
-                                        icon,
-                                        12.0,
-                                        if row["error"] == true {
-                                            ui.visuals().error_fg_color
-                                        } else {
-                                            ui.visuals().weak_text_color()
-                                        },
-                                    ));
-                                }
-                                let mut label =
-                                    egui::RichText::new(row["cells"][0].as_str().unwrap_or(""));
-                                if row["strong"] == true || selected(value, row) {
-                                    label = label.strong();
-                                }
-                                if row["weak"] == true {
-                                    label = label.weak();
-                                }
-                                let r = toolkit::selectable(ui, selected(value, row), label);
-                                geometry.insert(format!("{id}.key.{key}"), r.rect);
-                                if r.clicked() {
-                                    if keyboard {
-                                        ui.memory_mut(|m| m.request_focus(focus_id));
-                                    }
-                                    emit(events, id, "select", json!({"key":key}));
-                                }
-                            },
-                            |ui| {
-                                if let Some(n) =
-                                    crate::widgets::whole(&row["count"]).filter(|n| *n > 0)
-                                {
-                                    ui.label(egui::RichText::new(n.to_string()).strong());
-                                }
-                            },
-                        );
+                                emit(events, id, "expand", json!({"key":key}));
+                            }
+                        }
+                        if response.clicked() {
+                            if keyboard {
+                                ui.memory_mut(|m| m.request_focus(focus_id));
+                            }
+                            emit(events, id, "select", json!({"key":key}));
+                        }
+                        if focused(value, row)
+                            && (!keyboard || ui.memory(|m| m.has_focus(focus_id)))
+                        {
+                            toolkit::collection::focus(
+                                ui,
+                                response.rect,
+                                design::collection::ROW_RADIUS,
+                            );
+                        }
                     });
-                    if focused(value, row) && (!keyboard || ui.memory(|m| m.has_focus(focus_id))) {
-                        ui.painter().rect_stroke(
-                            shown.response.rect,
-                            ui.visuals().widgets.inactive.corner_radius,
-                            ui.visuals().selection.stroke,
-                            egui::StrokeKind::Inside,
-                        );
-                    }
                 }
+                outline_empty(ui, value, rows.is_empty(), "No items");
             });
     })
     .response

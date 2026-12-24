@@ -9,6 +9,7 @@ use crate::button::{IconButton, Link};
 use crate::chrome::Chrome;
 use crate::icons::{self, Icon};
 use crate::strings::Strings;
+use crate::tooltip::TooltipResponse;
 pub mod hosting;
 mod window_menu;
 /// Whether the CSD window menu currently owns keyboard input.
@@ -465,7 +466,7 @@ pub fn show_with<S>(
         let anchor = if form == design::MenuStyle::Button {
             let rect = Rect::from_min_size(menu.min, vec2(menu_width, menu.height()));
             menu.min.x += menu_width;
-            menu_button_at(ui, rect)
+            Some(menu_button_at(ui, rect).rect)
         } else {
             None
         };
@@ -512,7 +513,9 @@ pub fn show_with<S>(
             );
         }
         for drag in drag {
-            if drag.double_clicked_by(egui::PointerButton::Primary) {
+            if drag.secondary_clicked() {
+                request_window_menu(ui.ctx(), drag.interact_pointer_pos());
+            } else if drag.double_clicked_by(egui::PointerButton::Primary) {
                 ui.ctx()
                     .send_viewport_cmd(ViewportCommand::Maximized(!maximized(ui)));
             } else if drag.drag_started_by(egui::PointerButton::Primary) {
@@ -738,19 +741,25 @@ fn menus<S>(
     row.min_rect().right().max(room.left())
 }
 
-fn menu_button_at(ui: &mut Ui, rect: Rect) -> Option<Rect> {
+fn menu_button_at(ui: &mut Ui, rect: Rect) -> egui::Response {
+    let size = Chrome::of(ui.ctx()).style.icon_button as f32;
     let mut cell = ui.new_child(
         UiBuilder::new()
             .max_rect(rect)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    let response = cell.add(IconButton::new(Icon::Menu).tooltip(label("window-menu")));
+    let response = cell.add(
+        IconButton::new(Icon::Menu)
+            .size(size)
+            .chrome_states()
+            .tooltip(label("window-menu")),
+    );
     if (response.hovered() && ui.input(|i| i.pointer.primary_pressed()))
         || (response.clicked() && !response.clicked_by(egui::PointerButton::Primary))
     {
         crate::menu::toggle(ui.ctx());
     }
-    Some(response.rect)
+    response
 }
 
 /// Ask the platform for its own decorations, or for none, when that is not
@@ -899,19 +908,48 @@ fn right_group<S>(
         .title_control_spacing as f32
 }
 
-/// The window title in Inter Medium, `text_dim`: centred on the bar, slid
-/// sideways to stay within `left..right`, elided with "…" from `left` when
-/// it cannot fit but the gap is wider than [`MIN_TITLE_ROOM`], else omitted.
 /// Paint a title in an embedding frame's allocated native title region.
 pub fn window_title(ui: &Ui, chrome: &Chrome, title: &str, bar: Rect, left: f32, right: f32) {
+    window_title_with_cue(ui, chrome, title, None, bar, left, right);
+}
+
+/// The elidable claim and the caller label that must stay whole.
+pub struct TitleCue<'a> {
+    /// Display text including any space before the caller label.
+    pub claim: &'a str,
+    pub caller: &'a str,
+}
+
+/// Paint a title with an optional cue that takes priority over the title text.
+pub fn window_title_with_cue(
+    ui: &Ui,
+    chrome: &Chrome,
+    title: &str,
+    cue: Option<TitleCue<'_>>,
+    bar: Rect,
+    left: f32,
+    right: f32,
+) {
     let room = right - left;
-    if title.is_empty() || room <= 0.0 {
+    if (title.is_empty() && cue.is_none()) || room <= 0.0 {
         return;
     }
     let font = crate::fonts::bound(ui.ctx(), crate::fonts::medium(chrome.metrics.title_size));
     let painter = ui.painter();
-    let mut galley =
-        painter.layout_no_wrap(title.to_owned(), font.clone(), chrome.palette.text_dim);
+    let color = chrome.palette.text_dim;
+    let suffix = cue.as_ref().map(|cue| {
+        let separator = if title.is_empty() { "" } else { " — " };
+        format!("{separator}{}{}", cue.claim, cue.caller)
+    });
+    let mut galley = if let Some(suffix) = &suffix {
+        painter.layout_job(LayoutJob::simple_singleline(
+            format!("{title}{suffix}"),
+            font.clone(),
+            color,
+        ))
+    } else {
+        painter.layout_no_wrap(title.to_owned(), font.clone(), color)
+    };
     let width = galley.size().x;
     let x = if width <= room {
         let margin = if chrome.band.title == design::TitleAlign::Auto {
@@ -921,6 +959,64 @@ pub fn window_title(ui: &Ui, chrome: &Chrome, title: &str, bar: Rect, left: f32,
         };
         let centre = (bar.left() + margin + bar.right()) / 2.0;
         (centre - width / 2.0).clamp(left, right - width)
+    } else if let (Some(cue), Some(suffix)) = (cue, suffix) {
+        let full_cue = painter.layout_no_wrap(suffix, font.clone(), color);
+        let prefix_room = room - full_cue.size().x;
+        let ellipsis_width = painter
+            .layout_no_wrap("…".into(), font.clone(), color)
+            .size()
+            .x;
+        if !title.is_empty() && prefix_room >= ellipsis_width {
+            let mut job = LayoutJob::simple_singleline(title.to_owned(), font, color);
+            job.wrap = TextWrapping::truncate_at_width(prefix_room);
+            let prefix = painter.layout_job(job);
+            let at = Pos2::new(left, bar.center().y - prefix.size().y / 2.0);
+            let x = left + prefix.size().x;
+            painter.galley(at.round_to_pixels(ui.pixels_per_point()), prefix, color);
+            galley = full_cue;
+            x
+        } else {
+            let cue_text = format!("{}{}", cue.claim, cue.caller);
+            galley = painter.layout_no_wrap(cue_text.clone(), font.clone(), color);
+            let mut font = font;
+            if galley.size().x > room {
+                font.size = chrome.metrics.body_size.min(font.size);
+                galley = painter.layout_no_wrap(cue_text, font.clone(), color);
+            }
+            if galley.size().x <= room {
+                left
+            } else {
+                let caller = painter.layout_no_wrap(cue.caller.to_owned(), font.clone(), color);
+                // Reserve the caller and a space before eliding the claim.
+                let gap = painter
+                    .layout_no_wrap(" ".into(), font.clone(), color)
+                    .size()
+                    .x;
+                let claim_room = room - caller.size().x - gap;
+                let ellipsis_width = painter
+                    .layout_no_wrap("…".into(), font.clone(), color)
+                    .size()
+                    .x;
+                let mut x = left;
+                if !cue.claim.is_empty() && claim_room >= ellipsis_width {
+                    let mut job =
+                        LayoutJob::simple_singleline(cue.claim.trim_end().to_owned(), font, color);
+                    job.wrap = TextWrapping::truncate_at_width(claim_room);
+                    let claim = painter.layout_job(job);
+                    let at = Pos2::new(left, bar.center().y - claim.size().y / 2.0);
+                    x += claim.size().x + gap;
+                    painter.galley(at.round_to_pixels(ui.pixels_per_point()), claim, color);
+                }
+                let at = Pos2::new(x, bar.center().y - caller.size().y / 2.0);
+                let clip = Rect::from_min_max(pos2(left, bar.top()), pos2(right, bar.bottom()));
+                painter.with_clip_rect(clip).galley(
+                    at.round_to_pixels(ui.pixels_per_point()),
+                    caller,
+                    color,
+                );
+                return;
+            }
+        }
     } else if room > crate::chrome::Chrome::of(ui.ctx()).style.title_min_room as f32 {
         let mut job = LayoutJob::simple_singleline(title.to_owned(), font, chrome.palette.text_dim);
         job.wrap = TextWrapping::truncate_at_width(room);
@@ -950,7 +1046,7 @@ pub fn caption_button(ui: &mut Ui, rect: Rect, caption: Caption, chrome: &Chrome
         ui.scope_id().with(("toolkit-caption", key)),
         Sense::CLICK,
     );
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, response.enabled(), &name));
     let p = &chrome.palette;
     let pressed = response.is_pointer_button_down_on();
     let hovered = response.hovered() || pressed;
@@ -1019,7 +1115,7 @@ pub fn caption_button(ui: &mut Ui, rect: Rect, caption: Caption, chrome: &Chrome
             painter.line_segment([b.right_top(), b.left_bottom()], line);
         }
     }
-    if response.on_hover_text(&name).clicked() {
+    if response.with_tooltip(&name).clicked() {
         let command = match caption {
             Caption::Minimize => ViewportCommand::Minimized(true),
             Caption::Maximize => ViewportCommand::Maximized(!max),
@@ -1032,6 +1128,104 @@ pub fn caption_button(ui: &mut Ui, rect: Rect, caption: Caption, chrome: &Chrome
 
 #[cfg(test)]
 mod caption_stroke_tests {
+    #[test]
+    fn window_menu_matches_main_at_rest_on_hover_on_press_and_with_focus() {
+        use egui::{Event, PointerButton, RawInput, Rect, Shape, pos2, vec2};
+
+        for (hover, pressed, focused) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (false, false, true),
+        ] {
+            let ctx = egui::Context::default();
+            crate::install(&ctx, &crate::Theme::embedded());
+            let chrome = crate::chrome::Chrome::of(&ctx);
+            let room = Rect::from_min_size(pos2(20.0, 20.0), vec2(60.0, 40.0));
+            let mut button = Rect::NOTHING;
+            let input = |events| RawInput {
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(input(vec![]), |ui| {
+                let response = super::menu_button_at(ui, room);
+                button = response.rect;
+                if focused {
+                    response.request_focus();
+                }
+            })
+            .drop_without_applying_deltas();
+            let at = if hover {
+                button.center()
+            } else {
+                pos2(150.0, 80.0)
+            };
+            let mut events = vec![Event::PointerMoved(at)];
+            if pressed {
+                events.push(Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                });
+            }
+            ctx.run_ui(input(events), |ui| {
+                super::menu_button_at(ui, room);
+            })
+            .drop_without_applying_deltas();
+            let mut actual = ctx.run_ui(input(vec![]), |ui| {
+                let response = super::menu_button_at(ui, room);
+                if !pressed {
+                    assert_eq!(response.hovered(), hover);
+                }
+                assert_eq!(response.is_pointer_button_down_on(), pressed);
+                assert_eq!(response.has_focus(), focused);
+            });
+            actual.textures_delta.clear();
+            // Main paints the same hover fill while held and has no focus ring.
+            let mut expected = ctx.run_ui(input(vec![]), |ui| {
+                let p = chrome.palette;
+                if hover {
+                    ui.painter()
+                        .rect_filled(button, chrome.metrics.radius_sm, p.hover);
+                }
+                let glyph = (button.width() / crate::ui_scale::of(&ctx).density as f32
+                    * chrome.style.button_icon_share as f32)
+                    .round();
+                crate::button::paint_icon(
+                    ui,
+                    crate::Icon::Menu,
+                    button.center(),
+                    glyph,
+                    if hover { p.text } else { p.icon },
+                );
+            });
+            expected.textures_delta.clear();
+            let painted = |output: &egui::FullOutput| -> Vec<Shape> {
+                output
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        Shape::Noop => None,
+                        Shape::Rect(rect)
+                            if rect.fill == egui::Color32::TRANSPARENT
+                                && rect.stroke.is_empty() =>
+                        {
+                            None
+                        }
+                        shape => Some(shape.clone()),
+                    })
+                    .collect()
+            };
+            assert!(
+                painted(&expected)
+                    .iter()
+                    .any(|shape| matches!(shape, Shape::Rect(rect) if rect.brush.is_some()))
+            );
+            assert_eq!(painted(&actual), painted(&expected));
+        }
+    }
+
     #[test]
     fn caption_glyphs_follow_menu_title_ink_in_each_pointer_state() {
         use egui::{Color32, Event, PointerButton, RawInput, Shape};

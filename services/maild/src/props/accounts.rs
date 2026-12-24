@@ -42,7 +42,7 @@ use ::props::namespace::{
 use ::props::record::{Actor as RecordActor, RecordKey};
 use ::props::runtime::{DeleteOpts, Runtime, RuntimeError};
 use ::props::sqlite::{SqliteStore, SqliteTableMapping};
-use ::props::store::StoreError;
+use ::props::store::{PropertyStore, StoreError};
 use ::props::value::PropValue;
 use anyhow::Result;
 use mds::Mds;
@@ -525,13 +525,10 @@ pub struct AccountsHooks {
     /// - `after_delete`: cascade-delete the override row keyed by the
     ///   same email.
     overrides_runtime: Arc<Runtime>,
-    /// Runtime handle for `maild.aliases`, behind a `OnceLock` because
-    /// aliases is registered AFTER accounts (so the runtime can't be
-    /// passed at construction). Read in `before_set`'s create branch to
-    /// reject an account email that already exists as an alias key — the
-    /// reciprocal of the aliases-side "an alias key must not be a real
-    /// account" guard, keeping the account/alias-key sets disjoint.
-    aliases_runtime: Arc<OnceLock<Arc<Runtime>>>,
+    /// Store for the alias collision check. Startup fills this after
+    /// registering aliases. Holding the aliases runtime here would create
+    /// an ownership cycle because its hook holds the accounts runtime.
+    aliases_store: Arc<OnceLock<Arc<dyn PropertyStore>>>,
 }
 
 impl AccountsHooks {
@@ -539,13 +536,13 @@ impl AccountsHooks {
         db_conn: Arc<Mutex<Connection>>,
         mailstore: Arc<SqliteMailStore>,
         overrides_runtime: Arc<Runtime>,
-        aliases_runtime: Arc<OnceLock<Arc<Runtime>>>,
+        aliases_store: Arc<OnceLock<Arc<dyn PropertyStore>>>,
     ) -> Self {
         Self {
             db_conn,
             mailstore,
             overrides_runtime,
-            aliases_runtime,
+            aliases_store,
         }
     }
 
@@ -646,17 +643,17 @@ impl HookHandler for AccountsHooks {
                 // create an account whose email is already an alias key,
                 // or `maild.aliases` would shadow the new account (mail
                 // to it would resolve to the alias target). The aliases
-                // runtime is populated at startup before serving, so the
+                // store is wired at startup before serving, so the
                 // lock is always set when an operator creates an account;
                 // if it is somehow empty we skip rather than block create
                 // (the impossible startup-window case).
-                if let Some(aliases_rt) = self.aliases_runtime.get() {
+                if let Some(aliases_store) = self.aliases_store.get() {
                     for spelling in crate::smtp::envelope::mailbox_addresses(&ctx.key.key) {
                         let aliases_key = RecordKey::collection(
                             crate::props::aliases::namespace_name(),
                             spelling,
                         );
-                        match aliases_rt.store().get(&aliases_key).await {
+                        match aliases_store.get(&aliases_key).await {
                             Ok(_) => {
                                 return Err(HookError::validation(format!(
                                     "address {:?} is already a maild.aliases alias — remove the \
@@ -929,7 +926,10 @@ fn seed_default_personal_collections(conn: &Arc<Mutex<Connection>>, account_id: 
     )?;
     let ab_id = Uuid::new_v4().to_string();
     conn.execute(
-        "INSERT OR IGNORE INTO addressbooks (id, account_id, name) VALUES (?1, ?2, ?3)",
+        "INSERT OR IGNORE INTO addressbooks (id, account_id, name, is_default)
+         VALUES (?1, ?2, ?3, NOT EXISTS(
+             SELECT 1 FROM addressbooks WHERE account_id = ?2 AND is_default = 1
+         ))",
         params![ab_id, account_id, "Contacts"],
     )?;
     Ok(())
@@ -955,8 +955,8 @@ pub fn spec(hooks: Hooks) -> NamespaceSpec {
 }
 
 /// Wire the `maild.accounts` namespace into the substrate. Returns
-/// the namespace's `Arc<Runtime>` so the caller can populate the
-/// `account_overrides → accounts` cycle-breaking `OnceLock`. Idempotent
+/// the namespace's `Arc<Runtime>` so the caller can pass its store to the
+/// account overrides hook. Idempotent
 /// across multiple calls only at the [`PropsRouter`] level — the
 /// underlying [`SqliteStore::register_namespace`] is one-shot per
 /// (store, namespace) pair.
@@ -966,13 +966,13 @@ pub fn register(
     mailstore: Arc<SqliteMailStore>,
     db_conn: Arc<Mutex<Connection>>,
     overrides_runtime: Arc<Runtime>,
-    aliases_runtime: Arc<OnceLock<Arc<Runtime>>>,
+    aliases_store: Arc<OnceLock<Arc<dyn PropertyStore>>>,
 ) -> Result<Arc<Runtime>> {
     let hooks = Hooks::new(AccountsHooks::new(
         db_conn,
         mailstore,
         overrides_runtime,
-        aliases_runtime,
+        aliases_store,
     ));
     let spec = spec(hooks);
     store
@@ -1168,15 +1168,12 @@ mod tests {
         let mds_dir = tmp.path().join("mds");
         std::fs::create_dir_all(&mds_dir).unwrap();
 
-        // Maild's connection — runs the application schema.
-        let app_conn = Connection::open(&db_path).unwrap();
-        app_conn
-            .execute_batch(
-                "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
-            )
+        let blob_dir = tmp.path().join("blobs");
+        let db = crate::db::Db::connect(db_path.to_str().unwrap(), blob_dir.to_str().unwrap())
+            .await
             .unwrap();
-        app_conn.execute_batch(crate::db::SCHEMA).unwrap();
-        let db_conn = Arc::new(Mutex::new(app_conn));
+        db.migrate().await.unwrap();
+        let db_conn = db.conn.clone();
 
         // Substrate's connection — separate handle to the same file.
         let props_conn = Connection::open(&db_path).unwrap();
@@ -1207,7 +1204,7 @@ mod tests {
         )
         .unwrap();
         accounts_lock
-            .set(runtime.clone())
+            .set(runtime.store().clone())
             .map_err(|_| ())
             .expect("accounts_lock empty");
 
@@ -1270,14 +1267,14 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(cal_count, 1, "default calendar seeded");
-            let ab_count: i64 = conn
+            let default_books: i64 = conn
                 .query_row(
-                    "SELECT COUNT(*) FROM addressbooks WHERE account_id = ?1",
+                    "SELECT COUNT(*) FROM addressbooks WHERE account_id = ?1 AND is_default = 1",
                     params![id],
                     |r| r.get(0),
                 )
                 .unwrap();
-            assert_eq!(ab_count, 1, "default addressbook seeded");
+            assert_eq!(default_books, 1, "default addressbook seeded");
             id
         };
 

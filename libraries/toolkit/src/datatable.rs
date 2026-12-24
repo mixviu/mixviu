@@ -45,19 +45,20 @@ pub use model::{
     TableEvent, TableKey, TableState, Total, Width, compare_text, page_of, sort_rows,
 };
 
+use crate::tooltip::TooltipResponse;
 use egui::accesskit::{Role, SortDirection};
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{
-    Color32, EventFilter, FontId, Id, Key, Layout, Modifiers, Rect, Sense, Stroke, StrokeKind,
-    TextStyle, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+    Color32, EventFilter, FontId, Id, Key, Layout, Modifiers, Rect, Sense, TextStyle, Ui,
+    UiBuilder, WidgetInfo, pos2, vec2,
 };
 use egui_extras::TableBuilder;
 use serde_json::{Value, json};
 
 use crate::button::{IconButton, paint_icon};
-use crate::chrome::Chrome;
 use crate::icons::Icon;
 use crate::strings::Strings;
+use crate::{chrome::Chrome, collection};
 
 /// One cell: its text, and icons drawn at the cell's end (markers such as a
 /// flag or an attachment). The text is what tooltips, row labels and
@@ -177,14 +178,16 @@ pub fn rows_json(columns: &[Column], rows: &dyn Rows) -> Value {
         .collect()
 }
 
-/// The height of one row at `density`: the chrome's menu-row height
-/// (compact), or that plus an item gap above and below (comfortable).
-pub fn row_height(ui: &Ui, density: Density) -> f32 {
-    let base = Chrome::of(ui.ctx()).metrics.menu_row_height;
+fn metrics(density: Density) -> design::collection::Metrics {
     match density {
-        Density::Compact => base,
-        Density::Comfortable => base + 2.0 * ui.spacing().item_spacing.y,
+        Density::Compact => design::collection::COMPACT,
+        Density::Comfortable => design::collection::COMFORTABLE,
     }
+}
+
+/// The height of one row, including any room needed by accessibility text scaling.
+pub fn row_height(ui: &Ui, density: Density) -> f32 {
+    collection::height(ui, metrics(density))
 }
 
 /// The keyboard focus target of the table with target id `id`.
@@ -267,7 +270,10 @@ pub struct Everything {
 }
 
 /// Draws a row's context menu: given the menu's `Ui` and the row's index.
-pub type ContextMenu<'a> = &'a mut dyn FnMut(&mut Ui, usize);
+pub struct ContextMenu<'a> {
+    pub entries: &'a dyn Fn(usize) -> Vec<crate::menu::Entry>,
+    pub picked: &'a mut dyn FnMut(usize, &str),
+}
 
 impl<'a> DataTable<'a> {
     /// The table with target id `id` (its egui id, focus target and
@@ -511,12 +517,17 @@ impl<'a> DataTable<'a> {
             focused,
             scroll_to,
         } = *pass;
-        let pad = ui.spacing().item_spacing.x / 2.0;
+        let metrics = metrics(self.state.density);
+        // TableBuilder owns the row backgrounds, including across cell gaps.
+        let chrome = Chrome::of(ui.ctx());
+        ui.visuals_mut().selection.bg_fill = chrome.palette.menu_highlight;
+        ui.visuals_mut().selection.stroke.color = chrome.palette.menu_highlight_text;
         // Rows abut: the selection and hover fills meet.
         ui.spacing_mut().item_spacing.y = 0.0;
         // The rules are the header's own; a column edge shows only while
         // its resize handle is hovered or dragged.
-        let rule = ui.visuals().widgets.noninteractive.bg_stroke;
+        let header_ui = ui.new_child(UiBuilder::new());
+        let half_gap = ui.spacing().item_spacing.x / 2.0;
         ui.visuals_mut().widgets.noninteractive.bg_stroke.color = Color32::TRANSPARENT;
         let last = columns.len().saturating_sub(1);
         let available = ui.available_width();
@@ -557,11 +568,32 @@ impl<'a> DataTable<'a> {
                     let mut whole = Rect::NOTHING;
                     let (_, response) = header.col(|ui| {
                         whole = ui.max_rect();
-                        header_cell(ui, column, &label, sorted, pad, rule, n < last);
+                        ui.allocate_space(whole.size());
                     });
                     response
                         .widget_info(|| WidgetInfo::labeled(Role::Button, column.sortable, &label));
                     header_node(&response, whole, sorted);
+                    let mut header_response = response.clone();
+                    header_response.rect = whole;
+                    let mut surface = whole;
+                    if n > 0 {
+                        surface.min.x -= half_gap;
+                    }
+                    if n < last {
+                        surface.max.x += half_gap;
+                    }
+                    collection::header_with_surface(
+                        &header_ui,
+                        &header_response,
+                        &label,
+                        column.align == Align::End,
+                        sorted.map(|order| order == Order::Descending),
+                        metrics,
+                        collection::HeaderSurface {
+                            rect: surface,
+                            divider: n < last,
+                        },
+                    );
                     if column.sortable && response.clicked() {
                         events.extend(self.state.header_clicked(
                             self.columns,
@@ -581,17 +613,19 @@ impl<'a> DataTable<'a> {
                     let style = rows.style(index);
                     let mut texts = Vec::new();
                     let mut whole = Rect::NOTHING;
+                    let mut clip = Rect::NOTHING;
                     for column in columns {
                         let cell = rows.cell(index, column.id);
                         let mut elided = false;
                         let (_, response) = row.col(|ui| {
                             whole = whole.union(ui.max_rect());
+                            clip = clip.union(ui.clip_rect());
                             if !rows.custom(ui, index, column.id) {
-                                elided = paint_cell(ui, &cell, column, style, selected, pad);
+                                elided = paint_cell(ui, &cell, column, style, selected, metrics);
                             }
                         });
                         if elided {
-                            response.on_hover_text(cell.text.clone());
+                            response.with_tooltip(cell.text.clone());
                         }
                         if !cell.text.is_empty() {
                             texts.push(cell.text);
@@ -643,8 +677,23 @@ impl<'a> DataTable<'a> {
                             key: key.clone(),
                         });
                     }
-                    if let Some(menu) = context.as_mut() {
-                        response.context_menu(|ui| (*menu)(ui, index));
+                    if let Some(menu) = context.as_mut()
+                        && (response.secondary_clicked()
+                            || crate::menu::context_is_open(&response.ctx, response.id))
+                    {
+                        let ctx = response.ctx.clone();
+                        let mut menu_ui = Ui::new(
+                            ctx.clone(),
+                            response.id.with("context-ui"),
+                            egui::UiBuilder::new()
+                                .layer_id(response.layer_id)
+                                .max_rect(ctx.content_rect()),
+                        );
+                        if let Some(command) =
+                            crate::menu::context(&mut menu_ui, &response, &(menu.entries)(index))
+                        {
+                            (menu.picked)(index, &command);
+                        }
                     }
                     if self.drag.is_some() && response.drag_started() {
                         let keys = self.state.drag_keys(key, keys);
@@ -670,14 +719,16 @@ impl<'a> DataTable<'a> {
                     {
                         response.ctx.memory_mut(|m| m.request_focus(focus));
                     }
-                    // The keyboard's row, where it is not the selection.
-                    if focused && self.state.focus == Some(index) && !selected {
-                        let visuals = &response.ctx.global_style().visuals;
-                        response.ctx.layer_painter(response.layer_id).rect_stroke(
+                    if focused && self.state.focus == Some(index) {
+                        let painter = response
+                            .ctx
+                            .layer_painter(response.layer_id)
+                            .with_clip_rect(clip);
+                        collection::focus_at(
+                            &painter,
                             whole,
-                            visuals.widgets.inactive.corner_radius,
-                            visuals.selection.stroke,
-                            StrokeKind::Inside,
+                            design::collection::ROW_RADIUS,
+                            &chrome,
                         );
                     }
                 });
@@ -685,11 +736,7 @@ impl<'a> DataTable<'a> {
         if rows.is_empty()
             && let Some(text) = &self.empty
         {
-            let weak = ui.visuals().weak_text_color();
-            let font = TextStyle::Body.resolve(ui.style());
-            let top = output.inner_rect.center_top() + vec2(0.0, height);
-            ui.painter()
-                .text(top, egui::Align2::CENTER_TOP, text, font, weak);
+            collection::empty(ui, output.inner_rect, text, metrics);
         }
         self.resized(ui, columns, &widths, events);
     }
@@ -962,61 +1009,6 @@ fn start(align: Align, left: f32, right: f32, width: f32) -> f32 {
     }
 }
 
-/// A header cell: its label (strong while sorted), the sort arrow after it,
-/// the hover fill when it sorts, the rule under the header and, unless it
-/// is the last column, a short divider at its end.
-fn header_cell(
-    ui: &mut Ui,
-    column: &Column,
-    label: &str,
-    sorted: Option<Order>,
-    pad: f32,
-    rule: Stroke,
-    divider: bool,
-) {
-    let rect = ui.max_rect();
-    let visuals = ui.visuals().clone();
-    let gap = ui.spacing().item_spacing.x;
-    let whole = rect.expand2(vec2(gap / 2.0, 0.0));
-    // The cell clips to itself; the fill and rules reach across the gaps.
-    let mut across = ui.painter().clone();
-    across.set_clip_rect(whole.expand(1.0));
-    if column.sortable && ui.rect_contains_pointer(rect) {
-        across.rect_filled(whole, 0.0, visuals.widgets.hovered.bg_fill);
-    }
-    let colour = if sorted.is_some() {
-        visuals.strong_text_color()
-    } else {
-        visuals.weak_text_color()
-    };
-    let font = TextStyle::Body.resolve(ui.style());
-    let side = font.size.round();
-    let arrow = if sorted.is_some() { side + pad } else { 0.0 };
-    let (left, right) = (rect.left() + pad, rect.right() - pad);
-    let galley = line(ui, label, font, colour, right - left - arrow, true);
-    let x = start(column.align, left, right, galley.size().x + arrow);
-    let y = rect.center().y - galley.size().y / 2.0;
-    let text_right = x + galley.size().x;
-    ui.painter().galley(pos2(x, y), galley, colour);
-    if let Some(order) = sorted {
-        let icon = match order {
-            Order::Ascending => Icon::ArrowUp,
-            Order::Descending => Icon::ArrowDown,
-        };
-        let centre = pos2(text_right + pad + side / 2.0, rect.center().y);
-        paint_icon(ui, icon, centre, side, colour);
-    }
-    across.hline(whole.x_range(), rect.bottom() - 0.5, rule);
-    if divider {
-        let inset = rect.height() / 4.0;
-        across.vline(
-            whole.right(),
-            (rect.top() + inset)..=(rect.bottom() - inset),
-            rule,
-        );
-    }
-}
-
 /// A body cell's text and marker icons; `true` when the text was elided.
 fn paint_cell(
     ui: &mut Ui,
@@ -1024,32 +1016,27 @@ fn paint_cell(
     column: &Column,
     style: RowStyle,
     selected: bool,
-    pad: f32,
+    metrics: design::collection::Metrics,
 ) -> bool {
     let rect: Rect = ui.max_rect();
-    let visuals = ui.visuals();
-    let colour = if selected {
-        visuals.selection.stroke.color
-    } else if style.weak || cell.weak {
-        visuals.weak_text_color()
-    } else if style.strong {
-        visuals.strong_text_color()
-    } else {
-        visuals.text_color()
-    };
-    let marker = if selected {
-        colour
-    } else {
-        visuals.weak_text_color()
-    };
-    let body = TextStyle::Body.resolve(ui.style());
+    let pad = metrics.pad;
+    let colour = collection::row_ink(ui, selected, style.weak || cell.weak);
+    let marker = collection::row_ink(ui, selected, true);
+    let body = collection::font(
+        ui,
+        if style.weak || cell.weak {
+            metrics.caption
+        } else {
+            metrics.body
+        },
+    );
     let font = if style.strong {
         crate::fonts::bound(ui.ctx(), crate::fonts::medium(body.size))
     } else {
         body
     };
-    let side = font.size.round();
-    let icons = cell.icons.len() as f32 * (side + pad);
+    let side = metrics.icon;
+    let icons = cell.icons.len() as f32 * (side + metrics.gap);
     let (left, right) = (rect.left() + pad, rect.right() - pad - icons);
     let galley = line(ui, &cell.text, font, colour, right - left, column.elide);
     let elided = galley.elided;
@@ -1058,7 +1045,7 @@ fn paint_cell(
     ui.painter().galley(pos2(x, y), galley, colour);
     for (n, icon) in cell.icons.iter().enumerate() {
         let centre = pos2(
-            rect.right() - pad - side / 2.0 - n as f32 * (side + pad),
+            rect.right() - pad - side / 2.0 - n as f32 * (side + metrics.gap),
             rect.center().y,
         );
         paint_icon(ui, *icon, centre, side, marker);

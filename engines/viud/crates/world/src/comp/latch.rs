@@ -72,7 +72,7 @@ pub fn blocks_window_focus(lp: &Loop) -> bool {
 
 /// The highest visible managed window on the current workspace (draw
 /// order), for the keyboard when the latch lets go.
-fn fallback(lp: &Loop) -> Option<WlSurface> {
+pub fn fallback(lp: &Loop) -> Option<WlSurface> {
     let comp = &lp.inner.comp;
     let current = comp.current_workspace();
     let order = lp.inner.drawable_order();
@@ -112,18 +112,61 @@ pub fn service(lp: &mut Loop) {
     match target {
         Some(surface) => {
             if keyboard.current_focus().as_ref() != Some(&surface) {
-                keyboard.set_focus(&mut lp.state, Some(surface), SERIAL_COUNTER.next_serial());
+                lp.state.focus_keyboard_guarded(
+                    &keyboard,
+                    Some(surface),
+                    SERIAL_COUNTER.next_serial(),
+                );
             }
         }
         None if was.is_some() && !super::session_lock::active(lp) => {
             let back = fallback(lp);
-            keyboard.set_focus(&mut lp.state, back, SERIAL_COUNTER.next_serial());
+            lp.state
+                .focus_keyboard_guarded(&keyboard, back, SERIAL_COUNTER.next_serial());
         }
         None => {}
     }
     if id != was {
-        lp.inner.comp.latch.layer = id;
-        // `focus.exclusive_latch` moved.
-        lp.inner.comp.settings_changed("focus", "wayland.focus");
+        set_layer(&mut lp.inner.comp, id);
     }
+}
+
+fn set_layer(comp: &mut super::CompState, id: Option<SurfaceId>) {
+    if id.is_some() {
+        comp.panels.focus_owed.clear();
+        comp.panels.corner_focus.clear();
+    }
+    comp.latch.layer = id;
+    // `focus.exclusive_latch` moved.
+    comp.settings_changed("focus", "wayland.focus");
+}
+
+#[test]
+fn latch_activation_discards_pending_panel_grants() {
+    use super::panels::CornerFocusClick;
+    use surfaces::SeatKind;
+
+    let mut comp = super::CompState::default();
+    let output = "example-output".to_owned();
+    let edge = "bottom".to_owned();
+    comp.panels.focus_owed.insert(
+        (output.clone(), edge.clone()),
+        ("shell".into(), None, SeatKind::Agent),
+    );
+    comp.panels.corner_focus.insert(
+        (output, edge, SeatKind::Agent),
+        CornerFocusClick {
+            reporter_connection: None,
+            serial: smithay::utils::Serial::from(1),
+            reporter: "shell".into(),
+            generation: None,
+            surface: "panel".into(),
+            owner: None,
+            layer: None,
+            claimed: true,
+        },
+    );
+    set_layer(&mut comp, Some(SurfaceId(1)));
+    assert!(comp.panels.focus_owed.is_empty());
+    assert!(comp.panels.corner_focus.is_empty());
 }

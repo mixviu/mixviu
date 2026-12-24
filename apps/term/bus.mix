@@ -12,13 +12,16 @@ end
 fn active($s) return $model.resolve($s.layout,nil,nil) end
 fn target_handle($s,$target) return $s.layout.panes[to_string($target.pane)].handle end
 fn refresh($s,$native)
+  $handles=[]
   for $key in keys($s.layout.panes)
-    $p=$s.layout.panes[$key];$n=$native("state",$p.handle,{})
+    $p=$s.layout.panes[$key];$n=$native("state",$p.handle,{stage:true})
+    push($handles,$p.handle)
     $s.layout.panes[$key]=merge($p,$n)
     if $p.binding!=$n.binding or $p.pid!=$n.pid then $s.layout=$model.changed($s.layout,"pane.changed",$model.tab_of($s.layout,$p.id),$p.id,"binding") end
     if $p.cols!=$n.cols or $p.rows!=$n.rows then $s.layout=$model.changed($s.layout,"pane.changed",$model.tab_of($s.layout,$p.id),$p.id,"resized") end
   end
   $s.layout=$model.refresh_titles($s.layout)
+  $acked=$native("ack","",{handles:$handles})
   return $s
 end
 fn shut($s,$native)
@@ -61,7 +64,7 @@ fn dispatch_fields($s,$command,$a,$native,$numbers)
   $original=$a
   $a=$wire.materialise($a,$numbers)
   if $command=="term.type" and $a.instance!=nil and $a.instance!=$s.identity.instance then
-    return {state:$s,rc:10,body:json_encode({error_code:"INVALID_ARGUMENT",message:"instance "..to_string($a.instance).." is not this term process (instance="..to_string($s.identity.instance).."); re-read term.panes"})}
+    return {state:$s,rc:10,body:$wire.target_refusal("instance "..to_string($a.instance).." is not this term process (instance="..to_string($s.identity.instance)..")")}
   end
   -- Resolve before replay only for argument disagreement. Stale selectors are
   -- state outcomes and must replay the original result after a close.
@@ -70,7 +73,7 @@ fn dispatch_fields($s,$command,$a,$native,$numbers)
       $target=$model.resolve($s.layout,$a.pane,$a.tab)
     catch $message
       if starts_with($message,"invalid-argument:") then
-        return {state:$s,rc:10,body:if $command=="term.type" then json_encode({error_code:"INVALID_ARGUMENT",message:slice($message,18)}) else $message end}
+        return {state:$s,rc:10,body:if $command=="term.type" then $wire.target_refusal(slice($message,18)) else $message end}
       end
     end
   end
@@ -136,6 +139,11 @@ fn dispatch_fields($s,$command,$a,$native,$numbers)
     else raise("UNKNOWN","unknown command; use HELP") end
   catch $message
     $rc=10;$body=$message
+    -- Nothing was typed, so the refusal is not kept: the same request_id may be
+    -- sent again once the pane has its shell.
+    if $message=="pending: Bus session launch unresolved" and $command=="term.type" then
+      return {state:$s,rc:10,body:$wire.pending_refusal($t.pane)}
+    end
   end
   if $mutates and not starts_with($body,"invalid-argument:") and not starts_with($body,"{\"error_code\":\"INVALID_ARGUMENT\"") then
     $s.replies=$wire.remember_fields($s.replies,$command,$original,$numbers,$rc,$body)

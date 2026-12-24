@@ -265,7 +265,7 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             lp.state
                 .schedule_redraw(dispatcher::state::RedrawReason::WindowState);
             Some(match crate::remember::snapshot(lp) {
-                Ok(()) => ControlReply::Body(serde_json::json!({
+                Ok(_) => ControlReply::Body(serde_json::json!({
                     "id": id,
                     "keep_above": lp.inner.comp.registry.get(sid).unwrap().keep_above(),
                     "all_workspaces": lp.inner.comp.registry.get(sid).unwrap().all_workspaces(),
@@ -286,7 +286,13 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
         ),
         WindowOp::ListRules => Some(ControlReply::Body(comp_model::rules::list())),
         WindowOp::SnapshotWindows => Some(match crate::remember::snapshot(lp) {
-            Ok(()) => ControlReply::Body(serde_json::json!({"persisted":true})),
+            Ok(true) => {
+                lp.inner.comp.places_saved = Some(std::time::Instant::now());
+                ControlReply::Body(serde_json::json!({"persisted":true}))
+            }
+            Ok(false) => ControlReply::Body(
+                serde_json::json!({"persisted":false,"reason":"no window to remember; kept the places saved before"}),
+            ),
             Err(error) => {
                 ControlReply::refused("persist_failed", serde_json::json!({"reason":error}))
             }
@@ -307,6 +313,7 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             } else {
                 saved = serde_json::json!({});
             }
+            lp.inner.comp.places_saved = None;
             Some(match crate::remember::store(saved) {
                 Ok(()) => ControlReply::Body(serde_json::json!({"persisted":true})),
                 Err(error) => {
@@ -821,7 +828,8 @@ fn focus_keyboard(lp: &mut Loop, id: SurfaceId) {
         return;
     };
     if let Some(keyboard) = lp.state.seat.seat.get_keyboard() {
-        keyboard.set_focus(&mut lp.state, Some(surface), SERIAL_COUNTER.next_serial());
+        let serial = SERIAL_COUNTER.next_serial();
+        lp.state.focus_keyboard(&keyboard, Some(surface), serial);
     }
 }
 
@@ -971,10 +979,7 @@ fn place(lp: &mut Loop, spec: &comp_model::request::PlaceSpec) -> ControlReply {
         let space =
             &world::comp::live_window_space(&lp.inner.comp, lp.inner.all_world_spaces(), window)?
                 .state;
-        space
-            .outputs_for_element(window)
-            .first()
-            .map(|output| output_key(&output.name()))
+        world::comp::geometry::window_output(space, window).map(|output| output_key(&output.name()))
     });
     let default_key = lp
         .inner
@@ -2285,7 +2290,8 @@ fn binding_window(lp: &mut Loop, seat: surfaces::SeatKind, op: &WindowOp) -> Con
                 },
             );
         }
-        keyboard.set_focus(&mut lp.state, Some(surface), SERIAL_COUNTER.next_serial());
+        lp.state
+            .focus_keyboard(&keyboard, Some(surface), SERIAL_COUNTER.next_serial());
         return ControlReply::Body(serde_json::json!({"seat":"agent", "focused":true}));
     }
     window(lp, op).unwrap_or(ControlReply::Busy)
@@ -2649,7 +2655,8 @@ fn settle_with_origin(lp: &mut Loop, prefer: Option<SurfaceId>, origin: Activati
         None => {
             lp.inner.set_activated_exclusive(None);
             if let Some(keyboard) = lp.state.seat.seat.get_keyboard() {
-                keyboard.set_focus(&mut lp.state, None, SERIAL_COUNTER.next_serial());
+                lp.state
+                    .focus_keyboard(&keyboard, None, SERIAL_COUNTER.next_serial());
             }
         }
     }

@@ -19,6 +19,23 @@ struct Owned {
     watchdog: Option<std::thread::JoinHandle<()>>,
 }
 
+fn operator_options(endpoint: &std::path::Path) -> bus::native_client::UnixConnectOptions {
+    // The fixture broker and caller run under the same test account.
+    let mut options = bus::client_helpers::unix_connect_options(unsafe {
+        bus::native_client::BrokerAccount {
+            uid: libc::geteuid(),
+            gid: libc::getegid(),
+        }
+    })
+    .unwrap();
+    options.endpoint = Some(endpoint.to_owned());
+    options.endpoint_only = true;
+    options.discover_by_ping = false;
+    options.require_native_session = true;
+    options.allow_unverified_tcp_fallback = false;
+    options
+}
+
 // Opt-in visual receipt on a CBC headless host. The only stub is settingsd's
 // read response; snapshots go through the real settings resolver and Viu host.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -31,6 +48,7 @@ async fn furniture_theme_captures() {
         let binary = PathBuf::from(std::env::var("MIX_TEST_VIUD_NATIVE_EXE").unwrap());
         let _comp = spawn(root.path(), &binary, false, &url, None);
         let client = bus::SupervisedClient::connect_options("furniture-capture", &url)
+            .verified_unix(operator_options(&broker.endpoint))
             .connect()
             .await
             .unwrap();
@@ -289,6 +307,7 @@ async fn toast_rounded_corners_over_light_background() {
     let binary = PathBuf::from(std::env::var("MIX_TEST_VIUD_NATIVE_EXE").unwrap());
     let _comp = spawn(root.path(), &binary, false, &url, None);
     let client = bus::SupervisedClient::connect_options("toast-capture", &url)
+        .verified_unix(operator_options(&broker.endpoint))
         .connect()
         .await
         .unwrap();
@@ -344,23 +363,8 @@ async fn toast_rounded_corners_over_light_background() {
         .await
         .unwrap();
     let toast = include_str!("../../../share/scenes/toast/scene.mix")
-        .replace(
-            "\"summary_lines\":[\"\",\"\",\"\"]",
-            "\"summary_lines\":[\"Notification\",\"\",\"\"]",
-        )
-        .replace(
-            "\"summary_shown\":[false,false,false]",
-            "\"summary_shown\":[true,false,false]",
-        )
-        .replace("\"has_body\":false", "\"has_body\":true")
-        .replace(
-            "\"lines\":[\"\",\"\",\"\",\"\",\"\",\"\"]",
-            "\"lines\":[\"One body line\",\"\",\"\",\"\",\"\",\"\"]",
-        )
-        .replace(
-            "\"line_shown\":[false,false,false,false,false,false]",
-            "\"line_shown\":[true,false,false,false,false,false]",
-        )
+        .replace("\"summary\":\"\"", "\"summary\":\"Notification\"")
+        .replace("\"body\":\"\"", "\"body\":\"One body line\"")
         .replace(
             "\"labels\":[\"\",\"\",\"\",\"\"]",
             "\"labels\":[\"OK\",\"\",\"\",\"\"]",
@@ -436,6 +440,7 @@ async fn exercise(old: bool, parent: Option<&Path>) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let client = bus::SupervisedClient::connect_options("furniture-gate", &url)
+        .verified_unix(operator_options(&broker.endpoint))
         .connect()
         .await
         .unwrap();

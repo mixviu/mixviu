@@ -55,10 +55,11 @@ pub fn roles(theme: &Theme) -> design::roles::Roles {
 pub fn style(theme: &Theme) -> Style {
     let mut style = crate::chrome::style(theme);
     let tokens = theme.style();
-    style.spacing.scroll = scroll_style(&tokens);
+    style.spacing.scroll = egui_scroll_style(&tokens);
     if theme.overlay().reduced_motion || theme.ui().reduced_motion {
         style.animation_time = 0.0;
         style.scroll_animation = egui::style::ScrollAnimation::none();
+        style.visuals.text_cursor.blink = false;
     }
     apply_role_overlay(&mut style.visuals, theme);
     style
@@ -168,6 +169,7 @@ fn pair_visuals(theme: &Theme) -> Visuals {
 /// preference, picks the mode.
 pub fn apply(ctx: &egui::Context, theme: &Theme) {
     crate::ui_scale::install(ctx, theme.ui());
+    crate::button::install_scene_style(ctx, theme);
     ctx.data_mut(|d| {
         d.insert_temp(
             egui::Id::unique("toolkit.editor-palette"),
@@ -175,7 +177,8 @@ pub fn apply(ctx: &egui::Context, theme: &Theme) {
         )
     });
     ctx.options_mut(|options| {
-        options.input_options.max_double_click_delay = theme.style().double_click_time;
+        options.input_options.max_double_click_delay = theme.style().double_click_seconds();
+        options.input_options.max_click_dist = design::DOUBLE_CLICK_DISTANCE;
     });
     ctx.set_global_style(style(theme));
     crate::chrome::install(ctx, &crate::chrome::Chrome::for_theme(theme));
@@ -194,24 +197,28 @@ pub fn apply(ctx: &egui::Context, theme: &Theme) {
 /// content and does not grow on hover).
 pub fn scroll_style(tokens: &design::ResolvedStyle) -> egui::style::ScrollStyle {
     let solid = tokens.scroll_bars == design::family::style::ScrollBars::Solid;
+    let bar_width = tokens.scroll_width_hot as f32;
+    let outer_margin = tokens.scroll_outer_margin as f32;
+    let inner_margin = tokens.scroll_margin as f32;
     egui::style::ScrollStyle {
         floating: true,
-        bar_width: if solid {
-            tokens.scroll_width
+        bar_width,
+        floating_width: if solid {
+            bar_width
         } else {
-            tokens.scroll_width_hot
-        } as f32,
-        floating_width: tokens.scroll_width as f32,
-        floating_allocated_width: if solid {
-            tokens.scroll_width
-        } else {
-            tokens.scroll_allocated
-        } as f32,
+            (tokens.scroll_width as f32).min(bar_width)
+        },
+        floating_allocated_width: (tokens.scroll_allocated as f32)
+            .max(bar_width + inner_margin + outer_margin),
         handle_min_length: tokens.scroll_handle_min as f32,
-        bar_inner_margin: tokens.scroll_margin as f32,
-        bar_outer_margin: tokens.scroll_outer_margin as f32,
+        bar_inner_margin: inner_margin,
+        bar_outer_margin: outer_margin,
         foreground_color: true,
-        dormant_background_opacity: tokens.scroll_track_alpha_rest as f32,
+        dormant_background_opacity: if solid {
+            tokens.scroll_track_alpha_rest as f32
+        } else {
+            0.0 // The thin track is hidden at rest.
+        },
         active_background_opacity: tokens.scroll_track_alpha_active as f32,
         interact_background_opacity: tokens.scroll_track_alpha_hot as f32,
         dormant_handle_opacity: tokens.scroll_handle_alpha_rest as f32,
@@ -219,6 +226,16 @@ pub fn scroll_style(tokens: &design::ResolvedStyle) -> egui::style::ScrollStyle 
         interact_handle_opacity: tokens.scroll_handle_alpha_hot as f32,
         ..egui::style::ScrollStyle::solid()
     }
+}
+
+pub(crate) fn egui_scroll_style(tokens: &design::ResolvedStyle) -> egui::style::ScrollStyle {
+    let mut style = scroll_style(tokens);
+    if tokens.scroll_bars == design::family::style::ScrollBars::Thin {
+        // egui uses "active" here for hover anywhere in the view. Presses
+        // and drags on the bar itself use interact_background_opacity.
+        style.active_background_opacity = style.dormant_background_opacity;
+    }
+    style
 }
 
 /// Apply only explicitly overridden roles to their forward-owned egui slots.

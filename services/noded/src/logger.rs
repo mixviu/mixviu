@@ -31,6 +31,8 @@ use crate::log_props::{LogPropsSnapshot, LogStats};
 #[derive(serde::Deserialize)]
 struct ObserveEvent {
     #[serde(default)]
+    operator_fields: Option<serde_json::Value>,
+    #[serde(default)]
     registration_refusal: Option<crate::noded::RegistrationRefusal>,
     #[serde(default)]
     class: Option<String>,
@@ -114,6 +116,18 @@ fn history_root(directory: Option<std::ffi::OsString>) -> Result<std::path::Path
         }
         None => Ok(logging::default_log_dir("noded")),
     }
+}
+
+pub(crate) fn verify_private_history(node: &str) -> Result<()> {
+    anyhow::ensure!(
+        bus::wire::is_valid_label(node),
+        "invalid history node directory"
+    );
+    let path = history_root(std::env::var_os(paths::env::LOGS_DIRECTORY))?.join(node);
+    let dir = HistoryDir::open(&path)?;
+    // Uses the secure open/create path and refuses an existing loose inode.
+    dir.file("bus.jsonl", true)?;
+    Ok(())
 }
 
 async fn run_in(
@@ -940,6 +954,16 @@ impl History {
         }
         if let Some(len) = event.to_sub_len {
             row["to_sub_len"] = len.into();
+        }
+        if let Some(fields) = event.operator_fields {
+            row["privacy"] = "operator".into();
+            if let Some(caller) = fields.get("caller") {
+                row["caller"] = caller.clone();
+            }
+            if let Some(change) = fields.get("allow_change") {
+                row["kind"] = "allow_change".into();
+                row["allow_change"] = change.clone();
+            }
         }
         bytes += self.row(row, now)?;
         Ok(bytes)
@@ -1925,13 +1949,17 @@ mod tests {
                 })
                 .to_string(),
             );
+        let routed_forgery = |row: &Value| {
+            row["message_type"] == "event"
+                && row["direction"] == "local"
+                && row["outcome"] == "delivered"
+                && row["correlation_id"].is_null()
+                && row["command"] == "unknown"
+        };
         client.send_raw(&forged).await.unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
-                if rows(&tmp.0)
-                    .iter()
-                    .any(|r| r["correlation_id"] == "example-forgery" && r["command"] == "unknown")
-                {
+                if rows(&tmp.0).iter().any(routed_forgery) {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -1972,9 +2000,7 @@ mod tests {
         );
         assert!(r.iter().all(|r| r.get("payload").is_none()));
         assert_eq!(
-            r.iter()
-                .find(|row| row["correlation_id"] == "example-forgery")
-                .unwrap()["from"],
+            r.iter().find(|row| routed_forgery(row)).unwrap()["from"],
             "svc-1"
         );
         assert!(

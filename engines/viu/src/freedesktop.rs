@@ -33,7 +33,9 @@ pub const DEFAULT_THEME: &str = "Adwaita";
 /// Icon names tried when nothing else resolves, in order.
 pub const PLACEHOLDER_ICONS: [&str; 2] = ["application-x-executable", "application-default-icon"];
 
-const IMAGE_EXTENSIONS: [&str; 8] = ["svg", "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico"];
+const IMAGE_EXTENSIONS: [&str; 9] = [
+    "svg", "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif",
+];
 
 /// Whether the path has an `.svg` extension (any case).
 pub fn is_svg(path: &Path) -> bool {
@@ -461,14 +463,14 @@ fn icon_in(dir: &Path, name: &str) -> Option<PathBuf> {
     let stem = Path::new(name)
         .extension()
         .filter(|ext| {
-            ["svg", "png"]
+            ["svg", "png", "avif"]
                 .iter()
                 .any(|kind| ext.eq_ignore_ascii_case(kind))
         })
         .and_then(|_| Path::new(name).file_stem())
         .and_then(|stem| stem.to_str())
         .unwrap_or(name);
-    ["png", "svg"]
+    ["png", "svg", "avif"]
         .into_iter()
         .map(|ext| dir.join(format!("{stem}.{ext}")))
         .find(|path| is_image_file(path))
@@ -952,7 +954,12 @@ mod tests {
             "symbolic",
         );
         let lookup = scratch.lookup("hicolor");
-        for id in ["dev.mixos.prefs", "dev.mix.prefs"] {
+        for id in [
+            "dev.mixos.prefs",
+            "dev.mix.prefs",
+            "mixviu.prefs-mix",
+            "mix.prefs",
+        ] {
             assert_eq!(
                 lookup.find(id, 24),
                 Some(
@@ -980,7 +987,7 @@ mod tests {
             scratch.write(&format!("icons/hicolor/scalable/apps/{id}.svg"), "svg");
         }
         let lookup = scratch.lookup("hicolor");
-        for id in ["dev.mix.ced", "dev.mix.term", "dev.mix.gallery.native"] {
+        for id in ["mix.ced", "mix.term", "mix.gallery.native"] {
             assert!(lookup.application_icon(id).is_none());
             assert!(lookup.find(id, 24).is_none());
         }

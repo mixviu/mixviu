@@ -54,10 +54,15 @@ pub fn chrome_service(window: &Window) -> Option<String> {
     titlebar_target(&app).map(|(service, _)| service.to_owned())
 }
 
+fn mix_app_name(app: &str) -> Option<&str> {
+    app.strip_prefix("mix.")
+        .or_else(|| app.strip_prefix("dev.mix."))
+        .or_else(|| app.strip_prefix("dev.mixos."))
+}
+
 fn titlebar_target(app: &str) -> Option<(&str, &str)> {
     // The generic viu host and shipped bundles use these app-id namespaces.
-    let name = app
-        .strip_prefix("dev.mix.")
+    let name = mix_app_name(app)
         .or_else(|| app.strip_prefix("mixviu."))
         .or_else(|| app.strip_prefix("dev.mixviu."))?;
     let (service, viewport) = name.split_once('.').unwrap_or((name, ""));
@@ -196,7 +201,7 @@ fn menu_service_name(service: &str) -> bool {
 }
 
 pub fn menu_service<'a>(app_id: &'a str, services: &BTreeSet<String>) -> Option<&'a str> {
-    let service = app_id.strip_prefix("dev.mix.")?.split('.').next()?;
+    let service = mix_app_name(app_id)?.split('.').next()?;
     // Composers own their complete client frame. Never lend them the mailbox's
     // service-wide menu or action bar, even during decoration negotiation.
     if service == "email" && menu_viewport(app_id).is_some_and(|v| v.starts_with("compose-")) {
@@ -208,8 +213,7 @@ pub fn menu_service<'a>(app_id: &'a str, services: &BTreeSet<String>) -> Option<
 /// A dotted app-id suffix names the application's drive viewport. The first
 /// segment remains the registered Bus service (e.g. email.compose-2).
 pub fn menu_viewport(app_id: &str) -> Option<&str> {
-    app_id
-        .strip_prefix("dev.mix.")?
+    mix_app_name(app_id)?
         .split_once('.')
         .map(|(_, viewport)| viewport)
         .filter(|v| !v.is_empty())
@@ -617,8 +621,10 @@ mod tests {
     #[test]
     fn only_registered_mix_app_services_get_a_menu() {
         let services = BTreeSet::from(["ced".into(), "prefs".into()]);
-        assert_eq!(menu_service("dev.mix.ced", &services), Some("ced"));
-        for id in ["ced", "org.example.ced", "dev.mix.", "dev.mix.term"] {
+        for id in ["mix.ced", "dev.mix.ced", "dev.mixos.ced"] {
+            assert_eq!(menu_service(id, &services), Some("ced"));
+        }
+        for id in ["ced", "org.example.ced", "mix.", "mix.term"] {
             assert_eq!(menu_service(id, &services), None);
         }
     }
@@ -626,7 +632,13 @@ mod tests {
     #[test]
     fn titlebar_bands_bind_to_the_live_service_and_viewport() {
         menu_services(BTreeSet::from(["calc".into()]));
-        for app in ["dev.mix.calc", "mixviu.calc", "dev.mixviu.calc"] {
+        for app in [
+            "mix.calc",
+            "dev.mix.calc",
+            "dev.mixos.calc",
+            "mixviu.calc",
+            "dev.mixviu.calc",
+        ] {
             assert_eq!(titlebar_target(app), Some(("calc", "")));
             assert_eq!(
                 titlebar_target(&format!("{app}.details")),
@@ -641,8 +653,8 @@ mod tests {
     fn composers_never_borrow_the_mailbox_menu_or_action_service() {
         let live = BTreeSet::from(["email".into()]);
         for (app, viewport) in [
-            ("dev.mix.email", None),
-            ("dev.mix.email.compose-2", Some("compose-2")),
+            ("mix.email", None),
+            ("mix.email.compose-2", Some("compose-2")),
         ] {
             assert_eq!(
                 menu_service(app, &live),
@@ -654,7 +666,7 @@ mod tests {
             );
             assert_eq!(menu_viewport(app), viewport);
         }
-        assert_eq!(menu_service("dev.mix.missing.compose-2", &live), None);
+        assert_eq!(menu_service("mix.missing.compose-2", &live), None);
     }
 
     #[test]

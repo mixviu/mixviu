@@ -15,21 +15,22 @@
 //!
 //! **Document tabs** ([`documents`], §3.12). Pro: a 26 pt `tab_strip` strip
 //! of edge-to-edge tabs in Inter 11.5, title plus 42 wide (at least 72),
-//! each ending in a 1 pt `separator`; the selected tab is `chrome` with
-//! `text`, a hovered one `hover` at 35%, the rest bare, both in
+//! each ending in a 1 pt `separator`; a hovered tab uses `hover` at 35%,
+//! the rest bare, both in
 //! `text_faint`; a 14 pt close box 13 pt from the right with a 10 pt ×.
 //! Studio and Classic: a `canvas` strip (margins 8, 6 top, 4 bottom) of
 //! tabs 4 pt apart, name plus meta plus 48 wide: the name in Inter Medium
 //! 12.5 from 10 pt in, the meta in Inter 10.5 `text_faint` 6 pt after; the
-//! selected tab is `card` with a 1 pt `card_border` inside, a hovered one
-//! `hover` at 50%; a 16 pt close box 12 pt from the right, filled `hover`
+//! hovered tab uses `hover` at 50%; a 16 pt close box 12 pt from the right, filled `hover`
 //! at radius 4 when hovered, with an 11 pt ×. A tab under a layer drag
 //! gets a 1.5 pt `accent` outline; a background job shows a progress
-//! underline.
+//! underline. Both styles use `accent_soft` with `accent_text` for
+//! selection, outlined in `separator` (open at the bottom when attached).
 
-use crate::button::paint_icon;
+use crate::button::{IconButton, paint_icon};
 use crate::chrome::Chrome;
 use crate::icons::Icon;
+use crate::tooltip::TooltipResponse;
 use design::family::style::DocumentTabs;
 use egui::emath::GuiRounding;
 use egui::text::{LayoutJob, TextWrapping};
@@ -188,7 +189,7 @@ pub fn chevron(ui: &mut Ui, id: Id, rect: Rect, hidden: &[(usize, String)]) -> O
         if hot { p.text } else { p.text_dim },
     );
     let mut chosen = None;
-    Popup::menu(&response).show(|ui| {
+    crate::menu::button_popup(ui, &response).show(|ui| {
         ui.set_min_width(
             crate::chrome::Chrome::of(ui.ctx())
                 .style
@@ -260,6 +261,16 @@ pub struct DocEvents {
     pub selected: Option<usize>,
     /// A tab's close box was clicked.
     pub closed: Option<usize>,
+    /// The index of the trailing action clicked this frame.
+    pub action: Option<usize>,
+}
+
+/// An icon button at the right of a document tab strip.
+pub struct DocAction<'a> {
+    pub icon: Icon,
+    pub tooltip: &'a str,
+    pub enabled: bool,
+    pub checked: bool,
 }
 
 /// The document strip across `ui`'s width: `tabs`, `selected` drawn as the
@@ -271,21 +282,18 @@ pub fn documents(
     selected: usize,
     drop_target: Option<usize>,
 ) -> DocEvents {
-    strip(ui, id, tabs, selected, drop_target, None)
+    strip(ui, id, tabs, selected, drop_target, false, &[])
 }
 
-/// [`documents`] attached to the body below: no bottom margin, and the
-/// selected tab filled with `body` (the body's own fill), square at the
-/// bottom and unbordered, so it reads as the top of the body it opens.
-pub fn documents_on(
+/// An attached document strip with space reserved for trailing actions.
+pub fn documents_with_actions(
     ui: &mut Ui,
     id: Id,
     tabs: &[DocTab],
     selected: usize,
-    drop_target: Option<usize>,
-    body: Color32,
+    actions: &[DocAction<'_>],
 ) -> DocEvents {
-    strip(ui, id, tabs, selected, drop_target, Some(body))
+    strip(ui, id, tabs, selected, None, true, actions)
 }
 
 fn strip(
@@ -294,7 +302,8 @@ fn strip(
     tabs: &[DocTab],
     selected: usize,
     drop_target: Option<usize>,
-    body: Option<Color32>,
+    attached: bool,
+    actions: &[DocAction<'_>],
 ) -> DocEvents {
     let chrome = Chrome::of(ui.ctx());
     let pro = is_strip(&chrome);
@@ -313,7 +322,7 @@ fn strip(
                 top: crate::chrome::Chrome::of(ui.ctx())
                     .style
                     .tabs_studio_margin_top as i8,
-                bottom: if body.is_some() {
+                bottom: if attached {
                     0
                 } else {
                     crate::chrome::Chrome::of(ui.ctx())
@@ -331,7 +340,48 @@ fn strip(
                 ),
                 Sense::hover(),
             );
-            strip_tabs(ui, id, &chrome, strip, tabs, selected, drop_target, body)
+            let size = strip
+                .height()
+                .min(strip.width() / actions.len().max(1) as f32);
+            let mut tabs_rect = strip;
+            tabs_rect.max.x -= size * actions.len() as f32;
+            let clip = ui.clip_rect();
+            if !actions.is_empty() {
+                ui.set_clip_rect(clip.intersect(tabs_rect));
+            }
+            let mut events = strip_tabs(
+                ui,
+                id,
+                &chrome,
+                tabs_rect,
+                tabs,
+                selected,
+                drop_target,
+                attached,
+            );
+            ui.set_clip_rect(clip);
+            for (index, action) in actions.iter().enumerate() {
+                let center = pos2(
+                    tabs_rect.right() + size * (index as f32 + 0.5),
+                    strip.center().y,
+                );
+                let rect = Rect::from_center_size(center, vec2(size, size));
+                let mut button_ui =
+                    ui.new_child(egui::UiBuilder::new().id_salt((id, index)).max_rect(rect));
+                if button_ui
+                    .add_enabled(
+                        action.enabled,
+                        IconButton::new(action.icon)
+                            .size(size)
+                            .selected(action.checked)
+                            .tooltip(action.tooltip),
+                    )
+                    .clicked()
+                {
+                    events.action = Some(index);
+                }
+            }
+            events
         })
         .inner
 }
@@ -348,7 +398,7 @@ fn strip_tabs(
     tabs: &[DocTab],
     selected: usize,
     drop_target: Option<usize>,
-    body: Option<Color32>,
+    attached: bool,
 ) -> DocEvents {
     let pro = is_strip(chrome);
     let (pad, minimum, gap) = if pro {
@@ -444,7 +494,7 @@ fn strip_tabs(
             &names[index],
             (&name_font, &meta_font),
             index == selected,
-            body,
+            attached,
         );
         if tab_events.0 {
             events.selected = Some(index);
@@ -459,7 +509,11 @@ fn strip_tabs(
                 corner,
                 Stroke::new(
                     crate::chrome::Chrome::of(ui.ctx()).style.tabs_drop_outline as f32,
-                    chrome.palette.accent,
+                    if index == selected {
+                        chrome.palette.accent_text
+                    } else {
+                        chrome.palette.accent
+                    },
                 ),
                 StrokeKind::Inside,
             );
@@ -500,7 +554,7 @@ fn doc_tab(
     name: &str,
     (name_font, meta_font): (&FontId, &FontId),
     selected: bool,
-    body: Option<Color32>,
+    attached: bool,
 ) -> (bool, bool) {
     let (p, pro) = (&chrome.palette, is_strip(chrome));
     let response = ui.interact(rect, id, Sense::click());
@@ -542,28 +596,36 @@ fn doc_tab(
     let ppp = ui.pixels_per_point();
     let painter = ui.painter();
     let radius = if pro { 0 } else { chrome.metrics.radius_sm };
-    if selected && let Some(body) = body {
-        // Square at the bottom so the tab runs into the body it opens.
-        let corner = egui::CornerRadius {
-            nw: radius,
-            ne: radius,
-            sw: 0,
-            se: 0,
+    if selected {
+        let corner = if attached {
+            egui::CornerRadius {
+                nw: radius,
+                ne: radius,
+                sw: 0,
+                se: 0,
+            }
+        } else {
+            radius.into()
         };
-        painter.rect_filled(rect, corner, body);
-    } else if selected {
-        painter.rect_filled(rect, radius, if pro { p.chrome } else { p.card });
-        if !pro {
-            painter.rect_stroke(
-                rect,
-                radius,
-                Stroke::new(
-                    Chrome::of(ui.ctx()).style.hairline_width as f32,
-                    p.card_border,
-                ),
+        painter.rect_filled(rect, corner, p.accent_soft);
+        let hairline = chrome.style.hairline_width as f32;
+        // An attached tab opens into the body below: no bottom edge. Stroke a
+        // rect that runs past the bottom and clip it to the tab.
+        let (outline, clip) = if attached {
+            let mut open = rect;
+            open.max.y += hairline + 1.0 / ppp;
+            (open, rect)
+        } else {
+            (rect, rect.expand(hairline))
+        };
+        painter
+            .with_clip_rect(clip.intersect(painter.clip_rect()))
+            .rect_stroke(
+                outline,
+                corner,
+                Stroke::new(hairline, p.separator),
                 StrokeKind::Inside,
             );
-        }
     } else if hovered {
         let alpha = if pro {
             crate::chrome::Chrome::of(ui.ctx())
@@ -589,7 +651,7 @@ fn doc_tab(
     let text_room = close_rect.left() - (rect.left() + left + lead);
     let (galley, cut) = label(ui, name, name_font.clone(), text_room, 0.0);
     let ink = match (pro, selected) {
-        (_, true) => p.text,
+        (_, true) => p.accent_text,
         (true, false) => p.text_faint,
         (false, false) => p.text_dim,
     };
@@ -623,7 +685,8 @@ fn doc_tab(
     let name_right = name_at.x + galley.size().x;
     painter.galley(name_at, galley, ink);
     if !pro && !tab.meta.is_empty() && !cut {
-        let meta = painter.layout_no_wrap(tab.meta.clone(), meta_font.clone(), p.text_faint);
+        let meta_ink = if selected { ink } else { p.text_faint };
+        let meta = painter.layout_no_wrap(tab.meta.clone(), meta_font.clone(), meta_ink);
         if name_right
             + crate::chrome::Chrome::of(ui.ctx())
                 .style
@@ -639,10 +702,10 @@ fn doc_tab(
                 rect.center().y - meta.size().y / 2.0,
             )
             .round_to_pixels(ppp);
-            painter.galley(at, meta, p.text_faint);
+            painter.galley(at, meta, meta_ink);
         }
     }
-    if pro {
+    if pro && !selected {
         let x = painter.round_to_pixel_center(rect.right() - 0.5);
         painter.vline(
             x,
@@ -652,7 +715,8 @@ fn doc_tab(
                 p.separator,
             ),
         );
-    } else if close.hovered() {
+    }
+    if close.hovered() && (!pro || selected) {
         painter.rect_filled(
             close_rect,
             crate::chrome::Chrome::of(ui.ctx())
@@ -675,23 +739,81 @@ fn doc_tab(
         );
         painter.rect_filled(line, Chrome::of(ui.ctx()).style.square_radius, p.accent);
     }
-    paint_icon(
-        ui,
-        Icon::X,
-        close_rect.center(),
-        close_icon,
-        if close.hovered() {
-            p.text
-        } else {
-            p.text_faint
-        },
-    );
+    let close_ink = if close.hovered() {
+        p.text
+    } else if selected {
+        ink
+    } else {
+        p.text_faint
+    };
+    paint_icon(ui, Icon::X, close_rect.center(), close_icon, close_ink);
     let response = if cut {
-        response.on_hover_text(name)
+        response.with_tooltip(name)
     } else {
         response
     };
     (response.clicked(), close.clicked())
+}
+
+// Adapted from craft-libs crates/ui-widgets/src/choice/segmented.rs @60f7753d93f0093503759d4dd3900073106fa601
+// Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
+/// A segment in a group of mutually exclusive choices.
+pub fn segment(ui: &mut Ui, selected: bool, name: &str) -> egui::Response {
+    let chrome = crate::chrome::Chrome::of(ui.ctx());
+    let style = &chrome.style;
+    let pad = (style.space_md + style.space_xs) as f32;
+    let button =
+        egui::Button::selectable(selected, name).min_size(egui::vec2(0.0, style.interact as f32));
+    let response = ui
+        .scope(|ui| {
+            ui.spacing_mut().button_padding.x = pad;
+            ui.add(button)
+        })
+        .inner;
+    if response.has_focus() && response.enabled() {
+        crate::chrome::control_focus_ring(ui, response.rect, style.field_radius as f32, &chrome);
+    }
+    response
+}
+
+/// A text tab with an underline for the active page.
+pub fn page_tab(ui: &mut Ui, selected: bool, name: &str) -> egui::Response {
+    let chrome = crate::chrome::Chrome::of(ui.ctx());
+    let style = &chrome.style;
+    let p = &chrome.palette;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(name.to_owned(), font, egui::Color32::PLACEHOLDER);
+    let pad = style.field_padding_x as f32;
+    let size = egui::vec2(galley.size().x + 2.0 * pad, style.tabs_strip as f32);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let ink = if selected || response.hovered() {
+        p.text
+    } else {
+        p.text_dim
+    };
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, style.field_radius as f32, p.hover);
+    }
+    ui.painter()
+        .galley(rect.center() - galley.size() / 2.0, galley, ink);
+    if selected {
+        let y = rect.bottom() - style.tabs_progress as f32 / 2.0;
+        ui.painter().hline(
+            rect.x_range().shrink(pad),
+            y,
+            egui::Stroke::new(style.tabs_progress as f32, p.accent),
+        );
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Tab, ui.is_enabled(), selected, name)
+    });
+    if response.has_focus() && response.enabled() {
+        crate::chrome::control_focus_ring(ui, rect, style.field_radius as f32, &chrome);
+    }
+    response
 }
 
 /// The installed value of the former `CHEVRON` constant.

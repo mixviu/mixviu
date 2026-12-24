@@ -58,6 +58,41 @@ impl Document {
     }
 }
 
+/// A document with a byte-to-block index for a source editor.
+pub struct PositionedDocument {
+    document: Document,
+    positions: Vec<BlockStart>,
+}
+
+struct BlockStart {
+    byte: usize,
+    path: Box<[usize]>,
+}
+
+/// A rendered block in one positioned document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockId(usize);
+
+impl PositionedDocument {
+    pub fn parse(source: &str) -> Self {
+        parse::parse_positioned(source)
+    }
+
+    /// The block starting on or before this byte. Gaps use the preceding
+    /// block, including blank lines between items of a list or quote. Text
+    /// before the first block uses the first.
+    pub fn block_at(&self, byte: usize) -> Option<BlockId> {
+        let after = self.positions.partition_point(|start| start.byte <= byte);
+        (!self.positions.is_empty()).then(|| BlockId(after.saturating_sub(1)))
+    }
+
+    /// Draw the document and return the target's bounds in screen coordinates.
+    pub fn show(&self, ui: &mut egui::Ui, target: Option<BlockId>) -> Option<egui::Rangef> {
+        let path = target.and_then(|id| self.positions.get(id.0).map(|start| start.path.as_ref()));
+        view::show_with_target(ui, &self.document, path).1
+    }
+}
+
 /// One block.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Block {
@@ -277,7 +312,7 @@ mod tests {
             "file:///home/user/document.md",
             "javascript:alert(1)",
             "data:text/html,x",
-            "dev.mix.email:x",
+            "mix.email:x",
             "/relative",
             "",
             "  FILE:///home/user/document.md?token=private",
@@ -298,7 +333,7 @@ mod tests {
                 "file",
                 "javascript",
                 "data",
-                "dev.mix.email",
+                "mix.email",
                 "",
                 "",
                 "FILE",
@@ -320,7 +355,7 @@ mod tests {
             "file:///etc/passwd",
             "javascript:alert(1)",
             "data:text/html,x",
-            "dev.mix.email:x",
+            "mix.email:x",
             "/relative",
             "",
         ] {

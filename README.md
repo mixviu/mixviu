@@ -31,10 +31,12 @@ It is built in the open by one human maintainer working with several AI
 agents. Application behaviour is written in Mix, MixViu's own shell language.
 Rust holds the native foundations.
 
-To see it running, watch the
-[MixViu channel on YouTube](https://www.youtube.com/channel/UCQnAzIaRydbPasYv38OI0KA):
-a short Changelog episode each day shows what changed, with live demos on a
-real MixViu desktop.
+To see it running, start with
+[Meet MixViu: a tour of the Solstice Alpha](https://youtu.be/WpbvnX5S3uk),
+a four-minute introduction recorded on the v1.0.0-preview.1 release. The
+[MixViu channel on YouTube](https://www.youtube.com/channel/UCQnAzIaRydbPasYv38OI0KA)
+has more demos, and a short Changelog episode each day shows
+what changed, with live demos on a real MixViu desktop.
 
 ## The four engines
 
@@ -104,8 +106,8 @@ it is not a finished product. There is no packaged release yet.
   [preferences](apps/prefs), a [text editor](apps/ced),
   [slide decks](apps/deck), a live [Bus tap](apps/bustap), the agent
   [workshop](apps/workshop) and the [widget gallery](apps/gallery).
-- **Pure-Rust media.** The [`av`](services/av) service renders timelines to
-  AV1 and Opus WebM with no ffmpeg.
+- **Pure-Rust media.** [`av`](services/av/README.md) runs on its own for audio,
+  video and image conversion. It renders timelines to AV1 and Opus WebM.
 - **Self-disclosure.** The node daemon keeps a rotating history of Bus
   traffic, so the system can show you what it did. This is the first step of
   a wider plan.
@@ -114,6 +116,12 @@ it is not a finished product. There is no packaged release yet.
   clearly marked agent surface.
 
 ## Where it runs
+
+To try it on the Linux box you have, see [Try MixViu](docs/try.md): a
+commented Mix script installs Arch and the desktop in a systemd-nspawn machine
+on a spare VT. The static host bootstrap needs no Arch runtime. This path is
+awaiting physical display tests and publication of the signed static asset.
+If you use Windows or a Mac, start with [Which computer?](docs/try.md#which-computer).
 
 MixViu's recommended foundation is [Proxmox VE](https://www.proxmox.com/), a
 Debian-based virtualisation platform, with
@@ -300,6 +308,6 @@ through CosMix and MixOS, and the story is told on
 MIT OR Apache-2.0, at your option. See [LICENSE-MIT](LICENSE-MIT),
 [LICENSE-APACHE](LICENSE-APACHE), [NOTICE](NOTICE) and
 [REUSE.toml](REUSE.toml). Imported source keeps its attribution
-([provenance](provenance/README.md)). The cyclops mascot and other brand art
+([provenance](provenance/README.md)). Ailien, the cyclops mascot, and other brand art
 are in [`share/brand`](share/brand/README.md). The licences cover the code,
 not the name: see [NAMING.md](NAMING.md) for how to use "MixViu".

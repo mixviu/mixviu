@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Preferences
+Comment=Desktop settings
+Exec=/opt/mix/bin/prefs
+Icon=mix.prefs-symbolic
+Terminal=false
+Categories=Settings;
+StartupWMClass=mix.prefs

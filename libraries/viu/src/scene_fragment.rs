@@ -15,7 +15,7 @@ pub(crate) fn validate(row: &Value) -> Result<(), String> {
     if source.len() > 65536 || !row["model"].is_object() {
         return Err("fragment source/model budget".into());
     }
-    let doc = scene::parse(source).map_err(|e| format!("{e:?}"))?;
+    let doc = scene::parse(source).map_err(|e| scene::format_diagnostics(&e))?;
     // No recursive rich controls, external surfaces or executable imports.
     if doc.nodes.len() > 128
         || doc.nodes.values().any(|n| {
@@ -102,11 +102,36 @@ mod tests {
             .is_err()
         );
         let ctx = egui::Context::default();
+        let theme = toolkit::Theme::embedded();
+        crate::appearance::install_theme(&ctx, &theme).unwrap();
+        let [r, g, b, a] = toolkit::style::roles(&theme)
+            .panel("raised")
+            .unwrap()
+            .to_srgba8();
+        let card = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
         let mut events = Vec::new();
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            draw(ui, "browser", &row, &mut events);
-        });
-        output.textures_delta.clear();
+        // Until the enter motion is over; then the cards have the colour the
+        // popup gives them.
+        let mut cards = 0;
+        for second in 0..3 {
+            let input = egui::RawInput {
+                time: Some(f64::from(second)),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                draw(ui, "browser", &row, &mut events);
+            });
+            output.textures_delta.clear();
+            cards = output
+                .shapes
+                .iter()
+                .filter(|s| match &s.shape {
+                    egui::Shape::Rect(r) => r.fill == card && r.rect.width() > 300.,
+                    _ => false,
+                })
+                .count();
+        }
+        assert!(cards >= 3, "{cards} cards in {card:?}");
         VIEWS.with(|views| {
             let views = views.borrow();
             let (_, view) = views.values().next().unwrap();

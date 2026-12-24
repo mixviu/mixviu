@@ -82,7 +82,7 @@ With that key, each name below is exposed as `mcp__mix__<name>` in Claude Code.
 - `clipboard_get`, `clipboard_set`
 - `context_search`, `index_workspace`, `knowledge_digest`
 - `docs_feedback`, `journal_feedback`, `memory_feedback`, `journal_supersede`
-- `mix_execute`, `mcp_status`
+- `mix_manual`, `mix_execute`, `mcp_status`
 - `await_op {service, op, deadline_s?, note?}` registers a suspending await
   for `MIX_AGENT_SESSION`. It returns the await id and tells the agent to
   end its turn now: agentd resumes the session with the outcome; do not poll
@@ -94,7 +94,23 @@ With that key, each name below is exposed as `mcp__mix__<name>` in Claude Code.
 `clipd`. Selection is `clipboard` or `primary`; `primary` remains an alias.
 Reads return encoding and continuation fields, or a blobd reference for
 binary/large content.
-See [clipd](../clipd/README.md) for limits and cross-session push semantics.
+See [clipd](../../services/clipd/README.md) for limits and cross-session push semantics.
+
+### Writing and running Mix
+
+The server instructions direct models to read the Mix manual before writing
+scripts. Call `mix_manual {page: "gotchas"}`, then read `syntax` and
+`overview`. Use `builtins` to find the relevant page for a builtin.
+Each page contains the same embedded text as `mix man PAGE`.
+`mix_manual {}` and unknown page names return one topic per line.
+The tool works without a broker.
+
+`mix_execute {script, cwd?}` returns `stdout`, `stderr` and `exit_code`.
+The optional `lint` array contains findings in the `mix lint --json -`
+format, including codes, messages and hints where available. Failed
+scripts include all findings. Successful scripts include warnings only.
+If the diagnostic pass fails, `lint_error` describes that failure
+alongside the execution result.
 
 ### Application commands
 
@@ -146,23 +162,23 @@ their `structuredContent`.
    `edit`, `files`, ...) with its binary, version and git SHA.
 
 2. Start Calc through the `apps` citizen. `apps.list` gives the ids;
-   Calc's is `mixviu.calc`.
+   Calc's is `mix.calc`.
 
    ```json
    {"name": "bus_call", "arguments": {"to": "apps", "command": "apps.launch",
-     "args": "{\"id\": \"mixviu.calc\"}"}}
+     "args": "{\"id\": \"mix.calc\"}"}}
    ```
 
    ```json
    {"rc": 0, "result": {"argv": ["<prefix>/bin/calc"], "handle": "682286b0218a-1",
-     "id": "mixviu.calc", "pid": 25507, "started_utc": "2026-12-13T10:21:17Z"}}
+     "id": "mix.calc", "pid": 25507, "started_utc": "2026-12-13T10:21:17Z"}}
    ```
 
    The handle belongs to this MCP session. Only the same session can pass it
    to `apps.stop`; a fresh bridge process gets `not_found` (rc 14).
 
 3. Ask Calc what it can do. The `app_*` tools take the Bus service name
-   (`calc`), not the launcher id (`mixviu.calc`):
+   (`calc`), not the launcher id (`mix.calc`):
    `{"name": "app_actions", "arguments": {"service": "calc"}}`.
    Each row carries a JSON Schema for its parameters, so the agent needs no
    other documentation. The reply, with eight of its ten rows left out:
@@ -251,7 +267,7 @@ The optional `docs_feedback`, `journal_feedback` and `memory_feedback` tools
 remain because indexd consumes their scores when ranking search results and
 selecting low-value staleness candidates. `journal_supersede` hides an obsolete
 chunk while retaining it for audit. To purge old CMM observations, use the
-existing [indexd filtered delete](../indexd/README.md#purging-retired-cmm-observations).
+existing [indexd filtered delete](../../services/indexd/README.md).
 
 ### Host indexd from a desk
 

@@ -32,6 +32,7 @@ pub(crate) const FAILURE_TARGET: &str = "logging::failure";
 /// Own targets use Rust crate names (hyphens become underscores).
 const WORKSPACE_TARGETS: &[&str] = &[
     "av",
+    "svg_image",
     "media_audio",
     "media_av1",
     "media_frame",
@@ -169,6 +170,7 @@ const PREFIX_DEPENDENCIES: &[&str] = &[
     "av1_grain",
     "av_data",
     "av_scenechange",
+    "avif_serialize",
     "strict_num",
     "system_configuration",
     "system_configuration_sys",

@@ -511,7 +511,7 @@ impl PortIngress {
 
     fn next_control_order(&self) -> u64 {
         self.control_order
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                 Some(current.saturating_add(1))
             })
             .unwrap_or(u64::MAX)
@@ -565,6 +565,10 @@ pub struct LongAdmission {
 }
 
 impl LongAdmission {
+    #[allow(
+        clippy::result_unit_err,
+        reason = "The caller treats a dropped reply and a timeout as the same failure."
+    )]
     pub async fn receive(self) -> Result<ControlReply, ()> {
         match tokio::time::timeout(self.timeout, self.receive).await {
             Ok(Ok(reply)) => Ok(reply),
@@ -579,6 +583,10 @@ impl LongAdmission {
 }
 
 impl<T> Admission<T> {
+    #[allow(
+        clippy::result_unit_err,
+        reason = "The caller treats a dropped reply and a timeout as the same failure."
+    )]
     pub async fn receive(self) -> Result<T, ()> {
         let Self { receive, depth } = self;
         let result = match tokio::time::timeout(SNAPSHOT_TIMEOUT, receive).await {
@@ -593,6 +601,10 @@ impl<T> Admission<T> {
 pub struct SnapshotAdmission(Admission<Arc<CompSnapshot>>);
 
 impl SnapshotAdmission {
+    #[allow(
+        clippy::result_unit_err,
+        reason = "This wrapper preserves the underlying admission result."
+    )]
     pub async fn receive(self) -> Result<Arc<CompSnapshot>, ()> {
         self.0.receive().await
     }
@@ -1114,6 +1126,27 @@ impl PendingReply {
             body,
         }
     }
+
+    fn human_input_refused(
+        command: bus::IncomingCommand,
+        refusal: crate::capture_admission::Refusal,
+    ) -> Self {
+        let verdict = refusal.as_str();
+        tracing::info!(
+            target: "viud::comp::input",
+            command = %command.command,
+            verdict,
+            "Human-seat input refused"
+        );
+        let reply = ControlReply::refused(
+            verdict,
+            json!({
+                "message": "Human-seat input requires a supervised local same-UID operator",
+                "hint": "Use the local session socket as the compositor user, or select seat: \"agent\" for open Agent input."
+            }),
+        );
+        Self::new(command, reply.into_wire())
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1258,17 +1291,18 @@ async fn worker_loop<F, Fut, C>(
                     break;
                 };
                 callers.record(&delivery);
+                let local_caller = delivery.caller().local();
                 let class = comp_model::catalogue::command_class(&delivery.command().command);
                 if class == Some(comp_model::catalogue::CommandClass::Capture) {
                     if !delivery.protected_recipient() {
                         tracing::warn!("COMP CAPTURE DISABLED: unprotected recipient; capture admission fails closed");
                     }
                     let verdict = crate::capture_admission::admit(
-                        class, delivery.principal(), delivery.protected_recipient(), own_uid);
+                        class, local_caller, delivery.protected_recipient(), own_uid);
                     tracing::info!(
                         target: "viud::comp::capture",
-                        uid = ?delivery.principal().map(|p| p.unix_uid),
-                        pid = ?delivery.principal().map(|p| p.peer_pid),
+                        uid = ?local_caller.map(|p| p.unix_uid),
+                        pid = ?local_caller.map(|p| p.peer_pid),
                         command = %delivery.command().command,
                         verdict = verdict.err().map_or("admit", |r| r.as_str()),
                         "capture admission");
@@ -1285,6 +1319,8 @@ async fn worker_loop<F, Fut, C>(
                         PendingReply::new(delivery.into_command(), (0, Arc::from(callers.snapshot(protected).to_string()))));
                     continue;
                 }
+                let operator = crate::capture_admission::admit_operator(
+                    local_caller, delivery.protected_recipient(), own_uid);
                 let command = delivery.into_command();
                 if crate::chrome::enabled() && command.is_topic_delivery() {
                     let _ = chrome_sender.try_send(bus::IncomingCommand {
@@ -1344,6 +1380,7 @@ async fn worker_loop<F, Fut, C>(
                     &reply_timeouts,
                     &service,
                     command,
+                    operator,
                 );
             }
             completed = responders.join_next(), if !responders.is_empty() => {
@@ -1481,6 +1518,7 @@ fn handle_incoming(
         reply_timeouts,
         service,
         command,
+        Err(crate::capture_admission::Refusal::CallerUnverified),
     );
 }
 
@@ -1542,6 +1580,7 @@ fn dispatch_incoming(
     reply_timeouts: &Arc<AtomicU64>,
     service: &str,
     command: bus::IncomingCommand,
+    operator: Result<(), crate::capture_admission::Refusal>,
 ) {
     while let Some(completed) = responders.try_join_next() {
         if let Err(error) = completed {
@@ -1676,15 +1715,25 @@ fn dispatch_incoming(
                 PendingReply::new(command, (0, Arc::from(PING_BODY))),
             );
         }
-        Request::Long(op) => spawn_long_command(
-            ingress,
-            responders,
-            long_permits,
-            reply_sender,
-            reply_timeouts,
-            command,
-            op,
-        ),
+        Request::Long(op) => {
+            if let Err(refusal) = crate::capture_admission::admit_long(&op, operator) {
+                queue_reply(
+                    reply_sender,
+                    reply_timeouts,
+                    PendingReply::human_input_refused(command, refusal),
+                );
+                return;
+            }
+            spawn_long_command(
+                ingress,
+                responders,
+                long_permits,
+                reply_sender,
+                reply_timeouts,
+                command,
+                op,
+            )
+        }
         Request::Read {
             command: command_name,
             scope,
@@ -1735,10 +1784,21 @@ fn dispatch_incoming(
                     generation,
                 } => ingress.request_set_fenced(path, value, generation),
                 Request::Window(op) => ingress.request_window(op),
-                Request::Input(op) => ingress.request_input(op),
+                Request::Input(op) => {
+                    if let Err(refusal) = crate::capture_admission::admit_input(&op, operator) {
+                        queue_reply(
+                            reply_sender,
+                            reply_timeouts,
+                            PendingReply::human_input_refused(command, refusal),
+                        );
+                        return;
+                    }
+                    ingress.request_input(op)
+                }
                 Request::Panel(mut op) => {
-                    // Only the broker's stamp names the holder service.
+                    // Only broker stamps identify the holder's registration.
                     op.sender.clone_from(&command.from);
+                    op.sender_connection = command.header("broker_connection").map(str::to_owned);
                     ingress.request_panel(op)
                 }
                 Request::Debug | Request::Ping | Request::Long(_) | Request::Read { .. } => {

@@ -1,10 +1,11 @@
 {
   "host": {
+    "bus_metadata_v2": true,
     "activation": "workshop.show",
     "argument_error_exit": 1,
     "retain_window_on_loss": false,
     "bus_surface": {
-      "app_id": "dev.mix.workshop",
+      "app_id": "mix.workshop",
       "commands": [
         {
           "description": "List every command",

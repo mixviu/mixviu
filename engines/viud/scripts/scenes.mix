@@ -54,6 +54,11 @@ fn panel_progress($s)
 end
 
 on timer.tick
+  if len(keys($event.headers)) != 0 then return end
+  if $event.args.tag == "scene-rescan" and $state.rescan_timer != nil and $event.args.id == $state.rescan_timer then
+    pending_rescan()
+    return
+  end
   if $event.args.tag != "panel-read" or $event.args.id != $state.panel_retry_timer then return end
   $state.panel_retry_timer = nil
   $state.panel_retry_armed = false
@@ -262,6 +267,7 @@ on scenes.upgrade.retry
     $state = schedule_upgrade($state)
   end
   $state = panel_progress($state)
+  if $state.editor_first_run_pending then $state = schedule_editor_activation($state) end
 end
 
 fn schedule_library_retry($s)
@@ -283,17 +289,60 @@ on scenes.library.retry
   $state = schedule_library_retry($loader.changed($state))
 end
 
+-- Commit the scan before arming follow-up work. The scan has already mounted
+-- scenes and started children, so a refused timer or task must not discard it.
+fn apply_filesystem($batch)
+  global $state
+  try
+    $state = $loader.filesystem($state, $batch)
+  catch $message, $error
+    $state.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
+  end
+  $state = panel_progress($state)
+  $state = schedule_library_retry($state)
+  $state = schedule_editor_diagnostics($state)
+end
+
+fn filesystem_notice($batch)
+  global $state
+  -- Recursive watches invalidate their inventory when a directory appears.
+  -- Bound a burst from its first overflow. Later events cannot postpone it.
+  if $batch.overflow then
+    if $state.rescan_timer != nil then return end
+    try
+      $state.rescan_timer = timer_once(0.1, "scene-rescan")
+      return
+    catch $message
+      -- No timer: scan now.
+    end
+  end
+  apply_filesystem($batch)
+end
+
+-- A command names a scene its caller may have just written. Run a pending
+-- scan first, so the command is not refused for a scene already on disk.
+fn settle_rescan()
+  if $state.rescan_timer == nil then return end
+  cancel_timer($state.rescan_timer)
+  pending_rescan()
+end
+
+-- Overflow means that paths may be missing. Read the library and all
+-- scenes from disk, including edits made after the first notification.
+fn pending_rescan()
+  global $state
+  $state.rescan_timer = nil
+  try
+    apply_filesystem({overflow:true, changes:[]})
+  catch $message, $error
+    $state.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
+  end
+end
+
 on fs.changed
   if len(keys($event.headers)) != 0 then return end
   if contains([$WATCH, $PARENT_WATCH, $LIB_WATCH, $EXTRA_LIB_WATCH], $event.args.watch) then
-    try
-      $state = $loader.filesystem($state, $event.args)
-    catch $message, $error
-      $state.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
-    end
-    $state = panel_progress($state)
-    $state = schedule_library_retry($state)
-    $state = schedule_editor_diagnostics($state)
+    filesystem_notice($event.args)
   end
 end
 
@@ -302,7 +351,6 @@ on bus.connected
   if $state.connection != $event.args.generation then
     $reconnect = $state.connection != nil
     $state.connection = $event.args.generation
-    $state.published = ""
     try
       -- Explicit initial snapshot: do not depend on our own registration
       -- notice being delivered. Upgrade validation remains deferred below.
@@ -415,6 +463,9 @@ end
 on lifecycle.commit
   if len(keys($event.headers)) != 0 then return end
   $state.reload_generation = ($event.args ?? {}).generation
+  -- The full scan below replaces one armed while this was a candidate.
+  if $state.rescan_timer != nil then cancel_timer($state.rescan_timer) end
+  $state.rescan_timer = nil
   try
     -- A full reconcile from durable desired state, then the boot path's
     -- service reconciliation: mount accepted content, start each enabled
@@ -476,43 +527,49 @@ on scenes.handover
 end
 
 -- Registration precedes enumeration/snapshots, closing startup observation gaps.
-on scenes.list desc "Installed/enabled/mounted state, revisions, diagnostics and needs_setup"
+on scenes.list desc "Scene inventory, optionally scoped by {names?,fields?}"
   $state = $loader.request($state, "list", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
   $state = panel_progress($state)
 end
 
 on scenes.install desc "Stage and validate shipped template {template,name?,enable?}; disabled by default"
+  settle_rescan()
   $state = $loader.request($state, "install", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
   $state = panel_progress($state)
 end
 
 on scenes.remove desc "Stop/unload managed installation {name}; retain recovery copy"
+  settle_rescan()
   $state = $loader.request($state, "remove", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
   $state = panel_progress($state)
 end
 
 on scenes.enable desc "Persist enablement and reconcile {name}"
+  settle_rescan()
   $state = $loader.request($state, "enable", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
   $state = panel_progress($state)
 end
 
 on scenes.disable desc "Persist disablement, invalidate behaviour and unload {name}"
+  settle_rescan()
   $state = $loader.request($state, "disable", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
   $state = panel_progress($state)
 end
 
 on scenes.reload desc "Retry files and behaviour {name}; preserve accepted runtime model"
+  settle_rescan()
   $state = $loader.request($state, "reload", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
   $state = panel_progress($state)
 end
 
 on quoin.reload desc "Reload {scope:scene|lib|all,name?}; preflight the group before applying"
+  settle_rescan()
   $state = $loader.request($state, "quoin.reload", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
   $state = panel_progress($state)
@@ -520,33 +577,39 @@ on quoin.reload desc "Reload {scope:scene|lib|all,name?}; preflight the group be
 end
 
 on scenes.reset desc "Restore recorded template defaults {name}; retain recovery copy"
+  settle_rescan()
   $state = $loader.request($state, "reset", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
   $state = panel_progress($state)
 end
 
-on scenes.upgrade desc "Refresh unedited template copies; flag edited copies for review"
+on scenes.upgrade desc "Refresh shipped templates {name?}; a named upgrade reloads only that scene"
   -- upgrade() retires the waiter only when it resets the budget. A refused
   -- request retains both, so scheduling cannot spend an unattempted rung.
+  settle_rescan()
   $state = $loader.request($state, "upgrade", $event.args ?? {})
   $state = schedule_upgrade($state)
   reply($state.rc, json_encode($state.response))
   $state = panel_progress($state)
+  if $state.editor_first_run_pending then $state = schedule_editor_activation($state) end
 end
 
 on scenes.open desc "Request mutually exclusive popup {name}; completion via scenes.changed"
+  settle_rescan()
   $state = $loader.request($state, "open", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
   $state = panel_progress($state)
 end
 
 on scenes.close desc "Release popup and restore saved panel mode {name}"
+  settle_rescan()
   $state = $loader.request($state, "close", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
   $state = panel_progress($state)
 end
 
 on scenes.toggle desc "Toggle popup {name}"
+  settle_rescan()
   $state = $loader.request($state, "toggle", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
   $state = panel_progress($state)
@@ -561,7 +624,7 @@ end
 
 on scenes.confirm desc "Child received a successful ready reply {name,generation}; also valid for idle model-less scenes"
   $state = $loader.request($state, "confirm", $event.args ?? {})
-  reply($state.rc, json_encode($state.response))
+  if $event.headers.type == "request" then reply($state.rc, json_encode($state.response)) end
   if $state.upgrade_boot then $state = schedule_upgrade($state) end
   $state = panel_progress($state)
 end
@@ -579,6 +642,7 @@ on scenes.templates desc "Shipped templates with gallery metadata and installed_
 end
 
 on scenes.editor.open desc "Open Scene Editor {safe?,view?,scene?,first_run?}; SCENES_EDITOR_APP=0 selects the legacy scene frontend"
+  settle_rescan()
   $state = $loader.request($state, "editor.open", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
   $state = panel_progress($state)
@@ -598,6 +662,7 @@ on scenes.editor.snapshot desc "Native Scene Editor snapshot {selection?}; schem
 end
 
 on scenes.editor.action desc "Native Scene Editor action {action,state_token,selection?,confirmed?,edge?,mode?,direction?}"
+  settle_rescan()
   $state = $state.editor_frontend.request($state, "action", $event.args ?? {}, $loader)
   reply($state.rc, json_encode($state.response))
   $state = panel_progress($state)
@@ -605,18 +670,21 @@ on scenes.editor.action desc "Native Scene Editor action {action,state_token,sel
 end
 
 on scenes.fork desc "Copy an installation into a sandbox scene {name,as?,enable?=true}"
+  settle_rescan()
   $state = $loader.request($state, "fork", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
   $state = panel_progress($state)
 end
 
 on scenes.promote desc "Validate a sandbox and swap it over its original {from}; the old copy goes to .recovery"
+  settle_rescan()
   $state = $loader.request($state, "promote", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
   $state = panel_progress($state)
 end
 
 on scenes.move desc "Move a scene to another edge {name,edge}; rewrites only its window header"
+  settle_rescan()
   $state = $loader.request($state, "move", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
   $state = panel_progress($state)

@@ -241,6 +241,11 @@
         "edc33e5ced8cf082e4577427257ed762e2d9d524922eb3036b9c51a31aa2dda5",
         "782d717311e6c2c5b80fee38f289447d0a0c3aba79cd6c47d0f6a962ddf52a4c",
         "ddedf4133a72fd3c08837fa11266d56960218983be8bf1254c578b265cb52e4b"
+      ]},
+    {path: "share/quickstart/try-mixviu.mix", rule: "home-path",
+      reason: "Try MixViu names the nspawn guest's own mix user home once; it exists only inside the guest root, never on the host.",
+      lines: [
+        "4df1b4a767e459e622a1656a6f204bdca02cf40b654b5fc97995a00b3939699a"
       ]}
   ],
   debt: []

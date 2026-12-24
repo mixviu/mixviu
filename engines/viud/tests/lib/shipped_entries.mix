@@ -61,7 +61,7 @@ fn verify($root, $tmp, $parser)
     $host = load_data($root .. "/" .. $contract).host
     $bus_id = get_or($host.bus_surface ?? {}, "app_id", nil)
     $fallback = if $host.command_namespace != nil then $host.service else $host.app ?? $host.service end
-    $expected_id = $host.app_id ?? $host.window_app_id ?? $bus_id ?? ("mixviu." .. $fallback)
+    $expected_id = $host.app_id ?? $host.window_app_id ?? $bus_id ?? ("mix." .. $fallback)
     check($id == $expected_id, $f .. ": id does not match app launch identity: " .. $expected_id)
     $keys = ini_parse(read_file($root .. "/" .. $f))["Desktop Entry"]
     check(has_key($keys, "Icon"), $f .. ": desktop entry must contain Icon")
@@ -73,7 +73,7 @@ fn verify($root, $tmp, $parser)
     $entry = $parser.parse_entry($installed, $id, "", "MIX")
     check($entry != nil, $f .. ": shipped entry must parse")
     $launcher = "/opt/mix/bin/" .. $app
-    check(contains([$launcher, $launcher .. " %f"], $entry.exec), $f .. ": Exec must name bundle launcher")
+    check(contains([$launcher, $launcher .. " %f", $launcher .. " %F"], $entry.exec), $f .. ": Exec must name bundle launcher")
     check($entry.try_exec == "" or $entry.try_exec == $launcher, $f .. ": TryExec must name bundle launcher when present")
     check(read_file($installed) == read_file($root .. "/" .. $f), $f .. ": bundle changed desktop entry")
     check(is_file($stage .. "/bin/" .. $app), $f .. ": bundle did not produce launcher")

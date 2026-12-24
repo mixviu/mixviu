@@ -8,6 +8,7 @@
 use std::sync::Arc;
 
 use design::InteractionState;
+use design::family::button as button_tokens;
 use egui::{
     Align2, Color32, FontFamily, FontId, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
@@ -16,7 +17,8 @@ use serde_json::{Value, json};
 
 use super::flex::{Placed, Source};
 use super::{
-    Route, SceneMessage, SceneUi, TITLEBAR, button_key, colour, field_id, flag, hex, linear, number,
+    Route, SceneMessage, SceneUi, TITLEBAR, button_key, colour, field_id, field_rows, flag, hex,
+    linear, number,
 };
 use crate::templates::text as port_text;
 
@@ -93,11 +95,8 @@ pub(super) fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32
                 roles(theme, design::scale::DEFAULT_STRENGTH).ok()?,
             ));
         }
-        cache
-            .as_ref()?
-            .1
-            .panel(role.strip_prefix("panel.")?)
-            .map(linear)
+        let (_, roles) = cache.as_ref()?;
+        roles.panel(role.strip_prefix("panel.")?).map(linear)
     })
 }
 
@@ -152,11 +151,12 @@ fn route_of(scene: &SceneUi, placed: &Placed, node: &Node) -> Arc<Route> {
             let list_node = tree.nodes.get(list).unwrap_or(node);
             // A control inside a row owns its explicit actions. Only the
             // row's passive content inherits the list's activation route.
-            let mut route = if node.ports.contains_key("on_click") {
-                Route::new(tree, &placed.id, node)
-            } else {
-                Route::new(tree, list, list_node)
-            };
+            let mut route =
+                if node.ports.contains_key("on_click") || node.ports.contains_key("context_menu") {
+                    Route::new(tree, &placed.id, node)
+                } else {
+                    Route::new(tree, list, list_node)
+                };
             route.item = crate::templates::rows(list_node)
                 .iter()
                 .find(|row| row["id"].as_str() == Some(item.as_str()))
@@ -164,6 +164,34 @@ fn route_of(scene: &SceneUi, placed: &Placed, node: &Node) -> Arc<Route> {
             Arc::new(route)
         }
     }
+}
+
+fn secondary(
+    scene: &SceneUi,
+    item: &Placed,
+    node: &Node,
+    response: &egui::Response,
+) -> Option<SceneMessage> {
+    if !response.secondary_clicked() {
+        return None;
+    }
+    let route = route_of(scene, item, node);
+    let ports = &scene
+        .content
+        .tree
+        .nodes
+        .get(&route.node)
+        .unwrap_or(node)
+        .ports;
+    if let Some(rows) = ports.get("context_menu") {
+        let point = response.interact_pointer_pos()?;
+        let entries = viu::native_menu::context_entries(rows, route.context.as_deref());
+        return (!entries.is_empty()).then_some(SceneMessage::Menu(route, point, entries));
+    }
+    route
+        .context
+        .is_some()
+        .then_some(SceneMessage::Context(route))
 }
 
 /// Keep the start of a line and end it with an ellipsis within its layout box.
@@ -219,7 +247,12 @@ fn routed(
     Some(SceneMessage::Event(route.citizen.clone(), command, body))
 }
 /// Paint the whole scene and collect its interactions.
-pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessage>) {
+pub(crate) fn paint(
+    scene: &mut SceneUi,
+    ui: &mut Ui,
+    emit: &mut Vec<SceneMessage>,
+    mut readback: Option<&mut super::readback::Readback>,
+) {
     let mut motion = std::mem::take(&mut scene.motion);
     motion.begin(ui);
     let full = ui.max_rect();
@@ -400,8 +433,16 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                 }
             }
             motion.painted(ui, capture, rect);
+            if let Some(readback) = readback.as_deref_mut() {
+                let transform = ui
+                    .ctx()
+                    .layer_transform_to_global(ui.layer_id())
+                    .unwrap_or_default();
+                readback.record(item, rect, clip, transform);
+            }
             continue;
         }
+        let mut draw_rect = rect;
         let start = ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).next_idx());
         (|| {
             match node.family.as_str() {
@@ -423,10 +464,12 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                         || node.ports.contains_key("on_hover")
                         || node.ports.contains_key("on_leave")
                         || node.ports.contains_key("on_context")
+                        || node.ports.contains_key("context_menu")
                         || item.source != Source::Tree;
                     let tip = node
                         .ports
                         .get("tooltip")
+                        .or_else(|| node.ports.get("tip"))
                         .and_then(super::tip::Tip::from_port);
                     let hovered = if clickable || selected || hover != normal || tip.is_some() {
                         let response = ui.interact(
@@ -471,12 +514,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                             emit.extend(routed(scene, item, &node, "on_leave", "leave", false));
                         }
                         // In a list row the route (and its on_context) is the list's.
-                        if clickable && response.secondary_clicked() {
-                            let route = route_of(scene, item, &node);
-                            if route.context.is_some() {
-                                emit.push(SceneMessage::Context(route));
-                            }
-                        }
+                        emit.extend(secondary(scene, item, &node, &response));
                         // Descendant list targets may own the click while the
                         // enclosing row must keep its hover fill and ink.
                         response.contains_pointer()
@@ -591,30 +629,34 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                     painter.text(pos2(x, rect.center().y), align, text, font, colour);
                 }
                 "button" => {
-                    let response = ui.interact(visible, id, Sense::click());
-                    let interaction = if response.is_pointer_button_down_on() {
+                    let enabled = node.ports.get("enabled") != Some(&Value::Bool(false));
+                    let response = ui.interact(
+                        visible,
+                        id,
+                        if enabled {
+                            Sense::click()
+                        } else {
+                            Sense::hover()
+                        },
+                    );
+                    let name = port_text(&node, "label");
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, enabled, name)
+                    });
+                    let interaction = if !enabled {
+                        InteractionState::Disabled
+                    } else if response.is_pointer_button_down_on() {
                         InteractionState::Pressed
                     } else if response.hovered() {
                         InteractionState::Hovered
                     } else {
                         InteractionState::Resting
                     };
-                    let travel = toolkit::scene_motion::scalar(
-                        ui.ctx(),
-                        id.with("press"),
-                        if response.is_pointer_button_down_on() {
-                            1.0
-                        } else {
-                            0.0
-                        },
-                        90.0,
-                        motion_enabled,
-                    );
-                    let rect = rect.translate(vec2(0.0, travel));
                     if response.hovered()
                         && let Some(tip) = node
                             .ports
                             .get("tooltip")
+                            .or_else(|| node.ports.get("tip"))
                             .and_then(super::tip::Tip::from_port)
                     {
                         tip_candidate = Some(super::tip::Candidate {
@@ -623,48 +665,70 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                             tip,
                         });
                     }
-                    let theme = scene.theme();
-                    let tables = theme.design().tables();
-                    let cell = tables.button.cell(button_key(&node, interaction));
-                    let radius = cell.radius as f32;
-                    painter.rect_filled(rect, radius, linear(cell.pair.surface));
-                    if let Some(border) = cell.border {
-                        painter.rect_stroke(
-                            rect,
-                            radius,
-                            Stroke::new(cell.border_width as f32, linear(border)),
-                            StrokeKind::Inside,
-                        );
-                    }
-                    if let Some(icon) = toolkit::Icon::from_name(port_text(&node, "icon")) {
-                        let size = number(&node, "icon_size").unwrap_or(16.0);
-                        toolkit::icons::image_of(
+                    let panel = port_text(&node, "button_style") == "panel";
+                    let rect = if panel {
+                        let travel = toolkit::scene_motion::scalar(
                             ui.ctx(),
-                            icon,
-                            size,
-                            linear(cell.pair.foreground),
-                        )
-                        .paint_at(ui, Rect::from_center_size(rect.center(), vec2(size, size)));
-                    } else {
-                        painter.text(
-                            rect.center(),
-                            Align2::CENTER_CENTER,
-                            port_text(&node, "label"),
-                            font(styles.ui.size, false, false),
-                            linear(cell.pair.foreground),
+                            id.with("press"),
+                            if interaction == InteractionState::Pressed {
+                                button_tokens::PANEL_PRESS_TRAVEL
+                            } else {
+                                0.0
+                            },
+                            90.0,
+                            motion_enabled,
                         );
-                    }
+                        draw_rect = rect.translate(vec2(0.0, travel));
+                        draw_rect
+                    } else {
+                        rect
+                    };
+                    let mut key = button_key(&node, interaction);
+                    key.focus_visible = enabled && !panel && response.has_focus();
+                    let theme = scene.theme();
+                    let cell = theme.design().tables().button.cell(key);
+                    let geometry = button_tokens::ButtonGeometry::for_size(key.size);
+                    let icon = toolkit::Icon::from_name(port_text(&node, "icon"));
+                    let label = super::button_label(&node, icon);
+                    let icon_only = icon.is_some() && label.is_empty();
+                    let size = if panel {
+                        styles.ui.size
+                    } else {
+                        button_tokens::LABEL_SIZE
+                    };
+                    let label = (!label.is_empty()).then(|| {
+                        painter.layout_no_wrap(
+                            label.to_owned(),
+                            font(size, false, false),
+                            Color32::PLACEHOLDER,
+                        )
+                    });
+                    let icon = icon.map(|icon| {
+                        let side = if panel {
+                            button_tokens::PANEL_ICON_SIZE
+                        } else if icon_only {
+                            geometry.glyph
+                        } else {
+                            geometry.icon
+                        };
+                        (icon, number(&node, "icon_size").unwrap_or(side))
+                    });
+                    ui.set_clip_rect(clip.intersect(ui.clip_rect()));
+                    toolkit::button::Face::for_scene(
+                        cell,
+                        key.variant,
+                        panel,
+                        icon_only,
+                        rect.height(),
+                        button_tokens::ICON_GAP,
+                    )
+                    .paint(ui, rect, label, icon);
                     if response.clicked() {
                         emit.push(SceneMessage::Click(route_of(scene, item, &node)));
                     }
                     // A right click: the button's own on_context (or, inside a
                     // list row, the list's).
-                    if response.secondary_clicked() {
-                        let route = route_of(scene, item, &node);
-                        if route.context.is_some() {
-                            emit.push(SceneMessage::Context(route));
-                        }
-                    }
+                    emit.extend(secondary(scene, item, &node, &response));
                 }
                 "field" => {
                     let key = item.key.clone();
@@ -679,23 +743,46 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                     } else {
                         Id::unique(("scene-field-row", &item.key))
                     };
-                    let edit = egui::TextEdit::singleline(&mut text)
-                        .id(field)
-                        .hint_text(port_text(&node, "placeholder"))
-                        .password(flag(&node, "password"))
-                        .font(font(styles.ui.size, false, false))
-                        .margin(egui::Margin::symmetric(7, 4));
                     // In a child clipped like the other nodes, so a field half
                     // scrolled out of its list neither paints nor takes input
                     // outside the list's box.
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
                     child.set_clip_rect(clip.intersect(ui.clip_rect()));
-                    let response = child.put(rect, edit);
+                    if node.ports.get("enabled") == Some(&Value::Bool(false)) {
+                        child.disable();
+                    }
+                    let hint = port_text(&node, "placeholder");
+                    let response = if let Some(rows) = field_rows(&node) {
+                        child.set_clip_rect(rect.intersect(child.clip_rect()));
+                        let edit = toolkit::field::text_edit(&mut text, hint, rect.width())
+                            .id(field)
+                            .body_font(font(styles.ui.size, false, false))
+                            .interactive(child.is_enabled())
+                            .password(flag(&node, "password"))
+                            .search(flag(&node, "search"))
+                            .invalid(flag(&node, "invalid"));
+                        let edit = if node.ports.contains_key("rows") {
+                            edit.multiline(rows)
+                        } else {
+                            edit
+                        };
+                        child.put(rect, edit)
+                    } else {
+                        let edit = egui::TextEdit::singleline(&mut text)
+                            .id(field)
+                            .interactive(child.is_enabled())
+                            .hint_text(hint)
+                            .password(flag(&node, "password"))
+                            .font(font(styles.ui.size, false, false))
+                            .margin(egui::Margin::symmetric(7, 4));
+                        child.put(rect, edit)
+                    };
                     let route = route_of(scene, item, &node);
                     if response.changed() {
                         emit.push(SceneMessage::Input(Arc::clone(&route), key, text.clone()));
                     }
-                    if response.lost_focus()
+                    if response.enabled()
+                        && response.lost_focus()
                         && ui.ctx().input(|input| input.key_pressed(egui::Key::Enter))
                     {
                         emit.push(SceneMessage::Submit(route, text));
@@ -769,6 +856,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
         .as_f64()
         .unwrap_or(1.0);
         let opacity = opacity.clamp(0., 1.)
+            * toolkit::scene_motion::pulse_opacity(ui.ctx(), node.ports.get("pulse_hz"), enabled)
             * item
                 .parent
                 .as_ref()
@@ -786,6 +874,18 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
             motion_enabled,
         );
         motion.painted(ui, capture, rect);
+        if let Some(readback) = readback.as_deref_mut() {
+            let transform = ui
+                .ctx()
+                .layer_transform_to_global(ui.layer_id())
+                .unwrap_or_default();
+            readback.record(item, draw_rect, clip, transform);
+            if item.source == Source::Tree && item.id == "root" {
+                let opacity =
+                    f64::from(ui.painter().opacity()) * opacity * motion.opacity(&item.key);
+                readback.opacity = (opacity != 1.0).then_some(opacity);
+            }
+        }
         if item.source == Source::Tree
             && let Some(r) = scene.layout.nodes.get_mut(&item.id)
         {
@@ -796,7 +896,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                 .mul_rect(*r);
         }
     }
-    // Register overlay bars after content so they own presses over clickable rows.
+    // Register bars after content so they own presses in the gutter.
     let scroll_style = toolkit::style::scroll_style(&scene.theme().style());
     for item in &placed {
         let id = item.scroll_id();
@@ -813,7 +913,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
             continue;
         }
         // Floating bars expand only when the pointer reaches the bar.
-        let hot_rect = scroll_track(rect, scroll_style.bar_width, scroll_style.bar_outer_margin);
+        let hot_rect = toolkit::scrollbar::track(rect, &scroll_style);
         let hot = pointer.is_some_and(|at| hot_rect.intersect(clip).contains(at));
         let response_id = Id::unique(("scene-scroll", id));
         let response = ui.interact(
@@ -829,7 +929,6 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
             *offset,
             &scroll_style,
             (hot, active),
-            ink,
         );
         if response.drag_started() {
             ui.ctx()
@@ -864,16 +963,34 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
             *offset,
             &scroll_style,
             (hot, active),
-            ink,
         );
         let painter = ui
             .ctx()
             .layer_painter(layers.get(&item.key).copied().unwrap_or(ui.layer_id()))
             .with_clip_rect(clip.intersect(ui.clip_rect()));
-        painter.rect_filled(bar.track, bar.radius, bar.track_colour);
-        painter.rect_filled(bar.thumb, bar.radius, bar.handle_colour);
+        toolkit::scrollbar::paint(
+            &painter,
+            &scroll_style,
+            bar.track,
+            bar.thumb,
+            ink,
+            (hot, active),
+        );
     }
-    motion.end(ui);
+    if let Some(readback) = readback {
+        let transform = ui
+            .ctx()
+            .layer_transform_to_global(ui.layer_id())
+            .unwrap_or_default();
+        motion.end_with_exits(
+            ui,
+            Some(&mut |key, rect, opacity| {
+                readback.record_exit(key, transform.mul_rect(rect), opacity);
+            }),
+        );
+    } else {
+        motion.end(ui);
+    }
     scene.motion = motion;
     scene.textures.retain(|key, _| drawn.contains(key));
     tip_pass(scene, ui, tip_candidate, emit);
@@ -890,17 +1007,6 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
 pub(super) struct ScrollBar {
     pub track: Rect,
     pub thumb: Rect,
-    pub handle_colour: Color32,
-    pub track_colour: Color32,
-    radius: f32,
-}
-
-fn scroll_track(rect: Rect, width: f32, margin: f32) -> Rect {
-    let right = (rect.right() - margin).max(rect.left());
-    Rect::from_min_max(
-        pos2((right - width).max(rect.left()), rect.top()),
-        pos2(right, rect.bottom()),
-    )
 }
 
 /// Scene bars use the same resolved scroll style as egui widgets.
@@ -910,37 +1016,14 @@ pub(super) fn scroll_bar(
     offset: f32,
     style: &egui::style::ScrollStyle,
     (hot, active): (bool, bool),
-    ink: Color32,
 ) -> ScrollBar {
-    let width = if style.floating && !hot && !active {
-        style.floating_width
-    } else {
-        style.bar_width
-    };
-    let track = scroll_track(rect, width, style.bar_outer_margin);
-    let length = (rect.height() * rect.height() / content_height)
-        .clamp(style.handle_min_length.min(rect.height()), rect.height());
-    let start =
-        (offset / (content_height - rect.height())).clamp(0.0, 1.0) * (rect.height() - length);
-    let (handle, background) = if active {
-        (style.active_handle_opacity, style.active_background_opacity)
-    } else if hot {
-        (
-            style.interact_handle_opacity,
-            style.interact_background_opacity,
-        )
-    } else {
-        (
-            style.dormant_handle_opacity,
-            style.dormant_background_opacity,
-        )
-    };
+    let track = toolkit::scrollbar::track(rect, style);
+    let length = toolkit::scrollbar::thumb_length(track, rect.height() / content_height, style);
+    let fraction = offset / (content_height - rect.height());
+    let width = toolkit::scrollbar::thumb_width(style, hot, active);
     ScrollBar {
         track,
-        thumb: Rect::from_min_size(track.min + vec2(0.0, start), vec2(track.width(), length)),
-        handle_colour: ink.gamma_multiply(handle),
-        track_colour: ink.gamma_multiply(background),
-        radius: if style.floating { width / 2.0 } else { 0.0 },
+        thumb: toolkit::scrollbar::thumb(track, length, fraction, width),
     }
 }
 
@@ -953,25 +1036,23 @@ fn tip_pass(
     emit: &mut Vec<SceneMessage>,
 ) {
     let ctx = ui.ctx().clone();
-    let pressed = ctx.input(|input| input.pointer.any_pressed());
-    let size = scene.text_styles().ui.size;
-    let measure = |text: &str, font: &egui::FontId| {
-        let size = ctx.fonts_mut(|fonts| {
-            fonts
-                .layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)
-                .size()
-        });
-        (size.x, size.y)
-    };
-    let size_of = |tip: &super::tip::Tip| super::tip::card(tip, size, &measure);
-    match scene
-        .hover
-        .pass(std::time::Instant::now(), candidate, pressed, &size_of)
-    {
+    let (now, pressed, scrolled) = ctx.input(|input| {
+        (
+            input.time,
+            input.pointer.any_down() || input.pointer.any_pressed(),
+            toolkit::tooltip::scrolled(input),
+        )
+    });
+    match scene.hover.pass(now, candidate, pressed, scrolled) {
         super::tip::Outcome::Same => {}
         super::tip::Outcome::Show(at) => emit.push(SceneMessage::Tooltip(Some(at))),
         super::tip::Outcome::Hide => emit.push(SceneMessage::Tooltip(None)),
-        super::tip::Outcome::Wait(after) => ctx.request_repaint_after(after),
+        super::tip::Outcome::Wait { after, hide } => {
+            if hide {
+                emit.push(SceneMessage::Tooltip(None));
+            }
+            ctx.request_repaint_after(after);
+        }
     }
 }
 

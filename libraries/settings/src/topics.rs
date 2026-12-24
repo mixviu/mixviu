@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-//! The contract 1.0.0 topics (key space v2 §5.1): retained, exact names,
+//! The legacy contract 1.0.0 topics (key space v2 §5.1): retained, exact names,
 //! node-local. One `keys` topic per prefix, plus the `look` and `snapshot`
 //! topics. A consumer subscribes to the prefixes it reads and is woken only
 //! when one of them changed.
@@ -21,6 +21,12 @@ pub const TOPIC_SCHEMA: u32 = 3;
 pub const KEYS_TOPIC_PREFIX: &str = "settingsd.desktop.keys.";
 pub const LOOK_TOPIC_PREFIX: &str = "settingsd.desktop.look.";
 pub const SNAPSHOT_TOPIC_PREFIX: &str = "settingsd.desktop.snapshot.";
+pub const DELTA_TOPIC_PREFIX: &str = "settingsd.desktop.delta.";
+
+/// The non-retained atomic revision topic.
+pub fn delta_topic(profile: &str) -> String {
+    format!("{DELTA_TOPIC_PREFIX}{profile}")
+}
 
 /// The prefixes with a topic of their own, one per prefs page.
 pub const PREFIXES: [&str; 25] = [
@@ -157,9 +163,11 @@ fn concrete(def: &'static registry::KeyDef, values: &Values) -> Vec<String> {
             if theirs.len() <= last || theirs[..=last] != *family {
                 continue;
             }
-            // `<action>` takes the rest of the path, so it is always the
-            // last part: the family is the whole key.
-            if parts[last] == "<action>" {
+            // A placeholder that ends the path takes the rest of the key
+            // (`<action>`, and `<desktop_id>`, whose ids contain dots as in
+            // `firefox.desktop`): the family is the whole key. Cutting it at
+            // the next dot instead dropped every dotted id from the view.
+            if last == parts.len() - 1 {
                 if m.def.path == def.path {
                     out.insert(key.clone());
                 }
@@ -194,42 +202,64 @@ pub fn prefix_values(values: &Values, prefix: &str) -> Map<String, Value> {
 }
 
 /// The `values` view of `settings.get`: every stored key with defaults
-/// filled, or those under `prefix` (whole segments), or the named `keys`.
+/// filled, or the union of keys under the selected prefixes and named keys.
 /// A live key is refused with `live_key` and its owner's commands; an
 /// unknown one as the registry refuses it.
 pub fn view_values(
     values: &Values,
     prefix: Option<&str>,
     keys: Option<&[String]>,
+    prefixes: Option<&[String]>,
 ) -> Result<Map<String, Value>, Vec<crate::Diagnostic>> {
-    if let Some(keys) = keys {
-        let mut out = Map::new();
-        let mut errors = Vec::new();
-        for path in keys {
-            match registry::lookup(path) {
-                Ok(m) if m.def.is_live() => errors.push(registry::live_refusal(m.def, path)),
-                Ok(m) => {
-                    out.insert(path.clone(), filled(values, &m, path));
-                }
-                Err(e) => errors.push(e),
+    if prefix.is_none() && keys.is_none() && prefixes.is_none() {
+        return Ok(PREFIXES
+            .into_iter()
+            .flat_map(|topic| prefix_values(values, topic))
+            .collect());
+    }
+    let mut out = Map::new();
+    let mut errors = Vec::new();
+    for path in keys.unwrap_or_default() {
+        match registry::lookup(path) {
+            Ok(m) if m.def.is_live() => errors.push(registry::live_refusal(m.def, path)),
+            Ok(m) => {
+                out.insert(path.clone(), filled(values, &m, path));
             }
+            Err(e) => errors.push(e),
         }
-        return if errors.is_empty() {
-            Ok(out)
-        } else {
-            Err(errors)
-        };
     }
-    let mut all = Map::new();
-    for topic in PREFIXES {
-        all.extend(prefix_values(values, topic));
-    }
-    let Some(prefix) = prefix else {
-        return Ok(all);
-    };
-    let under = format!("{prefix}.");
-    let out: Map<String, Value> = all
+    for prefix in prefix
         .into_iter()
+        .chain(prefixes.unwrap_or_default().iter().map(String::as_str))
+        .collect::<BTreeSet<_>>()
+    {
+        match scoped_prefix_values(values, prefix) {
+            Ok(selected) => out.extend(selected),
+            Err(error) => errors.push(error),
+        }
+    }
+    if errors.is_empty() {
+        Ok(out)
+    } else {
+        Err(errors)
+    }
+}
+
+fn scoped_prefix_values(
+    values: &Values,
+    prefix: &str,
+) -> Result<Map<String, Value>, crate::Diagnostic> {
+    let under = format!("{prefix}.");
+    let out: Map<String, Value> = PREFIXES
+        .into_iter()
+        .filter(|topic| {
+            *topic == prefix
+                || topic.starts_with(&under)
+                || prefix
+                    .strip_prefix(topic)
+                    .is_some_and(|tail| tail.starts_with('.'))
+        })
+        .flat_map(|topic| prefix_values(values, topic))
         .filter(|(k, _)| k == prefix || k.starts_with(&under))
         .collect();
     if out.is_empty() {
@@ -238,14 +268,14 @@ pub fn view_values(
             .iter()
             .find(|d| (d.path == prefix || d.path.starts_with(&under)) && d.is_live())
         {
-            return Err(vec![registry::live_refusal(def, prefix)]);
+            return Err(registry::live_refusal(def, prefix));
         }
         if !registry::is_prefix(prefix) {
-            return Err(vec![crate::Diagnostic::new(
+            return Err(crate::Diagnostic::new(
                 "validation_failed",
                 prefix,
                 "Unknown settings prefix",
-            )]);
+            ));
         }
     }
     Ok(out)
@@ -257,6 +287,41 @@ pub fn view_values(
 pub struct Resolved {
     pub mode: Option<String>,
     pub accent: Option<String>,
+}
+
+/// Keys whose filled values changed. Unknown paths with authored changes
+/// carry null so followers can invalidate any value they held for the path.
+pub fn changed_values(before: &Values, after: &Values) -> Map<String, Value> {
+    let paths: BTreeSet<_> = before.keys().chain(after.keys()).collect();
+    paths
+        .into_iter()
+        .filter(|path| before.get(*path) != after.get(*path))
+        .filter_map(|path| {
+            let Ok(matched) = registry::lookup(path) else {
+                return Some((path.clone(), Value::Null));
+            };
+            if matched.def.is_live() {
+                return None;
+            }
+            let value = filled(after, &matched, path);
+            (filled(before, &matched, path) != value).then(|| (path.clone(), value))
+        })
+        .collect()
+}
+
+/// A non-retained revision advance or repair fence (`prev == revision`).
+/// Resolved members may move independently of the filled values.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeltaBody {
+    pub schema: u32,
+    pub binding: Binding,
+    pub incarnation: String,
+    pub prev: Revision,
+    pub revision: Revision,
+    pub changed: Map<String, Value>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub resolved: Map<String, Value>,
 }
 
 impl Resolved {

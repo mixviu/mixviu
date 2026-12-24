@@ -5,6 +5,7 @@ $n=require("navigation.mix")
 $look=require("look.mix")
 $custom=require("custom.mix")
 $gallery=require("gallery.mix")
+$media=require("../../share/scenes/lib/wallpaper-media.mix")
 $panel=require("panel.mix")
 $catalog=require("catalog.mix")
 fn page_definition($s,$id)
@@ -29,6 +30,42 @@ fn check_params($params,$allowed,$required)
   end
   for $key in $required if not contains(keys($params),$key) then raise("ARGUMENT","missing field `"..$key.."`") end end
 end
+fn key_argument($args)
+  check_params($args,["key"],["key"])
+  if type($args.key)!="string" then raise("ARGUMENT","key must be a string") end
+  return $args.key
+end
+$busy_hint={command:"prefs.actions",body:{},reason:"A settings operation is running; try again once `view.refresh` is listed as enabled"}
+-- A refused key command. The hint only ever looks something up: a retry of a
+-- reset with an example key would clear a setting nobody asked about.
+fn key_refusal($s,$message,$error)
+  $hint=($error.details ?? {}).hint
+  $unread=$error.code=="NOT_WRITABLE" or ($error.code=="KEY" and ($s.stale or len($s.catalog ?? [])==0))
+  if $hint!=nil then
+    -- the raise knew better
+  elif $unread and $s.busy and not $s.uncertain then
+    $hint=$busy_hint
+  elif $unread and ($s.uncertain or len(keys($s.queue_changes ?? {}))>0) then
+    -- a refresh also sends what is waiting, so name that first
+    $hint={command:"prefs.info",body:{},reason:"The settings service has not answered. The `store.waiting` field of the prefs.info reply lists the changes that prefs.refresh will send once it does"}
+  elif $unread then
+    $hint={command:"prefs.refresh",body:{},reason:"Read the settings again, then retry"}
+  elif contains(["ARGUMENT","KEY"],$error.code) then
+    $hint={command:"settings.describe",body:{},reason:"Look the key up in this list, then send it as `key`"}
+  elif $error.code=="RETIRED_KEY" then
+    $hint={command:"prefs.pages",body:{},reason:"This key is no longer used and cannot be reset; prefs.pages lists the pages there are now"}
+  elif $error.code=="READ_ONLY" then
+    $hint={command:"settings.describe",body:{},reason:"This key cannot be reset here; its entry in this list names its `writer`, if it has one"}
+  end
+  $body={error_code:$error.code,message:$message}
+  if $hint!=nil then $body.hint=$hint end
+  return $body
+end
+fn refresh_refusal($message,$error)
+  $body={error_code:$error.code,message:$message}
+  if $error.code=="BUSY" then $body.hint=$busy_hint end
+  return $body
+end
 fn action_result($s,$id,$params)
   if $id=="page.open" then return {page:$s.nav.page,row:$params.row,drawer:$s.nav.drawer} end
   if $id=="set" then return {key:$params.key,value:stored($s,$params.key),writing:store_view($s).writing} end
@@ -51,6 +88,7 @@ end
 fn stored($s,$key)
   if $key=="shell.panels.top.enabled" then return ($s.panel ?? {}).enabled end
   if $key=="shell.panels.top.edge" then return ($s.panel ?? {}).edge end
+  if $key=="appearance.mode" then return $look.preview_mode($s) end
   $default=$catalog.definition($s,$key).default
   if contains(keys($s.queue_changes ?? {}),$key) then return $s.queue_changes[$key] ?? $default end
   if contains(keys($s.inflight_changes ?? {}),$key) then return $s.inflight_changes[$key] ?? $default end
@@ -69,14 +107,15 @@ fn store_view($s)
 end
 $writes=require("write-policy.mix")
 fn row_blocked($s,$p,$r)
+  if $p.id=="panel" and contains(["enabled","edge"],$r.id) then
+    if ($s.panel_error ?? nil)!=nil then return $s.panel_error end
+    if ($s.panel ?? nil)==nil or not $s.connected then return $n.text_for("panel-unavailable") end
+    if $r.id=="edge" and not $s.panel.position_supported then return $n.text_for("panel-position-unsupported") end
+    return nil
+  end
   if $r.key!=nil then
     $why=$writes.inactive($s,$r.key)
-    if $why!=nil and not contains(["shell.panels.top.enabled","shell.panels.top.edge"],$r.key) then return $why end
-  end
-  if $p.id=="panel" then
-    if $r.id=="edge" and ($s.panel ?? {}).position_supported==false then return $n.text_for("panel-position-unsupported") end
-    if not contains(["enabled","edge"],$r.id) then return $n.text_for("panel-unsupported") end
-    return if ($s.panel ?? nil)==nil or not $s.connected then $n.text_for("panel-unavailable") else nil end
+    if $why!=nil then return $why end
   end
   if $p.backend!=nil then return backend_reason($p.backend) end
   if $r.backend!=nil then return $r.backend end
@@ -185,6 +224,9 @@ fn browser_row($s,$p,$r)
     $v.kind="toggle"
     if $kind=="flag" then $v.value=deep_eq($v.value,$c.on)
     elif $kind=="auto_mode" then $v.value=$v.value=="auto"
+    elif $r.key=="shell.panels.bottom.gap" and $v.value==nil then
+      -- nil is Auto, which a switch would draw as off.
+      $v.value=$look.panel_gap_on($n.pending_values($s))
     end
   elif $kind=="mode" then
     $v.kind="previews";$v.choices=mode_choices($s,$r.key)
@@ -222,7 +264,7 @@ fn browser_row($s,$p,$r)
     $v.add_label=$n.text_for("list-add");$v.added_label=$n.text_for("list-added");$v.empty_label=$n.text_for("list-empty")
   elif contains(["drawer","link","page"],$kind) then $v.kind="link"
   elif $kind=="reset" then $v.kind="button" end
-  if $kind=="preview" then $v.kind="media-preview";$v.path=$gallery.shown_image($s);$v.colour=stored($s,$c.colour);$v.fit=stored($s,$c.fit) ?? "fill" end
+  if $kind=="preview" then $v.kind="media-preview";$v.path=$media.still($gallery.shown_image($s));$v.colour=stored($s,$c.colour);$v.fit=stored($s,$c.fit) ?? "fill" end
   if $kind=="outputs" then
     $v.kind="display-picker";$v.inline=true;$v.title="";$v.value=$gallery.output($s)
     $v.all=stored($s,$c.all) ?? true;$v.all_label=$n.text_for("opt-all-displays")
@@ -244,20 +286,64 @@ end
 fn wallpaper_sections($s,$sections)
   $g=$gallery.view($s);$category=$g.category
   $sections[0].native_plain=true
-  $choices=[{value:{kind:"wallpapers"},label:$n.text_for("gallery-wallpapers")},{value:{kind:"colours"},label:$n.text_for("gallery-colours")}]
+  $choices=[{value:{kind:"wallpapers"},label:"MixViu"},{value:{kind:"personal"},label:"Yours"},{value:{kind:"colours"},label:$n.text_for("gallery-colours")}]
   $choices=concat($choices,map($g.recent,fn($folder)={value:{kind:"folder",folder:$folder},label:basename($folder)}))
-  $picker={id:"gallery.images",title:$n.text_for("gallery-add-image"),kind:"file-pick",blocked:nil,shown:$category.kind=="wallpapers",request:{mode:"open",multiple:true,title:$n.text_for("gallery-add-image"),accept_label:$n.text_for("gallery-choose-add"),current_folder:$g.folder ?? env("HOME"),filters:[{name:$n.text_for("gallery-images"),patterns:["*.png","*.jpg","*.jpeg","*.webp"],mime_types:["image/png","image/jpeg","image/webp"]}]}}
-  $tiles=if $category.kind=="colours" then map($g.colours,fn($v)={value:$v,label:$v,colour:$v,removable:contains($g.custom_colours,$v)}) else map($g.images,fn($v)={value:$v,label:basename($v),path:$v,removable:contains($g.custom_images,$v)}) end
-  $tilesrow={id:"gallery.pick",title:"",kind:"tiles",embedded:true,shown:true,blocked:nil,choices:$tiles,value:if $category.kind=="colours" then stored($s,"wallpaper.color") else $gallery.shown_image($s) end,remove_label:$n.text_for("remove")}
+  $picker={id:"gallery.images",title:$n.text_for("gallery-add-image"),kind:"file-pick",blocked:nil,shown:contains(["wallpapers","personal"],$category.kind),request:{mode:"open",multiple:true,title:$n.text_for("gallery-add-image"),accept_label:$n.text_for("gallery-choose-add"),current_folder:$g.folder ?? env("HOME"),filters:[{name:$n.text_for("gallery-images"),patterns:["*.png","*.jpg","*.jpeg","*.webp","*.avif","*.webm"],mime_types:["image/png","image/jpeg","image/webp","image/avif","video/webm"]}]}}
+  $removable=if $category.kind=="personal" then ($s.gallery.results[$g.folder] ?? {}).removable ?? {} else {} end
+  $tiles=if $category.kind=="colours" then map($g.colours,fn($v)={value:$v,label:$v,colour:$v,removable:contains($g.custom_colours,$v)}) else map($g.images,fn($v)=wallpaper_tile($v,$removable[$v]==true)) end
+  $posterless=filter($tiles,fn($t)=$t.colour==nil and $t.path==nil)
+  $tilesrow={id:"gallery.pick",title:"",kind:"tiles",embedded:true,shown:true,blocked:nil,choices:filter($tiles,fn($t)=$t.colour!=nil or $t.path!=nil),value:if $category.kind=="colours" then stored($s,"wallpaper.color") else $gallery.shown_image($s) end,remove_label:$n.text_for("remove")}
   $chooser={id:"gallery.choose",title:"",kind:"media-chooser",shown:true,blocked:nil,value:$category,categories:$choices,tiles:$tilesrow,
-    display_value:if $category.kind=="folder" then basename($category.folder) else $n.text_for(if $category.kind=="colours" then "gallery-colours" else "gallery-wallpapers" end) end,
+    display_value:if $category.kind=="folder" then basename($category.folder) elif $category.kind=="colours" then $n.text_for("gallery-colours") elif $category.kind=="personal" then "Yours" else "MixViu" end,
     category_label:$n.text_for("gallery-category"),recent_label:$n.text_for("gallery-recent"),folder_label:$n.text_for("gallery-open-folder"),
     add_label:if $category.kind=="folder" then "" else $n.text_for(if $category.kind=="colours" then "gallery-add-colour" else "gallery-add-image" end) end,
-    add_request:if $category.kind=="wallpapers" then $picker.request else nil end,
+    add_request:if $picker.shown then $picker.request else nil end,
     folder_request:{mode:"open",directory:true,title:$n.text_for("gallery-open-folder"),accept_label:$n.text_for("gallery-choose-open"),current_folder:$g.folder ?? env("HOME")},
-    empty_label:$n.text_for(if $g.error!=nil then "gallery-unreadable" elif $g.reading then "gallery-reading" else "gallery-empty" end)}
-  $sections[2]={id:"choose",title:nil,native_plain:true,shown:true,rows:[$chooser,$tilesrow]}
+    empty_label:if $g.truncated and $g.error!=nil then $g.error elif len($posterless)>0 then "" else $n.text_for(if $g.error!=nil then "gallery-unreadable" elif $g.reading then "gallery-reading" else "gallery-empty" end) end}
+  $rows=[$chooser,$tilesrow]
+  if $category.kind!="colours" then
+    push($rows,{id:"gallery.slides",title:"",kind:"buttons",inline:true,shown:true,choices:[
+      {value:"items",label:$n.text_for("gallery-slide-items"),enabled:len($g.images)>0 or len($g.slides)>0},
+      {value:"folder",label:$n.text_for("gallery-slide-folder"),enabled:$g.folder!=nil and len($g.images)>0}]})
+    if len($posterless)>0 then
+      push($rows,{id:"gallery.video",title:$n.text_for("gallery-videos"),kind:"buttons",shown:true,choices:map($posterless,fn($t)={value:$t.value,label:$t.label})})
+      $removable=filter($posterless,fn($t)=$t.removable)
+      if len($removable)>0 then
+        push($rows,{id:"gallery.video_remove",title:"",kind:"buttons",shown:true,choices:map($removable,fn($t)={value:$t.value,label:replace($n.text_for("gallery-remove"),"{ $name }",$t.label)})})
+      end
+    end
+  end
+  if len($s.gallery.missing ?? [])>0 then
+    push($rows,{id:"gallery.missing",title:"",kind:"info",shown:true,value:$n.text_for("gallery-missing").." "..join($s.gallery.missing,", ")})
+  end
+  if len($s.gallery.unadopted ?? [])>0 then
+    push($rows,{id:"gallery.unadopted",title:"",kind:"info",shown:true,value:$n.text_for("gallery-unadopted").." "..join($s.gallery.unadopted,", ")})
+  end
+  $sections[2]={id:"choose",title:nil,native_plain:true,shown:true,rows:$rows}
   return $sections
+end
+fn wallpaper_tile($path,$removable)
+  return {value:$path,label:basename($path),path:$media.still($path),removable:$removable}
+end
+fn wallpaper_slide_rows($s)
+  $view=$gallery.view($s)
+  $paths=concat($view.slides,filter($view.images,fn($p)=not contains($view.slides,$p)))
+  $page=min($s.gallery.slide_page ?? 0,max(0,ceil(len($paths)/40)-1))
+  $from=$page*40
+  $rows=[]
+  for $path in slice($paths,$from,min(len($paths),$from+40))
+    push($rows,{id:"gallery.slide."..hash_sha256($path),title:basename($path),path:$path,kind:"toggle",inline:true,shown:true,value:contains($view.slides,$path)})
+  end
+  if len($paths)>40 then
+    push($rows,{id:"gallery.slide_page",title:"",kind:"buttons",shown:true,choices:[
+      {value:$page-1,label:$n.text_for("gallery-previous"),enabled:$page>0},
+      {value:$page+1,label:$n.text_for("gallery-next"),enabled:$from+40<len($paths)}]})
+  end
+  return $rows
+end
+fn wallpaper_slide_edit($s,$row)
+  if $s.nav.drawer!="gallery.slides" then return nil end
+  return filter(wallpaper_slide_rows($s),fn($r)=$r.id==$row)[0]
 end
 fn search_groups($s)
   $hits=$n.search_view($s,$s.nav.query).hits;$out=[]
@@ -278,7 +364,9 @@ fn browser($s)
   $p=$look.page($s,$n.page($s.nav.page));$root=$p
   while $root.parent!=nil $root=$n.page($root.parent) end
   $drawer=nil
-  if $p.id=="wallpaper" and $s.nav.drawer=="gallery.colour" then
+  if $p.id=="wallpaper" and $s.nav.drawer=="gallery.slides" then
+    $drawer={title:$n.text_for("gallery-slide-items"),sections:[{id:"slides",plain:true,shown:true,rows:wallpaper_slide_rows($s)}]}
+  elif $p.id=="wallpaper" and $s.nav.drawer=="gallery.colour" then
     $drawer={title:$n.text_for("drawer-wallpaper-gallery"),scroll:false,sections:[{id:"add-colour",plain:true,shown:true,rows:[{id:"gallery.colour",title:"",kind:"colour-editor",shown:true,blocked:nil,submit_label:$n.text_for("gallery-add-colour"),hex_label:$n.text_for("colour-hex")}]}]}
   elif $s.nav.drawer!=nil then
     $ds=filter($p.drawers,fn($d)=$d.id==$s.nav.drawer)

@@ -124,6 +124,47 @@ pub fn session_theme(ctx: &egui::Context) -> toolkit::Theme {
     ctx.data(|d| d.get_temp::<toolkit::Theme>(egui::Id::unique("viu-session-theme")))
         .unwrap_or_else(toolkit::Theme::embedded)
 }
+
+fn text_theme_key(mode: design::Mode) -> egui::Id {
+    match mode {
+        design::Mode::Light => egui::Id::unique("viu-light-text-theme"),
+        design::Mode::Dark => egui::Id::unique("viu-dark-text-theme"),
+    }
+}
+
+fn forget_text_themes(d: &mut egui::util::IdTypeMap) {
+    d.remove::<toolkit::Theme>(text_theme_key(design::Mode::Light));
+    d.remove::<toolkit::Theme>(text_theme_key(design::Mode::Dark));
+}
+
+/// Resolve the installed scheme in light mode without changing the window look.
+pub(crate) fn light_text_theme(ctx: &egui::Context) -> toolkit::Theme {
+    text_theme(ctx, design::Mode::Light)
+}
+
+/// Resolve the installed scheme in `mode` without changing the window look,
+/// so a per-document light or dark override keeps the chosen scheme.
+pub(crate) fn text_theme(ctx: &egui::Context, mode: design::Mode) -> toolkit::Theme {
+    let key = text_theme_key(mode);
+    if let Some(theme) = ctx.data(|d| d.get_temp::<toolkit::Theme>(key)) {
+        return theme;
+    }
+    let current = ctx
+        .data(|d| d.get_temp::<toolkit::Theme>(egui::Id::unique("viu-resolved-theme")))
+        .unwrap_or_else(|| session_theme(ctx));
+    let theme = if current.mode() == mode {
+        current
+    } else {
+        current
+            .with_choice(&toolkit::theme::Choice {
+                mode: Some(mode),
+                ..Default::default()
+            })
+            .unwrap_or(current)
+    };
+    ctx.data_mut(|d| d.insert_temp(key, theme.clone()));
+    theme
+}
 /// Panel aliases shared with the scene engine on the pre-S2 baseline.
 /// Keep these paint-time lookups: cached scene text must follow live mode.
 pub fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
@@ -168,13 +209,18 @@ pub fn colour(ctx: &egui::Context, name: &str) -> Option<Color32> {
     if name == "selection.background" {
         return Some(ctx.global_style().visuals.selection.bg_fill);
     }
-    ctx.data(|d| {
+    let colours = ctx.data(|d| {
         d.get_temp::<std::sync::Arc<std::collections::BTreeMap<String, Color32>>>(egui::Id::unique(
             "viu-design-colours",
         ))
-    })?
-    .get(name)
-    .copied()
+    });
+    let installed = colours.and_then(|colours| colours.get(name).copied());
+    installed.or_else(|| {
+        // The other panel roles, as the scene engine resolves them,
+        // with or without an installed look.
+        let [r, g, b, a] = roles(ctx).panel(name.strip_prefix("panel.")?)?.to_srgba8();
+        Some(Color32::from_rgba_unmultiplied(r, g, b, a))
+    })
 }
 fn accent_button_colours(
     colours: &mut std::collections::BTreeMap<String, Color32>,
@@ -235,6 +281,11 @@ pub fn session_base(
     } else {
         &snapshot["state"]["values"]
     };
+    // The first snapshot, before the session worker has published anything:
+    // the theme file is the whole base, and a local choice applies over it.
+    if !raw.is_object() {
+        return Ok((file.clone(), last_ui.clone()));
+    }
     let values: settings::registry::Values =
         serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
     let look = settings::view::Look::of(&values);
@@ -368,6 +419,7 @@ pub fn install_theme(ctx: &egui::Context, theme: &toolkit::Theme) -> Result<(), 
             std::sync::Arc::new(toolkit::style::roles(theme)),
         );
         d.insert_temp(egui::Id::unique("viu-resolved-theme"), theme.clone());
+        forget_text_themes(d);
         d.insert_temp(egui::Id::unique("viu-gold-editor-palette"), editor_palette);
         d.insert_temp(egui::Id::unique("viu-gold-fonts"), true);
         d.insert_temp(
@@ -449,6 +501,7 @@ pub fn local_choice(ctx: &egui::Context, value: &Value) -> Result<(), String> {
             std::sync::Arc::new(toolkit::style::roles(&theme)),
         );
         d.insert_temp(egui::Id::unique("viu-resolved-theme"), theme);
+        forget_text_themes(d);
         d.insert_temp(egui::Id::unique("viu-gold-editor-palette"), palette);
         d.insert_temp(
             egui::Id::unique("viu-design-colours"),

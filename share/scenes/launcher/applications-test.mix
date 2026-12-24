@@ -8,6 +8,11 @@ check(len($state.entries)==0 and $state.fresh!=$state.sequence, "no cache before
 ui_launcher_search({args:{query:"Firefox",tab:"other"}})
 check($calls.last.ok and $calls.last.value.count==1 and $calls.last.value.items[0].name=="Firefox", "search before the first refresh finds an installed app")
 check($calls.last.value.tab=="other" and $calls.last.value.category=="other", "search reply names the tab, and keeps category")
+$by_tab = $calls.last.value
+ui_launcher_search({args:{query:"Firefox",category:"other"}})
+check($calls.last.ok and deep_eq($calls.last.value,$by_tab), "category alone searches the same tab and returns the same reply")
+ui_launcher_search({args:{query:"Firefox",tab:"other",category:"other"}})
+check($calls.last.ok and deep_eq($calls.last.value,$by_tab), "matching tab and category are accepted")
 check(len($state.entries)==0 and len($calls.models)==0, "search changes no panel state")
 $state.fresh=$state.sequence
 $before=len($calls.rows)
@@ -16,14 +21,34 @@ check($calls.last.value.count==0 and len($calls.rows)==$before, "a current cache
 $state.fresh=-1
 ui_launcher_search({args:{query:"Firefox",tab:"nowhere"}})
 check(not $calls.last.ok, "unknown search tab refused")
+$before = len($calls.rows)
+ui_launcher_search({args:{query:"Firefox",tab:"mixviu",category:"other"}})
+check(not $calls.last.ok and $calls.last.rc==10 and $calls.last.value.error_code=="invalid_args" and $calls.last.value.hint=="Pass tab alone with the value mixviu.",
+  "conflicting search arguments are refused with a tab hint")
+ui_launcher_search({args:{query:"Firefox",category:"nowhere"}})
+check(not $calls.last.ok and $calls.last.rc==10 and $calls.last.value.error_code=="invalid_args" and contains($calls.last.value.hint,"mixviu, craft, other"),
+  "unknown category is refused with the valid values")
+check(len($calls.rows)==$before, "refused searches make no owner calls")
+ui_launcher_commands({args:{}})
+$commands = $calls.last.value
+ui_launcher_actions({args:{}})
+check($calls.last.ok and deep_eq(sort(map($calls.last.value.actions,fn($action)=$action.id)),sort($commands)),
+  "launcher.actions describes every command in launcher.commands")
+$search = filter($calls.last.value.actions, fn($action) = $action.id=="launcher.search")[0]
+check(deep_eq($search.schema.properties.category.enum,["mixviu","craft","other"]),
+  "launcher.actions describes the search category parameter")
 $initial = model()
 $scene = read_file(' .. json_encode($root .. "/share/scenes/launcher/scene.mix") .. ')
 $header = json_parse(before(after($scene,"model: "),"\n---"))
 check(deep_eq($initial,$header), "authored default matches the shipped model")
 $nodes = data_parse(before(after($scene,"```mix\n"),"\n```"))
+check($nodes.status_box.tooltip=="= {title: $model.status}" and $nodes.status.elide==true and $nodes.status.wrap==nil and contains($nodes.top.children,"status_box") and deep_eq($nodes.status_box.children,["status"]),"a long result stays on one line, whole in its tooltip")
 check(deep_eq($nodes.tabs.children,["tab_mixviu","tab_craft","tab_other"]) and $nodes.tabs.wrap==false,"one non-wrapping row of three tabs")
 check(not has_key($nodes,"cats1") and not has_key($nodes,"cat_pinned"),"category chip rows retired")
-check($nodes.list.on_click=="pick" and $nodes.list.on_context=="details","row click launches; right-click opens Craft Details")
+check($nodes.list.on_click=="pick" and $nodes.list.on_context=="details","row click launches and right-click selects")
+check(not has_key($nodes,"details") and not has_key($header,"sel"),"selection does not mount a separate card")
+check(deep_eq(slice($nodes.app_row.children,4),["app_open","app_badge","app_remove"]),"actions sit at the right of the app row")
+check($nodes.app_open.on_click=="primary" and $nodes.app_badge.on_click=="row_action" and $nodes.app_remove.on_click=="remove","row icons route to the existing actions")
 check(not has_key($nodes,"views") and not has_key($header,"view"),"one list without view state")
 check($nodes.app_badge_i.widget=="image" and not has_key($nodes.app_badge,"text"),"no text badges")
 check($nodes.app_running_i.src=="icon:dot" and $nodes.app_running_i.color=="panel.accent" and $nodes.app_running.tooltip.title=="Running","quiet running dot")
@@ -33,6 +58,7 @@ $state.entries = $got.value.entries
 check(len($state.entries)==6,"two native, two foreign, two Craft; no duplicated installed Craft")
 check(deep_eq(map(model().rows,fn($r)=$r.cells[0]),["Alpha","Zebra"]),"native prefix sorted by name")
 check(model().rows[1].cells[1]=="Native tool","subtitle has no MixViu prefix")
+check(model().rows[1].tip==nil,"registry-only rows keep their original lack of a details tooltip")
 check(deep_eq(sort(keys(model().tabs)),["craft","mixviu","other"]),"all three tabs always present")
 ui_filter({args:{value:"Firefox"}})
 check(model().empty,"MixViu search cannot leak a foreign result")
@@ -99,7 +125,7 @@ end
 check(len(model().rows)==500,"launcher retains its 500-row cap")
 check(all(model().rows,fn($row)=all($row.cells,fn($cell)=type($cell)=="string")),"furniture list cells retain their string-only contract")
 
-$dupes=$p.application_entries([{id:"mixviu.term",name:"Legacy"},{id:"dev.mix.term",name:"Current"}],[],$prefix)
+$dupes=$p.application_entries([{id:"mixviu.term",name:"Legacy"},{id:"mix.term",name:"Current"}],[],$prefix)
 check(len($dupes)==1 and $dupes[0].title=="Current","canonical duplicate retains current entry")
 print("PASS Applications unified lists, badges, search, recency, name ties and canonical identity")
 ')

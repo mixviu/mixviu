@@ -342,7 +342,7 @@ fn the_counts_match_the_design() {
         ("terminal", (14, 0)),
         ("time+", (9, 0)),
         ("tune", (2, 0)),
-        ("wallpaper", (13, 0)),
+        ("wallpaper", (15, 0)),
         ("window", (23, 0)),
         ("windows", (1, 0)),
         ("workspaces", (4, 0)),
@@ -356,10 +356,10 @@ fn the_counts_match_the_design() {
                 .any(|p| d.path.starts_with(p))
         })
         .collect();
-    assert_eq!(desktop.len(), 171);
+    assert_eq!(desktop.len(), 173);
     assert_eq!(desktop.iter().filter(|d| d.is_live()).count(), 15);
-    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 156);
-    assert_eq!(keys().len(), 210);
+    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 158);
+    assert_eq!(keys().len(), 212);
 }
 
 #[test]
@@ -632,7 +632,7 @@ fn c2_c4_record_when_a_key_takes_effect_and_refuse_nothing() {
 }
 
 #[test]
-fn c3_a_slideshow_needs_a_folder() {
+fn c3_a_slideshow_needs_its_selected_source() {
     assert_eq!(
         codes(set(&[("wallpaper.slideshow.enabled", json!(true))])),
         [(
@@ -652,6 +652,42 @@ fn c3_a_slideshow_needs_a_folder() {
         &["wallpaper.slideshow.folder".into()],
     );
     assert_eq!(codes(refused)[0].0, "constraint_failed");
+    assert!(
+        set(&[
+            ("wallpaper.slideshow.enabled", json!(true)),
+            ("wallpaper.slideshow.images", json!(["/srv/a.avif"])),
+        ])
+        .is_err()
+    );
+    let items = set(&[
+        ("wallpaper.slideshow.enabled", json!(true)),
+        ("wallpaper.slideshow.source", json!("items")),
+        ("wallpaper.slideshow.folder", json!("/srv/walls")),
+        (
+            "wallpaper.slideshow.images",
+            json!(["/srv/a.avif", "/srv/b.WEBM"]),
+        ),
+        ("wallpaper.image", json!("/srv/b.WEBM")),
+        ("wallpaper.outputs.DP-1.image", json!("/srv/a.avif")),
+    ])
+    .unwrap();
+    let empty = apply(
+        &items,
+        &BTreeMap::from([("wallpaper.slideshow.images".into(), json!([]))]),
+        &[],
+    );
+    assert_eq!(codes(empty)[0].0, "constraint_failed");
+    let folder = apply(
+        &items,
+        &BTreeMap::from([("wallpaper.slideshow.source".into(), json!("folder"))]),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        folder["wallpaper.slideshow.images"],
+        items["wallpaper.slideshow.images"]
+    );
+    assert!(set(&[("wallpaper.image", json!("/srv/a.mp4"))]).is_err());
 }
 
 #[test]

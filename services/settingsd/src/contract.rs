@@ -140,6 +140,7 @@ impl Authority {
                     &self.accepted.values,
                     request.prefix.as_deref(),
                     request.keys.as_deref(),
+                    request.prefixes.as_deref(),
                 )
                 .map_err(|d| json!({"status":"validation_failed","diagnostics":d}))?;
                 // A prefix's stamp, for prefs' local conflict check (§5.2).
@@ -149,6 +150,11 @@ impl Authority {
                     .and_then(topics::prefix_of)
                     .and_then(|p| self.board.changed_at_of(p));
                 let mut answer = json!({"values": values, "resolved": self.resolved()});
+                if request.prefixes.is_some()
+                    || (request.keys.is_some() && request.prefix.is_none())
+                {
+                    answer["resolved"]["source_digest"] = json!(self.snapshot.source_digest);
+                }
                 if let Some(at) = changed_at {
                     answer["changed_at"] = json!(at);
                 }
@@ -269,6 +275,78 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+
+    #[test]
+    fn legacy_topic_wire_golden() {
+        let dir = tempfile::tempdir().unwrap();
+        let binding = settings::Binding {
+            instance: "fixture".into(),
+            profile: "default".into(),
+        };
+        let (store, mut accepted) = Store::create(dir.path(), binding, Default::default()).unwrap();
+        accepted.incarnation = "01890a2e-9af9-7abc-8abc-123456789012".into();
+        accepted.seal().unwrap();
+        let authority = Authority::new(store, accepted).unwrap();
+        let bodies: BTreeMap<_, _> = authority
+            .board
+            .pending()
+            .iter()
+            .map(|key| authority.topic(key).unwrap())
+            .collect();
+        // One line per topic, "TOPIC<TAB>JSON", so a wire change shows in the diff.
+        let golden: BTreeMap<_, _> = include_str!("../tests/wire_bodies.golden")
+            .lines()
+            .map(|line| line.split_once('\t').expect("golden: TOPIC<TAB>JSON"))
+            .collect();
+        let hint = "if intended, update services/settingsd/tests/wire_bodies.golden";
+        assert_eq!(
+            bodies.keys().map(String::as_str).collect::<Vec<_>>(),
+            golden.keys().copied().collect::<Vec<_>>(),
+            "topics changed; {hint}"
+        );
+        for (topic, body) in &bodies {
+            assert_eq!(body, golden[topic.as_str()], "{topic} changed; {hint}");
+        }
+    }
+
+    #[test]
+    fn mirror_jump_with_equal_values_stages_a_fence_only_delta() {
+        let dir = tempfile::tempdir().unwrap();
+        let binding = settings::Binding {
+            instance: "fixture".into(),
+            profile: "default".into(),
+        };
+        let (store, accepted) =
+            Store::create(dir.path(), binding.clone(), Default::default()).unwrap();
+        let prev = accepted.revision;
+        let mut mirror =
+            Authority::mirror(&crate::mirror::Cache::of(&accepted, "source").unwrap()).unwrap();
+        let mut authority = Authority::new(store, accepted).unwrap();
+        for enabled in [true, false] {
+            authority
+                .apply(settings::ApplyRequest {
+                    binding: binding.clone(),
+                    expected_incarnation: authority.accepted.incarnation.clone(),
+                    expected_revision: authority.accepted.revision,
+                    operation_id: format!("clock-seconds-{enabled}"),
+                    changes: BTreeMap::from([("time.applet.show_seconds".into(), json!(enabled))]),
+                    reset: vec![],
+                    request_digest: None,
+                })
+                .unwrap();
+        }
+        let latest = crate::mirror::Cache::of(&authority.accepted, "source").unwrap();
+        mirror
+            .adopt(&latest, &authority.board.changed_at())
+            .unwrap();
+        assert_eq!(
+            json!(mirror.delta.take().unwrap()),
+            json!({
+                "schema": 1, "binding": binding, "incarnation": latest.incarnation,
+                "prev": prev, "revision": Revision(prev.0 + 2), "changed": {}
+            })
+        );
+    }
 
     #[test]
     fn tint_writes_validate_invalidate_palette_and_reset_exactly() {

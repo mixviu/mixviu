@@ -84,6 +84,16 @@ async fn tls_brokers() -> (
     Vec<PeerConfig>,
     Vec<tokio::task::JoinHandle<()>>,
 ) {
+    tls_brokers_with_policy(None).await
+}
+
+async fn tls_brokers_with_policy(
+    policy: Option<&std::path::Path>,
+) -> (
+    Vec<AppState>,
+    Vec<PeerConfig>,
+    Vec<tokio::task::JoinHandle<()>>,
+) {
     use base64::Engine as _;
     let mut listeners = Vec::new();
     let mut peers = Vec::new();
@@ -127,6 +137,11 @@ async fn tls_brokers() -> (
         let name = &peers[i].name;
         let mut state = reload_test_state(posture.clone(), peers.clone()).await;
         state.node_name = name.clone();
+        if let Some(root) = policy {
+            state.remote_identity_mode = AdmissionMode::Enforce;
+            let store = super::allows::Store::open(&root.join(name), &[], |_| None).unwrap();
+            state.remote_gate = Some(Arc::new(super::remote_gate::Gate::new(store, Default::default())));
+        }
         state.d2_seed = Some(mesh::seed::D2Seed::new([11 + i as u8; 32]));
         state.frame_policy = AdmissionMode::Enforce;
         let mut authority = crate::routing::RoutingAuthority::new(
@@ -156,6 +171,7 @@ async fn tls_brokers() -> (
         ));
         state.mesh.set_tls(tls.clone()).await;
         state.mesh.set_frame_enforce(true).await;
+        state.mesh.set_advertise_delivery_identity(policy.is_some()).await;
         super::reconcile_transport_authority(&state.mesh, &authority).await;
         state.authority.store(Arc::new(authority));
         state.tls = Some(tls.clone());
@@ -180,6 +196,58 @@ async fn tls_brokers() -> (
         states.push(state);
     }
     (states, peers, tasks)
+}
+
+#[tokio::test]
+async fn remote_allow_defaults_to_live_tls_transport() {
+    use bus::native_session::{AgentMarker, AssertedAccount, HexBytes, OriginAssertion, PeerContext, PeerIdentity};
+    let root = std::env::temp_dir().join(format!("noded-tls-allow-{:032x}", rand::random::<u128>()));
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    let (states, peers, tasks) = tls_brokers_with_policy(Some(&root)).await;
+    let claim = OriginAssertion {
+        origin_node: "alpha".into(),
+        broker_epoch: HexBytes([2; 16]),
+        account: AssertedAccount { name: "fixture-account".into(), uid: 1000, name_resolved: true },
+        session: None,
+        agent: AgentMarker::Unclassified,
+    };
+    let message = BusMessage::new()
+        .with_header("command", "noded.info")
+        .with_header("to", "noded")
+        .with_header("from", "probe.alpha.bus")
+        .with_header("type", "request")
+        .with_header(bus::native_session::ORIGIN_ASSERTION_HEADER, &claim.encode().unwrap());
+    let call = || states[0].mesh.call_with_verdict(peers[1].clone(), message.clone());
+    let denied = call().await.unwrap();
+    assert_eq!(denied.message.rc(), Some(10));
+    assert_eq!(denied.verdict.unwrap().unwrap().decision, bus::native_session::RemoteDecision::Refused);
+    let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    let operator = PeerContext {
+        identity: PeerIdentity::UnixPeer { uid, pid: std::process::id() },
+        transport: Some(TransportIdentity::LocalUnix { uid, gid, peer_pid: std::process::id() }),
+        address: None,
+    };
+    let grant = serde_json::json!({
+        "node":"alpha","account":"fixture-account","service":"noded","commands":["noded.info"]
+    });
+    let mut wrong = grant.clone();
+    wrong["transport"] = "ws-d2".into();
+    assert!(super::operator_allow_command(&states[1], &operator, "noded.allow.grant", &wrong.to_string()).await.0.is_ok());
+    assert_eq!(call().await.unwrap().message.rc(), Some(10));
+    let saved = super::operator_allow_command(&states[1], &operator, "noded.allow.grant", &grant.to_string()).await.0.unwrap();
+    assert_eq!(saved["transport"],"tls");
+    let accepted = call().await.unwrap();
+    assert_eq!(accepted.message.rc(), Some(0));
+    assert_eq!(accepted.verdict.unwrap().unwrap().allow.as_deref(), saved["id"].as_str());
+    for task in tasks {
+        task.abort();
+    }
 }
 
 async fn tls_ping(state: &AppState, peer: &PeerConfig) {
@@ -216,6 +284,180 @@ async fn tls_info(state: &AppState) -> serde_json::Value {
     .await;
     let reply = bus::wire::parse(&rx.recv().await.unwrap()).unwrap();
     serde_json::from_str(&reply.body).unwrap()
+}
+
+#[tokio::test]
+async fn directed_events_deliver_one_frame_per_reader_without_replies() {
+    let (states, _, mut tasks) = tls_brokers().await;
+    // Pin the sender to real Unix ingress so enforce mode allows mesh egress.
+    let root = std::path::PathBuf::from(format!("/tmp/noded-events-{:032x}", rand::random::<u128>()));
+    std::fs::create_dir(&root).unwrap();
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    let mut urls = Vec::new();
+    for state in &states[..2] {
+        let path = root.join(&state.node_name);
+        let (listener, guard) = crate::native_ingress::bind(&path).await.unwrap();
+        urls.push(format!("unix://{}", path.display()));
+        let app = axum::Router::new()
+            .route("/ws", axum::routing::get(super::unix_ws_handler))
+            .with_state(state.clone());
+        tasks.push(tokio::spawn(async move {
+            let _guard = guard;
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<crate::native_ingress::UnixPeer>(),
+            )
+            .await
+            .unwrap();
+        }));
+    }
+    let (mut sender, mut replies) = raw_connect(&urls[0]).await;
+    raw_register(&mut sender, &mut replies, "writer").await;
+    let mut readers = Vec::new();
+    for (node, name, address) in [
+        (0, "first", "first"),
+        (0, "second", "second"),
+        (1, "third", "third.beta.bus"),
+    ] {
+        let (mut sink, mut stream) = raw_connect(&urls[node]).await;
+        raw_register(&mut sink, &mut stream, name).await;
+        readers.push((address, sink, stream));
+    }
+    async fn frame(stream: &mut (impl StreamExt<Item = Result<WsMessage, tokio_tungstenite::tungstenite::Error>> + Unpin)) -> BusMessage {
+        let frame = tokio::time::timeout(Duration::from_secs(3), stream.next())
+            .await
+            .expect("delivery timeout")
+            .expect("socket closed")
+            .expect("WebSocket frame");
+        let WsMessage::Text(text) = frame else {
+            panic!("expected a Bus frame, got {frame:?}");
+        };
+        bus_mod::parse(&text).unwrap()
+    }
+    for (address, _, _) in &readers {
+        let mut event = BusMessage::new()
+            .with_header("type", "event")
+            .with_header("command", "article.changed")
+            .with_header("to", address)
+            .with_body(r#"{"id":42}"#);
+        if *address == "third.beta.bus" {
+            event.set("id", "legacy-event-id");
+        }
+        sender.send(WsMessage::Text(event.to_wire().into())).await.unwrap();
+    }
+    for (address, sink, stream) in &mut readers {
+        let event = frame(stream).await;
+        assert_eq!(event.message_type(), Some("event"));
+        assert_eq!(event.command_name(), Some("article.changed"));
+        assert_eq!(event.get("id"), None, "event acquired a correlation ID");
+        assert_eq!(event.body, r#"{"id":42}"#);
+        // An old reader answers the event as if it were a command.
+        let return_address = if *address == "third.beta.bus" {
+            "writer.alpha.bus"
+        } else {
+            "writer"
+        };
+        let mut reply = BusMessage::new()
+            .with_header("command", event.command_name().unwrap())
+            .with_header("to", return_address)
+            .with_header("rc", "0");
+        if *address != "second" {
+            reply.set("type", "response");
+        }
+        sink.send(WsMessage::Text(reply.to_wire().into())).await.unwrap();
+    }
+    // Missing local and remote recipients must also leave the sender silent.
+    for address in ["missing", "missing.beta.bus"] {
+        let event = BusMessage::new()
+            .with_header("type", "event")
+            .with_header("command", "article.changed")
+            .with_header("to", address);
+        sender.send(WsMessage::Text(event.to_wire().into())).await.unwrap();
+    }
+    for (address, sink, stream) in &mut readers {
+        let request = BusMessage::new()
+            .with_header("type", "request")
+            .with_header("command", "article.read")
+            .with_header("to", address)
+            .with_header("id", "read-42");
+        sender.send(WsMessage::Text(request.to_wire().into())).await.unwrap();
+        let received = frame(stream).await;
+        assert_eq!(received.command_name(), Some("article.read"));
+        assert_eq!(received.message_type(), Some("request"));
+        let response = BusMessage::new()
+            .with_header("type", "response")
+            .with_header("command", "article.read")
+            .with_header("id", received.get("id").unwrap())
+            .with_header("rc", "0")
+            .with_body("answer");
+        sink.send(WsMessage::Text(response.to_wire().into())).await.unwrap();
+        let reply = frame(&mut replies).await;
+        assert_eq!(reply.message_type(), Some("response"));
+        assert_eq!(reply.get("id"), Some("read-42"));
+        assert_eq!(reply.body, "answer");
+    }
+    for (address, sink, stream) in &mut readers[..2] {
+        let subscribe = BusMessage::new()
+            .with_header("command", "topic.subscribe")
+            .with_header("name", "articles")
+            .with_header("id", address);
+        assert_eq!(raw_call(sink, stream, subscribe, address).await.rc(), Some(0));
+    }
+    let topic_event = BusMessage::new()
+        .with_header("type", "event")
+        .with_header("id", "old-topic-event")
+        .with_header("command", "article.changed")
+        .with_body(r#"{"id":43}"#);
+    let publish = BusMessage::new()
+        .with_header("command", "topic.publish")
+        .with_header("id", "publish")
+        .with_header("name", "articles")
+        .with_body(&topic_event.to_wire());
+    sender.send(WsMessage::Text(publish.to_wire().into())).await.unwrap();
+    // The publish itself is an RPC. The two inner event deliveries have no replies.
+    let receipt = frame(&mut replies).await;
+    assert_eq!(receipt.get("id"), Some("publish"));
+    assert_eq!(receipt.rc(), Some(0));
+    for (_, _, stream) in &mut readers[..2] {
+        let event = frame(stream).await;
+        assert_eq!(event.message_type(), Some("event"));
+        assert_eq!(event.command_name(), Some("article.changed"));
+        assert_eq!(event.get("topic"), Some("articles"));
+        assert_eq!(event.get("id"), None);
+        assert_eq!(event.body, r#"{"id":43}"#);
+    }
+    for (target, command) in [
+        ("noded", "noded.ping"),
+        ("alpha.bus", "noded.ping"),
+        ("noded.beta.bus", "noded.ping"),
+        ("beta.bus", "noded.ping"),
+        ("noded", "noded.session.open"),
+    ] {
+        let event = BusMessage::new()
+            .with_header("type", "event")
+            .with_header("command", command)
+            .with_header("to", target);
+        sender.send(WsMessage::Text(event.to_wire().into())).await.unwrap();
+        let refusal = frame(&mut replies).await;
+        assert_eq!(refusal.message_type(), Some("response"));
+        assert_eq!(refusal.get("id"), None);
+        assert_eq!(refusal.rc(), Some(10));
+        assert_eq!(refusal.get("error_code"), Some("REQUEST_REQUIRED"));
+        assert!(refusal.error_message().contains("Broker commands require send"));
+    }
+    for stream in readers.iter_mut().map(|(_, _, stream)| stream).chain([&mut replies]) {
+        assert!(tokio::time::timeout(Duration::from_millis(100), stream.next()).await.is_err());
+    }
+    println!("directed event frames: local=2, remote=1, command frames from legacy replies=0; request replies: local=2, remote=1; topic events=2, topic event replies=0");
+    for task in tasks {
+        task.abort();
+    }
 }
 
 #[tokio::test]
@@ -754,7 +996,7 @@ async fn tls_d2_binding_refuses_zero_relay_and_another_member() {
         let challenge = BusMessage::new()
             .with_header("id", &issued.id)
             .with_body(&issued.body);
-        let wire = mesh::build_bound_admit_response(
+        let (wire, _) = mesh::build_bound_admit_response(
             &challenge,
             node,
             &Some(mesh::seed::D2Seed::new([seed; 32])),
@@ -762,6 +1004,7 @@ async fn tls_d2_binding_refuses_zero_relay_and_another_member() {
             "example.test",
             1,
             &binding,
+            false,
         )
         .unwrap();
         let outcome = super::process_admit_response(
@@ -773,7 +1016,7 @@ async fn tls_d2_binding_refuses_zero_relay_and_another_member() {
         )
         .await;
         assert_eq!(
-            matches!(outcome, Some(super::AdmitOutcome::Admit(_, _))),
+            matches!(outcome, Some(super::AdmitOutcome::Admit(..))),
             accepted
         );
         let snapshot = verifier.authority.load_full();

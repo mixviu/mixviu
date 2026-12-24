@@ -12,7 +12,7 @@ fn probe_source($root)
   $body = "$state = " .. before(after($s, "$state = "), "\non refresh async")
   $body = replace($body, "  send $REL $command body=json_encode($payload) timeout=1800", "  $sent = release_call($REL, $command, $payload)\n  $rc = $sent.rc\n  $result = $sent.body")
   $body = $body .. "\nfn set_tab(" .. before(after($s, "fn set_tab("), "\non tab\n")
-  for $h in ["pick", "details", "filter", "primary", "update", "remove", "releases.progress", "launcher.tab", "launch_first", "scenes.changed", "row_action", "launcher.style", "apps.exited", "launcher.launch", "launcher.search"]
+  for $h in ["pick", "details", "filter", "primary", "update", "remove", "releases.progress", "launcher.tab", "launch_first", "scenes.changed", "row_action", "launcher.style", "apps.exited", "launcher.launch", "launcher.search", "launcher.actions", "launcher.commands"]
     $body = $body .. handler($s, $h)
   end
   $body = replace($body, "reply(", "record_reply(")
@@ -21,6 +21,7 @@ $ctx = {name:"launcher"}
 $APPS = "fixture-apps"
 $REL = "fixture-releases"
 $prefix = "/opt/example"
+$share = "/opt/example/share"
 $calls = {rows:[],models:[],release_rc:0,last:nil}
 $registry = [
   {id:"native-z",name:"Zebra",path:"/opt/example/share/applications/z.desktop",icon:"z",generic_name:"Native tool"},
@@ -41,6 +42,7 @@ fn rpc($target,$command,$args)
   $calls.rows = concat($calls.rows,[{target:$target,command:$command,args:$args}])
   $value = if $command=="apps.list" then $registry elif $command=="releases.list" then $catalogue elif $command=="apps.running" then [{id:"ai.storyteller.photocraft"}] elif $command=="apps.icon" then {path:"/icons/" .. $args.name .. ".svg"} else {} end
   if $command=="apps.launch" and $calls.launch_fail==true then return {ok:false,rc:21,value:{message:"fixture launch failure"}} end
+  if $command=="apps.reload" and $calls.reload_fail==true then return {ok:false,rc:21,value:{message:"fixture reload failure"}} end
   return {ok:true,rc:0,value:$value}
 end
 fn published($context,$m)
@@ -75,7 +77,7 @@ fn run_case($root, $body)
     write_file($tmp .. "/probe.mix", probe_source($root) .. "\n" .. $body)
     $out = run_argv([env("MIX_TEST_MIX_EXE", "mix"), $tmp .. "/probe.mix"], {timeout:4})
     print($out.stdout .. $out.stderr)
-    if not $out.ok then raise("APPLICATIONS_TEST", "shipped behaviour probe failed") end
+    if not $out.ok then raise("APPLICATIONS_TEST", "shipped behaviour probe failed: " .. json_encode($out)) end
   finally
     remove_dir($tmp)
   end

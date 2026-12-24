@@ -1,0 +1,19 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+
+fn stem_len($name,$suffixes)
+  $last_dot=last_index_of($name,".")
+  if $last_dot<=0 then return len($name) end
+  if len($suffixes)==0 then return $last_dot end
+
+  -- The first matching dot leaves out the longest offered suffix.
+  $offered=map($suffixes,fn($suffix)=lower($suffix))
+  $offset=0
+  for $part in split($name,".")
+    $offset=$offset+len($part)
+    if $offset>=$last_dot then break end
+    if $offset>0 and contains($offered,lower(slice($name,$offset+1))) then return $offset end
+    $offset=$offset+1
+  end
+  return $last_dot
+end

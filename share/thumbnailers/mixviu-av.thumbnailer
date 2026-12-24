@@ -1,0 +1,4 @@
+[Thumbnailer Entry]
+TryExec=/opt/mix/bin/av
+Exec=/opt/mix/bin/mix /opt/mix/share/thumbnailers/av-thumbnail.mix %i %o %s
+MimeType=image/avif;video/webm;

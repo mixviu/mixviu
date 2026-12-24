@@ -45,6 +45,7 @@ datetime.workspace = true
 ed25519-dalek.workspace = true
 mesh-trust.workspace = true
 settings = { workspace = true, features = ["native", "cache"] }
+test-broker = { path = "../../libraries/test-broker" }
 
 [build-dependencies]
 buildinfo.workspace = true

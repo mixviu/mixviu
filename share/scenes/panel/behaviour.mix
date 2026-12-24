@@ -15,9 +15,7 @@ $APPS = env("APPS_SERVICE", "apps")
 $TRAY = env("TRAY_SERVICE", "tray")
 $NOTIFY = env("NOTIFY_SERVICE", "notify")
 $NODED = env("MIX_NODED_SERVICE", "noded")
--- The shipped symbolic Lucide icons take the panel ink in either scheme.
--- Empty means the apps citizen's selected theme, for status and tasks alike.
--- An explicit panel override remains supported.
+-- Theme override for the optional KDE launcher button.
 $ICON_THEME = env("PANEL_ICON_THEME", "")
 -- PipeWire lives in the login session's runtime dir, not the desktop's.
 $PW_RUNTIME = env("PIPEWIRE_RUNTIME_DIR", "/run/user/" .. to_string(uid()))
@@ -86,7 +84,7 @@ $state = {ready: false, windows: [], ws_count: 1, ws_current: 1, ws_names: [], t
   icons: empty_icons(), services: [], dirty: false, rebuilding: false, clock_armed: false, status_refreshing: false,
   net_watch: nil, net_started: 0, net_retry: 5, net_retrying: false,
   audio_watch: nil, audio_started: 0, audio_retry: 5, audio_retrying: false, audio_unavailable: false,
-  model: nil, settings_watch: nil,
+  model: nil, settings_watch: nil, clock: $r.CLOCK,
   registry_dirty: false, registry_retrying: false, registry_delay: 0.25, registry_queued: false,
   tray_rejected: false,
   tray_dirty: false, tray_retrying: false, tray_delay: 0.25,
@@ -396,20 +394,16 @@ end
 -- Desired popup state is the loader's; applied completion arrives through
 -- scenes.changed. The panel only tints the matching button.
 fn apply_scenes($inventory)
-  if type($inventory) != "map" or type($inventory.scenes) != "list" then return false end
-  $open = {launcher: false, calendar: false, notes: false, network: false, volume: false, settings: false}
-  for each $row in $inventory.scenes
-    for each $key, $scene in $POPUPS
-      if type($row) == "map" and $row.name == $scene and $row.open == true then $open[$key] = true end
-    end
+  if type($inventory) != "map" or ($inventory.delta != true and type($inventory.scenes) != "list") then return false end
+  for $key, $scene in $POPUPS
+    $open = $r.popup_open($inventory, $scene)
+    if $open != nil then $state.open[$key] = $open end
   end
-  $state.open = $open
   return true
 end
 
 fn sync_popups()
-  $out = $r.call($ctx.loader, "scenes.list", {})
-  if $out.ok then apply_scenes($out.value) end
+  apply_scenes($r.popup_inventory($ctx, values($POPUPS)))
 end
 
 -- ── icons (the apps citizen resolves themes; cached per session) ─────────
@@ -424,41 +418,47 @@ fn apps_icon($name, $size, $theme)
   return ""
 end
 
--- A compositor app_id to {icon, name}: the desktop entry's Icon= and Name=
--- when one matches (tried as-is, then lower-case), else the app_id as an
--- icon name, else a generic window icon. The name goes in the task tip.
+-- The registry supplies the display name for the task tip. Use the identity
+-- for the glyph even if the registry is absent or advertises a colour icon.
 fn window_entry($app_id)
-  $icon_name = ""
-  $name = nil
   if $app_id != nil and $app_id != "" then
-    for each $candidate in [$app_id, lower($app_id)]
-      if $icon_name == "" then
-        $entry = $r.call($APPS, "apps.get", {id: $candidate})
-        if $entry.ok and type($entry.value) == "map" then
-          if type($entry.value.icon) == "string" then $icon_name = $entry.value.icon end
-          if $name == nil and type($entry.value.name) == "string" and $entry.value.name != "" then $name = $entry.value.name end
-        end
+    for each $candidate in unique([$app_id, lower($app_id)])
+      $entry = $r.call($APPS, "apps.get", {id: $candidate})
+      if $entry.ok and type($entry.value) == "map" then
+        $name = $entry.value.name ?? ""
+        return {icon: $p.app_outline_icon($app_id, $entry.value.id), name: $name == "" ? nil : $name}
       end
     end
-    if $icon_name == "" then $icon_name = $app_id end
   end
-  $path = apps_icon($icon_name, 48, "")
-  if $path == "" then $path = apps_icon("application-x-executable-symbolic", 48, "") end
-  return {icon: $path, name: $name}
+  return {icon: $p.app_outline_icon($app_id), name: nil}
+end
+
+-- Panel status buttons and notifier items can share these catalogue glyphs.
+$STATUS_ICONS = {
+  "notification-active": "icon:bell-ring", "notification-inactive": "icon:bell",
+  "notifications": "icon:bell", "audio-volume-muted": "icon:volume-x",
+  "audio-volume-high": "icon:volume-2", "audio-volume-medium": "icon:volume-1",
+  "audio-volume-low": "icon:volume", "audio-card": "icon:speaker",
+  "network-wireless-signal-excellent": "icon:wifi", "network-wired-activated": "icon:ethernet-port",
+  "network-offline": "icon:unplug", "network-wired": "icon:plug",
+  network: "icon:wifi", bluetooth: "icon:bluetooth", battery: "icon:battery-medium",
+  volume: "icon:volume"
+}
+
+fn tray_icon($name)
+  $base = re_replace($name, "-symbolic$", "")
+  $glyph = $STATUS_ICONS[$base] ?? $p.app_outline_icon($base, nil, "")
+  if $glyph != "" then return $glyph end
+  -- tray.list supplies an icon name, not a desktop entry. Preserve a
+  -- notifier's theme glyph without admitting absolute paths or colour icons.
+  if not re_match($base, "^[A-Za-z0-9][A-Za-z0-9._-]*$") then return "" end
+  return apps_icon($base .. "-symbolic", 24, "")
 end
 
 fn resolve_icons()
   if length(keys($state.icons.windows)) + length(keys($state.icons.plain)) >= 512 then $state.icons = empty_icons() end
-  -- Model keys retain the shared panel contract; values are embedded
-  -- libraries/icons catalogue sources, never installed theme names.
   if not has_key($state.icons.themed, "start-here") then
-    $state.icons.themed = {"start-here": "brand:cyclops",
-    "notification-active": "icon:bell-ring", "notification-inactive": "icon:bell",
-    "notifications": "icon:bell", "audio-volume-muted": "icon:volume-x",
-    "audio-volume-high": "icon:volume-2", "audio-volume-medium": "icon:volume-1",
-    "audio-volume-low": "icon:volume", "audio-card": "icon:speaker",
-    "network-wireless-signal-excellent": "icon:wifi", "network-wired-activated": "icon:ethernet-port",
-    "network-offline": "icon:unplug", "network-wired": "icon:plug"}
+    $state.icons.themed = merge($STATUS_ICONS, {"start-here": "brand:cyclops"})
     -- Retain the optional system-theme KDE launcher, with the embedded brand
     -- when it is absent. Both successes and misses are retained per session.
     $state.icons.themed["start-here-kde"] = apps_icon("start-here-kde", $m.LAUNCHER_ICON_SIZE, $ICON_THEME)
@@ -473,14 +473,14 @@ fn resolve_icons()
   end
   for each $item in $state.tray
     $name = $item.icon_name ?? ""
-    if not has_key($state.icons.plain, $name) then $state.icons.plain[$name] = apps_icon($name, 24, "") end
+    if not has_key($state.icons.plain, $name) then $state.icons.plain[$name] = tray_icon($name) end
   end
 end
 
 fn snapshot()
   return {windows: $state.windows, ws_count: $state.ws_count, ws_current: $state.ws_current, ws_names: $state.ws_names,
     tasks_scope: $state.tasks_scope, tray: $state.tray, notes_count: $state.notes_count, net: $state.net, vol: $state.vol,
-    open: $state.open}
+    open: $state.open, clock_24h: $state.clock.h24}
 end
 
 -- ── one queued rebuild (dirty-state batching, no debounce sleep) ────────
@@ -492,6 +492,7 @@ fn rebuild()
   end
   resolve_icons()
   $model = status_model($m.panel(snapshot(), $state.icons, time()), $state.net, $state.vol)
+  if deep_eq($model, $state.model) then return end
   $out = $r.publish_model($ctx, $model)
   if $out.ok then
     $state.model = $model
@@ -631,6 +632,11 @@ on registry.resync async
   refresh_registry()
 end
 
+on "settingsd.desktop.keys.default.time"
+  $state.clock = $r.read_clock($state.clock)
+  if $state.clock.changed then schedule() end
+end
+
 fn services_changed($live)
   if type($live) != "list" then return end
   $state.registry_dirty = false
@@ -650,6 +656,7 @@ fn services_changed($live)
     $state.windows_watch_dirty = true
     $state.windows_dirty = not fetch_windows()
   end
+  if contains($live, "settingsd") and not contains($previous, "settingsd") then $state.clock = $r.read_clock($state.clock) end
   -- notifyd arrived after the panel: bring the toast up now.
   if contains($live, $NOTIFY) and not contains($previous, $NOTIFY) then
     try
@@ -684,6 +691,7 @@ on clock.deadline async
     while true
       sleep($p.seconds_to_next_minute(time()))
       try
+        if $state.clock.owed > 0 then $state.clock = $r.read_clock($state.clock, true) end
         schedule()
       catch $message
         eprint("panel clock: " .. to_string($message))
@@ -755,7 +763,7 @@ end
 $TOAST = "toast"
 on toast_ensure async
   if not port_exists($NOTIFY) then return end
-  $list = $r.call($ctx.loader, "scenes.list", {})
+  $list = $r.call($ctx.loader, "scenes.list", {names:[$TOAST],fields:[]})
   $known = false
   if $list.ok and type($list.value) == "map" then
     for each $s in $list.value.scenes ?? []
@@ -781,7 +789,7 @@ $RENAME = "workspace-rename"
 on ws_rename async
   $index = $t.workspace_index($r.event_args($event).item)
   if $index == nil then $r.respond($r.failure("invalid_args", "item.index must be a workspace number")); return end
-  $list = $r.call($ctx.loader, "scenes.list", {})
+  $list = $r.call($ctx.loader, "scenes.list", {names:[$RENAME],fields:["enabled","behaviour","mounted"]})
   $row = nil
   if $list.ok and type($list.value) == "map" then
     for each $s in $list.value.scenes ?? []
@@ -1037,14 +1045,16 @@ on apps.changed
 end
 
 on scenes.changed
+  $before = $state.open
   if gap($event) or not apply_scenes($r.event_args($event)) then sync_popups() end
-  schedule()
+  if not deep_eq($before,$state.open) then schedule() end
 end
 
 on bus.connected
   if len(keys($event.headers)) != 0 then return end
   start_clock()
   $state.ready = false
+  $state.model = nil
   $state.services = []
   $state.tray_rejected = false
   $state.icons = empty_icons()
@@ -1156,7 +1166,8 @@ subscribe($NOTIFY .. ".changed")
 subscribe($NOTIFY .. ".props.changed")
 subscribe($APPS .. ".changed")
 subscribe($NODED .. ".props.changed")
-subscribe("scenes.changed")
+subscribe($r.scenes_topic($ctx))
+subscribe($r.CLOCK_TOPIC)
 try
   $state.settings_watch = fs_watch(dirname($SETTINGS), {recursive: false, events: ["created", "modified", "deleted", "moved"]})
 catch $message

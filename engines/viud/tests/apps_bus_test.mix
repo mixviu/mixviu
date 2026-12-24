@@ -72,7 +72,7 @@ fn call($target, $command, $body)
   -- Reuse the private-broker connection: per-call shell startup dominated
   -- this suite's budget. private_bus owns and restores the client environment.
   send $target $command timeout=1 body=$body
-  return {rc: $rc, result: $result}
+  return {rc: $rc, result: $result, reply: $reply}
 end
 -- apps.icon for $name at $size. An empty $theme omits the field, so the
 -- citizen's selected theme (apps.props.set apps.icon_theme) applies.
@@ -352,7 +352,7 @@ try
     "[symbolic]\nSize=22\nType=Scalable\nMinSize=1\nMaxSize=512\n\n" ..
     "[symbolic/apps]\nSize=22\nType=Scalable\nMinSize=1\nMaxSize=512\n")
   fixture("data/icons/late-theme/symbolic/late-symbolic.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"M0 0h24v24H0z\"/></svg>")
-  fixture("data/icons/late-theme/symbolic/apps/dev.mix.term-symbolic.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">" ..
+  fixture("data/icons/late-theme/symbolic/apps/mix.term-symbolic.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">" ..
     "<!-- late-theme deliberate artwork --><rect x=\"2\" y=\"2\" width=\"20\" height=\"20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"/></svg>")
   check(call("apps", "apps.get", json_encode({id: "late"})).rc == 14, "stale index served an app that does not exist yet")
   fixture("data/applications/late.desktop", "[Desktop Entry]\n" ..
@@ -419,13 +419,13 @@ try
   -- An explicit selection wins: the late theme is chosen natively, and the
   -- chosen path must survive another install and a reload.
   check(call("apps", "apps.props.set", json_encode({path: "apps.icon_theme", value: "late-theme"})).rc == 0, "select late-theme through native property")
-  $late_term = icon_call("dev.mix.term-symbolic", 24, "")
-  check($late_term.rc == 0 and ends_with($late_term.result.path, "/late-theme/symbolic/apps/dev.mix.term-symbolic.svg"),
+  $late_term = icon_call("mix.term-symbolic", 24, "")
+  check($late_term.rc == 0 and ends_with($late_term.result.path, "/late-theme/symbolic/apps/mix.term-symbolic.svg"),
     "explicit late-theme selection did not win over mix")
   check(contains(read_file($late_term.result.path), "late-theme deliberate artwork"), "late-theme path does not serve its deliberate artwork")
   install_icons()
   check(call("apps", "apps.reload", "{}").rc == 0, "reload after the second install")
-  $late_again = icon_call("dev.mix.term-symbolic", 24, "")
+  $late_again = icon_call("mix.term-symbolic", 24, "")
   check($late_again.rc == 0 and $late_again.result.path == $late_term.result.path, "the explicit theme path changed after another install and reload")
   $watch = call("apps", "apps.props.watch", json_encode({path: "apps.icon_theme"}))
   check($watch.rc == 0 and $watch.result.value == "late-theme", "the explicit theme preference was not kept")
@@ -534,8 +534,39 @@ try
     if call("comp", "fake.clear", "{}").rc == 0 then break end
     sleep(0.005)
   end
-  -- A reachable comp with no owned window must neither duplicate nor stop
+  $actions = call("apps", "apps.actions", "{}")
+  check($actions.rc == 0, "apps.actions failed")
+  $launch = filter($actions.result.actions, fn($row) = $row.id == "apps.launch")
+  check(len($launch) == 1, "apps.actions advertises launch")
+  $id_args = $launch[0].schema.oneOf[0].properties
+  $argv_args = $launch[0].schema.oneOf[1].properties
+  check(has_key($argv_args, "argv") and not has_key($argv_args, "place"), "argv schema must match desktop-ID-only placement")
+  $flat_place = {workspace: 3, output: "example-output", placement: "tiled", slot: "right",
+    geometry: {x: -2, y: 3, w: 80, h: 60}, ordinal: 2, keep_above: false, all_workspaces: true}
+  check(deep_eq(sort(keys($id_args.place.properties)), sort(keys($flat_place))), "launch place schema fields")
   $before = len(call("comp", "fake.expected", "{}").result)
+  for $verb in ["apps.launch", "apps.start"]
+    $malformed = call("apps", $verb, '[{"workspace":3}]')
+    check($malformed.rc == 10 and $malformed.reply.error == "invalid_request", $verb .. " must reject a non-object body")
+    for $field in keys($flat_place)
+      $args = {id: "hold"}
+      $args[$field] = $flat_place[$field]
+      $refused = call("apps", $verb, json_encode($args))
+      check($refused.rc == 10 and $refused.reply.error == "invalid_args", $verb .. " must refuse top-level placement")
+      check(starts_with($refused.reply.hint, "Use place: "), $verb .. " missing nested place hint")
+      $nested = data_parse(strip_prefix($refused.reply.hint, "Use place: "))
+      check(len(keys($nested)) == 1 and deep_eq($nested[$field], $flat_place[$field]), $verb .. " must preserve " .. $field .. " in the hint")
+    end
+    $refused = call("apps", $verb, json_encode({id: "hold", output: "example-output", workspace: 3}))
+    check($refused.rc == 10 and $refused.reply.hint == 'Use place: {workspace: 3, output: "example-output"}', $verb .. " must give one combined place hint")
+  end
+  $running = call("apps", "apps.running", '{"id":"hold"}')
+  check($running.rc == 0 and len($running.result) == 0, "placement refusals must not spawn the app")
+  check(len(call("comp", "fake.expected", "{}").result) == $before, "placement refusals must not arm the compositor")
+  $argv_place = call("apps", "apps.launch", '{"argv":["/usr/bin/true"],"place":{"workspace":3}}')
+  check($argv_place.rc == 10 and $argv_place.reply.error == "invalid_request", "argv placement must remain desktop-ID-only")
+  $argv_flat = call("apps", "apps.launch", '{"argv":["/usr/bin/true"],"workspace":3}')
+  check($argv_flat.rc == 10 and $argv_flat.reply.error == "invalid_request" and $argv_flat.reply.hint == nil, "argv with a top-level place field must not be hinted towards place")
   $r = call("apps", "apps.launch", json_encode({id: "plain", place: {workspace: 4, placement: "maximized"}}))
   check($r.rc == 0 and $r.result.place.status == "pending", "launch placement status")
   $expected = call("comp", "fake.expected", "{}").result
@@ -564,6 +595,7 @@ try
     check(len(call("comp", "fake.expected", "{}").result) == $before_restore + 1, $verb .. " refuses unknown key before expect")
     check(not is_file($tmp .. "/launched-restore-recorder"), $verb .. " refuses unknown key before spawn")
   end
+  -- A reachable comp with no owned window must neither duplicate nor stop
   -- the handle on toggle. Explicit stop must TERM immediately, not at 40%.
   $r = call("apps", "apps.start", json_encode({id: "hold"}))
   check($r.rc == 0, "start windowless fixture")

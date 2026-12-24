@@ -26,15 +26,11 @@ use crate::templates::{children, rows, text as port_text};
 
 mod flex;
 mod paint;
+pub(crate) mod readback;
 pub(crate) mod tip;
 
 pub(crate) use flex::SceneLayout;
 pub use tip::{Tip, TipAt};
-
-/// The font a tip card line draws in: the scene's own text font.
-pub(crate) fn tip_font(size: f32, bold: bool) -> egui::FontId {
-    paint::font(size, false, bold)
-}
 
 /// Text size where a node names none (Quoin's 13 px).
 pub const TEXT_SIZE: f32 = 13.0;
@@ -224,6 +220,7 @@ pub enum SceneMessage {
     Event(String, String, Value),
     /// A secondary (right) click on a node with `on_context`.
     Context(Arc<Route>),
+    Menu(Arc<Route>, egui::Pos2, Vec<toolkit::menu::Entry>),
     Toggle(Arc<Route>, String, bool),
     Input(Arc<Route>, String, String),
     Submit(Arc<Route>, String),
@@ -295,6 +292,11 @@ pub(crate) fn flag(node: &Node, port: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn field_rows(node: &Node) -> Option<usize> {
+    (node.ports.get("field_style").and_then(Value::as_str) != Some("legacy"))
+        .then(|| (number(node, "rows").unwrap_or(1.0) as usize).clamp(1, 32))
+}
+
 /// The vertical list's intrinsic viewport: gaps occur only between rows.
 pub fn list_height(node: &Node) -> f32 {
     let count = rows(node).len();
@@ -343,9 +345,20 @@ pub(crate) fn button_key(node: &Node, interaction: InteractionState) -> ButtonCe
     };
     ButtonCellKey {
         variant,
-        size: ButtonSize::default(),
+        size: ButtonSize::ALL
+            .into_iter()
+            .find(|size| size.name() == port_text(node, "button_size"))
+            .unwrap_or_default(),
         interaction,
         focus_visible: false,
+    }
+}
+
+fn button_label(node: &Node, icon: Option<toolkit::Icon>) -> &str {
+    if icon.is_some() && !flag(node, "icon_with_label") {
+        ""
+    } else {
+        port_text(node, "label")
     }
 }
 
@@ -576,6 +589,15 @@ impl SceneUi {
         self.content.revision
     }
 
+    pub(crate) fn content(&self) -> &Arc<Content> {
+        &self.content
+    }
+
+    #[cfg(test)]
+    pub(crate) fn resolved_tree(&self) -> &ResolvedScene {
+        &self.content.tree
+    }
+
     /// The latest pass's layout (scroll offsets not applied).
     #[cfg(test)]
     pub(crate) fn layout(&self) -> &SceneLayout {
@@ -592,12 +614,9 @@ impl SceneUi {
     /// pass applies it. Whether the field was there.
     pub fn focus_field(&self, ctx: &egui::Context, id: &str) -> bool {
         let drawn = self.layout.nodes.contains_key(id)
-            && self
-                .content
-                .tree
-                .nodes
-                .get(id)
-                .is_some_and(|node| node.family == "field");
+            && self.content.tree.nodes.get(id).is_some_and(|node| {
+                node.family == "field" && node.ports.get("enabled") != Some(&Value::Bool(false))
+            });
         if drawn {
             ctx.memory_mut(|memory| memory.request_focus(field_id(id)));
         }
@@ -634,6 +653,15 @@ impl SceneUi {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, emit: &mut Vec<SceneMessage>) {
+        self.show_with_readback(ui, emit, None);
+    }
+
+    pub(crate) fn show_with_readback(
+        &mut self,
+        ui: &mut egui::Ui,
+        emit: &mut Vec<SceneMessage>,
+        readback: Option<&mut readback::Readback>,
+    ) {
         let ctx = ui.ctx().clone();
         let identity = self
             .look
@@ -658,24 +686,37 @@ impl SceneUi {
             }
             self.focused = Some(focused);
         }
+        self.layout = self.layout_at(&ctx, ui.max_rect());
+        paint::paint(self, ui, emit, readback);
+    }
+
+    pub(crate) fn fit_height(&self, ctx: &egui::Context, width: f32) -> f32 {
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, f32::INFINITY));
+        self.layout_at(ctx, bounds)
+            .nodes
+            .get("root")
+            .map_or(0.0, egui::Rect::height)
+    }
+
+    fn layout_at(&self, ctx: &egui::Context, bounds: egui::Rect) -> SceneLayout {
         let styles = self.text_styles();
-        let measure_ctx = ctx.clone();
-        let measure = move |text: &str, size: f32, mono: bool, bold: bool| -> egui::Vec2 {
+        let scroll = toolkit::style::scroll_style(&self.theme().style());
+        let measure = |text: &str, size: f32, mono: bool, bold: bool| -> egui::Vec2 {
             let font = paint::font(size, mono, bold);
-            measure_ctx.fonts_mut(|fonts| {
+            ctx.fonts_mut(|fonts| {
                 fonts
                     .layout_no_wrap(text.to_owned(), font, Color32::WHITE)
                     .size()
             })
         };
-        self.layout = flex::layout(
+        flex::layout(
             &self.content,
-            ui.max_rect().size(),
+            bounds,
             styles,
             &self.images,
+            scroll.allocated_width(),
             &measure,
-        );
-        paint::paint(self, ui, emit);
+        )
     }
 
     pub fn update(&mut self, message: SceneMessage) {
@@ -703,6 +744,7 @@ impl SceneUi {
             SceneMessage::Event(..)
             | SceneMessage::Click(_)
             | SceneMessage::Context(_)
+            | SceneMessage::Menu(..)
             | SceneMessage::Submit(..)
             | SceneMessage::Close
             | SceneMessage::EscapeEdge
@@ -727,6 +769,7 @@ pub fn event_of(message: &SceneMessage) -> Option<(&str, &str, Value)> {
         | SceneMessage::Appearance(_)
         | SceneMessage::Close
         | SceneMessage::EscapeEdge
+        | SceneMessage::Menu(..)
         | SceneMessage::EdgeFocus(_)
         | SceneMessage::Tooltip(_)
         | SceneMessage::ForgetTip => None,

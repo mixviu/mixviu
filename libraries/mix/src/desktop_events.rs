@@ -284,6 +284,13 @@ fn link_up(flags: u32, operstate: Option<u8>) -> bool {
     }
 }
 
+/// Whether a pending record must stay when this one follows it. A new object
+/// that changes before anyone reads its notice is still new: with "change"
+/// alone, a reader that waits for devices to come or go never hears of it.
+pub(crate) fn keeps_new(pending: Option<&serde_json::Value>, next: &serde_json::Value) -> bool {
+    next["kind"] == "change" && pending.is_some_and(|p| p["kind"] == "new")
+}
+
 /// Name a record and render it as a coalescing key plus the `$event.args`
 /// change map. `names` caches index -> ifname from link records; `lookup`
 /// resolves an index the cache has not seen (if_indextoname in production).

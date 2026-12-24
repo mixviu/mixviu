@@ -472,6 +472,12 @@ end
 
 -- Session ids --------------------------------------------------------------
 
+fn sender_session($headers)
+  if $headers.broker_origin != "local" then return nil end
+  $matches = re_find($headers.from ?? "", "^mcp-s-([a-z0-9]{4,12})-")
+  return if len($matches) == 0 then nil else $matches[0].groups[0] end
+end
+
 fn valid_session_id($id)
   return type($id) == "string" and re_match($id, "^[a-z0-9]{4,12}$")
 end

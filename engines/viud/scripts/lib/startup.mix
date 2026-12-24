@@ -1,9 +1,13 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- One snapshot, ordered launches, no watches or retry loop.
-fn launch_entries($values, $rpc)
+-- $begin runs once: just before the first launch, or at the end when there was
+-- nothing to launch. It does not run if every read of an entry failed, so the
+-- caller may try the batch again. An unknown id is not a failure.
+$app_ids = require("apps.mix")
+fn launch_entries($values, $rpc, $begin = nil)
   $snapshot = $rpc("comp", "comp.windows.list", {})
   if $snapshot.rc != 0 then raise("STARTUP", "Cannot read windows") end
-  $seen = map($snapshot.body.windows, fn($w) = $w.app_id)
+  $seen = map($snapshot.body.windows, fn($w) = $app_ids.canonical_app_id($w.app_id ?? ""))
   $remembered = {}
   $workspace_count = 0
   $outputs = []
@@ -20,16 +24,18 @@ fn launch_entries($values, $rpc)
       end
     end
   end
+  $begun = $begin == nil
   $results = []
   for $id in $values["apps_startup.entries"] ?? []
     $entry = $rpc("apps", "apps.get", {id: $id})
-    if $entry.rc != 0 then push($results, {id: $id, status: "not_found"});continue end
+    if $entry.rc != 0 then push($results, {id: $id, status: $entry.rc == 14 ? "not_found" : "unreadable"});continue end
     $app_id = $entry.body.startup_wm_class ?? ""
     if $app_id == "" then $app_id = re_replace($id, "\\.desktop$", "") end
-    if contains($seen, $app_id) then push($results, {id: $id, status: "running"});continue end
+    $key = $app_ids.canonical_app_id($app_id)
+    if contains($seen, $key) then push($results, {id: $id, status: "running"});continue end
     $request = {id: $id}
-    $place = $values["apps_startup.place." .. $id]
-    $records = $remembered[$app_id] ?? []
+    $place = $app_ids.app_id_value($values, $id, "apps_startup.place.")
+    $records = $app_ids.app_id_value($remembered, $key) ?? []
     if len($records) > 0 then
       if $place == nil then $place = restore_place($records[0], 1, $workspace_count, $outputs) end
       -- Arm extra windows before spawn: they may map before apps.launch replies.
@@ -41,10 +47,12 @@ fn launch_entries($values, $rpc)
       end
     end
     if $place != nil then $request.place = $place end
+    if not $begun then $begin();$begun = true end
     $launch = $rpc("apps", "apps.launch", $request)
     push($results, {id: $id, status: $launch.rc == 0 ? "launched" : "failed", rc: $launch.rc})
-    if $launch.rc == 0 then push($seen, $app_id) end
+    if $launch.rc == 0 then push($seen, $key) end
   end
+  if not $begun and (len($results) == 0 or any($results, fn($r) = $r.status != "unreadable")) then $begin() end
   return $results
 end
 

@@ -34,27 +34,48 @@ fn surface_with(ui: &mut Ui, content: &Content, fill: Option<Color32>, add: impl
 /// The light theme a light surface draws with, for code that colours its own
 /// text (the editor's palette).
 pub fn light_theme() -> &'static Theme {
+    theme(design::Mode::Light)
+}
+
+/// The standalone content surface theme for a pinned mode.
+pub fn theme(mode: design::Mode) -> &'static Theme {
     static LIGHT: OnceLock<Theme> = OnceLock::new();
-    LIGHT.get_or_init(|| {
+    static DARK: OnceLock<Theme> = OnceLock::new();
+    let slot = match mode {
+        design::Mode::Light => &LIGHT,
+        design::Mode::Dark => &DARK,
+    };
+    slot.get_or_init(|| {
         Theme::for_context(design::DesignContext {
-            mode: design::Mode::Light,
+            mode,
             ..design::DesignContext::default()
         })
     })
 }
 
 fn light(ui: &mut Ui, content: &Content, fill: Option<Color32>, add: impl FnOnce(&mut Ui)) {
+    with_theme(ui, light_theme(), |ui| {
+        let fill = fill.unwrap_or(ui.visuals().panel_fill);
+        Frame::new()
+            .fill(fill)
+            .show(ui, |ui| padded(ui, content, None, add));
+    });
+}
+
+/// Apply content colours to a child UI and restore the window's chrome on return.
+pub fn with_theme<R>(ui: &mut Ui, theme: &Theme, add: impl FnOnce(&mut Ui) -> R) -> R {
     let ctx = ui.ctx().clone();
-    let theme = light_theme().clone().with_ui(crate::ui_scale::of(&ctx));
+    let theme = theme.clone().with_ui(crate::ui_scale::of(&ctx));
     let previous = Chrome::of(&ctx);
     chrome::install(&ctx, &Chrome::for_theme(&theme));
-    let light_style = style::style(&theme);
-    let fill = fill.unwrap_or(light_style.visuals.panel_fill);
-    Frame::new().fill(fill).show(ui, |ui| {
-        ui.set_style(light_style);
-        padded(ui, content, None, add);
-    });
+    let result = ui
+        .scope(|ui| {
+            ui.set_style(style::style(&theme));
+            add(ui)
+        })
+        .inner;
     chrome::install(&ctx, &previous);
+    result
 }
 
 /// The padding and the font, inside the surface's own style scope, so the

@@ -50,6 +50,7 @@ pub fn install_with_font_directory(
         .entry(FontFamily::Monospace)
         .or_default()
         .insert(0, mono);
+    toolkit::fonts::register_mono_medium(&mut fonts);
     for (family, first) in [("viu-medium", medium), ("viu-heading", heading_face)] {
         let mut stack = fonts.families[&FontFamily::Proportional].clone();
         stack.insert(0, first);

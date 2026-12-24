@@ -5,7 +5,7 @@
 #![cfg(target_os = "linux")]
 use mix::{
     MixResult,
-    evaluator::{Evaluator, ReservedOutcome, ServeRuntime},
+    evaluator::{Evaluator, IncomingEvent, ReservedOutcome, ServeRuntime},
     lexer::Lexer,
     parser::Parser,
     value::Value,
@@ -18,6 +18,65 @@ use std::{
 };
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
+
+#[tokio::test(flavor = "current_thread")]
+async fn topic_fallback_only_handles_unmatched_topic_deliveries() {
+    let mut eval = Evaluator::new();
+    exec(
+        &mut eval,
+        r#"
+$seen = []
+on "topic.*"
+    push($seen, $event.command)
+end
+on known.topic
+    push($seen, "exact")
+end
+"#,
+    )
+    .await
+    .unwrap();
+    let deliveries = [
+        (
+            "ops.op.done",
+            vec![("topic", "ops.op.done"), ("topic_seq", "1")],
+        ),
+        (
+            "known.topic",
+            vec![("topic", "known.topic"), ("topic_seq", "2")],
+        ),
+        ("topic.*", vec![]),
+        (
+            "unknown.request",
+            vec![
+                ("id", "1"),
+                ("type", "request"),
+                ("topic", "unknown.request"),
+                ("topic_seq", "3"),
+            ],
+        ),
+    ];
+    for (command, headers) in deliveries {
+        eval.dispatch_event(IncomingEvent {
+            caller: None,
+            generation: 0,
+            command: command.into(),
+            headers: headers
+                .into_iter()
+                .map(|(name, value)| (name.into(), value.into()))
+                .collect(),
+            body: String::new(),
+        })
+        .await
+        .unwrap();
+    }
+    assert_eq!(
+        exec(&mut eval, r#"deep_eq($seen, ["ops.op.done", "exact"])"#)
+            .await
+            .unwrap(),
+        Value::Bool(true)
+    );
+}
 
 #[tokio::test(flavor = "current_thread")]
 async fn fs_wait_timeout_and_cancel_preserve_watch() {
@@ -206,6 +265,7 @@ async fn reload_request(
     e.set_global("wanted_path", Value::String("unused".into()));
     e.set_global("wanted_kind", Value::String("any".into()));
     tx.send(mix::evaluator::IncomingEvent {
+        caller: None,
         generation: 0,
         command: "RELOAD".into(),
         body: "{}".into(),

@@ -580,6 +580,7 @@ style! {
     md_quote_indent: f64 = LENGTH,
     md_quote_rule: f64 = LENGTH,
     menu_margin: f64 = Range(0.0, 127.0),
+    menu_radius: u8 = RADIUS,
     menu_scroll_speed: f64 = Range(100.0, 3000.0),
     menu_search_width: f64 = LENGTH,
     menu_separator_height: f64 = LENGTH,
@@ -759,6 +760,20 @@ style! {
     header_padding_right: f64 = LENGTH,
     header_padding_bottom: f64 = LENGTH,
     header_padding_left: f64 = LENGTH,
+}
+
+/// Flat dialog title strip and corner action extent in logical points.
+pub const DIALOG_TITLE_HEIGHT: f32 = 30.0;
+/// Regular dialog copy in the compact type scale.
+pub const DIALOG_BODY_SIZE: f32 = 12.0;
+/// Compact height of a dock header containing more than one panel tab.
+pub const PANEL_TAB_HEIGHT: f32 = 28.0;
+
+impl ResolvedStyle {
+    /// Maximum interval between clicks for client and server title bars.
+    pub fn double_click_seconds(&self) -> f64 {
+        self.double_click_time
+    }
 }
 
 /// Tokens earlier designs authored that no longer select anything. They are

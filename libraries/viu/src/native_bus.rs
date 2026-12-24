@@ -18,11 +18,13 @@ use std::{
 use tokio::sync::oneshot;
 
 pub struct Request {
+    pub dispatch: Arc<Dispatch>,
     pub from: String,
     pub command: String,
     pub args: Value,
     pub body: String,
     pub headers: BTreeMap<String, String>,
+    pub caller: Option<Value>,
     pub reply: oneshot::Sender<(u8, Value)>,
     /// An application can request close for this reply. The owner acts only
     /// after the successful response has actually crossed the native transport.
@@ -31,6 +33,36 @@ pub struct Request {
     pub delivery: Arc<AtomicU8>,
     /// A Mix owner may retain this request beyond its callback/admission timeout.
     pub deferred: Arc<AtomicBool>,
+}
+/// The owner and its deadline settle admission exactly once.
+#[derive(Default)]
+pub struct Dispatch(AtomicU8);
+impl Dispatch {
+    pub fn begin(&self) -> bool {
+        self.0
+            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+            || self.0.load(Ordering::Acquire) == 1
+    }
+    fn expire(&self) -> bool {
+        self.0
+            .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+            && self.0.load(Ordering::Acquire) == 1
+    }
+    fn should_close_after_reply(&self, requested: bool, rc: u8, sent: bool) -> bool {
+        requested && rc == 0 && sent && self.0.load(Ordering::Acquire) == 1
+    }
+}
+pub(crate) fn timeout_body(code: &str, dispatched: bool, reads: bool) -> Value {
+    let mut body = json!({"error_code":code,"dispatched":dispatched,
+        "outcome":if dispatched {"may_apply"} else {"dropped"},
+        "effect":if reads {"reads"} else {"may_apply"},
+        "safe_to_retry":!dispatched || reads});
+    if code == "TIMEOUT" {
+        body["message"] = json!("deferred request expired");
+    }
+    body
 }
 pub struct Notice {
     pub command: String,
@@ -78,17 +110,65 @@ fn passive_frame_stats(
     )
 }
 struct Hint {
+    id: u64,
     topic: String,
     body: Value,
     probe: Option<String>,
 }
-type HintFuture = std::pin::Pin<Box<dyn std::future::Future<Output = (String, bool, bool)> + Send>>;
+type HintFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = (u64, String, bool, bool)> + Send>>;
 #[derive(Clone, Default)]
 pub struct Policy {
     pub pid_fallback: bool,
     pub namespace: Option<String>,
     pub text_replies: bool,
     pub unknown_reply: Option<Value>,
+    pub bus_metadata_v2: bool,
+    #[cfg(feature = "test-support")]
+    pub broker_options: Option<::bus::native_client::UnixConnectOptions>,
+}
+
+impl Policy {
+    fn broker_options(&self) -> Option<::bus::native_client::UnixConnectOptions> {
+        #[cfg(feature = "test-support")]
+        if self.broker_options.is_some() {
+            return self.broker_options.clone();
+        }
+        None
+    }
+}
+
+enum Incoming {
+    Legacy(::bus::native_client::BoundedIncomingReceiver),
+    Verified(::bus::client::BoundedDeliveryReceiver),
+}
+
+impl Incoming {
+    fn take(client: &SupervisedClient) -> Option<Self> {
+        client
+            .deliveries_bounded()
+            .map(Self::Verified)
+            .or_else(|| client.incoming_bounded().map(Self::Legacy))
+    }
+
+    async fn recv(&mut self) -> Option<(BoundedIncomingEvent, Option<Value>)> {
+        use ::bus::client::BoundedDeliveryEvent;
+        match self {
+            Self::Legacy(lane) => lane.recv().await.map(|event| (event, None)),
+            Self::Verified(lane) => Some(match lane.recv().await? {
+                BoundedDeliveryEvent::Overflow { dropped } => {
+                    (BoundedIncomingEvent::Overflow { dropped }, None)
+                }
+                BoundedDeliveryEvent::Command(delivery) => {
+                    let caller = delivery.caller_metadata();
+                    (
+                        BoundedIncomingEvent::Command(delivery.into_command()),
+                        caller,
+                    )
+                }
+            }),
+        }
+    }
 }
 fn wire_body(value: &Value, text_replies: bool) -> String {
     if text_replies && let Some(text) = value.as_str() {
@@ -162,7 +242,7 @@ pub fn activate_existing_plan(
     })
 }
 
-async fn send_hint(native: Arc<SupervisedClient>, hint: Hint) -> (String, bool, bool) {
+async fn send_hint(native: Arc<SupervisedClient>, hint: Hint) -> (u64, String, bool, bool) {
     let mut frame = ::bus::BusMessage::new();
     frame.set("command", &hint.topic);
     frame.body = hint.body.to_string();
@@ -199,7 +279,7 @@ async fn send_hint(native: Arc<SupervisedClient>, hint: Hint) -> (String, bool, 
     } else {
         true
     };
-    (hint.topic, matches!(result, Ok((0, _, _))), probe)
+    (hint.id, hint.topic, matches!(result, Ok((0, _, _))), probe)
 }
 
 pub struct Endpoint {
@@ -214,6 +294,7 @@ pub struct Endpoint {
     runtime_handle: Arc<Mutex<Option<tokio::runtime::Handle>>>,
     stats: Arc<Mutex<BTreeMap<String, egui::Context>>>,
     hints: tokio::sync::mpsc::Sender<Hint>,
+    next_hint: AtomicU64,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -256,6 +337,7 @@ impl Endpoint {
             runtime_handle: Arc::default(),
             stats: Arc::default(),
             hints,
+            next_hint: AtomicU64::new(0),
             stop: None,
             thread: None,
         }
@@ -348,6 +430,11 @@ impl Endpoint {
         let service_name = name.clone();
         let stats: Arc<Mutex<BTreeMap<String, egui::Context>>> = Arc::default();
         let passive_stats = stats.clone();
+        let read_commands: std::collections::BTreeSet<_> = commands
+            .iter()
+            .filter(|d| d.read_only)
+            .map(|d| d.name.clone())
+            .collect();
         let stats_commands: std::collections::BTreeSet<_> = commands
             .iter()
             .filter(|d| d.read_only && d.name.ends_with(".ui.stats"))
@@ -360,15 +447,15 @@ impl Endpoint {
                 let text_replies=policy.transport.text_replies;
                 let pid_fallback=policy.transport.pid_fallback;
                 let (registered,native)=if pid_fallback {
-                    tokio::select!{_=&mut stopped=>return,c=crate::native_registration::connect(&name,&url,&commands,help.is_none() && !owner_help,true)=>match c{Ok((registered,c))=>(registered,Arc::new(c)),Err(e)=>{eprintln!("native Bus: {e}");failed.store(true,Ordering::Release);*startup_failed.lock().unwrap_or_else(|e|e.into_inner())=Some(e.to_string());close.store(true,Ordering::Release);wake();return;}}}
+                    tokio::select!{_=&mut stopped=>return,c=crate::native_registration::connect(&name,&url,&commands,help.is_none() && !owner_help,true,policy.transport.bus_metadata_v2,policy.transport.broker_options())=>match c{Ok((registered,c))=>(registered,Arc::new(c)),Err(e)=>{eprintln!("native Bus: {e}");failed.store(true,Ordering::Release);*startup_failed.lock().unwrap_or_else(|e|e.into_inner())=Some(e.to_string());close.store(true,Ordering::Release);wake();return;}}}
                 } else {
                 let options=SupervisedClient::connect_options(&name,&url).with_provenance(crate::native_registration::provenance()).bounded_incoming_rpc(32).fatal_on_registration_rejection(true);
                 let options=if help.is_none() && !owner_help{options.with_commands(commands)}else{options};
-                let native=tokio::select!{_=&mut stopped=>return,c=options.connect()=>match c{Ok(c)=>Arc::new(c),Err(e)=>{eprintln!("native Bus: {e}");failed.store(true,Ordering::Release);*startup_failed.lock().unwrap_or_else(|e|e.into_inner())=Some(e.to_string());close.store(e.registration_rejection_typed().is_some(),Ordering::Release);wake();return;}}};
+                let native=tokio::select!{_=&mut stopped=>return,c=crate::native_registration::connect_options(options,policy.transport.bus_metadata_v2,policy.transport.broker_options())=>match c{Ok(c)=>Arc::new(c),Err(e)=>{eprintln!("native Bus: {e}");failed.store(true,Ordering::Release);*startup_failed.lock().unwrap_or_else(|e|e.into_inner())=Some(e.to_string());close.store(e.registration_rejection_typed().is_some(),Ordering::Release);wake();return;}}};
 
                     (name.clone(),native)
                 };
-                let Some(mut incoming)=native.incoming_bounded()else{return;};
+                let Some(mut incoming)=Incoming::take(&native)else{return;};
                 shared.send_replace(Some(native.clone()));
                 let mut state=native.subscribe_state();
                 let post=|notice:Notice|{if notice_tx.try_send(notice).is_err(){dropped.fetch_add(1,Ordering::Relaxed);}wake();};
@@ -391,11 +478,11 @@ impl Endpoint {
                 }
                 let mut publishing:Option<HintFuture>=None;
                 loop{
-                    let event=tokio::select!{
+                    let (event, caller)=tokio::select!{
                         _=&mut stopped=>break,
                         _=responses.join_next(),if !responses.is_empty()=>continue,
                         hint=hint_rx.recv(),if publishing.is_none()=>{if let Some(hint)=hint {publishing=Some(Box::pin(send_hint(native.clone(),hint)));}continue;},
-                        (topic,ok,probe_ok)=async{publishing.as_mut().expect("guarded hint future").await},if publishing.is_some()=>{publishing=None;post(Notice{command:"bus.hint.completed".into(),args:json!({"topic":topic,"ok":ok,"probe_ok":probe_ok}),headers:BTreeMap::new()});continue;},
+                        (id,topic,ok,probe_ok)=async{publishing.as_mut().expect("guarded hint future").await},if publishing.is_some()=>{publishing=None;post(Notice{command:"bus.hint.completed".into(),args:json!({"id":id,"topic":topic,"ok":ok,"probe_ok":probe_ok}),headers:BTreeMap::new()});continue;},
                         changed=state.changed()=>{if changed.is_err(){break;}let connected=native.is_connected();if !connected {responses.abort_all();}post(Notice{command:if connected{"bus.connected"}else{"bus.disconnected"}.into(),args:json!({"generation":native.connection_generation(),"service":registered}),headers:BTreeMap::new()});continue;},
                         event=incoming.recv()=>match event{Some(event)=>event,None=>break}
                     };
@@ -403,7 +490,15 @@ impl Endpoint {
                         BoundedIncomingEvent::Overflow{dropped:count}=>{dropped.fetch_add(count,Ordering::Relaxed);post(Notice{command:"bus.overflow".into(),args:json!({"dropped":count}),headers:BTreeMap::new()});continue;},
                         BoundedIncomingEvent::Command(command)=>command
                     };
-                    if command.id.is_none(){let mut headers=command.headers.clone();headers.insert("type".into(),"event".into());headers.insert("from".into(),command.from.clone());post(Notice{command:command.topic().unwrap_or(&command.command).to_owned(),args:command.args,headers});continue;}
+                    if command.id.is_none() || command.headers.get("type").is_some_and(|kind| kind == "event") {
+                        let mut headers = command.headers;
+                        let notice = headers.get("topic").cloned().unwrap_or(command.command);
+                        headers.insert("type".into(), "event".into());
+                        headers.remove("id");
+                        headers.insert("from".into(), command.from);
+                        post(Notice { command: notice, args: command.args, headers });
+                        continue;
+                    }
                     toolkit::debug::received(&name,&command.command);
                     if command.command=="HELP" && command.args.is_object()&& let Some(help)=&help {let _=native.respond(&command,0,&help.to_string()).await;continue;}
                     if close.load(Ordering::Acquire){let _=native.respond(&command,10,&json!({"error_code":"CLOSING"}).to_string()).await;continue;}
@@ -423,19 +518,21 @@ impl Endpoint {
                     let close_after_reply=Arc::new(AtomicBool::new(false));
                     let delivery=Arc::new(AtomicU8::new(0));
                     let deferred=Arc::new(AtomicBool::new(false));
-                    let request=Request{from:command.from.clone(),command:routed,args:if command.body.is_empty(){json!({})}else{command.args.clone()},body:command.body.clone(),headers:command.headers.clone(),reply,close_after_reply:close_after_reply.clone(),delivery:delivery.clone(),deferred:deferred.clone()};
+                    let dispatch=Arc::new(Dispatch::default());
+                    let reads=read_commands.contains(&routed);
+                    let request=Request{dispatch:dispatch.clone(),from:command.from.clone(),command:routed,args:if command.body.is_empty(){json!({})}else{command.args.clone()},body:command.body.clone(),headers:command.headers.clone(),caller,reply,close_after_reply:close_after_reply.clone(),delivery:delivery.clone(),deferred:deferred.clone()};
                     let admitted=tx.try_send(request).is_ok();
                     if admitted{wake();}
                     let native=native.clone();let wake=wake.clone();let close=close.clone();let quit=command.command==quit_command;let service=name.clone();
                     responses.spawn(async move{
                         let ack=Delivery{state:delivery,wake:wake.clone()};
                         let mut response=response;
-                        let answer=if admitted{match tokio::time::timeout(timeout,&mut response).await{Ok(Ok(value))=>value,Err(_) if deferred.load(Ordering::Acquire)=>response.await.unwrap_or((20,json!({"error_code":"OWNER_CLOSED"}))),_=>(20,json!({"error_code":"OWNER_TIMEOUT"}))}}else{(10,json!({"error_code":"BUSY"}))};
+                        let answer=if admitted{match tokio::time::timeout(timeout,&mut response).await{Ok(Ok(value))=>value,Err(_) if deferred.load(Ordering::Acquire)=>response.await.unwrap_or((20,json!({"error_code":"OWNER_CLOSED"}))),_=>(20,timeout_body("OWNER_TIMEOUT",dispatch.expire(),reads))}}else{(10,json!({"error_code":"BUSY"}))};
                         toolkit::debug::answered(&service,&command.command,answer.0);
 
                         let sent=matches!(tokio::time::timeout(Duration::from_secs(2),native.respond(&command,answer.0,&wire_body(&answer.1,text_replies))).await,Ok(Ok(())));
                         ack.state.store(if sent{1}else{2},Ordering::Release);wake();
-                        if (quit||close_after_reply.load(Ordering::Acquire))&&answer.0==0&&sent{close.store(true,Ordering::Release);wake();}
+                        if dispatch.should_close_after_reply(quit||close_after_reply.load(Ordering::Acquire),answer.0,sent){close.store(true,Ordering::Release);wake();}
                     });
                 }
                 responses.abort_all();while responses.join_next().await.is_some(){}
@@ -457,6 +554,7 @@ impl Endpoint {
             runtime_handle,
             stats,
             hints,
+            next_hint: AtomicU64::new(0),
             stop: Some(stop),
             thread: Some(thread),
         }
@@ -497,6 +595,9 @@ impl Endpoint {
     /// The owner coalesces data and retries a refused/failed hint; no transport
     /// or service identity is created. Completion is a native owner notice.
     pub fn hint(&self, topic: String, body: Value) -> Result<(), String> {
+        self.hint_tracked(topic, body).map(|_| ())
+    }
+    pub(crate) fn hint_tracked(&self, topic: String, body: Value) -> Result<u64, String> {
         self.queue_hint(topic, body, None)
     }
     /// The same one-slot native hint lane, with a bounded existing-host ping.
@@ -515,15 +616,22 @@ impl Endpoint {
         {
             return Err("invalid native probe service".into());
         }
-        self.queue_hint(topic, body, Some(service))
+        self.queue_hint(topic, body, Some(service)).map(|_| ())
     }
-    fn queue_hint(&self, topic: String, body: Value, probe: Option<String>) -> Result<(), String> {
+    fn queue_hint(&self, topic: String, body: Value, probe: Option<String>) -> Result<u64, String> {
         if topic.is_empty() || topic.len() > 256 || body.to_string().len() > 4096 {
             return Err("hint exceeds topic/body budget".into());
         }
+        let id = self.next_hint.fetch_add(1, Ordering::Relaxed);
         self.hints
-            .try_send(Hint { topic, body, probe })
-            .map_err(|_| "native hint slot is busy or closed".into())
+            .try_send(Hint {
+                id,
+                topic,
+                body,
+                probe,
+            })
+            .map_err(|_| "native hint slot is busy or closed".to_owned())?;
+        Ok(id)
     }
 }
 struct Delivery {
@@ -961,6 +1069,98 @@ pub fn activate_existing_commands(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn directed_events_reach_the_notice_lane_even_with_a_legacy_id() {
+        use ::bus::native_client::NodedClient;
+
+        let broker = test_broker::Broker::start();
+        let endpoint = Endpoint::start(
+            "reader".into(),
+            broker.url.clone(),
+            Vec::new(),
+            "app.quit".into(),
+            Arc::new(|| {}),
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while endpoint.client().is_none() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let caller = NodedClient::connect_anonymous(&broker.url).await.unwrap();
+        for id in [None, Some("legacy-event")] {
+            let mut event = ::bus::BusMessage::new()
+                .with_header("type", "event")
+                .with_header("to", "reader")
+                .with_header("command", "article.changed")
+                .with_body(r#"{"id":42}"#);
+            if let Some(id) = id {
+                event.set("id", id);
+            }
+            caller.send_raw(&event).await.unwrap();
+            let notice = tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    match endpoint.notices.try_recv() {
+                        Ok(notice) if notice.command != "bus.connected" => break notice,
+                        _ => tokio::time::sleep(Duration::from_millis(5)).await,
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(notice.command, "article.changed");
+            assert_eq!(notice.args, json!({"id":42}));
+            assert!(!notice.headers.contains_key("id"));
+            assert!(endpoint.requests.try_recv().is_err());
+        }
+        caller.close().await;
+    }
+
+    #[test]
+    fn timeout_and_dispatch_agree_under_a_race() {
+        for _ in 0..128 {
+            let state = Arc::new(Dispatch::default());
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let worker = {
+                let state = state.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    state.begin()
+                })
+            };
+            barrier.wait();
+            let dispatched = state.expire();
+            assert_eq!(worker.join().unwrap(), dispatched);
+            assert_eq!(state.begin(), dispatched);
+            for reads in [false, true] {
+                let body = timeout_body("TIMEOUT", dispatched, reads);
+                assert_eq!(body["safe_to_retry"], !dispatched || reads);
+                assert_eq!(
+                    body["outcome"],
+                    if dispatched { "may_apply" } else { "dropped" }
+                );
+            }
+        }
+    }
+    #[test]
+    fn only_a_dispatched_successful_and_delivered_quit_may_close() {
+        let fresh = Dispatch::default();
+        assert!(!fresh.should_close_after_reply(true, 0, true));
+        assert!(!fresh.expire());
+        assert!(!fresh.begin());
+        assert!(!fresh.should_close_after_reply(true, 0, true));
+        assert!(!fresh.should_close_after_reply(true, 20, true));
+
+        let dispatched = Dispatch::default();
+        assert!(dispatched.begin());
+        assert!(dispatched.expire());
+        assert!(dispatched.should_close_after_reply(true, 0, true));
+        assert!(!dispatched.should_close_after_reply(false, 0, true));
+        assert!(!dispatched.should_close_after_reply(true, 20, true));
+        assert!(!dispatched.should_close_after_reply(true, 0, false));
+    }
     #[test]
     fn explicitly_offline_subscriptions_fail_without_waiting_for_registration() {
         let endpoint = Endpoint::offline();

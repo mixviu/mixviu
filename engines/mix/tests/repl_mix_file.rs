@@ -116,15 +116,54 @@ fn non_zero_script_status_is_reported_and_repl_survives() {
     let dir = temp_dir("non-zero");
     let script = dir.path().join("fail.mix");
     fs::write(&script, "exit(7)\n").expect("write failing script");
+    let good = dir.path().join("good.mix");
+    fs::write(&good, "print(1)\n").expect("write passing script");
     let input = format!(
-        "mix {}\nprint(\"after failure\")\n",
-        script.to_string_lossy()
+        "mix {}\nprint(\"after failure\")\nprint(\"status=${{status}}\")\n\
+         mix {}\nprint(\"then=${{status}}\")\n",
+        script.to_string_lossy(),
+        good.to_string_lossy()
     );
 
     let (stdout, stderr) = output_text(&run_repl(dir.path(), &input));
     assert!(stdout.contains("after failure"), "stdout:\n{stdout}");
     assert!(
         stderr.contains("exited with exit status: 7"),
+        "stderr:\n{stderr}"
+    );
+    assert!(stdout.contains("status=7"), "stdout:\n{stdout}");
+    assert!(stdout.contains("then=0"), "stdout:\n{stdout}");
+}
+
+/// A line that opens with a flag is the `mix` command line, not a
+/// meta-command: it used to print the general help and run nothing.
+#[test]
+fn a_leading_flag_runs_the_command_line_and_sets_status() {
+    let dir = temp_dir("flags");
+    let input = "mix -c 'print(6 * 7)'\n\
+                 print(\"first=${status}\")\n\
+                 mix --no-lint -c 'print(8 * 8); exit(5)'\n\
+                 print(\"second=${status}\")\n\
+                 mix --help\n\
+                 print(\"third=${status}\")\n\
+                 mix --bogus\n\
+                 print(\"fourth=${status}\")\n\
+                 mix --version\n\
+                 print(\"fifth=${status}\")\n";
+
+    let (stdout, stderr) = output_text(&run_repl(dir.path(), input));
+    for want in [
+        "42", "first=0", "64", "second=5", "third=0", "fourth=1", "fifth=0",
+    ] {
+        assert!(stdout.contains(want), "no {want:?} in stdout:\n{stdout}");
+    }
+    assert!(!stdout.contains("mix meta-commands:"), "stdout:\n{stdout}");
+    assert!(
+        stderr.contains("mix: unknown option '--bogus'"),
+        "stderr:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("unknown meta-command"),
         "stderr:\n{stderr}"
     );
 }

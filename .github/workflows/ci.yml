@@ -92,7 +92,7 @@ jobs:
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - run: mkdir -p /opt/mix/bin
       - name: Download pinned Mix bootstrap
-        run: curl -fL --retry 3 -o /opt/mix/bin/mix https://github.com/mixviu/mixviu/releases/download/nightly-20261207/mix-1.0.0-preview.1-nightly.20261207-x86_64-linux
+        run: curl -fL --retry 3 -o /opt/mix/bin/mix https://github.com/mixviu/mixviu/releases/download/nightly-20261223/mix-1.0.0-preview.1-nightly.20261223-x86_64-linux
       - name: Verify Mix bootstrap
         run: sha256sum -c .github/mix-bootstrap.sha256
       - run: chmod +x /opt/mix/bin/mix
@@ -186,7 +186,7 @@ jobs:
           rm -rf /host/android/* /host/dotnet/* /host/toolcache/* /host/ghc/* /host/ghcup/*
           df -h /__w
       - name: System libraries
-        run: pacman -Syu --noconfirm --needed git rustup clang nasm pkgconf libinput libxkbcommon wayland libdrm mesa seatd pixman systemd-libs dbus fontconfig freetype2 pipewire libpulse alsa-lib libxcb vulkan-icd-loader ttf-dejavu adwaita-fonts noto-fonts-emoji inetutils
+        run: pacman -Syu --noconfirm --needed git rustup clang nasm pkgconf libinput libxkbcommon wayland libdrm mesa seatd pixman systemd-libs dbus fontconfig freetype2 pipewire libpulse alsa-lib libxcb vulkan-icd-loader ttf-dejavu adwaita-fonts noto-fonts-emoji inetutils openssh
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

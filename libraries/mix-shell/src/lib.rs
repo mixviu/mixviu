@@ -35,7 +35,6 @@ mod exec;
 mod job_control;
 mod jobs;
 mod lint;
-mod manual;
 mod meta;
 mod native_session;
 mod node_config;
@@ -67,6 +66,7 @@ use std::path::Path;
 use std::process;
 
 use mix::evaluator::Evaluator;
+use mix::manual;
 use mix::stats::{ExecutionMode, StatsContext, UsageStats};
 use mix::value::Value;
 
@@ -240,12 +240,31 @@ fn trailing_flag_args(
     })
 }
 
-fn warn_trailing_flag_args(script_args: &[String], version_flag_script: bool) {
-    for a in trailing_flag_args(script_args, version_flag_script) {
-        eprintln!(
-            "mix: warning: '{a}' after the source is a script argument, not a flag — \
-             mix flags go BEFORE the script/-c source"
-        );
+/// The warning for each mix flag in `script_args`. `--help` and `-h` draw none
+/// when the script handles them, and another text when it seems not to.
+fn trailing_flag_warnings(script_args: &[String], source: &str) -> Vec<String> {
+    let opted_out = mix::parse_script_header(source).version_flag_script;
+    trailing_flag_args(script_args, opted_out)
+        .filter_map(|a| {
+            if !matches!(a, "--help" | "-h") {
+                return Some(format!(
+                    "'{a}' after the source is a script argument, not a flag — \
+                     mix flags go BEFORE the script/-c source"
+                ));
+            }
+            (!mix::script_answers_help(source, a)).then(|| {
+                format!(
+                    "'{a}' goes to the script, which does not seem to handle it \
+                     and runs as normal; for mix's help, run `mix --help`"
+                )
+            })
+        })
+        .collect()
+}
+
+fn warn_trailing_flag_args(script_args: &[String], source: &str) {
+    for warning in trailing_flag_warnings(script_args, source) {
+        eprintln!("mix: warning: {warning}");
     }
 }
 
@@ -881,14 +900,19 @@ fn run_stats_subcommand(sub_args: &[String]) -> i32 {
 /// results, which is the correct behaviour: there IS no session.
 /// `mix agent ...`: run agentd's CLI script with this same binary and
 /// return its exit code.
-pub(crate) fn run_agent_cli(args: &[String]) -> i32 {
+fn run_agent_cli(args: &[String]) -> i32 {
     run_component_cli("agent", "agentd", "agent_cli.mix", args)
 }
 
 /// `mix peers ...`: run peersd's CLI script with this same binary and
 /// return its exit code.
-pub(crate) fn run_peers_cli(args: &[String]) -> i32 {
+fn run_peers_cli(args: &[String]) -> i32 {
     run_component_cli("peers", "peersd", "peers_cli.mix", args)
+}
+
+/// `mix remote ...`: noded's command line, likewise.
+fn run_remote_cli(args: &[String]) -> i32 {
+    run_component_cli("remote", "noded", "remote_cli.mix", args)
 }
 
 /// The signer belongs to the containing shell engine, not this library.
@@ -898,24 +922,52 @@ pub(crate) fn run_mesh_cli(args: &[String]) -> i32 {
         eprintln!("mix mesh: the signer requires the mix shell engine; invoke mix mesh");
         return 2;
     }
+    run_this_mix("mesh", args)
+}
+
+/// Run `mix NAME ARGS` with this same binary and return its exit code.
+fn run_this_mix(name: &str, args: &[String]) -> i32 {
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(error) => {
-            eprintln!("mix mesh: cannot find this mix binary: {error}");
+            eprintln!("mix {name}: cannot find this mix binary: {error}");
             return 1;
         }
     };
     match std::process::Command::new(exe)
-        .arg("mesh")
+        .arg(name)
         .args(args)
         .status()
     {
         Ok(status) => status.code().unwrap_or(1),
         Err(error) => {
-            eprintln!("mix mesh: {error}");
+            eprintln!("mix {name}: {error}");
             1
         }
     }
+}
+
+/// Subcommands with their own exit code, so `meta::dispatch` cannot serve
+/// them. The command line and the prompt each dispatch these themselves.
+pub(crate) const RESERVED_COMMANDS: &[&str] = &[
+    "stats", "lint", "edit", "agent", "peers", "remote", "mesh", "try", "install",
+];
+
+/// What the prompt runs for a reserved subcommand. `stats` is not here: it
+/// needs the live collector. `mesh`, `try` and `install` belong to the command
+/// line, so they run in a child.
+pub(crate) fn reserved_cli(name: &str) -> Option<fn(&[String]) -> i32> {
+    Some(match name {
+        "lint" => |args| lint::run_lint(args, VERSION),
+        "edit" => edit::run_edit,
+        "agent" => run_agent_cli,
+        "peers" => run_peers_cli,
+        "remote" => run_remote_cli,
+        "mesh" => run_mesh_cli,
+        "try" => |args| run_this_mix("try", args),
+        "install" => |args| run_this_mix("install", args),
+        _ => return None,
+    })
 }
 
 /// Run `<prefix>/lib/<component>/<script>` with this same binary, passing
@@ -1072,12 +1124,16 @@ const META_CLI_COMMANDS: &[&str] = &[
     "watch",
 ];
 
+#[cfg(feature = "quickstart")]
+mod quickstart;
+
 fn run_source(
     source: &str,
     filename: Option<&str>,
     script_args: &[String],
     no_prelude: bool,
     provenance: Option<mix::ScriptProvenance>,
+    globals: &[(&str, Value)],
 ) -> i32 {
     // `args()` reads this. It must be told, not left to guess from the
     // process argv — a flag before the script name shifts that by one.
@@ -1155,6 +1211,9 @@ fn run_source(
         }
         for (i, arg) in script_args.iter().enumerate() {
             eval.set_global(&(i + 1).to_string(), Value::String(arg.clone()));
+        }
+        for (name, value) in globals {
+            eval.set_global(name, value.clone());
         }
 
         // Race script execution against Ctrl-C directly.
@@ -1445,7 +1504,7 @@ fn run_command_line(
                 }
                 // A LONE command is parsed+expanded once (running any `$(...)`
                 // exactly once) so the in-process builtins below can intercept
-                // it: `exit`/`cd` and the REPL-launching bare `mix`. (REPL-only
+                // it: `exit`/`cd`/`exec` and the REPL-launching bare `mix`. (REPL-only
                 // builtins jobs/fg/bg/pushd/popd/history/unalias have no meaning
                 // under `-c` and spawn-and-fail — acceptable.)
                 if items.len() == 1 {
@@ -1460,6 +1519,14 @@ fn run_command_line(
                         && let Some(mut stats) = eval.stats_mut()
                     {
                         stats.track_command(&seg.program);
+                    }
+                    if let Some(code) = exec::builtin_exec(&pipeline, &eval, || {
+                        if result_fd.is_some() {
+                            return Err("exec would bypass --result-fd; run the target with run_argv instead");
+                        }
+                        Ok(())
+                    }) {
+                        return code;
                     }
                     if pipeline.segments.len() == 1 {
                         let seg = &pipeline.segments[0];
@@ -1501,12 +1568,7 @@ fn run_command_line(
                             0
                         }
                         Err(e) => {
-                            let prog = pipeline
-                                .segments
-                                .first()
-                                .map(|s| s.program.as_str())
-                                .unwrap_or("command");
-                            eprintln!("mix: {}: {}", prog, e);
+                            eprintln!("mix: {}", exec::launch_error(&pipeline, &e));
                             127
                         }
                     };
@@ -1844,11 +1906,20 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
         // The initial connect can stall for the whole registration budget.
         // A SIGINT/SIGTERM during it answers at once: nothing is registered
         // yet and there is no evaluator to drain, so exit 128+signal.
-        let connect = ::bus::native_client::SupervisedClient::connect_supervised_with_provenance(
-            service_name,
-            &noded_url,
-            Some(provenance),
-        );
+        let mut options = ::bus::native_client::SupervisedClient::connect_options(service_name, &noded_url)
+            .with_provenance(provenance);
+        if source.lines().any(|line| line.trim() == "-- bus-metadata: 2") {
+            let (mut unix, _) = match node_config::NativeEnvironment::capture().resolve() {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    serve_stderr(service_name, "cannot resolve verified broker", &error);
+                    return 1;
+                }
+            };
+            unix.require_native_session = true;
+            options = options.verified_unix(unix);
+        }
+        let connect = options.connect();
         let supervised = match until_shutdown(connect).await {
             Err(signal) => {
                 tracing::info!(
@@ -2498,8 +2569,7 @@ pub fn main() -> process::ExitCode {
         let reserved = |s: &str| {
             // `mesh` is dispatched by the containing mix engine before this
             // parser; it must never be interpreted as a script-version query.
-            matches!(s, "stats" | "lint" | "edit" | "agent" | "peers" | "mesh")
-                || META_CLI_COMMANDS.contains(&s)
+            RESERVED_COMMANDS.contains(&s) || META_CLI_COMMANDS.contains(&s)
         };
         match script_meta::script_version_request(&args, &reserved) {
             script_meta::Answer::Print(line) => {
@@ -2693,10 +2763,7 @@ fn real_main() -> i32 {
                 }
                 let code = &args[i];
                 let script_args: Vec<String> = args[i + 1..].to_vec();
-                warn_trailing_flag_args(
-                    &script_args,
-                    mix::parse_script_header(code).version_flag_script,
-                );
+                warn_trailing_flag_args(&script_args, code);
                 if let Some(exit) = exec_lint_gate(code, no_lint, agent_mode) {
                     return exit;
                 }
@@ -2860,10 +2927,7 @@ fn real_main() -> i32 {
                     return 1;
                 };
                 let script_args: Vec<String> = args[i + 1..].to_vec();
-                warn_trailing_flag_args(
-                    &script_args,
-                    mix::parse_script_header(&source).version_flag_script,
-                );
+                warn_trailing_flag_args(&script_args, &source);
                 if let Some(exit) = exec_lint_gate(&source, no_lint, agent_mode) {
                     return exit;
                 }
@@ -2873,6 +2937,7 @@ fn real_main() -> i32 {
                     &script_args,
                     no_prelude,
                     Some(provenance),
+                    &[],
                 );
             }
             arg if arg.starts_with('-') => {
@@ -2887,6 +2952,17 @@ fn real_main() -> i32 {
                 // Any remaining args are forwarded as the subcommand.
                 let sub_args: Vec<String> = args[i + 1..].to_vec();
                 return run_stats_subcommand(&sub_args);
+            }
+            entry @ ("try" | "install") => {
+                #[cfg(feature = "quickstart")]
+                return quickstart::run(entry, &args[i + 1..], no_prelude);
+                #[cfg(not(feature = "quickstart"))]
+                {
+                    eprintln!(
+                        "mix {entry} is available in mixit; run mix share/quickstart/{entry}-mixviu.mix from the source tree."
+                    );
+                    return 1;
+                }
             }
             "lint" => {
                 // `mix lint` owns its exit code (0/1/2 — the CI
@@ -2912,6 +2988,9 @@ fn real_main() -> i32 {
                 // `peers` is shadowed; run it as ./peers.
                 let sub_args: Vec<String> = args[i + 1..].to_vec();
                 return run_peers_cli(&sub_args);
+            }
+            "remote" => {
+                return run_remote_cli(&args[i + 1..]);
             }
             "edit" => {
                 // `mix edit` owns its exit code (0 edited / 1 absent /
@@ -2945,16 +3024,14 @@ fn real_main() -> i32 {
                     return code;
                 }
                 let script_args: Vec<String> = args[i + 1..].to_vec();
-                warn_trailing_flag_args(
-                    &script_args,
-                    mix::parse_script_header(&source).version_flag_script,
-                );
+                warn_trailing_flag_args(&script_args, &source);
                 return run_source(
                     &source,
                     Some(filename),
                     &script_args,
                     no_prelude,
                     Some(provenance),
+                    &[],
                 );
             }
         }
@@ -2965,8 +3042,50 @@ fn real_main() -> i32 {
 }
 
 #[cfg(test)]
+mod reserved_command_tests {
+    use super::{RESERVED_COMMANDS, reserved_cli};
+
+    /// `edit`, then `remote`, `lint`, `try` and `install`, each worked on the
+    /// command line and not at the prompt. That the prompt uses this table is
+    /// tested in `engines/mix/tests/edit_repl.rs`.
+    #[test]
+    fn every_reserved_command_has_something_for_the_prompt_to_run() {
+        // The prompt gives `stats` its own arm.
+        for name in RESERVED_COMMANDS.iter().filter(|name| **name != "stats") {
+            assert!(reserved_cli(name).is_some(), "mix {name} at the prompt");
+        }
+    }
+}
+
+#[cfg(test)]
 mod trailing_flag_tests {
-    use super::{KNOWN_MIX_FLAGS, trailing_flag_args};
+    use super::{KNOWN_MIX_FLAGS, trailing_flag_args, trailing_flag_warnings};
+
+    #[test]
+    fn a_script_with_help_of_its_own_draws_no_help_warning() {
+        let warnings = |source: &str, args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            trailing_flag_warnings(&args, source)
+        };
+        let spec = r#"$g = getopt(args(), {help: {short: "h"}})"#;
+        assert!(warnings(spec, &["--help", "-h"]).is_empty());
+        // Any other mix flag still draws its warning there.
+        let strict = warnings(spec, &["--help", "--strict-arity"]);
+        assert_eq!(strict.len(), 1, "{strict:?}");
+        assert!(strict[0].starts_with("'--strict-arity' after the source is a script argument"));
+        // The flag in a usage text only.
+        for flag in ["--help", "-h"] {
+            let none = warnings(r#"print("usage: tool [--help | -h]")"#, &[flag]);
+            assert_eq!(none.len(), 1, "{none:?}");
+            assert!(none[0].starts_with(&format!("'{flag}' goes to the script")));
+            assert!(none[0].contains("does not seem to handle it"), "{none:?}");
+            assert!(none[0].contains("`mix --help`"), "{none:?}");
+        }
+        // Each flag by itself: this script knows no `-h`.
+        let long = "$g = getopt(args(), {help: {}})";
+        assert!(warnings(long, &["--help"]).is_empty());
+        assert_eq!(warnings(long, &["-h"]).len(), 1);
+    }
 
     #[test]
     fn script_version_flag_opt_out_only_suppresses_version_flags() {

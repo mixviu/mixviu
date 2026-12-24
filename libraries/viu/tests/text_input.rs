@@ -33,6 +33,52 @@ fn key(key: Key) -> Vec<Event> {
         })
         .collect()
 }
+
+#[test]
+fn multiline_page_keys_follow_event_modifiers_and_focus() {
+    let source = format!(
+        "---\nscene: 1\nname: input\ncitizen: input\n---\n```mix\n{}\n```\n",
+        json!({"root":{"widget":"control","on_intent":"input","definition":{
+            "id":"root","kind":"multiline","label":"Body","initial":"é\nλ"
+        }}})
+    );
+    let mut view = SceneView::new(&source).unwrap();
+    let ctx = Context::default();
+    viu::appearance::install(&ctx);
+    draw(&ctx, &mut view, vec![]);
+    view.request_focus_value(&json!({"id":"root","selection":[1,2]}))
+        .unwrap();
+    draw(&ctx, &mut view, vec![]);
+    let id = ctx.memory(|m| m.focused()).expect("multiline field focus");
+    let selection = || {
+        let range = egui::TextEdit::load_state(&ctx, id)
+            .unwrap()
+            .cursor
+            .char_range()
+            .unwrap();
+        (range.primary.index.0, range.secondary.index.0)
+    };
+    assert_eq!(selection(), (2, 1));
+
+    // The event carries Shift while the frame's held modifiers are empty.
+    let events = vec![Event::Key {
+        key: Key::PageDown,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::SHIFT,
+    }];
+    draw(&ctx, &mut view, events);
+    assert_eq!(selection(), (3, 1));
+
+    draw(&ctx, &mut view, key(Key::PageUp));
+    assert_eq!(selection(), (0, 0));
+
+    ctx.memory_mut(|m| m.surrender_focus(id));
+    draw(&ctx, &mut view, key(Key::PageDown));
+    assert_eq!(selection(), (0, 0));
+}
+
 #[test]
 fn gold_dialog_tab_keeps_button_focus_and_enter_cancels() {
     for field_style in ["title", "path"] {
@@ -335,6 +381,28 @@ fn rejected_modal_submission_keeps_the_field_editable_without_an_extra_click() {
 }
 
 #[test]
+fn modal_field_selection_replaces_the_selected_characters_on_first_edit() {
+    let source = format!(
+        "---\nscene: 1\nname: modal\ncitizen: modal\n---\n```mix\n{}\n```\n",
+        json!({"root":{"widget":"control","on_intent":"input","definition":{"id":"root","kind":"dialog-form","label":"","properties":{"style":"gold"},"initial":{"open":true,"title":"Rename","body":"","field":"café.txt","field_fill":true,"field_selection":[0,4],"instance":1,"choices":[{"id":"ok","label":"OK","enabled":true,"default":true}]}}}})
+    );
+    let mut view = SceneView::new(&source).unwrap();
+    let ctx = Context::default();
+    viu::appearance::install(&ctx);
+    draw(&ctx, &mut view, vec![]);
+    draw(&ctx, &mut view, vec![]);
+    // The dialog drafts edits locally; the field arrives with the answer.
+    draw(&ctx, &mut view, vec![Event::Text("report".into())]);
+    let accepted = draw(&ctx, &mut view, key(Key::Enter));
+    assert!(
+        accepted
+            .iter()
+            .any(|e| e.body["action"] == "answer" && e.body["value"]["value"] == "report.txt"),
+        "{accepted:?}"
+    );
+}
+
+#[test]
 fn modal_tab_keeps_keyboard_focus_on_the_chosen_button() {
     let source = format!(
         "---\nscene: 1\nname: modal\ncitizen: modal\n---\n```mix\n{}\n```\n",
@@ -354,10 +422,15 @@ fn modal_tab_keeps_keyboard_focus_on_the_chosen_button() {
     let button = ctx.memory(|m| m.focused()).expect("button focus");
     assert_ne!(field, button);
     let submitted = draw(&ctx, &mut view, key(Key::Enter));
+    let first = if ctx.os() == egui::os::OperatingSystem::Windows {
+        "ok"
+    } else {
+        "cancel"
+    };
     assert!(
         submitted
             .iter()
-            .any(|e| e.body["action"] == "answer" && e.body["value"]["choice"] == "ok"),
+            .any(|e| e.body["action"] == "answer" && e.body["value"]["choice"] == first),
         "{submitted:?}"
     );
 }

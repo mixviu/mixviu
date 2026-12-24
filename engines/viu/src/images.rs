@@ -82,7 +82,7 @@ pub(crate) fn rasterise_at(
     resvg::render(&tree, transform, &mut pixmap.as_mut());
     let mut rgba = pixmap.take();
     if svg.symbolic {
-        for pixel in rgba.chunks_exact_mut(4) {
+        for pixel in rgba.as_chunks_mut::<4>().0 {
             // Premultiplied white at the glyph's coverage.
             let a = pixel[3];
             pixel[0] = a;
@@ -520,7 +520,7 @@ fn raster_with_cache(path: &Path, cache: &Mutex<RasterCache>) -> Option<Raster> 
     {
         return Some(handle.clone());
     }
-    let pixels = image::open(path).ok()?.into_rgba8();
+    let pixels = viu::raster_decode::open_raster(path, viu::raster_decode::MAX_PIXELS).ok()?;
     let handle = Raster::from_rgba(
         pixels.width() as usize,
         pixels.height() as usize,
@@ -769,6 +769,20 @@ mod tests {
     }
 
     #[test]
+    fn launcher_app_aliases_use_the_session_stroke() {
+        use viu::icons::Icon;
+
+        let apps = Path::new("/opt/mix/share/icons/mix/scalable/apps");
+        for (alias, icon) in [
+            ("mix.ced-symbolic.svg", Icon::NotebookPen),
+            ("mix.calc-symbolic.svg", Icon::Calculator),
+            ("mix.bustap-symbolic.svg", Icon::Activity),
+        ] {
+            assert_eq!(owned_icon(&apps.join(alias)), Some(icon), "{alias}");
+        }
+    }
+
+    #[test]
     fn panel_catalogue_names_all_exist() {
         use sha2::{Digest, Sha256};
         let mut names = BTreeSet::new();
@@ -928,7 +942,7 @@ citizen: test
 ```mix
 root: {widget: "column", children: ["apps"]}
 apps: {widget: "list", row: "app", row_height: 31, rows: [
-  {id: "dev.mix.media.desktop", cells: []},
+  {id: "mix.media.desktop", cells: []},
   {id: "bssh.desktop", cells: []},
   {id: "bvnc.desktop", cells: []},
   {id: "avahi-discover.desktop", cells: []}
@@ -959,7 +973,7 @@ icon: {widget: "image", src: "", w: 31, h: 31}
             "empty sources must not bypass recovery"
         );
         for id in [
-            "dev.mix.media.desktop",
+            "mix.media.desktop",
             "bssh.desktop",
             "bvnc.desktop",
             "avahi-discover.desktop",
@@ -1116,7 +1130,9 @@ icon: {widget: "image", src: "", w: 31, h: 31}
         assert!(
             raster
                 .rgba
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .any(|pixel| pixel[0] > 0 && pixel[3] > 0),
             "blank decoded PNG"
         );

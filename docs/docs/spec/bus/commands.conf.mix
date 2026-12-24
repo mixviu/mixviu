@@ -60,6 +60,10 @@
 -- read_only is true exactly for registry queries (and protocol discovery).
 -- app.describe returns the same list, unless the service documents a richer
 -- describe object. Capability discovery does not grant invocation authority.
+-- settings.get values accepts {binding, keys?:string[], prefixes?:string[],
+-- prefix?:string}. It returns the union with binding, incarnation, revision,
+-- values and resolved. The singular prefix still supplies its changed_at.
+-- See settings.md for the settingsd.desktop.delta.<profile> topic contract.
 {
   schema: 5,
   commands: [
@@ -326,6 +330,7 @@
     {name:"osd.update", owner:"osd", version:"0.1.0", status:"draft", class:"intent", schema:"none"},
     {name:"osd.hide", owner:"osd", version:"0.1.0", status:"draft", class:"intent", schema:"none"},
     {name:"osd.list", owner:"osd", version:"0.1.0", status:"draft", class:"query", schema:"none"},
+    {name:"osd.scene.layout", owner:"osd", version:"0.1.0", status:"draft", class:"query", schema:"none"},
     {name:"osd.actions", owner:"osd", version:"0.1.0", status:"draft", class:"query", schema:"none"},
     {name:"osd.execute", owner:"osd", version:"0.1.0", status:"draft", class:"intent", schema:"action::ExecuteRequest"},
     {name:"backdrop.ping", owner:"backdrop", version:"0.1.1", status:"accepted", class:"query", schema:"none"},
@@ -355,13 +360,14 @@
     {name:"toolsd.wake", owner:"toolsd", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"notify.send", owner:"notifyd", version:"0.1.0", status:"draft", class:"intent", schema:"pending"},
     {name:"notify.get", owner:"notifyd", version:"0.1.0", status:"draft", class:"query", schema:"pending"},
-    {name:"notify.list", owner:"notifyd", version:"0.1.0", status:"draft", class:"query", schema:"pending", args:"all?:bool, settled_limit?:integer 0..200 (newest settled only; open records never capped); oldest first"},
+    {name:"notify.list", owner:"notifyd", version:"0.1.0", status:"draft", class:"query", schema:"pending", args:"all?:bool, settled_limit?:integer 0..200 (newest settled only; open records never capped); oldest first. Use offset?:nonnegative integer or limit?:integer 1..200 instead for newest-first pages."},
     {name:"notify.forget", owner:"notifyd", version:"0.1.0", status:"draft", class:"intent", schema:"pending", args:"ids?:[integer]; omitted clears settled history; open/unknown ids skipped", result:"{forgotten:[integer]}; publishes notification.forgotten {ids} on <name>.changed after atomic save"},
     {name:"notify.action", owner:"notifyd", version:"0.1.0", status:"draft", class:"intent", schema:"pending"},
+    {name:"notify.read", owner:"notifyd", version:"0.1.0", status:"draft", class:"intent", schema:"pending", args:"id:integer"},
     {name:"notify.present", owner:"notifyd", version:"0.1.0", status:"draft", class:"intent", schema:"pending"},
     {name:"notify.dismiss", owner:"notifyd", version:"0.1.0", status:"draft", class:"intent", schema:"pending"},
     {name:"notify.close", owner:"notifyd", version:"0.1.0", status:"draft", class:"intent", schema:"pending"},
-    {name:"notify.close_all", owner:"notifyd", version:"0.1.0", status:"draft", class:"intent", schema:"pending"},
+    {name:"notify.close_all", owner:"notifyd", version:"0.1.0", status:"draft", class:"intent", schema:"pending", args:"forget?:bool"},
     {name:"notify.expire", owner:"notifyd", version:"0.1.0", status:"draft", class:"system", schema:"none"},
     {name:"prefs.ping", owner:"prefs", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
     {name:"prefs.info", owner:"prefs", version:"0.5.0", status:"accepted", class:"query", schema:"pending"},
@@ -489,6 +495,7 @@
     {name:"dopus.actions", owner:"dopus", version:"0.1.1", status:"accepted", class:"query", schema:"pending"},
     {name:"dopus.theme.set", owner:"dopus", version:"0.1.1", status:"accepted", class:"intent", schema:"pending"},
     {name:"dopus.open", owner:"dopus", version:"0.1.1", status:"accepted", class:"intent", schema:"pending"},
+    {name:"dopus.select", owner:"dopus", version:"0.1.2", status:"accepted", class:"intent", schema:"pending"},
     {name:"dopus.show", owner:"dopus", version:"0.1.3", status:"accepted", class:"system", schema:"none"},
     {name:"dopus.quit", owner:"dopus", version:"0.1.1", status:"accepted", class:"intent", schema:"pending"},
     {name:"dopus.ui.stats", owner:"dopus", version:"0.1.1", status:"accepted", class:"query", schema:"pending"},
@@ -689,6 +696,7 @@
     {name:"comp.input.sequence", owner:"viud", version:"0.1.11", status:"accepted", class:"input", schema:"pending"},
     {name:"comp.motion.run", owner:"viud", version:"0.2.0", status:"draft", class:"intent", schema:"pending"},
     {name:"comp.panel.hold", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
+    {name:"comp.panel.focus", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.panel.mode", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.info", owner:"viud", version:"0.1.11", status:"accepted", class:"query", schema:"pending"},
     {name:"comp.session.get", owner:"viud", version:"0.1.0", status:"draft", class:"query", schema:"pending"},
@@ -904,6 +912,9 @@
     {name:"webd.tls.reload", owner:"webd", version:"1.0.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"webd.media.ref", owner:"webd", version:"1.0.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"webd.share.create", owner:"webd", version:"1.0.0", status:"accepted", class:"intent", schema:"pending"},
+    {name:"calc.scene.layout", owner:"calc", version:"0.1.2", status:"accepted", class:"query", schema:"none"},
+    {name:"term.scene.layout", owner:"term", version:"0.1.2", status:"accepted", class:"query", schema:"none"},
+    {name:"gallery.scene.layout", owner:"gallery", version:"0.1.2", status:"accepted", class:"query", schema:"none"},
     {name:"webd.share.list", owner:"webd", version:"1.0.0", status:"accepted", class:"query", schema:"pending"},
     {name:"webd.share.revoke", owner:"webd", version:"1.0.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"webd.session.revoke", owner:"webd", version:"1.0.0", status:"accepted", class:"intent", schema:"pending"}
@@ -989,12 +1000,30 @@
     "reply": "{scene:string,revision:number,digest:string,applied_revision:number,diagnostics:Diagnostic[]}",
     "source": "engines/viu/src/store.rs:483"
   },
+  "<app>.scene.layout": {
+    "params": {
+      "nodes?": "string[]",
+      "lists?": "string[]"
+    },
+    "reply": "{scene:string,output:string,scale:number,revision:number,surface:Rect,window:{app_id:string,id:number,generation:number},nodes:map<NodeId,Rect>,rows:map<ListId,{item:string,index:number,rect:Rect,nodes:map<NodeId,Rect>}[]>}. Rect uses the same output-local logical pixels as shell.scene.layout. Multiply by scale for physical pixels. nodes filters both node maps and lists selects rows by list ID. Each filter accepts up to 1024 IDs of at most 256 bytes each. Root app windows only. The host waits up to one second for a paint pass and up to one additional second to resolve the window. rc10 SCENE_NOT_RENDERED if either fails. Local callers only: a mesh-origin call gets rc10 {error_code:FORBIDDEN,message}.",
+    "source": "libraries/viu/src/app_host/layout.rs"
+  },
   "shell.scene.layout": {
     "params": {
-      "scene?": "string"
+      "scene": "string",
+      "output?": "string",
+      "nodes?": "string[]"
     },
-    "reply": "rc10 {error_code:SCENE_NOT_RENDERED,message:string}; no successful reply today",
-    "source": "engines/viu/src/runtime.rs:1000"
+    "reply": "{scene:string,output:string,scale:number,revision:number,surface:Rect,nodes:map<NodeId,Rect>,rows:map<ListId,{item:string,index:number,rect:Rect,nodes:map<NodeId,Rect>}[]>,page?:string,opacity?:number,leaving?:map<instance-path,Rect>}. Rect is {x,y,width,height,hidden?:true} in output-local logical pixels. Multiply by scale for physical pixels. nodes filters node maps with up to 1024 IDs of at most 256 bytes each; row boxes remain. scene and output names are at most 256 bytes; a longer one gets rc10 BAD_ARGUMENT. Hidden nodes have zero-size boxes. leaving reports retained exit paint from earlier layout. The shell waits up to 500 ms for a submitted frame. rc10 SCENE_NOT_RENDERED includes scene, message and hint. Local callers only: a mesh-origin call gets rc10 {error_code:FORBIDDEN,message}.",
+    "source": "engines/viu/src/runtime/readback.rs"
+  },
+  "shell.ui.stats": {
+    "params": {
+      "output?": "string",
+      "viewport?": "root"
+    },
+    "reply": "{available:bool,surfaces:{output:string,surface:string,stats:object}[],layout_captures:number}. layout_captures counts submitted frames sampled for shell.scene.layout in this shell process.",
+    "source": "engines/viu/src/runtime.rs"
   },
   "shell.scenes.list": {
     "params": {
@@ -1271,8 +1300,8 @@
     "source": "engines/viud/scripts/lib/scenes.mix:2083"
   },
   "scenes.upgrade": {
-    "params": {},
-    "reply": "{scenes:list,editor:map,state_ok:bool}",
+    "params": {"name?":"string"},
+    "reply": "Without name: {scenes:list,editor:map,state_ok:bool}; with name: rc0 {name:string,accepted:true,revision:number,recovery?:string} or rc10 {error_code:string,message:string,context:object,recovery?:string}",
     "source": "engines/viud/scripts/lib/scenes.mix"
   },
   "scenes.open": {

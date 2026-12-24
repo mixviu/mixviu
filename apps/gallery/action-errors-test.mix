@@ -50,8 +50,8 @@ $started=monotonic()
 for $case in $cases
   $program=replace($fixture,"INPUT",json_encode($case.args))
   $program=replace($program,"PUBLISH_FAULT",to_string($case.rc!=0))
-  $r=run_argv(["mix","-"],{stdin:$program,timeout:2})
-  if not $r.ok then raise("TEST_FAILED",$r.stderr) end
+  $r=run_argv([env("MIX_TEST_MIX_EXE","mix"),"-"],{stdin:$program,timeout:2})
+  if not $r.ok then raise("TEST_FAILED",json_encode($r)) end
   $reply=json_parse($r.stdout)
   if $reply.rc!=($case.rc ?? 10) or $reply.body.error_code!=$case.code or $reply.body.message!=$case.message or $reply.mode!=$case.mode or $r.stderr!=$case.log then
     raise("TEST_FAILED",json_encode({case:$case,reply:$reply,stderr:$r.stderr}))

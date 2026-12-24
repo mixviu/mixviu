@@ -363,13 +363,26 @@ and address it.
 
 ## `emit` — fire-and-forget
 
-`emit <target> <command> [key=value …]` dispatches and returns immediately. No
-reply is awaited and **`$rc`/`$result` are not set** by `emit` — it is a
-statement that yields `nil`, used when you don't care about (or can't get) an
-answer, e.g. publishing to a topic or notifying a service.
+`emit <target> <command> [key=value …]` dispatches a one-way event and returns
+immediately. Event handlers run without sending a reply. Use `send` to call a
+command and get its response. `emit` yields `nil` and leaves **`$rc`/`$result`**
+untouched.
+
+`emit` always sends `type=event` without a request ID. Use `send` for broker
+commands such as `noded.ping`, `topic.subscribe`, and `topic.publish`. The broker
+refuses an event addressed to noded with a request-required error on the
+sender's connection. A Mix `emit` statement does not wait for that error.
+Topic publication uses a request for the publish receipt and fans out the
+inner event without subscriber replies.
+
+With mixed versions, an older sender may still put an ID on an explicit
+event, and an older citizen may answer an ID-less event. Updated brokers
+strip legacy event IDs and drop uncorrelated replies before routing. An
+older outbound broker can still allocate a mesh RPC ID and wait for its
+timeout. The sending node needs the updated broker for one-way mesh routing.
 
 ```mix
-emit noded noded.ping note=hi
+emit reader article.changed body={id:42}
 -- no $rc is written by emit; do not read it after an emit
 print("emitted")
 ```
@@ -723,7 +736,7 @@ Bus self-emits. A task is a local continuation, not a separate service or
 transport, and does not provide exactly-once remote effects.
 
 A trailing `async` on the handler header marks it **Class C** — the dispatch
-*yields* at every `send`/`reply`/`sleep`/`sleep_ms`, and while `http_get`,
+*yields* at every `send`/`reply`/`sleep`, and while `http_get`,
 `http_post`, `http_request` or `http_stream` waits for network I/O, so concurrent invocations interleave
 instead of head-of-line-blocking each other behind a slow downstream call. Plain
 (non-`async`) handlers are **Class S**: run-to-completion, one at a time. Use
@@ -759,6 +772,9 @@ fire-and-forget `emit` + a topic reply instead.
 
 `subscribe("topic.name")` registers interest in a [topic](bus.md) so topic
 deliveries reach a matching `on` handler; `unsubscribe("topic.name")` drops it.
+Declare `on "topic.*"` to handle topic deliveries that have no exact command
+handler. The topic and command stay available in `$event`. The fallback is
+omitted from the command manifest and HELP.
 Both are builtins that require a live broker — unlike `send`/`emit`, they
 **raise** rather than no-op when no broker is reachable (a script must not believe
 it subscribed when it didn't).
@@ -927,7 +943,7 @@ Sharp edges:
 - [collections](collections.md) — field access into `$result` / `$event` maps
 - [functions](functions.md) — handler bodies, lambdas, the pass-in/return/reassign state idiom
 - [running commands](system.md) — `run` / `run_rc` / `ssh_run` for non-Bus I/O
-- [builtins index](builtins.md) — `port_exists`, `subscribe`, `reply`, `bus_reconnect`, `sleep_ms`
+- [builtins index](builtins.md) — `port_exists`, `subscribe`, `reply`, `bus_reconnect`, `sleep`
 - The [cos repo](https://github.com/markc/mixos) — `noded`, the Bus broker
 - The [mix repo](https://github.com/markc/mixos) — [AGENTS.md](https://github.com/markc/mixos/blob/main/AGENTS.md) is the agent orientation sheet; this manual is the language reference
 - ARexx background — [Wikipedia: ARexx](https://en.wikipedia.org/wiki/ARexx)

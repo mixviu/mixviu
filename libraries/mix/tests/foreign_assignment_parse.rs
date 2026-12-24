@@ -25,19 +25,22 @@ fn a_declaration_keyword_names_the_mix_form() {
     for kw in ["let", "var", "const"] {
         let msg = parse_error(&format!("{kw} i = 0\n"));
         assert!(msg.contains(&format!("Mix has no `{kw}`")), "{msg}");
-        assert!(msg.contains("`$i = …`"), "{msg}");
+        assert!(msg.contains("`$i = 1`"), "{msg}");
         assert!(msg.contains("line 1"), "{msg}");
     }
     let msg = parse_error("let $i = 0\n");
-    assert!(msg.contains("drop it and write `$i = …`"), "{msg}");
+    assert!(
+        msg.contains("drop it and assign directly, as in `$i = 1`"),
+        "{msg}"
+    );
 }
 
 #[test]
 fn a_bareword_assignment_names_the_mix_form_on_its_own_line() {
     // The 2026-10-17 shape: the `while` is already Mix; line 4 is not.
     let msg = parse_error("$i = 0\nwhile $i < 2\n  print($i)\n  i = $i + 1\nend\n");
-    assert!(msg.contains("bareword assignment `i = …`"), "{msg}");
-    assert!(msg.contains("`$i = …`"), "{msg}");
+    assert!(msg.contains("bareword assignment to 'i'"), "{msg}");
+    assert!(msg.contains("`$i = 1`"), "{msg}");
     assert!(msg.contains("line 4"), "{msg}");
 }
 
@@ -55,5 +58,16 @@ fn quoted_heads_and_valid_programs_are_untouched() {
         "send svc restart force=1\nprint($rc)\n",
     ] {
         assert!(parses(src), "{src:?} must still parse");
+    }
+}
+
+#[test]
+fn a_reserved_function_name_reports_its_spelling() {
+    for name in ["return", "fn", "function"] {
+        let msg = parse_error(&format!("fn {name}() return 1 end"));
+        assert_eq!(
+            msg,
+            format!("Parse error at line 1:4: `{name}` is a reserved word; choose another name")
+        );
     }
 }

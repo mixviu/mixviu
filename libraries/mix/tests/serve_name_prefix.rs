@@ -243,6 +243,7 @@ impl ServeRuntime for NamedRuntime {
 
 fn event(command: &str, body: &str) -> IncomingEvent {
     IncomingEvent {
+        caller: None,
         generation: 0,
         command: command.to_string(),
         headers: BTreeMap::new(),

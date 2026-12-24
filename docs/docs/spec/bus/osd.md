@@ -41,8 +41,29 @@ The host takes no keyboard focus, including when pointer input is enabled.
 | `osd.update` | `{id, scene?, anchor?, enter?, exit?, duration_ms?, pointer_input?, backing?}` |
 | `osd.hide` | `{id, exit?}` |
 | `osd.list` | `{}` |
+| `osd.scene.layout` | `{output?}` |
 | `osd.actions` | `{}` |
 | `osd.execute` | `{id:"osd.show"|"osd.update"|"osd.hide", params:{...}}` |
+
+`osd.scene.layout` samples the next submitted OSD frame. Supply an output
+connector name or key to select a surface. With the selector omitted or null, the first
+submitted OSD surface answers. The reply has `output` (connector name),
+`scale` (physical pixels per logical pixel), `surface` (the output rect) and
+`items` (keyed by item ID). Each rectangle has `x`, `y`, `width` and
+`height` in output-local logical pixels. Multiply by the top-level scale
+for physical coordinates.
+
+Each item includes its `kind`, motion-adjusted `rect`, current motion
+`opacity` and `scale`, and resolved `anchor`. Window anchors include the
+window ID, generation, position used for the frame and item offset.
+`drawn_bounds` includes the text, backing, strokes and any dim scrim.
+`foreground_bounds` isolates the item from the scrim. `text_rect` and
+`dim_bounds` are null when those parts draw nothing.
+
+An empty OSD returns `items: []` and `surface: null` while its layer is
+detached. With no output, `output` and `scale` are also null. Requests that cannot
+obtain a matching frame within one second return `SCENE_NOT_RENDERED`.
+The query is local-only. Mesh-origin calls return rc 10 `FORBIDDEN`.
 
 The initial literal scene catalogue is
 `{kind:"title"|"caption"|"card"|"highlight"|"arrow"|"step", text?, title?, width?, height?, size?, rect?, dim?, from?, to?}`.
@@ -129,7 +150,10 @@ send osd osd.show body={id:"step-2",scene:{kind:"step",text:"2"},anchor:{window:
 `null` removes the deadline. For `osd.hide`, an absent `exit` uses the item's
 configured exit; explicit `exit:null` removes it immediately.
 `pointer_input` defaults to true: the animated drawn bounds consume pointer
-input without changing keyboard focus. `backing` defaults to `"card"`.
+input without changing keyboard focus. A see-through part of the item's box,
+beside or below a short text's backing, lets it through. The bounds are those
+of the last frame: a new item takes input over its whole box until it is drawn,
+and a changed text moves the bounds one frame later. `backing` defaults to `"card"`.
 Click-through (`pointer_input:false`) requires explicit `backing:"none"`,
 which draws text without a card background. Updates validate the combined
 item, so switching back to a card also requires pointer input. Opaque items retain input through the entire exit until removal, with no opacity threshold.

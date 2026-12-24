@@ -18,6 +18,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt;
 
 pub mod bindings;
 mod envelope;
@@ -115,6 +116,21 @@ impl Diagnostic {
             message: m.into(),
         }
     }
+}
+
+impl fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} (line {}): {}", self.code, self.line, self.message)
+    }
+}
+
+/// Format scene diagnostics in their original order for a text reply.
+pub fn format_diagnostics(diagnostics: &[Diagnostic]) -> String {
+    diagnostics
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// A parsed document: headers and authored nodes, before defaults and
@@ -515,6 +531,7 @@ pub fn parse(source: &str) -> Result<SceneDocument, Vec<Diagnostic>> {
             continue;
         };
         let widget = match fields.get("widget").and_then(strict::Value::as_str) {
+            Some("input" | "text_input") => "field".to_owned(),
             Some(x) => x.to_string(),
             None => {
                 ds.push(Diagnostic::error(
@@ -765,6 +782,15 @@ fn lint_structure(doc: &SceneDocument) -> Vec<Diagnostic> {
             }
             match doc.nodes.get(row) {
                 Some(t) => {
+                    // A button may sit inside a row template (it is routed
+                    // with the row item), never be the row itself.
+                    if t.widget == "button" {
+                        out.push(Diagnostic::error(
+                            "invalid-template",
+                            t.line,
+                            "list row template root must be a container, not a button",
+                        ));
+                    }
                     let mut seen = HashSet::new();
                     check_template(row, t, doc, minimum_cells(n), &mut out, &mut seen);
                     template_nodes.extend(seen);
@@ -1079,7 +1105,7 @@ fn check_template(
         return;
     }
     if ![
-        "row", "column", "text", "spacer", "image", "list", "control",
+        "row", "column", "text", "spacer", "image", "list", "control", "button",
     ]
     .contains(&n.widget.as_str())
     {

@@ -3,6 +3,7 @@
 $catalog=require("catalog.mix")
 $v=require("../../share/scenes/lib/volume-view.mix")
 $m=require("../../share/scenes/lib/models.mix")
+$audio=require("../../share/scenes/lib/audio.mix")
 $view_source=$v.scene_source()
 fn volume_model($s)
   $view=$v.model($s.sound,{selected:$s.sound_selected ?? nil,note:$s.sound_message ?? ""})
@@ -25,7 +26,7 @@ fn sections($s)
   $preferred=setting_value($s,"sound.preferred_output")
   $choices=concat([{value:nil,label:"No preferred output"}],map($live.sinks ?? [],fn($d)={value:$d.name,label:$d.description}))
   if $preferred!=nil and not any($choices,fn($c)=$c.value==$preferred) then push($choices,{value:$preferred,label:$preferred.." (unavailable)"}) end
-  $rows=[{id:"sound.preferred_output",title:"Use this output when it's available",kind:"choice",presentation:"dropdown",value:$preferred,choices:$choices,blocked:$why}]
+  $rows=[{id:"sound.preferred_output",title:"Preferred output",kind:"choice",presentation:"dropdown",value:$preferred,choices:$choices,blocked:$why}]
   for $key in ["sound.test_enabled","sound.alerts_enabled","sound.test_sound"]
     $def=$catalog.definition($s,$key)
     push($rows,{id:$key,title:{"sound.test_enabled":"Enable test sounds","sound.alerts_enabled":"Enable alert sounds","sound.test_sound":"Test sound choice"}[$key],kind:if $key=="sound.test_sound" then "choice" else "toggle" end,presentation:"dropdown",value:setting_value($s,$key),choices:if $key=="sound.test_sound" then map($def.variants ?? [],fn($v)={value:$v,label:$v}) else nil end,blocked:$why})
@@ -34,6 +35,16 @@ fn sections($s)
   for $i=0 to len($rows)-1 $rows[$i].shown=true;$rows[$i].inline=true end
   return [{id:"volume",title:nil,plain:true,shown:true,rows:[$fragment]},{id:"sound",title:"Preferences",shown:true,rows:$rows}]
 end
+-- prefs.set may write what the page row can: nothing while it is blocked, and
+-- only an output that is there, once the outputs have been read.
+fn check_set($s,$key,$value)
+  $row=filter(sections($s)[1].rows,fn($r)=$r.id==$key)[0]
+  if $row.blocked!=nil then raise("FAILED",$row.blocked) end
+  if $key!="sound.preferred_output" or $value==nil or ($s.sound ?? {}).ok!=true then return nil end
+  if any($row.choices,fn($c)=$c.value==$value) then return nil end
+  $names=map($s.sound.sinks ?? [],fn($d)=$d.name)
+  raise("ARGUMENT","There is no output named "..to_string($value).."; "..if len($names)>0 then "use "..join($names," or ").." or nil for none" else "connect one first, or use nil for none" end)
+end
 fn fragment_request($s,$command,$body)
   if not contains($v.commands(),$command) then raise("ARGUMENT","Unknown volume event") end
   $snap=$s.sound;$item=$body.item ?? {}
@@ -41,7 +52,7 @@ fn fragment_request($s,$command,$body)
     $stream=filter($snap.streams ?? [],fn($d)="si_"..to_string($d.index)==$item.id)[0]
     return {selected:($stream ?? {}).index}
   end
-  if not $m.vol_writes_allowed($snap) then raise("UNAVAILABLE","Audio targets unavailable") end
+  if not $m.vol_writes_allowed($snap,"pick") then raise("UNAVAILABLE","Audio service unavailable") end
   if contains(["vol_output_pick","vol_input_pick"],$command) then
     $input=$command=="vol_input_pick"
     $d=filter(if $input then $snap.sources else $snap.sinks end,fn($d)=(if $input then "source_" else "sink_" end)..to_string($d.index)==$item.id)[0]
@@ -49,6 +60,11 @@ fn fragment_request($s,$command,$body)
     return if $input then {id:"set_default_input",params:{input:$d.name}} else {id:"set_default_output",params:{output:$d.name}} end
   end
   $parts=split($command,"_");$kind=$parts[1];$op=$parts[2]
+  if not $m.vol_writes_allowed($snap,$kind) then
+    $name=if $kind=="in" then "input" else "output" end
+    $listed=len((if $kind=="in" then $snap.sources else $snap.sinks end) ?? [])>0
+    raise("UNAVAILABLE","No default "..$name..(if $listed then ": pick one in the "..$name.." list" else ": connect an "..$name.." device" end))
+  end
   $d=if $kind=="out" then $m.vol_default($snap.sinks) elif $kind=="in" then $m.vol_default($snap.sources) else $m.vol_stream_target($snap,$s.sound_selected ?? nil) end
   if $d==nil then raise("UNAVAILABLE","Audio target disappeared") end
   $p=if $kind=="out" then {output:$d.name} elif $kind=="in" then {input:$d.name} else {stream:$d.index} end
@@ -65,6 +81,32 @@ fn request($row,$value)
   if $row=="sound.test" then return {id:"test",params:{}} end
   raise("ARGUMENT","Unknown sound control")
 end
+-- The page reads the state when it opens, when the service says that something
+-- changed, and after a failed read, from 5 to 60 seconds apart. Otherwise it
+-- does not ask. sound_due is when to read next, or nil.
+fn tick($s,$now)
+  $shown=$s.nav.page=="sound" and $s.connected
+  if $shown!=($s.sound_shown ?? false) then
+    $s.sound_shown=$shown;$s.sound_delay=5
+    $s.sound_due=if $shown then $now else nil end
+  end
+  -- What a request said goes after its time.
+  if ($s.sound_line_until ?? nil)!=nil and $now>=$s.sound_line_until then $s.sound_line_until=nil;$s.sound_message="" end
+  return $s
+end
+fn read_due($s,$now)
+  return ($s.sound_due ?? nil)!=nil and $now>=$s.sound_due and ($s.sound_task ?? nil)==nil and ($s.sound_read_task ?? nil)==nil
+end
+fn changed($s,$now)
+  if $s.sound_shown ?? false then $s.sound_due=$now end
+  return $s
+end
+fn failed($s,$now)
+  $delay=$s.sound_delay ?? 5
+  if $s.sound_shown ?? false then $s.sound_due=min($s.sound_due ?? $now+$delay,$now+$delay) end
+  $s.sound_delay=min($delay*2,60)
+  return $s
+end
 fn completed($s,$d)
   if $d.tag.id=="prefs-sound-read" then
     if ($s.sound_read_task ?? nil)!=$d.tag.owner then return $s end
@@ -74,8 +116,16 @@ fn completed($s,$d)
     if ($s.sound_task ?? nil)!=$d.tag.owner then return $s end
     $s.sound_task=nil
   end
-  $s.sound_read_at=monotonic()
+  $now=monotonic()
   $s.sound=$d.body.state ?? {ok:false,reason:$d.body.message ?? "Sound unavailable"}
-  $s.sound_message=$d.body.message ?? ""
+  if $s.sound.ok==true then $s.sound_delay=5 else $s=failed($s,$now) end
+  $message=$d.body.message ?? ""
+  -- A state read has nothing to say, so the line about an empty socket stays
+  -- for as long as it is true, and any other answer to a request for 5 s.
+  -- A failed read cannot tell, so any line stays.
+  $line=$s.sound_message ?? ""
+  $keep=if $s.sound.ok==true then $message=="" and ($now<($s.sound_line_until ?? 0) or $audio.still_empty($s.sound,$line)) else $line!="" end
+  if $d.tag.id!="prefs-sound-read" or not $keep then $s.sound_message=$message end
+  if $d.tag.id!="prefs-sound-read" then $s.sound_line_until=if $message=="" or $audio.still_empty($s.sound,$message) then nil else $now+5 end end
   return $s
 end

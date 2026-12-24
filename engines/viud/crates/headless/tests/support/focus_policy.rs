@@ -18,15 +18,19 @@ mod overlap;
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, viu, mix and mixd"]
 fn placement_focus_14_device_motion_focuses_overlapped_term_without_raising() {
-    if as_session_user("placement_focus_14_device_motion_focuses_overlapped_term_without_raising") {
+    if skip_or_reexec("placement_focus_14_device_motion_focuses_overlapped_term_without_raising") {
         return;
     }
     overlap::run();
 }
 
-/// The capture lane may run as root, which is deliberately not Human authority.
+/// Skip GPU-dependent proofs on GPU-less hosted runners. The capture lane can
+/// also run as root, which is deliberately excluded from Human authority.
 /// Re-enter just this proof with an isolated, real session uid, not an admission bypass.
-fn as_session_user(name: &str) -> bool {
+fn skip_or_reexec(name: &str) -> bool {
+    if process::skip_without_render_node(name) {
+        return true;
+    }
     if unsafe { libc::geteuid() } != 0 {
         return false;
     }
@@ -538,7 +542,7 @@ impl Fixture {
         );
         let deadline = Instant::now() + Duration::from_secs(15);
         let row = loop {
-            if let Some(row) = self.app_row("mixviu.calc") {
+            if let Some(row) = self.app_row("mix.calc") {
                 let reply = self.bus.request("calc", "calc.read", json!({}));
                 if reply["rc"] == 0 {
                     break row;
@@ -650,7 +654,7 @@ impl Drop for Fixture {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn placement_focus_01_old_policy_is_explicitly_inert() {
-    if as_session_user("placement_focus_01_old_policy_is_explicitly_inert") {
+    if skip_or_reexec("placement_focus_01_old_policy_is_explicitly_inert") {
         return;
     }
     let mut f = Fixture::new("focus-inert", false, 30, "anywhere");
@@ -666,7 +670,7 @@ fn placement_focus_01_old_policy_is_explicitly_inert() {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn placement_focus_02_hover_activates_delivers_keys_and_never_raises() {
-    if as_session_user("placement_focus_02_hover_activates_delivers_keys_and_never_raises") {
+    if skip_or_reexec("placement_focus_02_hover_activates_delivers_keys_and_never_raises") {
         return;
     }
     let mut f = Fixture::new("focus-commit", true, 30, "titlebar");
@@ -689,7 +693,7 @@ fn placement_focus_02_hover_activates_delivers_keys_and_never_raises() {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn placement_focus_03_delay_crossing_and_zero_delay() {
-    if as_session_user("placement_focus_03_delay_crossing_and_zero_delay") {
+    if skip_or_reexec("placement_focus_03_delay_crossing_and_zero_delay") {
         return;
     }
     let mut f = Fixture::new("focus-delay", true, 250, "titlebar");
@@ -713,7 +717,7 @@ fn placement_focus_03_delay_crossing_and_zero_delay() {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn placement_focus_04_stationary_pointer_cannot_steal_keyboard() {
-    if as_session_user("placement_focus_04_stationary_pointer_cannot_steal_keyboard") {
+    if skip_or_reexec("placement_focus_04_stationary_pointer_cannot_steal_keyboard") {
         return;
     }
     let mut f = Fixture::new("focus-stationary", true, 30, "titlebar");
@@ -792,7 +796,7 @@ fn placement_focus_04_stationary_pointer_cannot_steal_keyboard() {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn placement_focus_05_background_never_clears_keyboard() {
-    if as_session_user("placement_focus_05_background_never_clears_keyboard") {
+    if skip_or_reexec("placement_focus_05_background_never_clears_keyboard") {
         return;
     }
     let mut f = Fixture::new("focus_background", true, 30, "titlebar");
@@ -862,9 +866,8 @@ fn placement_focus_05_background_never_clears_keyboard() {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn placement_focus_06_implicit_grab_freezes_target_and_release_does_not_commit() {
-    if as_session_user(
-        "placement_focus_06_implicit_grab_freezes_target_and_release_does_not_commit",
-    ) {
+    if skip_or_reexec("placement_focus_06_implicit_grab_freezes_target_and_release_does_not_commit")
+    {
         return;
     }
     let mut f = Fixture::new("focus-grab", true, 30, "titlebar");
@@ -988,7 +991,7 @@ fn placement_focus_06_implicit_grab_freezes_target_and_release_does_not_commit()
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn placement_focus_07_keyboard_choice_cancels_pending_and_nudge_keeps_it() {
-    if as_session_user("placement_focus_07_keyboard_choice_cancels_pending_and_nudge_keeps_it") {
+    if skip_or_reexec("placement_focus_07_keyboard_choice_cancels_pending_and_nudge_keeps_it") {
         return;
     }
     let mut f = Fixture::new("focus-precedence", true, 150, "titlebar");
@@ -1005,7 +1008,7 @@ fn placement_focus_07_keyboard_choice_cancels_pending_and_nudge_keeps_it() {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn placement_focus_08_agent_motion_changes_neither_keyboard() {
-    if as_session_user("placement_focus_08_agent_motion_changes_neither_keyboard") {
+    if skip_or_reexec("placement_focus_08_agent_motion_changes_neither_keyboard") {
         return;
     }
     let mut f = Fixture::new("focus_agent", true, 30, "titlebar");
@@ -1028,7 +1031,7 @@ fn placement_focus_08_agent_motion_changes_neither_keyboard() {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn placement_focus_09_content_press_and_typing_do_not_raise() {
-    if as_session_user("placement_focus_09_content_press_and_typing_do_not_raise") {
+    if skip_or_reexec("placement_focus_09_content_press_and_typing_do_not_raise") {
         return;
     }
     let mut f = Fixture::new("focus-titlebar", false, 30, "titlebar");
@@ -1166,7 +1169,7 @@ fn placement_focus_09_content_press_and_typing_do_not_raise() {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn placement_focus_10_anywhere_content_click_raises() {
-    if as_session_user("placement_focus_10_anywhere_content_click_raises") {
+    if skip_or_reexec("placement_focus_10_anywhere_content_click_raises") {
         return;
     }
     let mut f = Fixture::new("focus_anywhere", false, 30, "anywhere");
@@ -1180,7 +1183,7 @@ fn placement_focus_10_anywhere_content_click_raises() {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn placement_focus_11_map_keeps_input_and_draw_stacks_in_sync() {
-    if as_session_user("placement_focus_11_map_keeps_input_and_draw_stacks_in_sync") {
+    if skip_or_reexec("placement_focus_11_map_keeps_input_and_draw_stacks_in_sync") {
         return;
     }
     let mut f = Fixture::new("focus-map-stack", true, 30, "titlebar");
@@ -1251,7 +1254,7 @@ fn placement_focus_11_map_keeps_input_and_draw_stacks_in_sync() {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, viu, mix and mixd"]
 fn placement_focus_12_titlebar_click_raises_on_press_without_motion() {
-    if as_session_user("placement_focus_12_titlebar_click_raises_on_press_without_motion") {
+    if skip_or_reexec("placement_focus_12_titlebar_click_raises_on_press_without_motion") {
         return;
     }
     let mut f = Fixture::new("focus-title-click", true, 30, "titlebar");
@@ -1333,7 +1336,7 @@ fn placement_focus_12_titlebar_click_raises_on_press_without_motion() {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn placement_focus_13_client_press_outside_declared_band_preserves_stacks() {
-    if as_session_user("placement_focus_13_client_press_outside_declared_band_preserves_stacks") {
+    if skip_or_reexec("placement_focus_13_client_press_outside_declared_band_preserves_stacks") {
         return;
     }
     let mut f = Fixture::new("focus-client-click", true, 30, "titlebar");
@@ -1355,7 +1358,7 @@ fn placement_focus_13_client_press_outside_declared_band_preserves_stacks() {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, viu, mix and mixd"]
 fn window_menu_csd_click_admission_and_dismissal() {
-    if as_session_user("window_menu_csd_click_admission_and_dismissal") {
+    if skip_or_reexec("window_menu_csd_click_admission_and_dismissal") {
         return;
     }
     let mut f = Fixture::new("window-menu", false, 0, "titlebar");
@@ -1569,7 +1572,7 @@ fn window_menu_csd_click_admission_and_dismissal() {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn window_lower_title_press_and_command_agree_in_both_stacks() {
-    if as_session_user("window_lower_title_press_and_command_agree_in_both_stacks") {
+    if skip_or_reexec("window_lower_title_press_and_command_agree_in_both_stacks") {
         return;
     }
     let mut f = Fixture::new("window-lower", false, 0, "titlebar");
@@ -1622,7 +1625,7 @@ fn window_lower_title_press_and_command_agree_in_both_stacks() {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn window_lower_refused_title_click_reaches_client() {
-    if as_session_user("window_lower_refused_title_click_reaches_client") {
+    if skip_or_reexec("window_lower_refused_title_click_reaches_client") {
         return;
     }
     let mut f = Fixture::new("window-lower-refused", false, 0, "titlebar");
@@ -1644,7 +1647,7 @@ fn window_lower_refused_title_click_reaches_client() {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn window_lower_title_press_on_bottom_window_is_swallowed() {
-    if as_session_user("window_lower_title_press_on_bottom_window_is_swallowed") {
+    if skip_or_reexec("window_lower_title_press_on_bottom_window_is_swallowed") {
         return;
     }
     let mut f = Fixture::new("window-lower-bottom", false, 0, "titlebar");
@@ -1679,7 +1682,7 @@ fn right_button(f: &Fixture, action: &str) {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn window_menu_unmapped_popup_times_out_and_target_destruction_closes() {
-    if as_session_user("window_menu_unmapped_popup_times_out_and_target_destruction_closes") {
+    if skip_or_reexec("window_menu_unmapped_popup_times_out_and_target_destruction_closes") {
         return;
     }
     let mut f = Fixture::new("window-menu-unmapped", false, 0, "titlebar");
@@ -1739,7 +1742,7 @@ fn window_lower_x11_title_press_reconciles_ewmh_stack() {
         protocol::xproto::{AtomEnum, ConnectionExt, CreateWindowAux, PropMode, WindowClass},
         wrapper::ConnectionExt as _,
     };
-    if as_session_user("window_lower_x11_title_press_reconciles_ewmh_stack") {
+    if skip_or_reexec("window_lower_x11_title_press_reconciles_ewmh_stack") {
         return;
     }
     let mut f = Fixture::start(

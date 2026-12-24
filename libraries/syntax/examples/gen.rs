@@ -9,7 +9,6 @@
 //!
 //! `tests/defs_fresh.rs` fails until the committed file matches.
 
-use std::path::Path;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -24,7 +23,7 @@ fn main() -> ExitCode {
         print!("{defs}");
         return ExitCode::SUCCESS;
     }
-    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join(syntax::compiler::DEFS_PATH);
+    let out = syntax::compiler::crate_dir().join(syntax::compiler::DEFS_PATH);
     if let Err(e) = std::fs::write(&out, defs) {
         eprintln!("gen: cannot write {}: {e}", out.display());
         return ExitCode::from(1);

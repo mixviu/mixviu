@@ -83,6 +83,31 @@ fn missing_hyphenated_command_names_the_whole_head() {
 }
 
 #[test]
+fn a_pipe_names_the_program_that_is_missing() {
+    let dir = temp_dir("pipe");
+    install_command(dir.path(), "alpha");
+    for (line, missing) in [
+        ("alpha | no-such-program", "no-such-program"),
+        ("alpha | alpha | no-such-program", "no-such-program"),
+        ("alpha | no-such-program | alpha", "no-such-program"),
+        ("no-such-program | alpha", "no-such-program"),
+        ("alpha; alpha | no-such-program", "no-such-program"),
+    ] {
+        let out = run_c(dir.path(), line);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(127), "line: {line}");
+        assert!(
+            stderr.contains(&format!("mix: {missing}: No such file or directory")),
+            "line: {line}\nstderr:\n{stderr}"
+        );
+        assert!(
+            !stderr.contains("alpha: No such file"),
+            "line: {line}\nstderr:\n{stderr}"
+        );
+    }
+}
+
+#[test]
 fn live_left_variable_does_not_change_command_dispatch() {
     let dir = temp_dir("variable");
     let home = dir.path().join("home");

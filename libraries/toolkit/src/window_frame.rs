@@ -55,11 +55,6 @@ impl Plugin for WindowFrame {
     fn on_end_pass(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx();
         let viewport = ctx.viewport_id();
-        let init = Id::unique(("toolkit.transparent", viewport));
-        if !ctx.data(|d| d.get_temp::<bool>(init)).unwrap_or(false) {
-            ctx.send_viewport_cmd(ViewportCommand::Transparent(true));
-            ctx.data_mut(|d| d.insert_temp(init, true));
-        }
         let chrome = crate::chrome::Chrome::of(ctx);
         let frame = chrome.frame;
         let [r, g, b, _] = chrome.palette.chrome.to_srgba_unmultiplied();
@@ -67,6 +62,17 @@ impl Plugin for WindowFrame {
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(i.focused));
         let scale = ctx.input(|i| i.viewport().native_pixels_per_point.unwrap_or(1.0));
         let active = rounded(ctx);
+        // Winit applies viewport commands after the native frame plugins.
+        // A second transparency hint would erase the root's precise region.
+        let wayland = ctx.data(|d| d.get_temp::<bool>(Id::unique("toolkit.wayland"))) == Some(true);
+        if !wayland || viewport != egui::ViewportId::ROOT {
+            let transparent = !wayland || active;
+            let init = Id::unique(("toolkit.transparent", viewport));
+            if ctx.data(|d| d.get_temp::<bool>(init)) != Some(transparent) {
+                ctx.send_viewport_cmd(ViewportCommand::Transparent(transparent));
+                ctx.data_mut(|d| d.insert_temp(init, transparent));
+            }
+        }
         let self_mask = !compositor_owns(ctx);
         ctx.data_mut(|d| d.insert_temp(Id::unique(("egui-wgpu.window-mask", viewport)), self_mask));
         let client = chrome.decorations == design::Decorations::Client
@@ -97,6 +103,20 @@ impl Plugin for WindowFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_region_survives_the_first_viewport_commands() {
+        let ctx = Context::default();
+        crate::install(&ctx, &crate::Theme::embedded());
+        install(&ctx);
+        ctx.data_mut(|d| d.insert_temp(Id::unique("toolkit.wayland"), true));
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        output.textures_delta.clear();
+        for command in &output.viewport_output[&egui::ViewportId::ROOT].commands {
+            assert!(!matches!(command, ViewportCommand::Transparent(_)));
+        }
+    }
+
     #[test]
     fn native_outline_request_uses_panel_border_and_quarter_step_after_focus_changes() {
         for scheme in design::Scheme::REVISION_ONE {

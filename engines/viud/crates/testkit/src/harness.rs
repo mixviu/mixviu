@@ -135,6 +135,19 @@ impl Harness {
     /// display dispatches them, the protocol outboxes drain, replies go out,
     /// the client reads them.
     pub fn pump(&mut self) {
+        self.dispatch_before_drain();
+        self.wire.drain_protocol();
+        self.display
+            .flush_clients()
+            .expect("flush to the test client");
+        self.client.read();
+        for client in &mut self.extra_clients {
+            client.read();
+        }
+    }
+
+    /// Stop at the protocol outbox so tests can inspect per-commit scheduling.
+    pub fn dispatch_before_drain(&mut self) {
         self.client.flush();
         for client in &mut self.extra_clients {
             client.flush();
@@ -145,14 +158,6 @@ impl Harness {
         self.display
             .dispatch_clients(&mut self.wire.state)
             .expect("dispatch the test client");
-        self.wire.drain_protocol();
-        self.display
-            .flush_clients()
-            .expect("flush to the test client");
-        self.client.read();
-        for client in &mut self.extra_clients {
-            client.read();
-        }
     }
 
     /// Attach an external process to the same renderer-free engine. Its socket
@@ -893,4 +898,140 @@ fn isolate_config() {
         // this `Once` before reading the environment.
         unsafe { std::env::set_var("XDG_CONFIG_HOME", &dir) };
     });
+}
+
+#[cfg(test)]
+mod delivery_tests {
+    use super::*;
+    #[test]
+    fn same_serial_delivery_cannot_resurrect_an_earlier_grant() {
+        use smithay::wayland::seat::WaylandFocus;
+        use world::comp::panels::*;
+        let mut h = Harness::new();
+        let _window = h.mapped_toplevel(64, 48);
+        let panel = h
+            .wire
+            .inner
+            .space
+            .state
+            .elements()
+            .next()
+            .unwrap()
+            .wl_surface()
+            .unwrap()
+            .into_owned();
+        let _second = h.mapped_toplevel(32, 24);
+        let other = h
+            .wire
+            .inner
+            .space
+            .state
+            .elements()
+            .find_map(|w| {
+                let s = w.wl_surface()?.into_owned();
+                (s != panel).then_some(s)
+            })
+            .unwrap();
+        for elsewhere in [Some(&other), None] {
+            let mut comp = world::comp::CompState::default();
+            let (id, _) = comp
+                .registry
+                .take_role(
+                    dispatcher::wire::trait_::surface_event::SurfaceHandle::wl(&panel),
+                    surfaces::SurfaceRole::Layer,
+                    None,
+                )
+                .unwrap();
+            comp.registry.set_mapped(id, true).unwrap();
+            {
+                let _grant = input::Scope::begin(&mut comp, input::Kind::Deliberate);
+                note_input(&mut comp, &panel, input::serial());
+            }
+            assert!(input_is_current(&panel, &comp, None));
+            let _event = input::Scope::begin(&mut comp, input::Kind::Revoke);
+            let serial = input::serial();
+            if let Some(other) = elsewhere {
+                note_delivery(&mut comp, other, serial);
+            } else {
+                note_protocol_input(&mut comp, serial);
+            }
+            let _nested = input::Scope::begin(&mut comp, input::Kind::Motion);
+            note_delivery(&mut comp, &panel, serial);
+            assert!(
+                !input_is_current(&panel, &comp, None),
+                "same-serial delivery resurrected earlier grant"
+            );
+        }
+    }
+
+    #[test]
+    fn collapsed_serial_grant_before_elsewhere_stays_revoked() {
+        collapsed_serial_grant_stays_revoked(true);
+    }
+
+    #[test]
+    fn collapsed_serial_grant_after_elsewhere_stays_revoked() {
+        collapsed_serial_grant_stays_revoked(false);
+    }
+
+    fn collapsed_serial_grant_stays_revoked(grant_first: bool) {
+        use smithay::wayland::seat::WaylandFocus;
+        use world::comp::panels::*;
+        let mut h = Harness::new();
+        let _window = h.mapped_toplevel(64, 48);
+        let panel = h
+            .wire
+            .inner
+            .space
+            .state
+            .elements()
+            .next()
+            .unwrap()
+            .wl_surface()
+            .unwrap()
+            .into_owned();
+        let _second = h.mapped_toplevel(32, 24);
+        let other = h
+            .wire
+            .inner
+            .space
+            .state
+            .elements()
+            .find_map(|w| {
+                let s = w.wl_surface()?.into_owned();
+                (s != panel).then_some(s)
+            })
+            .unwrap();
+        let mut comp = world::comp::CompState::default();
+        let (id, _) = comp
+            .registry
+            .take_role(
+                dispatcher::wire::trait_::surface_event::SurfaceHandle::wl(&panel),
+                surfaces::SurfaceRole::Layer,
+                None,
+            )
+            .unwrap();
+        comp.registry.set_mapped(id, true).unwrap();
+        {
+            let _event = input::Scope::begin(&mut comp, input::Kind::Deliberate);
+            let serial = input::serial();
+            if grant_first {
+                note_input(&mut comp, &panel, serial);
+                assert!(input_is_current(&panel, &comp, None));
+                note_delivery(&mut comp, &other, serial);
+            } else {
+                note_delivery(&mut comp, &other, serial);
+                note_input(&mut comp, &panel, serial);
+            }
+            assert!(!input_is_current(&panel, &comp, None));
+        }
+        {
+            let _motion = input::Scope::begin(&mut comp, input::Kind::Motion);
+            note_delivery(&mut comp, &panel, input::serial());
+            assert!(
+                !input_is_current(&panel, &comp, None),
+                "collapsed-serial grant resurrected after panel motion: grant_first={grant_first}"
+            );
+        }
+    }
 }

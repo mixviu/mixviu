@@ -369,6 +369,9 @@ impl Queue {
         };
         s.overflow |= overflow;
         for (key, change) in changes {
+            if crate::desktop_events::keeps_new(s.changes.get(&key), &change) {
+                continue;
+            }
             if s.changes.contains_key(&key)
                 || s.changes.len()
                     < if s.command == "uevent.received" {
@@ -806,6 +809,7 @@ impl Queue {
 
 pub(crate) fn event(command: &str, body: serde_json::Value) -> IncomingEvent {
     IncomingEvent {
+        caller: None,
         generation: 0,
         command: command.into(),
         headers: BTreeMap::new(),
@@ -1924,6 +1928,31 @@ mod tests {
         let body: serde_json::Value =
             serde_json::from_str(&q.next(None).await.unwrap().body).unwrap();
         assert_eq!(body["overflow"], false);
+    }
+
+    #[tokio::test]
+    async fn a_queued_new_object_stays_new_when_it_changes() {
+        let q = Queue::default();
+        with_source(&q, "audio:1", "audio.changed");
+        let sink = |kind: &str| {
+            let v = serde_json::json!({"facility": "sink", "kind": kind, "index": 5});
+            vec![("sink#5".to_owned(), v)]
+        };
+        for (batches, want) in [
+            (vec!["new", "change"], "new"),
+            (vec!["remove", "new", "change", "change"], "new"),
+            (vec!["new", "change", "remove"], "remove"),
+            (vec!["change"], "change"),
+        ] {
+            for kind in &batches {
+                q.source("audio:1", sink(kind), false);
+            }
+            let ev = q.next(None).await.unwrap();
+            let body: serde_json::Value = serde_json::from_str(&ev.body).unwrap();
+            let changes = body["changes"].as_array().unwrap();
+            assert_eq!(changes.len(), 1, "{batches:?}");
+            assert_eq!(changes[0]["kind"], want, "{batches:?}");
+        }
     }
 
     #[tokio::test]

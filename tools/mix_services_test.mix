@@ -17,7 +17,7 @@ if not $lifetime.ok then
   raise("BROKER_LIFETIME", "private broker parent-death regression failed: rc=" ..
     to_string($lifetime.exit_code) .. " signal=" .. to_string($lifetime.signal) .. "; stderr: " .. $lifetime.stderr)
 end
-$bundle = run_argv([$mix, "tests/mix_services_bundle_test.mix"], {timeout: 30, stdout: "inherit", stderr: "inherit"})
+$bundle = run_argv([$mix, "tests/mix_services_bundle_test.mix"], {timeout: 30, stdout: "inherit", stderr: "inherit", env: {MIX_TEST_MIX_EXE: $mix}})
 if not $bundle.ok then raise("BUNDLE", "installed template closure failed") end
 for $case in ["services/udev-forwarder/tests/layout.mix", "services/udev-forwarder/tests/install.mix"]
   $result = run_argv([$mix, $case], {timeout:120, stdout:"inherit", stderr:"inherit"})
@@ -84,6 +84,8 @@ for $case in [
   "engines/viud/tests/apps_last_used_bus_test.mix",
   "engines/viud/tests/apps_bus_test.mix",
   "engines/viud/tests/apps_open_test.mix",
+  "engines/viud/tests/mimeapps_migration_test.mix",
+  "engines/viud/tests/viewer_chooser_test.mix",
   "engines/viud/tests/editor_app_test.mix",
   "engines/viud/tests/scene_editor_fixtures_test.mix",
   "engines/viud/tests/scene_editor_test.mix",
@@ -97,9 +99,11 @@ for $case in [
   "share/scenes/panel/popup-test.mix",
   "share/scenes/launcher/applications-test.mix",
   "share/scenes/launcher/craft-actions-test.mix",
+  "share/scenes/launcher/precache-test.mix",
   "engines/viud/tests/scenes_ready_restart_test.mix",
   "engines/viud/tests/scenes_ready_late_test.mix",
   "engines/viud/tests/scenes_boot_upgrade_test.mix",
+  "engines/viud/tests/scenes_retired_test.mix",
   "engines/viud/tests/scenes_upgrade_retry_test.mix"
 ]
   $r = run_argv([$mix, $case], {timeout:120, stdout:"inherit", stderr:"inherit",

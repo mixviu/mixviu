@@ -110,6 +110,17 @@ The Dopus comparison extends the same dispatch with virtual `tree-table`,
 remain in the application controller. Native controls emit typed intents and
 expose current subwidget geometry for Bus input automation.
 
+A `property-grid` takes fields with string `label` and `value` keys. Values
+wrap by default using the ordinary label font. Set `properties.values` to
+`"body"` to use the collection body font, which also sizes Places rows. A
+field with `elide: "middle"` uses that font and shows the full value in a
+tooltip when shortened. An optional ready `properties.preview` is shown above
+the fields.
+
+A `dialog-form` with a text `field` can supply `field_selection: [start, end]`
+to select that range on the field's first focus for the form instance. Offsets
+are zero-based character positions, with an exclusive end.
+
 `dock` allocates application-declared edges and a final fill child. Resizable
 edges use `min_fraction` and `max_fraction` for both native dragging and intent
 admission. `split` owns a divider, bounded ratio and double-click reset. Numeric

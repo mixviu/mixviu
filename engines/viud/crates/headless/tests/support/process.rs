@@ -22,6 +22,30 @@ pub fn render_node() -> String {
     screencopy::file::testing::render_node()
 }
 
+#[allow(dead_code)] // Used by the capture, focus policy, and panel snapshot fixtures.
+pub fn skip_without_render_node(fixture: &str) -> bool {
+    if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
+        || std::env::var("MIX_TEST_REQUIRE_RECORD").as_deref() == Ok("1")
+        || std::env::var_os("MIX_TEST_VIUD_RENDER_NODE").is_some()
+    {
+        return false;
+    }
+    // Require actual device absence. An inaccessible node or a broken EGL
+    // setup must still fail in the fixture.
+    let absent = match fs::read_dir("/dev/dri") {
+        Ok(mut entries) => !entries.any(|entry| {
+            entry.map_or(true, |entry| {
+                entry.file_name().as_encoded_bytes().starts_with(b"renderD")
+            })
+        }),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    };
+    if absent {
+        eprintln!("::warning::Skipping {fixture}: no DRM render node under /dev/dri");
+    }
+    absent
+}
+
 #[allow(dead_code)] // Only recording tests need these optional host facilities.
 pub fn record_available() -> bool {
     let node = render_node();
@@ -48,6 +72,7 @@ pub struct Process {
     stop: mpsc::Sender<()>,
     watchdog: Option<thread::JoinHandle<()>>,
     watchdog_fired: Arc<AtomicBool>,
+    watchdog_deadline: Instant,
     started: Instant,
     oom_before: String,
 }
@@ -155,6 +180,7 @@ impl Process {
         let fired = self.watchdog_fired.clone();
         let (stop, stopped) = mpsc::channel();
         self.stop = stop;
+        self.watchdog_deadline = Instant::now() + duration;
         self.watchdog = Some(thread::spawn(move || {
             if stopped.recv_timeout(duration).is_err() {
                 fired.store(true, Ordering::SeqCst);
@@ -164,6 +190,11 @@ impl Process {
                 }
             }
         }));
+    }
+
+    #[allow(dead_code)] // Used by the panel capture fixtures.
+    pub fn before_watchdog(&self, timeout: Duration) -> Instant {
+        (Instant::now() + timeout).min(self.watchdog_deadline - Duration::from_secs(1))
     }
 }
 
@@ -283,22 +314,7 @@ fn spawn_options(options: Options<'_>) -> Process {
         !label.is_empty(),
         "headless process label must be non-empty"
     );
-    let binary = std::env::var_os("MIX_TEST_VIUD_EXE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::current_exe()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .join("viud")
-        });
-    assert!(
-        binary.is_file(),
-        "build viud with backend-headless before this test: {}",
-        binary.display()
-    );
+    let binary = crate::test_binaries::binary("viud", env!("CARGO_MANIFEST_DIR"));
     let root = std::env::temp_dir().join(format!("viud-headless-{}-{label}", std::process::id()));
     fs::create_dir(&root).unwrap();
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
@@ -372,22 +388,7 @@ fn spawn_options(options: Options<'_>) -> Process {
             command.env("MIX_INSTANCE", "headless-test");
         }
         let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
-        let viu = std::env::var_os(paths::env::test::TEST_VIU_EXE)
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                std::env::current_exe()
-                    .unwrap()
-                    .parent()
-                    .unwrap()
-                    .parent()
-                    .unwrap()
-                    .join("viu")
-            });
-        assert!(
-            viu.is_file(),
-            "build viu before the OSD tests: {}",
-            viu.display()
-        );
+        let viu = crate::test_binaries::binary("viu", env!("CARGO_MANIFEST_DIR"));
         command
             .env(
                 paths::env::test::TEST_VIUD_OSD_BUNDLE,
@@ -508,8 +509,12 @@ fn spawn_options(options: Options<'_>) -> Process {
     let (stop, stopped) = mpsc::channel();
     let watchdog_fired = Arc::new(AtomicBool::new(false));
     let fired = watchdog_fired.clone();
+    let watchdog_deadline = Instant::now() + Duration::from_secs(45);
     let watchdog = thread::spawn(move || {
-        if stopped.recv_timeout(Duration::from_secs(45)).is_err() {
+        if stopped
+            .recv_timeout(watchdog_deadline.saturating_duration_since(Instant::now()))
+            .is_err()
+        {
             fired.store(true, Ordering::SeqCst);
             dump_stacks(pid);
             // Break a stuck Wayland roundtrip too; never leave the child behind.
@@ -525,6 +530,7 @@ fn spawn_options(options: Options<'_>) -> Process {
         stop,
         watchdog: Some(watchdog),
         watchdog_fired,
+        watchdog_deadline,
         started,
         oom_before,
     }

@@ -1,0 +1,50 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Exercise the Viewer launcher against a files fixture on a private Bus.
+-- tools/mix_services_test.mix supplies the tree-built mix and noded.
+$pb=require("../../../tests/lib/private_bus.mix")
+$bins=require("../../../tests/lib/binaries.mix")
+$mix=$bins.binary("mix")
+$viewer=realpath(path_join(dirname(script_path()),"../../../apps/viewer/viewer.mix"))
+$tmp=trim(run_argv_must(["mktemp","-d","/tmp/viewer-client.XXXXXXXX"]))
+$bus=nil
+try
+  $bus=$pb.start({dir:$tmp.."/bus",name:"viewer-test"})
+  $fixture=$tmp.."/files.mix"
+  write_file($fixture,'
+on files.choose
+  write_file(env("VIEWER_TEST_DIR").."/request",json_encode($event.args))
+  reply({request:"test-chooser"})
+end
+on files.choose.result
+  if $event.args.request!="test-chooser" then reply(10,"wrong request");return end
+  $outcome=json_parse(read_file(env("VIEWER_TEST_DIR").."/outcome"))
+  reply({state:"done",outcome:$outcome})
+end
+on files.view
+  write_file(env("VIEWER_TEST_DIR").."/view",json_encode($event.args))
+  reply({accepted:true})
+end
+')
+  $env=merge($pb.client_env($bus),{VIEWER_TEST_DIR:$tmp})
+  spawn([$mix,"--serve",$fixture,"--name","files"],{env:$env,die_with_parent:true})
+  $ready=monotonic()+1
+  while not port_exists("files")
+    if monotonic()>=$ready then raise("TEST","files fixture did not register") end
+    sleep(0.02)
+  end
+  write_file($tmp.."/outcome",json_encode({response:1,reason:"cancelled"}))
+  $r=run_argv([$mix,$viewer],{env:$env,timeout:1})
+  if not $r.ok or $r.stderr!="" or $r.stdout!="" or exists($tmp.."/view") then raise("TEST","Cancel must exit 0 silently: "..json_encode($r)) end
+  $choose=json_parse(read_file($tmp.."/request"))
+  $filter={name:"Viewer images",patterns:["*.[pP][nN][gG]","*.[jJ][pP][gG]","*.[jJ][pP][eE][gG]","*.[wW][eE][bB][pP]","*.[gG][iI][fF]","*.[sS][vV][gG]","*.[aA][vV][iI][fF]"],mime_types:[]}
+  if $choose.mode!="open" or not deep_eq($choose.filters,[$filter]) then raise("TEST","bare start must request the supported image formats") end
+  write_file($tmp.."/outcome",json_encode({response:0,uris:["file:///tmp/a%20%2B.svg"]}))
+  $r=run_argv([$mix,$viewer,"--fullscreen"],{env:$env,timeout:1})
+  if not $r.ok then raise("TEST",json_encode($r)) end
+  $view=json_parse(read_file($tmp.."/view"))
+  if not deep_eq($view,{path:"/tmp/a +.svg",fullscreen:true}) then raise("TEST","forward chosen image and fullscreen option") end
+  print("viewer chooser: pass")
+finally
+  $pb.stop($bus)
+  remove_dir($tmp)
+end

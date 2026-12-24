@@ -93,6 +93,7 @@ pub struct State {
     pub pointer_buttons: u64,
     pub pointer_positions: Vec<(f64, f64)>,
     pub pointer_motions: u64,
+    pub pointer_axes: u64,
     pub keys: u64,
     pub key_codes: Vec<u32>,
     pub keyboard_enters: u64,
@@ -407,6 +408,19 @@ impl Pattern {
         WlSurface,
         wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
     ) {
+        self.layer_on(None, namespace, layer, colour)
+    }
+
+    pub fn layer_on(
+        &mut self,
+        surface: Option<WlSurface>,
+        namespace: &str,
+        layer: wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer,
+        colour: u32,
+    ) -> (
+        WlSurface,
+        wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+    ) {
         use wayland_protocols_wlr::layer_shell::v1::client::{
             zwlr_layer_shell_v1::ZwlrLayerShellV1, zwlr_layer_surface_v1::Anchor,
         };
@@ -418,12 +432,15 @@ impl Pattern {
             .unwrap()
             .0;
         let qh = self.queue.handle();
-        let shell: ZwlrLayerShellV1 = self.registry.bind(name, 1, &qh, ());
-        let surface = self.compositor.create_surface(&qh, ());
+        let shell: ZwlrLayerShellV1 = self.registry.bind(name, 4, &qh, ());
+        let surface = surface.unwrap_or_else(|| self.compositor.create_surface(&qh, ()));
         let role = shell.get_layer_surface(&surface, None, layer, namespace.into(), &qh, ());
         if namespace == "viu-panel-bottom" {
             role.set_anchor(Anchor::Bottom | Anchor::Left | Anchor::Right);
             role.set_size(0, 40);
+        } else if namespace == "viu-panel-left" {
+            role.set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left);
+            role.set_size(40, 0);
         } else {
             role.set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right);
             role.set_size(0, 0);
@@ -702,6 +719,11 @@ impl Pattern {
         }
     }
 
+    #[allow(dead_code)] // Used by the panel capture fixtures.
+    pub fn roundtrip(&mut self) {
+        self.queue.roundtrip(&mut self.state).unwrap();
+    }
+
     pub fn commit(&mut self, damage: bool) {
         if self.state.scale_probe && damage {
             let scale = self.state.scale120;
@@ -966,6 +988,14 @@ impl Pattern {
         &mut self,
         parent: &wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
     ) -> (WlSurface, XdgPopup) {
+        self.layer_popup_grabbed(parent, false)
+    }
+
+    pub fn layer_popup_grabbed(
+        &mut self,
+        parent: &wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+        grab: bool,
+    ) -> (WlSurface, XdgPopup) {
         let qh = self.queue.handle();
         let surface = self.compositor.create_surface(&qh, ());
         let positioner = self.shell.create_positioner(&qh, ());
@@ -977,6 +1007,10 @@ impl Pattern {
         let xdg = self.shell.get_xdg_surface(&surface, &qh, ());
         let popup = xdg.get_popup(None, &positioner, &qh, ());
         parent.get_popup(&popup);
+        if grab {
+            let (serial, seat) = self.state.last_press.clone().expect("pressed layer");
+            popup.grab(&seat, serial);
+        }
         self.state.popup_configured = false;
         surface.commit();
         while !self.state.popup_configured {
@@ -991,6 +1025,11 @@ impl Pattern {
     }
 
     pub fn lock_session(&mut self) -> ExtSessionLockV1 {
+        self.lock_session_before(Instant::now() + Duration::from_secs(5))
+    }
+
+    pub fn lock_session_before(&mut self, deadline: Instant) -> ExtSessionLockV1 {
+        self.state.locked = false;
         let (n, _, v) = self
             .state
             .globals
@@ -999,10 +1038,12 @@ impl Pattern {
             .unwrap();
         let manager: ExtSessionLockManagerV1 = self.registry.bind(*n, *v, &self.queue.handle(), ());
         let lock = manager.lock(&self.queue.handle(), ());
-        let deadline = Instant::now() + Duration::from_secs(5);
         while !self.state.locked {
+            assert!(
+                Instant::now() < deadline,
+                "waiting for ext_session_lock_v1.locked"
+            );
             self.pump();
-            assert!(Instant::now() < deadline, "session lock not accepted");
             thread::sleep(Duration::from_millis(5));
         }
         lock
@@ -1108,16 +1149,19 @@ impl Dispatch<XdgToplevel, ()> for State {
             states,
         } = event
         {
-            state.activated = states.chunks_exact(4).any(|bytes| {
-                u32::from_ne_bytes(bytes.try_into().unwrap())
-                    == xdg_toplevel::State::Activated as u32
-            });
+            state.activated =
+                states.as_chunks::<4>().0.iter().any(|bytes| {
+                    u32::from_ne_bytes(*bytes) == xdg_toplevel::State::Activated as u32
+                });
             state.log_scale(ScaleEvent::Configure(
                 width,
                 height,
                 states
-                    .chunks_exact(4)
-                    .map(|b| u32::from_ne_bytes(b.try_into().unwrap()))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(u32::from_ne_bytes)
                     .collect(),
             ));
             if state.scale_probe {
@@ -1422,6 +1466,9 @@ impl Dispatch<WlPointer, WlSeat> for State {
                 state.pointer_positions.push((*surface_x, *surface_y));
             }
             _ => {}
+        }
+        if matches!(event, wl_pointer::Event::Axis { .. }) {
+            state.pointer_axes += 1;
         }
         if matches!(event, wl_pointer::Event::Motion { .. }) {
             state.pointer_motions += 1;

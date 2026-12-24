@@ -1,0 +1,20 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Copyright 2026 Mark Constable
+-- Adapted from the MixViu maintainers' brief lint CLI.
+-- Usage: mix tools/brief_lint.mix BRIEF
+
+$args = args()
+if len($args) != 1 or not is_file($args[0]) then
+  eprint("usage: mix tools/brief_lint.mix BRIEF (an existing file)")
+  exit(64)
+end
+$brief = $args[0]
+$result = require("brief_lint_lib.mix").inspect(read_file($brief))
+if $result.error != nil then
+  eprint("brief_lint: " .. $brief .. ": " .. $result.error)
+  exit(1)
+end
+if $result.override != nil then
+  eprint("brief_lint: " .. $brief .. ": Override: " .. $result.override)
+end
+print($result.kind)

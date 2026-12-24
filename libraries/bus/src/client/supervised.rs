@@ -37,12 +37,13 @@ use super::connection::{Connection, ConnectionOptions};
 use super::contextual::{self, BoundedDeliveryReceiver, BoundedDeliverySender};
 use super::error::{ClientError, RegistrationRejected, SupervisedError};
 use crate::BusMessage;
+use crate::native_session::{Caller, CallerContext};
 
 /// One supervised delivery. Context is captured only on the verified transport
 /// that received this command; it is never reconstructed from public headers.
 pub struct SupervisedDelivery {
     command: IncomingCommand,
-    principal: Option<crate::native_session::BrokerPrincipal>,
+    caller: CallerContext,
     protected_recipient: bool,
 }
 
@@ -50,7 +51,7 @@ impl SupervisedDelivery {
     pub fn legacy(command: IncomingCommand) -> Self {
         Self {
             command,
-            principal: None,
+            caller: CallerContext::Anonymous,
             protected_recipient: false,
         }
     }
@@ -58,7 +59,32 @@ impl SupervisedDelivery {
         &self.command
     }
     pub fn principal(&self) -> Option<&crate::native_session::BrokerPrincipal> {
-        self.principal.as_ref()
+        match self.caller() {
+            Caller::Local(principal) => Some(principal),
+            _ => None,
+        }
+    }
+    pub fn caller(&self) -> Caller<'_> {
+        self.caller.caller()
+    }
+    /// Diagnostic metadata for hosted scripts. Native authority stays in caller().
+    pub fn caller_metadata(&self) -> Option<serde_json::Value> {
+        use crate::native_session::AgentMarker;
+        use serde_json::json;
+        match self.caller() {
+            Caller::Local(p) => Some(json!({
+                "version": 1, "assurance": p.assurance, "node": p.owner_node,
+                "service": self.command().header("broker_service"),
+            })),
+            Caller::Remote(p) => Some(json!({
+                "version": p.version, "assurance": p.assurance, "node": p.node,
+                "account": p.account.name, "service": p.service, "kind": p.kind, "allow": p.allow,
+                "agent": (p.agent == AgentMarker::Agent).then(|| json!({"bound": false})),
+                "session": p.session.as_ref().map(|session| json!({"role":session.role})),
+                "link": {"epoch": p.link.epoch, "transport": p.link.transport},
+            })),
+            Caller::Anonymous => None,
+        }
     }
     pub fn protected_recipient(&self) -> bool {
         self.protected_recipient
@@ -313,7 +339,7 @@ impl SupervisedConnectOptions {
 /// calls through the state-gated methods; the supervisor task reconnects,
 /// re-registers and replays the [`SubscriptionRegistry`] underneath.
 pub struct SupervisedClient {
-    command_names: Arc<std::sync::Mutex<Option<Vec<String>>>>,
+    command_manifest: Arc<std::sync::Mutex<Option<Vec<crate::CommandManifestEntry>>>>,
     deliveries_rx: std::sync::Mutex<Option<mpsc::UnboundedReceiver<SupervisedDelivery>>>,
     bounded_deliveries_rx: std::sync::Mutex<Option<BoundedDeliveryReceiver>>,
     /// The live connection. Swapped by the supervisor on reconnect under a
@@ -341,12 +367,28 @@ pub struct SupervisedClient {
 
 impl SupervisedClient {
     /// Publish command names alongside HELP, retaining them on reconnect.
-    pub async fn set_command_names(&self, names: Vec<String>) {
+    pub async fn set_command_names(&self, mut names: Vec<String>) {
+        names.sort();
+        names.dedup();
+        self.set_command_manifest(
+            names
+                .into_iter()
+                .map(crate::CommandManifestEntry::Name)
+                .collect(),
+        )
+        .await;
+    }
+
+    /// Retain authored permissions across supervisor reconnects.
+    pub async fn set_command_manifest(&self, entries: Vec<crate::CommandManifestEntry>) {
         let live = self.inner.read().await;
-        let mut retained = self.command_names.lock().expect("commands lock poisoned");
-        *retained = Some(names.clone());
+        let mut retained = self
+            .command_manifest
+            .lock()
+            .expect("commands lock poisoned");
+        *retained = Some(entries.clone());
         if let Some(connection) = live.as_ref() {
-            connection.set_command_names(names);
+            connection.set_command_manifest(entries);
         }
     }
     /// Start building a supervised connection with explicit options.
@@ -454,8 +496,14 @@ impl SupervisedClient {
         let established = connection.is_some();
         // Retained names must flow through options or set_command_names; launch
         // is private and its pre-established Connection is built from these options.
-        let command_names = Arc::new(std::sync::Mutex::new(
-            connection_options.command_names.clone(),
+        let command_manifest = Arc::new(std::sync::Mutex::new(
+            connection_options.command_names.as_ref().map(|names| {
+                names
+                    .iter()
+                    .cloned()
+                    .map(crate::CommandManifestEntry::Name)
+                    .collect()
+            }),
         ));
         let (state_tx, _) = watch::channel(if established {
             ConnState::Connected
@@ -509,7 +557,7 @@ impl SupervisedClient {
         let subscription_transaction = Arc::new(TokioMutex::new(()));
 
         let supervisor = tokio::spawn(supervisor_loop(SupervisorCtx {
-            command_names: command_names.clone(),
+            command_manifest: command_manifest.clone(),
             inner: inner.clone(),
             state_tx: state_tx.clone(),
             state_publish: state_publish.clone(),
@@ -527,7 +575,7 @@ impl SupervisedClient {
         }));
 
         SupervisedClient {
-            command_names,
+            command_manifest,
             deliveries_rx: std::sync::Mutex::new(contextual_unbounded.then_some(delivery_rx)),
             bounded_deliveries_rx: std::sync::Mutex::new(bounded_delivery_rx),
             inner,
@@ -710,6 +758,14 @@ impl SupervisedClient {
         rc: u8,
         body: &str,
     ) -> Result<(), SupervisedError> {
+        if incoming
+            .headers
+            .get("type")
+            .is_some_and(|kind| kind == "event")
+            || incoming.id.as_deref().is_none_or(str::is_empty)
+        {
+            return Ok(());
+        }
         self.respond_parts(
             incoming.generation,
             &incoming.from,
@@ -1026,7 +1082,7 @@ impl SupervisorOutgoing {
     fn forward_contextual(
         &self,
         event: BoundedIncomingEvent,
-        principal: Option<crate::native_session::BrokerPrincipal>,
+        caller: CallerContext,
         protected_recipient: bool,
     ) -> ForwardOutcome {
         let Self::ContextualBounded(sender) = self else {
@@ -1040,7 +1096,7 @@ impl SupervisorOutgoing {
             BoundedIncomingEvent::Command(command) => {
                 let delivery = SupervisedDelivery {
                     command,
-                    principal,
+                    caller,
                     protected_recipient,
                 };
                 match sender.try_send(delivery) {
@@ -1071,7 +1127,7 @@ enum ForwardOutcome {
 
 /// Everything the detached supervisor task owns.
 struct SupervisorCtx {
-    command_names: Arc<std::sync::Mutex<Option<Vec<String>>>>,
+    command_manifest: Arc<std::sync::Mutex<Option<Vec<crate::CommandManifestEntry>>>>,
     inner: Arc<RwLock<Option<Arc<Connection>>>>,
     state_tx: watch::Sender<ConnState>,
     state_publish: Arc<std::sync::Mutex<()>>,
@@ -1224,21 +1280,21 @@ async fn supervisor_run(ctx: &mut SupervisorCtx, mut current_rx: Option<Connecti
                 }
                 maybe = receiver.recv() => {
                     match maybe {
-                        Some((mut command, principal, protected_recipient, refuse)) => {
+                        Some((mut command, caller, protected_recipient, refuse)) => {
                             if let BoundedIncomingEvent::Command(incoming) = &mut command {
                                 incoming.generation = ctx.connection_generation.load(Ordering::SeqCst);
                             }
                             let refuse_rpc = ctx.connection_options.refuse_overflowed_requests;
                             if let SupervisorOutgoing::Contextual(sender) = &ctx.out_tx {
                                 let BoundedIncomingEvent::Command(command) = command else { unreachable!("contextual lane is unbounded") };
-                                if sender.send(SupervisedDelivery { command, principal, protected_recipient }).is_err() { return; }
+                                if sender.send(SupervisedDelivery { command, caller, protected_recipient }).is_err() { return; }
                                 continue;
                             }
                             let outcome = if refuse {
                                 let BoundedIncomingEvent::Command(command) = command else { unreachable!() };
                                 ForwardOutcome::Refused(command)
                             } else if matches!(&ctx.out_tx, SupervisorOutgoing::ContextualBounded(_)) {
-                                ctx.out_tx.forward_contextual(command, principal, protected_recipient)
+                                ctx.out_tx.forward_contextual(command, caller, protected_recipient)
                             } else {
                                 ctx.out_tx.forward(command, refuse_rpc)
                             };
@@ -1318,18 +1374,12 @@ async fn supervisor_run(ctx: &mut SupervisorCtx, mut current_rx: Option<Connecti
                 return;
             }
 
-            let mut reconnect_options = ctx.connection_options.clone();
-            reconnect_options.command_names = ctx
-                .command_names
-                .lock()
-                .expect("commands lock poisoned")
-                .clone();
             let connected = tokio::select! {
                 biased;
                 _ = ctx.out_tx.closed() => return,
                 _ = ctx.shutdown_rx.changed() => return,
                 result = Connection::connect_with_options(
-                    &ctx.service_name, &ctx.noded_url, &reconnect_options,
+                    &ctx.service_name, &ctx.noded_url, &ctx.connection_options,
                 ) => result,
             };
             match connected {
@@ -1407,13 +1457,13 @@ async fn supervisor_run(ctx: &mut SupervisorCtx, mut current_rx: Option<Connecti
                     }
                     let connection = Arc::new(connection);
                     let mut live = ctx.inner.write().await;
-                    if let Some(names) = ctx
-                        .command_names
+                    if let Some(entries) = ctx
+                        .command_manifest
                         .lock()
                         .expect("commands lock poisoned")
                         .clone()
                     {
-                        connection.set_command_names(names);
+                        connection.set_command_manifest(entries);
                     }
                     let published = {
                         // Close publishes its terminal state under this same

@@ -233,6 +233,13 @@ The contract:
   `mix --serve SCRIPT --version` is the cold provenance route for an
   opted-out script: it only reads the file, whether or not the script is a
   citizen, and never starts it.
+- **`--help` and `-h` after the script go to the script**, wherever they stand;
+  `mix --help` is Mix's own. `mix script.mix --help` warns when the script does
+  not seem to handle the flag, because it then runs as normal. Mix takes the
+  string `"--help"` in the code, or a call of `getopt` and a map key `help`, as
+  a sign that it does (for `-h`: the string `"-h"`, or a pair `short: "h"`). It
+  reads only the script itself, so for help in a file the script loads the
+  warning can be wrong.
 - **`mix --serve script.mix --version`** answers the same way and exits before
   any broker connect. **`mix - --version`** reads the script from stdin and
   names it `-`, with no `modified` field:
@@ -283,7 +290,7 @@ the line:
 
 1. **Starts with `$`** → Mix code (e.g. `$x = 1`), with a shell-chain fallback.
 2. **A Mix statement-keyword head** (`print`, `if`, `for`, `send`, `function`, `try`, …) → Mix, also with the shell-chain fallback. `true` / `false` / `nil` are deliberately **not** keyword heads (since 0.21.0): a bare `true` or `false` line routes to `/usr/bin/{true,false}` so `false` exits **1** like every shell, and `nil` (no external binary) falls through to the Mix parse. Inside Mix source the lexer still owns all three literals (`$x = true`).
-3. **A shell builtin head** (`cd`, `pushd`, `popd`, `history`, `exit`, `which`, `type`, `jobs`, `mix`, …) → external path.
+3. **A shell builtin head** (`cd`, `pushd`, `popd`, `history`, `exit`, `exec`, `which`, `type`, `jobs`, `mix`, …) → shell dispatch.
 4. **A tight-hyphenated command-shaped head** (`mix-comp`, `systemd-nspawn`) → external command before Mix can parse it as subtraction, whether or not it is on `PATH`. The rule is statement-head-only and requires an ASCII letter/`_` start with only ASCII letters/digits/`_`/`-`; spaced `a - b`, sigil/numeric subtraction, and expression-position `print(a-b)` stay Mix. Scope does not affect the decision: bare `a` is the string `"a"`, not `$a`, so `a-b` remains a command when `$a` is live.
 5. **First word found on `PATH` or is a path** (`./x`, `/bin/ls`) → external command (design principle: shell-first). Routing is head-first — `&&` / `||` / `;` never force the shell path by themselves: a Mix-keyword head with a chain stays Mix (Mix has native statement chaining), an external head parses the chain on the shell path.
 6. **Otherwise** → parse as Mix (function call, expression). If that fails definitively, a genuinely command-like head (`gti status`) reports the familiar "command not found" and exits 127; a Mix-shaped head — a lexer failure (`0755`), an operator, a glued call/index opener (`print(…`) — surfaces the **real lex/parse error** and exits 1. An unknown command-like semicolon list (`zqxfoo; zqxbar`) stays on the shell path even though each bare word could parse as a discarded Mix string; this preserves the pre-0.31 shell result instead of silently succeeding. A known preserved wart is that a non-keyword alphabetic head such as `not $x; print(1)` is also shell-routed and exits 127; use a Mix keyword, sigil, or parenthesized call to make the intent explicit.

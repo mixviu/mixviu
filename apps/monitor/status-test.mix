@@ -24,7 +24,7 @@ end
 fn select_case()
 '
   write_file($tmp.."/select.mix",$prefix..$handler.."\nend\nselect_case()\n")
-  print(run_argv_must(["/opt/mix/bin/mix",$tmp.."/select.mix"],{timeout:4}))
+  print(run_argv_must([env("MIX_TEST_MIX_EXE", realpath("/proc/self/exe")),$tmp.."/select.mix"],{timeout:4}))
 finally
   run_argv_must(["rm","-r",$tmp])
 end

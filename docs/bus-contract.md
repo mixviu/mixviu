@@ -57,6 +57,9 @@ and returns `{actions: [row, ...]}`, one row per command:
 | `checked` | boolean or null | Toggle state, for toggles only |
 | `class` | string | `intent`, `query`, `input` or `system` (below) |
 | `schema` | JSON Schema or null | The `params` it accepts; null when it takes none or has no published schema |
+| `args` | object | Argument names mapped to type and meaning. A trailing `?` marks an optional name and is omitted when calling. |
+| `command` | string | Direct Bus command accepting the listed arguments as its body. When absent, call `<app>.execute` with the row's `id`. |
+| `args_path` | list of strings | Where to put the arguments in the request body when it differs from the default. The default is `["params"]` for execute and the body itself for a direct command. |
 
 Callers must ignore fields they don't know, and applications may add
 metadata. A disabled command gives its `reason`, so an agent can tell the

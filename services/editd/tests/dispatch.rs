@@ -1310,7 +1310,7 @@ async fn replaced_parent_directory_rearms_through_dispatch() {
     std::fs::rename(&fresh, &dir).unwrap();
     h.event(|e| e["event"] == "disk" && e["disk"] == "clean")
         .await;
-    std::fs::write(&f, "later\n").unwrap();
+    h.write_atomic(&f, "later\n");
     h.event(|e| e["event"] == "edit" && e["kind"] == "reload" && e["buffer"] == b.as_str())
         .await;
     assert_eq!(h.text(&b).await, "later\n");

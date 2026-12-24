@@ -448,12 +448,19 @@ fn header_projection(
 fn body_structure(
     message: &mail_parser::Message<'_>,
     index: u32,
+    depth: usize,
     path: String,
     item: ItemId,
     hash: &BlobHash,
     parts: &std::collections::HashMap<&str, &crate::attachments::Part>,
-) -> serde_json::Value {
+) -> Result<serde_json::Value, crate::attachments::Error> {
     use mail_parser::{MimeHeaders, PartType};
+    // The inspection walker can skip descendants of an undecodable attachment.
+    if depth > crate::attachments::MAX_DEPTH {
+        return Err(crate::attachments::Error::TooLarge(
+            crate::attachments::MIME_STRUCTURE_LIMIT,
+        ));
+    }
     let part = &message.parts[index as usize];
     let ct = part.content_type();
     let multipart = matches!(part.body, PartType::Multipart(_));
@@ -502,13 +509,14 @@ fn body_structure(
                     body_structure(
                         message,
                         *child,
+                        depth + 1,
                         format!("{path}.{}", n + 1),
                         item,
                         hash,
                         parts,
                     )
                 })
-                .collect::<Vec<_>>(),
+                .collect::<Result<Vec<_>, _>>()?,
         ),
         _ => None,
     };
@@ -541,8 +549,10 @@ fn body_structure(
     if inspected.is_some_and(|p| p.undecodable) {
         value["undecodable"] = serde_json::json!(true);
     }
-    value
+    Ok(value)
 }
+
+pub(super) const MIME_LIMITS_MEMBER: &str = "maildMimeLimits";
 
 /// Email/get — returns email metadata and optionally body values.
 pub async fn get(
@@ -808,6 +818,7 @@ pub async fn get(
             })
         });
     let mut list = Vec::with_capacity(records.len());
+    let mut mime_limits = serde_json::Map::new();
     let threads = if properties
         .as_ref()
         .is_none_or(|p| p.iter().any(|p| p == "threadId"))
@@ -829,17 +840,19 @@ pub async fn get(
             let requested_headers = header_properties.clone();
             let result = tokio::task::spawn_blocking(move || {
                 let data = crate::attachments::read_message(&ms, &hash)?;
-                crate::attachments::inspect_projected(
+                let result = crate::attachments::inspect_projected(
                     &data,
                     None,
                     fetch_text || fetch_html,
                     |message, inspection| {
-                        let (mut projection, bytes) = project_headers(
+                        let Some((mut projection, bytes)) = project_headers(
                             message,
                             &requested_headers,
                             remaining_header_bytes,
                             || header_projection(&data, message, include_headers, include_preview),
-                        )?;
+                        ) else {
+                            return Ok(None);
+                        };
                         if include_structure {
                             let parts = inspection
                                 .parts
@@ -847,11 +860,52 @@ pub async fn get(
                                 .map(|p| (p.path.as_str(), p))
                                 .collect();
                             projection["bodyStructure"] =
-                                body_structure(message, 0, "1".into(), item, &hash, &parts);
+                                body_structure(message, 0, 1, "1".into(), item, &hash, &parts)?;
                         }
-                        Some((projection, bytes))
+                        Ok(Some((projection, bytes)))
                     },
                 )
+                .and_then(|(mime, projection)| {
+                    projection.map(|headers| (Some(mime), headers, None))
+                });
+                match result {
+                    Err(crate::attachments::Error::TooLarge(
+                        reason @ (crate::attachments::MIME_STRUCTURE_LIMIT
+                        | crate::attachments::MIME_PREFLIGHT_STRUCTURE_LIMIT
+                        | crate::attachments::MIME_PARSER_LIMIT),
+                    )) => {
+                        let message = mail_parser::MessageParser::default()
+                            .parse_headers(&data)
+                            .ok_or_else(|| {
+                                crate::attachments::Error::Unreadable("cannot parse headers".into())
+                            })?;
+                        let projection = project_headers(
+                            &message,
+                            &requested_headers,
+                            remaining_header_bytes,
+                            || {
+                                let mut projection =
+                                    header_projection(&data, &message, include_headers, false);
+                                projection["subject"] = serde_json::json!(message.subject());
+                                projection["messageId"] =
+                                    serde_json::json!(message.message_id().map(|id| [id]));
+                                projection["inReplyTo"] =
+                                    serde_json::json!(crate::attachments::projected_message_ids(
+                                        message.in_reply_to(),
+                                        "In-Reply-To"
+                                    ));
+                                projection["references"] =
+                                    serde_json::json!(crate::attachments::projected_message_ids(
+                                        message.references(),
+                                        "References"
+                                    ));
+                                projection
+                            },
+                        );
+                        Ok((None, projection, Some(reason)))
+                    }
+                    other => other,
+                }
             })
             .await
             .unwrap_or_else(|e| {
@@ -860,11 +914,11 @@ pub async fn get(
                 )))
             });
             match result {
-                Ok((mime, Some((headers, bytes)))) => {
+                Ok((mime, Some((headers, bytes)), limit)) => {
                     remaining_header_bytes -= bytes;
-                    Some(Ok((mime, headers)))
+                    Some(Ok((mime, headers, limit)))
                 }
-                Ok((_, None)) => {
+                Ok((_, None, _)) => {
                     return Err(JmapMethodError {
                         error_type: "requestTooLarge".into(),
                         description: Some(format!(
@@ -891,13 +945,47 @@ pub async fn get(
         }
         if let Some(result) = inspection {
             match result {
-                Ok((mime, headers)) => {
+                Ok((mime, headers, limit)) => {
                     val.as_object_mut()
                         .expect("Email object")
                         .extend(headers.as_object().expect("header object").clone());
-                    val["inReplyTo"] = serde_json::json!(mime.in_reply_to);
-                    val["references"] = serde_json::json!(mime.references);
-                    add_body_parts(&mut val, &record, mime, fetch_text, fetch_html);
+                    if let Some(mime) = mime {
+                        val["inReplyTo"] = serde_json::json!(mime.in_reply_to);
+                        val["references"] = serde_json::json!(mime.references);
+                        add_body_parts(&mut val, &record, mime, fetch_text, fetch_html);
+                    }
+                    if let Some(reason) = limit {
+                        // Keep the base row's empty preview and false attachment flag.
+                        val["bodyValues"] = serde_json::json!({});
+                        val["textBody"] = serde_json::json!([]);
+                        val["htmlBody"] = serde_json::json!([]);
+                        val["attachments"] = serde_json::json!([]);
+                        if include_structure {
+                            // Represent the original as one opaque downloadable message.
+                            val["bodyStructure"] = serde_json::json!({
+                                "partId": "1",
+                                "blobId": val["blobId"],
+                                "size": record.size_bytes,
+                                "type": "message/rfc822",
+                                "headers": [],
+                                "name": null,
+                                "charset": null,
+                                "disposition": null,
+                                "cid": null,
+                                "language": null,
+                                "location": null,
+                                "subParts": null,
+                            });
+                        }
+                        mime_limits.insert(
+                            record.id.0.to_string(),
+                            serde_json::json!({
+                                "type": "mimeLimit",
+                                "description": format!("{reason}. Use blobId with the JMAP session downloadUrl to download the raw message."),
+                                "blobId": val["blobId"],
+                            }),
+                        );
+                    }
                 }
                 Err(e) => {
                     // Preserve the row and envelope when bounded inspection fails.
@@ -912,12 +1000,15 @@ pub async fn get(
         list.push(apply_email_properties(val, properties.as_deref()));
     }
 
-    let resp = serde_json::json!({
+    let mut resp = serde_json::json!({
         "accountId": acct,
         "state": state,
         "list": list,
         "notFound": not_found,
     });
+    if !mime_limits.is_empty() {
+        resp[MIME_LIMITS_MEMBER] = serde_json::Value::Object(mime_limits);
+    }
 
     Ok(resp)
 }
@@ -2799,8 +2890,6 @@ async fn create_from_blob(
     entry: &serde_json::Value,
     reject_duplicate: bool,
 ) -> Result<ItemId> {
-    use mail_parser::MessageParser;
-
     let blob_id_str = entry.get("blobId").and_then(|v| v.as_str());
     if entry.get("blobId").is_some() {
         known_properties(
@@ -2899,11 +2988,9 @@ async fn create_from_blob(
             };
             crate::attachments::structure_preflight(&blob_data)
                 .map_err(|e| invalid_content(e.to_string()))?;
-            let parser = MessageParser::default();
-            let message =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parser.parse(&blob_data)))
-                    .map_err(|_| invalid_content("MIME parser rejected the message".into()))?
-                    .ok_or_else(|| invalid_content("Failed to parse MIME message".into()))?;
+            let message = std::panic::catch_unwind(|| crate::attachments::parse_mime(&blob_data))
+                .map_err(|_| invalid_content("MIME parser rejected the message".into()))?
+                .map_err(|error| invalid_content(error.to_string()))?;
             let envelope = build_envelope(&message);
             let in_reply_to = extract_in_reply_to(&message);
 

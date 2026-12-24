@@ -318,7 +318,7 @@ async fn mutual_proof_orders_listener_challenge_client_proof_then_reverse_answer
             Some(&issued.id),
         )
         .await;
-        let Some(super::AdmitOutcome::Admit(node, identity)) = outcome else {
+        let Some(super::AdmitOutcome::Admit(node, identity, _)) = outcome else {
             panic!("client proof must precede reverse challenge");
         };
         assert_eq!(node, "alpha");
@@ -437,15 +437,7 @@ async fn unauthenticated_dialled_frame_cannot_supply_connection_stamp() {
             .unwrap();
         let _ = stopped.await;
     });
-    let receiver = tokio::spawn(super::mesh_incoming_loop(
-        incoming,
-        state.mesh.clone(),
-        state.authority.clone(),
-        state.registry.clone(),
-        state.observe.clone(),
-        "alpha".into(),
-        AdmissionMode::Observe,
-    ));
+    let receiver = tokio::spawn(super::mesh_incoming_loop(incoming, state.clone()));
     state.mesh.send(peer, BusMessage::empty()).await.unwrap();
     let wire = tokio::time::timeout(Duration::from_secs(2), received.recv())
         .await

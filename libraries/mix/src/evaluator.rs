@@ -169,6 +169,26 @@ fn value_matches_shape(v: &Value, shape: &crate::builtin_info::TypeShape) -> boo
     }
 }
 
+/// A `${name}` that neither the scope nor the environment has. A name of
+/// digits only is a script argument, or else a group reference meant for
+/// `re_replace`, which the string has taken for itself: the message names
+/// both, because only the author knows which was meant.
+fn undefined_in_interpolation(name: &str) -> MixError {
+    let number = if !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()) {
+        "; a number names a script argument; for a regex group, put the whole replacement in \
+         single quotes"
+    } else {
+        ""
+    };
+    MixError::RuntimeError {
+        span: None,
+        msg: format!(
+            "undefined variable '${name}' in interpolation \
+             (use ${{{name} ?? default}} for a fallback){number}"
+        ),
+    }
+}
+
 pub(crate) fn split_interp_coalesce(spec: &str) -> (&str, Option<(InterpCoalesce, &str)>) {
     let bytes = spec.as_bytes();
     let mut i = 0;
@@ -308,6 +328,9 @@ pub(crate) fn incoming_event_to_mix_value(event: &IncomingEvent) -> Value {
     event_map.insert("command".to_string(), Value::String(event.command.clone()));
     event_map.insert("headers".to_string(), Value::map(headers_map));
     event_map.insert("body".to_string(), Value::String(event.body.clone()));
+    if let Some(caller) = &event.caller {
+        event_map.insert("caller".into(), caller.clone());
+    }
     let mut args = parse_event_args(&event.body);
     if event.headers.get("native-uevent").is_some_and(|v| v == "1")
         && let Value::Map(m) = &mut args
@@ -410,6 +433,14 @@ fn json_quote(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+fn value_method_hint(example: Option<&str>) -> String {
+    let form = match example {
+        Some(example) => format!("use the function form, for example `{example}`"),
+        None => "use a function call with the value as an argument".to_string(),
+    };
+    format!(" — Mix has no type-specific methods; {form} (see: mix man from-bash)")
 }
 
 /// In-place `container[idx] = val`. Returns `Some(error_message)` to
@@ -1057,12 +1088,16 @@ fn push_through_path(
 /// lifted one layer up.
 #[derive(Debug, Clone)]
 pub struct IncomingEvent {
+    /// Caller metadata derived by the host from its verified broker delivery.
+    pub caller: Option<Value>,
     /// Local transport generation, captured on delivery; never a wire header.
     pub generation: u64,
     pub command: String,
     pub headers: BTreeMap<String, String>,
     pub body: String,
 }
+
+const TOPIC_FALLBACK: &str = "topic.*";
 
 /// SPEC 18 Phase 2 WS3-C.7c — opaque per-citizen invocation id.
 ///
@@ -1766,6 +1801,7 @@ pub(crate) struct HandlerEntry {
     /// runtime as the command's HELP `description`. With multiple handlers on
     /// one command, the first documented one wins.
     doc: Option<String>,
+    kind: Option<crate::ast::HandlerKind>,
     /// Captured at parse time from `StmtKind::On { is_async, .. }`.
     /// `true` means the source declared `on <cmd> async` (Class C);
     /// `false` is a plain `on <cmd>` (Class S).
@@ -2329,7 +2365,10 @@ pub trait BusHandler {
 /// split — the same shape as [`BusHandler`].
 pub trait ServeRuntime {
     /// Publish the declared handler set when a serve generation enters its pump.
-    fn publish_commands<'a>(&'a self, _handlers: &'a [String]) -> BusFuture<'a, ()> {
+    fn publish_commands<'a>(
+        &'a self,
+        _handlers: &'a [(String, Option<crate::ast::HandlerKind>)],
+    ) -> BusFuture<'a, ()> {
         Box::pin(async {})
     }
     /// If `command` is a runtime-reserved command, service it and return
@@ -5491,6 +5530,7 @@ pub(crate) struct EvaluatorGlobals {
     /// citizen-scoped LocalSet and runs its entries sequentially with
     /// C.7e's release/reacquire yield discipline.
     handlers: HashMap<String, Vec<HandlerEntry>>,
+    handlers_published: bool,
     /// SPEC 18 Phase 2 WS3-C.6b — dispatch admission scheduler. Sole
     /// reentrancy gate as of C.6b. As of C.7d/C.7g B1 the only call
     /// shapes are `acquire_writer_dispatch()` (Class S inline path,
@@ -5572,6 +5612,7 @@ impl EvaluatorGlobals {
             trace: false,
             stats: None,
             handlers: HashMap::new(),
+            handlers_published: false,
             scheduler: Rc::new(DispatchScheduler::new()),
             reply_registry: Rc::new(InvocationReplyRegistry::new()),
             task_registry: Rc::new(ClassCTaskRegistry::new()),
@@ -6345,6 +6386,7 @@ impl Evaluator {
         }
         g.lifecycle_commit_queued = true;
         g.pending_local.push_back(IncomingEvent {
+            caller: None,
             generation: 0,
             command: "lifecycle.commit".to_string(),
             headers: std::collections::BTreeMap::new(),
@@ -6888,13 +6930,23 @@ impl Evaluator {
         // at once (UNKNOWN_COMMAND) rather than dropped: dropping it left
         // the caller waiting out its whole timeout and then blaming the
         // mesh for a mistyped command. Topic deliveries stay silent.
-        let entries: Vec<HandlerEntry> = self
-            .globals
-            .borrow()
-            .handlers
-            .get(&event.command)
-            .cloned()
-            .unwrap_or_default();
+        let entries: Vec<HandlerEntry> = {
+            let globals = self.globals.borrow();
+            let handlers = &globals.handlers;
+            let is_topic = event.headers.contains_key("topic")
+                && event.headers.contains_key("topic_seq")
+                && !event.headers.contains_key("id")
+                && matches!(
+                    event.headers.get("type").map(String::as_str),
+                    None | Some("event")
+                );
+            handlers
+                .get(&event.command)
+                .filter(|_| event.command != TOPIC_FALLBACK)
+                .or_else(|| is_topic.then(|| handlers.get(TOPIC_FALLBACK)).flatten())
+                .cloned()
+                .unwrap_or_default()
+        };
         if entries.is_empty() {
             self.refuse_unknown_command(&event).await;
             return Ok(());
@@ -7066,13 +7118,23 @@ impl Evaluator {
     pub async fn run_event_pump(&mut self) -> MixResult<()> {
         let runtime = self.globals.borrow().serve_runtime.clone();
         if let Some(runtime) = runtime {
-            let handlers = self
-                .globals
-                .borrow()
-                .handlers
-                .keys()
-                .cloned()
-                .collect::<Vec<_>>();
+            let handlers = {
+                let mut globals = self.globals.borrow_mut();
+                globals.handlers_published = true;
+                globals
+                    .handlers
+                    .iter()
+                    .filter(|(name, _)| name.as_str() != TOPIC_FALLBACK)
+                    .map(|(name, entries)| {
+                        // A command is free only if every handler explicitly
+                        // declares it a query.
+                        let kind = entries[0]
+                            .kind
+                            .filter(|kind| entries.iter().all(|entry| entry.kind == Some(*kind)));
+                        (name.clone(), kind)
+                    })
+                    .collect::<Vec<_>>()
+            };
             runtime.publish_commands(&handlers).await;
         }
         let _native_consumer = self.globals.borrow().native_events.enter_pump()?;
@@ -7229,6 +7291,7 @@ impl Evaluator {
                             let handler_cmds: Vec<(&str, Option<&str>)> = if ev.command == "HELP" {
                                 g.handlers
                                     .iter()
+                                    .filter(|(cmd, _)| cmd.as_str() != TOPIC_FALLBACK)
                                     .map(|(cmd, entries)| {
                                         // First documented handler wins.
                                         let doc = entries.iter().find_map(|e| e.doc.as_deref());
@@ -8671,13 +8734,7 @@ impl Evaluator {
                             None => match coalesce {
                                 Some((_, src)) => return self.eval_interp_default(src).await,
                                 None => {
-                                    return Err(MixError::RuntimeError {
-                                        span: None,
-                                        msg: format!(
-                                            "undefined variable '${base}' in interpolation \
-                                             (use ${{{base} ?? default}} for a fallback)"
-                                        ),
-                                    });
+                                    return Err(undefined_in_interpolation(base));
                                 }
                             },
                         }
@@ -10948,10 +11005,17 @@ impl Evaluator {
 
                 StmtKind::On {
                     command,
+                    kind,
                     doc,
                     is_async,
                     body,
                 } => {
+                    if self.globals.borrow().handlers_published {
+                        return Err(MixError::structured(
+                            "MANIFEST_SEALED",
+                            "Register serve handlers during generation initialisation",
+                        ));
+                    }
                     // Register the handler body. Multiple `on <same-command>`
                     // statements append additional handlers; they fire in
                     // registration order at dispatch time.
@@ -10992,6 +11056,7 @@ impl Evaluator {
                     let entry = HandlerEntry {
                         body: Arc::new(body.clone()),
                         doc: doc.clone(),
+                        kind: *kind,
                         is_async: *is_async,
                     };
                     if entry.is_async {
@@ -11210,13 +11275,7 @@ impl Evaluator {
                             let mut val: Value = match resolved {
                                 Some(v) => v,
                                 None => {
-                                    return Some(Err(MixError::RuntimeError {
-                                        span: None,
-                                        msg: format!(
-                                            "undefined variable '${head}' in interpolation \
-                                             (use ${{{head} ?? default}} for a fallback)"
-                                        ),
-                                    }));
+                                    return Some(Err(undefined_in_interpolation(head)));
                                 }
                             };
                             for field in parts_iter {
@@ -11584,10 +11643,17 @@ impl Evaluator {
             // fallthrough — `cannot index <T> with <U>` rather than a
             // silent Nil. Without this, sync paths diverged from the
             // canonical error semantics for non-indexable values.
-            _ => Err(MixError::RuntimeError {
-                span: None,
-                msg: format!("cannot index {} with {}", obj.type_name(), idx.type_name()),
-            }),
+            _ => {
+                let mut msg = format!("cannot index {} with {}", obj.type_name(), idx.type_name());
+                if matches!((obj, idx), (Value::String(_), Value::String(_))) {
+                    msg.push_str(
+                        " — use a numeric index for text or a map for named keys. \
+                        run returns text; use `run_argv([\"ls\"]).exit_code` for status \
+                        (see: mix man from-bash)",
+                    );
+                }
+                Err(MixError::RuntimeError { span: None, msg })
+            }
         }
     }
 
@@ -14351,6 +14417,7 @@ impl Evaluator {
                             ));
                         }
                         self.dispatch_event(IncomingEvent {
+                            caller: None,
                             generation: 0,
                             command: command.clone(),
                             headers: BTreeMap::new(),
@@ -15844,10 +15911,21 @@ impl Evaluator {
                         // `$a?.b`: only nil is forgiven. A string or a list on the
                         // left still raises, so a wrong shape is never silent.
                         Value::Nil if *optional => Ok(Value::Nil),
-                        _ => Err(MixError::RuntimeError {
-                            span: None,
-                            msg: format!("cannot access field '{}' on {}", field, obj.type_name()),
-                        }),
+                        _ => {
+                            let mut msg =
+                                format!("cannot access field '{}' on {}", field, obj.type_name());
+                            if field == "argv"
+                                && matches!(&**object, Expr::StringLiteral(name) if name == "sys")
+                            {
+                                msg.push_str(" — Python's `sys.argv`: ");
+                                msg.push_str(crate::analyzer::ARGUMENTS_HINT);
+                            } else if let Some(example) =
+                                crate::analyzer::value_method_example(field)
+                            {
+                                msg.push_str(&value_method_hint(Some(example)));
+                            }
+                            Err(MixError::RuntimeError { span: None, msg })
+                        }
                     }
                 }
 
@@ -15966,13 +16044,16 @@ impl Evaluator {
                     let func = match &callee_val {
                         Value::Function(rc) => Rc::clone(rc),
                         other => {
-                            return Err(MixError::RuntimeError {
-                                span: None,
-                                msg: format!(
-                                    "cannot call value of type '{}' as a function",
-                                    other.type_name()
-                                ),
-                            });
+                            let mut msg = format!(
+                                "cannot call value of type '{}' as a function",
+                                other.type_name()
+                            );
+                            if let Expr::FieldAccess { field, .. } = &**callee {
+                                msg.push_str(&value_method_hint(
+                                    crate::analyzer::value_method_example(field),
+                                ));
+                            }
+                            return Err(MixError::RuntimeError { span: None, msg });
                         }
                     };
                     let mut eval_args = Vec::new();
@@ -16058,15 +16139,32 @@ impl Evaluator {
                     // 5. Enriched undefined error — with a nearest-name
                     // suggestion, same as the plain call sites (a method typo
                     // `$obj.lenght()` is exactly the case this helps).
-                    let hint =
-                        crate::analyzer::undefined_function_hint(field, &self.function_names())
-                            .unwrap_or_default();
+                    let name = if field == "listdir"
+                        && matches!(&**object, Expr::StringLiteral(name) if name == "os")
+                    {
+                        "os.listdir"
+                    } else {
+                        field
+                    };
+                    let example = crate::analyzer::value_method_example(field);
+                    let mut hint = if name == "os.listdir" {
+                        String::new()
+                    } else {
+                        value_method_hint(example)
+                    };
+                    if example.is_none() {
+                        hint.push_str(
+                            crate::analyzer::undefined_function_hint(name, &self.function_names())
+                                .as_deref()
+                                .unwrap_or_default(),
+                        );
+                    }
                     Err(MixError::structured(
                         "FUNCTION_UNDEFINED",
                         format!(
                             "undefined function '{}' (and the object has no \
                              function-valued member '{}'){}",
-                            field, field, hint
+                            name, field, hint
                         ),
                     ))
                 }
@@ -16628,6 +16726,11 @@ impl Evaluator {
         builtins::call_builtin(name, args)
     }
 
+    /// Replace this process through the same guarded builtin used by Mix code.
+    pub fn exec_argv(&self, args: Vec<Value>) -> MixResult<Option<Value>> {
+        self.call_policy_builtin("exec_argv", args)
+    }
+
     pub(crate) fn check_capability(&self, name: &str) -> MixResult<()> {
         let policy = { self.globals.borrow().capability_policy.clone() };
         match policy {
@@ -17040,18 +17143,15 @@ impl Evaluator {
         if let Some(info) = builtins::builtin_info_of(name)
             && !info.contract.accepts_arity(n)
         {
-            return Err(self.snapshot_builtin_error(
-                name,
-                self.coded_err(
-                    "ARITY_MISMATCH",
-                    format!(
-                        "{}: {} argument(s) not accepted (contract: {})",
-                        name,
-                        n,
-                        info.signature()
-                    ),
-                ),
-            ));
+            let mut msg = format!(
+                "{name}: {n} argument(s) not accepted (contract: {})",
+                info.signature()
+            );
+            if let Some(hint) = builtins::range_arity_hint(name, n) {
+                msg.push_str(" — ");
+                msg.push_str(hint);
+            }
+            return Err(self.snapshot_builtin_error(name, self.coded_err("ARITY_MISMATCH", msg)));
         }
         Ok(())
     }
@@ -17133,6 +17233,12 @@ impl Evaluator {
                     msg.push(')');
                 }
                 if let Some(hint) = info.contract.arg_hint(arg_info.name) {
+                    msg.push_str(" — ");
+                    msg.push_str(hint);
+                }
+                if let Some(hint) =
+                    builtins::process_list_hint(name, arg_info.name, value.type_name())
+                {
                     msg.push_str(" — ");
                     msg.push_str(hint);
                 }
@@ -19589,6 +19695,7 @@ mod chain_class_tests {
         HandlerEntry {
             body: Arc::new(Vec::new()),
             doc: None,
+            kind: None,
             is_async,
         }
     }
@@ -20508,6 +20615,7 @@ mod event_args_tests {
     #[test]
     fn incoming_event_exposes_args_alongside_raw_body() {
         let ev = IncomingEvent {
+            caller: None,
             generation: 0,
             command: "probe.echo".to_string(),
             headers: BTreeMap::new(),
@@ -20541,6 +20649,7 @@ mod event_args_tests {
     fn incoming_event_text_body_has_nil_args() {
         // A plain-text body: args is nil, body carries the raw text.
         let ev = IncomingEvent {
+            caller: None,
             generation: 0,
             command: "probe.echo".to_string(),
             headers: BTreeMap::new(),
@@ -20751,6 +20860,7 @@ mod local_task_tests {
                     assert_eq!(eval.scope.uses_shared_globals(), promoted);
                     eval.execute_script_source(&format!("on load\n global $code\n try require({quoted}) catch $msg, $err\n $code = $err.code\n end\nend")).await.unwrap();
                     eval.dispatch_event(IncomingEvent {
+                        caller: None,
                         generation: 0,
                         command: "load".into(),
                         headers: BTreeMap::new(),
@@ -20996,6 +21106,7 @@ mod local_task_tests {
             .await
             .unwrap();
             let event = |command: &str| IncomingEvent {
+                caller: None,
                 generation: 0,
                 command: command.into(),
                 headers: BTreeMap::new(),

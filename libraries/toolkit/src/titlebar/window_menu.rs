@@ -34,6 +34,7 @@ impl Plugin for WindowMenu {
     }
     fn on_begin_pass(&mut self, ui: &mut Ui) {
         keyboard(ui.ctx());
+        crate::menu::context_keyboard(ui.ctx());
     }
 }
 
@@ -165,44 +166,16 @@ pub(super) fn show(ui: &mut Ui, extra: &[String]) -> Option<usize> {
         .show(&ctx, |ui| {
             ui.allocate_exact_size(ctx.content_rect().size(), Sense::CLICK | Sense::DRAG);
         });
-    let area = egui::Area::new(id(&ctx))
-        .order(egui::Order::Foreground)
-        .fixed_pos(
-            ctx.content_rect().left_top()
-                + egui::vec2(
-                    8.0,
-                    crate::chrome::Chrome::of(&ctx).metrics.title_bar_height,
-                ),
-        );
-    ctx.move_to_top(area.layer());
-    let area = area.show(&ctx, |ui| {
-        egui::Frame::menu(ui.style()).show(ui, |ui| {
-            ui.interact(
-                egui::Rect::from_min_size(ui.cursor().min, egui::vec2(1.0, 1.0)),
-                key.with("focus"),
-                Sense::focusable_noninteractive(),
-            )
-            .request_focus();
-            for (index, key) in labels.iter().enumerate() {
-                let response = ui.add(
-                    egui::Button::new(key)
-                        .selected(index == state.selected)
-                        .sense(Sense::CLICK),
-                );
-                if response.hovered() && ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
-                    state.selected = index;
-                }
-                if response.clicked() {
-                    picked = Some(index);
-                }
-            }
-        });
-    });
+    ui.interact(
+        egui::Rect::from_min_size(ui.cursor().min, egui::vec2(1.0, 1.0)),
+        key.with("focus"),
+        Sense::focusable_noninteractive(),
+    )
+    .request_focus();
+    let (frame, clicked) = crate::menu::window_commands(ui, labels, &mut state.selected);
+    picked = picked.or(clicked);
     let outside = ctx.input(|i| {
-        i.pointer.any_pressed()
-            && i.pointer
-                .interact_pos()
-                .is_some_and(|p| !area.response.rect.contains(p))
+        i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !frame.contains(p))
     });
     if picked.is_some() || outside {
         restore(&ctx, &mut state);

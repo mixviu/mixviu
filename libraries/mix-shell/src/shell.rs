@@ -56,8 +56,13 @@ pub const MIX_KEYWORDS: &[&str] = &[
 
 /// Shell builtins handled by the REPL.
 pub const SHELL_BUILTINS: &[&str] = &[
-    "cd", "pushd", "popd", "history", "exit", "which", "type", "unalias", "jobs", "fg", "bg", "mix",
+    "cd", "pushd", "popd", "history", "exit", "exec", "which", "type", "unalias", "jobs", "fg",
+    "bg", "mix",
 ];
+
+pub(crate) fn is_exec_head(word: &str) -> bool {
+    word.split([';', '|', '&', '<', '>']).next() == Some("exec")
+}
 
 /// Classify a line of input: Mix code, external command, or incomplete.
 ///
@@ -138,6 +143,11 @@ pub fn classify_input_fns(
             }
         })
         .unwrap_or("");
+
+    // Route a leading exec directly, including attached shell operators.
+    if is_exec_head(first_word) {
+        return InputKind::ExternalCommand(work.to_string());
+    }
 
     // Mix keywords → Mix (with shell-chain fallback for `false || cmd` etc.)
     // A statement separator may be glued to a keyword (notably `try;`).
@@ -545,7 +555,7 @@ fn try_parse_mix_result(input: &str) -> Result<Vec<Stmt>, MixError> {
 /// the line is known to be Mix at all, so its warnings would land on lines
 /// that then run as shell — and land twice on lines that really are Mix and
 /// get reparsed for execution.
-fn probe_parse_mix_result(input: &str) -> Result<Vec<Stmt>, MixError> {
+pub(crate) fn probe_parse_mix_result(input: &str) -> Result<Vec<Stmt>, MixError> {
     let mut lexer = Lexer::new(input);
     let tokens = lexer.tokenize()?;
     let mut parser = Parser::new_speculative(tokens, input);

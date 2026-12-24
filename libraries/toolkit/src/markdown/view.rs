@@ -7,13 +7,14 @@
 //! character decides whether it is over one, so a link wraps with its
 //! paragraph and the paragraph stays one selection.
 
+use crate::tooltip::TooltipResponse;
 use std::ops::Range;
 use std::sync::Arc;
 
 use egui::text::{CCursor, LayoutJob, TextFormat};
 use egui::{
     Color32, CursorIcon, FontId, Frame, Galley, Label, Layout, Margin, Rect, ScrollArea, Sense,
-    Stroke, TextStyle, Ui, Vec2, pos2, vec2,
+    Shape, Stroke, TextStyle, Ui, Vec2, pos2, vec2,
 };
 
 use super::{Block, Document, Inline, Item, Link};
@@ -24,6 +25,14 @@ use crate::strings::{own, own_with};
 /// [`openable`](super::openable) link has also been handed to
 /// [`egui::Context::open_url`].
 pub fn show(ui: &mut Ui, document: &Document) -> Option<String> {
+    show_with_target(ui, document, None).0
+}
+
+pub(super) fn show_with_target(
+    ui: &mut Ui,
+    document: &Document,
+    target: Option<&[usize]>,
+) -> (Option<String>, Option<egui::Rangef>) {
     let mut view = View::new(ui);
     let width = ui
         .available_width()
@@ -31,9 +40,9 @@ pub fn show(ui: &mut Ui, document: &Document) -> Option<String> {
     ui.vertical(|ui| {
         ui.set_max_width(width);
         ui.spacing_mut().item_spacing.y = 0.0;
-        view.blocks(ui, &document.blocks, 0, false);
+        view.blocks(ui, &document.blocks, 0, false, target);
     });
-    view.clicked
+    (view.clicked, view.target_bounds)
 }
 
 /// Baseline of an opening heading, relative to its row's top. Adjacent
@@ -80,6 +89,7 @@ struct View {
     /// The text colour of the block being drawn (dimmer inside a quote).
     color: Color32,
     clicked: Option<String>,
+    target_bounds: Option<egui::Rangef>,
 }
 
 impl View {
@@ -96,6 +106,7 @@ impl View {
             color: palette.text,
             palette,
             clicked: None,
+            target_bounds: None,
         }
     }
 
@@ -145,7 +156,15 @@ impl View {
     /// `blocks` with the theme's spacing between them; `depth` is the list
     /// nesting, for the bullet shape. Inside a list item the blocks sit as
     /// close as the items do.
-    fn blocks(&mut self, ui: &mut Ui, blocks: &[Block], depth: usize, in_item: bool) {
+    fn blocks(
+        &mut self,
+        ui: &mut Ui,
+        blocks: &[Block],
+        depth: usize,
+        in_item: bool,
+        target: Option<&[usize]>,
+    ) {
+        let (target_index, rest) = target.and_then(<[usize]>::split_first).unzip();
         for (index, block) in blocks.iter().enumerate() {
             if index > 0 {
                 let gap = match (&blocks[index - 1], block) {
@@ -164,11 +183,22 @@ impl View {
                 };
                 ui.add_space(self.em(gap));
             }
-            ui.push_id(index, |ui| self.block(ui, block, depth));
+            let target = if target_index == Some(&index) {
+                rest
+            } else {
+                None
+            };
+            let top = target
+                .is_some_and(<[usize]>::is_empty)
+                .then(|| ui.cursor().top());
+            ui.push_id(index, |ui| self.block(ui, block, depth, target));
+            if let Some(top) = top {
+                self.target_bounds = Some(egui::Rangef::new(top, ui.cursor().top()));
+            }
         }
     }
 
-    fn block(&mut self, ui: &mut Ui, block: &Block, depth: usize) {
+    fn block(&mut self, ui: &mut Ui, block: &Block, depth: usize, target: Option<&[usize]>) {
         match block {
             Block::Heading { level, text } => {
                 let base = self.heading_base(ui, *level);
@@ -189,8 +219,8 @@ impl View {
                 };
                 self.plain(ui, text, &base);
             }
-            Block::Quote(blocks) => self.quote(ui, blocks, depth),
-            Block::List { start, items } => self.list(ui, *start, items, depth),
+            Block::Quote(blocks) => self.quote(ui, blocks, depth, target),
+            Block::List { start, items } => self.list(ui, *start, items, depth, target),
             Block::Table { head, rows, .. } => self.table(ui, head, rows),
             Block::Rule => {
                 ui.add_space(self.em(0.25));
@@ -309,7 +339,7 @@ impl View {
         if super::openable(&link.url) {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        let response = response.on_hover_text_at_pointer(hover);
+        let response = response.with_pointer_tooltip(hover);
         if response.clicked() {
             if super::openable(&link.url) {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(&link.url));
@@ -362,7 +392,7 @@ impl View {
     }
 
     /// A quote: its blocks indented after a rule, in the dim text colour.
-    fn quote(&mut self, ui: &mut Ui, blocks: &[Block], depth: usize) {
+    fn quote(&mut self, ui: &mut Ui, blocks: &[Block], depth: usize, target: Option<&[usize]>) {
         let saved = self.color;
         self.color = self.palette.text_dim;
         let indent = self.em(crate::chrome::Chrome::of(ui.ctx()).style.md_quote_indent as f32);
@@ -370,7 +400,7 @@ impl View {
             ui.add_space(indent);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                self.blocks(ui, blocks, depth, false);
+                self.blocks(ui, blocks, depth, false, target);
             });
         });
         self.color = saved;
@@ -389,23 +419,39 @@ impl View {
         );
     }
 
-    fn list(&mut self, ui: &mut Ui, start: Option<u64>, items: &[Item], depth: usize) {
+    fn list(
+        &mut self,
+        ui: &mut Ui,
+        start: Option<u64>,
+        items: &[Item],
+        depth: usize,
+        target: Option<&[usize]>,
+    ) {
         let gutter = self.em(crate::chrome::Chrome::of(ui.ctx()).style.md_gutter as f32);
         let line = self.em(crate::chrome::Chrome::of(ui.ctx()).style.md_line as f32);
+        let (target_index, rest) = target.and_then(<[usize]>::split_first).unzip();
         for (index, item) in items.iter().enumerate() {
             if index > 0 {
                 ui.add_space(self.em(crate::chrome::Chrome::of(ui.ctx()).style.md_item_gap as f32));
             }
-            ui.push_id(index, |ui| {
+            let target = if target_index == Some(&index) {
+                rest
+            } else {
+                None
+            };
+            let row = ui.push_id(index, |ui| {
                 ui.with_layout(Layout::left_to_right(egui::Align::Min), |ui| {
                     let (marker, _) = ui.allocate_exact_size(vec2(gutter, line), Sense::hover());
                     self.marker(ui, marker, start, index, item.task, depth);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        self.blocks(ui, &item.blocks, depth + 1, true);
+                        self.blocks(ui, &item.blocks, depth + 1, true, target);
                     });
                 });
             });
+            if target.is_some_and(<[usize]>::is_empty) {
+                self.target_bounds = Some(row.response.rect.y_range());
+            }
         }
     }
 
@@ -464,7 +510,7 @@ impl View {
         }
     }
 
-    /// A table: a striped grid with a strong header row, in a frame that
+    /// A table: a grid with a strong header row, in a frame that
     /// scrolls sideways when it is wider than the column. Cells are
     /// unwrapped and start-aligned: egui's grid sizes a column from its
     /// cells, so a right-aligned cell would claim the whole row.
@@ -485,8 +531,12 @@ impl View {
                     .auto_shrink([true, true])
                     .show(ui, |ui| {
                         let mut header_bottom = f32::NEG_INFINITY;
+                        let pointer = ui.input(|input| input.pointer.hover_pos());
+                        let mut hovered_row = None;
+                        // Reserve the fill behind the text before we know the grid width.
+                        let background = pointer.map(|_| ui.painter().add(Shape::Noop));
                         let grid = egui::Grid::new("table")
-                            .striped(true)
+                            .striped(false)
                             .spacing(spacing)
                             .show(ui, |ui| {
                                 let mut header = self.body_base(ui);
@@ -500,12 +550,26 @@ impl View {
                                 let mut base = self.body_base(ui);
                                 base.wrap = false;
                                 for row in rows {
+                                    let top = ui.cursor().top();
                                     for cell in row {
                                         self.cell(ui, cell, &base);
                                     }
                                     ui.end_row();
+                                    let bottom = ui.cursor().top() - spacing.y;
+                                    if pointer.is_some_and(|pos| pos.y >= top && pos.y < bottom) {
+                                        hovered_row = Some(egui::Rangef::new(top, bottom));
+                                    }
                                 }
                             });
+                        if let (Some(background), Some(row)) = (background, hovered_row) {
+                            let rect = Rect::from_x_y_ranges(grid.response.rect.x_range(), row);
+                            if ui.rect_contains_pointer(rect) {
+                                ui.painter().set(
+                                    background,
+                                    Shape::rect_filled(rect, self.radius, self.palette.hover),
+                                );
+                            }
+                        }
                         // The header's rule, midway to the first row.
                         if header_bottom.is_finite() && !rows.is_empty() {
                             let y = ui
@@ -671,6 +735,46 @@ let x = 1;
         // Raw HTML is text, never markup; the image is its alt text.
         let tail = format!("{} <script>alert(1)</script>", image_label("a cat"));
         assert!(h.query_by_label(&tail).is_some(), "{tail}");
+    }
+
+    #[test]
+    fn table_row_fill_follows_the_pointer() {
+        let mut h = harness(Document::parse(
+            "| Mode | Layout |\n| --- | --- |\n| Preview | Full width |\n| Split | Half width |",
+        ));
+        let first = h.get_by_label("Preview").rect().center();
+        let second = h.get_by_label("Split").rect().center();
+        let hover = Chrome::of(&h.ctx).palette.hover;
+        let fills = |h: &Harness<'_, Seen>| {
+            h.output()
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    Shape::Rect(rect) if rect.fill == hover => Some(rect.rect),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        assert!(fills(&h).is_empty());
+        for (over, away) in [(first, second), (second, first)] {
+            h.hover_at(over);
+            h.step();
+            let painted = fills(&h);
+            assert_eq!(painted.len(), 1);
+            assert!(painted[0].contains(over));
+            assert!(!painted[0].contains(away));
+        }
+        h.hover_at(pos2(480.0, second.y));
+        h.step();
+        assert!(fills(&h).is_empty());
+
+        h.hover_at(first);
+        h.step();
+        assert_eq!(fills(&h).len(), 1);
+        h.event(egui::Event::PointerGone);
+        h.step();
+        assert!(fills(&h).is_empty());
     }
 
     #[test]

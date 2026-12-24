@@ -105,7 +105,7 @@ on "apps.list" desc "list visible applications sorted by name (category, query o
       -- NoDisplay entries stay launchable (apps.get/apps.launch) but are
       -- hidden from the menu listing.
       if $a.menu_visible($e, $hidden_entries) and ($category == "" or contains($e.categories, $category)) and $a.match_query($e, $query) then
-        $out = concat($out, [$a.project_list($e, $last_used[$e.id])])
+        $out = concat($out, [$a.project_list($e, $a.app_id_value($last_used, $e.id))])
       end
     end
     reply(0, json_encode($out))
@@ -186,11 +186,30 @@ fn local_origin()
   return $event.headers.broker_origin == "local"
 end
 
+$PLACE_PROPERTIES = {
+  workspace: {type: "integer", minimum: 1, maximum: 16},
+  output: {type: "string", minLength: 1, description: "Output name"},
+  placement: {enum: ["floating", "maximized", "tiled"]},
+  slot: {description: "Required for tiled placement only", enum: ["left", "right", "top", "bottom", "top_left", "top_right", "bottom_left", "bottom_right"]},
+  geometry: {type: "object", description: "Remembered window rectangle {x, y, w, h} in logical coordinates"},
+  ordinal: {type: "integer", minimum: 1, maximum: 8},
+  keep_above: {type: "boolean"},
+  all_workspaces: {type: "boolean"}
+}
+
 fn start_app($request, $activation_token = nil)
   global $serial
   global $live
   global $last_used
   $bad = $a.request_error("invalid_request")
+  if type($request) != "map" then return $bad end
+  $flat_fields = filter(keys($PLACE_PROPERTIES), fn($key) = has_key($request, $key))
+  -- Placement applies to desktop-ID launches only; start_valid refuses
+  -- {argv, place}, so an argv request must not be hinted towards place.
+  if len($flat_fields) > 0 and not has_key($request, "argv") then
+    $fields = map($flat_fields, fn($key) = $key .. ": " .. data_encode($request[$key]))
+    return {rc: 10, body: {error: "invalid_args", hint: "Use place: {" .. join($fields, ", ") .. "}"}}
+  end
   if not $a.start_valid($request) then return $bad end
   -- Bus native_session/bootstrap.rs SessionError::rc maps both Forbidden
   -- and ResourceLimit to bus::RC_ERROR (10); error_code distinguishes them.
@@ -227,7 +246,7 @@ fn start_app($request, $activation_token = nil)
   if has_key($request, "place") then
     $place = $request.place
     if not $a.place_valid($place) then return $bad end
-    $app_id = $entry.startup_wm_class == "" ? re_replace($id, "\\.desktop$", "") : $entry.startup_wm_class
+    $app_id = $entry.startup_wm_class == "" ? $entry.id : $entry.startup_wm_class
     -- Arm before spawn: even a fast client cannot beat the Bus registration.
     -- Firefox/Thunderbird fork, so matching their app_id is essential.
     send comp comp.window.expect timeout=0.5 body=json_encode(merge($place, {app_id: $app_id}))
@@ -387,14 +406,31 @@ fn stop_apps($request)
   return {rc: 0, body: {stopping: $stopping}}
 end
 
+on apps.actions desc "describe the apps.launch request"
+  $place = {type: "object", additionalProperties: false, properties: $PLACE_PROPERTIES}
+  $schema = {type: "object", oneOf: [
+    {required: ["id"], additionalProperties: false, properties: {
+      id: {type: "string", minLength: 1, description: "Desktop app id"},
+      uris: {type: ["array", "null"], items: {type: "string"}, description: "URIs or absolute paths. Non-empty lists require a local caller."},
+      place: $place
+    }},
+    {required: ["argv"], additionalProperties: false, properties: {
+      argv: {type: "array", minItems: 1, items: {type: "string"}, description: "Local callers only, with apps.allow_argv enabled."},
+      name: {type: "string"},
+      cwd: {type: "string"}
+    }}
+  ]}
+  reply(0, json_encode({actions: [{id: "apps.launch", label: "Launch an app", class: "system", enabled: true, schema: $schema}]}))
+end
+
 -- Both names call this same implementation and return the identical superset.
-on apps.start desc "start an app by desktop id or locally authorised argv"
-  $r = start_app(event_args())
+on apps.start desc "start an app by desktop id or locally authorised argv; see apps.actions for the request schema"
+  $r = start_app($event.args)
   record_row($r.rc == 0 ? "start" : "refused", $r.body)
   reply($r.rc, json_encode($r.body))
 end
-on apps.launch desc "alias of apps.start"
-  $r = start_app(event_args())
+on apps.launch desc "alias of apps.start; see apps.actions for the request schema"
+  $r = start_app($event.args)
   record_row($r.rc == 0 ? "start" : "refused", $r.body)
   reply($r.rc, json_encode($r.body))
 end

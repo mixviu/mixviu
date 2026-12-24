@@ -1,0 +1,143 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$core=require("core.mix")
+$session=require("session.mix")
+$named="/tmp/ced-focus.md"
+$saved={active:4,recent:[],tabs:[]}
+for $i=1 to 11
+  $saved.tabs=push($saved.tabs,{path:"/tmp/ced-restored-"..to_string($i)..".md"})
+end
+$saved.tabs=push($saved.tabs,{path:nil})
+
+fn request_open($s)
+  $s.next_tab=$s.next_tab+1
+  $s.last_open=to_string($s.next_tab)
+  return $core.remember_launch_focus($s)
+end
+fn complete_open($s)
+  return $core.opened_tab($s,{document:$s.last_open,path:$named})
+end
+fn assert_focused($s,$stage)
+  if $core.current($s).path!=$named then raise("FOCUS",$stage) end
+end
+fn assert_tab($s,$document,$index,$stage)
+  if $core.current($s).document!=$document or $s.active!=$index then raise("FOCUS",$stage) end
+end
+fn empty_state()
+  return {tabs:[],active:0,session_loaded:false,restore:{},next_tab:0,queue:[],running:{},serial:0,mail:{}}
+end
+
+for $order in ["before","during","during with late completion","after","select","select with late completion","close"]
+  $s=empty_state()
+  if contains(["before","close"],$order) then $s=complete_open(request_open($s)) end
+  $s=$session.restore_session($s,{value:$saved})
+  $jobs=$s.queue
+  for $i=0 to len($jobs)-1
+    if $i==3 then
+      if contains(["during","select"],$order) then $s=complete_open(request_open($s)) end
+      if contains(["during with late completion","select with late completion"],$order) then $s=request_open($s) end
+      if starts_with($order,"select") then
+        $s=$core.select_tab($s,1)
+        if $s.launch_focus!=nil or $s.restore_active!=nil then raise("FOCUS","Selection must clear pending focus") end
+      end
+      if $order=="close" then
+        $s=$core.closed_tab($s,$s.last_open)
+        if $s.launch_focus!=nil then raise("FOCUS","Closing the launch tab must clear pending focus") end
+      end
+    end
+    $job=$jobs[$i]
+    $key=$job.payload.document
+    $s=$core.opened_tab($s,{document:$key,path:$job.payload.args.path})
+    if contains(["before","during"],$order) and $s.last_open!=nil then assert_focused($s,$order.." while restore is pending") end
+    if starts_with($order,"select") and $i>=3 then assert_tab($s,$jobs[1].payload.document,1,$order.." while restore is pending") end
+    -- The untitled tab attaches last, after its open completion.
+    if $i<len($jobs)-1 then $s.restore=delete($s.restore,$key) end
+    $s=$core.finish_restore($s)
+  end
+  $s.restore={}
+  $s=$core.finish_restore($s)
+  if contains(["after","close"],$order) then
+    assert_tab($s,$jobs[$saved.active].payload.document,$saved.active,$order.." must select the saved tab")
+  end
+  if $order=="after" then $s=complete_open(request_open($s)) end
+  if contains(["during with late completion","select with late completion"],$order) then $s=$core.finish_restore(complete_open($s)) end
+  if starts_with($order,"select") then
+    assert_tab($s,$jobs[1].payload.document,1,$order.." after restore")
+  elif $order!="close" then assert_focused($s,$order.." after restore") end
+end
+
+for $phase in ["queued","running","attached"]
+  $s=$session.restore_session(empty_state(),{value:$saved})
+  $jobs=$s.queue
+  $target=$jobs[1]
+  $document=$target.payload.document
+  $path=$target.payload.args.path
+  if $phase!="queued" then $s.queue=filter($s.queue,fn($j)=$j.id!=$target.id) end
+  if $phase=="running" then $s.running[$target.id]=$target end
+  if $phase=="attached" then
+    $s=$core.opened_tab($s,{document:$document,path:$path})
+    $s=$core.opened_tab($s,{document:$jobs[0].payload.document,path:$jobs[0].payload.args.path})
+    $s.restore=delete(delete($s.restore,$document),$jobs[0].payload.document)
+    $s.queue=slice($s.queue,1)
+  end
+  $s.last_open="stale"
+  $serial=$s.serial
+  $s=$core.remember_launch_focus($core.operation($s,"open",{path:$path}))
+  if $s.last_open!=$document or $s.launch_focus!=$document or $s.serial!=$serial then
+    raise("FOCUS","Explicit open must reuse the "..$phase.." restore document")
+  end
+  if $phase=="attached" then assert_tab($s,$document,1,"Reopening an attached file must focus it immediately") end
+  for $job in $jobs
+    $key=$job.payload.document
+    if $s.restore[$key]==nil then continue end
+    $s=$core.opened_tab($s,{document:$key,path:$job.payload.args.path})
+    $s.restore=delete($s.restore,$key)
+  end
+  $s=$core.finish_restore($s)
+  assert_tab($s,$document,1,"The reused "..$phase.." document must stay focused after restore")
+end
+
+$s=complete_open(request_open(empty_state()))
+$s=$core.select_tab($s,0)
+$s=$session.restore_session($s,{value:$saved})
+for $job in $s.queue
+  $key=$job.payload.document
+  $s=$core.opened_tab($s,{document:$key,path:$job.payload.args.path})
+  $s.restore=delete($s.restore,$key)
+end
+$s=$core.finish_restore($s)
+assert_tab($s,$s.last_open,0,"Selection before the saved session loads must stay focused")
+
+$s=merge(empty_state(),{session_loaded:true,look:{appearance:{mode:"dark"}},local_theme:{},previews:{},tab_modes:{}})
+$s=$core.opened_tab($s,{document:"1",path:"/tmp/notes.md",language:"markdown"})
+if $s.previews["1"]!="preview" or $core.displayed_mode($s,$core.current($s))!="light" then
+  raise("MARKDOWN","A newly attached Markdown file must open in light Preview")
+end
+$s=$core.opened_tab($s,{document:"2",path:"/tmp/notes.txt",language:"text"})
+if $s.previews["2"]!=nil or $core.displayed_mode($s,$core.current($s))!="dark" then
+  raise("MARKDOWN","A text file must keep the window mode and open in Source")
+end
+$s=$core.select_tab($s,0)
+$s=$core.toggle_mode($s,$core.current($s))
+if $s.tab_modes["1"]!="dark" or $s.local_theme.mode!=nil then
+  raise("MARKDOWN","The Markdown toggle must change only the tab")
+end
+$s=$core.select_tab($s,1)
+$s=$core.toggle_mode($s,$core.current($s))
+if $s.look.appearance.mode!="light" or $s.local_theme.mode!="light" then
+  raise("MARKDOWN","A text tab still sets the window mode")
+end
+$s=$core.operation($s,"open",{path:"/tmp/notes.md"})
+if $core.displayed_mode($s,$core.current($s))!="dark" then
+  raise("MARKDOWN","Reopening an existing tab must keep its chosen mode")
+end
+$s=$core.opened_tab($s,{document:"3",path:"/tmp/another.md",language:"markdown"})
+if $s.previews["3"]!="preview" or $s.tab_modes["3"]!="light" or $s.tab_modes["1"]!="dark" then
+  raise("MARKDOWN","Each Markdown tab must start in light Preview independently")
+end
+$s=$core.closed_tab($s,"1")
+if $s.previews["1"]!=nil or $s.tab_modes["1"]!=nil then
+  raise("MARKDOWN","Closing the tab must discard its presentation choices")
+end
+
+print("Ced cold-start focus before, during and after session restore: PASS")
+print("Ced Markdown preview and per-tab content mode: PASS")

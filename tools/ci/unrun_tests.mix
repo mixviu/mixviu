@@ -659,7 +659,7 @@ if contains(args(), "--check") or contains(args(), "--report") then
   -- its rule and tests, run sha256sum libraries/viu/tests/app_mix.rs, and
   -- replace the digest below. A whitespace-only change needs the same check.
   $app_hash = split(run_argv_must(["sha256sum", "libraries/viu/tests/app_mix.rs"]), " ")[0]
-  if $app_hash != "23eac924c7ed14204a7ff3aab732e6260475bcf70967e2f31328571b40a18633" then
+  if $app_hash != "5b6fa276ef914edd53b248a2a9fb2b04112822ea3a6e35d19c5afe2ec2ce2154" then
     raise("UNRUN_PATTERN", "Rust app test selector changed: libraries/viu/tests/app_mix.rs")
   end
   $root_scan = root_scan($sources, rust_metadata($sources["tools/ci.mix"]), $files, ".")
@@ -671,7 +671,7 @@ if contains(args(), "--check") or contains(args(), "--report") then
   $entries = load_data("tools/ci/unrun_tests.conf.mix").entries
   -- Integrity rule: growth requires an explicit reviewed change to this pin;
   -- removal requires lowering it in the same PR. Do not regenerate it in CI.
-  $debt_pin = 38
+  $debt_pin = 35
   $errors = unique(concat(concat($inventory.errors, $graph.errors), audit($candidates, $covered, $files, $entries, $debt_pin)))
   for $file in $candidates
     if contains(args(), "--report") or not contains($covered, $file) then

@@ -4640,8 +4640,10 @@ async fn serve_static(
     let serve = ServeDir::new(&vhost.www_dir)
         .precompressed_br()
         .precompressed_gzip();
+    let path = req.uri().path().to_owned();
     match serve.oneshot(req).await {
         Ok(mut resp) => {
+            static_site::set_static_text_charset(&path, resp.headers_mut());
             // Defence-in-depth on every static asset (CSS/JS and the
             // `/img/*` uploaded images): stop the browser second-guessing
             // the declared content-type. Uploads are already MIME-validated
@@ -5520,8 +5522,11 @@ async fn serve_assets(
         *req.uri_mut() = uri;
     }
     let serve = ServeDir::new(&assets_root);
+    // Use the rewritten path that ServeDir receives.
+    let path = req.uri().path().to_owned();
     match serve.oneshot(req).await {
         Ok(mut resp) => {
+            static_site::set_static_text_charset(&path, resp.headers_mut());
             // Defence-in-depth: `/assets/*` (the chrome CSS/JS) bypasses serve_static, so
             // add the same `nosniff` here — stop the browser second-guessing the declared
             // content-type. (serve_static's comment claims to cover "CSS/JS"; docs assets

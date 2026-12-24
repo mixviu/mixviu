@@ -298,8 +298,8 @@ impl Drop for IncomingUse<'_> {
 /// The guard's invariant: it holds `Some(receiver)` while the caller is
 /// awaiting, and `None` only after `take()` has extracted the receiver (which
 /// only happens at the end of a successful await path in `next_incoming`).
-struct ReceiverGuard<'a> {
-    slot: &'a RefCell<Option<UnboundedReceiver<::bus::native_client::IncomingCommand>>>,
+struct ReceiverGuard<'a, R> {
+    slot: &'a RefCell<Option<R>>,
     /// Flag that the drop impl sets if it fails to restore the receiver.
     /// The outer `MixBusHandler` checks this and sets `incoming_broken`
     /// so subsequent `next_incoming` calls can short-circuit with a
@@ -313,17 +313,17 @@ struct ReceiverGuard<'a> {
     /// Live incarnation counter — read at `Drop` time to compare with
     /// `generation_at_take`.
     generation_now: &'a Cell<u64>,
-    receiver: Option<UnboundedReceiver<::bus::native_client::IncomingCommand>>,
+    receiver: Option<R>,
 }
 
-impl<'a> ReceiverGuard<'a> {
+impl<'a, R> ReceiverGuard<'a, R> {
     /// Take the receiver out of the slot into a new guard.
     ///
     /// Returns `None` if the slot is empty (either not yet initialized or
     /// already held by another guard — the latter indicates a reentrant call,
     /// which is not supported and should short-circuit to end-of-stream).
     fn take(
-        slot: &'a RefCell<Option<UnboundedReceiver<::bus::native_client::IncomingCommand>>>,
+        slot: &'a RefCell<Option<R>>,
         broken_flag: &'a RefCell<bool>,
         generation: &'a Cell<u64>,
     ) -> Option<Self> {
@@ -338,14 +338,14 @@ impl<'a> ReceiverGuard<'a> {
     }
 
     /// Get a mutable reference to the receiver for awaiting.
-    fn as_mut(&mut self) -> &mut UnboundedReceiver<::bus::native_client::IncomingCommand> {
+    fn as_mut(&mut self) -> &mut R {
         self.receiver
             .as_mut()
             .expect("ReceiverGuard receiver taken before drop")
     }
 }
 
-impl<'a> Drop for ReceiverGuard<'a> {
+impl<R> Drop for ReceiverGuard<'_, R> {
     fn drop(&mut self) {
         if let Some(receiver) = self.receiver.take() {
             // Generation check: if `reconnect()` ran during the
@@ -727,6 +727,12 @@ impl MixBusHandler {
         // cross-node target — all of those are ordinary, and all of them
         // must keep working exactly as they did.
         let pid_pin = std::env::var_os("MIX_NODED_EXPECTED_SERVER_PID");
+        let pin_unix_url = std::env::var_os("MIX_NODED_PIN_UNIX_URL").is_some();
+        if pin_unix_url {
+            let url = std::env::var("MIX_NODED_URL").ok()?;
+            let (options, _) = Self::verified_options()?;
+            return Self::probe_pinned_unix(&url, pid_pin.as_deref(), options).await;
+        }
         match Self::verified_options() {
             Some((options, url)) => {
                 Self::probe_with_pin(&url, pid_pin.as_deref(), Some(options)).await
@@ -736,8 +742,22 @@ impl MixBusHandler {
         }
     }
 
-    /// One-shot authority query: the presence of a pin forbids every
-    /// anonymous TCP path, including when parsing or account lookup fails.
+    /// Operator reads can pin a verified connection to the explicit Unix URL.
+    async fn probe_pinned_unix(
+        url: &str,
+        pid_pin: Option<&std::ffi::OsStr>,
+        mut options: ::bus::native_client::UnixConnectOptions,
+    ) -> Option<std::sync::Arc<Lane>> {
+        let path = std::path::Path::new(url.strip_prefix("unix://")?);
+        if !path.is_absolute() || path == std::path::Path::new("/") {
+            return None;
+        }
+        options.endpoint = Some(path.to_owned());
+        options.endpoint_only = true;
+        Self::probe_with_pin(url, pid_pin, Some(options)).await
+    }
+
+    /// A PID or endpoint pin forbids anonymous fallback.
     async fn probe_with_pin(
         url: &str,
         pid_pin: Option<&std::ffi::OsStr>,
@@ -754,6 +774,9 @@ impl MixBusHandler {
             options.expected_server_pid = expected_server_pid;
             if let Some(connection) = Self::connect_verified_with(url, &options).await {
                 return Some(std::sync::Arc::new(Lane::Verified(connection)));
+            }
+            if options.endpoint_only {
+                return None;
             }
         }
         if pid_pin.is_some() {
@@ -950,33 +973,16 @@ impl BusHandler for MixBusHandler {
             // `call` instead, or pass a single non-Map arg. Any Map arg is
             // treated as a header set; `body=` is the explicit body channel.
             //
-            // Both `send` and `send_with_headers` are fire-and-forget at
-            // the broker (no rc parsed), so any error here is transport.
-            // Mark Lost (if our Arc is still the cached one) and raise.
-            if let Value::Map(map) = args {
-                let (mut headers, body) = split_headers_body(map)?;
-                headers.extend(macro_headers());
-                return match client
-                    .send_with_headers(target, command, &headers, &body)
-                    .await
-                {
-                    Ok(()) => Ok(()),
-                    Err(e) => {
-                        self.mark_lost_if_current(&client).await;
-                        Err(mesh_unavailable(&format!(
-                            "emit send_with_headers({target}, {command}) failed: {e}"
-                        )))
-                    }
-                };
-            }
-
-            let json_args = value_to_json(args);
-            match client.send(target, command, json_args).await {
+            let (headers, body) = emit_parts(args, macro_headers())?;
+            match client
+                .send_with_headers(target, command, &headers, &body)
+                .await
+            {
                 Ok(()) => Ok(()),
                 Err(e) => {
                     self.mark_lost_if_current(&client).await;
                     Err(mesh_unavailable(&format!(
-                        "emit send({target}, {command}) failed: {e}"
+                        "emit send_with_headers({target}, {command}) failed: {e}"
                     )))
                 }
             }
@@ -1114,6 +1120,7 @@ impl BusHandler for MixBusHandler {
 
             match result {
                 Some(cmd) => Some(IncomingEvent {
+                    caller: None,
                     generation: cmd.generation,
                     command: cmd.command,
                     headers: cmd.headers,
@@ -1429,7 +1436,7 @@ pub struct MixServeHandler {
     /// construction (it survives reconnects underneath). `None` here
     /// means it was already taken — a programming error — and
     /// `next_incoming` reports closed rather than silently going deaf.
-    incoming: RefCell<Option<UnboundedReceiver<::bus::native_client::IncomingCommand>>>,
+    incoming: RefCell<Option<ServeIncoming>>,
     /// Sticky "fatal shutdown / no receiver" flag (see [`MixBusHandler`]
     /// for the rationale; identical RAII discipline via [`ReceiverGuard`]).
     incoming_closed: RefCell<bool>,
@@ -1451,13 +1458,45 @@ pub struct MixServeHandler {
 }
 
 #[cfg(feature = "serve")]
+enum ServeIncoming {
+    Verified(UnboundedReceiver<::bus::SupervisedDelivery>),
+    Legacy(UnboundedReceiver<::bus::native_client::IncomingCommand>),
+}
+
+#[cfg(feature = "serve")]
+impl ServeIncoming {
+    async fn recv(&mut self) -> Option<IncomingEvent> {
+        let (cmd, caller) = match self {
+            Self::Legacy(rx) => (rx.recv().await?, None),
+            Self::Verified(rx) => {
+                let delivery = rx.recv().await?;
+                let caller = delivery
+                    .caller_metadata()
+                    .map(|value| json_to_value(&value));
+                (delivery.into_command(), caller)
+            }
+        };
+        Some(IncomingEvent {
+            caller,
+            generation: cmd.generation,
+            command: cmd.command,
+            headers: cmd.headers,
+            body: cmd.body,
+        })
+    }
+}
+
+#[cfg(feature = "serve")]
 impl MixServeHandler {
     /// Wrap a connected [`SupervisedClient`]. Takes its outward
     /// incoming receiver immediately; the supervisor keeps that
     /// receiver alive across reconnects.
     pub fn new(supervised: std::sync::Arc<::bus::native_client::SupervisedClient>) -> Self {
         let service_name = supervised.service_name().to_string();
-        let incoming = supervised.incoming();
+        let incoming = supervised
+            .deliveries()
+            .map(ServeIncoming::Verified)
+            .or_else(|| supervised.incoming().map(ServeIncoming::Legacy));
         MixServeHandler {
             connection_state: tokio::sync::Mutex::new(supervised.subscribe_state()),
             delivered_connection: Cell::new(0),
@@ -1480,6 +1519,7 @@ impl MixServeHandler {
         )
         .await;
         IncomingEvent {
+            caller: None,
             generation: 0,
             command: command.into(),
             headers: BTreeMap::new(),
@@ -1670,6 +1710,88 @@ mod connection_events_tests {
     }
 
     #[tokio::test]
+    async fn serve_emit_dispatches_an_idless_event_and_send_still_gets_a_reply() {
+        use ::bus::native_client::{NodedClient, SupervisedClient};
+        use mix::evaluator::{Evaluator, SharedBuf};
+        use std::{rc::Rc, sync::Arc, time::Duration};
+
+        let broker = test_broker::Broker::start();
+        let supervised = Arc::new(
+            SupervisedClient::connect_supervised("reader", &broker.url)
+                .await
+                .unwrap(),
+        );
+        let handler = Rc::new(MixServeHandler::new(supervised.clone()));
+        let stderr = SharedBuf::new();
+        let mut eval = Evaluator::with_output(Box::new(SharedBuf::new()), Box::new(stderr.clone()));
+        eval.set_bus_handler(handler.clone());
+        eval.execute_script_source(
+            r#"
+$seen = nil
+$reply_refused = false
+on article.changed
+  global $seen, $reply_refused
+  $seen = $event.args.id
+  try
+    reply("unexpected")
+  catch $error
+    $reply_refused = true
+  end
+end
+on article.read
+  reply("answer")
+end
+emit reader article.changed body={id:42}
+"#,
+        )
+        .await
+        .unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let event = handler.next_incoming().await.unwrap();
+                if event.command == "article.changed" {
+                    break event;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(event.headers.get("type").map(String::as_str), Some("event"));
+        assert!(!event.headers.contains_key("id"));
+        eval.dispatch_event(event).await.unwrap();
+        assert_eq!(eval.get_global("seen"), Some(Value::Number(42.0)));
+        assert_eq!(eval.get_global("reply_refused"), Some(Value::Bool(true)));
+        assert!(
+            stderr.to_string_lossy().is_empty(),
+            "{}",
+            stderr.to_string_lossy()
+        );
+
+        let caller = NodedClient::connect_anonymous(&broker.url).await.unwrap();
+        let headers = BTreeMap::new();
+        let call = caller.call_with_headers_raw_within(
+            "reader",
+            "article.read",
+            &headers,
+            "",
+            Duration::from_secs(3),
+        );
+        let receive = async {
+            let request = tokio::time::timeout(Duration::from_secs(3), handler.next_incoming())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(request.command, "article.read");
+            eval.dispatch_event(request).await.unwrap();
+        };
+        let (reply, ()) = tokio::join!(call, receive);
+        let (rc, body, _) = reply.unwrap();
+        assert_eq!((rc, body.as_str()), (0, "answer"));
+        supervised.close().await;
+        caller.close().await;
+    }
+
+    #[tokio::test]
     async fn shutdown_refused_handler_reply_reaches_caller_through_drain() {
         use ::bus::native_client::{NodedClient, SupervisedClient};
         use mix::{
@@ -1830,24 +1952,15 @@ impl BusHandler for MixServeHandler {
             // mesh_unavailable — exactly like the transient handler's
             // broker link. A citizen that needs delivery uses
             // `send`/`call` and inspects the rc.
-            if let Value::Map(map) = args {
-                let (headers, body) = split_headers_body(map)?;
-                return match self
-                    .supervised
-                    .send_with_headers(target, command, &headers, &body)
-                    .await
-                {
-                    Ok(()) => Ok(()),
-                    Err(e) => Err(mesh_unavailable(&format!(
-                        "serve emit send_with_headers({target}, {command}) transport failure: {e}"
-                    ))),
-                };
-            }
-            let json_args = value_to_json(args);
-            match self.supervised.send(target, command, json_args).await {
+            let (headers, body) = emit_parts(args, BTreeMap::new())?;
+            match self
+                .supervised
+                .send_with_headers(target, command, &headers, &body)
+                .await
+            {
                 Ok(()) => Ok(()),
                 Err(e) => Err(mesh_unavailable(&format!(
-                    "serve emit send({target}, {command}) transport failure: {e}"
+                    "serve emit send_with_headers({target}, {command}) transport failure: {e}"
                 ))),
             }
         })
@@ -1911,12 +2024,7 @@ impl BusHandler for MixServeHandler {
             drop(guard);
 
             match result {
-                Some(cmd) => Some(IncomingEvent {
-                    generation: cmd.generation,
-                    command: cmd.command,
-                    headers: cmd.headers,
-                    body: cmd.body,
-                }),
+                Some(event) => Some(event),
                 None => {
                     // §3.3: the supervisor's outward receiver yields
                     // `None` ONLY on a fatal shutdown — never on a
@@ -2089,6 +2197,19 @@ fn wants_header_routing(command: &str, map: &IndexMap<String, Value>) -> bool {
     map.contains_key("body") || (command.contains(".props.") && map.contains_key("namespace"))
 }
 
+fn emit_parts(
+    args: &Value,
+    additional_headers: BTreeMap<String, String>,
+) -> MixResult<(BTreeMap<String, String>, String)> {
+    let (mut headers, body) = match args {
+        Value::Map(map) => split_headers_body(map)?,
+        _ => (BTreeMap::new(), rpc_body(&value_to_json(args))),
+    };
+    headers.extend(additional_headers);
+    headers.insert("type".into(), "event".into());
+    Ok((headers, body))
+}
+
 fn split_headers_body(
     map: &IndexMap<String, Value>,
 ) -> MixResult<(BTreeMap<String, String>, String)> {
@@ -2148,6 +2269,32 @@ fn split_headers_body(
     }
 
     Ok((headers, body))
+}
+
+#[cfg(test)]
+mod emit_tests {
+    use super::*;
+
+    #[test]
+    fn non_map_emit_bodies_match_the_legacy_send_encoding() {
+        for value in [
+            Value::Nil,
+            Value::Bool(true),
+            Value::Number(42.0),
+            Value::String("quoted \"text\"".into()),
+            json_to_value(&serde_json::json!([1, "two", null])),
+        ] {
+            let old_args = value_to_json(&value);
+            let old_body = if old_args.is_null() {
+                String::new()
+            } else {
+                serde_json::to_string(&old_args).unwrap()
+            };
+            let (headers, body) = emit_parts(&value, BTreeMap::new()).unwrap();
+            assert_eq!(headers["type"], "event");
+            assert_eq!(body, old_body);
+        }
+    }
 }
 
 /// Convert a Mix Value to serde_json::Value.
@@ -3160,6 +3307,33 @@ mod tests {
         assert!(
             elapsed < std::time::Duration::from_millis(500),
             "the absent-socket fallback took {elapsed:?}; it must not pay the connect timeout"
+        );
+    }
+
+    #[tokio::test]
+    async fn pinned_unix_url_ignores_other_socket_candidates() {
+        let directory = tempfile::tempdir().unwrap();
+        let other = directory.path().join("other.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&other).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut options =
+            ::bus::native_client::UnixConnectOptions::new(::bus::native_client::BrokerAccount {
+                // SAFETY: process credential reads have no preconditions.
+                uid: unsafe { libc::geteuid() },
+                gid: unsafe { libc::getegid() },
+            });
+        options.endpoint = Some(other.clone());
+        options.configured_endpoint = Some(other.clone());
+        options.default_endpoints = vec![other];
+        let url = format!("unix://{}/missing.sock", directory.path().display());
+
+        assert!(
+            MixBusHandler::probe_pinned_unix(&url, None, options)
+                .await
+                .is_none()
+        );
+        assert!(
+            matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
         );
     }
 

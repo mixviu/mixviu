@@ -164,8 +164,8 @@ builtin_table! {
     // pattern-first regex_*/grep names were DELETED in release B (0.73.0).
     ("re_match", CapabilityClass::Pure,        "string",  "Subject-first regex test: re_match(s, pattern) -> bool, true if pattern matches anywhere in s", contract!((s: string, pattern: string) -> bool; failure[raises])),
     ("re_find", CapabilityClass::Pure,         "string",  "All matches as {match, start, end[, groups]} maps with CODEPOINT offsets (compose with substr/slice/index_of; the deleted legacy regex_find answered in UTF-8 BYTE offsets). [] when none", contract!((s: string, pattern: string) -> list(map); failure[raises])),
-    ("re_replace", CapabilityClass::Pure,      "string",  "Replace ALL matches: re_replace(s, pattern, replacement) — subject FIRST; $1/${name} backrefs in replacement", contract!((s: string, pattern: string, replacement: string) -> string; failure[raises])),
-    ("re_replace_must", CapabilityClass::Pure, "string",  "re_replace() that REFUSES a no-op: raises NEEDLE_ABSENT when the pattern does not match, and NEEDLE_COUNT when {count: n} is given and the match count differs. Optional {path} names the file in the message (0.90.0)", contract!((s: string, pattern: string, replacement: string, opts?: any_of(map, nil)) -> string; failure[raises])),
+    ("re_replace", CapabilityClass::Pure,      "string",  "Replace ALL matches: re_replace(s, pattern, replacement) — subject FIRST; $1/${name} backrefs in replacement ($$ is a plain $); raises GROUP_UNKNOWN for a group the pattern does not have", contract!((s: string, pattern: string, replacement: string) -> string; failure[raises])),
+    ("re_replace_must", CapabilityClass::Pure, "string",  "re_replace() that REFUSES a no-op: raises NEEDLE_ABSENT when the pattern does not match, and NEEDLE_COUNT when {count: n} is given and the match count differs; GROUP_UNKNOWN as re_replace(). Optional {path} names the file in the message (0.90.0)", contract!((s: string, pattern: string, replacement: string, opts?: any_of(map, nil)) -> string; failure[raises])),
     ("re_split", CapabilityClass::Pure,        "string",  "Split s on each match of pattern (subject first)", contract!((s: string, pattern: string) -> list(string); failure[raises])),
     ("grep_lines", CapabilityClass::Pure,      "string",  "Lines of text matching pattern (subject first; regex when enabled, else substring) — the line filter (its pattern-first predecessor grep() was deleted in release B)", contract!((text: string, pattern: string) -> list(string); failure[raises])),
     ("csv_parse", CapabilityClass::Pure,       "string",  "Parse CSV string into a list of header-keyed row maps. delim is exactly ONE ASCII byte (default \",\"; empty/multi-byte/non-string/nil and NUL/CR/LF/quote raise TYPE_MISMATCH — never a silent default or truncation)", contract!((s: string, delim?: string) -> list(map); hints[delim: "one ASCII byte — the delimiter character, e.g. \",\" or \";\"; omit it for a comma"])),
@@ -235,6 +235,12 @@ builtin_table! {
     ("acos", CapabilityClass::Pure,            "math",    "Arccosine in radians (domain [-1, 1], else NaN) (v0.19.0)", contract!((x: number) -> number)),
     ("atan", CapabilityClass::Pure,            "math",    "Arctangent in radians (v0.19.0)", contract!((x: number) -> number)),
     ("atan2", CapabilityClass::Pure,           "math",    "Angle in radians of the point (x, y): atan2(y, x) (v0.19.0)", contract!((y: number, x: number) -> number)),
+    ("sinh", CapabilityClass::Pure,            "math",    "Hyperbolic sine", contract!((x: number) -> number)),
+    ("cosh", CapabilityClass::Pure,            "math",    "Hyperbolic cosine", contract!((x: number) -> number)),
+    ("tanh", CapabilityClass::Pure,            "math",    "Hyperbolic tangent (result in [-1, 1])", contract!((x: number) -> number)),
+    ("asinh", CapabilityClass::Pure,           "math",    "Inverse hyperbolic sine", contract!((x: number) -> number)),
+    ("acosh", CapabilityClass::Pure,           "math",    "Inverse hyperbolic cosine (domain [1, inf], else NaN)", contract!((x: number) -> number)),
+    ("atanh", CapabilityClass::Pure,           "math",    "Inverse hyperbolic tangent (domain [-1, 1], ±1→±inf, else NaN)", contract!((x: number) -> number)),
     ("pi", CapabilityClass::Pure,              "math",    "The constant π (v0.19.0)", contract!(() -> number)),
     ("e", CapabilityClass::Pure,               "math",    "Euler's number e (v0.19.0)", contract!(() -> number)),
     ("random", CapabilityClass::Pure,          "math",    "random() -> float in [0,1); random(min, max) -> integer in [min, max] inclusive (v0.23.0)", contract!((min?: number, max?: number) -> number; arities[0, 2])),
@@ -340,7 +346,7 @@ builtin_table! {
     ("gid", CapabilityClass::Env,             "system",  "Effective group id of this process (getegid) — the companion to uid(), for comparing against a stat() map's `gid`; same fsgid caveat, and it answers only whether a file's group is the EFFECTIVE one, so use groups() to decide which permission class applies (v0.41.0)", contract!(() -> number)),
     ("groups", CapabilityClass::Env,          "system",  "Every group id this process is in — the getgroups(2) supplementary set plus the effective gid, sorted. This is what decides whether the kernel applies a file's GROUP or OTHER permission bits: gid() alone cannot answer it for a file grouped under one of your other groups (v0.42.0)", contract!(() -> list(number))),
     ("args", CapabilityClass::Pure,            "system",  "Return list of script arguments", contract!(() -> list(string))),
-    ("getopt", CapabilityClass::Pure,          "system",  "Parse args against a spec map: getopt(args(), {all:{short:\"a\"}, out:{short:\"o\", arg:true}}) -> {opts, rest, errors}. opts has every declared option (flag->bool, value->string|nil); rest=positionals (incl. post `--`); errors=collected unknown-option/missing-value strings ([]=clean). Forms: --long, -s, --k=v, --k v, -s v, -- terminator. Minimal: no bundling/abbrev (v0.12.0)", contract!((args: list, spec: map) -> map("getopt_result", {opts: map, rest: list, errors: list}))),
+    ("getopt", CapabilityClass::Pure,          "system",  "Parse args against a spec map: getopt(args(), {all:{short:\"a\"}, out:{short:\"o\", arg:true}}) -> {opts, rest, errors}. opts has every declared option (flag->bool, value->string|nil, the last one if repeated; with arg:true, multi:true -> a list of every value, [] if absent); rest=positionals (incl. post `--`); errors=collected unknown-option/missing-value strings ([]=clean). Forms: --long, -s, --k=v, --k v, -s v, -- terminator. Minimal: no bundling/abbrev (v0.12.0)", contract!((args: list, spec: map) -> map("getopt_result", {opts: map, rest: list, errors: list}))),
     ("exit", CapabilityClass::Process,            "system",  "Exit with optional status code", contract!((code?: number) -> nil; effects[terminates]; failure[terminates])),
     ("sleep", CapabilityClass::Pure,           "system",  "Sleep for N seconds (async)", contract!((n: number) -> nil; effects[blocking]; failure[raises])),
     ("task_start", CapabilityClass::Process, "system", "Start an in-process handler task; command must have an async handler. No Bus traffic. Requires the runner's LocalSet; drained on shutdown", contract!((command: string, body: string) -> nil; failure[raises])),
@@ -355,6 +361,7 @@ builtin_table! {
     ("run_pipeline_must", CapabilityClass::Process, "system", "Fail-fast run_pipeline twin: returns final stdout unchanged when the pipeline is ok and no captured output truncated; otherwise raises PIPELINE_* with the complete pipeline_result in $err.details.result", contract!((stages: list, opts?: any_of(map("run_pipeline_options", {timeout: number, max_output: number, allow_signal: bool}), nil)) -> string; effects[blocking]; failure[raises])),
     ("spawn", CapabilityClass::Process, "system", "Start a child and return its PID. String form uses a shell and optional stdout/stderr paths. Argv form runs directly with options: detach, die_with_parent, exit_event, tag, cwd, env, clear_env, stdout, stderr. exit_event:true (Linux pidfd) registers the sole reaper in this evaluator and emits proc.exited {pid,tag,exit_code,signal}; tag is a string up to 4096 bytes, default empty. Cannot detach a managed child. Managed children are killed and reaped when their evaluator retires, after handler drain; failed reload leaves old managed children intact. die_with_parent additionally arms kernel parent-death SIGKILL. Without exit_event, existing detached/owned/plain spawn semantics apply. Stdio defaults null, capture is refused; journal optionally routes stderr to journald under an identifier (1-255 bytes, no control characters), keeping the original stderr route and warning once per launch if unavailable; cwd/env/clear_env match run_argv. See system manual for lifetime rules", contract!((cmd: any_of(string, list(string)), stdout?: any_of(string, map("spawn_options", {detach: bool, die_with_parent: bool, exit_event: bool, tag: string, cwd: any_of(string, nil), env: map, clear_env: bool, journal: string, stdout: any_of(string, map), stderr: any_of(string, map)})), stderr?: string) -> number; effects[shell]; failure[raises])),
     ("kill", CapabilityClass::Process,            "system",  "Send signal to process (default SIGTERM); returns false when the signal could not be delivered. Both arguments must be whole NUMBERS and neither is coerced — a bool/string pid raises TYPE_MISMATCH rather than becoming 0 (which signals this process's whole group), and an unrecognised signal raises rather than silently defaulting to SIGTERM (strict since v0.52.0)", contract!((pid: number, signal?: number) -> bool; effects[must_use]; failure[returns_result]; hints[pid: "no coercion — a coerced pid of 0 addresses this process's entire group", signal: "no coercion — pass the signal number, e.g. 9 for SIGKILL; names are not accepted"])),
+    ("argv_split", CapabilityClass::Pure,      "system",  "Split a command line into an argument list, the inverse of shell_quote: argv_split(\"cargo test -p 'a b'\") -> [\"cargo\", \"test\", \"-p\", \"a b\"]. POSIX quoting and backslashes; nothing runs or expands. Raises ARGV_SPLIT, with offset and hint in $err.details, on an open quote, a trailing backslash, a NUL and unquoted shell syntax (| & ; < > ( ) $ ` * ? [, a leading ~ or #, FOO=1 before the command, a line break between words): quote it to pass it as text", contract!((s: string) -> list(string); failure[raises])),
     ("shell_quote", CapabilityClass::Pure,     "system",  "Single-quote-wrap a string for safe interpolation into a POSIX shell command", contract!((s: string) -> string)),
     ("sql_quote", CapabilityClass::Pure,       "system",  "Escape a string for SQL string literals: doubles ' and escapes \\ (MySQL/MariaDB-safe — the documented target; also safe for SQLite, where a literal backslash arrives doubled — use sqlexec binds for exact bytes); NUL bytes stripped", contract!((s: string) -> string)),
     ("random_password", CapabilityClass::Pure, "system",  "Generate an alphanumeric password (default len 16, no O/o, guaranteed upper+lower+digit)", contract!((len?: number) -> string)),
@@ -391,14 +398,14 @@ builtin_table! {
     ("hostname", CapabilityClass::Env,        "system",  "Return the system hostname", contract!(() -> string)),
     ("cwd", CapabilityClass::Env,             "system",  "Return current working directory", contract!(() -> string)),
     ("chdir", CapabilityClass::Process,           "system",  "Change current working directory", contract!((path: string) -> nil; failure[raises])),
-    ("platform", CapabilityClass::Env,        "system",  "Return OS platform string (linux, macos, windows, etc.)", contract!(() -> map("platform"))),
+    ("platform", CapabilityClass::Env,        "system",  "Return {os, arch}: the OS (linux, macos, windows, etc.) and the CPU architecture this mix was built for", contract!(() -> map("platform"))),
     ("has_builtin", CapabilityClass::Pure,    "type",    "Does THIS mix have the named builtin? has_builtin(name) -> bool. `mix builtins NAME` exits 0 for any name and cannot answer this; use for feature gates and compat shims: `if not has_builtin(\"ws_connect\") then die \"needs mix >= 0.74\" end`. A feature-gated name absent from this build still reads true (the binary knows it, and calling raises 'requires the X feature') (v0.78.0)", contract!((name: string) -> bool)),
     ("script_path", CapabilityClass::FsRead, "system",  "The absolute, symlink-resolved path of the running ENTRY script, fixed when it starts: the same answer as realpath($0) at start, and a chdir() does not move it. nil under `mix -c`, in the REPL and for `mix -` (stdin). Always the entry script: a require()d module, even during its top-level init, gets the entry script's path, not its own (v0.111.0)", contract!(() -> any_of(string, nil); failure[raises])),
     ("script_version", CapabilityClass::Pure, "system",  "The running entry script's provenance: {name, version, sha, sha256, modified, mix: {version, sha, dirty}} — `version` is the `-- version: X.Y.Z` header (nil when absent or malformed), `sha` the first 12 hex of the content SHA-256, `modified` the file mtime as RFC 3339 UTC (nil for `mix -`). Always the ENTRY script (a require()d module gets its caller's record); held per evaluator, so each --serve RELOAD generation answers for its own file. Returns nil in the REPL, under `mix -c`, and in embedders that install no record. The same facts `mix SCRIPT --version` prints, as data (v0.95.0)", contract!(() -> any_of(map, nil))),
     ("mix_version", CapabilityClass::Pure,    "type",    "The language runtime version as structured data: {major, minor, patch, string} — so a version gate never parses --version text (v0.78.0)", contract!(() -> map("mix_version"))),
     ("which", CapabilityClass::Env,           "system",  "Locate an EXECUTABLE in PATH: a PATH entry is returned only if it is a regular file the kernel says this process may execute (faccessat2 X_OK, so POSIX ACLs count), never merely a file that exists, and never a directory. cmd must be a string and is not coerced. Returns nil when nothing on PATH is runnable under that name (executability enforced since v0.52.0)", contract!((cmd: string) -> any_of(string, nil); failure[raises])),
     ("date_format", CapabilityClass::Pure,     "system",  "Format Unix timestamp with strftime pattern: date_format(ts[, fmt][, {utc}]). Local time by default; {utc: true} formats in UTC (%z prints +0000), the form for ISO 8601 `Z` stamps. fmt nil selects the default \"%Y-%m-%d %H:%M:%S\"", contract!((ts: number, fmt?: any_of(string, nil), opts?: any_of(map("date_format_options", {utc: bool}), nil)) -> string; failure[raises])),
-    ("date_parse", CapabilityClass::Pure,      "system",  "Parse date string with strftime pattern into Unix timestamp", contract!((s: string) -> number; failure[raises])),
+    ("date_parse", CapabilityClass::Pure,      "system",  "Parse an RFC 3339 / ISO 8601 date or date-time into a Unix timestamp. Without an offset it is read as UTC", contract!((s: string) -> number; failure[raises])),
     ("now_iso", CapabilityClass::Pure,         "system",  "Current time as ISO 8601 string", contract!(() -> string)),
     ("duration_format", CapabilityClass::Pure, "system",  "Format seconds as human-readable duration (e.g. \"2h 15m\")", contract!((secs: number) -> string; failure[raises])),
     ("relative_time", CapabilityClass::Pure,   "system",  "Format timestamp as relative string (e.g. \"3 hours ago\")", contract!((ts: number) -> string; failure[raises])),
@@ -421,7 +428,7 @@ builtin_table! {
     ("http_request", CapabilityClass::Network,    "system",  "HTTP any-command. http_request(method, url, [body], [headers], [{timeout, idle_timeout, ssl_verify, ca_file, ca_pem, max_redirects}]) → {status, body, bytes, headers, final_url, duration_ms, error_code, error} (headers lowercase-name→list; final_url after redirects; transport failure = status:0 + HTTP_* error_code; v0.30.0). Opts (incl. ssl_verify: false → skip TLS verification like curl -k) and `body`/`bytes` semantics (incl. the 64 MiB body cap) match http_get. failed_url names the current attempted hop on every explicit-path failure and is absent on success or when max_redirects is omitted; os_errno is included when the OS exposes it.", contract!((method: string, url: string, body?: any, headers?: any_of(map, nil), opts?: any_of(map, nil)) -> map("http_response", {status: number, body: any, bytes: bytes, headers: map, final_url: string, duration_ms: number, bytes_received: number, error_code: any, error: any, failed_url: string, os_errno: number, error_details: map}); effects[must_use, blocking]; failure[returns_result]; cond_caps[ca_file: FsRead])),
     ("http_post_multipart", CapabilityClass::Network, "system", "HTTP POST with a multipart/form-data body: http_post_multipart(url, fields, files, [headers], [opts]) → http_response map. `fields` is a map of string form fields; `files` is a map of field_name → {filename, content_type?, data: bytes|buffer} (raw binary payloads, the webhook/file-upload slot — v0.103.12). The boundary is generated, and the Content-Type header is set accordingly. Redirect options and structured transport fields match http_get. failed_url names the current attempted hop on every explicit-path failure and is absent on success or when max_redirects is omitted; os_errno is included when the OS exposes it.", contract!((url: string, fields: map, files: map, headers?: any_of(map, nil), opts?: any_of(map, nil)) -> map("http_response", {status: number, body: any, bytes: bytes, headers: map, final_url: string, duration_ms: number, error_code: any, error: any, failed_url: string, os_errno: number, error_details: map}); effects[must_use, blocking]; failure[returns_result]; cond_caps[ca_file: FsRead])),
     ("http_put_file", CapabilityClass::Network, "system", "Stream a regular file or inclusive range with exact Content-Length. Opts: method PUT/POST/PATCH (default PUT), range:{start,end}, headers, idle_timeout (seconds, default 30), deadline (seconds, default 0), ssl_verify, ca_file, ca_pem. Redirects disabled; 3xx returned. max_redirects is not supported; transport errors include os_errno when available. Deadline is cooperative and best-effort during blocking DNS/IO. Fixed 64 KiB transfer buffer; response capped at 64 MiB. Operational errors return status:0; invalid options raise. bytes_written counts source bytes consumed, size is window size, blake3 hashes that window (nil on failure). published is false (no local publication).", contract!((url: string, path: string, opts?: map("http_put_file_options", {method: string, range: map, headers: map, idle_timeout: number, deadline: number, ssl_verify: bool, ca_file: string, ca_pem: any})) -> map("http_file_response", {status: number, headers: map, bytes_written: number, size: number, blake3: any, body: any, bytes: bytes, final_url: string, duration_ms: number, error_code: any, error: any, os_errno: number, published: bool}); effects[must_use, blocking]; failure[returns_result]; caps[FsRead])),
-    ("http_get_file", CapabilityClass::Network, "system", "Stream GET through a unique temp sibling and publish atomically. Opts: overwrite (default false), append (default false; requires expect_blake3 and matching 206 Content-Range), expect_blake3 (64 lowercase hex), max_bytes (final size), headers, idle_timeout (seconds, default 30), deadline (seconds, default 0), ssl_verify, ca_file, ca_pem. 200/206 require identity framing and Content-Length; missing length or encoded responses return HTTP_IDENTITY_FRAMING. Append copies and hashes the existing prefix. Redirects returned; error bodies never installed. max_redirects is not supported; transport errors include os_errno when available. No-replace is atomic. Deadline is cooperative and best-effort during blocking DNS/IO. bytes_written counts downloaded bytes, size includes prefix, blake3 hashes the final file. published records publication even if directory fsync fails. Operational errors return status:0; invalid options raise.", contract!((url: string, path: string, opts?: map("http_get_file_options", {overwrite: bool, append: bool, expect_blake3: string, max_bytes: number, headers: map, idle_timeout: number, deadline: number, ssl_verify: bool, ca_file: string, ca_pem: any})) -> map("http_file_response", {status: number, headers: map, bytes_written: number, size: number, blake3: any, body: any, bytes: bytes, final_url: string, duration_ms: number, error_code: any, error: any, os_errno: number, published: bool}); effects[must_use, blocking]; failure[returns_result]; caps[FsWrite]; cond_caps[append: FsRead, ca_file: FsRead])),
+    ("http_get_file", CapabilityClass::Network, "system", "Stream GET through a unique temp sibling and publish atomically. Opts: overwrite (default false), append (default false; requires expect_blake3 and matching 206 Content-Range), expect_blake3 (64 lowercase hex), max_bytes (final size), max_redirects (0..=100), headers, idle_timeout (seconds, default 30), deadline (seconds, default 0), ssl_verify, ca_file, ca_pem. 200/206 require identity framing and Content-Length; missing length or encoded responses return HTTP_IDENTITY_FRAMING. Append copies and hashes the existing prefix. Redirects are returned unless max_redirects allows that many hops, under http_get's rules, and then failed_url names the hop behind a network or verification failure; error bodies never installed. Transport errors include os_errno when available. No-replace is atomic. Deadline is cooperative and best-effort during blocking DNS/IO. bytes_written counts downloaded bytes, size includes prefix, blake3 hashes the final file. published records publication even if directory fsync fails. Operational errors return status:0; invalid options raise.", contract!((url: string, path: string, opts?: map("http_get_file_options", {overwrite: bool, append: bool, expect_blake3: string, max_bytes: number, max_redirects: number, headers: map, idle_timeout: number, deadline: number, ssl_verify: bool, ca_file: string, ca_pem: any})) -> map("http_file_response", {status: number, headers: map, bytes_written: number, size: number, blake3: any, body: any, bytes: bytes, final_url: string, duration_ms: number, error_code: any, error: any, failed_url: string, os_errno: number, error_details: map, published: bool}); effects[must_use, blocking]; failure[returns_result]; caps[FsWrite]; cond_caps[append: FsRead, ca_file: FsRead])),
     ("bytes_len", CapabilityClass::Pure,       "system",  "Length of a Value::Bytes buffer in bytes (v0.3.1)", contract!((b: any_of(bytes, buffer)) -> number)),
     ("string_to_bytes", CapabilityClass::Pure, "system",  "Convert a string to its UTF-8 byte representation (v0.3.1)", contract!((s: string) -> bytes)),
     ("bytes_to_string", CapabilityClass::Pure, "system",  "Convert a bytes buffer to a string; strict UTF-8, or pass {lossy:true} for a from_utf8_lossy decode (v0.17.2). Also accepts a Buffer.", contract!((b: any_of(bytes, buffer), opts?: any_of(map("bytes_to_string_options", {lossy: bool}), nil)) -> string)),
@@ -567,6 +574,14 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> MixResult<Option<Value>> {
         "asin" => builtin_unary_math("asin", args, f64::asin),
         "acos" => builtin_unary_math("acos", args, f64::acos),
         "atan" => builtin_unary_math("atan", args, f64::atan),
+        // glibc 2.44 gave sinh and cosh new symbol versions, so a binary built
+        // there and using them does not start on an older server.
+        "sinh" => builtin_unary_math("sinh", args, libm::sinh),
+        "cosh" => builtin_unary_math("cosh", args, libm::cosh),
+        "tanh" => builtin_unary_math("tanh", args, libm::tanh),
+        "asinh" => builtin_unary_math("asinh", args, f64::asinh),
+        "acosh" => builtin_unary_math("acosh", args, f64::acosh),
+        "atanh" => builtin_unary_math("atanh", args, f64::atanh),
         "pow" => builtin_binary_math("pow", args, f64::powf),
         "log" => builtin_binary_math("log", args, f64::log),
         "atan2" => builtin_binary_math("atan2", args, f64::atan2),
@@ -619,6 +634,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> MixResult<Option<Value>> {
         "nonblank" => builtin_nonblank(args),
         "get_or" => builtin_get_or(args),
         "validate" => builtin_validate(args),
+        "argv_split" => builtin_argv_split(args),
         "shell_quote" => builtin_shell_quote(args),
         "sql_quote" => builtin_sql_quote(args),
         "random_password" => builtin_random_password(args),
@@ -1156,6 +1172,7 @@ pub fn compiled_features() -> Vec<&'static str> {
     feat!("http");
     feat!("sqlite");
     feat!("archive");
+    feat!("manual");
     feat!("dns");
     feat!("dkim");
     feat!("datastar");
@@ -1533,17 +1550,34 @@ impl crate::evaluator::CapabilityPolicy for CategoryAllowList {
     }
 }
 
+pub(crate) fn range_arity_hint(name: &str, count: usize) -> Option<&'static str> {
+    (name == "range" && count == 1).then_some(
+        "Mix range takes inclusive bounds. For Python's `range(n)`, \
+         for example, write `range(0, 3)` for four values starting at zero (see: mix man from-bash)",
+    )
+}
+
+pub(crate) fn process_list_hint(name: &str, arg: &str, actual: &str) -> Option<&'static str> {
+    match (name, arg, actual) {
+        ("run" | "run_rc", "cmd" | "opts", "list") => Some(
+            "pass the program and its arguments to run_argv, for example `run_argv([\"ls\", \"-l\"]).stdout` \
+            for output or `run_argv([\"ls\", \"-l\"]).exit_code` for status (see: mix man from-bash)",
+        ),
+        _ => None,
+    }
+}
+
 fn expect_args(name: &str, args: &[Value], min: usize) -> MixResult<()> {
     if args.len() < min {
-        Err(MixError::RuntimeError {
-            span: None,
-            msg: format!(
-                "{}() expects at least {} argument(s), got {}",
-                name,
-                min,
-                args.len()
-            ),
-        })
+        let mut msg = format!(
+            "{name}() expects at least {min} argument(s), got {}",
+            args.len()
+        );
+        if let Some(hint) = range_arity_hint(name, args.len()) {
+            msg.push_str(" — ");
+            msg.push_str(hint);
+        }
+        Err(MixError::RuntimeError { span: None, msg })
     } else {
         Ok(())
     }
@@ -1609,38 +1643,56 @@ fn builtin_lower(args: Vec<Value>) -> MixResult<Option<Value>> {
     Ok(Some(Value::String(args[0].to_mix_string().to_lowercase())))
 }
 
+/// The text form of a value, borrowed when it already is a string.
+fn text_arg(value: &Value) -> std::borrow::Cow<'_, str> {
+    match value {
+        Value::String(s) => s.as_str().into(),
+        other => other.to_mix_string().into(),
+    }
+}
+
+/// Split after the first `n` characters, or at the end if there are fewer.
+/// Reads no further than the split, so a short slice of a long string stays
+/// cheap: a character-by-character scan must not read it all at each step.
+fn split_at_char(s: &str, n: usize) -> (&str, &str) {
+    let Some(last) = n.checked_sub(1) else {
+        return ("", s);
+    };
+    let mut chars = s.chars();
+    chars.nth(last);
+    s.split_at(s.len() - chars.as_str().len())
+}
+
 fn builtin_left(args: Vec<Value>) -> MixResult<Option<Value>> {
     expect_args("left", &args, 2)?;
-    let s = args[0].to_mix_string();
+    let s = text_arg(&args[0]);
     let n = number_arg("left", &args, 1)? as usize;
-    Ok(Some(Value::String(s.chars().take(n).collect())))
+    Ok(Some(Value::String(split_at_char(&s, n).0.to_string())))
 }
 
 fn builtin_right(args: Vec<Value>) -> MixResult<Option<Value>> {
     expect_args("right", &args, 2)?;
-    let s = args[0].to_mix_string();
+    let s = text_arg(&args[0]);
     let n = number_arg("right", &args, 1)? as usize;
-    let chars: Vec<char> = s.chars().collect();
-    let start = chars.len().saturating_sub(n);
-    Ok(Some(Value::String(chars[start..].iter().collect())))
+    // Walk back from the end; fewer than n characters means the whole string.
+    let start = match n.checked_sub(1) {
+        None => s.len(),
+        Some(back) => s.char_indices().nth_back(back).map_or(0, |(at, _)| at),
+    };
+    Ok(Some(Value::String(s[start..].to_string())))
 }
 
 fn builtin_substr(args: Vec<Value>) -> MixResult<Option<Value>> {
     expect_args("substr", &args, 2)?;
-    let s = args[0].to_mix_string();
-    let chars: Vec<char> = s.chars().collect();
-    // Clamp start FIRST so the default-len subtraction can't underflow,
-    // and saturating_add so a huge `len` can't wrap `start + len` past
-    // usize::MAX into a start>end slice panic (mirrors grapheme_substr).
-    // Negative/NaN args saturate to 0 via the f64→usize cast.
-    let start = (number_arg("substr", &args, 1)? as usize).min(chars.len());
-    let len = if args.len() > 2 {
-        number_arg("substr", &args, 2)? as usize
-    } else {
-        chars.len() - start
-    };
-    let end = start.saturating_add(len).min(chars.len());
-    Ok(Some(Value::String(chars[start..end].iter().collect())))
+    let s = text_arg(&args[0]);
+    // Negative/NaN args saturate to 0 via the f64→usize cast; a start or
+    // length past the end stops at the end.
+    let start = number_arg("substr", &args, 1)? as usize;
+    let mut slice = split_at_char(&s, start).1;
+    if args.len() > 2 {
+        slice = split_at_char(slice, number_arg("substr", &args, 2)? as usize).0;
+    }
+    Ok(Some(Value::String(slice.to_string())))
 }
 
 fn builtin_pos(args: Vec<Value>) -> MixResult<Option<Value>> {
@@ -1932,6 +1984,7 @@ fn builtin_re_replace_must(args: Vec<Value>) -> MixResult<Option<Value>> {
     let pattern = args[1].to_mix_string();
     let re = compile_regex(&pattern)?;
     let replacement = args[2].to_mix_string();
+    crate::regex_replacement::check("re_replace_must", &re, &replacement)?;
     let (want, path) = must_replace_opts("re_replace_must", args.get(3))?;
     let found = re.find_iter(&text).count();
     must_replace_check("re_replace_must", "pattern", &pattern, found, want, &path)?;
@@ -3932,8 +3985,8 @@ fn builtin_exit(args: Vec<Value>) -> MixResult<Option<Value>> {
 /// `-s value`, and a `--` terminator. No short bundling (`-abc`), no attached
 /// short values (`-svalue`), no long-option abbreviation.
 ///
-/// A malformed SPEC (non-map entry, multi-char `short`, duplicate `short`,
-/// non-bool `arg`) is a script bug and raises a catchable error — distinct from
+/// A malformed SPEC (non-map entry, unknown key, multi-char `short`, duplicate
+/// `short`, non-bool `arg` or `multi`, `multi` without `arg`) is a script bug and raises a catchable error — distinct from
 /// bad user input, which is collected into `errors`.
 fn builtin_getopt(args: Vec<Value>) -> MixResult<Option<Value>> {
     expect_args("getopt", &args, 2)?;
@@ -3961,6 +4014,7 @@ fn builtin_getopt(args: Vec<Value>) -> MixResult<Option<Value>> {
     struct OptSpec {
         long: String,
         takes_arg: bool,
+        multi: bool,
     }
 
     // Build the option table + short->long index. Spec errors die (script bug).
@@ -3990,6 +4044,16 @@ fn builtin_getopt(args: Vec<Value>) -> MixResult<Option<Value>> {
                 )));
             }
         };
+        // A key nobody reads is a misspelling: `{mutli: true}` would otherwise
+        // quietly keep only the last value.
+        if let Some(key) = def_map
+            .keys()
+            .find(|key| !matches!(key.as_str(), "short" | "arg" | "multi"))
+        {
+            return Err(err(format!(
+                "getopt() spec '{long}': unknown key '{key}' (an option takes only short: \"x\", arg: true and multi: true, all optional)"
+            )));
+        }
         let short = match def_map.get("short") {
             None | Some(Value::Nil) => None,
             Some(Value::String(s)) => {
@@ -4009,17 +4073,23 @@ fn builtin_getopt(args: Vec<Value>) -> MixResult<Option<Value>> {
                 )));
             }
         };
-        let takes_arg = match def_map.get("arg") {
-            None | Some(Value::Nil) => false,
-            Some(Value::Bool(b)) => *b,
-            Some(other) => {
-                return Err(err(format!(
-                    "getopt() spec '{}': arg must be a bool, got {}",
-                    long,
-                    other.type_name()
-                )));
-            }
+        let switch = |key: &str| match def_map.get(key) {
+            None | Some(Value::Nil) => Ok(false),
+            Some(Value::Bool(b)) => Ok(*b),
+            Some(other) => Err(err(format!(
+                "getopt() spec '{}': {} must be a bool, got {}",
+                long,
+                key,
+                other.type_name()
+            ))),
         };
+        let takes_arg = switch("arg")?;
+        let multi = switch("multi")?;
+        if multi && !takes_arg {
+            return Err(err(format!(
+                "getopt() spec '{long}': multi keeps every value of an option, so it needs arg: true as well"
+            )));
+        }
         if let Some(s) = &short
             && let Some(prev) = short_to_long.insert(s.clone(), long.clone())
         {
@@ -4033,6 +4103,7 @@ fn builtin_getopt(args: Vec<Value>) -> MixResult<Option<Value>> {
         specs.push(OptSpec {
             long: long.clone(),
             takes_arg,
+            multi,
         });
     }
 
@@ -4048,6 +4119,12 @@ fn builtin_getopt(args: Vec<Value>) -> MixResult<Option<Value>> {
             },
         );
     }
+    // The values of `multi` options, in the order given.
+    let mut lists: indexmap::IndexMap<String, Vec<Value>> = specs
+        .iter()
+        .filter(|sp| sp.multi)
+        .map(|sp| (sp.long.clone(), Vec::new()))
+        .collect();
     let mut rest: Vec<Value> = Vec::new();
     let mut errors: Vec<Value> = Vec::new();
 
@@ -4091,9 +4168,12 @@ fn builtin_getopt(args: Vec<Value>) -> MixResult<Option<Value>> {
                             None
                         };
                         match val {
-                            Some(v) => {
-                                opts.insert(sp.long.clone(), Value::String(v));
-                            }
+                            Some(v) => match lists.get_mut(&sp.long) {
+                                Some(list) => list.push(Value::String(v)),
+                                None => {
+                                    opts.insert(sp.long.clone(), Value::String(v));
+                                }
+                            },
                             None => errors
                                 .push(Value::String(format!("option --{} requires a value", name))),
                         }
@@ -4126,7 +4206,12 @@ fn builtin_getopt(args: Vec<Value>) -> MixResult<Option<Value>> {
                     if i < argv.len() {
                         let v = argv[i].clone();
                         i += 1;
-                        opts.insert(sp.long.clone(), Value::String(v));
+                        match lists.get_mut(&sp.long) {
+                            Some(list) => list.push(Value::String(v)),
+                            None => {
+                                opts.insert(sp.long.clone(), Value::String(v));
+                            }
+                        }
                     } else {
                         errors.push(Value::String(format!("option -{} requires a value", body)));
                     }
@@ -4135,6 +4220,10 @@ fn builtin_getopt(args: Vec<Value>) -> MixResult<Option<Value>> {
                 }
             }
         }
+    }
+
+    for (long, list) in lists {
+        opts.insert(long, Value::list(list));
     }
 
     let mut result: indexmap::IndexMap<String, Value> = indexmap::IndexMap::new();
@@ -7053,6 +7142,7 @@ pub(crate) fn exec_argv(
     }
     flush()?;
     crate::exec_replace::replace(&mut command, opts.cwd.as_deref()).map_err(|failure| {
+        let errno = failure.error.raw_os_error();
         let mut message = format!("exec_argv: {}", exec_io_message(&failure.error));
         for (phase, error) in failure.rollback {
             message.push_str(&format!(
@@ -7060,7 +7150,13 @@ pub(crate) fn exec_argv(
                 exec_io_message(&error)
             ));
         }
-        MixError::structured("EXEC_FAILED", message)
+        let mut details = indexmap::IndexMap::new();
+        if let Some(errno) = errno {
+            details.insert("errno".to_string(), Value::Number(f64::from(errno)));
+        }
+        MixError::Structured(Box::new(
+            crate::error::ErrorInfo::new("EXEC_FAILED", message).with_details(Value::map(details)),
+        ))
     })?;
     unreachable!("successful exec never returns")
 }
@@ -8429,6 +8525,37 @@ pub fn shell_quote(s: &str) -> String {
     }
     out.push('\'');
     out
+}
+
+fn builtin_argv_split(args: Vec<Value>) -> MixResult<Option<Value>> {
+    expect_args("argv_split", &args, 1)?;
+    let Value::String(line) = &args[0] else {
+        return Err(MixError::structured(
+            "TYPE_MISMATCH",
+            format!(
+                "argv_split(): the command line must be a string, got {}",
+                args[0].type_name()
+            ),
+        ));
+    };
+    let words = crate::argv_split::split(line).map_err(|refusal| {
+        let mut details = indexmap::IndexMap::new();
+        details.insert("offset".into(), Value::Number(refusal.offset as f64));
+        details.insert("hint".into(), Value::String(refusal.hint.into()));
+        MixError::Structured(Box::new(
+            crate::error::ErrorInfo::new(
+                "ARGV_SPLIT",
+                format!(
+                    "argv_split(): {} at offset {}; {}",
+                    refusal.problem, refusal.offset, refusal.hint
+                ),
+            )
+            .with_details(Value::map(details)),
+        ))
+    })?;
+    Ok(Some(Value::list(
+        words.into_iter().map(Value::String).collect(),
+    )))
 }
 
 fn builtin_shell_quote(args: Vec<Value>) -> MixResult<Option<Value>> {
@@ -17223,6 +17350,7 @@ fn builtin_re_replace(args: Vec<Value>) -> MixResult<Option<Value>> {
     let text = args[0].to_mix_string();
     let re = compile_regex(&args[1].to_mix_string())?;
     let replacement = args[2].to_mix_string();
+    crate::regex_replacement::check("re_replace", &re, &replacement)?;
     Ok(Some(Value::String(
         re.replace_all(&text, replacement.as_str()).into_owned(),
     )))
@@ -17854,12 +17982,32 @@ fn builtin_date_format(args: Vec<Value>) -> MixResult<Option<Value>> {
     Ok(Some(Value::String(text)))
 }
 
+/// Rewrite the offset `%z` prints (`+1000`, after a space or not) as RFC 3339
+/// spells it (`+10:00`).
+#[cfg(feature = "datetime")]
+fn rfc3339_offset(s: &str) -> Option<String> {
+    let at = s.len().checked_sub(5)?;
+    let [b'+' | b'-', digits @ ..] = &s.as_bytes()[at..] else {
+        return None;
+    };
+    if !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let clock = s[..at].strip_suffix(' ').unwrap_or(&s[..at]);
+    Some(format!("{clock}{}:{}", &s[at..at + 3], &s[at + 3..]))
+}
+
 #[cfg(feature = "datetime")]
 fn builtin_date_parse(args: Vec<Value>) -> MixResult<Option<Value>> {
     expect_args("date_parse", &args, 1)?;
     let s = args[0].to_mix_string();
     // Try ISO 8601 first, then common formats
     if let Ok(dt) = datetime::DateTime::parse_from_rfc3339(&s) {
+        return Ok(Some(Value::Number(dt.timestamp() as f64)));
+    }
+    if let Some(s) = rfc3339_offset(&s)
+        && let Ok(dt) = datetime::DateTime::parse_from_rfc3339(&s)
+    {
         return Ok(Some(Value::Number(dt.timestamp() as f64)));
     }
     if let Ok(dt) = datetime::NaiveDateTime::parse_from_str(&s, "%Y-%m-%d %H:%M:%S") {
@@ -23823,7 +23971,7 @@ pub(crate) mod tcp_client {
 
         pub(super) fn try_acquire(&'static self) -> Option<TcpPermit> {
             self.live
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                     (n < self.max).then_some(n + 1)
                 })
                 .ok()
@@ -31351,17 +31499,17 @@ mod sqlopen_mode_tests {
 // map ready to write to disk + paste into a DNS TXT record:
 //   {algorithm, private_pem, public_b64, dns_txt_record}
 //
-// Uses `mail-auth` directly rather than `mix-maild-auth::keygen`
+// Uses `mail-auth` directly instead of `maild-auth::keygen`
 // to avoid a cargo dep cycle (mix-maild-auth ↔ mix via
 // optional mix-lib-client → mix-lib-config → mix
 // edges; cargo's cycle check is feature-blind across optional deps).
-// The PEM envelope + DNS record shape is intentionally identical to
-// `mix-maild-auth::keygen` so files generated here load straight
-// into `MailAuthSigner` via `PrivateKeyDer::from_pem_slice`.
+// The PEM envelope matches maild-auth so generated files load into
+// `MailAuthSigner`. The builtin's RSA DNS output uses PKCS#1 DER.
 
 #[cfg(feature = "dkim")]
 fn builtin_dkim_keygen(args: Vec<Value>) -> MixResult<Option<Value>> {
     use mail_auth::dkim::generate::DkimKeyPair;
+    use zeroize::Zeroizing;
 
     if args.is_empty() {
         return Err(MixError::RuntimeError {
@@ -31379,17 +31527,14 @@ fn builtin_dkim_keygen(args: Vec<Value>) -> MixResult<Option<Value>> {
         "rsa" => {
             // Default 2048; second arg overrides. Cap at 4096 to keep
             // a single keygen well under a second; refuse < 1024 to
-            // match mix-maild-auth::keygen's floor (anything weaker
-            // is rejected by modern receivers anyway).
+            // enforce the DKIM floor from RFC 8301 §3.2. Mail-auth 0.17.3
+            // delegates to RSA without enforcing that floor.
             let bits = if args.len() >= 2 {
                 let n =
                     extract_number(&args[1], InputPolicy::StandardCoercion).ok_or_else(|| {
                         MixError::RuntimeError {
                             span: None,
-                            msg: format!(
-                                "dkim_keygen: rsa bits must be a number, got {:?}",
-                                args[1]
-                            ),
+                            msg: "dkim_keygen: rsa bits must be a number".into(),
                         }
                     })?;
                 // The domain gate filters entry; the pinned DKIM diagnostics
@@ -31413,24 +31558,25 @@ fn builtin_dkim_keygen(args: Vec<Value>) -> MixResult<Option<Value>> {
             Spec::Rsa(bits)
         }
         "ed25519" => Spec::Ed25519,
-        other => {
+        _ => {
             return Err(MixError::RuntimeError {
                 span: None,
-                msg: format!(
-                    "dkim_keygen: unknown algorithm {other:?} (expected \"rsa\" or \"ed25519\")"
-                ),
+                msg: "dkim_keygen: unknown algorithm (expected \"rsa\" or \"ed25519\")".into(),
             });
         }
     };
 
     let (algorithm, private_pem, public_b64, dns_txt_record) = match spec {
         Spec::Rsa(bits) => {
-            let pair = DkimKeyPair::generate_rsa(bits).map_err(|e| MixError::RuntimeError {
-                span: None,
-                msg: format!("dkim_keygen: rsa: {e}"),
-            })?;
-            let pem = dkim_pem_encode("RSA PRIVATE KEY", pair.private_key());
-            let pubb64 = pair.encoded_public_key();
+            let (private, public) = DkimKeyPair::generate_rsa(bits)
+                .map_err(|_| MixError::RuntimeError {
+                    span: None,
+                    msg: format!("dkim_keygen: RSA key generation failed for {bits} bits"),
+                })?
+                .into_inner();
+            let private = Zeroizing::new(private);
+            let pem = dkim_pem_encode("RSA PRIVATE KEY", &private);
+            let pubb64 = dkim_base64_encode(&public);
             (
                 "rsa-sha256",
                 pem,
@@ -31439,12 +31585,15 @@ fn builtin_dkim_keygen(args: Vec<Value>) -> MixResult<Option<Value>> {
             )
         }
         Spec::Ed25519 => {
-            let pair = DkimKeyPair::generate_ed25519().map_err(|e| MixError::RuntimeError {
-                span: None,
-                msg: format!("dkim_keygen: ed25519: {e}"),
-            })?;
-            let pem = dkim_pem_encode("PRIVATE KEY", pair.private_key());
-            let pubb64 = pair.encoded_public_key();
+            let (private, public) = DkimKeyPair::generate_ed25519()
+                .map_err(|_| MixError::RuntimeError {
+                    span: None,
+                    msg: "dkim_keygen: Ed25519 key generation failed".into(),
+                })?
+                .into_inner();
+            let private = Zeroizing::new(private);
+            let pem = dkim_pem_encode("PRIVATE KEY", &private);
+            let pubb64 = dkim_base64_encode(&public);
             (
                 "ed25519-sha256",
                 pem,
@@ -31456,7 +31605,12 @@ fn builtin_dkim_keygen(args: Vec<Value>) -> MixResult<Option<Value>> {
 
     let mut map = indexmap::IndexMap::new();
     map.insert("algorithm".into(), Value::String(algorithm.into()));
-    map.insert("private_pem".into(), Value::String(private_pem));
+    // The intermediate private DER, base64 and PEM buffers are wiped on drop.
+    // The caller owns the returned Mix string, which does not zeroise on drop.
+    map.insert(
+        "private_pem".into(),
+        Value::String(private_pem.as_str().to_owned()),
+    );
     map.insert("public_b64".into(), Value::String(public_b64));
     map.insert("dns_txt_record".into(), Value::String(dns_txt_record));
     Ok(Some(Value::map(map)))
@@ -31468,10 +31622,12 @@ fn builtin_dkim_keygen(args: Vec<Value>) -> MixResult<Option<Value>> {
 /// stay byte-identical to `mix-maild-auth::keygen::pem_encode` so
 /// files produced here re-load via the same PEM decoder path.
 #[cfg(feature = "dkim")]
-fn dkim_pem_encode(label: &str, der: &[u8]) -> String {
+fn dkim_pem_encode(label: &str, der: &[u8]) -> zeroize::Zeroizing<String> {
     use std::fmt::Write as _;
-    let b64 = dkim_base64_encode(der);
-    let mut out = String::with_capacity(b64.len() + 64);
+    let b64 = zeroize::Zeroizing::new(dkim_base64_encode(der));
+    let mut out = zeroize::Zeroizing::new(String::with_capacity(
+        b64.len() + b64.len().div_ceil(64) + label.len() * 2 + 32,
+    ));
     writeln!(out, "-----BEGIN {label}-----").unwrap();
     for chunk in b64.as_bytes().chunks(64) {
         out.push_str(std::str::from_utf8(chunk).unwrap());
@@ -31485,8 +31641,7 @@ fn dkim_pem_encode(label: &str, der: &[u8]) -> String {
 fn dkim_base64_encode(bytes: &[u8]) -> String {
     const ALPHA: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    let chunks = bytes.chunks_exact(3);
-    let remainder = chunks.remainder();
+    let (chunks, remainder) = bytes.as_chunks::<3>();
     for c in chunks {
         let n = (u32::from(c[0]) << 16) | (u32::from(c[1]) << 8) | u32::from(c[2]);
         for shift in [18, 12, 6, 0] {
@@ -31985,6 +32140,33 @@ mod ssh_helpers_tests {
         // between the wrapper quotes with no extra escaping.
         assert_eq!(shell_quote("$x `id` \\ \"y\""), "'$x `id` \\ \"y\"'");
         assert_eq!(shell_quote("a\nb"), "'a\nb'");
+    }
+
+    #[test]
+    fn argv_split_answers_a_list_or_a_hint() {
+        let call = |v: Value| super::builtin_argv_split(vec![v]);
+        let words = call(Value::String("echo 'a b'".into())).unwrap().unwrap();
+        assert_eq!(words.to_string(), "[echo, a b]");
+        let err = call(Value::String("a && b".into())).unwrap_err();
+        let info = err.info().expect("structured");
+        assert_eq!(info.code, "ARGV_SPLIT");
+        assert_eq!(
+            info.message,
+            "argv_split(): an unquoted & at offset 2; quote it to pass it as text; to run several commands, call run_argv() for each; to run one in the background, use spawn()"
+        );
+        let Value::Map(details) = &info.details else {
+            panic!("details must be a map");
+        };
+        assert_eq!(details.get("offset"), Some(&Value::Number(2.0)));
+        assert_eq!(
+            details.get("hint"),
+            Some(&Value::String(
+                "quote it to pass it as text; to run several commands, call run_argv() for each; to run one in the background, use spawn()"
+                    .into()
+            ))
+        );
+        let err = call(Value::Number(1.0)).unwrap_err();
+        assert_eq!(err.info().map(|i| i.code.as_str()), Some("TYPE_MISMATCH"));
     }
 
     /// Round-trip: feeding the quoted form through `bash -c "printf '%s' …"`
@@ -34808,6 +34990,20 @@ mod dkim_tests {
         let err = builtin_dkim_keygen(vec![Value::String("dsa".into())]).unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("unknown algorithm"), "msg: {msg}");
+    }
+
+    #[test]
+    fn dkim_keygen_errors_do_not_echo_private_material() {
+        let private =
+            "-----BEGIN PRIVATE KEY-----\nprivate-key-test-marker\n-----END PRIVATE KEY-----";
+        for args in [
+            vec![Value::String(private.into())],
+            vec![Value::String("rsa".into()), Value::String(private.into())],
+        ] {
+            let msg = builtin_dkim_keygen(args).unwrap_err().to_string();
+            assert!(!msg.contains("private-key-test-marker"));
+            assert!(!msg.contains("BEGIN PRIVATE KEY"));
+        }
     }
 
     #[test]
@@ -39551,6 +39747,52 @@ mod char_aware_tests {
         assert_eq!(text("substr", vec![s(CJK), n(idx), n(1.0)]), "語");
     }
 
+    /// left, right and substr against a plain collect-and-index model, for
+    /// every start and length around strings of one- to four-byte characters.
+    #[test]
+    fn character_slices_match_the_collected_model() {
+        for text_in in ["", "abc", CAFE, CJK, "a🎉é語z", "e\u{301}x"] {
+            let chars: Vec<char> = text_in.chars().collect();
+            let model = |from: usize, to: usize| -> String {
+                let to = to.min(chars.len());
+                chars[from.min(to)..to].iter().collect()
+            };
+            for a in 0..chars.len() + 3 {
+                let at = n(a as f64);
+                assert_eq!(text("left", vec![s(text_in), at.clone()]), model(0, a));
+                assert_eq!(
+                    text("right", vec![s(text_in), at.clone()]),
+                    model(chars.len().saturating_sub(a), chars.len())
+                );
+                assert_eq!(
+                    text("substr", vec![s(text_in), at.clone()]),
+                    model(a, chars.len())
+                );
+                for b in 0..chars.len() + 3 {
+                    assert_eq!(
+                        text("substr", vec![s(text_in), at.clone(), n(b as f64)]),
+                        model(a, a + b),
+                        "substr({text_in:?}, {a}, {b})"
+                    );
+                }
+            }
+        }
+        // Lengths past usize, negative and NaN: clamped, never a panic.
+        for odd in [1e30, f64::INFINITY] {
+            assert_eq!(text("left", vec![s(CJK), n(odd)]), CJK);
+            assert_eq!(text("right", vec![s(CJK), n(odd)]), CJK);
+            assert_eq!(text("substr", vec![s(CJK), n(odd), n(odd)]), "");
+            assert_eq!(text("substr", vec![s(CJK), n(1.0), n(odd)]), "本語");
+        }
+        for zero in [-1.0, f64::NAN] {
+            assert_eq!(text("left", vec![s(CJK), n(zero)]), "");
+            assert_eq!(text("right", vec![s(CJK), n(zero)]), "");
+            assert_eq!(text("substr", vec![s(CJK), n(zero), n(1.0)]), "日");
+        }
+        // A value that is not a string is read in its text form.
+        assert_eq!(text("substr", vec![n(12345.0), n(1.0), n(2.0)]), "23");
+    }
+
     /// P1 edge cases from the plan (verified): empty needle, not-found sentinels,
     /// and lastpos on ASCII.
     #[test]
@@ -40179,6 +40421,7 @@ mod char_aware_tests {
             "sanitize",
             // The evaluator's own serve-runtime name (0.91.0) — no host read.
             "serve_name",
+            "argv_split",
             "shell_quote",
             "shift",
             "sleep",
@@ -40222,13 +40465,17 @@ mod char_aware_tests {
             // Math (v0.19.0) — pure f64 numerics, no host authority.
             "abs",
             "acos",
+            "acosh",
             "asin",
+            "asinh",
             "atan",
             "atan2",
+            "atanh",
             "cbrt",
             "ceil",
             "clamp",
             "cos",
+            "cosh",
             "e",
             "exp",
             "floor",
@@ -40245,8 +40492,10 @@ mod char_aware_tests {
             "round",
             "sign",
             "sin",
+            "sinh",
             "sqrt",
             "tan",
+            "tanh",
             "trunc",
         ];
         for &name in BUILTIN_NAMES {
@@ -40345,6 +40594,77 @@ mod getopt_tests {
         assert!(errors(&m).is_empty());
     }
 
+    /// `--region`/`-r` with multi, beside `--output`/`-o` without.
+    fn parse_multi(argv: &[&str]) -> IndexMap<String, Value> {
+        let mut region = IndexMap::new();
+        region.insert("short".into(), s("r"));
+        region.insert("arg".into(), Value::Bool(true));
+        region.insert("multi".into(), Value::Bool(true));
+        let mut sp = IndexMap::new();
+        sp.insert("region".into(), Value::map(region));
+        sp.insert("output".into(), valopt("o"));
+        let mut res = call_builtin("getopt", vec![list(argv), Value::map(sp)]).expect("getopt ok");
+        match res.as_mut() {
+            Some(Value::Map(m)) => std::rc::Rc::unwrap_or_clone(std::mem::take(m)),
+            other => panic!("getopt returned {other:?}, expected a map"),
+        }
+    }
+    fn regions(m: &IndexMap<String, Value>) -> Vec<String> {
+        match &opts(m)["region"] {
+            Value::List(l) => l.iter().map(|v| v.to_mix_string()).collect(),
+            other => panic!("region is {other:?}, expected a list"),
+        }
+    }
+
+    #[test]
+    fn multi_keeps_every_value_in_order() {
+        let m = parse_multi(&[
+            "--region",
+            "a",
+            "-o",
+            "one",
+            "--region=b=c",
+            "pos",
+            "-r",
+            "--x",
+            "-o",
+            "two",
+            "--",
+            "-r",
+            "d",
+        ]);
+        assert_eq!(regions(&m), ["a", "b=c", "--x"]);
+        // Without multi the last value still wins.
+        assert_eq!(opts(&m)["output"], s("two"));
+        assert_eq!(rest(&m), ["pos", "-r", "d"]);
+        assert!(errors(&m).is_empty());
+        // Always a list, so a caller can loop without a nil check.
+        assert_eq!(regions(&parse_multi(&["--region", "a"])), ["a"]);
+        assert!(regions(&parse_multi(&[])).is_empty());
+        let m = parse_multi(&["-r", "a", "-r"]);
+        assert_eq!(regions(&m), ["a"]);
+        assert_eq!(errors(&m), ["option -r requires a value"]);
+    }
+
+    #[test]
+    fn multi_needs_a_bool_and_a_value_option() {
+        let refused = |multi: Value, arg: bool| {
+            let mut def = IndexMap::new();
+            def.insert("arg".into(), Value::Bool(arg));
+            def.insert("multi".into(), multi);
+            let mut sp = IndexMap::new();
+            sp.insert("region".into(), Value::map(def));
+            call_builtin("getopt", vec![list(&[]), Value::map(sp)])
+                .err()
+                .map(|e| e.to_string())
+        };
+        let text = refused(Value::Bool(true), false).expect("multi on a flag");
+        assert!(text.contains("it needs arg: true as well"), "{text}");
+        let text = refused(s("yes"), true).expect("multi that is not a bool");
+        assert!(text.contains("multi must be a bool, got string"), "{text}");
+        assert_eq!(refused(Value::Bool(false), false), None);
+    }
+
     #[test]
     fn unset_defaults() {
         // No args: every declared option present; flags false, value-opts nil.
@@ -40427,6 +40747,36 @@ mod getopt_tests {
                 r.is_err(),
                 "expected an invalid-long-name error for {bad:?}"
             );
+        }
+    }
+
+    #[test]
+    fn unknown_spec_key_dies() {
+        // A misspelt key must not be dropped in silence, whatever its value and
+        // whatever else the entry holds.
+        for (key, value) in [
+            ("mutli", Value::Bool(true)),
+            ("Arg", Value::Bool(true)),
+            ("help", Value::String("what it does".into())),
+            ("default", Value::Nil),
+        ] {
+            let mut def = IndexMap::new();
+            // Malformed as well: the unknown key is the one to name.
+            def.insert("short".into(), Value::String("oo".into()));
+            def.insert("arg".into(), Value::Bool(true));
+            def.insert(key.into(), value);
+            let mut sp = IndexMap::new();
+            sp.insert("out".into(), Value::map(def));
+            let message = call_builtin("getopt", vec![list(&[]), Value::map(sp)])
+                .expect_err("expected an unknown-key error")
+                .to_string();
+            assert!(
+                message.contains(&format!("getopt() spec 'out': unknown key '{key}'")),
+                "got: {message}"
+            );
+            for accepted in ["short:", "arg:", "multi:"] {
+                assert!(message.contains(accepted), "got: {message}");
+            }
         }
     }
 
@@ -40897,6 +41247,25 @@ mod math_tests {
     }
 
     #[test]
+    fn hyperbolic_values_and_domains() {
+        let close = |got: f64, want: f64| assert!((got - want).abs() < 1e-12, "{got} != {want}");
+        close(num("sinh", &[1.0]), 1.1752011936438014);
+        close(num("cosh", &[1.0]), 1.5430806348152437);
+        close(num("tanh", &[1.0]), 0.7615941559557649);
+        close(num("asinh", &[1.1752011936438014]), 1.0);
+        close(num("acosh", &[1.5430806348152437]), 1.0);
+        close(num("atanh", &[0.7615941559557649]), 1.0);
+        // Large inputs saturate; the exp(x) formula would give inf/inf = NaN.
+        assert_eq!(num("tanh", &[1000.0]), 1.0);
+        assert_eq!(num("tanh", &[-1000.0]), -1.0);
+        assert!(num("acosh", &[0.5]).is_nan());
+        assert_eq!(num("acosh", &[1.0]), 0.0);
+        assert_eq!(num("atanh", &[1.0]), f64::INFINITY);
+        assert_eq!(num("atanh", &[-1.0]), f64::NEG_INFINITY);
+        assert!(num("atanh", &[1.5]).is_nan());
+    }
+
+    #[test]
     fn min_max_variadic_list_and_nan_skip() {
         assert_eq!(num("min", &[3.0, 1.0, 2.0]), 1.0);
         assert_eq!(num("max", &[3.0, 1.0, 2.0]), 3.0);
@@ -41070,7 +41439,7 @@ mod math_tests {
         for name in [
             "round", "floor", "ceil", "trunc", "abs", "sign", "sqrt", "cbrt", "pow", "exp", "ln",
             "log10", "log2", "log", "min", "max", "clamp", "hypot", "sin", "cos", "tan", "asin",
-            "acos", "atan", "atan2", "pi", "e",
+            "acos", "atan", "atan2", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "pi", "e",
         ] {
             assert!(is_builtin(name), "{name} missing from is_builtin()");
         }
@@ -41625,6 +41994,50 @@ mod loud_numeric_argument_tests {
 
     #[cfg(feature = "datetime")]
     #[test]
+    fn date_parse_reads_the_offset_date_format_prints() {
+        let parse = |text: &str| call_builtin("date_parse", vec![Value::String(text.into())]);
+        for (text, expected) in [
+            ("1970-01-01T10:00:00+1000", 0.0),
+            ("1970-01-01 10:00:00 +1000", 0.0),
+            ("1969-12-31T18:30:00-0530", 0.0),
+            ("2023-11-15T08:13:20.5+1000", 1700000000.0),
+        ] {
+            assert_eq!(
+                parse(text).unwrap().unwrap(),
+                Value::Number(expected),
+                "input {text}"
+            );
+        }
+        for pattern in ["%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%d %H:%M:%S %z"] {
+            let text = call_builtin(
+                "date_format",
+                vec![Value::Number(1700000000.0), Value::String(pattern.into())],
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                parse(&text.to_mix_string()).unwrap().unwrap(),
+                Value::Number(1700000000.0),
+                "{pattern}: {text:?}"
+            );
+        }
+        for text in [
+            "+1000",
+            "2023-11-15+1000",
+            "2023-11-15T08:13+1000",
+            "2023-11-15T08:13:20+9900",
+            "2023-11-15T08:13:20+1060",
+            "2023-11-15 08:13:20 +10:00",
+            "2023-11-15T08:13:20+100",
+            "2023-11-15T08:13:20  +1000",
+            "2023-11-15T08:13:20\u{ff0b}1000",
+        ] {
+            assert!(parse(text).is_err(), "input {text}");
+        }
+    }
+
+    #[cfg(feature = "datetime")]
+    #[test]
     fn date_parse_padding_and_whitespace_match_pre_migration() {
         for (text, expected) in [
             ("2024-1-5", 1704412800.0),
@@ -41921,7 +42334,7 @@ mod compiled_features_tests {
         // real optional feature name and each appears at most once.
         const KNOWN: &[&str] = &[
             "json", "regex", "markdown", "toml", "serde", "datetime", "url", "crypto", "http",
-            "sqlite", "dkim", "datastar", "xml", "yaml", "ws", "mime", "archive", "dns",
+            "sqlite", "dkim", "datastar", "xml", "yaml", "ws", "mime", "archive", "dns", "manual",
         ];
         let f = compiled_features();
         for name in &f {
@@ -41942,7 +42355,7 @@ mod compiled_features_tests {
     fn every_cargo_feature_is_reported_or_deliberately_skipped() {
         const KNOWN: &[&str] = &[
             "json", "regex", "markdown", "toml", "serde", "datetime", "url", "crypto", "http",
-            "sqlite", "dkim", "datastar", "xml", "yaml", "ws", "mime", "archive", "dns",
+            "sqlite", "dkim", "datastar", "xml", "yaml", "ws", "mime", "archive", "dns", "manual",
         ];
         const SKIP: &[&str] = &["default", "tokio-sleep"];
         let manifest = include_str!("../Cargo.toml");
@@ -43035,7 +43448,7 @@ mod spawn_journal_tests {
         let dir = TestDir::new();
         let path = dir.0.join("journal");
         let listener = UnixListener::bind(&path).unwrap();
-        let fd = super::spawn_journal_at("mixviu.term", path.to_str().unwrap()).unwrap();
+        let fd = super::spawn_journal_at("mix.term", path.to_str().unwrap()).unwrap();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
         child.args([
             "--exact",
@@ -43049,7 +43462,7 @@ mod spawn_journal_tests {
         let (mut stream, _) = listener.accept().unwrap();
         let mut text = String::new();
         stream.read_to_string(&mut text).unwrap();
-        assert_eq!(text, "mixviu.term\n\n4\n0\n0\n0\n0\nchild-fd-two-marker\n");
+        assert_eq!(text, "mix.term\n\n4\n0\n0\n0\n0\nchild-fd-two-marker\n");
         assert!(super::spawn_journal_at("term", dir.0.join("absent").to_str().unwrap()).is_err());
     }
 }
