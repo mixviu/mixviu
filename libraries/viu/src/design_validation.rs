@@ -127,10 +127,7 @@ type Watched = Option<(PathBuf, Option<String>)>;
 
 /// The next task, or a timeout when a file is registered and due another look.
 /// With none, the worker sleeps until a task comes or its host goes.
-fn next_task(
-    tasks: &mpsc::Receiver<Task>,
-    file: &Watched,
-) -> Result<Task, mpsc::RecvTimeoutError> {
+fn next_task(tasks: &mpsc::Receiver<Task>, file: &Watched) -> Result<Task, mpsc::RecvTimeoutError> {
     if file.is_some() {
         tasks.recv_timeout(std::time::Duration::from_millis(500))
     } else {
@@ -556,7 +553,11 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(woke.recv_timeout(limit), Ok(true), "a task wakes it");
-        assert_eq!(woke.recv_timeout(limit), Ok(true), "a file is due another look");
+        assert_eq!(
+            woke.recv_timeout(limit),
+            Ok(true),
+            "a file is due another look"
+        );
         drop(tx);
         assert_eq!(woke.recv_timeout(limit), Ok(true), "it sees its host go");
         worker.join().unwrap();
