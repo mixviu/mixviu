@@ -196,6 +196,41 @@ fn document_focus_reaches_the_tab_shown_when_a_dialog_closes() {
     assert_eq!(h.text("one"), "first");
 }
 
+/// The field that had the keys when the dialog opened may be gone or disabled
+/// when it closes. The keys then go to the document, not to nothing.
+#[test]
+fn document_focus_returns_when_the_dialog_opener_has_gone() {
+    let disabled = find().with_properties(json!({"enabled":false}));
+    for opener in [Some(find()), None, Some(disabled)] {
+        let find_stays = opener
+            .as_ref()
+            .is_some_and(|w| w.properties["enabled"] != false);
+        let mut h = Keyboard::default();
+        seed(&h.docs, "one", "/tmp/one.txt", "");
+        h.frame(&[find()], "");
+        h.frame(&[find(), document("one")], "");
+        let events = h.frame(&[find(), document("one")], "needle");
+        assert!(events.iter().any(|e| e.id == "find"));
+        for _ in 0..3 {
+            h.frame(&[find(), document("one"), dialog("ask")], "");
+        }
+        let mut controls = vec![document("one")];
+        if let Some(opener) = opener {
+            controls.insert(0, opener);
+        }
+        let mut asking = controls.clone();
+        asking.push(dialog("ask"));
+        for text in ["", "", "name"] {
+            h.frame(&asking, text);
+        }
+        assert_eq!(h.text("one"), "");
+        h.frame(&controls, "");
+        let events = h.frame(&controls, "back");
+        assert_eq!(events.iter().any(|e| e.id == "find"), find_stays);
+        assert_eq!(h.text("one"), if find_stays { "" } else { "back" });
+    }
+}
+
 #[test]
 fn document_focus_keeps_mail_header_requests_and_read_only_views_respect_them() {
     for read_only in [false, true] {

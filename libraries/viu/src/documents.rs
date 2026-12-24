@@ -83,8 +83,9 @@ struct FocusPane {
 }
 
 impl Focus {
-    /// A dialog can outlive the document that opened it. Resolve a document
-    /// opener to the pane now shown by that control.
+    /// A dialog can outlive what opened it. Resolve a document opener to the
+    /// pane now shown by that control, and an opener that has left the screen
+    /// or been disabled to the visible pane.
     pub(crate) fn dialog_opener(
         &self,
         ctx: &egui::Context,
@@ -94,7 +95,11 @@ impl Focus {
             let marker = id.with("document-focus-owner");
             ctx.data(|d| d.get_temp::<egui::Id>(marker))
         });
-        if opener.is_some() && owner.is_none() {
+        // The whole scene is drawn by now, so this is the state in this frame.
+        // A control that went in this very frame is still found, in the frame
+        // before.
+        let usable = |id| ctx.read_response(id).is_some_and(|r| r.enabled());
+        if owner.is_none() && opener.is_some_and(usable) {
             return opener;
         }
         if menu_open(ctx) {
