@@ -449,7 +449,8 @@ end
   -- Run the real dispatch chain, including the async-to-writer handoff.
   -- Only the fault site and the barrier before the writer are substituted.
   $failures = []
-  for $case in ["refusal", "commit", "reload", "never-ready"]
+  $loader = require("../scripts/lib/scenes.mix")
+  for $case in ["refusal", "commit", "reload", "library", "unreadable", "never-ready"]
     stop($children.loader)
     $root = $tmp .. "/" .. $case
     $vars.SCENES_DIR = $root
@@ -478,6 +479,9 @@ end
 ')
       write_file($root .. "/state.conf.mix", data_encode({schema_version:1, enabled:["probe","stuck"], origins:{probe:"probe"}, recovery:{}}, true))
     elif $case == "refusal" then
+      $old = $loader.template_record($root .. "/probe", "probe")
+      write_file($root .. "/state.conf.mix", data_encode({schema_version:1, enabled:["probe"], origins:{probe:"probe"}, templates:{probe:$old}, recovery:{}}, true))
+      write_file($tmp .. "/templates/probe/scene.mix", fixture_source("probe", "replacement"))
       $fixture = replace($fixture, 'task_start("scenes.upgrade.retry",', 'write_file($ROOT .. "/entered", "")
     task_start("fixture.missing",')
     elif $case == "commit" then
@@ -493,6 +497,20 @@ end
       $fixture = replace($fixture, "on scenes.upgrade.retry\n", 'on scenes.upgrade.retry
   write_file($ROOT .. "/completed", "")
 ')
+      if $case == "library" then
+        -- Arm the real async task. Observe its writer after the reload,
+        -- while the independent boot writer is still behind the barrier.
+        $done = '  $state = schedule_library_retry($loader.changed($state))'
+        $fixture = replace($fixture, $done, $done .. '
+  write_file($ROOT .. "/retried", json_encode({held:$state.boot_held, rc:$state.rc, response:$state.response}))')
+        $fixture = $fixture .. '
+on fixture.library
+  $state.library_retry = true
+  $state = schedule_library_retry($state)
+  reply(0, json_encode($state.boot_held))
+end
+'
+      end
     end
     write_file($tmp .. "/task.mix", $fixture)
     $children.loader = start("scenes", $tmp .. "/task.mix")
@@ -508,7 +526,30 @@ end
     end
     $row = rows().probe
     $ok = true
-    if $case == "reload" then
+    if $case == "refusal" then
+      $diagnostic = call("scenes", "scenes.list").value.diagnostic
+      $ok = deep_eq($diagnostic.started_unchecked, ["probe"]) and contains(read_file($root .. "/probe/scene.mix"), "original")
+    elif $case == "unreadable" then
+      write_file($root .. "/state.conf.mix", "{broken")
+      write_file($root .. "/release", "")
+      wait_file($root .. "/completed")
+      $failed = call("scenes", "scenes.list").value
+      $after = rows().probe
+      $ok = $row.boot_held and not $failed.state_ok and not $after.boot_held and ($after.generation ?? 0) == 0 and contains($failed.diagnostic.message, "not started")
+      print("boot task unreadable " .. json_encode({generation:$after.generation, diagnostic:$failed.diagnostic}))
+      if not $ok then push($failures, $case) end
+      continue
+    elif $case == "library" then
+      $before = call("scenes", "fixture.library").value
+      wait_file($root .. "/retried")
+      $retry = json_parse(read_file($root .. "/retried"))
+      $after = rows().probe
+      print("boot task retry " .. json_encode($retry))
+      $ok = $retry.rc == 0 and $retry.response.revisions.probe != nil and $before.probe == true and deep_eq($before, $retry.held) and $after.boot_held and ($after.generation ?? 0) == 0
+      write_file($root .. "/release", "")
+      wait_file($root .. "/completed")
+      $row = rows().probe
+    elif $case == "reload" then
       $reply_reload = call("scenes", "scenes.reload", {name:"probe"})
       $now = rows().probe
       $ok = $row.boot_held == true and $reply_reload.rc == 0 and $now.generation > $row.generation and $now.boot_held == false

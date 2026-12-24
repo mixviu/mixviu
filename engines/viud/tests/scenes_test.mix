@@ -425,6 +425,9 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   $native_io = require("../scripts/lib/scenes_io.mix")
   $io.boot_validation = $native_io.boot_validation
   -- Recreate the loader across boots, retaining only its on-disk records.
+  export MIX_ETC = $tmp .. "/etc"
+  mkdir($tmp .. "/etc")
+  $theme = $tmp .. "/etc/theme.conf.mix"
   $catalogue = $tmp .. "/boot-templates"
   mkdir($catalogue)
   $boot = se_fresh("boot", $catalogue)
@@ -434,7 +437,7 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
     $boot = $l.request($boot, "enable", {name:$n})
     check($boot.rc == 0, "boot fixture enabled " .. $n)
   end
-  for $round in [1, 2, 3, 4, 5, 6]
+  for $round in [1, 2, 3, 4, 5, 6, 7, 8]
     if $round == 2 then
       for $n in ["changed", "edited", "broken"]
         write_file($catalogue .. "/" .. $n .. "/scene.mix", fixture_source($n, $n == "broken" ? "BROKEN" : "updated"))
@@ -457,13 +460,19 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
     if $round == 6 then
       check(contains($early, "steady"), "steady has a validation proof before the library edit")
       write_file($catalogue .. "/lib/helper.mix", "-- edited after planning\n")
+    elif $round == 7 then
+      check($boot.boot_proofs.steady != nil and $boot.scenes.changed.pid != nil and not $boot.scenes.changed.converged, "proved scene while another child awaits confirmation")
+      write_file($catalogue .. "/steady/scene.mix", fixture_source("steady", "replaced"))
+    elif $round == 8 then
+      check($boot.boot_proofs.changed != nil, "proof before desk theme edit")
+      write_file($theme, "{mode:'light'}\n")
     end
     $boot.upgrade_boot = false
     $boot = $l.upgrade($boot)
     $starts = map(since($mark, "launch"), fn($r) = $r.body.name)
     $staged = map(since($mark, "shell.scene.validate"), fn($r) = $l.document($r.body.source).name)
     if $round == 1 then
-      check(len(since($mark, "noded.list")) == 2, "cold pass checks context only at plan and save")
+      check(len(since($mark, "noded.list")) == 2, "cold pass brackets staging with two context checks")
     elif $round == 2 then
       check(deep_eq($early, ["steady"]), "only unchanged behaviour starts before upgrade " .. json_encode($early))
       check(not contains($staged, "steady"), "unchanged scene bypasses staging")
@@ -481,6 +490,10 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
       check(contains($staged, "steady"), "a new host build invalidates validation")
     elif $round == 6 then
       check(contains($staged, "steady"), "a library edit after the plan invalidates validation")
+    elif $round == 7 then
+      check(contains($staged, "steady") and $boot.upgrades.steady.error_code == "SCENES_UPDATE_AVAILABLE" and len(since($mark,"stop")) == 0, "replacement after planning is staged and flagged without restarting the live child")
+    elif $round == 8 then
+      check(contains($staged, "changed"), "a new desk theme invalidates write admission")
     end
   end
   -- A warm, unmodified boot does not write or recheck the cache a third
@@ -500,6 +513,7 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
     $cache.upgrade_boot = true
     $mark = log_mark()
     $cache = $l.services($cache, ["test-shell"], false)
+    if $mode != "warm" then check(len(since($mark,"noded.list")) == 0, "no planning context without usable hints: " .. $mode) end
     check(($cache.boot_proofs.steady != nil) == ($mode == "warm"), "proof match for " .. $mode)
     $cache.upgrade_boot = false
     $cache = $l.upgrade($cache)
@@ -507,6 +521,33 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
     if $mode == "link" then check(stat($hint,{follow_symlinks:false}).is_symlink, "cache link left untouched") end
   end
   $host_state.nil_command = nil
+  -- A blocked shared library needs a group reload before a single scene
+  -- can be reloaded. Only the named scene may start during that request.
+  $scope = se_fresh("scope", $catalogue)
+  for $n in ["probe", "peer", "target", "other"]
+    install_fixture($catalogue, $n, true)
+    $scope = $l.request($scope, "install", {template:$n, enable:$n != "probe"})
+  end
+  $scope = $l.request($scope, "fork", {name:"target", enable:false})
+  check($scope.rc == 0, "fork before promotion during boot")
+  write_file($catalogue .. "/probe/scene.mix", fixture_source("probe", "disabled update"))
+  $scope = $l.initial($scope.root, $catalogue, "test-shell", "test-scenes", $io)
+  $scope.upgrade_boot = true
+  $scope = $l.services($scope, ["test-shell"], false)
+  check(not probe_row($scope).boot_held and $scope.boot_held.peer and $scope.boot_held.target, "disabled origin is never held")
+  $mark = log_mark()
+  $scope = $l.request($scope, "promote", {from:"target-sandbox"})
+  check($scope.rc == 0 and $scope.scenes.target.pid != nil and $scope.boot_held.peer and $scope.boot_held.other and len(since($mark,"launch")) == 1, "promotion starts only its held target")
+  $scope.reload_blocked = ["peer","other"]
+  $mark = log_mark()
+  $scope = $l.request($scope, "quoin.reload", {scope:"scene", name:"peer"})
+  $launched = map(since($mark,"launch"), fn($r) = $r.body.name)
+  check($scope.rc == 0 and $scope.scenes.peer.pid != nil and $scope.boot_held.other and $scope.scenes.other.pid == nil and len(filter($launched, fn($n) = $n == "peer")) == 1, "named reload preserves unrelated holds and starts the target once: " .. json_encode($launched))
+  $scope = $l.request($scope, "quoin.reload", {scope:"all"})
+  check($scope.rc == 0 and $scope.scenes.other.pid != nil, "all reload starts the remaining held scene")
+  $scope.upgrade_boot = false
+  $scope = $l.upgrade($scope)
+  check(contains(read_file($scope.root .. "/probe/scene.mix"), "disabled update") and $scope.scenes.probe.pid == nil, "disabled scene still compared and updated")
   -- A command starts its replacement now. Retiring the boot plan later
   -- must neither reapply the template nor launch a second child.
   install_fixture($catalogue, "claimed", true)
@@ -1445,12 +1486,14 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   mkdir($root)
   $x = $l.initial($root, $tpl, "test-shell", "test-scenes", $io)
   check($x.first_run_enabled, "FR: on by default")
+  $x.boot_held = {editor:true}
   $x = $l.rescan($x, false)
   $host_state.dialog = nil
   $m = log_mark()
   $x = $l.services($x, ["test-shell"], false)
   $commands = map(since($m, nil), fn($c) = $c.command)
   check(len(since($m, "shell.dialog.show")) == 1 and $x.scenes.editor.first_run and $x.scenes.editor.view == "gallery" and $x.scenes.editor.request_seq == 1, "FR1: first run opens the gallery")
+  check($x.scenes.editor.pid != nil and $x.boot_held.editor == nil and index_of($commands, "launch") < index_of($commands, "shell.dialog.show"), "first run starts the held editor before showing the gallery")
   check(index_of($commands, "shell.scenes.list") < index_of($commands, "shell.props.get") and index_of($commands, "shell.props.get") < index_of($commands, "shell.dialog.show"), "FR1: opened after the remount: " .. json_encode($commands))
   $x = $l.services($x, ["test-shell"], false)
   check(len(since($m, "shell.dialog.show")) == 1, "FR1: opens once")
