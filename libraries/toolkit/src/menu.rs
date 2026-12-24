@@ -2459,7 +2459,8 @@ fn render_picked(
 /// Hand the keyboard back once the menus have closed. The search field takes it
 /// while its menu is open, and egui drops it on Escape. This waits for a click
 /// to finish: a field gives up the keyboard on a click elsewhere, and the
-/// control clicked may want it.
+/// control clicked may want it. An opener that has gone or is disabled does not
+/// keep the keyboard: egui takes it back within a frame.
 fn return_keyboard(ctx: &Context, st: &mut State, search: Id) {
     if st.opener.is_none() {
         return;
@@ -2475,7 +2476,6 @@ fn return_keyboard(ctx: &Context, st: &mut State, search: Id) {
     }
     if let Some(opener) = st.opener.take()
         && ctx.memory(|m| m.focused().is_none_or(|id| id == search))
-        && ctx.read_response(opener).is_some_and(|r| r.enabled())
     {
         ctx.memory_mut(|m| m.request_focus(opener));
     }
