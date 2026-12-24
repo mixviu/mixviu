@@ -970,8 +970,12 @@ mod tests {
         let resolver = resolver();
         let store = Store::default();
         assert_eq!(run(&resolver, &store, commands::BIND, bind_row()).0, 0);
-        let reply =
-            assert_binding_command_is_local(&resolver, &store, commands::UNBIND, json!({"code":63}));
+        let reply = assert_binding_command_is_local(
+            &resolver,
+            &store,
+            commands::UNBIND,
+            json!({"code":63}),
+        );
         assert_eq!(reply["ok"], true);
     }
 
@@ -990,7 +994,8 @@ mod tests {
     fn binding_commands_reload_is_local() {
         let (_dir, path) = keymap_dir("local-only", r#"{"version":1,"physical":[]}"#);
         let store = Store::new(Some(path), None, None);
-        let reply = assert_binding_command_is_local(&resolver(), &store, commands::RELOAD, json!({}));
+        let reply =
+            assert_binding_command_is_local(&resolver(), &store, commands::RELOAD, json!({}));
         assert_eq!(reply["ok"], true);
     }
 

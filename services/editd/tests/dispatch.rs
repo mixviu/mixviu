@@ -640,7 +640,10 @@ async fn every_protected_command_refuses_an_unverified_caller() {
         assert!(error.rev.is_none(), "{name}");
         let hint = error.context["hint"].as_str().unwrap();
         assert!(hint.contains("local Unix Bus socket"), "{name}: {hint}");
-        assert!(hint.contains("noded.remote_policy=enforce"), "{name}: {hint}");
+        assert!(
+            hint.contains("noded.remote_policy=enforce"),
+            "{name}: {hint}"
+        );
         assert!(hint.contains("an allow"), "{name}: {hint}");
     }
 }
