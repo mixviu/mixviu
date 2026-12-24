@@ -615,14 +615,10 @@ pub(crate) fn draw(
                                             keys.iter()
                                                 .filter_map(Value::as_str)
                                                 .map(|key| {
-                                                    toolkit::keymap::parse_chord(key)
-                                                        .map_or_else(
-                                                            || key.to_owned(),
-                                                            |key| {
-                                                                ui.ctx()
-                                                                    .format_shortcut(&key)
-                                                            },
-                                                        )
+                                                    toolkit::keymap::parse_chord(key).map_or_else(
+                                                        || key.to_owned(),
+                                                        |key| ui.ctx().format_shortcut(&key),
+                                                    )
                                                 })
                                                 .collect::<Vec<_>>()
                                                 .join(", ")
@@ -737,11 +733,7 @@ pub(crate) fn draw(
                     if list {
                         for (index, item) in choices.iter().enumerate() {
                             let response = item.show(ui, ui.available_width());
-                            focus.control(
-                                &response,
-                                item.role == Role::Default,
-                                item.destructive,
-                            );
+                            focus.control(&response, item.role == Role::Default, item.destructive);
                             geometry.insert(
                                 format!(
                                     "{}.choice.{}",
@@ -753,8 +745,7 @@ pub(crate) fn draw(
                             if item.activated(ui, &response) {
                                 picked = Some((
                                     value["choices"][index]["id"].clone(),
-                                    AnswerFields::Draft
-                                        .unless_cancelled(item.role == Role::Cancel),
+                                    AnswerFields::Draft.unless_cancelled(item.role == Role::Cancel),
                                 ));
                             }
                         }
