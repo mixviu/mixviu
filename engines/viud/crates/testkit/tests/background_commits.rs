@@ -91,6 +91,10 @@ fn synchronised_child_and_position_only_commits_rearrange_the_parent() {
         assert_eq!(layer.bbox().size.w, x + width.unwrap_or(30));
         assert_eq!(map.layer_geometry(layer).unwrap().size.w, 100);
     }
+    sub.destroy();
+    root.commit();
+    h.dispatch_before_drain();
+    assert_eq!(h.wire.state.committed[0].1, RedrawReason::Commit);
 }
 
 #[test]

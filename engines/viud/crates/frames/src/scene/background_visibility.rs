@@ -33,6 +33,7 @@ struct Coverage {
 struct Backgrounds {
     by_output: HashMap<Output, Coverage>,
     output_off: HashSet<Output>,
+    next_off: HashSet<Output>,
     previous: HashSet<WlSurface>,
     sampled: bool,
     stamp: Option<(u64, bool, bool, bool, bool)>,
@@ -43,20 +44,14 @@ thread_local! {
 }
 
 /// Native may retain an advertised output after its scanout pipe goes away.
-pub fn native_outputs_off(outputs: impl Iterator<Item = Output> + Clone) {
+pub fn native_outputs_off(outputs: impl Iterator<Item = Output>) {
     BACKGROUNDS.with_borrow_mut(|state| {
-        // One pipe per output. Compare before collecting on this loop hot path.
-        let mut count = 0;
-        if outputs.clone().all(|output| {
-            count += 1;
-            state.output_off.contains(&output)
-        }) && count == state.output_off.len()
-        {
-            return;
+        state.next_off.extend(outputs);
+        if state.output_off != state.next_off {
+            std::mem::swap(&mut state.output_off, &mut state.next_off);
+            state.stamp = None;
         }
-        state.output_off.clear();
-        state.output_off.extend(outputs);
-        state.stamp = None;
+        state.next_off.clear();
     });
 }
 
@@ -81,7 +76,7 @@ where
     R::TextureId: Texture + Clone + Send + 'static,
 {
     let output = lp.inner.current_output();
-    let revision = lp.state.redraw.coverage_revision();
+    let revision = lp.state.redraw.coverage_revision_for(&world::state::output_key(output));
     if matches!(lp.inner.status_session, StatusSession::Paused)
         || BACKGROUNDS.with_borrow(|state| {
             state
@@ -99,7 +94,9 @@ where
     let result = plan.lower_observing_backgrounds(
         renderer,
         Some(&mut |surface, tree, higher| {
-            let opaque = opaque.get_or_insert_with(|| opaque_pixels(higher, scale, bounds));
+            let opaque = opaque.get_or_insert_with(|| {
+                opaque_pixels(higher.iter().filter(|e| !e.is_cursor()), scale, bounds)
+            });
             let pixels = tree
                 .iter()
                 .filter_map(|element| element.geometry(scale).intersection(bounds));
@@ -118,17 +115,14 @@ where
     result
 }
 
-fn opaque_pixels<R: Renderer + ImportAll + ImportMem + SceneDispatch>(
-    elements: &[SceneElement<R>],
+fn opaque_pixels(
+    elements: impl IntoIterator<Item = impl Element>,
     scale: Scale<f64>,
     bounds: Rect,
-) -> Vec<Rect>
-where
-    R::TextureId: 'static,
-{
+) -> Vec<Rect> {
     let mut opaque = Vec::new();
     for element in elements {
-        if element.is_cursor() || element.alpha() != 1.0 {
+        if element.alpha() != 1.0 {
             continue;
         }
         let geometry = element.geometry(scale);
@@ -167,6 +161,7 @@ pub fn service(lp: &mut Loop, parked: bool, dpms_off: bool) {
             .retain(|output, _| space.outputs().any(|current| current == output));
         let mut next = HashMap::new();
         for output in space.outputs() {
+            let revision = lp.state.redraw.coverage_revision_for(&world::state::output_key(output));
             let off =
                 dpms_off || output.current_mode().is_none() || state.output_off.contains(output);
             for layer in layer_map_for_output(output)
@@ -310,22 +305,23 @@ mod tests {
         let mut s = Schedule::new();
         s.rendering("a");
         s.rendering("b");
-        let old = s.coverage_revision();
+        let old = s.coverage_revision_for("a");
         s.request_for(RedrawReason::Commit);
-        assert_eq!(current_reason(Reason::Covered, old, s.coverage_revision()), None);
+        assert_eq!(current_reason(Reason::Covered, old, s.coverage_revision_for("a")), None);
         s.rendering("a");
-        let sampled = s.coverage_revision();
+        let sampled = s.coverage_revision_for("a");
         s.rendering("b");
         s.request_pipe_silent("b", RedrawReason::Output);
         assert!(!s.needs("a"));
         assert!(s.needs("b"));
+        assert_ne!(sampled, s.coverage_revision_for("b"));
         assert_eq!(
-            current_reason(Reason::Covered, sampled, s.coverage_revision()),
+            current_reason(Reason::Covered, sampled, s.coverage_revision_for("a")),
             Some(Reason::Covered)
         );
     }
 
-    fn window_coverage(transform: Transform, factor: f64, mode: (i32, i32)) {
+    fn geometry(transform: Transform, factor: f64, mode: (i32, i32)) -> (Rect, Scale<f64>) {
         let output = test_output("test");
         output.change_current_state(
             Some(Mode {
@@ -337,9 +333,14 @@ mod tests {
             None,
         );
         let (bounds, scale) = output_geometry(&output, mode.into());
-        let wallpaper = rect(0, 0, 300, 150);
-        assert_eq!(bounds, wallpaper);
+        assert_eq!(bounds, rect(0, 0, 300, 150));
         assert_eq!(scale, Scale::from(factor));
+        (bounds, scale)
+    }
+
+    #[test]
+    fn rotated_window_coverage() {
+        let (bounds, scale) = geometry(Transform::_90, 1.0, (150, 300));
         let visible = |offset| {
             let content = RawElement::<GlesRenderer>::SolidBox(SolidColorRenderElement::new(
                 Id::new(),
@@ -356,12 +357,8 @@ mod tests {
             )
             .unwrap();
             let higher = [SceneElement::Canvas(Canvas::Window(window))];
-            if factor != 1.0 && offset == 0 {
-                let unscaled = opaque_pixels(&higher, Scale::from(1.0), bounds);
-                assert!(!fully_covered([wallpaper], &unscaled));
-            }
             let opaque = opaque_pixels(&higher, scale, bounds);
-            let covered = fully_covered([wallpaper], &opaque);
+            let covered = fully_covered([bounds], &opaque);
             LayerVisibility::new(output_reason(
                 false, false, false, false, true, false, covered,
             ))
@@ -371,13 +368,43 @@ mod tests {
     }
 
     #[test]
-    fn rotated_window_coverage() {
-        window_coverage(Transform::_90, 1.0, (150, 300));
-    }
+    fn fractional_texture_coverage() {
+        use smithay::backend::renderer::element::texture::TextureRenderElement;
 
-    #[test]
-    fn fractional_window_coverage() {
-        window_coverage(Transform::Normal, 1.5, (300, 150));
+        #[derive(Debug)]
+        struct TestTexture;
+        impl Texture for TestTexture {
+            fn width(&self) -> u32 {
+                200
+            }
+            fn height(&self) -> u32 {
+                100
+            }
+            fn format(&self) -> Option<smithay::backend::allocator::Fourcc> {
+                None
+            }
+        }
+
+        let (bounds, scale) = geometry(Transform::Normal, 1.5, (300, 150));
+        let covered = |x: f64, scale| {
+            let texture = TextureRenderElement::from_static_texture(
+                Id::new(),
+                Default::default(),
+                (x, 0.0),
+                TestTexture,
+                1,
+                Transform::Normal,
+                None,
+                None,
+                None,
+                Some(vec![Rectangle::from_size(TestTexture.size())]),
+                Kind::Unspecified,
+            );
+            fully_covered([bounds], &opaque_pixels([texture], scale, bounds))
+        };
+        assert!(!covered(0.0, Scale::from(1.0)));
+        assert!(covered(0.0, scale));
+        assert!(!covered(-1.0, scale));
     }
 
     #[test]

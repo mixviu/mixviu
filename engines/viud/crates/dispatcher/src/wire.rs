@@ -963,14 +963,10 @@ impl<A: WireTrait + 'static> Wire<A> {
         // changes take effect (and reserved space updates) without a remap.
         let mut layer_relayout = false;
         for (surface, reason) in &committed {
-            // arrange_on_commit requests a Layer redraw for any mapped layer.
-            // Reuse this commit's classification even in a mixed batch.
-            if *reason == RedrawReason::Background {
-                continue;
-            }
             if crate::wayland::layershell::dispatch::wire::arrange_on_commit(
                 self.inner.host_space(),
                 surface,
+                *reason,
             ) {
                 layer_relayout = true;
             }

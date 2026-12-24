@@ -3027,7 +3027,7 @@ mod handler_impls {
                     } else if reason == RedrawReason::Commit {
                         // The gate withholds the wake, but the next admitted
                         // frame must still see this change to coverage.
-                        self.redraw.invalidate_coverage();
+                        self.redraw.withhold_commit();
                     }
                 }
             }

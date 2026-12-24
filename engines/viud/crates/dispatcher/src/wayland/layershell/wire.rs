@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-use crate::state::Dispatch;
+use crate::state::{Dispatch, RedrawReason};
 use smithay::desktop::{
     LayerSurface as SmithayLayerSurface, WindowSurfaceType, layer_map_for_output,
 };
@@ -56,11 +56,22 @@ pub fn new_layer_surface(
     surface.send_configure();
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct LayerLayout {
+    mode: Option<smithay::output::Mode>,
+    scale: f64,
+    transform: smithay::utils::Transform,
+}
+
 /// Re-run smithay's layer arrangement for whichever output owns `surface`, if it is a
 /// mapped layer surface. Called on potential changes so a client's LIVE anchor / size / margin /
 /// exclusive-zone change repositions the surface and re-reserves exclusive space. Returns
 /// whether a layer was re-arranged (so the caller can schedule a redraw).
-pub fn arrange_on_commit(space: &protocols::space::state::SpaceState, surface: &WlSurface) -> bool {
+pub fn arrange_on_commit(
+    space: &protocols::space::state::SpaceState,
+    surface: &WlSurface,
+    reason: RedrawReason,
+) -> bool {
     let mut arranged = false;
     for output in space.state.outputs() {
         let mut layer_map = layer_map_for_output(output);
@@ -70,7 +81,24 @@ pub fn arrange_on_commit(space: &protocols::space::state::SpaceState, surface: &
             .layer_for_surface(surface, WindowSurfaceType::TOPLEVEL)
             .cloned()
         {
+            // Changing output state alone does not run LayerMap::arrange.
+            // Only skip a video frame if the map still fits this output.
+            let layout = LayerLayout {
+                mode: output.current_mode(),
+                scale: output.current_scale().fractional_scale(),
+                transform: output.current_transform(),
+            };
+            let last = output
+                .user_data()
+                .get_or_insert(std::cell::Cell::<Option<LayerLayout>>::default);
+            if reason == RedrawReason::Background
+                && last.get() == Some(layout)
+                && !layer.layer_surface().has_pending_changes()
+            {
+                continue;
+            }
             layer_map.arrange();
+            last.set(Some(layout));
             // A null-buffer unmap resets the layer role's initial handshake.
             // arrange() supplies geometry but deliberately leaves the initial
             // configure to the compositor, including on a remap commit.

@@ -27,7 +27,7 @@ use smithay::reexports::wayland_server::{
 };
 use smithay::utils::{Logical, Rectangle, Size};
 use smithay::wayland::compositor::{
-    RectangleKind, RegionAttributes, SurfaceAttributes, with_states,
+    RectangleKind, RegionAttributes, SurfaceAttributes, get_children, get_role, with_states,
 };
 use smithay::wayland::shell::wlr_layer::{
     Anchor, ExclusiveZone, LAYER_SURFACE_ROLE, Layer, LayerSurfaceCachedState,
@@ -100,10 +100,21 @@ impl CommitHistory {
 /// Classify after Smithay has applied this commit. Buffer identity and damage
 /// still drive redraw and capture, but cannot change the wallpaper's coverage.
 pub(crate) fn commit_reason(surface: &WlSurface) -> RedrawReason {
+    if get_role(surface) != Some(LAYER_SURFACE_ROLE) {
+        return RedrawReason::Commit;
+    }
+    // Positions, stacking and synchronised buffers take effect on the parent
+    // commit. Query children outside with_states (both lock the same surface).
+    if !get_children(surface).is_empty() {
+        // The first leaf commit after removal must also refresh coverage.
+        with_states(surface, |states| {
+            if let Some(history) = states.data_map.get::<Mutex<CommitHistory>>() {
+                history.lock().unwrap().background = None;
+            }
+        });
+        return RedrawReason::Commit;
+    }
     with_states(surface, |states| {
-        if states.role != Some(LAYER_SURFACE_ROLE) {
-            return RedrawReason::Commit;
-        }
         let layer = *states
             .cached_state
             .get::<LayerSurfaceCachedState>()
