@@ -880,7 +880,10 @@ mod tests {
                     tall_dialog(&ctx, height, body, vec![]);
                 }
                 let settled = tall_dialog(&ctx, height, body, vec![]).dialog.rect;
-                assert!(window(height).contains_rect(settled), "{height}: {settled:?}");
+                assert!(
+                    window(height).contains_rect(settled),
+                    "{height}: {settled:?}"
+                );
                 assert!(settled.height() > least, "{height}: {settled:?}");
                 for _ in 0..3 {
                     let rect = tall_dialog(&ctx, height, body, vec![]).dialog.rect;

@@ -121,7 +121,8 @@ fn a_long_list_of_items_scrolls_in_one_place_above_the_buttons() {
     let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
     let save = h.get_by_label("Save").rect();
     assert!(window.contains_rect(save), "{save:?}");
-    h.hover_at(window.center());
+    let row = h.state().widgets.geometry["dialog.choice.open-3"].center();
+    h.hover_at(row);
     h.event(Event::MouseWheel {
         source: egui::MouseWheelSource::Unknown,
         unit: egui::MouseWheelUnit::Point,
