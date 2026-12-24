@@ -6,6 +6,24 @@ fn render(values: &[u8], ext: &str, hold: bool, interval: f64) -> Vec<u8> {
 }
 
 fn render_for(values: &[u8], ext: &str, hold: bool, interval: f64, seconds: f64) -> Vec<u8> {
+    let (bytes, receipt) = render_with(values, ext, interval, seconds, &[], |t| {
+        if hold {
+            t["encode"]["hold_identical"] = json!(true);
+        }
+    });
+    let changes = values.windows(2).filter(|w| w[0] != w[1]).count();
+    assert_eq!(receipt["frames_encoded"], changes + 1);
+    bytes
+}
+
+fn render_with(
+    values: &[u8],
+    ext: &str,
+    interval: f64,
+    seconds: f64,
+    args: &[&str],
+    configure: impl FnOnce(&mut Value),
+) -> (Vec<u8>, Value) {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("frames");
     fs::create_dir(&dir).unwrap();
@@ -23,14 +41,13 @@ fn render_for(values: &[u8], ext: &str, hold: bool, interval: f64, seconds: f64)
             "segments":[{"frames":"frames","at_s":0,"duration_s":seconds}]},
         "encode":{"speed":10,"qp":80,"tile_cols":1,"tile_rows":1,
             "threads":1,"chunks":1,"keyint_s":interval}});
-    if hold {
-        t["encode"]["hold_identical"] = json!(true);
-    }
+    configure(&mut t);
     fs::write(root.path().join("t.json"), t.to_string()).unwrap();
     let out = format!("out.{ext}");
     let result = Command::new(env!("CARGO_BIN_EXE_av"))
         .current_dir(root.path())
         .args(["render", "t.json", "--out", &out])
+        .args(args)
         .output()
         .unwrap();
     assert!(
@@ -40,9 +57,7 @@ fn render_for(values: &[u8], ext: &str, hold: bool, interval: f64, seconds: f64)
     );
     let receipt: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(receipt["frames_out"], values.len());
-    let changes = values.windows(2).filter(|w| w[0] != w[1]).count();
-    assert_eq!(receipt["frames_encoded"], changes + 1);
-    fs::read(root.path().join(out)).unwrap()
+    (fs::read(root.path().join(out)).unwrap(), receipt)
 }
 
 fn check(values: &[u8], starts: &[u64], interval: f64) {
@@ -133,13 +148,89 @@ fn final_hold_ends_at_a_fractional_slot() {
 }
 
 #[test]
-fn distinct_is_byte_identical() {
+fn distinct_is_byte_identical_with_matching_encoder_settings() {
     let values = [0, 90, 180, 255, 90, 0];
     check(&values, &[0, 1, 2, 3, 4, 5], 2.0);
-    for ext in ["webm", "mp4"] {
-        assert_eq!(
-            render(&values, ext, true, 2.0),
-            render(&values, ext, false, 2.0)
-        );
-    }
+    let (mp4, _) = render_with(&values, "mp4", 2.0, 0.2, &["--bframes", "0"], |_| {});
+    assert_eq!(render(&values, "mp4", true, 2.0), mp4);
+    assert_eq!(
+        render(&values, "webm", true, 2.0),
+        render(&values, "webm", false, 2.0)
+    );
+}
+
+#[test]
+fn webm_rounds_final_hold_to_nearest_millisecond() {
+    let bytes = render_for(&[0, 90, 90, 90, 90, 90, 90], "webm", true, 2.0, 0.2199);
+    let webm = media_webm::Demuxer::new(&bytes).unwrap();
+    let last = webm.packets().last().unwrap();
+    let end = last.timestamp as f64 + last.duration.unwrap() as f64;
+    assert_eq!(webm.duration, Some(10_555.0 / 48.0));
+    assert!((end - webm.duration.unwrap()).abs() <= 0.5);
+}
+
+#[test]
+fn distinct_pictures_keep_fractional_tail() {
+    let values = [0, 90, 180, 255, 90, 0];
+    let bytes = render_for(&values, "webm", true, 2.0, 0.21);
+    let webm = media_webm::Demuxer::new(&bytes).unwrap();
+    assert_eq!(webm.duration, Some(210.0));
+    assert_eq!(webm.packets().last().unwrap().duration, Some(44));
+    let bytes = render_for(&values, "mp4", true, 2.0, 0.21);
+    let movie = craft_media::isobmff::open(bytes.as_slice()).unwrap();
+    let video = &movie.tracks[0];
+    assert_eq!(movie.duration, 10_080);
+    assert_eq!(video.timescale, 48_000);
+    assert_eq!(video.samples.last().unwrap().duration, 2080);
+}
+
+#[test]
+fn programme_fade_precedes_hold_comparison() {
+    let (bytes, receipt) = render_with(&[255; 6], "webm", 2.0, 0.2, &[], |t| {
+        t["video"]["fade_in_s"] = json!(0.1);
+        t["encode"]["hold_identical"] = json!(true);
+    });
+    assert_eq!(receipt["frames_encoded"], 3);
+    let webm = media_webm::Demuxer::new(&bytes).unwrap();
+    let times: Vec<_> = webm.packets().iter().map(|p| p.timestamp).collect();
+    assert_eq!(times, [0, 33, 66]);
+    assert_eq!(webm.packets()[2].duration, Some(134));
+}
+
+#[test]
+fn parallel_hold_counts_scaled_slots_and_nonempty_chunks() {
+    let values = [0, 90, 90, 90, 90, 90, 90, 180, 180];
+    let (bytes, receipt) = render_with(&values, "webm", 0.1, 0.3, &[], |t| {
+        t["video"]["width"] = json!(32);
+        t["encode"]["hold_identical"] = json!(true);
+        t["encode"]["chunks"] = json!(2);
+    });
+    assert_eq!(receipt["parallel_chunks"], 2);
+    assert_eq!(receipt["scaling"]["frames"], 9);
+    assert_eq!(receipt["chunks"], 2);
+    assert_eq!(receipt["stages"]["video"]["codec_attempts"], 2);
+    let webm = media_webm::Demuxer::new(&bytes).unwrap();
+    assert_eq!(webm.packets().len(), 3);
+    assert_eq!(webm.packets()[1].duration, Some(200));
+    assert_eq!(webm.packets()[2].timestamp, 233);
+    assert!(webm.packets()[2].key_frame);
+}
+
+#[test]
+fn baseline_without_b_frames_keeps_holds() {
+    let (bytes, receipt) = render_with(
+        &[0, 90, 90, 90, 180, 180],
+        "mp4",
+        2.0,
+        0.2,
+        &["--bframes", "0", "--h264-profile", "baseline"],
+        |t| t["encode"]["hold_identical"] = json!(true),
+    );
+    assert_eq!(receipt["encode"]["h264_profile"], "baseline");
+    assert_eq!(receipt["encode"]["bframes"], 0);
+    let movie = craft_media::isobmff::open(bytes.as_slice()).unwrap();
+    let samples = &movie.tracks[0].samples;
+    assert_eq!(samples.len(), 3);
+    assert_eq!(samples[1].duration, 3);
+    assert!(samples.iter().all(|s| s.pts == s.dts));
 }

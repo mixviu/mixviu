@@ -28,9 +28,13 @@ fn receipt(output: &std::process::Output) -> Value {
 }
 
 fn fixture() -> tempfile::TempDir {
+    fixture_for(SECONDS)
+}
+
+fn fixture_for(seconds: f64) -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
     let path = |name| root.path().join(name);
-    let samples = (0..SAMPLES)
+    let samples = (0..(seconds * 48_000.0).round() as u32)
         .map(|n| 0.1 * (f64::from(n) * 440.0 * std::f64::consts::TAU / 48_000.0).sin())
         .collect();
     media_audio::Audio::new(48_000, 1, samples)
@@ -41,9 +45,9 @@ fn fixture() -> tempfile::TempDir {
         )
         .unwrap();
     let timeline = json!({
-        "version": 1, "duration_s": SECONDS,
+        "version": 1, "duration_s": seconds,
         "video": {"width": 64, "height": 64, "fps": 30,
-            "segments": [{"solid": [10, 80, 180], "at_s": 0, "duration_s": SECONDS}]},
+            "segments": [{"solid": [10, 80, 180], "at_s": 0, "duration_s": seconds}]},
         "audio": {"sample_rate": 48000, "channels": 2, "sources": [{"path": "tone.wav", "at_s": 0}],
             "master": {"integrated_lufs": -14, "true_peak_dbtp": -1}},
         "chapters": [{"t": 0, "title": "Start"}, {"t": 1, "title": "Second"}],
@@ -57,9 +61,87 @@ fn fixture() -> tempfile::TempDir {
     .unwrap();
     let mut audio = timeline["audio"].clone();
     audio["version"] = json!(1);
-    audio["duration_s"] = json!(SECONDS);
+    audio["duration_s"] = json!(seconds);
     fs::write(path("audio.json"), audio.to_string()).unwrap();
     root
+}
+
+// A still, eleven changing slots, then a long hold on picture 13. With
+// two B-frames that last reference used to leapfrog pictures 11 and 12.
+fn blink() -> tempfile::TempDir {
+    let root = fixture_for(6.01);
+    let path = root.path().join("timeline.json");
+    let mut t: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    t["encode"]["hold_identical"] = json!(true);
+    t["encode"]["keyint_s"] = json!(1);
+    t["encode"]["chunks"] = json!(2);
+    let mut segments = vec![json!({"solid":[0,0,0],"at_s":0,"duration_s":2.8})];
+    for slot in 84..95 {
+        segments.push(json!({"solid":[(slot-83)*20,0,0],
+            "at_s":slot as f64 / 30.0,"duration_s":1.0 / 30.0}));
+    }
+    segments.push(json!({"solid":[0,0,0],"at_s":95.0 / 30.0,"duration_s":6.01 - 95.0 / 30.0}));
+    t["video"]["segments"] = json!(segments);
+    fs::write(path, t.to_string()).unwrap();
+    root
+}
+
+#[test]
+fn blink_with_aac_stays_in_presentation_order() {
+    let root = blink();
+    let result = receipt(&run(
+        root.path(),
+        &[
+            "render", "timeline.json", "--out", "blink.mp4", "--bframes", "2", "--keyint-s", "60",
+        ],
+    ));
+    let bytes = fs::read(root.path().join("blink.mp4")).unwrap();
+    let movie = isobmff::open(bytes.as_slice()).unwrap();
+    let video = &movie.tracks[0];
+    let audio = &movie.tracks[1];
+    assert_eq!(movie.duration, 288_480);
+    assert_eq!(video.timescale, 48_000);
+    assert_eq!(video.duration, movie.duration);
+    assert_eq!(video.tkhd_duration, movie.duration);
+    assert_eq!(audio.tkhd_duration, movie.duration);
+    // No video edit means the whole mdhd interval plays from zero.
+    assert!(video.edits.is_empty());
+    assert_eq!(video.edit_offset, 0);
+    assert_eq!(video.samples.len(), 13);
+    let starts = std::iter::once(0).chain(84..=95);
+    for (s, slot) in video.samples.iter().zip(starts) {
+        assert_eq!(s.pts, slot * 1600);
+        assert_eq!(s.dts, s.pts);
+        // Compare the last preceding AAC packet in file order, allowing
+        // contiguous audio runs while the same picture remains on screen.
+        let n = audio.samples.partition_point(|a| a.offset < s.offset);
+        let before = audio.samples[n - 1].pts + audio.edit_offset;
+        assert!(s.pts.abs_diff(before) <= 1024);
+    }
+    assert_eq!(video.samples.last().unwrap().duration, 136_480);
+    assert_eq!(result["encode"]["bframes"], 0);
+}
+
+#[test]
+fn blink_with_opus_keeps_audio_through_the_last_hold() {
+    let root = blink();
+    let result = receipt(&run(
+        root.path(),
+        &["render", "timeline.json", "--out", "blink.webm"],
+    ));
+    let bytes = fs::read(root.path().join("blink.webm")).unwrap();
+    let webm = media_webm::Demuxer::new(&bytes).unwrap();
+    let video: Vec<_> = webm.packets().iter().filter(|p| p.track == 1).collect();
+    assert_eq!(webm.duration, Some(6010.0));
+    assert_eq!(video.len(), 13);
+    assert_eq!(video[0].duration, Some(2800));
+    assert_eq!(video[12].timestamp, 3166);
+    assert_eq!(video[12].duration, Some(2844));
+    let mut audio = webm.packets().iter().filter(|p| p.track == 2);
+    assert_eq!(audio.next().unwrap().timestamp, 0);
+    assert!(audio.next_back().unwrap().timestamp >= 6000);
+    assert_eq!(result["chunks"], 13);
+    assert_eq!(result["stages"]["video"]["codec_attempts"], 13);
 }
 
 #[cfg(all(
