@@ -92,7 +92,14 @@ fn blink_with_aac_stays_in_presentation_order() {
     let result = receipt(&run(
         root.path(),
         &[
-            "render", "timeline.json", "--out", "blink.mp4", "--bframes", "2", "--keyint-s", "60",
+            "render",
+            "timeline.json",
+            "--out",
+            "blink.mp4",
+            "--bframes",
+            "2",
+            "--keyint-s",
+            "60",
         ],
     ));
     let bytes = fs::read(root.path().join("blink.mp4")).unwrap();
