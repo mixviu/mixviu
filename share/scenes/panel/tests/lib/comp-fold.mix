@@ -8,20 +8,20 @@ $NODED = "noded"
 $TRAY = "tray"
 $NOTIFY = "notify"
 $seen = {calls: [], scheduled: 0, resyncs: 0, during: nil, props: nil}
-$listed = [
+$seen.listed = [
   {id: 1, generation: 1, band: "normal", title: "One", app_id: "one", focused: true, minimized: false, workspace: 1, x: 0, width: 640, height: 480},
   {id: 2, generation: 1, band: "normal", title: "Two", app_id: "two", focused: false, minimized: false, workspace: 1, x: 0, width: 640, height: 480},
   {id: 3, generation: 1, band: "overlay", title: "Bar", app_id: "bar", focused: false, minimized: false, workspace: 1, x: 0, width: 640, height: 48}
 ]
 $spaces = {count: 2, current: 1, list: [{index: 1, windows: 2, name: "Home"}, {index: 2, windows: 0, name: nil}]}
 $state = {windows: [], ws_count: 1, ws_current: 1, ws_names: [], windows_dirty: true, windows_watch_dirty: true,
-  windows_retrying: false, windows_delay: 0.25, comp: $t.comp_state([], {}), comp_reads: 0, comp_log: []}
+  windows_retrying: false, windows_delay: 0.25, comp: $t.comp_state([], {}), comp_reads: 0, comp_log: [], comp_lost: 0}
 
 fn answer($command)
   $seen.calls = push($seen.calls, $command)
   if $command == "comp.windows.list" then
     -- What the compositor held when it answered; newer changes overtake it.
-    $reply = $listed
+    $reply = $seen.listed
     if $seen.during != nil then $seen.during() end
     return {ok: true, rc: 0, value: {windows: $reply}}
   end
@@ -86,6 +86,16 @@ fn fold_cases($props, $fetch, $read)
   $seen.during = fn() = overtake()
   check($fetch() and deep_eq(titles(), ["One", "Newer"]), "a change that overtakes the lists is kept")
   check($state.comp_reads == 0 and len($state.comp_log) == 0, "the log is dropped after the read")
+  -- A gap while the lists are on their way: those lists do not count.
+  $seen.calls = []
+  $seen.during = fn() = lose_once()
+  check($fetch() and deep_eq(titles(), ["One", "Two", "Seven"]) and not $state.windows_dirty, "a gap during a read lists again")
+  check(len(filter($seen.calls, fn($c) = $c == "comp.windows.list")) == 2, "one gap costs one more list")
+  $seen.listed = slice($seen.listed, 0, 3)
+  $seen.during = fn() = lose()
+  $state.windows_retrying = true -- one is waiting already, so none is started here
+  check(not $fetch() and $state.windows_dirty, "gaps in both passes leave it to the retry")
+  $state.windows_retrying = false
   $seen.during = fn() = raise("LOST", "connection closed")
   try
     $read()
@@ -96,12 +106,24 @@ fn fold_cases($props, $fetch, $read)
 
   $fetch()
   $seen.scheduled = 0
+  $gaps = $seen.resyncs
   changed("windows.s77.title", "Unknown")
   check($state.windows_dirty and $seen.scheduled == 1, "a change to a window the panel lacks lists again")
   $fetch()
   changed("windows.s1.title", "Late", {gap: "true"})
-  check($state.windows_dirty and $seen.resyncs == 1, "a gap lists again")
+  check($state.windows_dirty and $seen.resyncs == $gaps + 1, "a gap lists again")
   print("PASS panel applies compositor changes; only a start, a gap or an unknown window lists again")
+end
+
+-- Window 7 opens after the lists were made, and its record is lost.
+fn lose()
+  changed("windows.s1.x", 41, {gap: "true"})
+  return nil
+end
+fn lose_once()
+  $seen.during = nil
+  $seen.listed = push($seen.listed, {id: 7, generation: 1, band: "normal", title: "Seven", app_id: "seven", focused: false, minimized: false, workspace: 1})
+  return lose()
 end
 
 fn overtake()
