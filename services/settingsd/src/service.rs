@@ -9,7 +9,9 @@
 //! receipts. Everything is driven by events: a commit, a push, a broker
 //! (re)connect, a forwarded write's outcome. Nothing polls.
 use crate::authority::{Authority, Role};
-use crate::mirroring::{self, AttachRequest, Attached, Mode, NOTICE_REVISION, Notice, RevisionPush};
+use crate::mirroring::{
+    self, AttachRequest, Attached, Mode, NOTICE_REVISION, Notice, RevisionPush,
+};
 use crate::store::Store;
 use bus::native_client::{ConnState, IncomingCommand, SupervisedClient};
 use bus::native_session::{Caller, RemoteKind};
@@ -412,7 +414,12 @@ impl Ctx {
                         PushResult::Failed
                     }
                 };
-                let _ = events.send(Event::Pushed { node, revision, mode, result });
+                let _ = events.send(Event::Pushed {
+                    node,
+                    revision,
+                    mode,
+                    result,
+                });
             });
         }
     }
@@ -445,7 +452,9 @@ impl Ctx {
         let events = self.events.clone();
         let generation = client.connection_generation();
         tokio::spawn(async move {
-            let outcome = pull(&client, &to, request).await.map_err(|error| error.to_string());
+            let outcome = pull(&client, &to, request)
+                .await
+                .map_err(|error| error.to_string());
             let _ = events.send(Event::Attached {
                 generation,
                 outcome,
@@ -463,9 +472,11 @@ impl Ctx {
             return;
         }
         if self.attaching {
-            if self.pending_notice.as_ref().is_none_or(|pending| {
-                notice.newer_than(&pending.incarnation, pending.revision)
-            }) {
+            if self
+                .pending_notice
+                .as_ref()
+                .is_none_or(|pending| notice.newer_than(&pending.incarnation, pending.revision))
+            {
                 self.pending_notice = Some(notice);
             }
         } else {
@@ -500,7 +511,9 @@ impl Ctx {
             let (rc, answer, error, reached) = match reply {
                 // An answered request may be refused by the authority or its
                 // receive supervisor. Preserve the rc and body in either case.
-                Ok((rc, answer, error)) if !route_failed(rc, error.as_deref()) => (rc, answer, error, true),
+                Ok((rc, answer, error)) if !route_failed(rc, error.as_deref()) => {
+                    (rc, answer, error, true)
+                }
                 other => {
                     tracing::warn!(node, reply=?other, "write not forwarded; authority unreachable");
                     (10, mirroring::unreachable(&node).to_string(), None, false)
@@ -519,9 +532,13 @@ impl Ctx {
                         ("rc".into(), rc.to_string()),
                         ("error".into(), error),
                     ]);
-                    client.send_with_headers(&from, &name, &headers, &answer).await
+                    client
+                        .send_with_headers(&from, &name, &headers, &answer)
+                        .await
                 } else {
-                    client.respond_parts(generation, &from, &name, Some(&id), rc, &answer).await
+                    client
+                        .respond_parts(generation, &from, &name, Some(&id), rc, &answer)
+                        .await
                 };
                 if let Err(error) = result {
                     tracing::warn!(%error, "forwarded reply unavailable; the authority holds the receipt");
@@ -533,11 +550,12 @@ impl Ctx {
 }
 
 fn route_failed(rc: u8, error: Option<&str>) -> bool {
-    rc >= 10 && error.is_some_and(|error| {
-        error.starts_with("Mesh bridge error:")
-            || (error.starts_with("Service '")
-                && (error.ends_with("' not found") || error.ends_with("' disconnected")))
-    })
+    rc >= 10
+        && error.is_some_and(|error| {
+            error.starts_with("Mesh bridge error:")
+                || (error.starts_with("Service '")
+                    && (error.ends_with("' not found") || error.ends_with("' disconnected")))
+        })
 }
 
 /// The push of `authority`'s current record to a mirror that holds `since`.
@@ -557,7 +575,11 @@ fn push_of(
     Ok(RevisionPush {
         binding: authority.accepted.binding.clone(),
         authority: own.to_owned(),
-        cache: if full { Some(authority.cache(own)?) } else { None },
+        cache: if full {
+            Some(authority.cache(own)?)
+        } else {
+            None
+        },
         changed,
         changed_at,
         stopping: false,
@@ -608,9 +630,8 @@ async fn attach(
 }
 
 fn legacy_notice_refusal(body: &str) -> bool {
-    serde_json::from_str::<Value>(body).is_ok_and(|body| {
-        body == json!({"status":"not_confirmed","reason":"no record"})
-    })
+    serde_json::from_str::<Value>(body)
+        .is_ok_and(|body| body == json!({"status":"not_confirmed","reason":"no record"}))
 }
 
 async fn pull(
@@ -620,18 +641,28 @@ async fn pull(
 ) -> anyhow::Result<AttachAnswer> {
     let mut headers = BTreeMap::new();
     loop {
-        let (rc, body, error) = client.call_with_headers_raw_within(
-            to, MIRROR_ATTACH, &headers, &serde_json::to_string(&request)?,
-            mirroring::PUSH_TIMEOUT,
-        ).await?;
+        let (rc, body, error) = client
+            .call_with_headers_raw_within(
+                to,
+                MIRROR_ATTACH,
+                &headers,
+                &serde_json::to_string(&request)?,
+                mirroring::PUSH_TIMEOUT,
+            )
+            .await?;
         if rc == 0 {
             return Ok(serde_json::from_str(&body)?);
         }
         // The v1 decoder denies unknown fields before it attaches the mirror.
-        if request.notices && rc == 10 && serde_json::from_str::<Value>(&body).is_ok_and(|value| {
-            value["status"] == "validation_failed"
-                && value["message"].as_str().is_some_and(|message| message.starts_with("unknown field `notices`,"))
-        }) {
+        if request.notices
+            && rc == 10
+            && serde_json::from_str::<Value>(&body).is_ok_and(|value| {
+                value["status"] == "validation_failed"
+                    && value["message"]
+                        .as_str()
+                        .is_some_and(|message| message.starts_with("unknown field `notices`,"))
+            })
+        {
             request.notices = false;
             // A v1 authority ignores the header. A replacement v2 authority
             // receiving this retry still learns to send notices.
@@ -816,8 +847,18 @@ pub async fn serve_mirror_at(
             let generation = mirror_client.connection_generation();
             let (own, answer) = runtime.block_on(first_cache(&mirror_client, &binding, &node))?;
             let mut push = *answer.push;
-            let cache = push.cache.take().ok_or_else(|| anyhow::anyhow!("the authority sent no record"))?;
-            bootstrap = Some((Bootstrap { generation, own, legacy: !answer.notices }, push.changed_at));
+            let cache = push
+                .cache
+                .take()
+                .ok_or_else(|| anyhow::anyhow!("the authority sent no record"))?;
+            bootstrap = Some((
+                Bootstrap {
+                    generation,
+                    own,
+                    legacy: !answer.notices,
+                },
+                push.changed_at,
+            ));
             Ok(cache)
         })?;
         tracing::info!(
@@ -851,7 +892,8 @@ async fn first_cache(
     binding: &Binding,
     node: &str,
 ) -> anyhow::Result<(String, AttachAnswer)> {
-    let own = node_name(client).await
+    let own = node_name(client)
+        .await
         .ok_or_else(|| anyhow::anyhow!("broker node name unavailable"))?;
     let request = AttachRequest {
         binding: binding.clone(),
@@ -1221,29 +1263,45 @@ async fn handle(
             node: Some(&remote.node),
             service: remote.service.as_deref(),
         },
-        _ => mirroring::Sender { node: None, service: None },
+        _ => mirroring::Sender {
+            node: None,
+            service: None,
+        },
     };
     let mirror_of = match &authority.role {
         Role::Mirror { node } => Some(node.clone()),
         Role::Authority(_) => None,
     };
     let reply = match name {
-        MIRROR_ATTACH => attach(&authority, ctx, sender, &command.body,
-            command.header(NOTICE_CAPABILITY) == Some("true")).await,
+        MIRROR_ATTACH => {
+            attach(
+                &authority,
+                ctx,
+                sender,
+                &command.body,
+                command.header(NOTICE_CAPABILITY) == Some("true"),
+            )
+            .await
+        }
         MIRROR_REVISION => match mirror_of.as_deref() {
             None => Err(json!({"status":"wrong_role","role":"authority"})),
             // Only the configured authority's settingsd, as the broker
             // stamps it, may push or stop: anything else changes nothing,
             // not even `stale`.
-            Some(node) if !sender.is_authority(node)
-                || (command.header(NOTICE_REVISION).is_some() && sender.service != Some("settingsd")) => {
+            Some(node)
+                if !sender.is_authority(node)
+                    || (command.header(NOTICE_REVISION).is_some()
+                        && sender.service != Some("settingsd")) =>
+            {
                 let refused = mirroring::wrong_sender(&sender, &mirroring::address(node));
                 tracing::warn!(%refused, "mirror command from the wrong sender refused");
                 Err(refused)
             }
             Some(node) => {
                 match decode_bounded::<RevisionPush>(&command.body, MAX_REVISION_PUSH_BYTES) {
-                    Ok(push) if push.binding != authority.accepted.binding || push.authority != node => {
+                    Ok(push)
+                        if push.binding != authority.accepted.binding || push.authority != node =>
+                    {
                         Err(json!({"status":"wrong_target","binding":authority.accepted.binding}))
                     }
                     // A stop notice from an authority that still answers is not
@@ -1263,9 +1321,13 @@ async fn handle(
                         match command.header(NOTICE_REVISION).and_then(Notice::parse) {
                             Some(notice) => {
                                 ctx.notice(&mut authority, notice).await;
-                                Ok(json!({"status":"noticed","revision":authority.accepted.revision}))
+                                Ok(
+                                    json!({"status":"noticed","revision":authority.accepted.revision}),
+                                )
                             }
-                            None => Err(json!({"status":"validation_failed","path":NOTICE_REVISION})),
+                            None => {
+                                Err(json!({"status":"validation_failed","path":NOTICE_REVISION}))
+                            }
                         }
                     }
                     Ok(push) => {
@@ -1355,7 +1417,8 @@ async fn handle(
                 object.insert("mirror_digest".into(), json!(cache.content_digest));
             }
         }
-        if name == "settings.status" && ctx.legacy_authority
+        if name == "settings.status"
+            && ctx.legacy_authority
             && let Role::Mirror { node } = &authority.role
         {
             object.insert("stale_reason".into(), json!("authority_requires_upgrade"));
@@ -1633,18 +1696,30 @@ mod tests {
             broker_epoch: HexBytes([0; 16]),
         };
         for name in COMMANDS {
-            assert_eq!(admit(name, Caller::Anonymous).unwrap_err()["status"], "unverified_caller");
-            assert_eq!(admit(name, Caller::Remote(&remote)).unwrap_err()["status"], "unverified_caller");
+            assert_eq!(
+                admit(name, Caller::Anonymous).unwrap_err()["status"],
+                "unverified_caller"
+            );
+            assert_eq!(
+                admit(name, Caller::Remote(&remote)).unwrap_err()["status"],
+                "unverified_caller"
+            );
         }
         remote.account.name_resolved = true;
         for name in COMMANDS {
             assert!(admit(name, Caller::Remote(&remote)).is_ok());
         }
         assert!(admit("HELP", Caller::Anonymous).is_ok());
-        let free: Vec<_> = remote_manifest().into_iter().filter_map(|entry| match entry {
-            CommandManifestEntry::Kind { name, kind: RemoteKind::Query } => Some(name),
-            _ => None,
-        }).collect();
+        let free: Vec<_> = remote_manifest()
+            .into_iter()
+            .filter_map(|entry| match entry {
+                CommandManifestEntry::Kind {
+                    name,
+                    kind: RemoteKind::Query,
+                } => Some(name),
+                _ => None,
+            })
+            .collect();
         assert_eq!(free, ["HELP"]);
     }
 

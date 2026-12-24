@@ -176,7 +176,10 @@ impl Attached {
             .and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok())
             .map(|saved| match saved {
                 Saved::Modes(modes) => modes,
-                Saved::Nodes(nodes) => nodes.into_iter().map(|node| (node, Mode::Unknown)).collect(),
+                Saved::Nodes(nodes) => nodes
+                    .into_iter()
+                    .map(|node| (node, Mode::Unknown))
+                    .collect(),
             })
             .unwrap_or_default();
         Self {
@@ -196,7 +199,11 @@ impl Attached {
 
     fn save(&self) {
         let Some(file) = &self.file else { return };
-        let modes: BTreeMap<_, _> = self.mirrors.iter().map(|(node, m)| (node, m.mode)).collect();
+        let modes: BTreeMap<_, _> = self
+            .mirrors
+            .iter()
+            .map(|(node, m)| (node, m.mode))
+            .collect();
         let tmp = file.with_extension("json.tmp");
         let result = serde_json::to_vec(&modes)
             .map_err(std::io::Error::other)
@@ -246,7 +253,11 @@ impl Attached {
 
     /// The mirrors to push `current` to now: behind it, idle, and not
     /// waiting out a backoff. Each returned is marked busy.
-    pub fn due(&mut self, current: Revision, now: Instant) -> Vec<(String, Option<Revision>, Mode)> {
+    pub fn due(
+        &mut self,
+        current: Revision,
+        now: Instant,
+    ) -> Vec<(String, Option<Revision>, Mode)> {
         let mut out = Vec::new();
         for (node, mirror) in &mut self.mirrors {
             if mirror.busy || mirror.acked == Some(current) {
@@ -514,20 +525,32 @@ mod tests {
 
     #[test]
     fn the_sender_is_the_verified_node_and_service() {
-        let stamped = Sender { node: Some("alpha"), service: Some("settingsd") };
+        let stamped = Sender {
+            node: Some("alpha"),
+            service: Some("settingsd"),
+        };
         assert!(stamped.is_authority("alpha"));
         assert!(!stamped.is_authority("beta"));
-        let bridged = Sender { node: Some("alpha"), service: None };
+        let bridged = Sender {
+            node: Some("alpha"),
+            service: None,
+        };
         assert!(
             bridged.is_authority("alpha"),
             "the service is unknown on this path"
         );
-        let other = Sender { node: Some("alpha"), service: Some("observer") };
+        let other = Sender {
+            node: Some("alpha"),
+            service: Some("observer"),
+        };
         assert!(
             !other.is_authority("alpha"),
             "a stamped service that is not settingsd"
         );
-        let local = Sender { node: None, service: None };
+        let local = Sender {
+            node: None,
+            service: None,
+        };
         assert!(!local.is_authority("alpha") && !local.is_node("alpha"));
     }
 
@@ -582,7 +605,10 @@ mod tests {
         for i in 0..MAX_MIRRORS {
             assert!(table.attach(&format!("node-{i}"), Revision(1), Mode::Full));
         }
-        assert!(!table.attach("one-too-many", Revision(1), Mode::Full), "full");
+        assert!(
+            !table.attach("one-too-many", Revision(1), Mode::Full),
+            "full"
+        );
         assert!(
             table.attach("node-0", Revision(2), Mode::Full),
             "a re-attach still fits"
@@ -625,5 +651,4 @@ mod tests {
             "pushed at once after a restart"
         );
     }
-
 }
