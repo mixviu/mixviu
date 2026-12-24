@@ -360,6 +360,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn decoder_panic_answers_and_the_worker_continues() {
+        let ctx = egui::Context::default();
+        let mut decoder = Decoder::with_decoder("test-decoder", |path| {
+            assert_ne!(path, Path::new("bad"));
+            Some(42)
+        });
+        assert!(decoder.ask(&1, Path::new("bad"), &ctx));
+        assert!(decoder.ask(&2, Path::new("good"), &ctx));
+        let failed = wait(|| {
+            assert!(!decoder.thread.as_ref().unwrap().is_finished());
+            decoder.take(&1)
+        });
+        assert_eq!(failed, None);
+        assert_eq!(wait(|| decoder.take(&2)), Some(42));
+        assert!(!decoder.pending());
+    }
+
     /// Replacing answers the latest request; one thread serves them all.
     #[test]
     fn replace_answers_the_latest_request() {

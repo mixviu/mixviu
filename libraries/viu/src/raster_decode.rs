@@ -468,6 +468,40 @@ fn downscale(rgba: RgbaImage) -> RgbaImage {
 mod tests {
     use super::*;
 
+    #[test]
+    fn decoder_panic_is_a_decode_error() {
+        enum PanicsAt {
+            Orientation,
+            Exif,
+            Pixels,
+        }
+        impl ImageDecoder for PanicsAt {
+            fn dimensions(&self) -> (u32, u32) {
+                (1, 1)
+            }
+            fn color_type(&self) -> image::ColorType {
+                image::ColorType::Rgba8
+            }
+            fn orientation(&mut self) -> image::ImageResult<image::metadata::Orientation> {
+                assert!(!matches!(self, Self::Orientation));
+                Ok(image::metadata::Orientation::NoTransforms)
+            }
+            fn exif_metadata(&mut self) -> image::ImageResult<Option<Vec<u8>>> {
+                assert!(!matches!(self, Self::Exif));
+                Ok(None)
+            }
+            fn read_image(self, _: &mut [u8]) -> image::ImageResult<()> {
+                panic!("pixel decode")
+            }
+            fn read_image_boxed(self: Box<Self>, buf: &mut [u8]) -> image::ImageResult<()> {
+                (*self).read_image(buf)
+            }
+        }
+        for decoder in [PanicsAt::Orientation, PanicsAt::Exif, PanicsAt::Pixels] {
+            assert!(decode_upright(decoder).is_err());
+        }
+    }
+
     const SMALL_AVIF: &[u8] = include_bytes!("../../media/av1/tests/fixtures/solid.avif");
 
     fn avif_with_property(fixture: &[u8], kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {

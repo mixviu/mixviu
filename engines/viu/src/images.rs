@@ -1049,6 +1049,22 @@ icon: {widget: "image", src: "", w: 31, h: 31}
     }
 
     #[test]
+    fn decoder_panic_does_not_disable_the_raster_cache() {
+        let cache = Arc::new(Mutex::new(RasterCache::new()));
+        let held = cache.clone();
+        let worker = std::thread::spawn(move || {
+            let _guard = held.lock().unwrap();
+            panic!("decode");
+        });
+        assert!(worker.join().is_err());
+        assert!(cache.is_poisoned());
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/icon.png");
+        let first = raster_with_cache(&path, &cache).unwrap();
+        assert_eq!(first.size, [1, 1]);
+        assert_eq!(raster_with_cache(&path, &cache).unwrap().id, first.id);
+    }
+
+    #[test]
     fn rasters_are_ready_in_the_first_frame_and_reuse_their_handle() {
         // A real PNG decoder path, independent of GPU upload timing.
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/icon.png");

@@ -486,6 +486,23 @@ mod tests {
         assert_eq!(store.bytes(), 0);
     }
     #[test]
+    fn decoder_panic_does_not_block_the_next_load() {
+        let store = Rasters::default();
+        let lane = store.lane.clone();
+        let worker = std::thread::spawn(move || {
+            let _guard = lane.lock().unwrap();
+            panic!("decode");
+        });
+        assert!(worker.join().is_err());
+        assert!(store.lane.is_poisoned());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("good.png");
+        std::fs::write(&path, thumbs::png::blank()).unwrap();
+        store.load(&path).unwrap();
+        assert_eq!(store.bytes(), 4);
+    }
+
+    #[test]
     fn refused_decodes_and_budget_overflow_leave_existing_handles_intact() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("good.png");
