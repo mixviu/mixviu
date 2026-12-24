@@ -844,7 +844,10 @@ mod tests {
         for _ in 0..3 {
             after = tall_dialog(&ctx, 720.0, body, vec![]);
         }
-        assert_eq!(after.last, before.last, "opened again, it starts at the top");
+        assert_eq!(
+            after.last, before.last,
+            "opened again, it starts at the top"
+        );
     }
 
     #[test]
