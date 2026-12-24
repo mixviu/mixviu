@@ -3985,8 +3985,8 @@ fn builtin_exit(args: Vec<Value>) -> MixResult<Option<Value>> {
 /// `-s value`, and a `--` terminator. No short bundling (`-abc`), no attached
 /// short values (`-svalue`), no long-option abbreviation.
 ///
-/// A malformed SPEC (non-map entry, multi-char `short`, duplicate `short`,
-/// non-bool `arg`) is a script bug and raises a catchable error — distinct from
+/// A malformed SPEC (non-map entry, unknown key, multi-char `short`, duplicate
+/// `short`, non-bool `arg` or `multi`, `multi` without `arg`) is a script bug and raises a catchable error — distinct from
 /// bad user input, which is collected into `errors`.
 fn builtin_getopt(args: Vec<Value>) -> MixResult<Option<Value>> {
     expect_args("getopt", &args, 2)?;
@@ -4044,6 +4044,16 @@ fn builtin_getopt(args: Vec<Value>) -> MixResult<Option<Value>> {
                 )));
             }
         };
+        // A key nobody reads is a misspelling: `{mutli: true}` would otherwise
+        // quietly keep only the last value.
+        if let Some(key) = def_map
+            .keys()
+            .find(|key| !matches!(key.as_str(), "short" | "arg" | "multi"))
+        {
+            return Err(err(format!(
+                "getopt() spec '{long}': unknown key '{key}' (an option takes only short: \"x\", arg: true and multi: true, all optional)"
+            )));
+        }
         let short = match def_map.get("short") {
             None | Some(Value::Nil) => None,
             Some(Value::String(s)) => {
@@ -40737,6 +40747,36 @@ mod getopt_tests {
                 r.is_err(),
                 "expected an invalid-long-name error for {bad:?}"
             );
+        }
+    }
+
+    #[test]
+    fn unknown_spec_key_dies() {
+        // A misspelt key must not be dropped in silence, whatever its value and
+        // whatever else the entry holds.
+        for (key, value) in [
+            ("mutli", Value::Bool(true)),
+            ("Arg", Value::Bool(true)),
+            ("help", Value::String("what it does".into())),
+            ("default", Value::Nil),
+        ] {
+            let mut def = IndexMap::new();
+            // Malformed as well: the unknown key is the one to name.
+            def.insert("short".into(), Value::String("oo".into()));
+            def.insert("arg".into(), Value::Bool(true));
+            def.insert(key.into(), value);
+            let mut sp = IndexMap::new();
+            sp.insert("out".into(), Value::map(def));
+            let message = call_builtin("getopt", vec![list(&[]), Value::map(sp)])
+                .expect_err("expected an unknown-key error")
+                .to_string();
+            assert!(
+                message.contains(&format!("getopt() spec 'out': unknown key '{key}'")),
+                "got: {message}"
+            );
+            for accepted in ["short:", "arg:", "multi:"] {
+                assert!(message.contains(accepted), "got: {message}");
+            }
         }
     }
 
