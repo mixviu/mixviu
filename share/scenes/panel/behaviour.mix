@@ -514,7 +514,7 @@ fn snapshot()
     open: $state.open, clock_24h: $state.clock.h24}
 end
 
--- ── one queued rebuild (dirty-state batching, no debounce sleep) ────────
+-- ── one queued rebuild (dirty-state batching) ───────────────────────────
 fn rebuild()
   $state.ready = $r.ensure_ready($ctx, $state.ready)
   if not $state.ready then return end
@@ -546,11 +546,14 @@ fn schedule()
 end
 
 -- Local task only (empty headers): drains every change queued while the
--- previous pass was waiting on the Bus, then stops.
+-- previous pass was waiting on the Bus, then stops. One action on a window
+-- comes as several records (the old focus goes, then the new one arrives), so
+-- a pass first waits less than a frame for the rest of them.
 on panel.rebuild async
   if len(keys($event.headers)) != 0 then return end
   try
     while $state.dirty and $state.ready
+      sleep(0.01)
       $state.dirty = false
       try
         rebuild()
