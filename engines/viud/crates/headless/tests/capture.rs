@@ -42,6 +42,96 @@ use testkit::TestClient;
 use wayland_client::protocol::wl_shm;
 
 #[test]
+fn second_wayland_window_steps_aside() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("second-wayland-window");
+    let mut process = process::spawn_size("second-wayland-window", &bus.url, "1536x864");
+    bus.ready();
+    let mut open = |name| {
+        let mut window = Pattern::sized(connect(&mut process), name, (900, 560), false);
+        window.wait_callback(0);
+        let row = bus.window_for(name, &mut [&mut window]);
+        (window, row)
+    };
+    let (mut first, first_row) = open("first-window");
+    let (_second, second_row) = open("second-window");
+
+    let position = |row: &Value| {
+        (
+            row["window_x"].as_f64().unwrap(),
+            row["window_y"].as_f64().unwrap(),
+        )
+    };
+    let (x, y) = position(&first_row);
+    let usable = bus.call(
+        "comp.props.get",
+        json!({"path":"outputs.o_headless_0.usable"}),
+    );
+    let left = usable["x"].as_f64().unwrap();
+    let top = usable["y"].as_f64().unwrap();
+    let right = left + usable["width"].as_f64().unwrap();
+    let bottom = top + usable["height"].as_f64().unwrap();
+    for row in [&first_row, &second_row] {
+        let (x, y) = position(row);
+        assert_eq!(row["window_width"].as_f64(), Some(900.0));
+        assert_eq!(row["window_height"].as_f64(), Some(560.0));
+        assert!(
+            x >= left && y >= top && x + 900.0 <= right && y + 560.0 <= bottom,
+            "{row} outside {usable}"
+        );
+    }
+    assert_eq!(
+        position(&second_row),
+        (x + 48.0, y + 48.0),
+        "first window at ({x}, {y})"
+    );
+
+    first.destroy_window();
+    let (mut third, third_row) = open("third-window");
+    assert_eq!(position(&third_row), (x, y), "closing frees the centre");
+
+    bus.call(
+        "comp.window.expect",
+        json!({"app_id":"expected-window","geometry":{"x":x as i32,"y":y as i32,"w":900,"h":560}}),
+    );
+    let (mut expected, expected_row) = open("expected-window");
+    assert_eq!(position(&expected_row), (x, y), "explicit geometry wins");
+    expected.destroy_window();
+
+    bus.call("comp.window.minimize", target(&third_row));
+    let (mut fourth, fourth_row) = open("after-minimise");
+    assert_eq!(position(&fourth_row), (x, y), "minimised window is skipped");
+    third.destroy_window();
+
+    bus.call("comp.workspaces.set_count", json!({"count":2}));
+    let mut moved = target(&fourth_row);
+    moved["index"] = json!(2);
+    bus.call("comp.window.send_to_workspace", moved);
+    let (_fifth, fifth_row) = open("after-workspace-move");
+    assert_eq!(position(&fifth_row), (x, y), "other workspace is skipped");
+    fourth.destroy_window();
+}
+
+#[test]
+fn parented_wayland_dialog_keeps_its_initial_origin() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("parented-wayland-dialog");
+    let mut process = process::spawn_size("parented-wayland-dialog", &bus.url, "1280x720");
+    let mut parent = Pattern::named(connect(&mut process), "dialog-parent", false);
+    parent.wait_callback(0);
+    bus.ready();
+    let parent_row = bus.window_for("dialog-parent", &mut [&mut parent]);
+    let (_surface, _xdg, _top) = parent.dialog("parented-dialog", 0xff765432);
+    let dialog_row = bus.window_for("parented-dialog", &mut [&mut parent]);
+    assert_eq!(dialog_row["window_x"], parent_row["window_x"]);
+    assert_eq!(dialog_row["window_y"], parent_row["window_y"]);
+}
+
+#[test]
 fn window_outlines_follow_recorded_keyboard_focus_in_both_directions() {
     if !process::record_available() {
         return;
