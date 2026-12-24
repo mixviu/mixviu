@@ -42,7 +42,9 @@ fn rpc($t,$c,$a)
 end
 ' .. $lifecycle .. $button .. $activity_read .. $activity_change .. '
 $NODED="noded"
-$r={call:fn($t,$c,$a)=rpc($t,$c,$a),event_args:fn($event)=$event.args}
+$APPS="apps"
+$r=require("' .. $root .. '/share/scenes/lib/runtime.mix")
+$r.call=fn($t,$c,$a)=rpc($t,$c,$a)
 fn push_model()
   $state.activity_updates=($state.activity_updates ?? 0)+1
 end
@@ -388,7 +390,7 @@ end
 $tmp_power = trim(run_argv_must(["mktemp", "-d", "/tmp/topbar-power.XXXXXXXX"]))
 try
   $source = read_file($root .. "/share/scenes/topbar/behaviour.mix")
-  $identity = "fn identity()" .. before(after($source, "fn identity()"), "-- Misses are cached")
+  $identity = "fn identity()" .. before(after($source, "fn identity()"), "fn apps_icon(")
   $handler = "fn power($key)" .. before(after($source, "fn power($key)"), "on apps\n")
   $guard = before(after($handler, "fn power($key)\n"), "  $now = monotonic()")
   check(contains($guard, "identity_unconfigured"), "guard fixture matches")
