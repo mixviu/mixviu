@@ -46,7 +46,7 @@ fn arenas_commit_on_demand_by_default() {
     let report = report(None);
     assert_eq!(option(&report, "arena_eager_commit"), 0, "{report}");
     // The options either side keep mimalloc's defaults. If this fails after
-    // an update, check the option number in allocator.rs.
+    // an update, the option number in allocator.rs or those defaults changed.
     assert_eq!(option(&report, "deprecated_eager_commit"), 1, "{report}");
     assert_eq!(option(&report, "purge_decommits"), 1, "{report}");
 }

@@ -17,13 +17,13 @@ static ARENA_DEFAULT: extern "C" fn() = {
         }
 
         // Eager commit backs a small script with huge pages it never uses.
-        // On demand is no slower for small scripts or the broker. A script
-        // that fills tens of megabytes takes about a tenth longer, and a
-        // first pass over 128 MiB about a third.
+        // On demand, a small script and a noded ping take the same time. A
+        // process that fills tens of megabytes takes about a tenth longer,
+        // and a first pass over 128 MiB about a third.
         //
         // The crate exports no name for this option. mimalloc.h in
         // libmimalloc-sys 0.1.49 (mimalloc 3.3.2) gives it index 4;
-        // arena_commit.rs checks it by name in every build.
+        // arena_commit.rs checks it by name.
         //
         // SAFETY: the setter only writes the option table, allocates nothing
         // and leaves the environment to override the value.
