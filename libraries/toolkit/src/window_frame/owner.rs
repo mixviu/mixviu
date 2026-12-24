@@ -292,7 +292,10 @@ mod tests {
         assert!(!decision(&rows, 42, 10).clipped);
         rows["s1"]["content_clipped"] = false.into();
         assert!(!decision(&rows, 42, 9).clipped);
-        rows["s1"].as_object_mut().unwrap().remove("content_clipped");
+        rows["s1"]
+            .as_object_mut()
+            .unwrap()
+            .remove("content_clipped");
         assert!(!decision(&rows, 42, 9).clipped);
     }
 
