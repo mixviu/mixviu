@@ -235,6 +235,7 @@ pub async fn build_runtime_with_sockets(
     opts: RuntimeOpts,
     sockets: &mut crate::activation::Sockets,
 ) -> Result<BuiltMaild> {
+    cfg.validate_authserv_id()?;
     let resolved = cfg.clone().resolve_paths()?;
     let cfg = &resolved;
     if cfg

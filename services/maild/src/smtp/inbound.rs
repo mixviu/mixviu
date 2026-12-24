@@ -1426,7 +1426,10 @@ mod doorway_tests {
         let err = enforce_own_spf(&runtime, &mx, from, raw, &verify)
             .await
             .unwrap_err();
-        assert_eq!(super::super::session::auth_policy_reply(&err), "550 5.7.1 ownDomainSpfFail");
+        assert_eq!(
+            super::super::session::auth_policy_reply(&err),
+            "550 5.7.1 ownDomainSpfFail"
+        );
         assert!(ingress_results(&mx, host, &verify).contains("spf=fail"));
 
         let session = IngressAuth::LocalAuth {
@@ -3100,7 +3103,8 @@ rule: [
             verify.dmarc = dmarc;
             verify.authentication_results_header.rendered = rendered;
             assert!(
-                crate::bus::verdict::auth_summary(&verify).ends_with(&format!(" dmarc={header_word}"))
+                crate::bus::verdict::auth_summary(&verify)
+                    .ends_with(&format!(" dmarc={header_word}"))
             );
             let facts = filter_auth(&IngressAuth::ExternalUnverified, &verify, ip);
             assert!(facts.contains(&("DMARC", header_word.into())));

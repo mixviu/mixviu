@@ -85,7 +85,10 @@ mod tests {
         let prefix = format!("Authentication-Results: mail.example.org{arc};\r\n\tdmarc=");
         let mut header = format!("{prefix}none header.from=example.org{arc}\r\n");
         rewrite_dmarc_word(&mut header, "fail");
-        assert_eq!(header, format!("{prefix}fail header.from=example.org{arc}\r\n"));
+        assert_eq!(
+            header,
+            format!("{prefix}fail header.from=example.org{arc}\r\n")
+        );
     }
 
     #[test]

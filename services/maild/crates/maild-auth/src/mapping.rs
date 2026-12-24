@@ -304,7 +304,9 @@ mod tests {
     fn dmarc_mixed_result_precedence() {
         use MaDmarcResult::{Fail, Pass, PermError, TempError};
         let fail = Fail(MaError::NotAligned);
-        let temp = TempError(MaError::Dns(mail_auth::DnsError::Resolver("offline".into())));
+        let temp = TempError(MaError::Dns(mail_auth::DnsError::Resolver(
+            "offline".into(),
+        )));
         let perm = PermError(MaError::Parse);
         let none = MaDmarcResult::None;
         for (a, b, expected) in [
@@ -324,7 +326,10 @@ mod tests {
             }
         }
         for (error, expected) in [(&temp, "temperror"), (&perm, "permerror")] {
-            assert_eq!(map_dmarc_outcome(error, error, None).result_word(), expected);
+            assert_eq!(
+                map_dmarc_outcome(error, error, None).result_word(),
+                expected
+            );
         }
     }
 

@@ -459,13 +459,19 @@ impl From<&::config::node::NodeConfig> for Config {
 }
 
 impl Config {
-    /// Resolve logical paths once at the config boundary. Ordinary absolute
-    /// and relative paths retain their meaning; logical root escapes refuse.
-    pub fn resolve_paths(mut self) -> Result<Self> {
+    /// Only the daemon needs a local identity. Bus clients can run on a
+    /// node with no configured mail service.
+    pub(crate) fn validate_authserv_id(&self) -> Result<()> {
         anyhow::ensure!(
             !self.hostname.trim().is_empty(),
             "invalid config: hostname must not be empty"
         );
+        Ok(())
+    }
+
+    /// Resolve logical paths once at the config boundary. Ordinary absolute
+    /// and relative paths retain their meaning; logical root escapes refuse.
+    pub fn resolve_paths(mut self) -> Result<Self> {
         fn resolve(value: &mut String) -> Result<()> {
             *value = paths::resolve(&*value)
                 .map_err(anyhow::Error::msg)?
@@ -837,7 +843,7 @@ mod tests {
                 hostname: hostname.into(),
                 ..Default::default()
             };
-            let error = cfg.resolve_paths().unwrap_err();
+            let error = cfg.validate_authserv_id().unwrap_err();
             assert!(error.to_string().contains("hostname must not be empty"));
         }
     }
