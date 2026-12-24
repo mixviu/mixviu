@@ -97,3 +97,6 @@ anyhow.workspace = true
 libc.workspace = true
 egui_kittest.workspace = true
 tempfile.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wayland-server = "=0.31.14"

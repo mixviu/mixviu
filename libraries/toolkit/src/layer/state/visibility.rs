@@ -27,18 +27,25 @@ pub(super) fn inferred(program: &mut impl LayerProgram, ctx: &egui::Context, aut
     }
 }
 
+fn apply(program: &mut impl LayerProgram, ctx: &egui::Context, event: Event) {
+    let Event::Visibility { visible, .. } = event;
+    program.visibility(ctx, visible != 0);
+}
+
 impl<P: LayerProgram + 'static> Dispatch<Manager, GlobalData> for State<P> {
     fn event(_: &mut Self, _: &Manager, _: <Manager as wayland_client::Proxy>::Event, _: &GlobalData, _: &Connection, _: &QueueHandle<Self>) {}
 }
 
 impl<P: LayerProgram + 'static> Dispatch<Watcher, u64> for State<P> {
     fn event(state: &mut Self, watcher: &Watcher, event: Event, id: &u64, _: &Connection, _: &QueueHandle<Self>) {
-        let Event::Visibility { visible, .. } = event;
         if let Some(surface) = state.surface_mut(*id)
             && surface.visibility.as_ref() == Some(watcher)
         {
             let ctx = surface.ctx.clone();
-            state.program.visibility(&ctx, visible != 0);
+            apply(&mut state.program, &ctx, event);
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

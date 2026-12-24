@@ -95,7 +95,10 @@ fn opaque_pixels<R: Renderer + ImportAll + ImportMem + SceneDispatch>(
     elements: &[SceneElement<R>],
     scale: Scale<f64>,
     bounds: Rect,
-) -> Vec<Rect> {
+) -> Vec<Rect>
+where
+    R::TextureId: 'static,
+{
     let mut opaque = Vec::new();
     for element in elements {
         if element.is_cursor() || element.alpha() != 1.0 {
