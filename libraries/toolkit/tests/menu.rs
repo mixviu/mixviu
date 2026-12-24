@@ -582,7 +582,7 @@ fn a_field_that_went_away_or_is_disabled_does_not_get_the_keyboard() {
                             if state.field != Field::Gone {
                                 ui.add_enabled(
                                     state.field == Field::Usable,
-                                    egui::TextEdit::singleline(&mut state.text),
+                                    egui::TextEdit::singleline(&mut state.text).hint_text("field"),
                                 );
                             }
                         });
