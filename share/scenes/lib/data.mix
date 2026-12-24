@@ -11,11 +11,10 @@ fn clock_text($t, $h24 = false)
   return date_format($t, $h24 ? "%H:%M" : "%-I:%M %P")
 end
 
--- Each half of "Wed 12 Sept" can be switched off independently.
-fn date_text($t, $show_date = true, $show_weekday = true)
-  if not $show_date then return $show_weekday ? date_format($t, "%a") : "" end
+-- "Wed 12 Sept"
+fn date_text($t)
   $month = to_number(date_format($t, "%m"))
-  return date_format($t, $show_weekday ? "%a %-d " : "%-d ") .. $MONTHS_SHORT[$month - 1]
+  return date_format($t, "%a %-d ") .. $MONTHS_SHORT[$month - 1]
 end
 
 -- Seconds until the next wall-clock minute boundary, never less than 50 ms:

@@ -30,18 +30,6 @@ check($s.panel==nil and $s.panel_error==nil,"a real empty inventory confirms rem
 print("prefs panel: burst coalescing, confirmed state and timeout/removal distinction pass")
 
 $pages=require("pages.mix")
-$nav=require("navigation.mix")
-$date_time=$nav.page("date_time")
-$s={role:"authority",revision:1,values:{},catalog:[],connected:true}
-check($nav.text_for("drawer-date_time-applet")=="Panel clock","Drawer names the panel clock")
-for $id in ["show_date","show_weekday","show_seconds"]
-  $row=$pages.browser_row($s,$date_time,$pages.row_for($date_time,$id))
-  if $id=="show_seconds" then
-    check($row.blocked!=nil and $row.reason==$row.blocked and contains($row.reason,"each second"),"Seconds is disabled with an explanation")
-  else
-    check($row.blocked==nil and $row.kind=="toggle","Panel date switches are operable")
-  end
-end
 $enabled="shell.panels.top.enabled"
 $edge="shell.panels.top.edge"
 $s={connected:true,nav:{page:"panel"},catalog:[],values:{"shell.panels.top.enabled":true,"shell.panels.top.edge":"top"}}

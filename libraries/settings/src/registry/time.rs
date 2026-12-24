@@ -30,7 +30,7 @@ pub(super) const KEYS: &[K] = &[
         D::Null,
     ),
     clock("time.applet.show_date", Bool, D::Bool(true)),
-    clock("time.applet.show_weekday", Bool, D::Bool(true)),
+    clock("time.applet.show_weekday", Bool, D::Bool(false)),
     clock("time.applet.show_seconds", Bool, D::Bool(false)),
     K::new(
         "region.languages",
