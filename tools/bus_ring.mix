@@ -150,9 +150,10 @@ for $source in $nodes
     try
       $opts = {audit:true,epoch:$epochs[$source.name]}
       -- noded.remote.trusted admits an exact node and account with no allow. Pass the
-      -- target's entries for this source; the pair matches transport and agent marker.
+      -- target's entries for the source node; the pair matches the source account,
+      -- transport and agent marker, and T8 skips a target that trusts its second account.
       $entries = $trusted[$target.name] ?? []
-      $source_entries = filter($entries, fn($e) = $e.node == $source.name and $e.account == $source.account)
+      $source_entries = filter($entries, fn($e) = $e.node == $source.name)
       if len($source_entries) > 0 then $opts.trusted = $source_entries end
       -- T5's third origin must hold no entry on the target, so it still proves a refusal
       -- for an account without an entry while a trusted source is admitted.

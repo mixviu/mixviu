@@ -329,6 +329,9 @@ $r = trusted_case($ring,$fake,$source,$target,$opts,false,[$entry])
 $ring.demand(contains(to_string($r.error),"T3 trusted intent without allow"), "an entry the broker does not honour fails the pair: " .. to_string($r.error))
 $r = trusted_case($ring,$fake,$source,$target,$opts,true,nil)
 $ring.demand(contains(to_string($r.error),"T3 intent without allow"), "a broker admitting with no declared entry fails the pair: " .. to_string($r.error))
+$r = trusted_case($ring,$fake,$source,$target,$opts,false,[merge($entry,{account:"bob"})])
+$ring.demand($r.error == nil and $r.trusted == false and not contains($r.checks,"T8") and contains($r.checks,"T3"),
+  "a target that trusts the second account defers T8 to another target: " .. to_string($r.error))
 $ring.demand($state.allow == nil, "trusted cases clean up their allows")
 
 $sent = {direction:"mesh_out",message_type:"request",correlation_id:"one",caller:{kind:"query"}}

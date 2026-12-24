@@ -43,7 +43,10 @@ fn second_account($node, $read_uid)
   return nil
 end
 
-fn require_second_refusal($call, $source, $second, $destination)
+-- Returns false, sending nothing, when the target trusts the second account
+-- (one of $entries, the target's entries for the source node); T8 then runs at
+-- another target.
+fn require_second_refusal($call, $source, $second, $destination, $entries=[])
   $options = {as_nobody:$second.as_nobody}
   try
     $main = $call($source, "", "id -un", {}, {})
@@ -52,11 +55,13 @@ fn require_second_refusal($call, $source, $second, $destination)
     demand($who.rc == 0 and type($who.body) == "string" and $who.body != "" and $who.body != $main.body,
       "id -un did not identify a different account")
     if $second.as_nobody then demand($who.body == "nobody", "id -un did not identify nobody") end
+    if any($entries, fn($e) = $e.account == trim($who.body)) then return false end
     $reply = $call($second.node, $destination, "probe.poke", {}, $options)
     demand(refusal($reply), "probe.poke expected a broker refusal, got " .. json_encode($reply))
   catch $error
     raise("RING", "T8 second account on " .. $source.name .. ": " .. $error)
   end
+  return true
 end
 
 fn counter($call, $node)
@@ -211,7 +216,9 @@ fn pair($call, $source, $target, $mode, $options={})
   -- with no allow when the target holds an entry for its node, account and link
   -- transport. The ring calls unmarked, so an entry that requires agents never matches.
   $transport = if type($query.body) == "map" and type($query.body.link) == "map" then $query.body.link.transport else nil end
-  $trusted = any($options.trusted ?? [], fn($e) = ($transport == nil or $e.transport == $transport) and $e.agent != "require")
+  $trusted = any($options.trusted ?? [], fn($e) = $e.account == $source.account and
+    ($transport == nil or $e.transport == $transport) and $e.agent != "require")
+  $second_done = false
   $sample = sort($sample)
   $p50 = $sample[ceil(len($sample)*0.5)-1]
   $p99 = $sample[ceil(len($sample)*0.99)-1]
@@ -261,8 +268,8 @@ fn pair($call, $source, $target, $mode, $options={})
       push($checks, "T5")
     end
     if $options.second_account != nil then
-      require_second_refusal($call, $source, $options.second_account, $destination)
-      push($checks, "T8")
+      $second_done = require_second_refusal($call, $source, $options.second_account, $destination, $options.trusted ?? [])
+      if $second_done then push($checks, "T8") end
     end
   finally
     operator($call, $target, "allow.revoke", {id:$entry.id})
@@ -300,7 +307,7 @@ fn pair($call, $source, $target, $mode, $options={})
     $expected = {free:len($sample)+2, allowed:1, refused:0, trusted:0}
     $expected[$without] = 4
     if $options.check_expiry then $expected[$without] = $expected[$without] + 1 end
-    if $options.second_account != nil then $expected.refused = $expected.refused + 1 end
+    if $second_done then $expected.refused = $expected.refused + 1 end
     $matched = false
     $actual = {}
     for $attempt = 1 to 10
