@@ -298,11 +298,12 @@ SceneView validation as presentation/navigation, including painter support.
 `image.color` is optional and binding-capable, like `text.color`. Both use
 the shell renderer's colour resolver: hex colours or `panel.background`,
 `panel.hover`, `panel.foreground`, `panel.muted`, `panel.selected` and
-`panel.selected-foreground`. Missing or unrecognised colours use the current
-foreground ink. Image colour tints symbolic SVG icons only; full-colour SVGs
-(including `brand:cyclops`) and raster artwork retain their original colours.
+`panel.selected-foreground`, or a design role as `design.NAME`. Missing or
+unrecognised colours use the current foreground ink. Image colour tints symbolic
+SVG icons only; full-colour SVGs (including `brand:cyclops`) and raster artwork
+retain their original colours.
 The schema checks the string type, as it does for `text.color`; colour tokens
-resolve at paint time (`engines/viu/src/view/paint.rs`).
+resolve at paint time (`node_colour` in `libraries/viu/src/view.rs`).
 
 Additional ports (no defaults unless shown):
 
