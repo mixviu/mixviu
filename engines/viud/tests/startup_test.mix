@@ -5,8 +5,6 @@ $mix=env("MIX_TEST_MIX_EXE")!="" ? env("MIX_TEST_MIX_EXE") : "/opt/mix/bin/mix"
 $noded=env("MIX_TEST_NODED_EXE")!="" ? env("MIX_TEST_NODED_EXE") : "/opt/mix/bin/noded"
 $tmp=trim(run_argv_must(["mktemp","-d","/tmp/startup-test.XXXXXXXX"]))
 $pids=[];$bus=nil
--- The caller kills this test at 10 s. Fail before that, by name, and clean up.
-$deadline=monotonic()+4
 try
   $bus=$pb.start({dir:$tmp.."/bus",name:"startup-test",noded:$noded})
   $values={"apps_startup.entries":["org.example.Term.desktop","mail.desktop","firefox.desktop","firefox.desktop"],"apps_startup.place.org.example.Term.desktop":{workspace:1,placement:"maximized"},"apps_startup.place.firefox.desktop":{workspace:4,placement:"maximized"}}
@@ -36,6 +34,8 @@ try
   -- refreshed at most once a second, still lists it. Publish that stale list, so
   -- the case does not depend on where in the second the stop fell. The batch
   -- must wait for the new settingsd, not give up on the old one.
+  -- The caller kills this test at 10 s: fail before that, by name.
+  $deadline=monotonic()+5
   $settings=[$mix,"--serve",$root.."/engines/viud/tests/fixtures/startup_ports.mix","--name","settingsd"]
   $again=$tmp.."/again"
   mkdir($again)
@@ -53,10 +53,11 @@ try
   -- noded putting the true list back in between changes nothing. A script that
   -- trusts the stale list gives up instead of answering.
   send apps-startup startup.ping timeout=1
-  $ready=$rc
+  $ready=$reply==nil ? "no answer" : $reply.error_code
   $sent=publish("world.noded",$stale,{retain:true,command:"noded"})
   send apps-startup startup.ping timeout=1
-  if $ready<10 or $sent!=0 or $rc<10 or not process_alive($run) or read_file($tmp.."/calls")!="" then raise("STARTUP_TEST","a stale service list must launch nothing and not end the run: rc="..$rc.." "..read_file($tmp.."/restart.log")) end
+  $read=$reply==nil ? "no answer" : $reply.error_code
+  if $ready!="UNKNOWN_COMMAND" or $sent!=0 or $read!="UNKNOWN_COMMAND" or not process_alive($run) or read_file($tmp.."/calls")!="" then raise("STARTUP_TEST","a stale service list must launch nothing and not end the run: "..$ready.." "..$sent.." "..$read.." "..read_file($tmp.."/restart.log")) end
   $pids[2]=spawn($settings,{env:$client,stdout:{file:$tmp.."/settingsd-2.log"},stderr:"stdout"})
   while process_alive($run) and monotonic()<$deadline sleep(0.01) end
   $calls=filter(split(read_file($tmp.."/calls"),"\n"),fn($s)=$s!="")
