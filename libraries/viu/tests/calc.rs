@@ -219,6 +219,7 @@ mod native_bus {
             settle(&mut host, |h| h.dark_visuals() == (mode == "dark"));
         }
         assert_eq!(host.state()["session"], json!({}), "no settings came");
+        assert!(!host.session_told(), "an empty session is not announced");
     }
 
     #[test]

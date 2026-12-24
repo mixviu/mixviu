@@ -1876,7 +1876,8 @@ impl Host {
                         self.session_dirty = false;
                         // A local choice can come before the first settings.
                         // Its theme is applied, but there is no session to
-                        // tell the application about yet.
+                        // tell the application about yet: the notices carry
+                        // the snapshot, never the model's own theme_values.
                         let delivered = snapshot["state"]["values"].is_object();
                         if delivered {
                             self.session_update =
@@ -3667,6 +3668,10 @@ pub mod test_support {
         /// The time before the first settings arrive, for as long as wanted.
         pub fn withhold_session(&mut self) {
             self.host.session.as_mut().unwrap().withhold();
+        }
+        /// Whether the application has been told about a session.
+        pub fn session_told(&self) -> bool {
+            self.host.session_appearance.is_some()
         }
         pub fn dark_visuals(&self) -> bool {
             self.ctx.global_style().visuals.dark_mode

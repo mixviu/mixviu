@@ -240,6 +240,7 @@ impl Session {
     pub(crate) fn withhold(&mut self) {
         // A reply that never comes: no answer matches it, and none is asked.
         self.pending = Some(u64::MAX);
+        self.retry = None;
         self.snapshot = json!({});
     }
     pub fn deadline(&self) -> Option<Instant> {
