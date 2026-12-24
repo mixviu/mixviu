@@ -2127,8 +2127,15 @@ mod verified_bound_tests {
                 ids.push(command.id.clone());
             }
             assert!(retained < 65_536, "refusals retain {retained} bytes");
-            assert_eq!(lost.load(Ordering::Relaxed), 8, "oversized ids count as lost");
-            assert!(!gap.load(Ordering::Acquire), "id-bearing requests are not a gap");
+            assert_eq!(
+                lost.load(Ordering::Relaxed),
+                8,
+                "oversized ids count as lost"
+            );
+            assert!(
+                !gap.load(Ordering::Acquire),
+                "id-bearing requests are not a gap"
+            );
             assert_eq!(ids, [Some("plain".to_string())]);
         })
         .await
