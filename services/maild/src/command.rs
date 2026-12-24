@@ -1689,7 +1689,7 @@ async fn run_domain_cli(action: DomainAction) -> Result<()> {
                 async move { props_call(client, command, &headers, &body).await }
             })
             .await
-            .map_err(|e| e.context(format!("domain {fqdn} was not added")))?;
+            .map_err(|e| e.context(format!("could not confirm that domain {fqdn} was added")))?;
             match created {
                 Create::Created => println!("Added domain {fqdn}"),
                 Create::Exists => anyhow::bail!(
@@ -2681,10 +2681,12 @@ mod create_row_tests {
     }
 
     #[tokio::test]
-    async fn a_new_row_takes_one_call() {
-        let (result, calls) = run(&[(0, "{}")]).await;
-        assert_eq!(result.unwrap(), Create::Created);
-        assert_eq!(calls, [set("0")]);
+    async fn a_new_row_takes_one_call_whatever_the_reply_says() {
+        for reply in ["{}", "", "not json"] {
+            let (result, calls) = run(&[(0, reply)]).await;
+            assert_eq!(result.unwrap(), Create::Created);
+            assert_eq!(calls, [set("0")]);
+        }
     }
 
     #[tokio::test]
@@ -2721,8 +2723,22 @@ mod create_row_tests {
     }
 
     #[tokio::test]
+    async fn a_refusal_that_is_not_json_is_passed_on_as_it_came() {
+        for reply in [(10, ""), (20, "not json")] {
+            let refused = Create::Refused(reply.0, reply.1.to_string());
+            let (result, calls) = run(&[reply]).await;
+            assert_eq!(result.unwrap(), refused);
+            assert_eq!(calls, [set("0")]);
+            let (result, calls) = run(&[(10, REMOVED), (10, ABSENT), reply]).await;
+            assert_eq!(result.unwrap(), refused);
+            assert_eq!(calls, [set("0"), get(), set("7")]);
+        }
+    }
+
+    #[tokio::test]
     async fn a_failed_lookup_is_an_error_and_ends_there() {
-        let (result, calls) = run(&[(10, REMOVED), (20, r#"{"error_code":"storage_error"}"#)]).await;
+        let (result, calls) =
+            run(&[(10, REMOVED), (20, r#"{"error_code":"storage_error"}"#)]).await;
         assert!(result.unwrap_err().to_string().contains("storage_error"));
         assert_eq!(calls, [set("0"), get()]);
         let (result, calls) = run(&[(10, r#"{"error_code":"version_mismatch"}"#)]).await;
