@@ -2,6 +2,10 @@ use serde_json::{Value, json};
 use std::{fs, process::Command};
 
 fn render(values: &[u8], ext: &str, hold: bool, interval: f64) -> Vec<u8> {
+    render_for(values, ext, hold, interval, values.len() as f64 / 30.0)
+}
+
+fn render_for(values: &[u8], ext: &str, hold: bool, interval: f64, seconds: f64) -> Vec<u8> {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("frames");
     fs::create_dir(&dir).unwrap();
@@ -14,7 +18,6 @@ fn render(values: &[u8], ext: &str, hold: bool, interval: f64) -> Vec<u8> {
             .write_image_data(&vec![*value; 64 * 64 * 3])
             .unwrap();
     }
-    let seconds = values.len() as f64 / 30.0;
     let mut t = json!({"version":1,"duration_s":seconds,
         "video":{"width":64,"height":64,"fps":30,
             "segments":[{"frames":"frames","at_s":0,"duration_s":seconds}]},
@@ -72,7 +75,12 @@ fn check(values: &[u8], starts: &[u64], interval: f64) {
         let i = pictures.partition_point(|(time, _)| *time <= now) - 1;
         assert_eq!(pictures[i].0, ms(starts[i]) as i64 * 1_000_000);
         let expected = 16 + u32::from(*value) * 219 / 255;
-        assert!(pictures[i].1.iter().all(|&y| u32::from(y).abs_diff(expected) < 6));
+        assert!(
+            pictures[i]
+                .1
+                .iter()
+                .all(|&y| u32::from(y).abs_diff(expected) < 6)
+        );
     }
 
     let bytes = render(values, "mp4", true, interval);
@@ -105,6 +113,23 @@ fn all_identical_across_keyframes() {
 #[test]
 fn final_run() {
     check(&[0, 255, 0, 90, 90, 90], &[0, 1, 2, 3], 2.0);
+}
+
+#[test]
+fn final_hold_ends_at_a_fractional_slot() {
+    let values = [0, 255, 0, 90, 90, 90];
+    let webm = render_for(&values, "webm", true, 2.0, 0.21);
+    let demux = media_webm::Demuxer::new(&webm).unwrap();
+    assert_eq!(demux.duration, Some(210.0));
+    assert_eq!(demux.packets().last().unwrap().duration, Some(110));
+    let mp4 = render_for(&values, "mp4", true, 2.0, 0.21);
+    let movie = craft_media::isobmff::open(mp4.as_slice()).unwrap();
+    assert_eq!(movie.duration, 10_080);
+    let track = &movie.tracks[0];
+    let last = track.samples.iter().max_by_key(|s| s.pts).unwrap();
+    assert_eq!(track.timescale, 48_000);
+    assert_eq!(last.pts + track.edit_offset, 4800);
+    assert_eq!(last.duration, 5280);
 }
 
 #[test]
