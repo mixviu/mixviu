@@ -153,6 +153,7 @@ async fn async_main() -> anyhow::Result<()> {
             let lane_store = Arc::clone(&store);
             let max_uploads = cfg.lane_max_uploads;
             let upload_deadline = std::time::Duration::from_secs(cfg.lane_upload_deadline_secs);
+            let lane_auth = cfg.lane_auth;
             let lane_shutdown = shutdown.clone();
             lane_task = Some(crate::shutdown::AbortTask(tokio::spawn(async move {
                 if let Err(error) = crate::lane::serve_lane_until(
@@ -160,6 +161,7 @@ async fn async_main() -> anyhow::Result<()> {
                     lane_store,
                     max_uploads,
                     upload_deadline,
+                    lane_auth,
                     lane_shutdown,
                 )
                 .await

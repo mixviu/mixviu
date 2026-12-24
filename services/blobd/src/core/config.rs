@@ -6,7 +6,7 @@
 //! first `:`, both sides trimmed. Repeated keys (`quota_owner:`) are
 //! read from the raw text, not the flat map, so they cannot collide.
 //!
-//! Keys: `root`, `name`, `lane_bind`, `lane_max_uploads`,
+//! Keys: `root`, `name`, `lane_bind`, `lane_auth`, `lane_max_uploads`,
 //! `fetch_max_concurrent`, `fetch_queue_max`, `fetch_deadline_secs`,
 //! `command_max_concurrent`, `cas_group`, `lane_upload_deadline_secs`, `upload_ttl`,
 //! `quota_total_bytes`, `quota_owner_default_bytes`,
@@ -22,6 +22,12 @@
 //! # loopback, link-local, multicast and public addresses even when
 //! # mesh_addr names them.
 //! lane_bind: 10.42.0.5:4210
+//! # Who may write through the lane. local-writes (the default) serves
+//! # PUT, POST and /blob/uploads only to a client on this node, connecting
+//! # from the lane's own bound address; any other host is answered 401
+//! # ticket_required. off serves anyone who reaches the lane. GET and HEAD
+//! # are the same in both.
+//! lane_auth: local-writes
 //! quota_total_bytes: 4GiB
 //! quota_owner_default_bytes: 1GiB
 //! ```
@@ -68,6 +74,17 @@ pub const DEFAULT_LANE_UPLOAD_DEADLINE_SECS: u64 = 3600;
 /// long; expiry aborts the download (staging deleted).
 pub const DEFAULT_FETCH_DEADLINE_SECS: u64 = 3600;
 
+/// Who may write through the byte lane (`lane_auth`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LaneAuth {
+    /// No check: any host that reaches the lane may write.
+    Off,
+    /// Every method but `GET` and `HEAD` is served only to a peer on the
+    /// lane's own bound address; any other peer is answered 401.
+    #[default]
+    LocalWrites,
+}
+
 /// Parsed configuration with defaults applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -82,6 +99,9 @@ pub struct Config {
     /// is a private inner address (RFC 1918, RFC 6598 or an IPv6 ULA)
     /// and this node's `mesh_addr` (fail closed, exit 2).
     pub lane_bind: Option<SocketAddr>,
+    /// Who may write through the lane; [`LaneAuth::LocalWrites`] unless
+    /// the config says `off`.
+    pub lane_auth: LaneAuth,
     /// Concurrent lane uploads admitted at once; beyond it, 503.
     pub lane_max_uploads: usize,
     /// Concurrent `blob.fetch` downloads; beyond it a fetch queues
@@ -121,6 +141,7 @@ impl Default for Config {
             root: None,
             name: None,
             lane_bind: None,
+            lane_auth: LaneAuth::default(),
             lane_max_uploads: DEFAULT_LANE_MAX_UPLOADS,
             fetch_max_concurrent: DEFAULT_FETCH_MAX_CONCURRENT,
             fetch_queue_max: DEFAULT_FETCH_QUEUE_MAX,
@@ -180,6 +201,15 @@ impl Config {
                         .parse()
                         .map_err(|e| format!("lane_bind: {v:?} is not <ip>:<port>: {e}"))?;
                     cfg.lane_bind = Some(addr);
+                }
+                "lane_auth" => {
+                    cfg.lane_auth = match v {
+                        "off" => LaneAuth::Off,
+                        "local-writes" => LaneAuth::LocalWrites,
+                        _ => {
+                            return Err(format!("lane_auth: expected off or local-writes, got {v:?}"));
+                        }
+                    };
                 }
                 "lane_max_uploads" => {
                     let n: usize = v
@@ -487,6 +517,23 @@ mod tests {
             ..Config::default()
         };
         assert!(crate::core::store::UploadLimits::from_config(&invalid).is_err());
+    }
+
+    #[test]
+    fn lane_auth_defaults_to_local_writes_and_is_a_closed_list() {
+        assert_eq!(Config::parse("").unwrap().lane_auth, LaneAuth::LocalWrites);
+        assert_eq!(
+            Config::parse("lane_auth: local-writes\n").unwrap().lane_auth,
+            LaneAuth::LocalWrites
+        );
+        assert_eq!(
+            Config::parse("lane_auth: off\n").unwrap().lane_auth,
+            LaneAuth::Off
+        );
+        // A mistyped or later mode must not start an open lane.
+        for value in ["", "Off", "none", "observe", "enforce"] {
+            assert!(Config::parse(&format!("lane_auth: {value}\n")).is_err(), "{value}");
+        }
     }
 
     #[test]
