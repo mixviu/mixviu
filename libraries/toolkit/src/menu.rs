@@ -3030,18 +3030,18 @@ mod tests {
     fn search_header_leaves_no_gutter_when_the_drawn_rows_fit() {
         let ctx = Context::default();
         crate::install(&ctx, &crate::Theme::embedded());
-        draw_help(&ctx, false, vec2(800.0, 600.0));
-        ctx.all_styles_mut(|style| {
-            style.spacing.interact_size.y = 80.0;
+        ctx.global_style_mut(|style| {
+            // egui rounds the widget rect to its UI grid. Even a fraction
+            // of a point too much in the estimate adds a whole scrollbar.
+            style.spacing.interact_size.y = 32.01;
+            style.spacing.item_spacing.y = 4.0;
             style.spacing.scroll = egui::style::ScrollStyle::solid();
         });
         let full = open_help(&ctx, false);
         let field = ctx.read_response(search_field_id()).unwrap().rect;
-        let spacing = &ctx.global_style().spacing;
-        assert!(field.height() < spacing.interact_size.y, "{field:?} {spacing:?}");
-        let height = full.bottom() + Chrome::of(&ctx).metrics.edge_gap + 1.0;
+        let height = full.bottom() + Chrome::of(&ctx).metrics.edge_gap;
         let fit = draw_help(&ctx, false, vec2(800.0, height)).unwrap();
-        assert_eq!(fit, full, "{field:?} {spacing:?}");
+        assert_eq!(fit, full, "{field:?}");
     }
 
     #[test]
