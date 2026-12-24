@@ -58,7 +58,7 @@ end
 $b=build($s,"  cargo   test -p \"a b\" --x 'c d' \"\" ")
 $sent=filter($b.queue,fn($t)=$t.owner=="streams" and $t.command==$svc..".build")
 check(len($sent)==1 and deep_eq($sent[0].body.command,["cargo","test","-p","a b","--x","c d",""]),"a build command splits like a shell, keeping quoted spaces and empty quotes")
-for $case in [["cargo check && cargo test","Quote the & at character 13"],["cargo test | tail","Quote the | at character 12"],["echo 'é é' *","Quote the * at character 12"],["FOO=1 cargo check","cannot set a variable first (character 4)"],["cargo test 'a b","The ' at character 12 is never closed"],["cargo test \\","The \\ at the end has nothing after it"]]
+for $case in [["cargo check && cargo test","Quote the & at character 13"],["cargo test | tail","Quote the | at character 12"],["echo 'é é' *","Quote the * at character 12"],["FOO=1 cargo check","cannot set a variable first (character 4)"],["cargo test 'a b","The ' at character 12 is never closed"],["cargo test \\","The \\ at the end has nothing after it"],["cargo test -- \"$case\"","argument with the $ at character 16 in single quotes"],["cargo test "..chr(0).."a","Remove the invisible character at 12"]]
   $b=build($s,$case[0]);$p=$ui.project($b)
   check(len($b.queue)==0 and contains($p.stream_error,$case[1]),"refused and said why: "..$case[0].." -> "..$p.stream_error)
   check($p.stream_build_command.initial==$case[0],"the command stays to be corrected")
@@ -66,6 +66,8 @@ for $case in [["cargo check && cargo test","Quote the & at character 13"],["carg
   $b.row_key="stream:s-a";$b=$ui.intent($b,{id:"stream-build-command",value:"cargo check"},{})
   check($ui.project($b).stream_error=="","editing the command clears the refusal")
 end
+$b=build($s,"cargo test | tail");$b.streams.error="UNPUSHED: 1 commit";$p=$ui.project($b)
+check(starts_with($p.stream_error,"UNPUSHED: 1 commit · ") and contains($p.stream_error,"Quote the |"),"a refusal from the service is shown with it, not hidden")
 -- another stream's event only refreshes the list
 $before=$s.streams.seq;$s=$st.topic($s,{stream:"s-b",seq:1,kind:"x"});check($s.streams.seq==$before,"other stream ignored")
 -- projection

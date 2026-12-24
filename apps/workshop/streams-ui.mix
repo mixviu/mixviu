@@ -8,6 +8,8 @@ fn build_problem($line,$err)
   if $err.code!="ARGV_SPLIT" then return $err.message end
   $at=$err.details.offset;$c=substr($line,$at,1);$n=to_string($at+1)
   if $c=="=" then return "A build command cannot set a variable first (character "..$n..")" end
+  if contains($err.message,"NUL") then return "Remove the invisible character at "..$n..": no argument can hold it" end
+  if contains($err.message,"inside double quotes") then return "The build command runs without a shell. Put the argument with the "..$c.." at character "..$n.." in single quotes to pass it as text" end
   if contains($err.message,"never closed") then return "The "..$c.." at character "..$n.." is never closed" end
   if $at==len($line)-1 and $c=="\\" then return "The \\ at the end has nothing after it" end
   return "The build command runs without a shell. Quote the "..$c.." at character "..$n.." to pass it as text, or build one command at a time"
@@ -53,7 +55,7 @@ fn project($s)
   return {
     show_streams:$s.row_key!=nil and ($s.row_key=="streams" or starts_with($s.row_key,"stream:") or starts_with($s.row_key,"streams:")),
     stream_intro:not $show_new and not $show_stream,stream_new:$show_new,stream_view:$show_stream,stream_open:$open,stream_has_agent:$r!=nil and $r.session!=nil,
-    stream_error:($show_stream ? $t.build_problem : nil) ?? $t.error ?? "",stream_title:if $r!=nil then $r.title else "" end,
+    stream_error:join(filter([$t.error ?? "",$show_stream ? ($t.build_problem ?? "") : ""],fn($m)=$m!="")," · "),stream_title:if $r!=nil then $r.title else "" end,
     stream_new_form:{id:"stream-new-title",kind:"field",label:"Stream title",initial:$t.new_title,properties:{placeholder:"What this stream is for (becomes branch ws/<slug>)"}},
     stream_create:{id:"stream-create",kind:"button",label:"Create",initial:"",properties:{text:"Create worktree",style:"primary",enabled:trim($t.new_title)!=""}},
     stream_header:{id:"stream-header",kind:"form-grid",label:"Stream",initial:$header},
