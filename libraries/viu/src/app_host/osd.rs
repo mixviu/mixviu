@@ -445,19 +445,20 @@ impl LayerProgram for Program {
                         info.output.clone().unwrap_or_default(),
                         item["id"].as_str().unwrap_or_default().to_owned(),
                     );
-                    let elapsed = self
-                        .items
-                        .get(&key)
+                    let entry = self.items.get(&key);
+                    // A new phase starts its own clock, which `show` has not read yet.
+                    let elapsed = entry
+                        .filter(|entry| entry.epoch == item["epoch"].as_u64().unwrap_or(0))
                         .map(|entry| entry.initial_elapsed + entry.origin.elapsed().as_secs_f64())
                         .unwrap_or_else(|| item["elapsed_ms"].as_f64().unwrap_or(0.) / 1000.);
                     let (values, _) = self.motion(item, elapsed);
                     // Not painted yet: the whole box, for one frame.
-                    let plate = self
-                        .items
-                        .get(&key)
+                    let plate = entry
                         .and_then(|entry| entry.plate)
                         .map_or(rect, |plate| plate.translate(rect.min.to_vec2()));
-                    regions.push(pointer_region(moved(rect, &values).mul_rect(plate)));
+                    // Points to logical pixels, as `osd.list` reports what is painted.
+                    let drawn = moved(rect, &values).mul_rect(plate) * ctx.zoom_factor();
+                    regions.push(pointer_region(drawn));
                 }
             }
         }
@@ -909,6 +910,10 @@ mod tests {
     #[test]
     fn only_the_painted_backing_takes_the_pointer() {
         let mut program = started();
+        program.presets = motion::presets()
+            .into_iter()
+            .map(|preset| (preset.name.clone(), preset))
+            .collect();
         let info = SurfaceInfo {
             output: Some("HEADLESS-1".into()),
             width: 1536,
@@ -930,13 +935,13 @@ mod tests {
                 ..Default::default()
             };
             let output = ctx.run_ui(input, |ui| program.show(ui, &info));
-            let backing = output
-                .shapes
-                .iter()
-                .find_map(|paint| match &paint.shape {
-                    egui::Shape::Rect(rect) if rect.fill == fill => Some(pointer_region(rect.rect)),
-                    _ => None,
-                });
+            let zoom = ctx.zoom_factor();
+            let backing = output.shapes.iter().find_map(|paint| match &paint.shape {
+                egui::Shape::Rect(rect) if rect.fill == fill => {
+                    Some(pointer_region(rect.rect * zoom))
+                }
+                _ => None,
+            });
             let again = output.viewport_output[&egui::ViewportId::ROOT]
                 .repaint_delay
                 .is_zero();
@@ -947,7 +952,8 @@ mod tests {
         accepted(
             &mut program,
             "osd.show",
-            json!({"id":"plate","scene":scene("Short"),"anchor":{"output":"HEADLESS-1","edge":"bottom","margin":72}}),
+            json!({"id":"plate","scene":scene("Short"),"exit":"up",
+                "anchor":{"output":"HEADLESS-1","edge":"bottom","margin":72}}),
         );
         // Nothing is painted yet, so the whole box takes the pointer.
         assert_eq!(regions(&mut program), [(468, 712, 600, 80)]);
@@ -958,24 +964,45 @@ mod tests {
         // At rest it asks for no more frames.
         assert!((0..8).any(|_| !draw(&mut program).1), "it never settles");
         assert_eq!(regions(&mut program), [short]);
+        // A backing that changed since the last frame asks for one more by itself.
+        for item in program.items.values_mut() {
+            item.plate = None;
+        }
+        assert!(draw(&mut program).1, "the new region needs another frame");
+        assert_eq!(regions(&mut program), [short]);
         // The region follows a new text, one frame later.
         accepted(
             &mut program,
             "osd.update",
             json!({"id":"plate","scene":scene("A line that is a good deal longer")}),
         );
-        let (long, again) = draw(&mut program);
-        let long = long.expect("a painted backing");
+        let long = draw(&mut program).0.expect("a painted backing");
         assert!(long.2 > short.2 + 100, "{short:?} {long:?}");
-        assert!(again, "the new region needs another frame");
         assert_eq!(regions(&mut program), [long]);
+        // Regions are logical pixels, whatever the zoom.
+        ctx.set_zoom_factor(0.5);
+        draw(&mut program);
+        let zoomed = draw(&mut program).0.expect("a painted backing");
+        assert!(zoomed.2 < long.2 * 3 / 4, "{long:?} {zoomed:?}");
+        assert_eq!(regions(&mut program), [zoomed]);
+        ctx.set_zoom_factor(1.);
+        draw(&mut program);
         // A step has no text backing: its box takes the pointer again.
         accepted(
             &mut program,
             "osd.update",
             json!({"id":"plate","scene":{"kind":"step","text":"2"}}),
         );
-        assert!(draw(&mut program).1, "the new region needs another frame");
+        draw(&mut program);
+        assert_eq!(regions(&mut program), [(736, 728, 64, 64)]);
+        // Hidden after a long time at rest, it leaves from where it is painted.
+        for item in program.items.values_mut() {
+            item.initial_elapsed += 60.;
+        }
+        accepted(&mut program, "osd.hide", json!({"id":"plate"}));
+        let item = &mut program.host.as_mut().unwrap().model["items"][0];
+        assert_eq!(item["phase"], "exit");
+        item["elapsed_ms"] = json!(0);
         assert_eq!(regions(&mut program), [(736, 728, 64, 64)]);
     }
 
