@@ -963,7 +963,9 @@ mod tests {
             sessions.take_changes().contains("vt-1")
         };
         assert!(dirty());
-        sessions.call("state", "vt-1", json!({"track":true})).unwrap();
+        sessions
+            .call("state", "vt-1", json!({"track":true}))
+            .unwrap();
         assert!(!dirty());
         sessions.fixture_pane("vt-1", b"new output");
         assert!(!dirty());
@@ -971,7 +973,9 @@ mod tests {
         assert!(dirty());
         sessions.call("state", "vt-1", json!({})).unwrap();
         assert!(dirty(), "a diagnostic read cannot acknowledge a change");
-        sessions.call("state", "vt-1", json!({"track":true})).unwrap();
+        sessions
+            .call("state", "vt-1", json!({"track":true}))
+            .unwrap();
         assert!(!dirty());
     }
 
