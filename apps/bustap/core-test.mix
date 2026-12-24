@@ -10,6 +10,8 @@ end
 $s=$core.initial()
 check(deep_eq($s.limits,{history:2000,pending:4096,tombstones:4096,services:256}),"production limits unchanged")
 $s=$core.observed($s,frame("request"),1)
+check($s.rows[0].time==date_format(date_parse("2026-11-15T01:02:03.000Z"),"%H:%M:%S")..".000","time column uses local timezone")
+check($core.local_time(nil)=="" and $core.local_time("invalid")=="","invalid timestamps stay blank")
 $s=$core.observed($s,frame("response","client","1","2026-11-15T01:02:03.012Z"),1.012)
 check($s.rows[1].latency_ms==12,"named request/reply")
 check(not contains(json_encode($s),"must not survive"),"metadata only")
@@ -189,3 +191,21 @@ $counts={z:9,a:9,b:10,c:1,d:2,e:3,f:4,g:5,h:6,i:7}
 $summary=$view.service_summary($counts)
 check(len($summary)==8 and $summary[0]=="b: 10" and $summary[1]=="a: 9" and $summary[2]=="z: 9","services summary uses top eight counts and alphabetical ties")
 print("bustap round 3: retained ambiguity, eviction selection, strict counts cap and ranked summary passed")
+
+for $mode in ["clear","replacement"]
+  $s=$core.initial()
+  for $i=1 to 4096
+    $s.unmatched_replies[to_string($i)]=1
+  end
+  $key=json_encode(["1","example","client"])
+  $s.pending[$key]={arrival:2,stamp:3723000,ambiguous:true}
+  if $mode=="clear" then $s=$core.clear_rows($s) else $s=$core.reset_pairings($s) end
+  check(len($s.unmatched_replies)==4096 and $s.unmatched_replies[$key]==2,"reset at capacity preserves pending ambiguity")
+  $s=$core.observed($s,frame("request"),3)
+  $s=$core.observed($s,frame("response"),3.1)
+  check($s.rows[len($s.rows)-1].latency_ms==nil,"capacity reset never invents latency")
+end
+$s=$core.initial({tombstones:1})
+$s.pending.keep={arrival:1};$s.unmatched_replies.keep=1
+$s=$core.remember_reply($s,"other",2)
+check($s.unmatched_replies.keep==1 and len($s.unmatched_replies)==1,"eviction protects pending tombstones")

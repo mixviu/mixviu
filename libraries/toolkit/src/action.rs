@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The command registry: every action an application offers is a
 //! [`Action`] with a stable id, and the menus, shortcuts, palette and Bus
 //! surface are generated from the registry. The UI, the `mix` command line
@@ -701,13 +701,20 @@ impl<S> Registry<S> {
         state: &S,
         strings: &Strings,
     ) -> Option<&'static str> {
-        self.context_popup(egui::Popup::context_menu(response), menu, state, strings)
+        let ctx = response.ctx.clone();
+        let mut ui = egui::Ui::new(
+            ctx.clone(),
+            response.id.with("context-ui"),
+            egui::UiBuilder::new()
+                .layer_id(response.layer_id)
+                .max_rect(ctx.content_rect()),
+        );
+        let entries = self.context_model(&ctx, menu, state, strings)?;
+        Self::context_pick(menu::context(&mut ui, response, &entries))
     }
 
-    /// Menu `menu` as the right-click menu of the area `rect` of `ui`: a
-    /// secondary click anywhere in it opens the menu, whichever widget
-    /// (a selectable label, a link) the click landed on. For a pane full of
-    /// text that has no single response. `id` names the menu's memory.
+    /// Menu `menu` as the right-click menu of the area `rect` of `ui`,
+    /// including clicks handled by widgets inside that region.
     pub fn context_menu_over(
         &self,
         ui: &egui::Ui,
@@ -719,39 +726,44 @@ impl<S> Registry<S> {
     ) -> Option<&'static str> {
         let layer = ui.layer_id();
         let ctx = ui.ctx().clone();
-        // The layer check reads the context: outside the input lock.
-        let at = ui
-            .input(|i| {
-                i.pointer
-                    .secondary_clicked()
-                    .then(|| i.pointer.interact_pos())
-            })
-            .flatten();
-        let opened = at.is_some_and(|at| rect.contains(at) && ctx.layer_id_at(at) == Some(layer));
-        let popup = egui::Popup::new(id, ctx, egui::PopupAnchor::PointerFixed, layer)
-            .kind(egui::PopupKind::Menu)
-            .layout(egui::Layout::top_down_justified(egui::Align::Min))
-            .style(egui::containers::menu::menu_style)
-            .open_memory(opened.then_some(egui::SetOpenCommand::Bool(true)));
-        self.context_popup(popup, menu, state, strings)
+        let at = ui.input(|i| {
+            i.pointer
+                .secondary_clicked()
+                .then(|| i.pointer.interact_pos())
+                .flatten()
+        });
+        let at = at.filter(|at| rect.contains(*at) && ctx.layer_id_at(*at) == Some(layer));
+        let entries = self.context_model(&ctx, menu, state, strings)?;
+        let mut popup = egui::Ui::new(
+            ctx,
+            id.with("context-ui"),
+            egui::UiBuilder::new()
+                .layer_id(layer)
+                .max_rect(rect)
+                .style(ui.style().clone()),
+        );
+        Self::context_pick(menu::context_over(&mut popup, id, at, &entries))
     }
 
-    fn context_popup(
+    fn context_model(
         &self,
-        popup: egui::Popup<'_>,
+        ctx: &egui::Context,
         menu: &str,
         state: &S,
         strings: &Strings,
-    ) -> Option<&'static str> {
-        let mut chosen = None;
-        popup.show(|ui| {
-            let title = label_text(strings, menu);
-            let model = self.model(ui.ctx(), state, strings);
-            if let Some(menu) = model.iter().find(|m| m.title == title) {
-                chosen = context_entries(ui, &menu.entries);
-            }
-        });
-        chosen
+    ) -> Option<Vec<Entry>> {
+        let title = label_text(strings, menu);
+        self.model(ctx, state, strings)
+            .into_iter()
+            .find(|menu| menu.title == title)
+            .map(|menu| menu.entries)
+    }
+
+    fn context_pick(picked: Option<std::borrow::Cow<'static, str>>) -> Option<&'static str> {
+        match picked? {
+            std::borrow::Cow::Borrowed(id) => Some(id),
+            std::borrow::Cow::Owned(_) => None,
+        }
     }
 
     /// The menu model: first-use order, with Help always last,
@@ -875,49 +887,6 @@ impl<S> Registry<S> {
             })
             .collect()
     }
-}
-
-/// A context menu's `entries` as egui menu buttons; the command chosen.
-fn context_entries(ui: &mut egui::Ui, entries: &[Entry]) -> Option<&'static str> {
-    // Rows flush against each other, as the menu bar's: a long menu (the
-    // email Message menu) keeps its height, and hover highlights touch.
-    // Separators keep their own spacing.
-    ui.spacing_mut().item_spacing.y = 0.0;
-    let mut chosen = None;
-    for entry in entries {
-        match entry {
-            Entry::Separator => {
-                ui.separator();
-            }
-            Entry::Row(row) if row.is_submenu() => {
-                ui.add_enabled_ui(row.enabled, |ui| {
-                    ui.menu_button(row.label.as_str(), |ui| {
-                        if let Some(id) = context_entries(ui, &row.children) {
-                            chosen = Some(id);
-                        }
-                    });
-                });
-            }
-            Entry::Row(row) => {
-                let label = match row.checked {
-                    Some(true) => format!("{} {}", menu::TICK, row.label),
-                    _ => row.label.clone(),
-                };
-                let mut button = egui::Button::new(label);
-                if let Some(shortcut) = &row.shortcut {
-                    button = button.shortcut_text(shortcut.as_str());
-                }
-                if ui.add_enabled(row.enabled, button).clicked() {
-                    chosen = row.id.as_ref().and_then(|id| match id {
-                        std::borrow::Cow::Borrowed(id) => Some(*id),
-                        std::borrow::Cow::Owned(_) => None,
-                    });
-                    ui.close();
-                }
-            }
-        }
-    }
-    chosen
 }
 
 /// The egui view of an engine-owned command table. Shortcuts and icons are

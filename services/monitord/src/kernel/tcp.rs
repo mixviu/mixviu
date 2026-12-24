@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Named TCP fields from procfs, following the kernel's
 //! Documentation/networking/snmp_counter.rst and proc_net(5). Sockstat's
 //! TCP mem value is pages, not bytes. No positional SNMP field assumptions.
@@ -72,7 +72,9 @@ fn sockstat_section(text: &str, section: &str) -> Sockstat {
         .split_whitespace()
         .collect();
     let fields: HashMap<_, _> = fields
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .filter_map(|p| Some((p[0], p[1].parse::<u64>().ok()?)))
         .collect();
     Sockstat {

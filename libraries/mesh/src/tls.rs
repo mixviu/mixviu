@@ -101,6 +101,18 @@ impl Refusals {
     pub fn record(&self, peer: std::net::SocketAddr, class: &'static str) {
         self.record_at(peer, class, std::time::Instant::now());
     }
+    /// Policy refusals already have per-member DiagnosticLog coalescing.
+    pub fn record_policy(&self, class: &'static str) {
+        self.total
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        *self
+            .peers
+            .lock()
+            .expect("TLS refusals poisoned")
+            .classes
+            .entry(class)
+            .or_default() += 1;
+    }
     fn record_at(&self, peer: std::net::SocketAddr, class: &'static str, now: std::time::Instant) {
         let total = self
             .total
@@ -689,7 +701,7 @@ mod tests {
         let b64 = base64::engine::general_purpose::STANDARD;
         let public = b64.encode(genesis.verifying_key().to_bytes());
         let payload: InventoryPayload = serde_json::from_value(json!({
-            "schema_version":1, "canonical_encoding":"mixos-inventory-json-v1",
+            "schema_version":1, "canonical_encoding":CANONICAL_ENCODING_V1,
             "mesh":"example.test", "subnet":"192.0.2.0/24", "epoch":epoch,
             "signed_at":"2026-11-27T00:00:00Z", "valid_until":"2026-12-04T00:00:00Z",
             "hub":["alpha"], "verify_keys":[{"key_id":"genesis","pubkey":public,"key_type":"Ed25519","status":"active"}],
@@ -697,8 +709,6 @@ mod tests {
                 let mut value = value.clone(); value["name"] = json!(name); value
             }).collect::<Vec<_>>()
         })).unwrap();
-        let mut payload = payload;
-        payload.canonical_encoding = CANONICAL_ENCODING_V1.into();
         let inventory = SignedInventory {
             signatures: vec![InvSignature {
                 key_id: "genesis".into(),

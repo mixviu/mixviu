@@ -1,0 +1,36 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- One-shot started by scenes@ on a fresh desktop.
+$desktop = require("lib/desktop_scenes.mix")
+$io = require("lib/scenes_io.mix")
+$root = env("SCENES_DIR",env("XDG_CONFIG_HOME",env("HOME") .. "/.config") .. "/mix/scenes")
+if env("SCENES_FACTORY_DEFAULTS","0") != "1" or not $desktop.needs_seed($root) then exit(0) end
+$host = env("SCENE_HOST","shell")
+$deadline = monotonic() + 25
+loop
+  try
+    $io.rpc($host,"shell.ping",{})
+    $io.rpc("scenes","scenes.list",{})
+    break
+  catch $message,$error
+    if monotonic() >= $deadline then raise("SCENES_DESKTOP","The shell or scene loader did not become ready: " .. $message,$error.details) end
+  end
+  sleep(1)
+end
+fn show_factory_topbar()
+  $deadline = monotonic() + 20
+  while monotonic() < $deadline
+    $inventory = $io.rpc("scenes","scenes.list",{})
+    if $desktop.topbar_ready($inventory) then
+      $top = $io.rpc($host,"shell.panel.state",{edge:"top"})
+      if $top.page == "scene-topbar" then
+        if $top.mode == "hidden" then $io.rpc($host,"shell.panel.pin",{edge:"top"}) end
+        if $top.mapped == true and $top.visible == true then return end
+      end
+    end
+    sleep(0.5)
+  end
+  raise("SCENES_DESKTOP","The factory top bar did not become visible; check scenes.list and shell.panel.state")
+end
+if $desktop.seed($root,$io.rpc,fn()=show_factory_topbar()) then print("Installed the default desktop scenes") end
+exit(0)

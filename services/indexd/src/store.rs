@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 // Ported from the predecessor indexd's src/main.rs.
 
 use crate::*;
@@ -327,8 +327,11 @@ impl VectorDb {
                     );
                 }
                 let emb: Vec<f32> = blob
-                    .chunks_exact(4)
-                    .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(f32::from_le_bytes)
                     .collect();
                 let before = index.len();
                 index.upsert(id, &emb).map_err(|e| anyhow::anyhow!(e))?;
@@ -1689,7 +1692,8 @@ mod compatibility_tests {
         // of VectorDb::open. These statements are the exact predecessor base and
         // completed ad-hoc migrations (including the partial unique index).
         let _registration = VectorDb::open(":memory:", vindex::VectorDtype::F32, 65536).unwrap();
-        let dir = temp_dir("legacy-schema");
+        let temp = temp_dir("legacy-schema");
+        let dir = temp.path();
         let path = dir.join("vectors.db");
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch(&format!(
@@ -1756,13 +1760,13 @@ mod compatibility_tests {
             VectorDb::open(path.to_str().unwrap(), vindex::VectorDtype::F32, 65536).unwrap();
         assert_eq!(reopened.search_index.read().unwrap().len(), 1);
         drop(reopened);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn legacy_table_without_hash_accepts_all_ad_hoc_migrations() {
         let _registration = VectorDb::open(":memory:", vindex::VectorDtype::F32, 65536).unwrap();
-        let dir = temp_dir("old-schema");
+        let temp = temp_dir("old-schema");
+        let dir = temp.path();
         let path = dir.join("vectors.db");
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch(&format!("CREATE TABLE chunks (id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT NOT NULL, source TEXT NOT NULL DEFAULT '', metadata TEXT NOT NULL DEFAULT '', created TEXT NOT NULL DEFAULT (datetime('now'))); CREATE VIRTUAL TABLE vec_chunks USING vec0(embedding float[{EMBEDDING_DIM}]);")).unwrap();
@@ -1770,6 +1774,5 @@ mod compatibility_tests {
         let db = VectorDb::open(path.to_str().unwrap(), vindex::VectorDtype::F32, 65536).unwrap();
         db.conn.prepare("SELECT content_hash, feedback_score, retrieval_count, last_retrieved, superseded_by FROM chunks").unwrap();
         drop(db);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

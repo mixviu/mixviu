@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! DNSBL lookup — RFC 5782 reverse-IP query against a zone, with a
 //! per-(ip,zone) cache for cacheable verdicts and a leader/follower

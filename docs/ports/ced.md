@@ -18,7 +18,7 @@ The shared frame was merged through lab/gold-parity 5ab4207.
 | Search and previews | Literal/regex/case find, previous/next, replacement captures, transactional Replace All, goto, source/split/Markdown preview |
 | Panels and chrome | Gold grouped menus, Markdown/Theme submenus, toolbar, status, Problems/Output, keyboard shortcuts, About and retained macro popup |
 | Mail | Inert classification, body mirror, compact optional header rows, thread metadata, attachment chooser/chips, header undo/redo, save, recovery and explicit Send through Email |
-| Live Prefs | Retained theme/typography follower plus editor font/scale/padding/light surface; real settingsd changes and nine paired gold variants |
+| Live prefs | Retained theme/typography follower plus editor font/scale/padding/light surface; real settingsd changes and nine paired gold variants |
 | Large files | Paged 16/64 MiB native flow and gold byte/line refusals; metadata-only scenes and bounded inline reads |
 | Actions and Bus | 61 action IDs share the menu/key/Bus reducer; native tests dispatch every ID, use both successful mail contexts and non-mail guards, and inspect action/macro/selection topics |
 

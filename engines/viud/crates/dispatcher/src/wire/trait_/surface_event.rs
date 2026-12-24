@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Surface lifecycle events for the comp surface registry.
 //!
 //! The registry (`surfaces::Registry<SurfaceHandle>`) lives on the host
@@ -57,6 +57,8 @@ impl SurfaceHandle {
 
 #[derive(Clone, Debug)]
 pub enum SurfaceEvent {
+    /// Revoke-only protocol injection, ordered before its client delivery.
+    InputRouted(smithay::utils::Serial),
     /// The surface took `role` (a new surface gets an id, a known one keeps
     /// it; either way a fresh generation).
     RoleTaken {
@@ -88,6 +90,14 @@ pub enum SurfaceEvent {
     /// The PRIMARY seat's keyboard focus moved (`None`: nothing focused,
     /// which smithay now reports too), resolved with [`SurfaceHandle::resolve`].
     Focus(Option<SurfaceHandle>),
+    /// Focus moved while lock/latch/grab policy owned the departure.
+    GuardedFocus(Option<SurfaceHandle>),
+    /// A real input event forwarded by a world input system to this surface.
+    /// Emit only from a live input or repair scope, retaining that scope's serial.
+    InputDelivered {
+        surface: WlSurface,
+        serial: smithay::utils::Serial,
+    },
     /// A layer surface named its output (`explicit`) or left it to the
     /// compositor (the `layer.binding` prop: `explicit` / `default`).
     LayerBinding {
@@ -149,8 +159,16 @@ pub enum InteractiveOp {
 /// A window state a client asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowRequest {
+    /// A known xdg token, recorded before queuing. Age is checked at the drain.
+    TokenActivation {
+        refusal: Option<&'static str>,
+        created: std::time::Instant,
+        spent: bool,
+        creator_focused: bool,
+    },
     Maximize(bool),
     Minimize,
+    Menu(smithay::utils::Point<i32, smithay::utils::Logical>),
     /// The window's own close control was used (viud's server-side chrome):
     /// the host answers it with the polite close.
     Close,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Render-node assembly and the virtual output's renderer contract.
 
 use std::{cell::RefCell, fs::OpenOptions, os::fd::OwnedFd, rc::Rc};
@@ -187,7 +187,10 @@ pub fn install(
             Some((mode.size.w, 0).into()),
         );
         extra.set_preferred(mode);
-        scenegraph::display::output::register(state, &extra);
+        let global = extra.create_global::<dispatcher::state::Dispatch>(&display_handle);
+        SECOND_OUTPUT.with(|slot| *slot.borrow_mut() = Some((extra.clone(), global)));
+        // Preserve register's initial mapping before the fixture's offset.
+        state.inner.map_output_everywhere(&extra, (0, 0).into());
         state
             .inner
             .map_output_everywhere(&extra, (mode.size.w, 0).into());
@@ -217,6 +220,12 @@ pub fn install(
     #[cfg(feature = "test-support")]
     if std::env::var_os(paths::env::test::TEST_RECORD_FIXTURE).is_some() {
         state.state.seat.seat.add_pointer();
+    }
+    #[cfg(feature = "test-support")]
+    if std::env::var_os(paths::env::test::TEST_RECORD_FIXTURE).is_some_and(|root| {
+        !std::fs::read_to_string(std::path::Path::new(&root).join("record-input"))
+            .is_ok_and(|mode| mode == "seat-devices")
+    }) {
         let secondary = virtual_output(1);
         secondary.change_current_state(
             Some(mode),
@@ -238,32 +247,7 @@ pub fn install(
             .x = 1920.0;
     }
     state.inner.comp.injection.backend = world::comp::injection::BackendInput::Headless;
-    // The loop pins the camera to identity before input or drawing. Put the
-    // agent at the logical output centre, as centre_pointer_once does for
-    // the human pointer. main's apply_pointer only seeds the human accumulator.
-    let centre = smithay::utils::Point::from((
-        f64::from(mode.size.w) / options.scale / 2.0,
-        f64::from(mode.size.h) / options.scale / 2.0,
-    ));
-    state.inner.comp.injection.agent_pointer = Some((centre.x, centre.y));
-    if let Some(pointer) = state
-        .state
-        .seat
-        .agent
-        .as_ref()
-        .and_then(|seat| seat.get_pointer())
-    {
-        pointer.motion(
-            &mut state.state,
-            None,
-            &smithay::input::pointer::MotionEvent {
-                location: centre,
-                serial: smithay::utils::SERIAL_COUNTER.next_serial(),
-                time: 0,
-            },
-        );
-        pointer.frame(&mut state.state);
-    }
+    // Both backends start with the agent pointer off, without surface focus.
     let formats = state
         .inner
         .kernel
@@ -292,9 +276,9 @@ pub fn install(
             (mode.size.w, mode.size.h).into(),
         )?,
     ];
-    decor::window::install(decor::ChromeTheme::load(
+    decor::window::initialise(
         decor::ChromeStyle::from_name(&state.inner.preference.chrome_style).unwrap_or_default(),
-    ));
+    );
     let context = Rc::new(RefCell::new(crate::frame::Context::new(
         output.clone(),
         contract.renderer,
@@ -326,7 +310,7 @@ fn virtual_output(index: usize) -> Output {
         PhysicalProperties {
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
-            make: "MixOS".into(),
+            make: "Mix".into(),
             model: "Headless".into(),
             serial_number: name,
         },
@@ -375,6 +359,8 @@ mod identity_tests {
 
 thread_local! {
     static FALLBACK: RefCell<Option<Rc<RefCell<crate::frame::Context>>>> = const { RefCell::new(None) };
+    #[cfg(feature = "test-support")]
+    static SECOND_OUTPUT: RefCell<Option<(Output, smithay::reexports::wayland_server::backend::GlobalId)>> = const { RefCell::new(None) };
 }
 
 /// Wake the same damage-driven renderer used by the headless backend.
@@ -415,9 +401,215 @@ fn fixture_pre_drain_frame(state: &mut Loop) {
 #[inline]
 pub fn test_pre_drain_frame(_state: &mut Loop) {
     #[cfg(feature = "test-support")]
+    fixture_fullscreen_gap(_state);
+    #[cfg(feature = "test-support")]
     if std::env::var_os(paths::env::test::TEST_PRE_DRAIN_FRAME).is_some() {
         fixture_pre_drain_frame(_state);
     }
+}
+
+/// Extend the existing two-output process fixture without a new worker
+/// prerequisite. This retires only its synthetic secondary output, using the
+/// same Space/global/producer teardown as native hotplug. No focus policy.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn fixture_remove_second_output(state: &mut Loop) {
+    if !FALLBACK.with(|slot| slot.borrow().is_some()) {
+        return;
+    }
+    let Some(root) = std::env::var_os("XDG_RUNTIME_DIR") else {
+        return;
+    };
+    let marker = std::path::PathBuf::from(root).join("remove-second-output");
+    if !marker.is_file() {
+        return;
+    }
+    let _ = std::fs::remove_file(marker);
+    SECOND_OUTPUT.with(|slot| {
+        if let Some((output, global)) = slot.borrow_mut().take() {
+            let key = world::state::output_key(&output);
+            state.state.redraw.remove(&key);
+            protocols::tearing::liveness::remove(&key);
+            state.inner.unmap_output_everywhere(&output);
+            state
+                .state
+                .output
+                .display_handle
+                .remove_global::<dispatcher::state::Dispatch>(global);
+            graphics::bridge::publish::retire::retire_output(&key);
+            state
+                .state
+                .schedule_redraw(protocols::redraw::schedule::RedrawReason::Output);
+        }
+    });
+}
+
+/// The harness parses the ack as soon as the file exists, so it must appear
+/// whole: write beside it, then rename into place.
+#[cfg(feature = "test-support")]
+fn put_ack(path: &std::path::Path, reply: &serde_json::Value) {
+    let staged = path.with_extension("ack-staged");
+    std::fs::write(&staged, serde_json::to_vec(reply).unwrap()).unwrap();
+    std::fs::rename(&staged, path.with_extension("ack")).unwrap();
+}
+
+/// An atomic output outage at a fullscreen request, using real Space mapping
+/// and the Loop entry point. Restore the output before any frame can run;
+/// the ordinary main-loop fullscreen service, not this fixture, must retry.
+#[cfg(feature = "test-support")]
+fn fixture_fullscreen_gap(state: &mut Loop) {
+    use dispatcher::wire::trait_::wire_trait::WireTrait;
+    use world::window::interface::record::window::LoopWindow;
+    let Some(root) = std::env::var_os("XDG_RUNTIME_DIR") else {
+        return;
+    };
+    let path =
+        std::path::PathBuf::from(root).join(format!("fullscreen-gap-{}", std::process::id()));
+    let Ok(bytes) = std::fs::read(&path) else {
+        return;
+    };
+    std::fs::remove_file(&path).unwrap();
+    let request: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let id = request["id"].as_u64().unwrap();
+    let window = state
+        .inner
+        .all_world_spaces()
+        .iter()
+        .flat_map(|space| space.state.elements())
+        .find(|window| {
+            window
+                .uuid()
+                .and_then(|uuid| state.inner.comp.registry.id_for_uuid(uuid))
+                .is_some_and(|record| record.0 == id)
+        })
+        .unwrap()
+        .clone();
+    if let Some(activated) = request["outline_activation"].as_bool() {
+        // Deliberately disagree with primary keyboard focus. This fixture
+        // proves chrome never treats a client protocol hint as authority.
+        window.set_activated(activated);
+        protocols::window::shell::send_pending(&window);
+        put_ack(&path, &serde_json::json!({}));
+        return;
+    }
+    if request["observe"] == true
+        || request["activate"] == true
+        || request["client_fullscreen"] == true
+        || request["effects"] == true
+    {
+        let before: Vec<_> = state
+            .inner
+            .space_state()
+            .state
+            .elements()
+            .map(|w| w.uuid())
+            .collect();
+        use dispatcher::wire::trait_::surface_event::{SurfaceEvent, SurfaceHandle, WindowRequest};
+        if request["activate"] == true {
+            state.inner.comp.apply(SurfaceEvent::Request {
+                handle: SurfaceHandle::of_window(&window).unwrap(),
+                request: WindowRequest::Activate,
+            });
+            policy_host::control::apply_client_requests(state);
+        }
+        if request["client_fullscreen"] == true {
+            // Both XWM and xdg handlers queue this exact deferred request.
+            state
+                .state
+                .deferred
+                .push(dispatcher::state::deferred::Deferred::WindowFullscreen {
+                    window: protocols::window::find::Shell::Xdg(window.toplevel().unwrap().clone()),
+                    on: true,
+                });
+        }
+        if request["effects"] == true {
+            let id = state
+                .inner
+                .comp
+                .registry
+                .surface_rows()
+                .find(|row| row.id().0 == id)
+                .unwrap()
+                .id();
+            let effects = if request["focus_raise"] == true {
+                vec![
+                    policy::effect::Effect::Focus(id),
+                    policy::effect::Effect::Raise(id),
+                ]
+            } else {
+                vec![policy::effect::Effect::RequestWindowState {
+                    id,
+                    state: comp_model::request::WindowState::Fullscreen,
+                    enabled: true,
+                    output: None,
+                }]
+            };
+            policy_host::control::execute_from(
+                state,
+                effects,
+                dispatcher::wire::trait_::wire_trait::ActivationOrigin::Foreign,
+            );
+        }
+        let focused = state
+            .state
+            .seat
+            .seat
+            .get_keyboard()
+            .and_then(|keyboard| keyboard.current_focus());
+        let target_focused = protocols::window::ident::surface(&window) == focused;
+        put_ack(
+            &path,
+            &serde_json::json!({"target_focused":target_focused,
+                "fullscreen_edge": state.state.seat.fullscreen_edge,
+                "cover_allowed": protocols::window::ident::surface(&window)
+                    .is_some_and(|surface| protocols::window::ident::fullscreen_cover_allowed(&surface)),
+                "stack_unchanged": before == state.inner.space_state().state.elements().map(|w| w.uuid()).collect::<Vec<_>>() }),
+        );
+        return;
+    }
+    let owner = state.inner.world_of_window(&window).unwrap();
+    let space = &state.inner.space_of_mut(owner).state;
+    let outputs: Vec<_> = space
+        .outputs()
+        .map(|output| (output.clone(), space.output_geometry(output).unwrap().loc))
+        .collect();
+    for (output, _) in &outputs {
+        state.inner.space_of_mut(owner).state.unmap_output(output);
+    }
+    world::window::interface::draw::fullscreen::fullscreen_set(state, window.clone(), true);
+    let deferred = serde_json::json!({
+        "fullscreen": window.is_fullscreen(),
+        "fullscreen_pending": world::window::interface::draw::fullscreen::pending(&window),
+        "protocol_fullscreen": protocols::window::ident::states(&window).fullscreen,
+    });
+    if request["unset"] == true {
+        world::window::interface::draw::fullscreen::fullscreen_set(state, window, false);
+    } else if request["bus_unset"] == true {
+        let generation = state
+            .inner
+            .comp
+            .registry
+            .surface_rows()
+            .find(|row| row.id().0 == id)
+            .unwrap()
+            .generation();
+        let comp_model::request::WindowCommand::Op(op) = comp_model::request::parse_window_command(
+            "comp.window.unfullscreen",
+            &serde_json::json!({"id":id,"generation":generation}),
+        )
+        .unwrap() else {
+            unreachable!()
+        };
+        policy_host::control::window(state, &op).unwrap();
+    }
+    for (output, loc) in &outputs {
+        state
+            .inner
+            .space_of_mut(owner)
+            .state
+            .map_output(output, *loc);
+    }
+    put_ack(&path, &deferred);
 }
 
 /// Reserve the installed renderer for inactive VT frames only.

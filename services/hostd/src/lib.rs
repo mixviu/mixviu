@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! hostd: information about the host, and privileged host actions through
 //! closed, typed commands, with receipts, rate limits and rollback.
 pub mod bus_loop;
@@ -7,6 +7,7 @@ pub mod caller;
 pub mod desk;
 pub mod frame;
 pub mod freeze;
+pub mod grant;
 pub mod info;
 pub mod link;
 pub mod local;

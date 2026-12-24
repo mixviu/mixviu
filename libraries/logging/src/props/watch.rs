@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Property-backed watcher: read the `log` substrate row, swap the live
 //! `EnvFilter`, then keep swapping on every accepted change.

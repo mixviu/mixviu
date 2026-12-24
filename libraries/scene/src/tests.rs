@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The document core's behaviour: parse, lint, resolve, diff, describe.
 
 #![allow(clippy::useless_conversion)]
@@ -12,6 +12,19 @@ mod motion;
 use super::*;
 use crate::fixtures::{CLIPPANEL as C, CONFORMANCE as F, STATIC as S};
 use crate::schema::schema;
+
+#[test]
+fn diagnostics_display_code_line_and_message() {
+    let first = Diagnostic::error("missing-widget", 7, "node title is missing widget");
+    let second = Diagnostic::warning("orphan-node", 9, "node footer is unreachable from root");
+    let first_text = "missing-widget (line 7): node title is missing widget";
+    assert_eq!(first.to_string(), first_text);
+    assert_eq!(format_diagnostics(std::slice::from_ref(&first)), first_text);
+    assert_eq!(
+        format_diagnostics(&[first, second]),
+        "missing-widget (line 7): node title is missing widget; orphan-node (line 9): node footer is unreachable from root"
+    );
+}
 
 fn doc(b: &str) -> SceneDocument {
     parse(&format!(
@@ -126,6 +139,26 @@ fn window_chrome_port_defaults_true_and_accepts_false() {
         .ports
         .insert("chrome".into(), json!("false"));
     assert!(lint(&document).iter().any(|d| d.code == "port-type"));
+}
+
+#[test]
+fn list_row_fit_is_an_optional_boolean() {
+    for value in ["true", "false", "42", "\"true\""] {
+        let document = doc(&format!(
+            "root: {{widget: \"list\", rows: [], row: \"t\", row_height: 24, row_fit: {value}, scroll: false}}\nt: {{widget: \"text\", text: \"x\"}}"
+        ));
+        if matches!(value, "true" | "false") {
+            assert!(resolve(&document).is_ok());
+        } else {
+            assert!(codes(&document).iter().any(|c| c == "port-type"));
+        }
+    }
+    let tree = resolve(&doc(
+        "root: {widget: \"list\", rows: [], row: \"t\"}\nt: {widget: \"text\", text: \"x\"}",
+    ))
+    .unwrap();
+    assert!(!tree.nodes["root"].ports.contains_key("row_fit"));
+    assert_eq!(tree.nodes["root"].ports["row_height"].as_f64(), Some(24.0));
 }
 
 fn codes(document: &SceneDocument) -> Vec<String> {
@@ -431,6 +464,7 @@ fn numeric_probe(family: &str, port: &str, value: f64) -> Vec<Diagnostic> {
     lint(&SceneDocument {
         name: "test".into(),
         citizen: "c".into(),
+        key_focus: KeyFocus::Host,
         window: None,
         subscribe: None,
         targets: None,
@@ -439,6 +473,25 @@ fn numeric_probe(family: &str, port: &str, value: f64) -> Vec<Diagnostic> {
         source: String::new(),
         preparation: PreparationCache::default(),
     })
+}
+
+#[test]
+fn key_focus_contract() {
+    let base = "---\nscene: 1\nname: focus\ncitizen: focus\nHEADER---\n```mix\nroot: {widget: \"text\", text: \"Focus\"}\n```\n";
+    for (header, expected) in [
+        ("", KeyFocus::Host),
+        ("key_focus: \"host\"\n", KeyFocus::Host),
+        ("key_focus: \"app\"\n", KeyFocus::App),
+    ] {
+        let doc = parse(&base.replace("HEADER", header)).unwrap();
+        assert_eq!(doc.key_focus, expected);
+        assert_eq!(resolve(&doc).unwrap().key_focus, expected);
+        assert_eq!(parse(&to_source(&doc)).unwrap().key_focus, expected);
+    }
+    for value in ["\"other\"", "true", "null", "5"] {
+        let errors = parse(&base.replace("HEADER", &format!("key_focus: {value}\n"))).unwrap_err();
+        assert!(errors.iter().any(|e| e.code == "enum-value" && e.line == 1));
+    }
 }
 
 #[test]
@@ -648,7 +701,7 @@ fn every_lint_class_has_a_diagnostic() {
         ("window-kind", valid("root: {widget: \"window\", kind: \"floating\"}")),
         ("row-limit", valid("root: {widget: \"list\", rows: [], row: \"t\", row_height: 1}\nt: {widget: \"row\", children: []}")),
         ("row-type", valid("root: {widget: \"list\", rows: [{}], row: \"t\", row_height: 1}\nt: {widget: \"row\", children: []}")),
-        ("invalid-template", valid("root: {widget: \"list\", rows: [], row: \"t\", row_height: 1}\nt: {widget: \"button\", label: \"x\"}")),
+        ("invalid-template", valid("root: {widget: \"list\", rows: [], row: \"t\", row_height: 1}\nt: {widget: \"field\", value: \"x\"}")),
         ("cell-substitution", valid("root: {widget: \"list\", rows: [{id: \"1\", cells: [\"x\"]}], row: \"t\", row_height: 1}\nt: {widget: \"row\", children: [\"x\"]}\nx: {widget: \"text\", text: \"{cells[1]}\"}")),
         ("missing-root", valid("x: {widget: \"text\", text: \"x\"}")),
         ("multiple-parents", valid("root: {widget: \"column\", children: [\"a\", \"b\"]}\na: {widget: \"column\", children: [\"x\"]}\nb: {widget: \"column\", children: [\"x\"]}\nx: {widget: \"text\", text: \"x\"}")),
@@ -758,6 +811,13 @@ fn literal_leading_equals_escape() {
     .unwrap();
     assert_eq!(r.nodes["root"].ports["text"], json!("= x"));
     assert_eq!(r.nodes["a"].ports["text"], json!("=x"));
+    let bare = doc("root: {widget: \"text\", text: \"=\"}");
+    assert!(lint(&bare).is_empty());
+    assert_eq!(
+        resolve(&bare).unwrap().nodes["root"].ports["text"],
+        json!("=")
+    );
+    assert!(bindings::compile(&bare).unwrap().bindings.is_empty());
 }
 
 #[test]
@@ -1106,4 +1166,26 @@ fn radial_backgrounds_are_optional_bounded_and_strict() {
             .is_err()
         );
     }
+}
+
+#[test]
+fn list_template_allows_a_button() {
+    // Notification panel cards carry standard per-row action buttons; the
+    // viu list renderer routes a template button click with its row item.
+    let d = doc(
+        "root: {widget: \"list\", rows: [], row: \"t\", row_height: 1}\nt: {widget: \"row\", children: [\"b\"]}\nb: {widget: \"button\", label: \"= $item.label\", on_click: \"x.press\"}",
+    );
+    assert!(!lint(&d).iter().any(|x| x.code == "invalid-template"));
+}
+
+#[test]
+fn list_template_root_is_never_a_button() {
+    let d = doc(
+        "root: {widget: \"list\", rows: [], row: \"b\", row_height: 1}\nb: {widget: \"button\", label: \"x\", on_click: \"x.press\"}",
+    );
+    assert!(
+        lint(&d)
+            .iter()
+            .any(|x| x.code == "invalid-template" && x.message.contains("root"))
+    );
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::recipe::DerivationRecipe;
@@ -300,7 +300,7 @@ pub(crate) mod derivation {
         else {
             return Err(evaluator_mismatch(recipe));
         };
-        let (seed_l, chroma, hue) = linear_srgb_to_oklch(*seed);
+        let (seed_l, chroma, hue) = linear_srgb_to_oklch_v1(*seed);
         let down =
             focus_ring_direction_first_pass(seed_l, chroma, hue, surface, WalkDirection::Down)?;
         let up = focus_ring_direction_first_pass(seed_l, chroma, hue, surface, WalkDirection::Up)?;
@@ -367,7 +367,7 @@ pub(crate) mod derivation {
         let Some(RecipeBinding::Colour { value: seed, .. }) = recipe.bindings.first() else {
             return Err(evaluator_mismatch(recipe));
         };
-        let (seed_l, chroma, hue) = linear_srgb_to_oklch(*seed);
+        let (seed_l, chroma, hue) = linear_srgb_to_oklch_v1(*seed);
         Ok((
             focus_ring_direction_first_pass(seed_l, chroma, hue, surface, WalkDirection::Down)?
                 .is_some(),
@@ -764,9 +764,9 @@ pub(crate) mod derivation {
         chroma_anchor: LinearRgba,
         hue_anchor: LinearRgba,
     ) -> Result<LinearRgba, &'static str> {
-        let (lightness, _, _) = linear_srgb_to_oklch(lightness_anchor);
-        let (_, chroma, _) = linear_srgb_to_oklch(chroma_anchor);
-        let (_, _, hue) = linear_srgb_to_oklch(hue_anchor);
+        let (lightness, _, _) = linear_srgb_to_oklch_v1(lightness_anchor);
+        let (_, chroma, _) = linear_srgb_to_oklch_v1(chroma_anchor);
+        let (_, _, hue) = linear_srgb_to_oklch_v1(hue_anchor);
         oklch_to_linear_srgb(lightness + 0.03, (chroma * 0.35).min(0.08), hue, 1.0)
     }
 
@@ -796,7 +796,7 @@ pub(crate) mod derivation {
         // gamut-mapped primitive required by the design spec §10.8 (never an authored
         // OKLCH anchor); evaluation and contrast therefore use delivered
         // colours.
-        let (accent_l, accent_c, accent_h) = linear_srgb_to_oklch(*accent);
+        let (accent_l, accent_c, accent_h) = linear_srgb_to_oklch_v1(*accent);
         let seed_c = (accent_c * 0.72).min(0.16);
         let surface_extreme = match mode {
             Mode::Dark => 1.0,
@@ -831,7 +831,7 @@ pub(crate) mod derivation {
             ),
         };
 
-        let (panel_l, panel_c, panel_h) = linear_srgb_to_oklch(*panel);
+        let (panel_l, panel_c, panel_h) = linear_srgb_to_oklch_v1(*panel);
         let (preferred, fallback) = match mode {
             Mode::Dark => (0.0, 1.0),
             Mode::Light => (1.0, 0.0),
@@ -940,8 +940,8 @@ pub(crate) mod derivation {
                 "pair `{pair_name}` has a fully transparent surface, which cannot move toward its foreground; the foreground must move instead"
             ));
         }
-        let (surface_l, surface_c, surface_h) = linear_srgb_to_oklch(base.surface);
-        let (foreground_l, _, _) = linear_srgb_to_oklch(base.foreground);
+        let (surface_l, surface_c, surface_h) = linear_srgb_to_oklch_v1(base.surface);
+        let (foreground_l, _, _) = linear_srgb_to_oklch_v1(base.foreground);
         let toward_sign = if surface_l >= foreground_l { -1.0 } else { 1.0 };
         let target_distance = (foreground_l - surface_l).abs();
         for step in (1..=STEPS).rev() {
@@ -981,8 +981,8 @@ pub(crate) mod derivation {
         lift: f64,
         chroma_reduction: f64,
     ) -> Result<ResolvedPair, String> {
-        let (surface_l, surface_c, surface_h) = linear_srgb_to_oklch(base.surface);
-        let (foreground_l, _, _) = linear_srgb_to_oklch(base.foreground);
+        let (surface_l, surface_c, surface_h) = linear_srgb_to_oklch_v1(base.surface);
+        let (foreground_l, _, _) = linear_srgb_to_oklch_v1(base.foreground);
         let toward_sign = if surface_l >= foreground_l { -1.0 } else { 1.0 };
         let target_distance = (foreground_l - surface_l).abs();
         for step in (1..=STEPS).rev() {
@@ -1027,8 +1027,8 @@ pub(crate) mod derivation {
         if base.backdrop.is_none() {
             return Err("a fully transparent disabled surface requires a backdrop".into());
         }
-        let (foreground_l, foreground_c, foreground_h) = linear_srgb_to_oklch(base.foreground);
-        let (surface_l, _, _) = linear_srgb_to_oklch(base.rendered_surface);
+        let (foreground_l, foreground_c, foreground_h) = linear_srgb_to_oklch_v1(base.foreground);
+        let (surface_l, _, _) = linear_srgb_to_oklch_v1(base.rendered_surface);
         let toward_sign = if foreground_l >= surface_l { -1.0 } else { 1.0 };
         let target_distance = (surface_l - foreground_l).abs();
         for step in (1..=STEPS).rev() {
@@ -1096,8 +1096,8 @@ pub(crate) mod derivation {
             return Err(evaluator_mismatch(recipe));
         }
         let base = pair(colours, name)?;
-        let (surface_l, surface_c, surface_h) = linear_srgb_to_oklch(base.surface);
-        let (foreground_l, _, _) = linear_srgb_to_oklch(base.foreground);
+        let (surface_l, surface_c, surface_h) = linear_srgb_to_oklch_v1(base.surface);
+        let (foreground_l, _, _) = linear_srgb_to_oklch_v1(base.foreground);
         let away_sign = if surface_l >= foreground_l { 1.0 } else { -1.0 };
 
         // The AA-clamped selected state model: an unconditional
@@ -1192,8 +1192,8 @@ pub(crate) mod derivation {
         pair: &ResolvedPair,
         magnitude: f64,
     ) -> Result<ResolvedPair, String> {
-        let (lightness, chroma, hue) = linear_srgb_to_oklch(pair.surface);
-        let (foreground_lightness, _, _) = linear_srgb_to_oklch(pair.foreground);
+        let (lightness, chroma, hue) = linear_srgb_to_oklch_v1(pair.surface);
+        let (foreground_lightness, _, _) = linear_srgb_to_oklch_v1(pair.foreground);
         let away_sign = if lightness >= foreground_lightness {
             1.0
         } else {
@@ -1336,6 +1336,17 @@ pub(crate) mod derivation {
     }
 
     pub(crate) fn linear_srgb_to_oklch(value: LinearRgba) -> (f64, f64, f64) {
+        let (lightness, chroma, hue) = linear_srgb_to_oklch_v1(value);
+        // Matrix round-off must not give greys an arbitrary hue.
+        if chroma < 1e-6 {
+            return (lightness, 0.0, 0.0);
+        }
+        (lightness, chroma, hue)
+    }
+
+    // Version-one recipes contribute raw floats to sealed settings projections.
+    // Preserve their original conversion, including the near-grey round-off.
+    fn linear_srgb_to_oklch_v1(value: LinearRgba) -> (f64, f64, f64) {
         let l = (0.412_221_470_8 * value.red
             + 0.536_332_536_3 * value.green
             + 0.051_445_992_9 * value.blue)

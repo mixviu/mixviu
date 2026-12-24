@@ -402,16 +402,24 @@ impl Dirs {
 /// Pure derivation from an already canonical executable. from_environment
 /// canonicalises explicit inputs; current() obtains the real /proc target.
 pub fn prefix_from_exe(exe: &Path) -> Result<PathBuf> {
-    // A binary inside a cargo build tree (`target/<profile>/x` or
-    // `target/<profile>/deps/x`, marked by cargo's `.fingerprint`) is not an
-    // install: it has no bin/ or share/ of its own. It uses the default
-    // prefix, as every build did before relocation. MIX_PREFIX still wins.
+    // Cargo binaries use the default prefix. Cargo 1.100 stores test
+    // executables and their fingerprints together under build/<crate>/<unit>.
     let dir = exe.parent();
-    if [dir, dir.and_then(Path::parent)]
+    let old_build = [dir, dir.and_then(Path::parent)]
         .into_iter()
         .flatten()
-        .any(|d| d.join(".fingerprint").is_dir())
-    {
+        .any(|d| d.join(".fingerprint").is_dir());
+    let profile_binary = dir.is_some_and(|d| d.join(".cargo-lock").is_file());
+    let unit_binary = dir.is_some_and(|out| {
+        out.file_name().is_some_and(|name| name == "out")
+            && out
+                .ancestors()
+                .nth(3)
+                .and_then(Path::file_name)
+                .is_some_and(|name| name == "build")
+            && out.with_file_name("fingerprint").is_dir()
+    });
+    if old_build || profile_binary || unit_binary {
         return Ok(PathBuf::from(DEFAULT_PREFIX));
     }
     let prefix = exe
@@ -603,6 +611,8 @@ pub fn parse_layout(source: &str) -> Result<BTreeMap<Root, PathBuf>> {
 }
 
 #[cfg(test)]
+mod binaries_tests;
+#[cfg(test)]
 mod layout_tests;
 
 #[cfg(test)]
@@ -726,7 +736,7 @@ mod tests {
     }
 
     #[test]
-    fn a_user_with_xdg_variables_gets_mixos_under_them() {
+    fn a_user_with_xdg_variables_gets_mix_under_them() {
         let env = Environment {
             xdg_config_home: Some(PathBuf::from("/home/user/cfg")),
             xdg_data_home: Some(PathBuf::from("/home/user/data")),

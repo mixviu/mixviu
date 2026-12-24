@@ -13,7 +13,7 @@ fn inactive($s,$key)
     if $matches and $reason!=nil then return $reason end
   end
   -- Fail closed while an older/partial catalogue has no capture metadata.
-  if starts_with($key,"shell.panels.top.") then return $n.text_for("panel-retired") end
+  if starts_with($key,"shell.panels.top.") and $key!="shell.panels.top.pages" then return $n.text_for("panel-retired") end
   return nil
 end
 fn prune($s)

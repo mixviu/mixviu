@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# Copyright 2026 Mark Constable <mc@mixos.dev>
+# Copyright 2026 Mark Constable <mc@mixviu.ai>
 [Unit]
 RequiresMountsFor=@{var}/indexd
 Description=MixViu semantic index service
-Documentation=https://mixos.dev/indexd/
+Documentation=https://mixviu.ai/indexd/
 After=noded.service
 Wants=noded.service
 StartLimitIntervalSec=10min
@@ -20,6 +20,7 @@ Environment=MIX_VAR=@{var}
 Environment=MIX_NODE_CONFIG=@{etc}/node.conf.mix
 Environment=MALLOC_ARENA_MAX=2
 Environment=HOME=@{var}/indexd
+# The optional indexd archive installs this executable.
 ExecStart=@{prefix}/bin/indexd -c @{etc}/indexd/config.conf.mix serve
 WorkingDirectory=@{var}/indexd
 MemoryMax=2G

@@ -99,19 +99,18 @@ pub fn search(path: &Path, pattern: &str, n: usize) -> Result<String, String> {
     loop {
         bytes.clear();
         let read = Read::by_ref(&mut reader)
-            .take((MAX_LINE + 1) as u64)
+            .take((MAX_LINE + 3) as u64)
             .read_until(b'\n', &mut bytes)
             .map_err(|e| format!("log read: {e}"))?;
         if read == 0 {
             break;
         }
-        if bytes.len() > MAX_LINE {
+        let content = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+        let content = content.strip_suffix(b"\r").unwrap_or(content);
+        if content.len() > MAX_LINE {
             return Err("log search refused: line exceeds byte budget".into());
         }
-        let line = std::str::from_utf8(&bytes)
-            .map_err(|e| format!("log UTF-8: {e}"))?
-            .trim_end_matches('\n')
-            .trim_end_matches('\r');
+        let line = std::str::from_utf8(content).map_err(|e| format!("log UTF-8: {e}"))?;
         if line.to_lowercase().contains(&pattern) {
             if matches.len() == n {
                 retained -= matches.pop_front().map_or(0, |s: String| s.len());
@@ -134,6 +133,18 @@ pub fn search(path: &Path, pattern: &str, n: usize) -> Result<String, String> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn search_line_budget_excludes_line_ending() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        for ending in ["", "\n", "\r\n"] {
+            let line = "x".repeat(MAX_LINE);
+            std::fs::write(file.path(), format!("{line}{ending}")).unwrap();
+            assert_eq!(search(file.path(), "x", 1).unwrap(), line);
+            std::fs::write(file.path(), format!("{line}x{ending}")).unwrap();
+            assert!(search(file.path(), "x", 1).unwrap_err().contains("budget"));
+        }
+    }
 
     #[test]
     fn paths_are_confined_including_prefix_and_symlinks() {

@@ -68,7 +68,7 @@ pub fn cursor_focus_allowed(state: &Loop, listed: &[CaptureWindow], output: &Out
     };
     // Drag sources may set a cursor independently of the target's focus.
     // All drags use the compositor default in a take (and never their icon).
-    if state.state.dnd.active
+    if state.state.dnd.for_seat(surfaces::SeatKind::Human).active
         || seat.pointer_status_enter.is_none()
         || seat.pointer_status_enter != pointer.last_enter()
     {

@@ -2,7 +2,7 @@
 
 The shared shell for MixViu egui applications: theme, fonts, Lucide icons, title bar, menus, chrome components, command registry, Fluent strings and Bus drive commands.
 
-Documentation: <https://mixos.dev/toolkit/> — source the component manual (not included in this source tree).
+Documentation: <https://mixviu.ai/toolkit/> — source the component manual (not included in this source tree).
 
 `markdown::Preview<K>` keeps one parsed `Arc<Document>` by a caller's key
 and `u64` revision. `document(key, revision, source)` calls the source

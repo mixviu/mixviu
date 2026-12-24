@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::store::{Accepted, Store, canonical, valid_operation_id};
 use serde_json::{Value, json};
 use settings::*;
@@ -21,6 +21,9 @@ pub struct Authority {
     /// The 1.0.0 topics: each one's content and the revision that last
     /// changed it ([`crate::publication`]).
     pub board: crate::publication::Board,
+    /// The latest accepted transition, or a fence when a delta was missed.
+    pub(crate) delta: Option<topics::DeltaBody>,
+    pub(crate) delta_publish_failures: u64,
     /// A mirror that is not attached to its authority: it serves its cache
     /// and reports `stale`. Never set on the authority.
     pub stale: bool,
@@ -62,6 +65,8 @@ impl Authority {
             snapshot,
             published: None,
             board: Default::default(),
+            delta: None,
+            delta_publish_failures: 0,
             stale,
             accents,
             palettes: Default::default(),
@@ -84,11 +89,66 @@ impl Authority {
         );
         let accepted = cache.accepted();
         let (effective, accents) = accepted.interpretation()?;
-        self.snapshot = snapshot(&accepted, effective)?;
+        let next_snapshot = snapshot(&accepted, effective)?;
+        self.stage_delta(&accepted, &next_snapshot, &accents);
+        self.snapshot = next_snapshot;
         self.accepted = accepted;
         self.accents = accents;
         Ok(self.stage_with(Some(changed_at)))
     }
+    /// Stage the event before replacing the accepted state, after the write
+    /// or mirror adoption has succeeded. A load or a no-op has no event.
+    fn stage_delta(&mut self, next: &Accepted, snapshot: &Snapshot, accents: &Accents) {
+        let prev = self.accepted.revision;
+        if self.delta.is_some() || self.accepted.incarnation != next.incarnation {
+            self.delta = Some(Self::delta_fence(next));
+            return;
+        }
+        if next.revision <= prev {
+            return;
+        }
+        let before = self.resolved();
+        let mode = topics::resolved_mode(&next.values);
+        let accent = accents
+            .get(settings::appearance::APPEARANCE_CONTEXT)
+            .map(hex);
+        let mut resolved = serde_json::Map::new();
+        if mode != before.mode {
+            resolved.insert("mode".into(), json!(mode));
+        }
+        if accent != before.accent {
+            resolved.insert("accent".into(), json!(accent));
+        }
+        if snapshot.source_digest != self.snapshot.source_digest {
+            resolved.insert("source_digest".into(), json!(snapshot.source_digest));
+        }
+        self.delta = Some(topics::DeltaBody {
+            schema: 1,
+            binding: next.binding.clone(),
+            incarnation: next.incarnation.clone(),
+            prev,
+            revision: next.revision,
+            changed: topics::changed_values(&self.accepted.values, &next.values),
+            resolved,
+        });
+    }
+
+    fn delta_fence(accepted: &Accepted) -> topics::DeltaBody {
+        topics::DeltaBody {
+            schema: 1,
+            binding: accepted.binding.clone(),
+            incarnation: accepted.incarnation.clone(),
+            prev: accepted.revision,
+            revision: accepted.revision,
+            changed: Default::default(),
+            resolved: Default::default(),
+        }
+    }
+
+    pub(crate) fn fence_delta(&mut self) {
+        self.delta = Some(Self::delta_fence(&self.accepted));
+    }
+
     /// The desktop's resolved accent, `#rrggbb`.
     pub(crate) fn accent_hex(&self) -> Option<String> {
         self.accents
@@ -133,6 +193,7 @@ impl Authority {
             json!({"status": if operation.is_some() && receipt.is_none() {"unknown_operation"} else {"current"},
             "receipt":receipt,"binding":self.accepted.binding,"incarnation":self.accepted.incarnation,
             "revision":self.accepted.revision,"published_revision":self.published,
+            "delta_publish_failures":self.delta_publish_failures,
             "publication_pending":self.published != Some(self.accepted.revision),"recovering":self.recovering(),
             "restored_from_backup":self.restored(),"role":role,"authority":authority,"stale":stale,
             "consumers":[],"renderer_integration":"pending"}),
@@ -189,6 +250,11 @@ impl Authority {
         self.target(&request.binding)?;
         self.writable()?;
         self.fence(request)?;
+        if !valid_operation_id(&request.operation_id)
+            || crate::store::internal_operation(&request.operation_id)
+        {
+            return Err(json!({"status":"validation_failed","path":"operation_id"}));
+        }
         let mut candidate = self.accepted.clone();
         candidate.values = self.patched(request)?;
         let effective = resolve::values::resolve(&candidate.values, &candidate.embedded_source)
@@ -253,7 +319,9 @@ impl Authority {
                 json!({"status":"conflict","incarnation":self.accepted.incarnation,"revision":self.accepted.revision}),
             );
         }
-        if !valid_operation_id(&request.operation_id) {
+        if !valid_operation_id(&request.operation_id)
+            || crate::store::internal_operation(&request.operation_id)
+        {
             return Err(json!({"status":"validation_failed","path":"operation_id"}));
         }
         let digest = request
@@ -313,6 +381,7 @@ impl Authority {
         let next_snapshot = snapshot(&next, effective).map_err(snapshot_error)?;
         next.effective_digest = settings::digest(&next_snapshot.effective)
             .map_err(|e| json!({"status":"validation_failed","message":e.to_string()}))?;
+        next.effective_map = next_snapshot.effective.clone();
         let receipt = Receipt {
             operation_id: request.operation_id,
             request_digest: digest,
@@ -325,23 +394,26 @@ impl Authority {
             },
         };
         next.receipts.push(receipt.clone());
-        if next.receipts.len() > MAX_RECEIPTS {
-            next.receipts.remove(0);
-        }
+        crate::store::trim_receipts(&mut next.receipts);
         next.seal()
             .map_err(|e| json!({"status":"storage_failed","message":e.to_string()}))?;
         let Role::Authority(store) = &mut self.role else {
             return Err(json!({"status":"authority_unreachable"}));
         };
-        if let Err(error) = store.commit(&self.accepted, &next) {
+        // No-op receipts are sealed in memory and persist with the next real
+        // commit. A restart before that may forget the operation id.
+        if !unchanged && let Err(error) = store.commit(&self.accepted, &next) {
             return Err(
                 json!({"status":if store.recovering {"outcome_unknown"} else {"storage_failed"},"message":error.to_string()}),
             );
         }
+        self.stage_delta(&next, &next_snapshot, &accents);
         self.accepted = next;
         self.snapshot = next_snapshot;
         self.accents = accents;
-        self.stage();
+        if !unchanged {
+            self.stage();
+        }
         Ok(
             json!({"status":receipt.outcome,"receipt":receipt,"publication_pending":self.published != Some(self.accepted.revision),"replayed":false}),
         )
@@ -417,6 +489,7 @@ pub(crate) fn snapshot(
     );
     let result = Snapshot {
         schema: SCHEMA,
+        interpretation_revision: accepted.interpretation_revision,
         binding: accepted.binding.clone(),
         incarnation: accepted.incarnation.clone(),
         revision: accepted.revision,

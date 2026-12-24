@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The comp control commands viud answers, and the executor for the policy
 //! effects they return.
 //!
@@ -62,6 +62,7 @@ use world::camera::transform::translate::slot;
 use world::comp::usable::Reserved;
 use world::state::Loop;
 use world::window::interface::draw::visible::DrawWindow;
+use world::window::interface::record::window::LoopWindow;
 
 /// An output's usable area: its
 /// `geometry` (host Space, logical) less what layer-shell exclusive zones
@@ -175,6 +176,11 @@ pub fn refresh_default_output(lp: &mut Loop) {
 /// A `comp.window.*` / `comp.workspace.*` command, or `None` when viud does not
 /// answer it yet (the caller replies `busy`).
 pub fn window(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
+    if !matches!(op, WindowOp::PlacementMenu { .. } | WindowOp::Menu { .. })
+        && let Some(id) = named_window(op)
+    {
+        world::comp::placement_menu::dismiss_target(&mut lp.inner.comp, SurfaceId(id));
+    }
     let reply = window_op(lp, op);
     // What a window command changed carries `comp.window` as its cause.
     if let Some(id) = named_window(op) {
@@ -191,6 +197,9 @@ fn named_window(op: &WindowOp) -> Option<u64> {
         | WindowOp::Minimize { id, .. }
         | WindowOp::Focus { id, .. }
         | WindowOp::Raise { id, .. }
+        | WindowOp::Lower { id, .. }
+        | WindowOp::PlacementMenu { id }
+        | WindowOp::PlacementFlag { id, .. }
         | WindowOp::Menu { id, .. }
         | WindowOp::Action { id, .. }
         | WindowOp::Close { id, .. }
@@ -219,6 +228,126 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
         return Some(locked);
     }
     match op {
+        WindowOp::PlacementFlag {
+            id,
+            generation,
+            keep_above,
+            on,
+        } => {
+            let sid = SurfaceId(*id);
+            let record = match lp
+                .inner
+                .comp
+                .registry
+                .resolve_window_target(*id, *generation)
+            {
+                Ok(record) => record,
+                Err(error) => return Some(ControlReply::WindowTarget { id: *id, error }),
+            };
+            let old = if *keep_above {
+                record.keep_above()
+            } else {
+                record.all_workspaces()
+            };
+            let value = on.unwrap_or(!old);
+            if *keep_above {
+                let _ = lp.inner.comp.registry.set_keep_above(sid, value);
+            } else {
+                // Turning stickiness off keeps the window on the visible workspace.
+                if old && !value {
+                    let current = lp.inner.comp.current_workspace();
+                    let _ = lp.inner.comp.registry.set_workspace(sid, current);
+                }
+                let _ = lp.inner.comp.registry.set_all_workspaces(sid, value);
+            }
+            lp.inner.comp.settings_changed("windows", "comp.window");
+            world::comp::visibility::sync_hidden(lp);
+            lp.state
+                .schedule_redraw(dispatcher::state::RedrawReason::WindowState);
+            Some(match crate::remember::snapshot(lp) {
+                Ok(_) => ControlReply::Body(serde_json::json!({
+                    "id": id,
+                    "keep_above": lp.inner.comp.registry.get(sid).unwrap().keep_above(),
+                    "all_workspaces": lp.inner.comp.registry.get(sid).unwrap().all_workspaces(),
+                })),
+                Err(error) => {
+                    ControlReply::refused("persist_failed", serde_json::json!({"reason": error}))
+                }
+            })
+        }
+        WindowOp::PlacementMenu { id } => Some(
+            match lp.inner.comp.registry.resolve_window_target(*id, None) {
+                Err(error) => ControlReply::WindowTarget { id: *id, error },
+                Ok(_) => match world::comp::placement_menu::request(lp, SurfaceId(*id)) {
+                    Some(payload) => ControlReply::Body(payload),
+                    None => ControlReply::refused("unavailable", serde_json::json!({"id":id})),
+                },
+            },
+        ),
+        WindowOp::SnapshotWindows => Some(match crate::remember::snapshot(lp) {
+            Ok(true) => {
+                lp.inner.comp.places_saved = Some(std::time::Instant::now());
+                ControlReply::Body(serde_json::json!({"persisted":true}))
+            }
+            Ok(false) => ControlReply::Body(
+                serde_json::json!({"persisted":false,"reason":"no window to remember; kept the places saved before"}),
+            ),
+            Err(error) => {
+                ControlReply::refused("persist_failed", serde_json::json!({"reason":error}))
+            }
+        }),
+        WindowOp::RememberedWindows { app_id } => {
+            let mut saved = crate::remember::read();
+            if let Some(id) = app_id {
+                saved = serde_json::json!({(id): saved.get(id).cloned().unwrap_or(serde_json::json!([]))});
+            }
+            Some(ControlReply::Body(serde_json::json!({"apps":saved})))
+        }
+        WindowOp::ForgetWindows { app_id } => {
+            let mut saved = crate::remember::read();
+            if let Some(id) = app_id {
+                if let Some(apps) = saved.as_object_mut() {
+                    apps.remove(id);
+                }
+            } else {
+                saved = serde_json::json!({});
+            }
+            lp.inner.comp.places_saved = None;
+            Some(match crate::remember::store(saved) {
+                Ok(()) => ControlReply::Body(serde_json::json!({"persisted":true})),
+                Err(error) => {
+                    ControlReply::refused("persist_failed", serde_json::json!({"reason":error}))
+                }
+            })
+        }
+        WindowOp::Expect(spec) => {
+            if spec
+                .workspace
+                .is_some_and(|ws| ws > lp.inner.comp.workspaces.count)
+            {
+                return Some(ControlReply::refused(
+                    "invalid_argument",
+                    serde_json::json!({"argument":"workspace"}),
+                ));
+            }
+            // Saved geometry can name an unplugged output; prepare clamps it
+            // onto an available output. Explicit launch hints stay strict.
+            if let Some(name) = &spec.output
+                && spec.geometry.is_none()
+                && !lp.inner.space_state().state.outputs().any(|o| {
+                    o.name() == *name || comp_model::snapshot::output_key(&o.name()) == *name
+                })
+            {
+                return Some(ControlReply::refused(
+                    "unknown_output",
+                    serde_json::json!({"output":name}),
+                ));
+            }
+            Some(lp.inner.comp.expected.admit(spec.clone()))
+        }
+        WindowOp::ExitFullscreen => Some(ControlReply::Body(serde_json::json!({
+            "changed": world::window::interface::draw::fullscreen::fullscreen_unset_focused(lp)
+        }))),
         WindowOp::DisplayBlank { .. } => unreachable!("display handled before lock gate"),
         WindowOp::TilesGet { output, workspace } => Some(world::comp::geometry::tiles_get(
             &lp.inner.comp,
@@ -339,6 +468,12 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             Some(match outcome {
                 Ok((reply, effects)) => {
                     execute(lp, effects);
+                    if let Err(error) = crate::remember::snapshot(lp) {
+                        return Some(ControlReply::refused(
+                            "persist_failed",
+                            serde_json::json!({"reason":error}),
+                        ));
+                    }
                     reply
                 }
                 Err(refusal) => refusal,
@@ -396,6 +531,22 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             raise,
         } => Some(focus(lp, *id, *generation, *raise)),
         WindowOp::Raise { id, generation } => Some(raise(lp, *id, *generation)),
+        WindowOp::Lower { id, generation } => Some(match motion_window(lp, *id, *generation) {
+            Ok((_, window)) => {
+                let lowered =
+                    world::state::lower_window(lp, &window) == world::state::LowerOutcome::Lowered;
+                if lowered {
+                    crate::x11::sync_stacking(lp);
+                    crate::input::retarget_pointer(lp);
+                    lp.state.hover.clear();
+                    seat::pointer::input::hover::motion(lp);
+                }
+                ControlReply::Body(
+                    serde_json::json!({"id":id,"generation":generation,"lowered":lowered}),
+                )
+            }
+            Err(reply) => reply,
+        }),
         WindowOp::Action {
             id,
             generation,
@@ -409,14 +560,19 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             Ok(_) => ControlReply::refused("action_unavailable", serde_json::json!({"id":id})),
             Err(reply) => reply,
         }),
-        WindowOp::Menu { id, generation } => Some(match motion_window(lp, *id, *generation) {
-            Ok((_, window)) => {
-                if decor::window::open_menu(&window) {
-                    ControlReply::Body(
-                        serde_json::json!({"id": id, "generation": generation, "queued": true}),
-                    )
-                } else {
-                    ControlReply::refused("menu_unavailable", serde_json::json!({"id": id}))
+        WindowOp::Menu {
+            id,
+            generation,
+            location,
+        } => Some(match motion_window(lp, *id, *generation) {
+            Ok((sid, window)) => {
+                match world::comp::placement_menu::request_for(lp, sid, &window, *location) {
+                    Some(payload) => {
+                        ControlReply::Body(merged(payload, serde_json::json!({"queued":true})))
+                    }
+                    None => {
+                        ControlReply::refused("menu_unavailable", serde_json::json!({"id": id}))
+                    }
                 }
             }
             Err(reply) => reply,
@@ -564,6 +720,19 @@ fn stats_reset(lp: &mut Loop, target: Option<&comp_model::request::StatsTarget>)
 /// activation (the raise) lands at the frame step, so the keyboard is focused
 /// at once for the read-back either way.
 fn focus(lp: &mut Loop, id: u64, generation: u64, raise: bool) -> ControlReply {
+    focus_from(lp, id, generation, raise, ActivationOrigin::Operator)
+}
+
+fn focus_from(
+    lp: &mut Loop,
+    id: u64,
+    generation: u64,
+    raise: bool,
+    origin: ActivationOrigin,
+) -> ControlReply {
+    if world::comp::session_lock::active(lp) {
+        return ControlReply::Locked;
+    }
     let sid = match lp
         .inner
         .comp
@@ -595,8 +764,16 @@ fn focus(lp: &mut Loop, id: u64, generation: u64, raise: bool) -> ControlReply {
         Err(reply) => return reply,
     };
     let reason = decision.reason;
-    execute(lp, decision.effects);
+    execute_from(lp, decision.effects, origin);
     if reason.is_none() {
+        if let Some(window) = window_of(lp, sid)
+            && let Some(surface) = protocols::window::ident::surface(&window)
+        {
+            protocols::window::ident::allow_fullscreen_cover(
+                &surface,
+                origin == ActivationOrigin::Operator,
+            );
+        }
         focus_keyboard(lp, sid);
     }
     let focused = lp
@@ -650,7 +827,8 @@ fn focus_keyboard(lp: &mut Loop, id: SurfaceId) {
         return;
     };
     if let Some(keyboard) = lp.state.seat.seat.get_keyboard() {
-        keyboard.set_focus(&mut lp.state, Some(surface), SERIAL_COUNTER.next_serial());
+        let serial = SERIAL_COUNTER.next_serial();
+        lp.state.focus_keyboard(&keyboard, Some(surface), serial);
     }
 }
 
@@ -659,9 +837,22 @@ fn focus_keyboard(lp: &mut Loop, id: SurfaceId) {
 /// `comp.window.restore` of one window: activated (the default), or only
 /// restored without moving focus (`activate: false`).
 fn restore(lp: &mut Loop, id: u64, generation: u64, activate: bool) -> ControlReply {
+    restore_from(lp, id, generation, activate, ActivationOrigin::Operator)
+}
+
+fn restore_from(
+    lp: &mut Loop,
+    id: u64,
+    generation: u64,
+    activate: bool,
+    origin: ActivationOrigin,
+) -> ControlReply {
+    if world::comp::session_lock::active(lp) {
+        return ControlReply::Locked;
+    }
     match policy::window::restore(&mut lp.inner.comp.registry, id, generation, activate) {
         Ok((reply, effects)) => {
-            execute(lp, effects);
+            execute_from(lp, effects, origin);
             reply
         }
         Err(reply) => reply,
@@ -669,6 +860,9 @@ fn restore(lp: &mut Loop, id: u64, generation: u64, activate: bool) -> ControlRe
 }
 
 fn minimized(lp: &mut Loop, id: u64, generation: u64, minimized: bool) -> ControlReply {
+    if world::comp::session_lock::active(lp) {
+        return ControlReply::Locked;
+    }
     match policy::window::set_minimized(&mut lp.inner.comp.registry, id, generation, minimized) {
         Ok((reply, effects)) => {
             execute(lp, effects);
@@ -742,8 +936,7 @@ fn untiled_by_unmaximize(
 fn requested(lp: &Loop, id: SurfaceId, state: WindowState) -> bool {
     match state {
         WindowState::Maximized => lp.inner.comp.placement(id).maximized(),
-        WindowState::Fullscreen => window_of(lp, id)
-            .is_some_and(|window| protocols::window::ident::states(&window).fullscreen),
+        WindowState::Fullscreen => window_of(lp, id).is_some_and(|window| window.is_fullscreen()),
     }
 }
 
@@ -785,10 +978,7 @@ fn place(lp: &mut Loop, spec: &comp_model::request::PlaceSpec) -> ControlReply {
         let space =
             &world::comp::live_window_space(&lp.inner.comp, lp.inner.all_world_spaces(), window)?
                 .state;
-        space
-            .outputs_for_element(window)
-            .first()
-            .map(|output| output_key(&output.name()))
+        world::comp::geometry::window_output(space, window).map(|output| output_key(&output.name()))
     });
     let default_key = lp
         .inner
@@ -1037,6 +1227,9 @@ pub fn apply_interactive(lp: &mut Loop) {
         lp.inner.comp.drag = None;
         return;
     };
+    if grab.start.is_none() {
+        world::state::raise_window(lp, &window, true);
+    }
     let Some(owner) = lp.inner.world_of_window(&window) else {
         lp.inner.comp.drag = None;
         return;
@@ -1091,8 +1284,12 @@ pub fn window_facts(lp: &Loop, id: SurfaceId) -> WindowFacts {
         world::comp::live_window_space(&lp.inner.comp, lp.inner.all_world_spaces(), &window)
             .and_then(|space| space.state.element_location(&window))
             .unwrap_or_default();
-    let fullscreen = protocols::window::ident::states(&window).fullscreen;
-    let geometry = window.geometry();
+    let fullscreen = window.is_fullscreen();
+    let mut geometry = window.geometry();
+    if fullscreen && let Some(size) = slot::expected_size(&window) {
+        geometry.loc = (0, 0).into();
+        geometry.size = size;
+    }
     WindowFacts {
         requested_maximized,
         requested_tiled: matches!(
@@ -1519,7 +1716,62 @@ fn persist_workspaces(lp: &mut Loop, body: &mut Value) {
 
 /// Carry out the effects the workspace policy returned.
 pub fn execute(lp: &mut Loop, effects: Vec<Effect>) {
+    execute_from(lp, effects, ActivationOrigin::Operator);
+}
+
+pub fn execute_from(lp: &mut Loop, effects: Vec<Effect>, origin: ActivationOrigin) {
+    // Defence in depth for callers below the command/helper lock gates. Refuse
+    // the batch before any side effects, including indirect focus/raise paths.
+    if world::comp::session_lock::active(lp)
+        && effects.iter().any(|effect| {
+            matches!(
+                effect,
+                Effect::Focus(_)
+                    | Effect::Raise(_)
+                    | Effect::Activate(_)
+                    | Effect::Restore(_)
+                    | Effect::Minimize(_)
+                    | Effect::Settle { .. }
+                    // Fullscreen can raise; deny geometry effects under lock too.
+                    | Effect::RequestWindowState { .. }
+            )
+        })
+    {
+        return;
+    }
+    // Retain token activation causes after visibility bookkeeping.
+    let dirty: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::MarkDirty { id, cause } => Some((*id, *cause)),
+            _ => None,
+        })
+        .collect();
     let _span = ledger::frame_trace::span("comp_workspace_effects", 0);
+    // Policy has already updated visibility. Wake every arrival and flush the
+    // protocol batch before any effect can schedule its first redraw.
+    let mut waking = false;
+    for effect in &effects {
+        let id = match effect {
+            Effect::Present { id, .. } | Effect::Unminimize(id) | Effect::Restore(id) => *id,
+            _ => continue,
+        };
+        if let Some(window) = window_of(lp, id) {
+            // Present also names minimised/visual-hidden destination windows.
+            // A quiet restore on another workspace is not an arrival either.
+            if !lp.inner.comp.visually_visible(id)
+                || lp.inner.comp.hidden_id(id)
+                || lp.inner.world_of_window(&window) != Some(lp.inner.worlds.spawn_target())
+            {
+                continue;
+            }
+            lp.inner.wake_now(&window);
+            waking = true;
+        }
+    }
+    if waking {
+        let _ = lp.inner.loader.display_handle.flush_clients();
+    }
     crate::x11::sync_windows(
         lp,
         effects.iter().filter_map(|effect| match effect {
@@ -1541,14 +1793,24 @@ pub fn execute(lp: &mut Loop, effects: Vec<Effect>) {
             }
             Effect::MarkDirty { .. } | Effect::WorkspacesDirty(_) => moved = true,
             Effect::Settle { prefer } => {
-                settle(lp, prefer);
+                settle_with_origin(lp, prefer, origin);
                 moved = true;
             }
             Effect::Activate(id) => {
-                activate(lp, id);
+                activate_from(lp, id, origin);
                 moved = true;
             }
-            Effect::Focus(id) => focus_keyboard(lp, id),
+            Effect::Focus(id) => {
+                if let Some(window) = window_of(lp, id)
+                    && let Some(surface) = protocols::window::ident::surface(&window)
+                {
+                    protocols::window::ident::allow_fullscreen_cover(
+                        &surface,
+                        origin == ActivationOrigin::Operator,
+                    );
+                }
+                focus_keyboard(lp, id);
+            }
             // Stacking: the draw order (hit-testing follows it) and the Space.
             Effect::Raise(id) => {
                 raise_now(lp, id);
@@ -1564,8 +1826,8 @@ pub fn execute(lp: &mut Loop, effects: Vec<Effect>) {
             Effect::Restore(id) => {
                 lp.inner.comp.note_minimized(id, false);
                 crate::x11::sync_window(lp, id);
-                bring_into_view(lp, id);
-                activate(lp, id);
+                bring_into_view(lp, id, origin);
+                activate_from(lp, id, origin);
                 moved = true;
             }
             // Shown again where it is. The focus is left exactly as it is,
@@ -1593,9 +1855,16 @@ pub fn execute(lp: &mut Loop, effects: Vec<Effect>) {
                     // back at once, and a queued request read as refused.
                     WindowState::Fullscreen => {
                         if let Some(window) = window_of(lp, id) {
+                            // Fullscreen changes geometry, not focus authority.
+                            // Only an explicit operator command may grant it here.
+                            if origin == ActivationOrigin::Operator
+                                && let Some(surface) = protocols::window::ident::surface(&window)
+                            {
+                                protocols::window::ident::allow_fullscreen_cover(&surface, true);
+                            }
                             // Already fullscreen and asked again (an `{output}`):
                             // move it there (a re-target); `fullscreen_set` returns early.
-                            if enabled && protocols::window::ident::states(&window).fullscreen {
+                            if enabled && window.is_fullscreen() {
                                 world::comp::fullscreen::retarget(lp, &window);
                             } else {
                                 world::window::interface::draw::fullscreen::fullscreen_set(
@@ -1664,18 +1933,15 @@ pub fn execute(lp: &mut Loop, effects: Vec<Effect>) {
         // projects its reply, including windows hidden on the destination.
         refresh_usable(lp);
     }
+    for (id, cause) in dirty {
+        lp.inner.comp.causes.note_window(id.0, cause);
+    }
 }
 
 /// The engine `Window` behind a registry record, wherever it lives.
 pub(crate) fn window_of(lp: &Loop, id: SurfaceId) -> Option<Window> {
     let handle = lp.inner.comp.registry.get(id)?.handle().clone();
-    lp.inner.all_world_spaces().into_iter().find_map(|space| {
-        let window = space
-            .state
-            .elements()
-            .find(|window| SurfaceHandle::of_window(window).as_ref() == Some(&handle))?;
-        world::comp::window_is_live(&lp.inner.comp, &space.state, window).then(|| window.clone())
-    })
+    world::comp::window_for_handle(&lp.inner.comp, lp.inner.all_world_spaces(), &handle)
 }
 
 /// Raise `id` now: the draw order (hit-testing follows it), the Space, and
@@ -1702,22 +1968,32 @@ fn raise_now(lp: &mut Loop, id: SurfaceId) {
 /// `comp_control_smoke`'s occluded refusal) must already see the new
 /// order. Idempotent with the engine's later activation.
 fn activate(lp: &mut Loop, id: SurfaceId) {
+    activate_from(lp, id, ActivationOrigin::Operator);
+}
+
+fn activate_from(lp: &mut Loop, id: SurfaceId, origin: ActivationOrigin) {
     raise_now(lp, id);
     if let Some(window) = window_of(lp, id) {
-        lp.inner
-            .request_activation(window, ActivationOrigin::Foreign);
+        if let Some(surface) = protocols::window::ident::surface(&window) {
+            protocols::window::ident::allow_fullscreen_cover(
+                &surface,
+                origin == ActivationOrigin::Operator,
+            );
+        }
+        lp.inner.request_activation(window, origin);
     }
 }
 
 /// A restored window on another workspace is brought on screen by switching
 /// to it.
-fn bring_into_view(lp: &mut Loop, id: SurfaceId) {
+fn bring_into_view(lp: &mut Loop, id: SurfaceId, origin: ActivationOrigin) {
     let locked = world::comp::session_lock::active(lp);
     let latched = world::comp::latch::active(lp);
     let comp = &mut lp.inner.comp;
     let default_output = comp.default_output.clone();
     let allowed = comp.registry.get(id).and_then(|record| {
         policy::workspaces::switch_allowed_for(
+            &comp.registry,
             record,
             SwitchGates {
                 session_lock: locked,
@@ -1730,7 +2006,7 @@ fn bring_into_view(lp: &mut Loop, id: SurfaceId) {
         comp.workspaces
             .ensure_shown(&comp.registry, default_output.as_ref(), id, allowed)
     {
-        execute(lp, effects);
+        execute_from(lp, effects, origin);
     }
 }
 
@@ -1771,9 +2047,51 @@ pub fn apply_client_requests(lp: &mut Loop) {
             .get(id)
             .map(|record| (record.id().0, record.generation()))
         else {
+            if matches!(request, WindowRequest::TokenActivation { .. }) {
+                protocols::xdg::activation::request::refused("gone");
+            } else if matches!(request, WindowRequest::Menu(_)) {
+                eprintln!("INFO xdg window menu refused: window {} is gone", id.0);
+            }
             continue;
         };
         match request {
+            WindowRequest::TokenActivation {
+                refusal,
+                created,
+                spent,
+                creator_focused,
+            } => {
+                let facts = window_facts(lp, id);
+                let scene = policy::window::SceneFacts {
+                    session_lock: world::comp::session_lock::active(lp),
+                    exclusive_layer: world::comp::latch::active(lp),
+                };
+                let comp = &mut lp.inner.comp;
+                let default_output = comp.default_output.clone();
+                match policy::window::activation(
+                    &mut comp.registry,
+                    &mut comp.workspaces,
+                    default_output.as_ref(),
+                    scene,
+                    &facts,
+                    window_id,
+                    generation,
+                    refusal,
+                    created.elapsed(),
+                    spent,
+                    creator_focused,
+                ) {
+                    Ok(decision) => {
+                        if let Some(reason) = decision.reason {
+                            protocols::xdg::activation::request::refused(reason);
+                        }
+                        execute_from(lp, decision.effects, ActivationOrigin::Token);
+                    }
+                    Err(reason) => {
+                        protocols::xdg::activation::request::refused(&format!("{reason:?}"))
+                    }
+                }
+            }
             WindowRequest::Maximize(enabled) => {
                 if window_state(
                     lp,
@@ -1791,6 +2109,24 @@ pub fn apply_client_requests(lp: &mut Loop) {
             }
             WindowRequest::Minimize => {
                 let _ = minimized(lp, window_id, generation, true);
+            }
+            WindowRequest::Menu(location) => {
+                let reply = window(
+                    lp,
+                    &WindowOp::Menu {
+                        id: window_id,
+                        generation,
+                        location: Some((location.x, location.y)),
+                    },
+                );
+                if let Some(reply) = reply {
+                    let (rc, body) = reply.into_wire();
+                    if rc != 0 {
+                        eprintln!("INFO xdg window menu refused: id={window_id} rc={rc} {body}");
+                    }
+                } else {
+                    eprintln!("INFO xdg window menu received no policy reply: id={window_id}");
+                }
             }
             // The chrome's close button: the polite close (xdg `close` /
             // `WM_DELETE_WINDOW`), through the same policy as `comp.window.close`.
@@ -1829,25 +2165,12 @@ pub fn apply_client_requests(lp: &mut Loop) {
             // `WM_CHANGE_STATE` NormalState: a restore (switches to the
             // window's workspace when allowed).
             WindowRequest::Unminimize => {
-                let _ = window(
-                    lp,
-                    &WindowOp::Restore {
-                        target: Some((window_id, generation)),
-                        activate: true,
-                    },
-                );
+                let _ = restore_from(lp, window_id, generation, true, ActivationOrigin::Foreign);
             }
             // `_NET_ACTIVE_WINDOW`: activate (focus with raise; rule 6
             // brings it on screen).
             WindowRequest::Activate => {
-                let _ = window(
-                    lp,
-                    &WindowOp::Focus {
-                        id: window_id,
-                        generation,
-                        raise: true,
-                    },
-                );
+                let _ = focus_from(lp, window_id, generation, true, ActivationOrigin::Foreign);
             }
             // `_NET_WM_DESKTOP`: a move without a
             // switch. All-desktops (sticky) and an index past the count are
@@ -1891,18 +2214,101 @@ pub fn apply_client_requests(lp: &mut Loop) {
 
 /// The binding chords queued since the last pass, run through the same code as the commands they
 /// mirror. A refusal is a no-op: a key press has nobody to reply to.
+fn binding_window(lp: &mut Loop, seat: surfaces::SeatKind, op: &WindowOp) -> ControlReply {
+    if seat == surfaces::SeatKind::Agent
+        && let WindowOp::Restore { target, activate } = op
+    {
+        let target = target.or_else(|| {
+            let comp = &lp.inner.comp;
+            let record = comp.registry.get(comp.lifo_restore_candidate()?)?;
+            Some((record.id().0, record.generation()))
+        });
+        let Some((id, generation)) = target else {
+            return policy::window::nothing_to_restore(&lp.inner.comp.registry);
+        };
+        let Some(surface) = window_of(lp, SurfaceId(id))
+            .and_then(|window| window.wl_surface().map(|s| s.into_owned()))
+        else {
+            return ControlReply::Busy;
+        };
+        if !crate::input::agent_seat_offered(lp, &surface) {
+            return ControlReply::refused("seat_unavailable", serde_json::json!({"seat":"agent"}));
+        }
+        let reply = restore(lp, id, generation, false);
+        if *activate && matches!(reply, ControlReply::Body(_)) {
+            let _ = binding_window(
+                lp,
+                seat,
+                &WindowOp::Focus {
+                    id,
+                    generation,
+                    raise: true,
+                },
+            );
+        }
+        return reply;
+    }
+    if seat == surfaces::SeatKind::Agent
+        && let WindowOp::Focus {
+            id,
+            generation,
+            raise,
+        } = op
+    {
+        let sid = match lp
+            .inner
+            .comp
+            .registry
+            .resolve_window_target(*id, Some(*generation))
+        {
+            Ok(record) => record.id(),
+            Err(error) => return ControlReply::WindowTarget { id: *id, error },
+        };
+        let Some(target) = window_of(lp, sid) else {
+            return ControlReply::Busy;
+        };
+        let Some(surface) = target.wl_surface().map(|s| s.into_owned()) else {
+            return ControlReply::Busy;
+        };
+        if !crate::input::agent_seat_offered(lp, &surface) || !lp.inner.comp.visual(sid).visible {
+            return ControlReply::refused("seat_unavailable", serde_json::json!({"seat":"agent"}));
+        }
+        let Some(keyboard) = world::comp::injection::seat(lp, seat).and_then(|s| s.get_keyboard())
+        else {
+            return ControlReply::Busy;
+        };
+        if keyboard.is_grabbed() {
+            return ControlReply::refused("keyboard_grab", serde_json::json!({"seat":"agent"}));
+        }
+        if *raise {
+            let _ = window(
+                lp,
+                &WindowOp::Raise {
+                    id: *id,
+                    generation: *generation,
+                },
+            );
+        }
+        lp.state
+            .focus_keyboard(&keyboard, Some(surface), SERIAL_COUNTER.next_serial());
+        return ControlReply::Body(serde_json::json!({"seat":"agent", "focused":true}));
+    }
+    window(lp, op).unwrap_or(ControlReply::Busy)
+}
+
 pub fn apply_bindings(lp: &mut Loop) {
     use comp_model::request::WorkspaceIndex;
     use policy::bindings::BindingAction;
-    for fire in lp.inner.comp.bindings.take_comp_fires() {
-        run_user_fire(lp, &fire);
+    for (seat, fire) in lp.inner.comp.bindings.take_seated_comp_fires() {
+        run_user_fire_on(lp, seat, &fire);
     }
-    for action in lp.inner.comp.bindings.take_pending() {
+    for (seat, action) in lp.inner.comp.bindings.take_seated_pending() {
         match action {
             BindingAction::TileFocused(direction) => {
-                if let Some((id, generation)) = focused_window(lp) {
-                    let _ = window(
+                if let Some((id, generation)) = world::comp::bindings::focused_window_on(lp, seat) {
+                    let _ = binding_window(
                         lp,
+                        seat,
                         &WindowOp::TileKey {
                             id,
                             generation,
@@ -1912,7 +2318,7 @@ pub fn apply_bindings(lp: &mut Loop) {
                 }
             }
             BindingAction::ToggleMaximizeFocused | BindingAction::MinimizeFocused => {
-                if let Some((id, generation)) = focused_window(lp) {
+                if let Some((id, generation)) = world::comp::bindings::focused_window_on(lp, seat) {
                     let op = match action {
                         BindingAction::ToggleMaximizeFocused => WindowOp::PlaceAs {
                             id,
@@ -1927,11 +2333,11 @@ pub fn apply_bindings(lp: &mut Loop) {
                         BindingAction::MinimizeFocused => WindowOp::Minimize { id, generation },
                         _ => unreachable!(),
                     };
-                    let _ = window(lp, &op);
+                    let _ = binding_window(lp, seat, &op);
                 }
             }
             BindingAction::RestoreFocused => {
-                if let Some((id, generation)) = focused_window(lp) {
+                if let Some((id, generation)) = world::comp::bindings::focused_window_on(lp, seat) {
                     let Some(target) = window_of(lp, SurfaceId(id)) else {
                         continue;
                     };
@@ -1941,10 +2347,11 @@ pub fn apply_bindings(lp: &mut Loop) {
                         generation,
                         &target,
                     ) {
-                        let _ = window(lp, &op);
+                        let _ = binding_window(lp, seat, &op);
                     }
-                    let _ = window(
+                    let _ = binding_window(
                         lp,
+                        seat,
                         &WindowOp::Focus {
                             id,
                             generation,
@@ -1954,13 +2361,14 @@ pub fn apply_bindings(lp: &mut Loop) {
                 }
             }
             BindingAction::RequestCloseFocused => {
-                if let Some((id, generation)) = focused_window(lp) {
-                    let _ = window(lp, &WindowOp::Close { id, generation });
+                if let Some((id, generation)) = world::comp::bindings::focused_window_on(lp, seat) {
+                    let _ = binding_window(lp, seat, &WindowOp::Close { id, generation });
                 }
             }
             BindingAction::RestoreMostRecentlyMinimized => {
-                let _ = window(
+                let _ = binding_window(
                     lp,
+                    seat,
                     &WindowOp::Restore {
                         target: None,
                         activate: true,
@@ -1969,8 +2377,9 @@ pub fn apply_bindings(lp: &mut Loop) {
             }
             BindingAction::WorkspaceJump(n) => {
                 let index = WorkspaceIndex::Absolute(u32::from(n));
-                let _ = window(
+                let _ = binding_window(
                     lp,
+                    seat,
                     &WindowOp::SwitchWorkspace {
                         output: None,
                         index,
@@ -1984,8 +2393,9 @@ pub fn apply_bindings(lp: &mut Loop) {
                 } else {
                     WorkspaceIndex::Next
                 };
-                let _ = window(
+                let _ = binding_window(
                     lp,
+                    seat,
                     &WindowOp::SwitchWorkspace {
                         output: None,
                         index,
@@ -1996,12 +2406,13 @@ pub fn apply_bindings(lp: &mut Loop) {
             // D18: never under an exclusive layer (the policy's gate
             // refuses the follow there); a refused move changes nothing.
             BindingAction::WorkspaceMove(n) => {
-                if let Some((id, generation)) = focused_window(lp)
+                if let Some((id, generation)) = world::comp::bindings::focused_window_on(lp, seat)
                     && !crate::input::exclusive_layer(lp)
                 {
                     let index = WorkspaceIndex::Absolute(u32::from(n));
-                    let _ = window(
+                    let _ = binding_window(
                         lp,
+                        seat,
                         &WindowOp::SendToWorkspace {
                             id,
                             generation,
@@ -2011,9 +2422,10 @@ pub fn apply_bindings(lp: &mut Loop) {
                     );
                 }
             }
-            BindingAction::CycleWindow { reverse } => cycle_window(lp, reverse),
+            BindingAction::CycleWindow { reverse } => cycle_window_on(lp, seat, reverse),
             // Run where they were decided (`world::comp::bindings::key`).
-            BindingAction::Screenshot(_)
+            BindingAction::StopAgent
+            | BindingAction::Screenshot(_)
             | BindingAction::ToggleInterception
             | BindingAction::SwitchVt(_)
             | BindingAction::ExitNestedCompositor
@@ -2028,11 +2440,11 @@ pub fn apply_bindings(lp: &mut Loop) {
 /// the Bus request. A command that replies later or reads (`window.wait`,
 /// `motion.run`, `panel.*`, the reads) has no meaning without a caller and
 /// is not run. A refusal is a no-op: a key press has nobody to reply to.
-fn run_user_fire(lp: &mut Loop, fire: &policy::user_keys::UserFire) {
+fn run_user_fire_on(lp: &mut Loop, seat: surfaces::SeatKind, fire: &policy::user_keys::UserFire) {
     use comp_model::request::{Request, classify};
     match classify(fire.command, &fire.body, false) {
         Ok(Request::Window(op)) => {
-            let _ = window(lp, &op);
+            let _ = binding_window(lp, seat, &op);
         }
         Ok(Request::Set {
             path,
@@ -2042,7 +2454,19 @@ fn run_user_fire(lp: &mut Loop, fire: &policy::user_keys::UserFire) {
             let _ = set(lp, &path, &value, generation);
         }
         Ok(Request::Input(op)) => {
-            let _ = crate::input::input(lp, &op);
+            // A keymap may name a seat for a Bus call; a binding always keeps
+            // the seat that pressed it, including an agent binding.
+            let op = match op {
+                comp_model::request::InputOp::OnSeat { op, .. } => *op,
+                op => op,
+            };
+            let _ = crate::input::input(
+                lp,
+                &comp_model::request::InputOp::OnSeat {
+                    seat,
+                    op: Box::new(op),
+                },
+            );
         }
         Ok(_) => model::warn!(
             "user key: {} is not a one-shot comp command; not run",
@@ -2052,16 +2476,10 @@ fn run_user_fire(lp: &mut Loop, fire: &policy::user_keys::UserFire) {
     }
 }
 
-/// The window holding the human keyboard (its root, for a popup), as
-/// `{id, generation}`.
-fn focused_window(lp: &Loop) -> Option<(u64, u64)> {
-    world::comp::bindings::focused_window(lp)
-}
-
 /// The mapped, unminimised managed windows on the
 /// current workspace in creation order; the one after (or before) the
 /// focused one is focused and raised. Nothing under an exclusive layer.
-fn cycle_window(lp: &mut Loop, reverse: bool) {
+fn cycle_window_on(lp: &mut Loop, seat: surfaces::SeatKind, reverse: bool) {
     if crate::input::exclusive_layer(lp) {
         return;
     }
@@ -2074,7 +2492,7 @@ fn cycle_window(lp: &mut Loop, reverse: bool) {
             record.mapped()
                 && !record.minimized()
                 && record.role().managed_toplevel()
-                && record.workspace() == Some(current)
+                && policy::workspaces::on_workspace(&comp.registry, record, current)
         })
         .map(|record| (record.id().0, record.generation()))
         .collect();
@@ -2082,7 +2500,7 @@ fn cycle_window(lp: &mut Loop, reverse: bool) {
     if candidates.is_empty() {
         return;
     }
-    let focused = focused_window(lp);
+    let focused = world::comp::bindings::focused_window_on(lp, seat);
     let position = candidates
         .iter()
         .position(|candidate| Some(*candidate) == focused);
@@ -2094,7 +2512,15 @@ fn cycle_window(lp: &mut Loop, reverse: bool) {
         (None, false) => 0,
     };
     let (id, generation) = candidates[index];
-    let _ = focus(lp, id, generation, true);
+    let _ = binding_window(
+        lp,
+        seat,
+        &WindowOp::Focus {
+            id,
+            generation,
+            raise: true,
+        },
+    );
 }
 
 /// What a force-close kill took: the client's pid (when known) and the ids
@@ -2200,6 +2626,10 @@ fn kill_wayland_client(lp: &Loop, window: &Window) -> Result<Killed, &'static st
 /// (or `prefer` names a shown one), focus `prefer`, else the topmost shown
 /// managed window on the current workspace, else nothing.
 fn settle(lp: &mut Loop, prefer: Option<SurfaceId>) {
+    settle_with_origin(lp, prefer, ActivationOrigin::Operator);
+}
+
+fn settle_with_origin(lp: &mut Loop, prefer: Option<SurfaceId>, origin: ActivationOrigin) {
     let comp = &lp.inner.comp;
     let shown = |id: SurfaceId| {
         comp.registry
@@ -2220,11 +2650,12 @@ fn settle(lp: &mut Loop, prefer: Option<SurfaceId>) {
             .find(|id| shown(*id))
     });
     match target {
-        Some(id) => activate(lp, id),
+        Some(id) => activate_from(lp, id, origin),
         None => {
             lp.inner.set_activated_exclusive(None);
             if let Some(keyboard) = lp.state.seat.seat.get_keyboard() {
-                keyboard.set_focus(&mut lp.state, None, SERIAL_COUNTER.next_serial());
+                lp.state
+                    .focus_keyboard(&keyboard, None, SERIAL_COUNTER.next_serial());
             }
         }
     }

@@ -1,0 +1,55 @@
+-- The headless input tests: which must run, and whether a run proves them.
+-- An exit code of 0 proves nothing here. `owner_process`, a private re-exec
+-- entry, ends the whole harness with 0, so a run can stop half-way and look
+-- green. The run must pass as many tests as the listing names.
+
+$owner = "bus::owned_bus::owner_process"
+-- Full test names. A real test that must sit out goes here too, with `until`,
+-- a date like "2027-01-31": from that day on it runs again.
+$skip = [{name: $owner, reason: "not a test: other tests start it as a child"}]
+
+fn today()
+  return date_format(time(), "%Y-%m-%d", {utc: true})
+end
+
+fn real_date($text)
+  if $text == nil or not re_match($text, "^[0-9]{4}-[0-9]{2}-[0-9]{2}$") then return false end
+  try
+    date_parse($text .. "T00:00:00Z")
+  catch $message
+    return false
+  end
+  return true
+end
+
+fn selection($today, $entries = $skip)
+  -- --exact makes --skip match the whole name, so no other test sits out.
+  $argv = ["--ignored", "--exact"]
+  for $e in $entries
+    -- No date, or one that cannot be read, would sit a test out for ever.
+    if $e.name != $owner and not real_date($e.until) then
+      raise("HEADLESS_INPUT_SKIP", $e.name .. " needs `until`, a date like 2027-01-31")
+    end
+    if $e.name == $owner or $today < $e.until then $argv = concat($argv, ["--skip", $e.name]) end
+  end
+  return $argv
+end
+
+fn complete($r)
+  return $r.ok and not ($r.timed_out ?? false) and not ($r.stdout_truncated ?? false)
+end
+
+-- How many tests the listing names; 0 when it cannot be trusted.
+fn listed($r)
+  if not complete($r) then return 0 end
+  return len(filter(lines($r.stdout), fn($l) = ends_with($l, ": test")))
+end
+
+-- True when exactly $count tests passed and none failed.
+fn proven($r, $count)
+  if $count == 0 or not complete($r) then return false end
+  $results = filter(lines($r.stdout), fn($l) = starts_with($l, "test result: "))
+  return len($results) == 1 and starts_with($results[0], "test result: ok. " .. to_string($count) .. " passed; 0 failed; 0 ignored;")
+end
+
+{today: today, selection: selection, listed: listed, proven: proven}

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use std::env;
 use std::io::{Read, Write};
 use std::net::ToSocketAddrs;
@@ -43,6 +43,15 @@ pub fn meta_missed() -> bool {
 
 fn mark_missed() {
     META_MISSED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Exit code of the script file `dispatch` just ran. A script is a command
+/// like any other, so the REPL puts its code in `$status`.
+static SCRIPT_STATUS: std::sync::Mutex<Option<i32>> = std::sync::Mutex::new(None);
+
+/// The last script's exit code, once; `None` if the command ran no script.
+pub fn take_script_status() -> Option<i32> {
+    SCRIPT_STATUS.lock().ok().and_then(|mut code| code.take())
 }
 
 // Mix language keywords — the complete reserved-word set, read from the
@@ -99,7 +108,7 @@ const EXTRA_STATEMENTS: &[ExtraStatement] = &[
     ExtraStatement {
         name: "emit",
         category: "bus",
-        description: "Fire-and-forget Bus message (no reply is waited for): emit PORT COMMAND [ARGS...]",
+        description: "One-way Bus event: emit PORT COMMAND [ARGS...]",
         capability: "bus",
         contract: mix::contract!((target: string, command_name: string, args: ...any) -> nil),
     },
@@ -376,6 +385,23 @@ fn push_category(out: &mut String, cat: &str) {
     }
 }
 
+fn builtins_brief_string(category: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    for row in all_builtin_rows().filter(|row| row.category == category) {
+        let mut words = row
+            .description
+            .split_once(". ")
+            .map_or(row.description, |(first, _)| first)
+            .split_whitespace();
+        let summary = words.by_ref().take(8).collect::<Vec<_>>().join(" ");
+        let ellipsis = if words.next().is_some() { "…" } else { "" };
+        let _ = writeln!(out, "{} — {summary}{ellipsis}", row.signature());
+    }
+    out
+}
+
 /// The human/agent-readable listing. `None` = every category in order (the
 /// full remit, the default `mix builtins`); `Some(cat)` = one category.
 fn builtins_report_string(filter: Option<&str>) -> String {
@@ -456,7 +482,7 @@ Run `mix builtins` for the full remit of all {count} built-in functions
 - `mix builtins`        every builtin — name, signature, capability, description
 - `mix what <name>`     one-line lookup for any builtin or keyword
 - `mix man <topic>`     full manual page (built into this binary)
-- Manual online: https://mixos.dev/mix/
+- Manual online: https://mixviu.ai/mix/
 ",
         version = version,
         count = builtin_count(),
@@ -589,23 +615,18 @@ pub fn version_line(version: &str) -> String {
 /// The version line plus this build's provenance:
 /// `mix 0.89.0 (a1b2c3d4e5f6, built 2026-09-25T00:00:00Z)`, the sha suffixed
 /// `-dirty` when the tree was modified at compile time — the same shape as
-/// every other mixos binary (`buildinfo::BuildInfo::line`), except
+/// every other mix binary (`buildinfo::BuildInfo::line`), except
 /// that it names the binary `mix` rather than the crate.
 ///
 /// A semver alone is too weak a "what build is this?" signal — a forgotten
 /// bump hides a real change (the 2026-06-01 stale-binary incident, which is
-/// why `mixos-lib-buildinfo` exists). `--version` is the one place every
+/// why `mix-lib-buildinfo` exists). `--version` is the one place every
 /// operator and deploy gate looks, so it carries the hash.
 ///
 /// `build_info!()` must expand in THIS crate so the sha is mix-shell's own
 /// HEAD, captured by its `build.rs`.
 pub fn version_line_build(version: &str) -> String {
-    let bi = buildinfo::build_info!();
-    let dirty = if bi.git_dirty { "-dirty" } else { "" };
-    format!(
-        "mix {version} ({}{dirty}, built {})",
-        bi.git_sha, bi.build_time
-    )
+    buildinfo::build_info!().line_for("mix", version)
 }
 
 /// Answer a version query, or `None` when argv is not one.
@@ -629,21 +650,19 @@ pub fn version_request(args: &[String], version: &str) -> Option<String> {
     // git_sha_full — the short sha can never satisfy an equality check.
     if args.get(2).map(String::as_str) == Some("--json") {
         let bi = buildinfo::build_info!();
-        return Some(
-            serde_json::json!({
-                // The binary's name, matching the text line's first field
-                // (the substrate-wide shape names the component; mix is the
-                // one binary that answers with its binary name, not its
-                // crate name `mix-shell`).
-                "component": "mix",
-                "version": version,
-                "git_sha": bi.git_sha,
-                "git_sha_full": bi.git_sha_full,
-                "git_dirty": bi.git_dirty,
-                "build_time": bi.build_time,
-            })
-            .to_string(),
-        );
+        let mut json = serde_json::json!({
+            // Use the binary's name, matching the text line.
+            "component": "mix",
+            "version": version,
+            "git_sha": bi.git_sha,
+            "git_sha_full": bi.git_sha_full,
+            "git_dirty": bi.git_dirty,
+            "build_time": bi.build_time,
+        });
+        if let Some(release) = bi.release {
+            json["release"] = release.into();
+        }
+        return Some(json.to_string());
     }
     Some(version_line_build(version))
 }
@@ -960,12 +979,7 @@ pub fn dispatch(args: &[&str], eval: &Evaluator, version: &str) -> Option<String
         // Session context and AI integration
         "context" | "snapshot" => cmd_context(eval),
         "ask" => {
-            if args.len() < 2 {
-                eprintln!("mix ask: requires a question");
-            } else {
-                let question = args[1..].join(" ");
-                cmd_ask(&question, eval);
-            }
+            cmd_ask(&args[1..], eval);
         }
         "chat" => cmd_chat(eval),
 
@@ -1017,6 +1031,12 @@ pub fn dispatch(args: &[&str], eval: &Evaluator, version: &str) -> Option<String
                 .arg(filename)
                 .args(&args[1..])
                 .status();
+            let code = status
+                .as_ref()
+                .map_or(127, |status| crate::exec::exit_code(*status));
+            if let Ok(mut last) = SCRIPT_STATUS.lock() {
+                *last = Some(code);
+            }
             match status {
                 Ok(status) if !status.success() => {
                     eprintln!("mix: script '{}' exited with {}", filename, status);
@@ -1337,7 +1357,7 @@ fn cmd_vars(eval: &Evaluator) {
     let mut names = eval.scope().variable_names();
     names.sort();
     for name in &names {
-        if let Some(val) = eval.scope().get(name) {
+        if let Some(val) = eval.scope().get_value(name) {
             let display = val.to_mix_string();
             if display.len() > 60 {
                 println!("${} = {}...", name, &display[..60]);
@@ -1408,7 +1428,7 @@ fn cmd_type(name: &str, eval: &Evaluator) {
     }
 
     // Variable
-    if eval.scope().get(name).is_some() {
+    if eval.scope().get_value(name).is_some() {
         println!("{} is a variable", name);
         return;
     }
@@ -1881,7 +1901,8 @@ fn cmd_help_overview() {
     println!("  mix dogfood      Agent writes mix scripts, reports awkward patterns");
     println!("  mix fuzz         Agent generates random Mix code, finds crashes");
     println!("  mix teach        Agent creates tutorial from recent features");
-    println!("  mix ask QUESTION One-shot Claude query with session context");
+    println!("  mix ask [-c|--continue] QUESTION  Claude query with session context");
+    println!("                   -c, --continue: continue last conversation in this directory");
     println!("  mix chat         Interactive Claude with Mix-aware system prompt");
     println!();
     println!("Session and integration:");
@@ -1894,7 +1915,7 @@ fn cmd_help_overview() {
     println!("  mix logs SVC [-f]   Show service logs (journalctl, -f to follow)");
     println!();
     println!("Claude Bus port:");
-    println!("  mix claude-start    Start mixos-claude daemon (claude.sock)");
+    println!("  mix claude-start    Start mix-claude daemon (claude.sock)");
     println!("  mix claude-stop     Stop the Claude Bus port");
     println!("  mix claude-status   Check Claude port status");
 }
@@ -1902,13 +1923,7 @@ fn cmd_help_overview() {
 /// Check for Claude Code CLI and run an AI-powered command.
 fn cmd_ai(label: &str, prompt: &str) {
     // Check if claude CLI is available on PATH
-    let has_claude = std::process::Command::new("which")
-        .arg("claude")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+    let has_claude = executable_on_path("claude");
 
     if !has_claude {
         eprintln!("mix {}: requires Claude Code CLI", label);
@@ -2082,15 +2097,51 @@ fn build_context_summary(eval: &Evaluator) -> String {
     summary
 }
 
-/// `mix ask QUESTION`: one-shot Claude query with session context
-fn cmd_ask(question: &str, eval: &Evaluator) {
-    let has_claude = std::process::Command::new("which")
-        .arg("claude")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+/// Use the same regular-file and kernel execute-permission lookup as `which()`.
+fn executable_on_path(name: &str) -> bool {
+    matches!(
+        mix::builtins::call_builtin("which", vec![Value::String(name.to_string())]),
+        Ok(Some(Value::String(_)))
+    )
+}
+
+const ASSISTANT_PROMPT: &str = "You are a Mix shell assistant. Mix has structured values (maps and lists), \
+     copied on assignment, $-sigil variables, if … then … end blocks, and blocks \
+     closed by end. Use Bus IPC and run_argv for external programs. Check \
+     mix man overview, mix man syntax and mix builtins <name>; do not assume \
+     Bash or Python syntax.";
+
+/// Build without spawning so continuation and question handling can be tested.
+fn ask_command(args: &[&str], context: &str) -> Option<std::process::Command> {
+    let continue_last = args
+        .first()
+        .is_some_and(|a| *a == "-c" || *a == "--continue");
+    let words = if continue_last { &args[1..] } else { args };
+    if words.is_empty() {
+        return None;
+    }
+    let prompt = format!(
+        "{} Session context: {}. \n\nQuestion: {}",
+        ASSISTANT_PROMPT,
+        context,
+        words.join(" ")
+    );
+    let mut command = std::process::Command::new("claude");
+    if continue_last {
+        command.arg("--continue");
+    }
+    command.args(["-p", &prompt]);
+    Some(command)
+}
+
+/// `mix ask [-c|--continue] QUESTION`: Claude query with session context.
+fn cmd_ask(args: &[&str], eval: &Evaluator) {
+    let Some(mut command) = ask_command(args, &build_context_summary(eval)) else {
+        eprintln!("mix ask: requires a question");
+        eprintln!("Usage: mix ask [-c|--continue] QUESTION");
+        return;
+    };
+    let has_claude = executable_on_path("claude");
 
     if !has_claude {
         eprintln!("mix ask: requires Claude Code CLI");
@@ -2098,16 +2149,7 @@ fn cmd_ask(question: &str, eval: &Evaluator) {
         return;
     }
 
-    let context = build_context_summary(eval);
-    let prompt = format!(
-        "You are a Mix shell assistant. Mix is an ARexx-inspired scripting language \
-         with Bus IPC (send/address/emit), PARSE, everything-is-a-string semantics. \
-         Session context: {}. \n\nQuestion: {}",
-        context, question
-    );
-
-    let status = std::process::Command::new("claude")
-        .args(["-p", &prompt])
+    let status = command
         .stdin(std::process::Stdio::inherit())
         .stdout(std::process::Stdio::inherit())
         .stderr(std::process::Stdio::inherit())
@@ -2122,13 +2164,7 @@ fn cmd_ask(question: &str, eval: &Evaluator) {
 
 /// `mix chat`: start interactive Claude with Mix-aware system prompt
 fn cmd_chat(eval: &Evaluator) {
-    let has_claude = std::process::Command::new("which")
-        .arg("claude")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+    let has_claude = executable_on_path("claude");
 
     if !has_claude {
         eprintln!("mix chat: requires Claude Code CLI");
@@ -2138,13 +2174,8 @@ fn cmd_chat(eval: &Evaluator) {
 
     let context = build_context_summary(eval);
     let system_prompt = format!(
-        "You are a Mix shell assistant embedded in an interactive Mix REPL session. \
-         Mix is a pure-Rust ARexx-inspired scripting language for the MixViu sovereign stack. \
-         Key features: everything-is-a-string, PARSE instruction, Bus IPC (send/address/emit), \
-         function scope isolation, $sigil variables, keyword-driven syntax (no braces). \
-         Session: {}. \
-         Help the user with Mix scripting, debugging, and MixViu operations.",
-        context
+        "{} Session: {}. Help with Mix scripting, debugging and MixViu operations.",
+        ASSISTANT_PROMPT, context
     );
 
     let status = std::process::Command::new("claude")
@@ -2298,24 +2329,18 @@ fn cmd_claude_port(action: &str) {
                 return;
             }
 
-            // Find mixos-claude binary
+            // Find mix-claude binary
             let candidates = [
-                format!("{}/target/release/mixos-claude", mix_src_str()),
-                format!("{}/target/debug/mixos-claude", mix_src_str()),
-                "mixos-claude".to_string(),
+                format!("{}/target/release/mix-claude", mix_src_str()),
+                format!("{}/target/debug/mix-claude", mix_src_str()),
+                "mix-claude".to_string(),
             ];
 
             let binary = candidates.iter().find(|p| {
                 if p.contains('/') {
                     std::path::Path::new(p).is_file()
                 } else {
-                    std::process::Command::new("which")
-                        .arg(p)
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .status()
-                        .map(|s| s.success())
-                        .unwrap_or(false)
+                    executable_on_path(p)
                 }
             });
 
@@ -2327,13 +2352,13 @@ fn cmd_claude_port(action: &str) {
                         .spawn()
                     {
                         Ok(child) => println!("Claude port started (pid {})", child.id()),
-                        Err(e) => eprintln!("Failed to start mixos-claude: {}", e),
+                        Err(e) => eprintln!("Failed to start mix-claude: {}", e),
                     }
                 }
                 None => {
-                    eprintln!("mixos-claude binary not found");
+                    eprintln!("mix-claude binary not found");
                     eprintln!(
-                        "Build it: cd {} && cargo build -p mixos-claude --release",
+                        "Build it: cd {} && cargo build -p mix-claude --release",
                         mix_src_str()
                     );
                 }
@@ -2594,7 +2619,7 @@ fn cmd_ping(service: &str) {
     }
 }
 
-const DEFAULT_MAN_URL: &str = "https://mixos.dev/mix";
+const DEFAULT_MAN_URL: &str = "https://mixviu.ai/mix";
 const MAN_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const MAN_CLOCK_SKEW_ALLOWANCE: Duration = Duration::from_secs(60);
 const MAN_CONNECT_TIMEOUT: Duration = Duration::from_millis(750);
@@ -2653,7 +2678,7 @@ fn man_page_url(base_url: &str, filename: &str) -> String {
 }
 
 /// The manual's source of truth lives in the checkout at
-/// `$MIX_ROOT/docs/mix` (also what mixos.dev/mix/ serves). With a known
+/// `$MIX_ROOT/docs/mix` (also what mixviu.ai/mix/ serves). With a known
 /// root that is the only candidate; without one, the documented default
 /// clone location is tried.
 fn man_dir_candidates(home: Option<&Path>, root: Option<&Path>) -> Vec<PathBuf> {
@@ -2682,7 +2707,7 @@ fn resolve_man_dir() -> PathBuf {
         .unwrap_or_else(|| {
             dirs.into_iter()
                 .next()
-                .unwrap_or_else(|| PathBuf::from(".mixos/mix"))
+                .unwrap_or_else(|| PathBuf::from(".mix/mix"))
         })
 }
 
@@ -2884,9 +2909,9 @@ fn print_man_not_found(topic: Option<&str>, base_url: &str) {
     topics.dedup();
     if topics.is_empty() {
         eprintln!("Browse the manual at {base_url}/");
-        eprintln!("Local fallback looked in $MIX_ROOT/docs/mix (default root ~/Projects/mixos).");
+        eprintln!("Local fallback looked in $MIX_ROOT/docs/mix (default root ~/Projects/mix).");
         eprintln!(
-            "Use MIX_MAN_SOURCE=local, or clone: git clone https://github.com/markc/mixos ~/Projects/mixos"
+            "Use MIX_MAN_SOURCE=local, or clone: git clone https://github.com/mixviu/mixviu ~/Projects/mixviu"
         );
     } else {
         eprintln!("Available topics: {}", topics.join(", "));
@@ -3000,8 +3025,19 @@ fn cmd_keywords() {
 /// remit for capability discovery. No argument = every builtin (the default
 /// an agent should reach for — no category steering required); `--json` = the
 /// machine-readable table; `--names` = the bare name list; a `<name>` = a
-/// detail block; a `<category>` = that group. Also reached via `mix --builtins`.
+/// detail block; a `<category>` = that group, with `--brief` for one line
+/// per entry. Also reached via `mix --builtins`.
 pub fn cmd_builtins(args: &[&str], version: &str) {
+    if let [category, "--brief"] = args {
+        if builtin_categories().contains(category) {
+            print!("{}", builtins_brief_string(category));
+        } else {
+            eprintln!("mix builtins: unknown category '{category}'");
+            mark_missed();
+            eprintln!("Categories: {}", builtin_categories().join(", "));
+        }
+        return;
+    }
     // At most one argument: a flag, a name, or a category. Reject trailing
     // junk (`mix builtins --json oops`) rather than silently ignoring it.
     if args.len() > 1 {
@@ -3386,6 +3422,64 @@ fn which_command(name: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+mod ai_tests {
+    use super::*;
+
+    #[test]
+    fn probe_uses_path_without_external_which() {
+        // Re-exec only this test with an isolated PATH; never mutate the test
+        // runner's environment while other tests may be using it.
+        let path = env::var_os("PATH").unwrap_or_default();
+        if Path::new(&path).join(".mix-ask-probe").is_file() {
+            assert!(executable_on_path("claude"));
+            assert!(!executable_on_path("which"));
+            assert!(!executable_on_path("not-installed"));
+            assert!(!executable_on_path("not-executable"));
+            std::fs::remove_file(Path::new(&path).join("claude")).unwrap();
+            assert!(!executable_on_path("claude"));
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".mix-ask-probe"), "").unwrap();
+        let claude = dir.path().join("claude");
+        std::fs::write(&claude, "").unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.path().join("not-executable"), "").unwrap();
+        let output = std::process::Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "meta::ai_tests::probe_uses_path_without_external_which",
+            ])
+            .env("PATH", dir.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    #[test]
+    fn ask_continue_argv_without_spawning_claude() {
+        for flag in ["-c", "--continue"] {
+            let args = [flag, "what", "next?"];
+            let command = ask_command(&args, "test session").unwrap();
+            assert_eq!(command.get_program(), "claude");
+            let prompt = format!(
+                "{} Session context: test session. \n\nQuestion: what next?",
+                ASSISTANT_PROMPT
+            );
+            assert_eq!(
+                command.get_args().collect::<Vec<_>>(),
+                ["--continue", "-p", &prompt]
+            );
+            assert!(ask_command(&[flag], "").is_none());
+        }
+        let command = ask_command(&["question"], "").unwrap();
+        assert_eq!(command.get_args().next().unwrap(), "-p");
+        assert!(ask_command(&[], "").is_none());
+    }
+}
+
+#[cfg(test)]
 mod man_resolver_tests {
     use super::*;
 
@@ -3433,7 +3527,7 @@ mod man_resolver_tests {
         // no root: the documented default clone location
         assert_eq!(
             man_dir_candidates(Some(Path::new("/home/tester")), None),
-            vec![PathBuf::from("/home/tester/Projects/mixos/docs/mix")]
+            vec![PathBuf::from("/home/tester/Projects/mix/docs/mix")]
         );
         assert!(man_dir_candidates(None, None).is_empty());
     }
@@ -3712,7 +3806,7 @@ mod builtins_introspection_tests {
         let h = help_overview_string("9.9.9");
         assert!(h.contains("mix builtins"), "must signpost `mix builtins`");
         assert!(h.contains("9.9.9"), "must show the version");
-        assert!(h.contains("mixos.dev/mix"), "must link the manual");
+        assert!(h.contains("mixviu.ai/mix"), "must link the manual");
         // The builtin *function* list is delegated to `mix builtins`, not
         // inlined here: a representative one-line description must be absent.
         assert!(
@@ -3771,10 +3865,14 @@ mod version_line_tests {
     #[test]
     fn version_request_reports_version_and_build_hash() {
         let out = version_request(&argv(&["--version"]), "9.9.9").expect("a version request");
-        assert!(out.starts_with("mix 9.9.9 ("), "got {out:?}");
+        let prefix = match buildinfo::build_info!().release {
+            Some(release) => format!("mix {release} (9.9.9, "),
+            None => "mix 9.9.9 (".to_owned(),
+        };
         assert!(out.ends_with(')'), "got {out:?}");
         let (sha, built) = out
-            .trim_start_matches("mix 9.9.9 (")
+            .strip_prefix(&prefix)
+            .unwrap_or_else(|| panic!("no {prefix:?} in {out:?}"))
             .trim_end_matches(')')
             .split_once(", built ")
             .unwrap_or_else(|| panic!("no `, built <time>` in {out:?}"));

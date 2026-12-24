@@ -1,7 +1,7 @@
 ---
 title: mix-mcp — changelog
 description: Release notes of the mix-mcp component, mirrored from services/mix-mcp/CHANGELOG.md.
-generated: by docs/_build/gen-site.mix from services/mix-mcp/CHANGELOG.md; do not edit
+generated: by tools/changelog_mirror.mix from services/mix-mcp/CHANGELOG.md; do not edit
 ---
 
 # Changelog
@@ -10,6 +10,10 @@ generated: by docs/_build/gen-site.mix from services/mix-mcp/CHANGELOG.md; do no
 
 ## Unreleased
 
+- Introduce Mix in the server instructions and add `mix_manual` for
+  embedded manual pages and topic discovery without a broker.
+- Include `mix lint` diagnostics alongside script errors from
+  `mix_execute` and lint warnings alongside successful output.
 - Retire the knowledge skills protocol, six skills tools and `knowledge_brief`,
   including LLM refinement and writes to `CLAUDE.md`. Context search no longer
   queries skills; the digest reports index statistics and staleness samples.

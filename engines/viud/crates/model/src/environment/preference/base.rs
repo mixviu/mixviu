@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Live user **preferences** — the inline-reloaded counterpart to the read-once
 //! `environment.config` (settings.json). Stored in
 //! `~/.config/mix/viud/preferences.json` (same dir). Loaded fresh ([`load`])
@@ -62,16 +62,15 @@ pub fn decorations_ssd() -> bool {
     DECORATIONS_SSD.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Default for `fractional_invisible`: `"full"` — invisible windows are frozen
-/// and published scale 1 (with the grace band pre-publishing real scales near
-/// pane edges), so both fresh installs and older `preferences.json` files get
-/// the resource-saving behavior unless explicitly set back to "optimized"/"off".
 /// Default for `input_edge_pan_continuous`: on. An older `preferences.json` gets
 /// the RTS-style behaviour, which is what the edge pan is expected to feel like.
 fn default_edge_pan_continuous() -> bool {
     true
 }
 
+/// Default `"full"`: spatially off-pane windows publish scale 1, with real
+/// scales inside the grace band. Workspace-hidden and minimised windows keep
+/// their pane's scale so an instant reveal uses the retained high-resolution buffer.
 fn default_fractional_invisible() -> String {
     "full".to_string()
 }
@@ -244,7 +243,7 @@ pub struct Preference {
     /// handlers; applies to decorations negotiated after the change.
     #[serde(default = "default_decorations_ssd")]
     pub decorations_ssd: bool,
-    /// The chrome style: `"mac"`, `"win11"` or `"mixos"` (decor's
+    /// The chrome style: `"mac"`, `"win11"` or `"mix"` (decor's
     /// presets: the SHAPE; every colour comes from the design tokens). An
     /// unknown name falls back to `"mac"`, the default. Read at startup.
     #[serde(default = "default_chrome_style")]
@@ -489,7 +488,7 @@ impl LayoutSwitch {
             LayoutSwitch::None => "None",
             LayoutSwitch::AltShift => "Alt + Shift",
             LayoutSwitch::CtrlShift => "Ctrl + Shift",
-            LayoutSwitch::AltSpace => "Alt + Space",
+            LayoutSwitch::AltSpace => "Alt + Space (takes Alt+Space from the window menu)",
             LayoutSwitch::CtrlSpace => "Ctrl + Space",
             LayoutSwitch::SuperSpace => "Super + Space",
             LayoutSwitch::CapsToggle => "Caps Lock",
@@ -1181,4 +1180,11 @@ pub fn resolve_touch_claim(
     } else {
         TouchClaim::Auto
     }
+}
+
+/// Read an extension field without applying preferences or mutating live state.
+pub fn read_field(name: &str) -> Option<serde_json::Value> {
+    let value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path()).ok()?).ok()?;
+    value.get(name).cloned()
 }

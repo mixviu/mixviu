@@ -41,8 +41,8 @@ fn project([x, y, z]: [f32; 3]) -> [f32; 2] {
 }
 fn animated_position(b: &Block, progress: f32) -> [f32; 3] {
     let mut p = b.position;
-    for i in 0..3 {
-        p[i] += (1. - progress) * b.motion[i];
+    for (p, motion) in p.iter_mut().zip(b.motion) {
+        *p += (1. - progress) * motion;
     }
     p
 }

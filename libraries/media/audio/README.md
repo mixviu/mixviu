@@ -16,7 +16,8 @@ Output requires an empty stream positioned at zero (also a hound requirement).
 Reads are bounded internally: `read_wav` uses `MAX_WAV_BYTES` (4 GiB + 7 bytes,
 the standard RIFF maximum); `read_wav_limited` accepts a smaller caller limit.
 At most the limit plus one overflow sentinel byte is read, and oversized input
-returns `InputTooLarge`. Two hours of stereo float32 at 48 kHz needs about
+returns `InputTooLarge`; seeked timeline sources exceeding the interleaved sample
+cap return `InputTooManySamples` with the sample limit. Two hours of stereo float32 at 48 kHz needs about
 2.76 GB, below the default. Whole-file bytes and decoded f64 samples coexist
 while decoding, so callers should use a smaller limit where possible.
 Resampling checks `MAX_RESAMPLED_FRAMES` (518,400,000 frames, three hours at

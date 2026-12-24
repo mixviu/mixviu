@@ -26,6 +26,14 @@ for $i=0 to 69 push($peers,{name:"peer-"..to_string($i)}) end
 $s=$d.received($s,{generation:1,op:"peers"},{rc:0,body:{rc:0,body:json_encode({node:"local",peers:$peers})}})
 check($s.discovery.data.truncated_peers==6 and $s.snapshot.peer_error!=nil,"peer truncation is explicit")
 $identities=[]
+-- A full list containing noded uses every slot without a false warning.
+for $names in [["svc-a","noded"],["svc-a","svc-b"]]
+  $probe=$s;$probe.discovery.remaining=2
+  $probe=$d.received($probe,{generation:1,op:"list",node:"@local",service:"noded"},{rc:0,body:{rc:0,body:json_encode(map($names,fn($name)={name:$name}))}})
+  check($probe.discovery.remaining==0 and len($probe.discovery.lists["@local"].items)==2,"use the full service budget")
+  check(($probe.discovery.nodes["@local"].node.warning!=nil)==not contains($names,"noded"),"warn only when adding self omits an identity")
+  check(any($probe.discovery.lists["@local"].items,fn($i)=$i.name=="noded"),"retain the queried service")
+end
 for $i=0 to 2999 push($identities,{name:"svc-"..to_string($i)}) end
 for $node in ["@local","peer-0","peer-1"]
   $s=$d.received($s,{generation:1,op:"list",node:$node,service:if $node=="@local" then "noded" else "noded."..$node..".bus" end},{rc:0,body:{rc:0,body:json_encode($identities)}})

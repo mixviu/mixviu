@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The mirror role's Bus half (key space v2 §5.4, ruling F1).
 //!
 //! Topics are node-local, so one authority per machine pushes each revision
@@ -515,7 +515,10 @@ mod tests {
     fn a_push_is_taken_only_when_the_authority_holds_exactly_that_record() {
         let cache = crate::mirror::Cache {
             schema: 1,
-            format: 5,
+            format: crate::store::FORMAT,
+            registry_version: settings::registry::REGISTRY_VERSION,
+            interpretation_revision: design::INTERPRETATION_REVISION,
+            effective_map: Default::default(),
             binding: Binding {
                 instance: "alpha".into(),
                 profile: "default".into(),

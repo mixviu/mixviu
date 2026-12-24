@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Shared fixtures + helpers for the `dns-core` §9 test matrix.
 //!
 //! Shared as a module via `mod common;`. Each integration test

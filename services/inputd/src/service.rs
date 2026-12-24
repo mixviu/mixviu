@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The `input.*` Bus command surface, dispatched over the shared [`Resolver`].
 //!
 //! This module needs no keyboard at all: an agent can query and rebind the
-//! keymap whether or not the evdev reader is running. Every command is
-//! reachable by node-local and mesh callers (full mesh access): the broker
-//! stamps `broker_origin` (`local` or `mesh`) from the source socket, and
-//! membership of the mesh is the whole authorization.
+//! keymap whether or not the evdev reader is running. Keymap commands and
+//! device discovery remain reachable by local and mesh callers. Key and pointer
+//! injection requires `broker_origin: local`, stamped by the broker from the source socket.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -16,6 +15,7 @@ use inputd_core::Resolver;
 use inputd_schema::{BindingRow, InputMode, KeyInjection, PhysicalStroke, commands};
 use serde_json::{Value, json};
 
+use crate::discovery::{Report, Skipped, scan};
 use crate::inject::{Injection, Injector};
 use crate::keymap_file;
 
@@ -24,6 +24,12 @@ pub fn command_manifest() -> Vec<bus::CommandDescriptor> {
     vec![
         CommandDescriptor::new("HELP", &[], "List all commands this service accepts", true),
         CommandDescriptor::new("input.query", &[], "Read the keymap and input mode", true),
+        CommandDescriptor::new(
+            commands::DEVICES,
+            &[],
+            "List grabbed and skipped input devices",
+            true,
+        ),
         CommandDescriptor::new(
             "input.bind",
             &["body"],
@@ -72,6 +78,7 @@ pub fn command_manifest() -> Vec<bus::CommandDescriptor> {
 
 /// The resolver shared between the Bus service and the (optional) evdev reader.
 pub type Shared = Arc<Mutex<Resolver>>;
+pub type SharedReport = Arc<Mutex<Option<Report>>>;
 
 /// Where the keymap lives and whether this process may write it.
 ///
@@ -79,6 +86,7 @@ pub type Shared = Arc<Mutex<Resolver>>;
 /// can still read it (and re-enable writing once the operator has fixed it) and
 /// replies can say truthfully why a rebind was not persisted.
 pub struct Store {
+    pub devices: SharedReport,
     path: Option<PathBuf>,
     /// Where THIS process moved an unusable keymap document at startup.
     recovered_from: Option<PathBuf>,
@@ -99,6 +107,7 @@ impl Store {
         persist_disabled: Option<String>,
     ) -> Self {
         Store {
+            devices: SharedReport::default(),
             path,
             recovered_from,
             persist_disabled: Mutex::new(persist_disabled),
@@ -124,16 +133,71 @@ pub fn dispatch(
 ) -> (u8, String) {
     match cmd.command.as_str() {
         commands::QUERY => query(resolver, store),
+        commands::DEVICES => devices(store),
         commands::BIND => guard_mutation(cmd, || bind(resolver, store, &cmd.body)),
         commands::UNBIND => guard_mutation(cmd, || unbind(resolver, store, &cmd.body)),
         commands::MODE => guard_mutation(cmd, || mode(resolver, &cmd.body)),
         commands::RELOAD => guard_mutation(cmd, || reload(resolver, store)),
-        commands::KEY => key(injector, &cmd.body),
+        commands::KEY => guard_injection(cmd, || key(injector, &cmd.body)),
         commands::POINTER_MOVE | commands::POINTER_BUTTON | commands::POINTER_SCROLL => {
-            pointer(injector, &cmd.command, &cmd.body)
+            guard_injection(cmd, || pointer(injector, &cmd.command, &cmd.body))
         }
         other => error(&format!("unknown input command: {other}")),
     }
+}
+
+fn guard_injection(cmd: &IncomingCommand, apply: impl FnOnce() -> (u8, String)) -> (u8, String) {
+    // noded stamps broker_origin from the source connection. Its
+    // stamp_broker_origin (services/noded/src/subscription.rs) replaces any
+    // caller-supplied value. See broker_origin_stamp_overwrites_every_client_spelling
+    // in services/noded/src/noded.rs.
+    match cmd.header("broker_origin") {
+        Some("local") => apply(),
+        _ => injection_refusal(&cmd.command),
+    }
+}
+
+/// The refusal for a mesh or unstamped injection, with a `hint` (helpful
+/// refusals): `command` is the compositor's matching `comp.input.*` command,
+/// which drives that desk instead; `reason` also names the other route, the
+/// same command sent from a Bus client on the desk itself.
+fn injection_refusal(command: &str) -> (u8, String) {
+    (
+        10,
+        json!({
+            "error": "input injection requires a local broker-stamped caller (broker_origin local)",
+            "hint": {
+                "reason": format!("key and pointer injection is local-only: the broker stamps the origin from the connection, so a mesh or unstamped caller cannot inject through inputd. Send `comp.{command}` to that desk's compositor, or send `{command}` from a Bus client on the desk itself"),
+                "command": format!("comp.{command}"),
+            },
+        })
+        .to_string(),
+    )
+}
+
+fn devices(store: &Store) -> (u8, String) {
+    if let Some(report) = store
+        .devices
+        .lock()
+        .expect("device report poisoned")
+        .as_ref()
+    {
+        return (0, json!(report).to_string());
+    }
+    let mut report = Report::default();
+    match scan() {
+        Ok(devices) => {
+            report.skipped = devices
+                .into_iter()
+                .map(|device| Skipped {
+                    device,
+                    reason: "grabbing disabled or starting".into(),
+                })
+                .collect();
+        }
+        Err(error) => report.error = Some(error.to_string()),
+    }
+    (0, json!(report).to_string())
 }
 
 fn key(injector: &mut Injector, body: &str) -> (u8, String) {
@@ -442,7 +506,71 @@ mod tests {
     }
 
     #[test]
-    fn mesh_injection_dispatch_emits_exact_frames_without_a_reader() {
+    fn injection_origin_table_refuses_without_writing() {
+        for (name, body) in [
+            (commands::KEY, json!({"key":"F9","action":"press"})),
+            (commands::POINTER_MOVE, json!({"dx":1,"dy":2})),
+            (
+                commands::POINTER_BUTTON,
+                json!({"button":"left","action":"press"}),
+            ),
+            (commands::POINTER_SCROLL, json!({"dy":1})),
+        ] {
+            for origin in [Some("mesh"), None] {
+                let (writer, mut reader) = UnixStream::pair().unwrap();
+                reader.set_nonblocking(true).unwrap();
+                let mut injector = Injector::with_test_file(File::from(OwnedFd::from(writer)));
+                let (rc, reply) = dispatch(
+                    &resolver(),
+                    &Store::default(),
+                    &mut injector,
+                    &command(name, body.clone(), origin),
+                );
+                assert_eq!(rc, 10, "{name} {origin:?}: {reply}");
+                assert!(reply.contains("broker_origin local"));
+                let parsed: serde_json::Value = serde_json::from_str(&reply).unwrap();
+                let hint = &parsed["hint"]["command"];
+                assert!(
+                    hint.as_str() == Some(format!("comp.{name}").as_str()),
+                    "{name} {origin:?}: refusal hint names the command and comp.input.*: {reply}"
+                );
+                assert!(parsed["hint"]["reason"].is_string(), "{reply}");
+                assert_eq!(
+                    reader.read(&mut [0; 24]).unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock
+                );
+                // The same valid request from a local caller reaches this device.
+                assert_eq!(
+                    dispatch(
+                        &resolver(),
+                        &Store::default(),
+                        &mut injector,
+                        &command(name, body.clone(), Some("local"))
+                    )
+                    .0,
+                    0
+                );
+                assert!(reader.read(&mut [0; 96]).unwrap() > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn mesh_injection_is_refused_before_parsing() {
+        let resolver = resolver();
+        let store = Store::default();
+        let mut injector = Injector::default();
+        for name in [commands::KEY, commands::POINTER_MOVE] {
+            let mut cmd = command(name, json!({}), Some("mesh"));
+            cmd.body = "{".into();
+            let (rc, reply) = dispatch(&resolver, &store, &mut injector, &cmd);
+            assert_eq!(rc, 10, "{name}: {reply}");
+            assert!(reply.contains("broker_origin local"), "{name}: {reply}");
+        }
+    }
+
+    #[test]
+    fn local_injection_dispatch_emits_exact_frames_without_a_reader() {
         let (writer, mut reader) = UnixStream::pair().unwrap();
         reader
             .set_read_timeout(Some(Duration::from_secs(1)))
@@ -504,24 +632,21 @@ mod tests {
                 cases.push((commands::KEY, json!({"key": key, "action": action}), events));
             }
         }
-        // Reuse one injector across calls, for mesh, local and unstamped callers.
-        for origin in [Some("mesh"), Some("local"), None] {
-            for (command_name, body, expected) in &cases {
-                let cmd = command(command_name, body.clone(), origin);
-                let (rc, reply) = dispatch(&resolver, &Store::default(), &mut injector, &cmd);
-                assert_eq!(rc, 0, "{reply}");
-                assert_eq!(
-                    serde_json::from_str::<Value>(&reply).unwrap(),
-                    json!({"ok": true})
-                );
-                for &(kind, code, value) in expected {
-                    let mut event = [0; 24];
-                    reader.read_exact(&mut event).unwrap();
-                    assert_eq!(&event[..16], &[0; 16]);
-                    assert_eq!(u16::from_ne_bytes(event[16..18].try_into().unwrap()), kind);
-                    assert_eq!(u16::from_ne_bytes(event[18..20].try_into().unwrap()), code);
-                    assert_eq!(i32::from_ne_bytes(event[20..24].try_into().unwrap()), value);
-                }
+        for (command_name, body, expected) in &cases {
+            let cmd = command(command_name, body.clone(), Some("local"));
+            let (rc, reply) = dispatch(&resolver, &Store::default(), &mut injector, &cmd);
+            assert_eq!(rc, 0, "{reply}");
+            assert_eq!(
+                serde_json::from_str::<Value>(&reply).unwrap(),
+                json!({"ok": true})
+            );
+            for &(kind, code, value) in expected {
+                let mut event = [0; 24];
+                reader.read_exact(&mut event).unwrap();
+                assert_eq!(&event[..16], &[0; 16]);
+                assert_eq!(u16::from_ne_bytes(event[16..18].try_into().unwrap()), kind);
+                assert_eq!(u16::from_ne_bytes(event[18..20].try_into().unwrap()), code);
+                assert_eq!(i32::from_ne_bytes(event[20..24].try_into().unwrap()), value);
             }
         }
         // No extra frames, and dropping the injector closes the owned fd.
@@ -562,12 +687,12 @@ mod tests {
             (commands::POINTER_BUTTON, json!(null)),
             (commands::POINTER_MOVE, json!([])),
         ] {
-            let cmd = command(command_name, body, Some("mesh"));
+            let cmd = command(command_name, body, Some("local"));
             let (rc, reply) = dispatch(&resolver(), &Store::default(), &mut injector, &cmd);
             assert_eq!(rc, 10);
             assert!(reply.contains("invalid pointer request"), "{reply}");
         }
-        let mut cmd = command(commands::POINTER_MOVE, json!({}), None);
+        let mut cmd = command(commands::POINTER_MOVE, json!({}), Some("local"));
         cmd.body = "{".into();
         let (rc, reply) = dispatch(&resolver(), &Store::default(), &mut injector, &cmd);
         assert_eq!(rc, 10);
@@ -590,7 +715,7 @@ mod tests {
             let cmd = command(
                 commands::KEY,
                 json!({"key": key, "action": "tap"}),
-                Some("mesh"),
+                Some("local"),
             );
             let (rc, reply) = dispatch(&resolver(), &Store::default(), &mut injector, &cmd);
             assert_eq!(rc, 10);
@@ -608,12 +733,12 @@ mod tests {
             json!(null),
             json!([]),
         ] {
-            let cmd = command(commands::KEY, body, Some("mesh"));
+            let cmd = command(commands::KEY, body, Some("local"));
             let (rc, reply) = dispatch(&resolver(), &Store::default(), &mut injector, &cmd);
             assert_eq!(rc, 10);
             assert!(reply.contains("invalid key request"), "{reply}");
         }
-        let mut cmd = command(commands::KEY, json!({}), None);
+        let mut cmd = command(commands::KEY, json!({}), Some("local"));
         cmd.body = "{".into();
         let (rc, reply) = dispatch(&resolver(), &Store::default(), &mut injector, &cmd);
         assert_eq!(rc, 10);
@@ -627,7 +752,7 @@ mod tests {
         let cmd = command(
             commands::POINTER_MOVE,
             json!({"dx": 1, "dy": 0}),
-            Some("mesh"),
+            Some("local"),
         );
         let (rc, reply) = dispatch(&resolver(), &Store::default(), &mut injector, &cmd);
         assert_eq!(rc, 10);
@@ -635,7 +760,7 @@ mod tests {
         let cmd = command(
             commands::KEY,
             json!({"key": "F9", "action": "tap"}),
-            Some("mesh"),
+            Some("local"),
         );
         let (rc, reply) = dispatch(&resolver(), &Store::default(), &mut injector, &cmd);
         assert_eq!(rc, 10);
@@ -643,7 +768,7 @@ mod tests {
     }
 
     #[test]
-    fn mesh_injection_reaches_the_device() {
+    fn local_injection_reaches_the_device() {
         let (writer, mut reader) = UnixStream::pair().unwrap();
         reader
             .set_read_timeout(Some(Duration::from_secs(1)))
@@ -654,7 +779,7 @@ mod tests {
             (commands::KEY, json!({"key": "F9", "action": "press"}), 2),
             (commands::POINTER_MOVE, json!({"dx": 1, "dy": 2}), 3),
         ] {
-            let cmd = command(command_name, body, Some("mesh"));
+            let cmd = command(command_name, body, Some("local"));
             let (rc, reply) = dispatch(&resolver(), &store, &mut injector, &cmd);
             assert_eq!(rc, 0, "{command_name}: {reply}");
             let mut event = [0; 24];
@@ -685,8 +810,19 @@ mod tests {
     }
 
     #[test]
+    fn a_mesh_caller_can_read_keymap_and_devices() {
+        let resolver = resolver();
+        let store = Store::default();
+        *store.devices.lock().unwrap() = Some(Report::default());
+        for name in [commands::QUERY, commands::DEVICES] {
+            let (rc, reply) = run_as(&resolver, &store, Some("mesh"), name, json!({}));
+            assert_eq!(rc, 0, "{name}: {reply}");
+        }
+    }
+
+    #[test]
     fn a_mesh_caller_reaches_every_keymap_mutation() {
-        let (dir, path) = keymap_dir("mesh", r#"{"version":1,"physical":[]}"#);
+        let (_dir, path) = keymap_dir("mesh", r#"{"version":1,"physical":[]}"#);
         let store = Store::new(Some(path.clone()), None, None);
         let resolver = resolver();
         let before = resolver.lock().unwrap().generation();
@@ -733,7 +869,6 @@ mod tests {
         let (rc, reply) = run_as(&resolver, &store, mesh, commands::RELOAD, json!({}));
         assert_eq!(rc, 0, "{reply}");
         assert_eq!(reply["ok"], true);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -991,8 +1126,8 @@ mod tests {
 
     #[test]
     fn reload_reports_dropped_rows_and_keeps_the_good_ones() {
-        let dir = std::env::temp_dir().join(format!("inputd-reload-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let temp = tempfile::TempDir::new().expect("create temporary test directory");
+        let dir = temp.path();
         let path = dir.join("keymap.json");
         std::fs::write(
             &path,
@@ -1012,7 +1147,6 @@ mod tests {
             &mut injector,
             &cmd,
         );
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(rc, 0, "{reply}");
         let reply: Value = serde_json::from_str(&reply).unwrap();
         let dropped = reply["dropped"].as_array().expect("dropped list");
@@ -1038,11 +1172,12 @@ mod tests {
     }
 
     /// A fresh directory holding `keymap.json` with `text`.
-    fn keymap_dir(tag: &str, text: &str) -> (PathBuf, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("inputd-store-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("keymap.json");
+    fn keymap_dir(tag: &str, text: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("inputd-store-{tag}-"))
+            .tempdir()
+            .expect("create temporary test directory");
+        let path = dir.path().join("keymap.json");
         std::fs::write(&path, text).unwrap();
         (dir, path)
     }
@@ -1078,7 +1213,7 @@ mod tests {
         // main hands the startup outcome straight to the Store: the path stays
         // configured and persistence is off. bind/unbind still change the live
         // table (rc 0) but must not touch the file, and must say why.
-        let (dir, path) = keymap_dir("disabled", "not json");
+        let (_dir, path) = keymap_dir("disabled", "not json");
         let reason = format!("{}: unusable and could not be moved aside", path.display());
         let store = Store::new(Some(path.clone()), None, Some(reason.clone()));
         let resolver = resolver();
@@ -1092,12 +1227,11 @@ mod tests {
         assert_eq!(reply["persisted"], false);
         assert_eq!(reply["persist_disabled"], reason.as_str());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn an_enabled_store_writes_and_leaves_the_reply_shape_unchanged() {
-        let (dir, path) = keymap_dir("enabled", "{}");
+        let (_dir, path) = keymap_dir("enabled", "{}");
         let store = Store::new(Some(path.clone()), None, None);
         let resolver = resolver();
         let (rc, reply) = run(&resolver, &store, commands::BIND, bind_row());
@@ -1105,14 +1239,13 @@ mod tests {
         assert!(reply.get("persisted").is_none(), "{reply}");
         let written = keymap_file::load(&path).expect("bind persisted a loadable file");
         assert!(written.rows.iter().any(|r| r.action.as_str() == "user.f05"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_failed_save_is_reported_as_persist_error() {
         // The path's parent is a regular FILE, so create_dir_all fails (as
         // root too): persistence is enabled but the save itself errors.
-        let (dir, blocker) = keymap_dir("save-error", "x");
+        let (_dir, blocker) = keymap_dir("save-error", "x");
         let store = Store::new(Some(blocker.join("keymap.json")), None, None);
         let (rc, reply) = run(&resolver(), &store, commands::BIND, bind_row());
         assert_eq!(rc, 0, "{reply}");
@@ -1121,12 +1254,11 @@ mod tests {
             reply["persist_error"].as_str().unwrap().contains("save"),
             "{reply}"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn reload_reports_the_real_state_and_reenables_once_the_file_is_fixed() {
-        let (dir, path) = keymap_dir("reenable", "not json");
+        let (_dir, path) = keymap_dir("reenable", "not json");
         let reason = format!("{}: unusable and could not be moved aside", path.display());
         let store = Store::new(Some(path.clone()), None, Some(reason.clone()));
         let resolver = resolver();
@@ -1155,7 +1287,6 @@ mod tests {
         assert!(reply.get("persisted").is_none(), "{reply}");
         let written = keymap_file::load(&path).unwrap();
         assert_eq!(written.rows.len(), 2);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1164,7 +1295,7 @@ mod tests {
         // then lands at the path; before the fix, reload refused it but the
         // next bind renamed a version-1 document over it with no backup.
         let current = r#"{"version":1,"physical":[]}"#;
-        let (dir, path) = keymap_dir("runtime-newer", current);
+        let (_dir, path) = keymap_dir("runtime-newer", current);
         let store = Store::new(Some(path.clone()), None, None);
         let resolver = resolver();
         let newer = format!(
@@ -1212,7 +1343,6 @@ mod tests {
         assert!(reply.get("persisted").is_none(), "{reply}");
         let written = keymap_file::load(&path).expect("bind persisted a loadable file");
         assert!(written.rows.iter().any(|r| r.action.as_str() == "user.f05"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1223,8 +1353,9 @@ mod tests {
         // owned by the child's uid so it can restore the mode itself, and the
         // directory is world-writable so a wrong save WOULD succeed.
         use crate::keymap_file::tests::{chmod, run_perm_child_in, scratch_tmp};
-        let dir = scratch_tmp("reload-eacces");
-        chmod(&dir, 0o777);
+        let temp = scratch_tmp("reload-eacces");
+        let dir = temp.path();
+        chmod(dir, 0o777);
         let path = dir.join("keymap.json");
         std::fs::write(&path, r#"{"version":1,"physical":[]}"#).unwrap();
         if unsafe { libc::geteuid() } == 0 {
@@ -1234,8 +1365,7 @@ mod tests {
             assert_eq!(unsafe { libc::chown(c_path.as_ptr(), 65534, 65534) }, 0);
         }
         chmod(&path, 0o000);
-        run_perm_child_in("service::tests", "perm_child_reload_eacces", &dir);
-        let _ = std::fs::remove_dir_all(&dir);
+        run_perm_child_in("service::tests", "perm_child_reload_eacces", dir);
     }
 
     #[test]
@@ -1282,7 +1412,7 @@ mod tests {
     fn a_reload_of_a_missing_file_leaves_writing_on() {
         // Unchanged behaviour: rc 10 "could not be read: absent", no
         // persist_disabled, and the next bind creates the file.
-        let (dir, path) = keymap_dir("reload-absent", "{}");
+        let (_dir, path) = keymap_dir("reload-absent", "{}");
         std::fs::remove_file(&path).unwrap();
         let store = Store::new(Some(path.clone()), None, None);
         let resolver = resolver();
@@ -1300,20 +1430,18 @@ mod tests {
         assert_eq!(rc, 0, "{reply}");
         assert!(reply.get("persisted").is_none(), "{reply}");
         assert!(keymap_file::load(&path).is_ok(), "bind created the file");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn recovered_from_survives_a_later_successful_reload() {
-        let (dir, path) = keymap_dir("survives", r#"{"version":1,"physical":[]}"#);
-        let backup = dir.join("keymap.json.bad-20260924-101112");
+        let (_dir, path) = keymap_dir("survives", r#"{"version":1,"physical":[]}"#);
+        let backup = _dir.path().join("keymap.json.bad-20260924-101112");
         let store = Store::new(Some(path), Some(backup.clone()), None);
         let resolver = resolver();
         let (rc, _) = run(&resolver, &store, commands::RELOAD, json!({}));
         assert_eq!(rc, 0);
         let (_, query) = run(&resolver, &store, commands::QUERY, json!({}));
         assert_eq!(query["recovered_from"], backup.to_str().unwrap());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

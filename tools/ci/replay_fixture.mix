@@ -1,0 +1,24 @@
+-- Fake cargo and atomic/setup/script steps for replay-test; never builds Rust.
+$a = args()
+if env("REPLAY_FIXTURE_WRITE", "") == "1" and ($a[0] == "build" or contains($a, "--no-run") or contains($a, "hooks-markers")) then
+  mkdir("target/debug", {parents: true})
+  write_file("target/debug/mix", join($a, " "))
+end
+if contains($a, "-vV") then print("host: fixture-host"); exit(0) end
+if contains($a, "metadata") then
+  print(json_encode({workspace_root: cwd(), target_directory: cwd() .. "/target", workspace_members: ["fixture-id"],
+    packages: [{id: "fixture-id", name: "fixture", manifest_path: cwd() .. "/fixture/Cargo.toml", dependencies: []}]}))
+  exit(0)
+end
+if $a[0] == "test" and env("CARGO_TARGET_FIXTURE_HOST_RUNNER", "") != "" then
+  append_file(env("REPLAY_CALLS"), "pool-build\n")
+  $runner = split(env("CARGO_TARGET_FIXTURE_HOST_RUNNER"), " ")
+  for $name in ["passed", "failed", "unrun"]
+    $exe = cwd() .. "/target/" .. $name
+    $r = run_argv(concat($runner, [$exe]), {env: {CARGO_PKG_NAME: "fixture"}})
+    if not $r.ok then exit(1) end
+    eprint("     Running " .. $name .. " (" .. $exe .. ")")
+  end
+else
+  append_file(env("REPLAY_CALLS"), join($a, " ") .. "\n")
+end

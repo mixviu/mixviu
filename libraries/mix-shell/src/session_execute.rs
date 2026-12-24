@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Idle-prompt execution admission on the enrolled attachment (P0-J stage D).
 //!
 //! This is the half of BROKER-023's `execute` that lives in the SHELL. Holding
@@ -577,7 +577,7 @@ struct SubmitSlot;
 impl SubmitSlot {
     fn take() -> Option<Self> {
         SUBMITTING
-            .fetch_update(
+            .try_update(
                 std::sync::atomic::Ordering::AcqRel,
                 std::sync::atomic::Ordering::Acquire,
                 |held| (held < SUBMIT_SLOTS).then_some(held + 1),
@@ -613,7 +613,7 @@ struct Caller {
 }
 impl Caller {
     fn from_event(event: &VerifiedCommand) -> Self {
-        if let Some(actor) = event.trusted_context() {
+        if let Some(actor) = event.caller().local() {
             let key = match &actor.session {
                 Some(session) => format!(
                     "{}:{:?}:{:?}",

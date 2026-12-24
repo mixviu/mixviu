@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Evaluator-generation-owned native sources. Only owned Rust data crosses threads.
 //! Notify is a readiness hint; records stay under the mutex until delivery commits.
 use crate::{
@@ -369,6 +369,9 @@ impl Queue {
         };
         s.overflow |= overflow;
         for (key, change) in changes {
+            if crate::desktop_events::keeps_new(s.changes.get(&key), &change) {
+                continue;
+            }
             if s.changes.contains_key(&key)
                 || s.changes.len()
                     < if s.command == "uevent.received" {
@@ -806,6 +809,7 @@ impl Queue {
 
 pub(crate) fn event(command: &str, body: serde_json::Value) -> IncomingEvent {
     IncomingEvent {
+        caller: None,
         generation: 0,
         command: command.into(),
         headers: BTreeMap::new(),
@@ -1223,7 +1227,7 @@ impl NativeEvents {
         }
     }
 
-    /// `audio_watch`: one managed `pactl subscribe` child per handle.
+    /// `audio_watch`: one managed `pw-dump --monitor` child per handle.
     pub fn audio_watch(&mut self, opts: crate::desktop_events::AudioOptions) -> MixResult<String> {
         self.source_watch("audio", "audio.changed", move |queue, h| {
             crate::desktop_events::AudioSource::new(queue, h, opts)
@@ -1924,6 +1928,31 @@ mod tests {
         let body: serde_json::Value =
             serde_json::from_str(&q.next(None).await.unwrap().body).unwrap();
         assert_eq!(body["overflow"], false);
+    }
+
+    #[tokio::test]
+    async fn a_queued_new_object_stays_new_when_it_changes() {
+        let q = Queue::default();
+        with_source(&q, "audio:1", "audio.changed");
+        let sink = |kind: &str| {
+            let v = serde_json::json!({"facility": "sink", "kind": kind, "index": 5});
+            vec![("sink#5".to_owned(), v)]
+        };
+        for (batches, want) in [
+            (vec!["new", "change"], "new"),
+            (vec!["remove", "new", "change", "change"], "new"),
+            (vec!["new", "change", "remove"], "remove"),
+            (vec!["change"], "change"),
+        ] {
+            for kind in &batches {
+                q.source("audio:1", sink(kind), false);
+            }
+            let ev = q.next(None).await.unwrap();
+            let body: serde_json::Value = serde_json::from_str(&ev.body).unwrap();
+            let changes = body["changes"].as_array().unwrap();
+            assert_eq!(changes.len(), 1, "{batches:?}");
+            assert_eq!(changes[0]["kind"], want, "{batches:?}");
+        }
     }
 
     #[tokio::test]

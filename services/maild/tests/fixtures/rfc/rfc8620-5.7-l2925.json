@@ -1,0 +1,56 @@
+[
+  [
+    "Todo/query",
+    {
+      "accountId": "x",
+      "canCalculateChanges": true,
+      "ids": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e",
+        "f",
+        "g",
+        "h",
+        "i",
+        "j"
+      ],
+      "position": 0,
+      "queryState": "y13213"
+    },
+    "0"
+  ],
+  [
+    "Todo/get",
+    {
+      "accountId": "x",
+      "list": [
+        {
+          "id": "a",
+          "keywords": {
+            "beethoven": true,
+            "liszt": true,
+            "mozart": true,
+            "music": true,
+            "rachmaninov": true
+          },
+          "neuralNetworkTimeEstimation": 3600,
+          "title": "Practise Piano"
+        },
+        {
+          "id": "b",
+          "keywords": {
+            "music": true,
+            "trance": true,
+            "video": true
+          },
+          "neuralNetworkTimeEstimation": 18000,
+          "title": "Watch Daft Punk music video"
+        }
+      ],
+      "state": "10324"
+    },
+    "1"
+  ]
+]

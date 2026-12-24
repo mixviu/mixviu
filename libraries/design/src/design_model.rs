@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
@@ -83,6 +83,8 @@ pub enum PairOverrideDisposition<'a> {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ResolvedDictionary {
+    /// Absent at the defaults so historical dictionaries remain exact.
+    pub role_tint: Option<crate::role_tint::Recipe>,
     /// Compatibility-filled names and the immutable version that supplied them.
     pub defaulted: BTreeMap<String, String>,
     pub terminal: Option<crate::compat::Terminal>,
@@ -245,9 +247,24 @@ pub struct ValueProvenance {
     pub focus_ring: Option<FocusRingProvenance>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+/// Compiler interpretation of resolved roles; independent of applied revisions.
+pub const INTERPRETATION_REVISION: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq)]
+/// In-memory compiler evidence, never serialised or deserialised. Persisted
+/// read projections omit provenance; stores seal the compiler revision separately.
 pub struct DesignProvenance {
+    pub interpretation_revision: u32,
     values: BTreeMap<DesignValueId, ValueProvenance>,
+}
+
+impl Default for DesignProvenance {
+    fn default() -> Self {
+        Self {
+            interpretation_revision: INTERPRETATION_REVISION,
+            values: BTreeMap::new(),
+        }
+    }
 }
 
 impl DesignProvenance {

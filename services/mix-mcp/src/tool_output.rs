@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Wire contracts shared by the legacy text tools. Typed/native handlers keep
 //! their own schemas. Human-readable content remains alongside typed results.
@@ -28,6 +28,12 @@ pub(crate) struct MixExecutionObservation {
     pub stdout: String,
     pub stderr: String,
     pub exit_code: i32,
+    /// Findings in the `mix lint --json` diagnostic format. On success, warnings only.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lint: Vec<Value>,
+    /// The diagnostic pass failed. The execution result is still available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lint_error: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -151,6 +157,7 @@ pub(crate) fn decorate(mut tool: Tool) -> Tool {
                 | "log_tail"
                 | "log_search"
                 | "mcp_status"
+                | "mix_manual"
         );
         // Retrieval/search can update scoring;
         // unknown tools stay conservative rather than claiming idempotence.
@@ -159,7 +166,7 @@ pub(crate) fn decorate(mut tool: Tool) -> Tool {
                 .read_only(read_only)
                 .destructive(!read_only)
                 .idempotent(read_only)
-                .open_world(true),
+                .open_world(tool.name != "mix_manual"),
         );
     }
     tool

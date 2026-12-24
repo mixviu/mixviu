@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! SPEC 18 WS4 — runtime-provided Ch07 L0+ conformance for
 //! `mix --serve` citizens.
 //!
@@ -18,7 +18,7 @@
 //! `health` / `props_level`) reuses the exact `props` model and
 //! `props::bus::dispatch_props` encoder the indexd reference L1
 //! daemon uses, so a Mix citizen's props surface is byte-consistent
-//! with every other mixos daemon. Finding #3 in the WS plan ("no
+//! with every other mix daemon. Finding #3 in the WS plan ("no
 //! reusable Ch07-L0 helper") holds only for L0: `props` is the
 //! L1 helper; `HELP`/`INFO`/`QUIT` have no shared helper and are
 //! provided here.
@@ -92,6 +92,7 @@ impl Default for ReloadIdentity {
 /// evaluator consults) and [`PropTree`] (the lifecycle property model
 /// `dispatch_props` reads), so one value answers all of L0+L1.
 pub struct MixServeRuntime {
+    bus: Option<std::sync::Arc<::bus::native_client::SupervisedClient>>,
     /// Bus service name — the `<svc>` prefix for `<svc>.props.*` and
     /// the `INFO.name`.
     service_name: String,
@@ -113,6 +114,7 @@ pub struct MixServeRuntime {
     /// runtimes, embedders without a script file — makes `RELOAD` answer
     /// rc:10.
     script_path: Option<std::path::PathBuf>,
+    manifest_warnings: std::cell::RefCell<(u64, std::collections::HashSet<String>)>,
 }
 
 /// Operating-mode value for `lifecycle.mode`. A Phase-1 serve citizen
@@ -133,6 +135,18 @@ const HEALTH_DEGRADED: &str = "degraded";
 const PROPS_LEVEL: &str = "L1";
 
 impl MixServeRuntime {
+    fn manifest_warning_is_new(&self, name: &str) -> bool {
+        let generation = self.identity.generation();
+        let mut warnings = self.manifest_warnings.borrow_mut();
+        if warnings.0 != generation {
+            *warnings = (generation, Default::default());
+        }
+        warnings.1.insert(name.to_owned())
+    }
+    pub fn with_bus(mut self, bus: std::sync::Arc<::bus::native_client::SupervisedClient>) -> Self {
+        self.bus = Some(bus);
+        self
+    }
     /// Build the runtime surface for a citizen registered as
     /// `service_name`. Captures the start instants now.
     pub fn new(service_name: impl Into<String>) -> Self {
@@ -143,8 +157,10 @@ impl MixServeRuntime {
             identity: std::rc::Rc::new(ReloadIdentity::new()),
             props_prefix,
             handler_faults: std::cell::Cell::new(0),
+            bus: None,
             last_fault: std::cell::RefCell::new(None),
             script_path: None,
+            manifest_warnings: Default::default(),
         }
     }
 
@@ -326,7 +342,7 @@ impl MixServeRuntime {
     }
 
     /// Reconstruct the `props.*` args JSON the way the indexd reference
-    /// does (`mixos-indexd::props::parse_args(header).or_else(body)`):
+    /// does (`mix-indexd::props::parse_args(header).or_else(body)`):
     /// ANY successfully-parsed `args` header JSON wins — not only
     /// objects — and the request body is consulted only when the header
     /// is absent or unparseable. Gating the header on `is_object()`
@@ -493,6 +509,78 @@ impl PropTree for MixServeRuntime {
 }
 
 impl ServeRuntime for MixServeRuntime {
+    fn publish_commands<'a>(
+        &'a self,
+        handlers: &'a [(String, Option<mix::ast::HandlerKind>)],
+    ) -> mix::evaluator::BusFuture<'a, ()> {
+        Box::pin(async move {
+            if let Some(bus) = &self.bus {
+                let help_handlers = handlers
+                    .iter()
+                    .map(|(name, _)| (name.as_str(), None))
+                    .collect::<Vec<_>>();
+                let descriptors: Vec<::bus::CommandDescriptor> =
+                    match serde_json::from_str(&self.help_body(&help_handlers)) {
+                        Ok(descriptors) => descriptors,
+                        Err(error) => {
+                            tracing::warn!(%error, "cannot encode serve command manifest");
+                            return;
+                        }
+                    };
+                let mut accepted = 0;
+                bus.set_command_manifest(
+                    descriptors
+                        .into_iter()
+                        .map(|command| command.name)
+                        .filter(|name| {
+                            let valid = ::bus::validate_manifest_name(name, accepted);
+                            if let Err(error) = valid
+                                && self.manifest_warning_is_new(name)
+                            {
+                                if error == ::bus::ManifestNameError::Count {
+                                    tracing::warn!(
+                                        name,
+                                        "omitting command name: over the {}-name limit",
+                                        ::bus::MAX_MANIFEST_NAMES
+                                    );
+                                } else {
+                                    tracing::warn!(name, "omitting invalid serve command name");
+                                }
+                            }
+                            if valid.is_ok() {
+                                accepted += 1;
+                            }
+                            valid.is_ok()
+                        })
+                        .map(|name| {
+                            let kind = handlers.iter().find_map(|(command, kind)| {
+                                if command == &name && !self.is_reserved(command) {
+                                    *kind
+                                } else {
+                                    None
+                                }
+                            });
+                            match kind {
+                                Some(kind) => ::bus::CommandManifestEntry::Kind {
+                                    name,
+                                    kind: match kind {
+                                        mix::ast::HandlerKind::Query => {
+                                            ::bus::native_session::RemoteKind::Query
+                                        }
+                                        mix::ast::HandlerKind::Intent => {
+                                            ::bus::native_session::RemoteKind::Intent
+                                        }
+                                    },
+                                },
+                                None => ::bus::CommandManifestEntry::Name(name),
+                            }
+                        })
+                        .collect(),
+                )
+                .await;
+            }
+        })
+    }
     fn record_handler_fault(&self, summary: &str) {
         self.handler_faults.set(self.handler_faults.get() + 1);
         // Bound the stored summary: the fault detail can carry request
@@ -622,6 +710,109 @@ impl ServeRuntime for MixServeRuntime {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn each_generation_publishes_its_handlers_and_reserved_commands() {
+        // Capture the real client's manifest publication at the broker boundary.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let (published_tx, mut published_rx) = tokio::sync::mpsc::unbounded_channel();
+        let broker = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut ws = tungstenite::accept(socket).unwrap();
+            while let Ok(frame) = ws.read() {
+                let tungstenite::Message::Text(text) = frame else {
+                    continue;
+                };
+                let request = ::bus::parse(&text).unwrap_or_else(|error| {
+                    panic!("invalid broker request: {error}; frame: {text}")
+                });
+                if request.command_name() == Some("noded.commands.set") {
+                    let manifest: Vec<serde_json::Value> = serde_json::from_str(&request.body)
+                        .unwrap_or_else(|error| panic!("invalid manifest: {error}; frame: {text}"));
+                    published_tx.send(manifest).unwrap();
+                }
+                let response = ::bus::BusMessage::new()
+                    .with_header("type", "response")
+                    .with_header("from", "noded")
+                    .with_header("to", "scene-chat")
+                    .with_header(
+                        "id",
+                        request
+                            .get("id")
+                            .unwrap_or_else(|| panic!("broker request has no id; frame: {text}")),
+                    )
+                    .with_header("rc", "0");
+                if ws
+                    .send(tungstenite::Message::Text(response.to_wire().into()))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let client = std::sync::Arc::new(
+            ::bus::native_client::SupervisedClient::connect("scene-chat", &url)
+                .await
+                .unwrap(),
+        );
+        let runtime = MixServeRuntime::new("scene-chat").with_bus(client.clone());
+        use mix::ast::HandlerKind::{Intent, Query};
+        for (handlers, declared) in [
+            (
+                vec![
+                    ("scene-chat.read".into(), Some(Query)),
+                    ("scene-chat.change".into(), Some(Intent)),
+                ],
+                vec![
+                    serde_json::json!({"name":"scene-chat.read","kind":"query"}),
+                    serde_json::json!({"name":"scene-chat.change","kind":"intent"}),
+                ],
+            ),
+            (
+                vec![("scene-chat.new".into(), None)],
+                vec![serde_json::json!("scene-chat.new")],
+            ),
+        ] {
+            runtime.publish_commands(&handlers).await;
+            let manifest =
+                tokio::time::timeout(std::time::Duration::from_secs(5), published_rx.recv())
+                    .await
+                    .expect("manifest publication deadline")
+                    .unwrap();
+            for op in ["get", "list", "describe"] {
+                assert!(manifest.contains(&serde_json::json!(format!("scene-chat.props.{op}"))));
+            }
+            let actual = manifest
+                .iter()
+                .filter(|entry| {
+                    let name = entry.as_str().or_else(|| entry["name"].as_str()).unwrap();
+                    !runtime.is_reserved(name)
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            assert_eq!(actual.len(), declared.len());
+            for entry in declared {
+                assert!(actual.contains(&entry), "{actual:?}");
+            }
+            runtime.identity.committed_reload();
+        }
+        client.close().await;
+        broker.join().unwrap();
+        assert!(runtime.manifest_warnings.borrow().1.is_empty());
+    }
+
+    #[test]
+    fn manifest_warnings_are_once_per_name_per_generation() {
+        let runtime = MixServeRuntime::new("example");
+        assert!(runtime.manifest_warning_is_new("example.read"));
+        assert!(!runtime.manifest_warning_is_new("example.read"));
+        runtime.identity.committed_reload();
+        assert!(runtime.manifest_warning_is_new("example.read"));
+    }
+
     fn rt() -> MixServeRuntime {
         MixServeRuntime::new("statecache")
     }
@@ -717,8 +908,8 @@ mod tests {
 
     #[test]
     fn reload_prevalidates_parse_and_sets_the_flag_only_on_success() {
-        let dir = std::env::temp_dir();
-        let path = dir.join(format!("mix-reload-test-{}.mix", std::process::id()));
+        let dir = tempfile::TempDir::new().expect("create temporary test directory");
+        let path = dir.path().join("reload.mix");
 
         // Valid source → rc:0 + reload flag (the pump breaks, driver swaps).
         std::fs::write(&path, "on demo.ping\n  reply(\"pong\")\nend\n").unwrap();

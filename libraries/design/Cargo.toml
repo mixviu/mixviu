@@ -21,8 +21,11 @@ mod_module_files = "deny"
 # The design source is a strict-data document; `strict` parses it and
 # hydrates the `#[derive(Deserialize)]` source types.
 strict = { path = "../strict" }
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 sha2.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+
+[features]
+test-design = []

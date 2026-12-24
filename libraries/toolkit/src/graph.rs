@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Small histories drawn with the newest sample at the right edge.
 //! Painted directly so grids of small histories stay cheap.
 //!
@@ -237,11 +237,9 @@ pub fn lines(
                 plot.y_range(),
                 Stroke::new(1.0, ui.visuals().weak_text_color()),
             );
-            return response.on_hover_ui(|ui| {
-                for row in readout_rows(series, steps, readout) {
-                    ui.label(row);
-                }
-            });
+            let text = readout_rows(series, steps, readout).join("\n");
+            crate::tooltip::attach(&response, &text, false, None);
+            return response;
         }
     }
     response

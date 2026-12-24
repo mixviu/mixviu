@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Bounded streaming HTTP transfers. No dependency on the daemon layer.
 use super::*;
 use indexmap::IndexMap;
@@ -102,7 +102,9 @@ impl Options {
         }
         let tls_map = map
             .iter()
-            .filter(|(k, _)| ["ssl_verify", "ca_file", "ca_pem"].contains(&k.as_str()))
+            .filter(|(k, _)| {
+                ["ssl_verify", "ca_file", "ca_pem", "max_redirects"].contains(&k.as_str())
+            })
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         let tls = parse_http_opts(name, Some(&Value::map(tls_map)))?;
@@ -129,7 +131,7 @@ impl Options {
         })
     }
 
-    fn request(&self, method: &str, url: &str) -> ureq::Request {
+    fn request(&self, method: &str, url: &str, headers: &[(String, String)]) -> ureq::Request {
         let agent = http_agent_builder(self.tls.insecure, self.tls.ca_agent.as_ref())
             .redirects(0)
             .timeout_connect(self.idle)
@@ -137,7 +139,7 @@ impl Options {
             .timeout_write(self.idle)
             .build();
         let mut request = agent.request(method, url);
-        for (key, value) in &self.headers {
+        for (key, value) in headers {
             request = request.set(key, value);
         }
         request
@@ -255,17 +257,22 @@ fn drain_response(
     })();
     match result {
         Ok(()) => http_body_into_map(status, bytes, map),
-        Err(e) => failure(
-            map,
-            if over_cap {
-                "HTTP_BODY_LIMIT"
-            } else if source_is_timeout(&e) {
-                "HTTP_TIMEOUT"
-            } else {
-                "HTTP_BODY"
-            },
-            e,
-        ),
+        Err(e) => {
+            if !over_cap {
+                http_os_errno_into_map(map, &e);
+            }
+            failure(
+                map,
+                if over_cap {
+                    "HTTP_BODY_LIMIT"
+                } else if source_is_timeout(&e) {
+                    "HTTP_TIMEOUT"
+                } else {
+                    "HTTP_BODY"
+                },
+                e,
+            );
+        }
     }
 }
 
@@ -342,7 +349,7 @@ pub(super) fn put(args: Vec<Value>) -> MixResult<Option<Value>> {
         short: false,
     };
     let response = opts
-        .request(method, url)
+        .request(method, url, &opts.headers)
         .set("Content-Length", &length.to_string())
         .send(&mut reader);
     map.insert(
@@ -366,7 +373,10 @@ pub(super) fn put(args: Vec<Value>) -> MixResult<Option<Value>> {
                 drain_response(resp, &mut map, opts.deadline);
             }
         }
-        Err(e) => failure(&mut map, http_transport_error_code(&e), e),
+        Err(e) => {
+            http_os_errno_into_map(&mut map, &e);
+            failure(&mut map, http_transport_error_code(&e), e);
+        }
     }
     if matches!(map.get("error"), Some(Value::Nil)) {
         map.insert(
@@ -495,7 +505,13 @@ pub(super) fn get(args: Vec<Value>) -> MixResult<Option<Value>> {
     let opts = Options::parse(
         "http_get_file",
         args.get(2),
-        &["append", "overwrite", "expect_blake3", "max_bytes"],
+        &[
+            "append",
+            "overwrite",
+            "expect_blake3",
+            "max_bytes",
+            "max_redirects",
+        ],
         started,
     )?;
     let append = flag(&opts.map, "append")?;
@@ -532,10 +548,15 @@ pub(super) fn get(args: Vec<Value>) -> MixResult<Option<Value>> {
     {
         return Err(invalid("download owns Range and Accept-Encoding"));
     }
+    let limit = opts.tls.max_redirects;
+    let mut current = url.to_owned();
     let mut map = response_map(url);
     let mut count = 0u64;
     let mut received = 0u64;
     let mut code = "FILE_IO";
+    // Whether a failure now is the hop's fault, not the local file's. The
+    // code cannot tell: a timeout or a size limit can come from either.
+    let mut hop_at_fault = false;
     let result = (|| -> io::Result<()> {
         check_deadline(opts.deadline)?;
         // A replacement must not expose a private target's prefix or incoming
@@ -580,17 +601,54 @@ pub(super) fn get(args: Vec<Value>) -> MixResult<Option<Value>> {
             }
         }
         let prefix = count;
-        let mut req = opts.request("GET", url).set("Accept-Encoding", "identity");
-        if append {
-            req = req.set("Range", &format!("bytes={prefix}-"));
-        }
+        let mut method = "GET".to_owned();
+        let mut headers = opts.headers.clone();
+        let mut followed = 0;
         check_deadline(opts.deadline)?;
-        let response = match req.call() {
-            Ok(r) | Err(ureq::Error::Status(_, r)) => r,
-            Err(e) => {
-                code = http_transport_error_code(&e);
-                return Err(io::Error::other(e));
+        // From here a spent deadline names the hop the chain had reached.
+        hop_at_fault = true;
+        let response = loop {
+            let mut req = opts
+                .request(&method, &current, &headers)
+                .set("Accept-Encoding", "identity");
+            if append {
+                req = req.set("Range", &format!("bytes={prefix}-"));
             }
+            check_deadline(opts.deadline)?;
+            let response = match req.call() {
+                Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+                Err(e) => {
+                    http_os_errno_into_map(&mut map, &e);
+                    code = http_transport_error_code(&e);
+                    return Err(io::Error::other(e));
+                }
+            };
+            // Without the option, or at zero, the redirect itself is the answer.
+            let Some(limit) = limit.filter(|n| *n > 0) else {
+                break response;
+            };
+            let location = response.header("Location");
+            let hop = http_async::redirect_hop(
+                response.status(),
+                location,
+                &current,
+                &mut method,
+                &mut headers,
+            );
+            let next = match hop {
+                Ok(Some((next, _))) => next,
+                Ok(None) => break response,
+                Err(e) => {
+                    code = "HTTP_PROTOCOL";
+                    return Err(io::Error::other(e));
+                }
+            };
+            if followed == limit {
+                http_redirect_limit(&mut map, location.unwrap_or_default());
+                return Ok(());
+            }
+            current = next;
+            followed += 1;
         };
         let status = response.status();
         http_response_meta_into_map(&response, &mut map);
@@ -655,7 +713,9 @@ pub(super) fn get(args: Vec<Value>) -> MixResult<Option<Value>> {
         loop {
             code = "HTTP_BODY";
             check_deadline(opts.deadline)?;
-            let n = reader.read(&mut buf)?;
+            let n = reader.read(&mut buf).inspect_err(|e| {
+                http_os_errno_into_map(&mut map, e);
+            })?;
             check_deadline(opts.deadline)?;
             if n == 0 {
                 break;
@@ -665,7 +725,9 @@ pub(super) fn get(args: Vec<Value>) -> MixResult<Option<Value>> {
                 return Err(io::Error::other("final size exceeds max_bytes"));
             }
             code = "FILE_IO";
+            hop_at_fault = false;
             file.write_all(&buf[..n])?;
+            hop_at_fault = true;
             hash.update(&buf[..n]);
             count += n as u64;
             received += n as u64;
@@ -680,6 +742,7 @@ pub(super) fn get(args: Vec<Value>) -> MixResult<Option<Value>> {
             return Err(io::Error::other("BLAKE3 mismatch"));
         }
         code = "FILE_IO";
+        hop_at_fault = false;
         if append || overwrite {
             match std::fs::symlink_metadata(path) {
                 Ok(md) if md.is_file() => file.set_permissions(md.permissions())?,
@@ -713,6 +776,11 @@ pub(super) fn get(args: Vec<Value>) -> MixResult<Option<Value>> {
             code
         };
         failure(&mut map, code, e);
+    }
+    // As for the buffered calls: an explicit chain names the hop that failed.
+    if limit.is_some() && hop_at_fault && matches!(map["status"], Value::Number(n) if n == 0.0) {
+        map.insert("failed_url".into(), Value::String(current.clone()));
+        map.insert("final_url".into(), Value::String(current));
     }
     finish(map, started)
 }
@@ -1099,6 +1167,152 @@ mod tests {
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o640
         );
+    }
+
+    fn redirect(status: u16, location: &str) -> String {
+        format!(
+            "HTTP/1.1 {status} Moved\r\nLocation: {location}\r\nContent-Length: 4\r\nConnection: close\r\n\r\nhop!"
+        )
+    }
+
+    fn limited(max: f64) -> IndexMap<String, Value> {
+        IndexMap::from([("max_redirects".into(), Value::Number(max))])
+    }
+
+    #[test]
+    fn download_follows_redirects_only_when_asked() {
+        let dir = Temp::new();
+        let path = dir.0.join("target");
+        // Omitted and zero both return the redirect and install nothing.
+        for opts in [IndexMap::new(), limited(0.0)] {
+            let (url, srv) = server(redirect(302, "/never"), Duration::ZERO);
+            let result = download(url.clone(), &path, opts);
+            srv.join().unwrap();
+            assert!(matches!(result["status"], Value::Number(302.0)));
+            assert!(matches!(&result["final_url"], Value::String(s) if *s == url));
+            assert!(matches!(result["published"], Value::Bool(false)));
+            assert!(!path.exists());
+        }
+        // A different port is another origin: the credential stays behind.
+        let (last, target) = server(
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+            Duration::ZERO,
+        );
+        let (url, first) = server(redirect(302, &last), Duration::ZERO);
+        let mut opts = hash_option(b"hello");
+        opts.extend(limited(1.0));
+        opts.insert(
+            "headers".into(),
+            Value::map(IndexMap::from([
+                ("Authorization".into(), Value::String("secret".into())),
+                ("X-Kept".into(), Value::String("yes".into())),
+            ])),
+        );
+        let result = download(url, &path, opts);
+        let (sent, _) = first.join().unwrap();
+        assert!(sent.contains("secret"), "{sent}");
+        let (sent, _) = target.join().unwrap();
+        assert!(!sent.contains("secret"), "{sent}");
+        assert!(sent.contains("yes"), "{sent}");
+        assert!(
+            sent.to_ascii_lowercase()
+                .contains("accept-encoding: identity")
+        );
+        assert!(matches!(result["status"], Value::Number(200.0)));
+        assert!(matches!(&result["final_url"], Value::String(s) if *s == last));
+        assert!(!result.contains_key("failed_url"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"hello");
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1);
+        // The file is there now. That is a local refusal: no hop is to blame.
+        let (url, srv) = server(
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+            Duration::ZERO,
+        );
+        let result = download(url, &path, limited(1.0));
+        srv.join().unwrap();
+        assert!(matches!(&result["error_code"], Value::String(s) if s == "FILE_EXISTS"));
+        assert!(!result.contains_key("failed_url"));
+        // Nor when the existing prefix is already too long: nothing was asked.
+        let mut opts = hash_option(b"hello world");
+        opts.extend(limited(1.0));
+        opts.insert("append".into(), Value::Bool(true));
+        opts.insert("max_bytes".into(), Value::Number(4.0));
+        let result = download("http://unused.invalid/".into(), &path, opts);
+        assert!(matches!(&result["error_code"], Value::String(s) if s == "HTTP_BODY_LIMIT"));
+        assert!(!result.contains_key("failed_url"));
+        // The same code from a hop that declares too much does name it.
+        let (url, srv) = server(
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 5-10/11\r\nContent-Length: 6\r\nConnection: close\r\n\r\n world",
+            Duration::ZERO,
+        );
+        let mut opts = hash_option(b"hello world");
+        opts.extend(limited(1.0));
+        opts.insert("append".into(), Value::Bool(true));
+        opts.insert("max_bytes".into(), Value::Number(6.0));
+        let result = download(url.clone(), &path, opts);
+        srv.join().unwrap();
+        assert!(matches!(&result["error_code"], Value::String(s) if s == "HTTP_BODY_LIMIT"));
+        assert!(matches!(&result["failed_url"], Value::String(s) if *s == url));
+    }
+
+    #[test]
+    fn download_redirect_append_asks_the_target_for_the_range() {
+        let dir = Temp::new();
+        let path = dir.0.join("target");
+        std::fs::write(&path, b"hel").unwrap();
+        let (last, target) = server(
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 3-4/5\r\nContent-Length: 2\r\nConnection: close\r\n\r\nlo",
+            Duration::ZERO,
+        );
+        let (url, first) = server(redirect(307, &last), Duration::ZERO);
+        let mut opts = hash_option(b"hello");
+        opts.extend(limited(1.0));
+        opts.insert("append".into(), Value::Bool(true));
+        let result = download(url, &path, opts);
+        first.join().unwrap();
+        let (sent, _) = target.join().unwrap();
+        assert!(
+            sent.to_ascii_lowercase().contains("range: bytes=3-"),
+            "{sent}"
+        );
+        assert!(matches!(result["status"], Value::Number(206.0)));
+        assert!(matches!(result["size"], Value::Number(5.0)));
+        assert_eq!(std::fs::read(&path).unwrap(), b"hello");
+    }
+
+    #[test]
+    fn download_redirect_failures_name_the_hop_and_keep_the_target() {
+        let dir = Temp::new();
+        let path = dir.0.join("target");
+        std::fs::write(&path, b"old").unwrap();
+        let overwrite = |max| {
+            let mut opts = limited(max);
+            opts.insert("overwrite".into(), Value::Bool(true));
+            opts
+        };
+        // The limit counts followed hops.
+        let (second, hop) = server(redirect(302, "/never"), Duration::ZERO);
+        let (url, first) = server(redirect(302, &second), Duration::ZERO);
+        let result = download(url, &path, overwrite(1.0));
+        first.join().unwrap();
+        hop.join().unwrap();
+        assert!(
+            matches!(&result["error_code"], Value::String(s) if s == "HTTP_TOO_MANY_REDIRECTS")
+        );
+        assert!(matches!(result["status"], Value::Number(0.0)));
+        assert!(matches!(&result["failed_url"], Value::String(s) if *s == second));
+        let Value::Map(details) = &result["error_details"] else {
+            panic!("expected details")
+        };
+        assert!(matches!(&details["location"], Value::String(s) if s == "/never"));
+        // Only HTTP targets are followed.
+        let (url, only) = server(redirect(302, "file:///etc/hostname"), Duration::ZERO);
+        let result = download(url.clone(), &path, overwrite(5.0));
+        only.join().unwrap();
+        assert!(matches!(&result["error_code"], Value::String(s) if s == "HTTP_PROTOCOL"));
+        assert!(matches!(&result["failed_url"], Value::String(s) if *s == url));
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1);
     }
 
     #[test]

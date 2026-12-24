@@ -1,0 +1,9 @@
+-- host: viu
+-- version: 0.2.0
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$c=require("client.mix")
+$r=$c.request(["--fullscreen","a.gif"],"/images")
+if $r.path!="/images/a.gif" or not $r.fullscreen then raise("TEST","thin request") end
+$r=$c.request(["/a.png","/b.gif"],"/")
+if len($r.paths)!=2 or $r.index!=0 then raise("TEST","explicit sequence") end
+print("viewer client: pass")

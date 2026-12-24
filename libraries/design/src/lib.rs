@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The MixViu design-token system: the closed family schemas, the resolved
 //! design model, and the compiler that turns a strict-data design source into
 //! a resolved design for one scheme, mode and contrast.
@@ -33,6 +33,9 @@
 
 /// The revision-1 strict-data default design embedded into every build.
 pub const EMBEDDED_DEFAULT_SOURCE: &str = include_str!("defaults/revision-1.theme.conf.mix");
+
+/// Text field geometry from the Craft Pro Compact control and body tokens.
+pub mod text_field;
 pub const EMBEDDED_DEFAULT_REVISION: DesignRevision = DesignRevision::FIRST;
 
 mod accent;
@@ -40,27 +43,42 @@ mod axis;
 mod colour;
 mod colour_model;
 pub mod compat;
+
+/// Maximum pointer travel for a title-bar double-click, in logical pixels.
+/// Shared by client and server decorations.
+pub const DOUBLE_CLICK_DISTANCE: f32 = 5.0;
+pub mod collection;
 mod compiler;
 mod context;
 pub mod cosmic_tables;
 pub mod decorations;
 pub mod derive;
 mod design_model;
+pub mod desktop_palette;
+pub mod desktop_tint;
 mod diagnostic;
 mod equivalence;
 pub mod family;
+pub mod form;
 pub mod frame;
 pub mod geometry;
 mod mapping;
 mod mapping_model;
 pub mod palette;
+pub mod palette_recipe;
 mod projection;
 mod recipe;
 mod recipe_compiler;
+pub mod roles;
+pub mod scale;
 pub mod seeds;
 mod source;
 mod state;
+pub mod surface;
+#[cfg(feature = "test-design")]
+pub mod test_design;
 pub mod title_band;
+pub mod tooltip;
 #[cfg(test)]
 mod trial;
 mod tunable;
@@ -74,7 +92,7 @@ pub use colour_model::{
     FocusRingProvenance, LinearRgba, NON_TEXT_NAMES, ResolvedColours, ResolvedNonTextColour,
     ResolvedPair, TEXT_PAIR_NAMES, contrast_ratio,
 };
-pub use compiler::{compile_design, compile_design_context};
+pub use compiler::{compile_design, compile_design_context, compile_desktop_context};
 
 /// Identity of source bytes for admission and runtime diagnostics.
 pub fn source_digest(source: &str) -> String {
@@ -96,13 +114,14 @@ pub use context::{
     Mode, RequestedDecorations, Scheme, Style, Swatch, Tints, WindowStyle,
 };
 pub use context::{ActionsAlign, ActionsPlace, TitleAlign};
+pub mod role_tint;
 pub use design_model::{
     AuthoredMetric, DesignApplyDecision, DesignApplyTransition, DesignCompileFailure,
     DesignCompileOutcome, DesignCompileResult, DesignCompileStatus, DesignCompileSuccess,
-    DesignProvenance, DesignRevision, DesignValueId, PairOverrideDisposition, PairOverrideRoute,
-    ResolvedDesign, ResolvedDictionary, ResolvedMetric, ResolvedMetricKind, ResolvedTables,
-    ResolvedTypography, ResolvedTypographyRef, SourceIdentity, UnstampedResolvedDesign,
-    ValueProvenance, apply_compiled_design,
+    DesignProvenance, DesignRevision, DesignValueId, INTERPRETATION_REVISION,
+    PairOverrideDisposition, PairOverrideRoute, ResolvedDesign, ResolvedDictionary, ResolvedMetric,
+    ResolvedMetricKind, ResolvedTables, ResolvedTypography, ResolvedTypographyRef, SourceIdentity,
+    UnstampedResolvedDesign, ValueProvenance, apply_compiled_design,
 };
 pub use diagnostic::{CompileSuccess, DesignDiagnostic, DiagnosticSeverity};
 pub use equivalence::parse_legacy_v0_hex_colour;
@@ -136,3 +155,7 @@ pub use state::{InteractionState, StyleStateKey};
 pub use typography::{
     TypographyGeneric, TypographyRole, active_typography, default_typography, family_font_weight,
 };
+
+pub mod transitions;
+
+pub mod text_pane;

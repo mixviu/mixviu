@@ -44,6 +44,132 @@ pub(crate) fn set_title(ctx: &egui::Context, title: &str) {
 #[cfg(test)]
 mod title_tests {
     #[test]
+    fn scene_captions_use_the_toolkit_painter_and_keep_owner_close_policy() {
+        use toolkit::titlebar::{Caption, caption_button};
+        for mode in design::Mode::ALL {
+            for maximized in [false, true] {
+                let theme = toolkit::Theme::for_context(design::DesignContext {
+                    scheme: design::Scheme::Crimson,
+                    mode,
+                    ..Default::default()
+                });
+                let render = |shared: bool| {
+                    let ctx = egui::Context::default();
+                    toolkit::install(&ctx, &theme);
+                    ctx.set_pixels_per_point(2.5);
+                    let chrome = toolkit::chrome::Chrome::of(&ctx);
+                    let mut frames = Vec::new();
+                    for state in 0..4 {
+                        let mut input = egui::RawInput::default();
+                        input
+                            .viewports
+                            .get_mut(&egui::ViewportId::ROOT)
+                            .unwrap()
+                            .maximized = Some(maximized);
+                        let pos = egui::pos2(150.0, 20.0);
+                        if state > 0 {
+                            input.events.push(egui::Event::PointerMoved(pos));
+                        }
+                        if state > 1 {
+                            input.events.push(egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed: state == 2,
+                                modifiers: Default::default(),
+                            });
+                        }
+                        let mut closed = false;
+                        let mut output = ctx.run_ui(input, |ui| {
+                            let area = egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(180.0, 40.0),
+                            );
+                            if shared {
+                                for (i, caption) in
+                                    [Caption::Minimize, Caption::Maximize, Caption::Close]
+                                        .into_iter()
+                                        .enumerate()
+                                {
+                                    closed |= caption_button(
+                                        ui,
+                                        egui::Rect::from_min_size(
+                                            egui::pos2(i as f32 * 60.0, 0.0),
+                                            egui::vec2(60.0, 40.0),
+                                        ),
+                                        caption,
+                                        &chrome,
+                                    );
+                                }
+                            } else {
+                                closed = super::caption_controls(ui, area, false, "test").0;
+                            }
+                        });
+                        assert_eq!(closed, state == 3);
+                        assert!(
+                            !output
+                                .viewport_output
+                                .values()
+                                .any(|v| v.commands.contains(&egui::ViewportCommand::Close))
+                        );
+                        frames.push(output.shapes.clone());
+                        output.textures_delta.clear();
+                    }
+                    frames
+                };
+                assert_eq!(render(false), render(true), "{mode:?}/{maximized}");
+            }
+        }
+    }
+
+    #[test]
+    fn frame_report_uses_the_window_resolution_for_each_session() {
+        use design::{ActionsPlace, RequestedDecorations, decorations::*};
+        for (wayland, desktop, protocol, actions) in [
+            (true, "Mix", Some(true), ActionsPlace::Row),
+            (true, "KDE", Some(true), ActionsPlace::Row),
+            (true, "KDE", Some(false), ActionsPlace::Row),
+            (false, "KDE", None, ActionsPlace::Row),
+            (true, "KDE", Some(true), ActionsPlace::Titlebar),
+        ] {
+            let resolver = std::sync::Arc::new(Resolver::new(
+                move || SessionFacts {
+                    wayland,
+                    desktops: desktop.into(),
+                    decoration_global: protocol,
+                },
+                || None,
+                |_| {},
+            ));
+            with_resolver(resolver.clone(), || {
+                let expected =
+                    resolver.resolve_with_actions(None, RequestedDecorations::Auto, actions);
+                let ctx = egui::Context::default();
+                let mut frame = super::WindowFrame::default();
+                ctx.run_ui(Default::default(), |ui| {
+                    frame.show_scene_frame(
+                        ui,
+                        "prefs",
+                        &serde_json::json!({
+                            "window.decorations":"auto", "window.actions_place":actions.name()
+                        }),
+                    );
+                })
+                .drop_without_applying_deltas();
+                let report = frame.changed_outcome().unwrap();
+                assert_eq!(report["decorations"], expected.mode.name());
+                assert_eq!(report["decorations_reason"], expected.reason);
+                assert_eq!(report["backend"], if wayland { "wayland" } else { "x11" });
+                assert_eq!(report["desktop"], desktop);
+                assert_eq!(report["decoration_protocol"], serde_json::json!(protocol));
+                assert_eq!(report["actions_place"], actions.name());
+                assert!(frame.changed_outcome().is_none());
+                frame.rearm_outcome();
+                assert_eq!(frame.changed_outcome(), Some(report));
+                assert!(frame.changed_outcome().is_none());
+            });
+        }
+    }
+    #[test]
     fn root_close_keeps_native_readback_and_named_viewports_keep_drive_ownership() {
         let ctx = egui::Context::default();
         let output = ctx.run_ui(Default::default(), |ui| {
@@ -114,7 +240,7 @@ pub fn is_client(settings: &Value) -> bool {
         settings["window.decorations"]
             .as_str()
             .and_then(design::RequestedDecorations::from_name),
-        design::RequestedDecorations::Auto,
+        design::RequestedDecorations::default(),
         design::ActionsPlace::resolve(settings["window.actions_place"].as_str().unwrap_or("row")),
     )
     .mode
@@ -125,12 +251,11 @@ pub fn client_of(ctx: &egui::Context) -> bool {
         .unwrap_or(true)
 }
 pub fn request_menu(ctx: &egui::Context, position: Option<egui::Pos2>) {
-    if client_of(ctx) && design::decorations::is_wayland() {
-        if let Some(position) = position {
-            let vp = ctx.viewport_id();
-            ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("eframe.window-menu", vp)), position));
-        }
+    if !client_of(ctx) {
+        eprintln!("INFO window menu refused: window uses server decorations");
+        return;
     }
+    toolkit::titlebar::request_window_menu(ctx, position);
 }
 
 #[cfg(test)]
@@ -237,6 +362,8 @@ impl Metrics {
 
 #[derive(Default)]
 pub struct WindowFrame {
+    outcome: Value,
+    reported: Value,
     caption_alignment: design::title_band::Alignment,
     server: Option<bool>,
     client: bool,
@@ -246,6 +373,18 @@ pub struct WindowFrame {
     pub close_requested: bool,
 }
 impl WindowFrame {
+    /// Return each actual frame outcome once, without resolving it again.
+    pub fn changed_outcome(&mut self) -> Option<Value> {
+        if self.outcome == self.reported {
+            return None;
+        }
+        self.reported = self.outcome.clone();
+        Some(self.outcome.clone())
+    }
+    /// A refused runtime delivery must be retried even when the frame is stable.
+    pub fn rearm_outcome(&mut self) {
+        self.reported = Value::Null;
+    }
     /// A scene-authored header reserves and draws its own caption group. Keep
     /// the full band available so its title centres on the window, and avoid
     /// inheriting the parent Ui's inter-widget gap before application content.
@@ -308,10 +447,18 @@ impl WindowFrame {
         );
         let resolved = design::decorations::resolve_with_actions(
             requested,
-            design::RequestedDecorations::Auto,
+            design::RequestedDecorations::default(),
             actions,
         );
         self.client = resolved.mode == design::Decorations::Client;
+        let facts = design::decorations::session_facts();
+        self.outcome = json!({
+            "decorations": resolved.mode.name(), "decorations_reason": resolved.reason,
+            "backend": facts.as_ref().map(|f| if f.wayland {"wayland"} else {"x11"}),
+            "desktop": facts.as_ref().map(|f| &f.desktops),
+            "decoration_protocol": facts.as_ref().and_then(|f| f.decoration_global),
+            "actions_place": actions.name()
+        });
         let server = !self.client;
         if self.server != Some(server) {
             ui.ctx().send_viewport_cmd(Command::Decorations(server));
@@ -320,6 +467,7 @@ impl WindowFrame {
         ui.ctx()
             .data_mut(|d| d.insert_temp(egui::Id::unique("viu-window-client"), self.client));
         if !self.client && !header {
+            toolkit::titlebar::hosting::band(ui.ctx(), 0.0);
             return;
         }
         if !self.client
@@ -327,12 +475,14 @@ impl WindowFrame {
             && toolkit::menu::form(ui.ctx())["hosted"] == true
             && toolkit::titlebar::hosting::hosted(ui.ctx())
         {
+            toolkit::titlebar::hosting::band(ui.ctx(), 0.0);
             return;
         }
         let metrics = Metrics::of(ui.ctx());
         use egui::emath::GuiRounding;
 
         let height = metrics.height.round_ui();
+        toolkit::titlebar::hosting::band(ui.ctx(), if self.client { height } else { 0.0 });
         let gap = ui.spacing().item_spacing.y;
         ui.spacing_mut().item_spacing.y = 0.0;
         let (band, _) =
@@ -418,9 +568,9 @@ impl WindowFrame {
         let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
         if response.secondary_clicked() {
             request_menu(ui.ctx(), response.interact_pointer_pos());
-        } else if response.double_clicked() {
+        } else if response.double_clicked_by(egui::PointerButton::Primary) {
             ui.ctx().send_viewport_cmd(Command::Maximized(!maximized));
-        } else if response.drag_started() {
+        } else if response.drag_started_by(egui::PointerButton::Primary) {
             ui.ctx().send_viewport_cmd(Command::StartDrag);
         }
         let font = crate::fonts::emphasis(
@@ -447,11 +597,11 @@ impl WindowFrame {
     /// for the shared layout solver while keeping native controls on top.
     pub fn finish_captions(&mut self, ui: &mut Ui, reserved: Option<Rect>) {
         if let Some(mut area) = self.geometry.get("window.captions").copied() {
-            if self.caption_alignment == design::title_band::Alignment::Center {
-                if let Some(rect) = reserved {
-                    area.min.x = rect.min.x;
-                    area.max.x = rect.max.x;
-                }
+            if self.caption_alignment == design::title_band::Alignment::Center
+                && let Some(rect) = reserved
+            {
+                area.min.x = rect.min.x;
+                area.max.x = rect.max.x;
             }
             self.geometry.insert("window.captions".into(), area);
             let (close, geometry) = caption_controls(
@@ -464,12 +614,26 @@ impl WindowFrame {
             self.geometry.extend(geometry);
         }
     }
-    pub fn edges(&mut self, ui: &mut Ui) {
-        if !self.client
-            || ui.input(|i| {
+    fn resizable(&self, ui: &Ui) -> bool {
+        self.client
+            && !ui.input(|i| {
                 i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
             })
-        {
+    }
+
+    /// Register these before the body so a scrollbar takes a direct hit over a resize zone.
+    pub fn content_edges(&mut self, ui: &mut Ui) {
+        self.edge_zones(ui, true);
+    }
+
+    pub fn edges(&mut self, ui: &mut Ui) {
+        self.edge_zones(ui, false);
+    }
+
+    fn edge_zones(&mut self, ui: &mut Ui, content: bool) {
+        // Resize hit zones only. toolkit's native frame hook paints the whole
+        // outline using design::roles::Roles::window_outline, as viud does.
+        if !self.resizable(ui) {
             return;
         }
         let metrics = Metrics::of(ui.ctx());
@@ -482,24 +646,29 @@ impl WindowFrame {
             (
                 "ne",
                 D::NorthEast,
-                Rect::from_min_size(pos2(r.right() - c, r.top()), vec2(c, c)),
+                Rect::from_min_size(pos2(r.right() - e, r.top()), vec2(e, c)),
             ),
             (
                 "sw",
                 D::SouthWest,
-                Rect::from_min_size(pos2(r.left(), r.bottom() - c), vec2(c, c)),
+                Rect::from_min_size(pos2(r.left(), r.bottom() - e), vec2(c, e)),
             ),
             (
                 "se",
                 D::SouthEast,
-                Rect::from_min_size(r.max - vec2(c, c), vec2(c, c)),
+                Rect::from_min_size(r.max - vec2(e, c), vec2(e, c)),
+            ),
+            (
+                "se-bottom",
+                D::SouthEast,
+                Rect::from_min_size(r.max - vec2(c, e), vec2(c - e, e)),
             ),
             (
                 "n",
                 D::North,
                 Rect::from_min_max(
                     pos2(r.left() + c, r.top()),
-                    pos2(r.right() - c, r.top() + e),
+                    pos2(r.right() - e, r.top() + e),
                 ),
             ),
             (
@@ -515,7 +684,7 @@ impl WindowFrame {
                 D::West,
                 Rect::from_min_max(
                     pos2(r.left(), r.top() + c),
-                    pos2(r.left() + e, r.bottom() - c),
+                    pos2(r.left() + e, r.bottom() - e),
                 ),
             ),
             (
@@ -527,14 +696,120 @@ impl WindowFrame {
                 ),
             ),
         ] {
+            let beside_content = !matches!(direction, D::NorthWest | D::North | D::West);
+            if content != beside_content {
+                continue;
+            }
             self.geometry.insert(format!("window.resize.{name}"), rect);
             let response = ui.interact(
                 rect,
                 ui.scope_id().with(("viu-resize", name)),
                 egui::Sense::drag(),
             );
-            if response.drag_started() {
+            // Same cursors as toolkit's resize zones, so an edge is findable.
+            let cursor = match direction {
+                D::NorthWest => egui::CursorIcon::ResizeNorthWest,
+                D::NorthEast => egui::CursorIcon::ResizeNorthEast,
+                D::SouthWest => egui::CursorIcon::ResizeSouthWest,
+                D::SouthEast => egui::CursorIcon::ResizeSouthEast,
+                D::North => egui::CursorIcon::ResizeNorth,
+                D::South => egui::CursorIcon::ResizeSouth,
+                D::West => egui::CursorIcon::ResizeWest,
+                D::East => egui::CursorIcon::ResizeEast,
+            };
+            let response = response.on_hover_cursor(cursor);
+            if response.drag_started_by(egui::PointerButton::Primary) {
                 ui.ctx().send_viewport_cmd(Command::BeginResize(direction));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod resize_tests {
+    use super::*;
+    use egui::{CursorIcon, Event, PointerButton, RawInput, ResizeDirection, ScrollArea};
+
+    #[test]
+    fn scrollbar_in_east_zone_drags_and_clear_edge_resizes_at_full_content_size() {
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, vec2(240.0, 180.0));
+        for scrollable in [true, false] {
+            let ctx = egui::Context::default();
+            ctx.global_style_mut(|style| {
+                style.spacing.scroll = egui::style::ScrollStyle::solid();
+                style.spacing.scroll.bar_width = 12.0;
+                style.spacing.scroll.bar_inner_margin = 0.0;
+                style.spacing.scroll.bar_outer_margin = 0.0;
+            });
+            let mut frame = WindowFrame {
+                client: true,
+                ..Default::default()
+            };
+            let mut offset = 0.0;
+            let mut draw = |events| {
+                ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(rect),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        frame.content_edges(ui);
+                        assert_eq!(ui.available_rect_before_wrap(), rect);
+                        assert_eq!(ui.clip_rect(), rect);
+                        if scrollable {
+                            let scroll = ScrollArea::vertical()
+                                .scroll_bar_visibility(
+                                    egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                                )
+                                .auto_shrink(false)
+                                .show(ui, |ui| ui.set_min_height(900.0));
+                            offset = scroll.state.clamped_offset().y;
+                        }
+                        frame.edges(ui);
+                    },
+                )
+            };
+            let press = pos2(rect.right() - 2.0, if scrollable { 26.0 } else { 80.0 });
+            let moved = press + vec2(0.0, 36.0);
+            let mut resized = false;
+            for (index, events) in [
+                vec![],
+                vec![Event::PointerMoved(press)],
+                vec![Event::PointerButton {
+                    pos: press,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                }],
+                vec![Event::PointerMoved(moved)],
+                vec![Event::PointerButton {
+                    pos: moved,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                }],
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let out = draw(events);
+                if !scrollable && index == 1 {
+                    assert_eq!(out.platform_output.cursor_icon, CursorIcon::ResizeEast);
+                }
+                resized |= out.viewport_output[&egui::ViewportId::ROOT]
+                    .commands
+                    .iter()
+                    .any(|cmd| matches!(cmd, Command::BeginResize(ResizeDirection::East)));
+                out.drop_without_applying_deltas();
+            }
+            assert!(frame.geometry["window.resize.e"].contains(press));
+            assert_eq!(resized, !scrollable);
+            if scrollable {
+                assert!(
+                    offset > 0.0,
+                    "the scrollbar must drag from inside the resize zone"
+                );
             }
         }
     }
@@ -548,120 +823,34 @@ pub fn caption_controls(
     left: bool,
     id: &str,
 ) -> (bool, BTreeMap<String, Rect>) {
-    let metrics = Metrics::of(ui.ctx());
-    let height = area.height();
-    let band = area;
-    let controls = area;
-    let caption_width = if (area.width() - 3.0 * metrics.caption_width).abs() < 0.001 {
-        metrics.caption_width
-    } else {
-        area.width() / 3.0
-    };
-    let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+    use toolkit::titlebar::{Caption, caption_button};
+    let chrome = toolkit::chrome::Chrome::of(ui.ctx());
     let mut close_requested = false;
     let mut geometry = BTreeMap::new();
-    let names = if left {
-        ["close", "minimize", "maximize"]
+    let captions = if left {
+        [
+            ("close", Caption::Close),
+            ("minimize", Caption::Minimize),
+            ("maximize", Caption::Maximize),
+        ]
     } else {
-        ["minimize", "maximize", "close"]
+        [
+            ("minimize", Caption::Minimize),
+            ("maximize", Caption::Maximize),
+            ("close", Caption::Close),
+        ]
     };
-    for (i, name) in names.into_iter().enumerate() {
-        let rect = Rect::from_min_size(
-            pos2(controls.left() + i as f32 * caption_width, band.top()),
-            vec2(caption_width, height),
-        );
-        geometry.insert(format!("{id}.caption.{name}"), rect);
-        let r = ui.interact(
-            rect,
-            ui.scope_id().with(("viu-caption", id, name)),
-            egui::Sense::click(),
-        );
-        let label_key = match name {
-            "minimize" => "window-minimize",
-            "maximize" if maximized => "window-restore",
-            "maximize" => "window-maximize",
-            _ => "window-close",
-        };
-        let label = toolkit::action::label_text(&toolkit::Strings::new(""), label_key);
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
-        let chrome = toolkit::chrome::Chrome::of(ui.ctx());
-        let pressed = r.is_pointer_button_down_on();
-        let hovered = r.hovered() || pressed;
-        let palette = &chrome.palette;
-        let (fill, glyph) = match name {
-            "close" if pressed => (
-                Some(
-                    palette
-                        .caption_close
-                        .gamma_multiply(chrome.style.close_pressed_alpha as f32),
-                ),
-                palette.caption_close_text,
-            ),
-            "close" if hovered => (Some(palette.caption_close), palette.caption_close_text),
-            _ if pressed => (Some(palette.pressed), palette.icon),
-            _ if hovered => (Some(palette.hover), palette.icon),
-            _ => (None, palette.icon),
-        };
-        let painter = ui.painter();
-        if let Some(fill) = fill {
-            painter.rect_filled(rect, chrome.style.square_radius, fill);
+    ui.push_id(("viu-caption", id), |ui| {
+        for (i, (name, caption)) in captions.into_iter().enumerate() {
+            let width = area.width() / 3.0;
+            let rect = Rect::from_min_size(
+                pos2(area.left() + i as f32 * width, area.top()),
+                vec2(width, area.height()),
+            );
+            geometry.insert(format!("{id}.caption.{name}"), rect);
+            close_requested |= caption_button(ui, rect, caption, &chrome);
         }
-        let b = Rect::from_center_size(
-            rect.center(),
-            vec2(metrics.caption_glyph, metrics.caption_glyph),
-        );
-        let line = egui::Stroke::new(chrome.style.hairline_width as f32, glyph);
-        match name {
-            "minimize" => {
-                painter.line_segment([b.left_center(), b.right_center()], line);
-            }
-            "maximize" if maximized => {
-                let front = Rect::from_min_max(
-                    pos2(b.left(), b.top() + 2.0),
-                    pos2(b.right() - 2.0, b.bottom()),
-                );
-                painter.rect_stroke(
-                    front,
-                    chrome.style.square_radius,
-                    line,
-                    egui::StrokeKind::Middle,
-                );
-                painter.add(egui::Shape::line(
-                    vec![
-                        pos2(front.left() + 2.0, front.top()),
-                        pos2(front.left() + 2.0, b.top()),
-                        b.right_top(),
-                        pos2(b.right(), b.bottom() - 2.0),
-                        pos2(front.right(), b.bottom() - 2.0),
-                    ],
-                    line,
-                ));
-            }
-            "maximize" => {
-                painter.rect_stroke(
-                    b,
-                    chrome.style.square_radius,
-                    line,
-                    egui::StrokeKind::Middle,
-                );
-            }
-            _ => {
-                painter.line_segment([b.left_top(), b.right_bottom()], line);
-                painter.line_segment([b.right_top(), b.left_bottom()], line);
-            }
-        }
-        if r.on_hover_text(&label).clicked() {
-            if name == "close" {
-                close_requested = true;
-            } else {
-                ui.ctx().send_viewport_cmd(if name == "minimize" {
-                    Command::Minimized(true)
-                } else {
-                    Command::Maximized(!maximized)
-                });
-            }
-        }
-    }
+    });
     (close_requested, geometry)
 }
 
@@ -677,4 +866,82 @@ pub fn apply_control(ctx: &egui::Context, action: &str) -> Result<bool, String> 
         _ => return Err("unknown native window control".into()),
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod caption_stroke_tests {
+    #[test]
+    fn settings_repaint_caption_pixels_in_every_style() {
+        use egui_kittest::Harness;
+        for style in std::iter::once(None)
+            .chain(design::Style::ALL.iter().map(|s| Some(s.name().to_owned())))
+        {
+            for maximized in [false, true] {
+                let appearance = settings::model::Appearance {
+                    scheme: "breeze".into(),
+                    style: style.clone(),
+                    ..Default::default()
+                };
+                let initial = toolkit::session_look::theme(&appearance).unwrap();
+                let mut h = Harness::builder()
+                    .with_context_setup(move |ctx| toolkit::install(ctx, &initial))
+                    .with_size(egui::vec2(180.0, 40.0))
+                    .with_pixels_per_point(2.5)
+                    .wgpu()
+                    .build_ui_state(
+                        move |ui, appearance| {
+                            let theme = toolkit::session_look::theme(appearance).unwrap();
+                            if toolkit::icons::stroke_of(ui.ctx())
+                                != toolkit::icons::stroke_width(&theme)
+                            {
+                                toolkit::install(ui.ctx(), &theme);
+                            }
+                            let chrome = toolkit::chrome::Chrome::of(ui.ctx());
+                            if appearance.icon_stroke.is_none() {
+                                assert_eq!(
+                                    toolkit::icons::caption_stroke(
+                                        ui.ctx(),
+                                        chrome.style.hairline_width as f32
+                                    ),
+                                    chrome.style.hairline_width as f32
+                                );
+                            }
+                            super::caption_controls(
+                                ui,
+                                egui::Rect::from_min_size(
+                                    egui::Pos2::ZERO,
+                                    egui::vec2(180.0, 40.0),
+                                ),
+                                false,
+                                "test",
+                            );
+                        },
+                        appearance,
+                    );
+                h.input_mut()
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .maximized = Some(maximized);
+                h.run();
+                let baseline = h.render().unwrap();
+                h.state_mut().icon_stroke = Some(1.5);
+                h.run();
+                assert_eq!(baseline, h.render().unwrap(), "{style:?}");
+                h.state_mut().icon_stroke = Some(2.5);
+                h.run();
+                let heavy = h.render().unwrap();
+                for i in 0..3 {
+                    assert_ne!(
+                        image::imageops::crop_imm(&baseline, i * 150, 0, 150, 100).to_image(),
+                        image::imageops::crop_imm(&heavy, i * 150, 0, 150, 100).to_image(),
+                        "{style:?} caption {i}"
+                    );
+                }
+                h.state_mut().icon_stroke = None;
+                h.run();
+                assert_eq!(baseline, h.render().unwrap());
+            }
+        }
+    }
 }

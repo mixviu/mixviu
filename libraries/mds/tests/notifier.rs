@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Phase 2: subscribe / publish wake-up tests.
 //!
 //! Per spec §subscribe the v1 contract is "wakes, doesn't deadlock"

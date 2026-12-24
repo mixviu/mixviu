@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use settings::{
     consumer::{Consumer, Work, WorkKind},
     domains::ChangePlan,
@@ -17,6 +17,7 @@ fn snapshot(revision: u64, incarnation: &str) -> Snapshot {
     static EFFECTIVE: OnceLock<BTreeMap<String, Effective>> = OnceLock::new();
     Snapshot {
         schema: SCHEMA,
+        interpretation_revision: design::INTERPRETATION_REVISION,
         binding: binding(),
         incarnation: incarnation.into(),
         revision: Revision(revision),

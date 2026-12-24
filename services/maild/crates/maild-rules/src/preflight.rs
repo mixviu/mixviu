@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! DNSBL preflight — per-classify async I/O gathered into one bounded
 //! step before the synchronous rule matcher loop runs.

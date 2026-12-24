@@ -19,11 +19,18 @@ mix 0.89.1 (f886d310df76, built 2026-09-21T03:14:00Z)
 
 The line carries the short git sha of the build, suffixed `-dirty` when the
 tree was modified at compile time, and the build time — a semver alone cannot
-tell a stale binary from a fresh one. It is the shape every mixos binary
+tell a stale binary from a fresh one. It is the shape every mix binary
 answers with, except that mix names itself `mix` rather than its crate
 `mix-shell`. `mix --version --json` gives the same provenance
 machine-readably (`component`, `version`, `git_sha`, `git_sha_full`,
 `git_dirty`, `build_time`).
+
+Release builds can set `MIX_RELEASE_VERSION` in Cargo's environment. After
+trimming, the value can be up to 64 bytes of printable ASCII without spaces
+or quotes. A non-empty value produces
+`mix <release> (<semver>, <sha12>[-dirty], built <rfc3339>)` and adds `release`
+to the version JSON and embedded provenance marker. An unset or blank value
+uses the output shown above. Invalid values fail the build.
 
 **A version query does nothing else.** It is answered before the base-env
 capture, the native-session lane, Bus dispatch and the evaluation thread, so it
@@ -47,7 +54,7 @@ program, as before. A `--version` straight after a script path asks for the
 | `mix lint [flags] FILE...` | Semantic analysis: undefined names, arity, must-use, stable machine-readable diagnostics (0.29.0 — see [lint](lint.md)) |
 | `mix --no-prelude …` | Skip loading the standard prelude (applies to any run mode) |
 | `mix --no-traceback …` | Uncaught errors print the legacy single line instead of a traceback (0.29.0 — see [errors](errors.md)) |
-| `mix --strict-arity …` | Strict call arity: wrong-arity user-function/builtin calls raise catchable `ARITY_MISMATCH` instead of the compatible missing→nil / extra-ignored binding (0.29.0 — see [functions](functions.md)). **The default for script/`-c`/serve modes since 0.103.0** — `--compat-arity` restores the compatible binding, and the REPL keeps it unless `~/.mixrc` opts in (the REPL reads neither the flag nor `MIX_STRICT_ARITY` — use `$strict_arity = true` in `~/.mixrc` there). Explicit opt-ins (now redundant but harmless): `MIX_STRICT_ARITY=1`, `$strict_arity = true` in `~/.mixrc`, and `ssh_mix(host, src, {strict_arity: true})`; the remote escape hatch is `ssh_mix(host, src, {strict_arity: false})` → `--compat-arity -` on the remote (0.103.2). A mix flag placed AFTER the script/`-c` source is a script argument, never a flag — `mix` warns when a trailing argument matches one of its own flags |
+| `mix --strict-arity …` | Strict call arity: wrong-arity user-function/builtin calls raise catchable `ARITY_MISMATCH` instead of the compatible missing→nil / extra-ignored binding (0.29.0 — see [functions](functions.md)). **The default for script/`-c`/serve modes since 0.103.0** — `--compat-arity` restores the compatible binding, and the REPL keeps it unless `~/.mixrc` opts in (the REPL reads neither the flag nor `MIX_STRICT_ARITY` — use `$strict_arity = true` in `~/.mixrc` there). Explicit opt-ins (now redundant but harmless): `MIX_STRICT_ARITY=1`, `$strict_arity = true` in `~/.mixrc`, and `ssh_mix(host, src, {strict_arity: true})`; the remote escape hatch is `ssh_mix(host, src, {strict_arity: false})` → `--compat-arity -` on the remote (0.103.2). A mix flag placed AFTER the script/`-c` source is a script argument, never a flag — `mix` warns when a trailing argument matches one of its own flags, except `--version`/`-V` when the source declares `-- version-flag: script` |
 | `mix --compat-arity …` | The strict-arity escape hatch (0.103.0): the compatible missing→nil / extra-ignored binding in script/`-c`/serve modes, with a one-per-(builtin,count) stderr warning on a surplus (0.102.8) |
 | `mix --no-lint …` | Skip the `-c`/stdin pre-execution lint gate (0.103.4) |
 | `mix --agent …` | Print the gate's soft diagnostics to stderr before running (same as `MIX_LINT=warn`; the hard set refuses regardless) (0.103.4) |
@@ -154,7 +161,7 @@ use [`--serve`](serve.md).
 
 ## `--version` for scripts
 
-Every mixos binary AND every Mix script answers `--version` with build details
+Every mix binary AND every Mix script answers `--version` with build details
 (Mark's rule, 2026-09-25). A script declares its version with one header line
 in its leading comment region:
 
@@ -226,6 +233,13 @@ The contract:
   `mix --serve SCRIPT --version` is the cold provenance route for an
   opted-out script: it only reads the file, whether or not the script is a
   citizen, and never starts it.
+- **`--help` and `-h` after the script go to the script**, wherever they stand;
+  `mix --help` is Mix's own. `mix script.mix --help` warns when the script does
+  not seem to handle the flag, because it then runs as normal. Mix takes the
+  string `"--help"` in the code, or a call of `getopt` and a map key `help`, as
+  a sign that it does (for `-h`: the string `"-h"`, or a pair `short: "h"`). It
+  reads only the script itself, so for help in a file the script loads the
+  warning can be wrong.
 - **`mix --serve script.mix --version`** answers the same way and exits before
   any broker connect. **`mix - --version`** reads the script from stdin and
   names it `-`, with no `modified` field:
@@ -276,8 +290,8 @@ the line:
 
 1. **Starts with `$`** → Mix code (e.g. `$x = 1`), with a shell-chain fallback.
 2. **A Mix statement-keyword head** (`print`, `if`, `for`, `send`, `function`, `try`, …) → Mix, also with the shell-chain fallback. `true` / `false` / `nil` are deliberately **not** keyword heads (since 0.21.0): a bare `true` or `false` line routes to `/usr/bin/{true,false}` so `false` exits **1** like every shell, and `nil` (no external binary) falls through to the Mix parse. Inside Mix source the lexer still owns all three literals (`$x = true`).
-3. **A shell builtin head** (`cd`, `pushd`, `popd`, `history`, `exit`, `which`, `type`, `jobs`, `mix`, …) → external path.
-4. **A tight-hyphenated command-shaped head** (`mixos-comp`, `systemd-nspawn`) → external command before Mix can parse it as subtraction, whether or not it is on `PATH`. The rule is statement-head-only and requires an ASCII letter/`_` start with only ASCII letters/digits/`_`/`-`; spaced `a - b`, sigil/numeric subtraction, and expression-position `print(a-b)` stay Mix. Scope does not affect the decision: bare `a` is the string `"a"`, not `$a`, so `a-b` remains a command when `$a` is live.
+3. **A shell builtin head** (`cd`, `pushd`, `popd`, `history`, `exit`, `exec`, `which`, `type`, `jobs`, `mix`, …) → shell dispatch.
+4. **A tight-hyphenated command-shaped head** (`mix-comp`, `systemd-nspawn`) → external command before Mix can parse it as subtraction, whether or not it is on `PATH`. The rule is statement-head-only and requires an ASCII letter/`_` start with only ASCII letters/digits/`_`/`-`; spaced `a - b`, sigil/numeric subtraction, and expression-position `print(a-b)` stay Mix. Scope does not affect the decision: bare `a` is the string `"a"`, not `$a`, so `a-b` remains a command when `$a` is live.
 5. **First word found on `PATH` or is a path** (`./x`, `/bin/ls`) → external command (design principle: shell-first). Routing is head-first — `&&` / `||` / `;` never force the shell path by themselves: a Mix-keyword head with a chain stays Mix (Mix has native statement chaining), an external head parses the chain on the shell path.
 6. **Otherwise** → parse as Mix (function call, expression). If that fails definitively, a genuinely command-like head (`gti status`) reports the familiar "command not found" and exits 127; a Mix-shaped head — a lexer failure (`0755`), an operator, a glued call/index opener (`print(…`) — surfaces the **real lex/parse error** and exits 1. An unknown command-like semicolon list (`zqxfoo; zqxbar`) stays on the shell path even though each bare word could parse as a discarded Mix string; this preserves the pre-0.31 shell result instead of silently succeeding. A known preserved wart is that a non-keyword alphabetic head such as `not $x; print(1)` is also shell-routed and exits 127; use a Mix keyword, sigil, or parenthesized call to make the intent explicit.
 
@@ -449,7 +463,7 @@ $ mix --no-prelude -c 'print("" .. range(1, 3))'   # range is a builtin, still w
 [1, 2, 3]
 ```
 
-The prelude source is `mixos-lib-mix/std/prelude.mix`, compiled into the binary.
+The prelude source is `mix-lib-mix/std/prelude.mix`, compiled into the binary.
 A user override at `<base>/prelude.mix` is honoured if it exists, where `<base>`
 is `$MIX_SRC` when that variable is set, otherwise `$MIX_ROOT`. (Setting
 `$MIX_SRC` *replaces* the base — `$MIX_ROOT/prelude.mix` is then not consulted.)
@@ -487,8 +501,8 @@ $ mix --serve worker.mix --name probe # explicit service name
 ```
 
 Name derivation (SPEC 18 §3.1): `--name` wins; otherwise the default is the
-script's file **stem**. A leading `mixos-` is stripped from either source
-(`/usr/local/lib/mix/statecache.mix` → `statecache`, and `--name mixos-foo`
+script's file **stem**. A leading `mix-` is stripped from either source
+(`/usr/local/lib/mix/statecache.mix` → `statecache`, and `--name mix-foo`
 canonicalises to `foo`). An anonymous serve with no derivable name is a launch
 error — never a nameless citizen. Serve mode takes **no positional script args**
 (a daemon has no argv); only `--name` and `--no-prelude` may follow the script

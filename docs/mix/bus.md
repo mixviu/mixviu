@@ -1,5 +1,18 @@
 # bus — MixViu Agent Bus messaging (send / emit / address / on)
 
+`noded.commands.set` is the broker's command manifest verb. Its body is a full
+JSON array, for example `["example.read", "example.write"]`; it replaces the
+sender's registered set. Native clients and `mix --serve` publish automatically
+after named registration and on changes, without altering HELP or the register
+body. Anonymous connections never publish. Only exact node-allowlisted identities
+vouch for names; no prefix or pattern grants authority. The logger's
+`log.props.get`, `log.props.list` and `log.props.describe` are broker control
+verbs, and `log` is not allowlisted. Limits are 512 names, 64 bytes per name, six
+dot-separated `[A-Za-z0-9_-]` segments and 16 sets per registration. A segment
+may not start or end with `-`. A refused
+set clears the previous set. See [the broker history contract](../../services/noded/BUS-HISTORY.md)
+for return codes and `noded.history_allowlist` configuration.
+
 **Bus messaging is what makes Mix more than "a better shell."** `send`, `emit`,
 `address`, and `on … end` are *language keywords*, not library calls — Mix talks
 to a local message broker (and, over the mesh, to remote brokers) with no SDK,
@@ -350,13 +363,26 @@ and address it.
 
 ## `emit` — fire-and-forget
 
-`emit <target> <command> [key=value …]` dispatches and returns immediately. No
-reply is awaited and **`$rc`/`$result` are not set** by `emit` — it is a
-statement that yields `nil`, used when you don't care about (or can't get) an
-answer, e.g. publishing to a topic or notifying a service.
+`emit <target> <command> [key=value …]` dispatches a one-way event and returns
+immediately. Event handlers run without sending a reply. Use `send` to call a
+command and get its response. `emit` yields `nil` and leaves **`$rc`/`$result`**
+untouched.
+
+`emit` always sends `type=event` without a request ID. Use `send` for broker
+commands such as `noded.ping`, `topic.subscribe`, and `topic.publish`. The broker
+refuses an event addressed to noded with a request-required error on the
+sender's connection. A Mix `emit` statement does not wait for that error.
+Topic publication uses a request for the publish receipt and fans out the
+inner event without subscriber replies.
+
+With mixed versions, an older sender may still put an ID on an explicit
+event, and an older citizen may answer an ID-less event. Updated brokers
+strip legacy event IDs and drop uncorrelated replies before routing. An
+older outbound broker can still allocate a mesh RPC ID and wait for its
+timeout. The sending node needs the updated broker for one-way mesh routing.
 
 ```mix
-emit noded noded.ping note=hi
+emit reader article.changed body={id:42}
 -- no $rc is written by emit; do not read it after an emit
 print("emitted")
 ```
@@ -696,7 +722,9 @@ requester forever, so every `reply` failure path is a hard error by design.
 without sending a Bus message. `command` and `body` are strings; the body is
 decoded into `$event.args` just as for other handler invocations. The event
 has empty headers and no reply correlation. The chain must contain an `async`
-handler (`TASK_HANDLER` otherwise). It uses the existing Class C task registry,
+handler (`TASK_HANDLER` otherwise). During `require()` evaluation it raises
+catchable `TASK_MODULE_INIT` before checking for a handler; call it after the module has finished loading.
+It uses the existing Class C task registry,
 shutdown drain and runner LocalSet; embedders must provide that LocalSet.
 The builtin requires Process capability and is refused in expression mode.
 
@@ -708,11 +736,25 @@ Bus self-emits. A task is a local continuation, not a separate service or
 transport, and does not provide exactly-once remote effects.
 
 A trailing `async` on the handler header marks it **Class C** — the dispatch
-*yields* at every `send`/`reply`/`sleep_ms` so concurrent invocations interleave
+*yields* at every `send`/`reply`/`sleep`, and while `http_get`,
+`http_post`, `http_request` or `http_stream` waits for network I/O, so concurrent invocations interleave
 instead of head-of-line-blocking each other behind a slow downstream call. Plain
 (non-`async`) handlers are **Class S**: run-to-completion, one at a time. Use
-`async` only when a handler makes a slow/remote downstream `send` and the citizen
-serves concurrent callers.
+`async` when a handler makes a slow downstream Bus or HTTP call and the citizen
+serves concurrent callers. HTTP result shapes and errors are unchanged. Streaming
+callbacks run on the evaluation thread with dispatch admission reacquired.
+Plain scripts, serial handlers and the init body keep their existing HTTP behaviour.
+`http_get_file`, `http_put_file` and `http_post_multipart` remain blocking.
+
+Cancelling a Class C handler drops its idle-timeout or streaming HTTP response
+and closes the socket. An ordinary buffered HTTP worker already running keeps
+going without holding dispatch admission. Its timeout defaults to 30 seconds;
+explicit `timeout: 0` disables the deadline, as for serial calls, and can leave
+the worker waiting indefinitely. Set a positive timeout when that is unwanted.
+
+Never assign a whole pre-wait state copy after an HTTP yield, just as with `send`:
+another handler may have changed shared state while the request was in flight.
+Read current state after the call and update only the fields you own.
 
 ```mix
 on aggregate.report async
@@ -730,6 +772,9 @@ fire-and-forget `emit` + a topic reply instead.
 
 `subscribe("topic.name")` registers interest in a [topic](bus.md) so topic
 deliveries reach a matching `on` handler; `unsubscribe("topic.name")` drops it.
+Declare `on "topic.*"` to handle topic deliveries that have no exact command
+handler. The topic and command stay available in `$event`. The fallback is
+omitted from the command manifest and HELP.
 Both are builtins that require a live broker — unlike `send`/`emit`, they
 **raise** rather than no-op when no broker is reachable (a script must not believe
 it subscribed when it didn't).
@@ -743,6 +788,18 @@ end
 ```
 
 ---
+
+## Broker naming reservations
+
+`noded`, `noded-*`, `log`, `log-observe-*`, `anon-*`, `bridge-*` and `mon`
+are reserved: ordinary registration returns rc 10 (`reserved_name`). The
+BROKER-017 session-name shape rule is unchanged. Only tokened in-process
+logger and monitor tasks may claim their own names; an admitted mesh peer
+may claim its own `bridge-<peer>` identity. `t0-x` and `c0-x` remain ordinary
+client names. A disabled task's name remains reserved.
+
+A service, instance, peer or `bus-svc` name is infrastructure. Never derive
+one from an account, customer, mailbox or domain.
 
 ## Serve mode — Mix as a daemon (citizen)
 
@@ -886,7 +943,7 @@ Sharp edges:
 - [collections](collections.md) — field access into `$result` / `$event` maps
 - [functions](functions.md) — handler bodies, lambdas, the pass-in/return/reassign state idiom
 - [running commands](system.md) — `run` / `run_rc` / `ssh_run` for non-Bus I/O
-- [builtins index](builtins.md) — `port_exists`, `subscribe`, `reply`, `bus_reconnect`, `sleep_ms`
+- [builtins index](builtins.md) — `port_exists`, `subscribe`, `reply`, `bus_reconnect`, `sleep`
 - The [cos repo](https://github.com/markc/mixos) — `noded`, the Bus broker
 - The [mix repo](https://github.com/markc/mixos) — [AGENTS.md](https://github.com/markc/mixos/blob/main/AGENTS.md) is the agent orientation sheet; this manual is the language reference
 - ARexx background — [Wikipedia: ARexx](https://en.wikipedia.org/wiki/ARexx)

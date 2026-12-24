@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Label-sensitivity classification registry (plan §3.3.2).
 //!
 //! Each metric family declares its `LabelSensitivity` at startup via
@@ -93,7 +93,7 @@ pub fn classify_default() -> LabelSensitivity {
 /// hashed `logging_events_total`'s `level` / `target_root`
 /// labels despite the plan marking them safe).
 ///
-/// # Notable omission — `mixos_stats_cardinality_drops_total`
+/// # Notable omission — `mix_stats_cardinality_drops_total`
 ///
 /// The cardinality-drops counter is **deliberately not on the Safe
 /// list** even though plan §3.3.1 leans on the recorder rejecting
@@ -110,11 +110,11 @@ pub fn classify_default() -> LabelSensitivity {
 pub(crate) fn classify_built_in_metrics() {
     let safe = &[
         // Plan §3 "built-in counters":
-        "logging_events_total",            // labels: level, target_root
-        "mixos_process_uptime_seconds",    // no labels
-        "mixos_process_memory_kb",         // no labels
-        "mixos_process_open_fds",          // no labels
-        "mixos_process_cpu_seconds_total", // no labels; counter semantics
+        "logging_events_total",          // labels: level, target_root
+        "mix_process_uptime_seconds",    // no labels
+        "mix_process_memory_kb",         // no labels
+        "mix_process_open_fds",          // no labels
+        "mix_process_cpu_seconds_total", // no labels; counter semantics
     ];
     for name in safe {
         classify(name, LabelSensitivity::Safe);

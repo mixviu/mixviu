@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! storage and JMAP regressions. No broker or external service required.
 use std::sync::Arc;
@@ -398,8 +398,8 @@ async fn attachment_and_message_exports_are_idempotent_and_retain_bookkeeping() 
     assert_eq!(rc, 0, "{reference}");
     let headers = server.await.unwrap().to_ascii_lowercase();
     assert!(headers.starts_with(&format!("put /blob/{} ", blake3::hash(&[0, 255]).to_hex())));
-    assert!(headers.contains("x-mixos-owner: maild:1"));
-    assert!(headers.contains("x-mixos-name: caf%c3%a9.bin"));
+    assert!(headers.contains("x-mix-owner: maild:1"));
+    assert!(headers.contains("x-mix-name: caf%c3%a9.bin"));
     assert_eq!(reference["name"], "first-writer");
     assert_eq!(reference["origin"], "alpha");
     assert_eq!(reference["part"], "1.2");
@@ -426,7 +426,7 @@ async fn attachment_and_message_exports_are_idempotent_and_retain_bookkeeping() 
             .await
             .unwrap()
             .to_ascii_lowercase()
-            .contains("x-mixos-mime: message/rfc822")
+            .contains("x-mix-mime: message/rfc822")
     );
     assert_eq!(message_ref["blob"], list["blob"]);
     assert!(message_ref.get("part").is_none());
@@ -721,7 +721,7 @@ async fn mime_projection_has_one_part_scheme_and_honours_properties() {
 }
 
 #[tokio::test]
-async fn unreadable_and_over_cap_messages_project_unknown_not_false() {
+async fn malformed_oversized_and_unreadable_messages_keep_rows_among_good_messages() {
     let f = Fixture::new().await;
     let id = f.deliver(MIME);
     let state = f.state();
@@ -734,14 +734,77 @@ async fn unreadable_and_over_cap_messages_project_unknown_not_false() {
         .unwrap()
         .set_len(maild::attachments::MAX_MESSAGE as u64 + 1)
         .unwrap();
-    let email = get_email(&f, id, Value::Null).await;
-    assert!(email["hasAttachment"].is_null());
-    assert!(email.get("attachments").is_none());
-    assert!(email.get("bodyValues").is_none());
-    std::fs::remove_file(path).unwrap();
-    let email = get_email(&f, id, Value::Null).await;
-    assert!(email["hasAttachment"].is_null());
-    assert!(email.get("attachments").is_none());
+    let good1 = f.deliver(b"Subject: good1\r\n\r\none");
+    let good2 = f.deliver(b"Subject: good2\r\n\r\ntwo");
+    let envelope = state.mailstore.get_email(1, id).unwrap().envelope;
+    for failure in ["oversized", "malformed", "unreadable"] {
+        if failure == "malformed" {
+            std::fs::write(&path, b"").unwrap();
+        } else if failure == "unreadable" {
+            std::fs::remove_file(&path).unwrap();
+        }
+        for properties in [
+            Value::Null,
+            json!([
+                "subject",
+                "from",
+                "to",
+                "preview",
+                "hasAttachment",
+                "headers",
+                "bodyStructure",
+                "bodyValues",
+                "textBody",
+                "htmlBody",
+                "attachments"
+            ]),
+        ] {
+            let got = jmap::email::get(
+                &state.db,
+                &state.mailstore,
+                1,
+                json!({
+                    "ids":[good1.0.to_string(),id.0.to_string(),good2.0.to_string()],
+                    "properties":properties,"fetchTextBodyValues":true
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(got["list"].as_array().unwrap().len(), 3, "{failure}");
+            let row = &got["list"][1];
+            assert_eq!(row["id"], id.0.to_string());
+            assert_eq!(row["subject"], envelope.subject);
+            assert!(row["from"].is_array());
+            assert!(row["to"].is_array());
+            assert_eq!(row["preview"], "");
+            assert_eq!(row["hasAttachment"], false);
+            assert!(row.get("undecodable").is_none());
+            if properties.is_null() {
+                assert!(row.get("attachments").is_none());
+                assert!(row.get("bodyValues").is_none());
+                assert!(row.get("headers").is_none());
+            } else {
+                assert_eq!(row["headers"], json!([]));
+                for property in [
+                    "bodyStructure",
+                    "bodyValues",
+                    "textBody",
+                    "htmlBody",
+                    "attachments",
+                ] {
+                    assert_eq!(
+                        row.as_object().unwrap().get(property),
+                        Some(&Value::Null),
+                        "{property}"
+                    );
+                }
+            }
+            assert_eq!(got["list"][0]["id"], good1.0.to_string());
+            assert_eq!(got["list"][2]["id"], good2.0.to_string());
+            assert_eq!(got["list"][0]["preview"], "one");
+            assert_eq!(got["list"][2]["preview"], "two");
+        }
+    }
 }
 
 async fn migrate(f: &Fixture, args: Value) -> (u8, Value) {

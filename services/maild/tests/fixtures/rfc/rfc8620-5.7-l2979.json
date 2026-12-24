@@ -1,0 +1,24 @@
+[
+  [
+    "Todo/set",
+    {
+      "accountId": "x",
+      "ifInState": "10324",
+      "update": {
+        "a": {
+          "id": "a",
+          "keywords": {
+            "beethoven": true,
+            "chopin": true,
+            "liszt": true,
+            "music": true,
+            "rachmaninov": true
+          },
+          "neuralNetworkTimeEstimation": 3600,
+          "title": "Practise Piano"
+        }
+      }
+    },
+    "0"
+  ]
+]

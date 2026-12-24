@@ -1,68 +1,112 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Draw and hit-test a laid-out scene: each node at exactly the rectangle
 //! [`super::flex`] gave it, parents before children (so a control inside a
-//! clickable row takes its own press), rows of a scrolling list offset by
-//! its scroll and clipped to its box.
+//! clickable row takes its own press), descendants of scroll containers
+//! offset and clipped to their enclosing boxes.
 
 use std::sync::Arc;
 
 use design::InteractionState;
+use design::family::button as button_tokens;
 use egui::{
     Align2, Color32, FontFamily, FontId, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 use scene::Node;
+use serde_json::{Value, json};
 
 use super::flex::{Placed, Source};
 use super::{
-    Route, SceneMessage, SceneUi, TITLEBAR, button_key, colour, field_id, flag, hex, linear, number,
+    Route, SceneMessage, SceneUi, TITLEBAR, button_key, colour, field_id, field_rows, flag, hex,
+    linear, number,
 };
 use crate::templates::text as port_text;
 
-fn contrast(a: Color32, b: Color32) -> f32 {
-    let luminance = |c: Color32| {
-        let c = egui::Rgba::from(c);
-        0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
-    };
-    let (a, b) = (luminance(a), luminance(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+pub(super) fn roles(theme: &toolkit::Theme, strength: f64) -> Result<design::roles::Roles, String> {
+    let accent = design::roles::from_bytes(scheme_accent(theme).to_array());
+    let override_accent = theme
+        .context()
+        .accent
+        .resolve(theme.mode())
+        .map(|c| design::roles::from_bytes(c.to_srgba8()));
+    design::roles::Roles::resolve_with_override(
+        theme.dictionary(),
+        theme.mode(),
+        theme.contrast(),
+        strength,
+        accent,
+        override_accent,
+    )
+    .map_err(str::to_owned)
 }
 
-// Semantic scene colours resolve at paint time, so a session update also
-// recolours cached task/tray rows without a behaviour restart or model rebuild.
-fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
+fn scheme_accent(theme: &toolkit::Theme) -> Color32 {
+    theme.accent().map_or_else(
+        || colour(crate::appearance::page(theme, false).primary.surface),
+        |c| {
+            let [r, g, b, _] = c.to_srgba8();
+            Color32::from_rgb(r, g, b)
+        },
+    )
+}
+
+// Semantic aliases resolve at paint time, so cached task/tray models recolour
+// on a session update. The cache belongs to the theme, never a scene model.
+pub(super) fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
     if !role.starts_with("panel.") {
         return hex(role);
     }
-    let palette = crate::appearance::page(theme, true);
-    let background = colour(palette.base.surface);
-    let selected = colour(palette.secondary.surface);
-    let readable = |surface, foreground| {
-        if contrast(surface, foreground) >= 4.5 {
-            foreground
-        } else if contrast(surface, Color32::BLACK) >= contrast(surface, Color32::WHITE) {
-            Color32::BLACK
-        } else {
-            Color32::WHITE
-        }
-    };
-    match role {
-        "panel.background" => Some(background),
-        "panel.hover" => Some(
-            background.lerp_to_gamma(readable(background, colour(palette.base.foreground)), 0.08),
-        ),
-        "panel.foreground" => Some(readable(background, colour(palette.base.foreground))),
-        "panel.muted" => Some(readable(
-            background,
-            colour(palette.base.foreground).lerp_to_gamma(background, 0.25),
-        )),
-        "panel.selected" => Some(selected),
-        "panel.selected-foreground" => {
-            Some(readable(selected, colour(palette.secondary.foreground)))
-        }
-        _ => None,
+    if let Some(name) = role.strip_prefix("panel.accent-ink.") {
+        let fill = scene_colour(theme, &format!("panel.accent.{name}"))?;
+        return Some(linear(design::desktop_palette::tile_ink(
+            design::roles::from_bytes(fill.to_array()),
+        )));
     }
+    if let Some(name) = role.strip_prefix("panel.accent.") {
+        let (name, fallback) = name.split_once('.').unwrap_or((name, ""));
+        let Some(scheme) = design::Scheme::ALL.into_iter().find(|s| s.name() == name) else {
+            return hex(fallback);
+        };
+        thread_local! {
+            static PREVIEWS: std::cell::RefCell<std::collections::BTreeMap<(design::Scheme, design::Mode), Color32>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+        }
+        return Some(PREVIEWS.with(|cache| {
+            *cache
+                .borrow_mut()
+                .entry((scheme, theme.mode()))
+                .or_insert_with(|| {
+                    let preview = toolkit::Theme::for_context(design::DesignContext {
+                        scheme,
+                        mode: theme.mode(),
+                        ..Default::default()
+                    });
+                    scheme_accent(&preview)
+                })
+        }));
+    }
+    thread_local! {
+        static CACHE: std::cell::RefCell<Option<(toolkit::Theme, design::roles::Roles)>> = const { std::cell::RefCell::new(None) };
+    }
+    CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.as_ref().is_none_or(|(key, _)| key != theme) {
+            *cache = Some((
+                theme.clone(),
+                roles(theme, design::scale::DEFAULT_STRENGTH).ok()?,
+            ));
+        }
+        let (_, roles) = cache.as_ref()?;
+        roles.panel(role.strip_prefix("panel.")?).map(linear)
+    })
 }
+
+#[cfg(test)]
+#[path = "panel_reference.rs"]
+mod reference;
+
+#[cfg(test)]
+#[path = "panel_roles_tests.rs"]
+mod panel_mode_tests;
 
 /// The font a scene text draws in: the session's body or display face,
 /// or the independent mono face.
@@ -105,7 +149,14 @@ fn route_of(scene: &SceneUi, placed: &Placed, node: &Node) -> Arc<Route> {
         Source::Tree => Arc::new(Route::new(tree, &placed.id, node)),
         Source::Row { list, item } => {
             let list_node = tree.nodes.get(list).unwrap_or(node);
-            let mut route = Route::new(tree, list, list_node);
+            // A control inside a row owns its explicit actions. Only the
+            // row's passive content inherits the list's activation route.
+            let mut route =
+                if node.ports.contains_key("on_click") || node.ports.contains_key("context_menu") {
+                    Route::new(tree, &placed.id, node)
+                } else {
+                    Route::new(tree, list, list_node)
+                };
             route.item = crate::templates::rows(list_node)
                 .iter()
                 .find(|row| row["id"].as_str() == Some(item.as_str()))
@@ -113,6 +164,34 @@ fn route_of(scene: &SceneUi, placed: &Placed, node: &Node) -> Arc<Route> {
             Arc::new(route)
         }
     }
+}
+
+fn secondary(
+    scene: &SceneUi,
+    item: &Placed,
+    node: &Node,
+    response: &egui::Response,
+) -> Option<SceneMessage> {
+    if !response.secondary_clicked() {
+        return None;
+    }
+    let route = route_of(scene, item, node);
+    let ports = &scene
+        .content
+        .tree
+        .nodes
+        .get(&route.node)
+        .unwrap_or(node)
+        .ports;
+    if let Some(rows) = ports.get("context_menu") {
+        let point = response.interact_pointer_pos()?;
+        let entries = viu::native_menu::context_entries(rows, route.context.as_deref());
+        return (!entries.is_empty()).then_some(SceneMessage::Menu(route, point, entries));
+    }
+    route
+        .context
+        .is_some()
+        .then_some(SceneMessage::Context(route))
 }
 
 /// Keep the start of a line and end it with an ellipsis within its layout box.
@@ -144,8 +223,36 @@ pub(super) fn elide_end(ui: &Ui, text: &str, font: &FontId, width: f32) -> Strin
     }
 }
 
+fn routed(
+    scene: &SceneUi,
+    item: &Placed,
+    node: &Node,
+    port: &str,
+    kind: &str,
+    pointer: bool,
+) -> Option<SceneMessage> {
+    let route = route_of(scene, item, node);
+    let command = if port == "on_click" {
+        route.click.clone()?
+    } else {
+        node.ports.get(port)?.as_str()?.to_owned()
+    };
+    let mut body = json!({"scene":route.scene,"node":route.node,"kind":kind});
+    if let Some(item) = &route.item {
+        body["item"] = item.clone();
+    }
+    if pointer {
+        body["activation"] = json!("pointer");
+    }
+    Some(SceneMessage::Event(route.citizen.clone(), command, body))
+}
 /// Paint the whole scene and collect its interactions.
-pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessage>) {
+pub(crate) fn paint(
+    scene: &mut SceneUi,
+    ui: &mut Ui,
+    emit: &mut Vec<SceneMessage>,
+    mut readback: Option<&mut super::readback::Readback>,
+) {
     let mut motion = std::mem::take(&mut scene.motion);
     motion.begin(ui);
     let full = ui.max_rect();
@@ -153,28 +260,49 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
     let page = colour(palette.base.surface);
     let ink = colour(palette.base.foreground);
     let framed = scene.content.frame.is_some();
-    ui.painter().rect_filled(full, 0.0, page);
+    // Chrome-less scenes own their background, including its alpha/radius.
+    if scene
+        .content
+        .tree
+        .window
+        .as_ref()
+        .and_then(|w| w.get("chrome"))
+        .and_then(Value::as_bool)
+        != Some(false)
+    {
+        ui.painter().rect_filled(full, 0.0, page);
+    }
     if let Some(frame) = scene.content.frame.clone() {
         paint_frame(scene, ui, full, &frame.title, emit);
     }
-    // Scroll the lists under the pointer, and keep every offset inside its
-    // list's current content (rows removed, box grown) or drop it with the
-    // list.
+    // Clamp before hit testing: a resized outer area moves its descendants.
     let pointer = ui.ctx().input(|input| input.pointer.hover_pos());
     let wheel = ui.ctx().input(|input| input.smooth_scroll_delta.y);
     let lists = &scene.layout.lists;
     scene.scroll.retain(|id, _| lists.contains_key(id));
     for (id, list) in lists {
-        let most = (list.content_height - list.rect.height()).max(0.0);
-        if wheel != 0.0 && pointer.is_some_and(|at| list.rect.contains(at)) {
-            let offset = scene.scroll.entry(id.clone()).or_insert(0.0);
-            *offset -= wheel;
-        }
+        let most = list.max_scroll();
         if let Some(offset) = scene.scroll.get_mut(id) {
             *offset = offset.clamp(0.0, most);
         }
     }
     let placed = scene.layout.placed.clone();
+    if wheel != 0.0 {
+        // Children follow parents in paint order. Only the innermost
+        // overflowing area under the pointer takes this wheel delta.
+        if let Some(item) = placed.iter().rev().find(|item| {
+            lists.get(item.scroll_id()).is_some_and(|area| {
+                let (rect, clip) = item.scrolled(&scene.layout, &scene.scroll, full);
+                area.max_scroll() > 0.0
+                    && pointer.is_some_and(|at| rect.intersect(clip).contains(at))
+            })
+        }) {
+            let id = item.scroll_id();
+            let area = &lists[id];
+            let offset = scene.scroll.entry(id.to_owned()).or_insert(0.0);
+            *offset = (*offset - wheel).clamp(0.0, area.max_scroll());
+        }
+    }
     let styles = scene.text_styles();
     // The textures this pass draws; the rest are dropped after it (egui
     // frees them, and the painter retires them a pass later).
@@ -185,11 +313,19 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
     let mut layers = std::collections::BTreeMap::new();
     let mut opacities = std::collections::BTreeMap::<String, f64>::new();
     let mut disabled = std::collections::BTreeSet::new();
+    let mut hover_surfaces = std::collections::BTreeSet::new();
     for item in &placed {
         let Some(node) = node_of(scene, item) else {
             continue;
         };
         let mut node = node.clone();
+        if item
+            .parent
+            .as_ref()
+            .is_some_and(|p| hover_surfaces.contains(p))
+        {
+            hover_surfaces.insert(item.key.clone());
+        }
         let motion_enabled = node.ports.get("motion") != Some(&serde_json::Value::Bool(false))
             && !item.parent.as_ref().is_some_and(|p| disabled.contains(p));
         if !motion_enabled {
@@ -208,18 +344,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                 node.ports.insert(prop.into(), value);
             }
         }
-        // A row of a scrolling list moves with its scroll and stays in its box.
-        let (rect, clip) = match item
-            .in_list
-            .as_ref()
-            .and_then(|list| scene.layout.lists.get(list).map(|b| (list, b)))
-        {
-            Some((list, boxed)) => {
-                let offset = scene.scrolled(list);
-                (item.rect.translate(vec2(0.0, -offset)), boxed.rect)
-            }
-            None => (item.rect, full),
-        };
+        let (rect, clip) = item.scrolled(&scene.layout, &scene.scroll, full);
         let visible = rect.intersect(clip);
         if !visible.is_positive() && !(rect.width() == 0.0 || rect.height() == 0.0) {
             motion.keep_unpainted(&item.key);
@@ -246,16 +371,30 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
             node.ports.get("transition"),
             motion_enabled,
         );
-        let default_fade = serde_json::json!("fade");
+        let inherited_motion = scene
+            .content
+            .tree
+            .nodes
+            .get("root") // Conventional scene root id.
+            .and_then(|n| n.ports.get("enter"))
+            .filter(|v| {
+                v.as_str()
+                    .or_else(|| v.get("preset").and_then(Value::as_str))
+                    == Some(toolkit::scene_motion::MENU_PRESET)
+            })
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!("fade"));
         let mut capture = motion.capture(
             &base,
             &item.key,
             item.parent.as_deref(),
-            node.ports
-                .get("enter")
-                .or(if item.cell { Some(&default_fade) } else { None }),
+            node.ports.get("enter").or(if item.cell {
+                Some(&inherited_motion)
+            } else {
+                None
+            }),
             node.ports.get("exit").or(if item.cell {
-                Some(&default_fade)
+                Some(&inherited_motion)
             } else if item.parent.as_ref().is_some_and(|p| layers.contains_key(p))
                 || node.ports.contains_key("offset")
             {
@@ -294,23 +433,45 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                 }
             }
             motion.painted(ui, capture, rect);
+            if let Some(readback) = readback.as_deref_mut() {
+                let transform = ui
+                    .ctx()
+                    .layer_transform_to_global(ui.layer_id())
+                    .unwrap_or_default();
+                readback.record(item, rect, clip, transform);
+            }
             continue;
         }
+        let mut draw_rect = rect;
         let start = ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).next_idx());
         (|| {
             match node.family.as_str() {
                 "column" | "row" => {
+                    let selected = port_text(&node, "background") == "panel.selected";
                     let normal = scene_colour(&scene.theme(), port_text(&node, "background"));
                     let hover = scene_colour(&scene.theme(), port_text(&node, "hover")).or(normal);
+                    // Selected labels use their paired ink. A generic hover
+                    // surface must not replace that ink's contrasting fill.
+                    let hover = if normal == scene_colour(&scene.theme(), "panel.selected")
+                        && hover == scene_colour(&scene.theme(), "panel.hover")
+                    {
+                        scene_colour(&scene.theme(), "panel.selected-hover")
+                    } else {
+                        hover
+                    };
                     let radius = number(&node, "radius").unwrap_or(0.0);
                     let clickable = node.ports.contains_key("on_click")
+                        || node.ports.contains_key("on_hover")
+                        || node.ports.contains_key("on_leave")
                         || node.ports.contains_key("on_context")
+                        || node.ports.contains_key("context_menu")
                         || item.source != Source::Tree;
                     let tip = node
                         .ports
                         .get("tooltip")
+                        .or_else(|| node.ports.get("tip"))
                         .and_then(super::tip::Tip::from_port);
-                    let hovered = if clickable || hover != normal || tip.is_some() {
+                    let hovered = if clickable || selected || hover != normal || tip.is_some() {
                         let response = ui.interact(
                             visible,
                             id,
@@ -320,17 +481,43 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                                 Sense::hover()
                             },
                         );
-                        if clickable && response.clicked() {
+                        let on_press =
+                            node.ports.get("activate_on_press") == Some(&Value::Bool(true));
+                        let press_key = id.with("press-emitted");
+                        let released =
+                            ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary));
+                        let suppress = ui.ctx().data_mut(|d| {
+                            released && d.remove_temp::<bool>(press_key).unwrap_or(false)
+                        });
+                        if on_press
+                            && response.hovered()
+                            && ui.input(|i| i.pointer.primary_pressed())
+                            && let Some(event) =
+                                routed(scene, item, &node, "on_click", "click", true)
+                        {
+                            emit.push(event);
+                            ui.ctx().data_mut(|d| d.insert_temp(press_key, true));
+                        } else if clickable && response.clicked() && !suppress {
                             emit.push(SceneMessage::Click(route_of(scene, item, &node)));
                         }
-                        // In a list row the route (and its on_context) is the list's.
-                        if clickable && response.secondary_clicked() {
-                            let route = route_of(scene, item, &node);
-                            if route.context.is_some() {
-                                emit.push(SceneMessage::Context(route));
-                            }
+                        let was = ui.ctx().data_mut(|d| {
+                            let key = id.with("hover-enter");
+                            let was = d.get_temp::<bool>(key).unwrap_or(false);
+                            d.insert_temp(key, response.hovered());
+                            was
+                        });
+                        // Drag-over is remembered; release alone is not a new visit.
+                        if response.hovered() && !was && !ui.input(|i| i.pointer.any_down()) {
+                            emit.extend(routed(scene, item, &node, "on_hover", "hover", false));
                         }
-                        response.hovered()
+                        if was && !response.hovered() {
+                            emit.extend(routed(scene, item, &node, "on_leave", "leave", false));
+                        }
+                        // In a list row the route (and its on_context) is the list's.
+                        emit.extend(secondary(scene, item, &node, &response));
+                        // Descendant list targets may own the click while the
+                        // enclosing row must keep its hover fill and ink.
+                        response.contains_pointer()
                     } else {
                         false
                     };
@@ -342,6 +529,11 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                         });
                     }
                     if let Some(fill) = if hovered { hover } else { normal } {
+                        if Some(fill) == scene_colour(&scene.theme(), "panel.hover") {
+                            hover_surfaces.insert(item.key.clone());
+                        } else {
+                            hover_surfaces.remove(&item.key);
+                        }
                         let mut background_rect = rect;
                         if let Some(a) = node
                             .ports
@@ -358,15 +550,40 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                             background_rect.max = background_rect.max.max(background_rect.min);
                         }
                         painter.rect_filled(background_rect, radius, fill);
+                        let border = if selected {
+                            scene_colour(
+                                &scene.theme(),
+                                if hovered {
+                                    "panel.selected-hover-border"
+                                } else {
+                                    "panel.selected-border"
+                                },
+                            )
+                        } else {
+                            scene_colour(&scene.theme(), port_text(&node, "outline"))
+                        };
+                        if let Some(border) = border {
+                            painter.rect_stroke(
+                                background_rect,
+                                radius,
+                                Stroke::new(1.0, border),
+                                StrokeKind::Inside,
+                            );
+                        }
                     }
                 }
                 "text" => {
                     let mono = flag(&node, "mono");
                     let style = if mono { styles.mono } else { styles.ui };
-                    let size = style.size(number(&node, "size"));
+                    let size = style.node_size(&node);
                     let font = font(size, mono, flag(&node, "bold"));
-                    let colour =
-                        scene_colour(&scene.theme(), port_text(&node, "color")).unwrap_or(ink);
+                    let role = port_text(&node, "color");
+                    let role = if role == "panel.muted" && hover_surfaces.contains(&item.key) {
+                        "panel.hover.ink.muted"
+                    } else {
+                        role
+                    };
+                    let colour = scene_colour(&scene.theme(), role).unwrap_or(ink);
                     let mut text = port_text(&node, "text").to_owned();
                     if flag(&node, "wrap") {
                         let lines = super::flex::wrap_text(
@@ -412,30 +629,34 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                     painter.text(pos2(x, rect.center().y), align, text, font, colour);
                 }
                 "button" => {
-                    let response = ui.interact(visible, id, Sense::click());
-                    let interaction = if response.is_pointer_button_down_on() {
+                    let enabled = node.ports.get("enabled") != Some(&Value::Bool(false));
+                    let response = ui.interact(
+                        visible,
+                        id,
+                        if enabled {
+                            Sense::click()
+                        } else {
+                            Sense::hover()
+                        },
+                    );
+                    let name = port_text(&node, "label");
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, enabled, name)
+                    });
+                    let interaction = if !enabled {
+                        InteractionState::Disabled
+                    } else if response.is_pointer_button_down_on() {
                         InteractionState::Pressed
                     } else if response.hovered() {
                         InteractionState::Hovered
                     } else {
                         InteractionState::Resting
                     };
-                    let travel = toolkit::scene_motion::scalar(
-                        ui.ctx(),
-                        id.with("press"),
-                        if response.is_pointer_button_down_on() {
-                            1.0
-                        } else {
-                            0.0
-                        },
-                        90.0,
-                        motion_enabled,
-                    );
-                    let rect = rect.translate(vec2(0.0, travel));
                     if response.hovered()
                         && let Some(tip) = node
                             .ports
                             .get("tooltip")
+                            .or_else(|| node.ports.get("tip"))
                             .and_then(super::tip::Tip::from_port)
                     {
                         tip_candidate = Some(super::tip::Candidate {
@@ -444,37 +665,70 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                             tip,
                         });
                     }
-                    let theme = scene.theme();
-                    let tables = theme.design().tables();
-                    let cell = tables.button.cell(button_key(&node, interaction));
-                    let radius = cell.radius as f32;
-                    painter.rect_filled(rect, radius, linear(cell.pair.surface));
-                    if let Some(border) = cell.border {
-                        painter.rect_stroke(
-                            rect,
-                            radius,
-                            Stroke::new(cell.border_width as f32, linear(border)),
-                            StrokeKind::Inside,
+                    let panel = port_text(&node, "button_style") == "panel";
+                    let rect = if panel {
+                        let travel = toolkit::scene_motion::scalar(
+                            ui.ctx(),
+                            id.with("press"),
+                            if interaction == InteractionState::Pressed {
+                                button_tokens::PANEL_PRESS_TRAVEL
+                            } else {
+                                0.0
+                            },
+                            90.0,
+                            motion_enabled,
                         );
-                    }
-                    painter.text(
-                        rect.center(),
-                        Align2::CENTER_CENTER,
-                        port_text(&node, "label"),
-                        font(styles.ui.size, false, false),
-                        linear(cell.pair.foreground),
-                    );
+                        draw_rect = rect.translate(vec2(0.0, travel));
+                        draw_rect
+                    } else {
+                        rect
+                    };
+                    let mut key = button_key(&node, interaction);
+                    key.focus_visible = enabled && !panel && response.has_focus();
+                    let theme = scene.theme();
+                    let cell = theme.design().tables().button.cell(key);
+                    let geometry = button_tokens::ButtonGeometry::for_size(key.size);
+                    let icon = toolkit::Icon::from_name(port_text(&node, "icon"));
+                    let label = super::button_label(&node, icon);
+                    let icon_only = icon.is_some() && label.is_empty();
+                    let size = if panel {
+                        styles.ui.size
+                    } else {
+                        button_tokens::LABEL_SIZE
+                    };
+                    let label = (!label.is_empty()).then(|| {
+                        painter.layout_no_wrap(
+                            label.to_owned(),
+                            font(size, false, false),
+                            Color32::PLACEHOLDER,
+                        )
+                    });
+                    let icon = icon.map(|icon| {
+                        let side = if panel {
+                            button_tokens::PANEL_ICON_SIZE
+                        } else if icon_only {
+                            geometry.glyph
+                        } else {
+                            geometry.icon
+                        };
+                        (icon, number(&node, "icon_size").unwrap_or(side))
+                    });
+                    ui.set_clip_rect(clip.intersect(ui.clip_rect()));
+                    toolkit::button::Face::for_scene(
+                        cell,
+                        key.variant,
+                        panel,
+                        icon_only,
+                        rect.height(),
+                        button_tokens::ICON_GAP,
+                    )
+                    .paint(ui, rect, label, icon);
                     if response.clicked() {
                         emit.push(SceneMessage::Click(route_of(scene, item, &node)));
                     }
                     // A right click: the button's own on_context (or, inside a
                     // list row, the list's).
-                    if response.secondary_clicked() {
-                        let route = route_of(scene, item, &node);
-                        if route.context.is_some() {
-                            emit.push(SceneMessage::Context(route));
-                        }
-                    }
+                    emit.extend(secondary(scene, item, &node, &response));
                 }
                 "field" => {
                     let key = item.key.clone();
@@ -489,23 +743,46 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                     } else {
                         Id::unique(("scene-field-row", &item.key))
                     };
-                    let edit = egui::TextEdit::singleline(&mut text)
-                        .id(field)
-                        .hint_text(port_text(&node, "placeholder"))
-                        .password(flag(&node, "password"))
-                        .font(font(styles.ui.size, false, false))
-                        .margin(egui::Margin::symmetric(7, 4));
                     // In a child clipped like the other nodes, so a field half
                     // scrolled out of its list neither paints nor takes input
                     // outside the list's box.
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
                     child.set_clip_rect(clip.intersect(ui.clip_rect()));
-                    let response = child.put(rect, edit);
+                    if node.ports.get("enabled") == Some(&Value::Bool(false)) {
+                        child.disable();
+                    }
+                    let hint = port_text(&node, "placeholder");
+                    let response = if let Some(rows) = field_rows(&node) {
+                        child.set_clip_rect(rect.intersect(child.clip_rect()));
+                        let edit = toolkit::field::text_edit(&mut text, hint, rect.width())
+                            .id(field)
+                            .body_font(font(styles.ui.size, false, false))
+                            .interactive(child.is_enabled())
+                            .password(flag(&node, "password"))
+                            .search(flag(&node, "search"))
+                            .invalid(flag(&node, "invalid"));
+                        let edit = if node.ports.contains_key("rows") {
+                            edit.multiline(rows)
+                        } else {
+                            edit
+                        };
+                        child.put(rect, edit)
+                    } else {
+                        let edit = egui::TextEdit::singleline(&mut text)
+                            .id(field)
+                            .interactive(child.is_enabled())
+                            .hint_text(hint)
+                            .password(flag(&node, "password"))
+                            .font(font(styles.ui.size, false, false))
+                            .margin(egui::Margin::symmetric(7, 4));
+                        child.put(rect, edit)
+                    };
                     let route = route_of(scene, item, &node);
                     if response.changed() {
                         emit.push(SceneMessage::Input(Arc::clone(&route), key, text.clone()));
                     }
-                    if response.lost_focus()
+                    if response.enabled()
+                        && response.lost_focus()
                         && ui.ctx().input(|input| input.key_pressed(egui::Key::Enter))
                     {
                         emit.push(SceneMessage::Submit(route, text));
@@ -579,6 +856,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
         .as_f64()
         .unwrap_or(1.0);
         let opacity = opacity.clamp(0., 1.)
+            * toolkit::scene_motion::pulse_opacity(ui.ctx(), node.ports.get("pulse_hz"), enabled)
             * item
                 .parent
                 .as_ref()
@@ -596,6 +874,18 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
             motion_enabled,
         );
         motion.painted(ui, capture, rect);
+        if let Some(readback) = readback.as_deref_mut() {
+            let transform = ui
+                .ctx()
+                .layer_transform_to_global(ui.layer_id())
+                .unwrap_or_default();
+            readback.record(item, draw_rect, clip, transform);
+            if item.source == Source::Tree && item.id == "root" {
+                let opacity =
+                    f64::from(ui.painter().opacity()) * opacity * motion.opacity(&item.key);
+                readback.opacity = (opacity != 1.0).then_some(opacity);
+            }
+        }
         if item.source == Source::Tree
             && let Some(r) = scene.layout.nodes.get_mut(&item.id)
         {
@@ -606,7 +896,101 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                 .mul_rect(*r);
         }
     }
-    motion.end(ui);
+    // Register bars after content so they own presses in the gutter.
+    let scroll_style = toolkit::style::scroll_style(&scene.theme().style());
+    for item in &placed {
+        let id = item.scroll_id();
+        let Some(area) = scene
+            .layout
+            .lists
+            .get(id)
+            .filter(|area| area.max_scroll() > 0.0)
+        else {
+            continue;
+        };
+        let (rect, clip) = item.scrolled(&scene.layout, &scene.scroll, full);
+        if !rect.is_positive() {
+            continue;
+        }
+        // Floating bars expand only when the pointer reaches the bar.
+        let hot_rect = toolkit::scrollbar::track(rect, &scroll_style);
+        let hot = pointer.is_some_and(|at| hot_rect.intersect(clip).contains(at));
+        let response_id = Id::unique(("scene-scroll", id));
+        let response = ui.interact(
+            hot_rect.intersect(clip),
+            response_id,
+            Sense::click_and_drag(),
+        );
+        let active = response.is_pointer_button_down_on();
+        let offset = scene.scroll.entry(id.to_owned()).or_insert(0.0);
+        let mut bar = scroll_bar(
+            rect,
+            area.content_height,
+            *offset,
+            &scroll_style,
+            (hot, active),
+        );
+        if response.drag_started() {
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(response_id, *offset));
+        }
+        if response.dragged() {
+            let from = ui
+                .ctx()
+                .data(|data| data.get_temp::<f32>(response_id))
+                .unwrap_or(*offset);
+            let travel = rect.height() - bar.thumb.height();
+            if travel > 0.0 {
+                *offset = (from
+                    + response.total_drag_delta().unwrap_or_default().y * area.max_scroll()
+                        / travel)
+                    .clamp(0.0, area.max_scroll());
+            }
+        } else if response.clicked()
+            && let Some(at) = response.interact_pointer_pos()
+            && !bar.thumb.contains(at)
+        {
+            let travel = rect.height() - bar.thumb.height();
+            if travel > 0.0 {
+                *offset = ((at.y - rect.top() - bar.thumb.height() / 2.0) * area.max_scroll()
+                    / travel)
+                    .clamp(0.0, area.max_scroll());
+            }
+        }
+        bar = scroll_bar(
+            rect,
+            area.content_height,
+            *offset,
+            &scroll_style,
+            (hot, active),
+        );
+        let painter = ui
+            .ctx()
+            .layer_painter(layers.get(&item.key).copied().unwrap_or(ui.layer_id()))
+            .with_clip_rect(clip.intersect(ui.clip_rect()));
+        toolkit::scrollbar::paint(
+            &painter,
+            &scroll_style,
+            bar.track,
+            bar.thumb,
+            ink,
+            (hot, active),
+        );
+    }
+    if let Some(readback) = readback {
+        let transform = ui
+            .ctx()
+            .layer_transform_to_global(ui.layer_id())
+            .unwrap_or_default();
+        motion.end_with_exits(
+            ui,
+            Some(&mut |key, rect, opacity| {
+                readback.record_exit(key, transform.mul_rect(rect), opacity);
+            }),
+        );
+    } else {
+        motion.end(ui);
+    }
     scene.motion = motion;
     scene.textures.retain(|key, _| drawn.contains(key));
     tip_pass(scene, ui, tip_candidate, emit);
@@ -620,6 +1004,29 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
     }
 }
 
+pub(super) struct ScrollBar {
+    pub track: Rect,
+    pub thumb: Rect,
+}
+
+/// Scene bars use the same resolved scroll style as egui widgets.
+pub(super) fn scroll_bar(
+    rect: Rect,
+    content_height: f32,
+    offset: f32,
+    style: &egui::style::ScrollStyle,
+    (hot, active): (bool, bool),
+) -> ScrollBar {
+    let track = toolkit::scrollbar::track(rect, style);
+    let length = toolkit::scrollbar::thumb_length(track, rect.height() / content_height, style);
+    let fraction = offset / (content_height - rect.height());
+    let width = toolkit::scrollbar::thumb_width(style, hot, active);
+    ScrollBar {
+        track,
+        thumb: toolkit::scrollbar::thumb(track, length, fraction, width),
+    }
+}
+
 /// Advance the hover tip: show, move, hide, or ask to be woken when the
 /// delay runs out (a one-shot deadline, never a frame loop).
 fn tip_pass(
@@ -629,25 +1036,23 @@ fn tip_pass(
     emit: &mut Vec<SceneMessage>,
 ) {
     let ctx = ui.ctx().clone();
-    let pressed = ctx.input(|input| input.pointer.any_pressed());
-    let size = scene.text_styles().ui.size;
-    let measure = |text: &str, font: &egui::FontId| {
-        let size = ctx.fonts_mut(|fonts| {
-            fonts
-                .layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)
-                .size()
-        });
-        (size.x, size.y)
-    };
-    let size_of = |tip: &super::tip::Tip| super::tip::card(tip, size, &measure);
-    match scene
-        .hover
-        .pass(std::time::Instant::now(), candidate, pressed, &size_of)
-    {
+    let (now, pressed, scrolled) = ctx.input(|input| {
+        (
+            input.time,
+            input.pointer.any_down() || input.pointer.any_pressed(),
+            toolkit::tooltip::scrolled(input),
+        )
+    });
+    match scene.hover.pass(now, candidate, pressed, scrolled) {
         super::tip::Outcome::Same => {}
         super::tip::Outcome::Show(at) => emit.push(SceneMessage::Tooltip(Some(at))),
         super::tip::Outcome::Hide => emit.push(SceneMessage::Tooltip(None)),
-        super::tip::Outcome::Wait(after) => ctx.request_repaint_after(after),
+        super::tip::Outcome::Wait { after, hide } => {
+            if hide {
+                emit.push(SceneMessage::Tooltip(None));
+            }
+            ctx.request_repaint_after(after);
+        }
     }
 }
 
@@ -712,7 +1117,18 @@ fn paint_image(
     node: &Node,
     rect: Rect,
     ink: Color32,
-) -> Option<(u64, u32, u32)> {
+) -> Option<(u64, u32, u32, u32)> {
+    // Bad layout geometry must not reach the SVG renderer or request an
+    // effectively infinite texture. Keep valid placements exactly as laid out.
+    let rect = if rect.is_finite() {
+        rect
+    } else {
+        let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+        Rect::from_min_size(
+            pos2(finite(rect.min.x), finite(rect.min.y)),
+            vec2(viu::icons::REFERENCE_SIZE, viu::icons::REFERENCE_SIZE),
+        )
+    };
     let ink = scene_colour(&scene.theme(), port_text(node, "color")).unwrap_or(ink);
     let key = match &item.source {
         Source::Tree => (String::new(), String::new(), item.id.clone()),
@@ -721,21 +1137,19 @@ fn paint_image(
     let Some(asset) = scene.images.get(&key).cloned() else {
         // Always visible, in the design foreground, even when no icon theme
         // or application icon is installed.
-        let size = number(node, "w")
-            .unwrap_or(16.0)
-            .min(number(node, "h").unwrap_or(16.0));
+        let size = viu::icons::logical_size(
+            number(node, "w")
+                .unwrap_or(16.0)
+                .min(number(node, "h").unwrap_or(16.0)),
+        );
         toolkit::icons::image_of(ui.ctx(), toolkit::icons::Icon::Image, size, ink)
             .paint_at(ui, Rect::from_center_size(rect.center(), vec2(size, size)));
         return None;
     };
     let ppp = ui.ctx().pixels_per_point();
-    let (pw, ph) = (
-        (rect.width() * ppp).ceil().max(1.0) as u32,
-        (rect.height() * ppp).ceil().max(1.0) as u32,
-    );
     let (cache, texture, tint) = match &asset {
         crate::images::Asset::Raster(raster) => {
-            let cache = (raster.id, 0, 0);
+            let cache = (raster.id, 0, 0, 0);
             let texture = scene.textures.entry(cache).or_insert_with(|| {
                 let image = egui::ColorImage::from_rgba_unmultiplied(raster.size, &raster.rgba);
                 ui.ctx().load_texture(
@@ -747,11 +1161,27 @@ fn paint_image(
             (cache, texture.id(), Color32::WHITE)
         }
         crate::images::Asset::Svg(svg) => {
-            let cache = (svg.id, pw, ph);
+            // Catalogue sizes share the adapters' bounded half-point buckets.
+            // Quantise raster dimensions too, so they cannot defeat the logical
+            // cache key during animation. Foreign artwork keeps its draw size.
+            let (width, height) = if svg.catalogue.is_some() {
+                (
+                    viu::icons::logical_size(rect.width()),
+                    viu::icons::logical_size(rect.height()),
+                )
+            } else {
+                (rect.width(), rect.height())
+            };
+            let (pw, ph) = (
+                (width * ppp).ceil().max(1.0) as u32,
+                (height * ppp).ceil().max(1.0) as u32,
+            );
+            let logical_size = viu::icons::logical_size(width.min(height));
+            let cache = (svg.id, pw, ph, logical_size.to_bits());
             let texture = match scene.textures.get(&cache) {
                 Some(texture) => texture.id(),
                 None => {
-                    let image = crate::images::rasterise(svg, pw, ph)?;
+                    let image = crate::images::rasterise_at(svg, pw, ph, logical_size)?;
                     let handle = ui.ctx().load_texture(
                         format!("scene-svg-{}-{pw}x{ph}", svg.id),
                         image,
@@ -776,53 +1206,75 @@ fn paint_image(
 }
 
 #[cfg(test)]
-mod panel_mode_tests {
+mod image_size_tests {
     use super::*;
+
     #[test]
-    fn every_scheme_and_mode_has_readable_panel_surfaces() {
-        let doc = scene::parse(include_str!("../../../../share/scenes/panel/scene.mix")).unwrap();
-        assert_eq!(doc.nodes["root"].ports["background"], "panel.background");
-        for scheme in design::Scheme::ALL {
-            for mode in [design::Mode::Light, design::Mode::Dark] {
-                let theme = toolkit::Theme::for_context(design::DesignContext {
-                    scheme,
-                    mode,
-                    ..Default::default()
-                });
-                for (bg, fg) in [
-                    ("panel.background", "panel.foreground"),
-                    ("panel.background", "panel.muted"),
-                    ("panel.selected", "panel.selected-foreground"),
-                ] {
-                    let bg = scene_colour(&theme, bg).unwrap();
-                    let fg = scene_colour(&theme, fg).unwrap();
-                    assert_eq!(bg.a(), 255);
-                    assert!(contrast(bg, fg) >= 4.5, "{scheme:?} {mode:?}");
-                }
-                let bg = scene_colour(&theme, "panel.background").unwrap();
-                let hover = scene_colour(&theme, "panel.hover").unwrap();
-                assert_ne!(bg, hover, "hover feedback {scheme:?} {mode:?}");
-                for role in ["panel.foreground", "panel.muted"] {
-                    assert!(
-                        contrast(hover, scene_colour(&theme, role).unwrap()) >= 4.5,
-                        "hover contrast {scheme:?} {mode:?} {role}"
-                    );
-                }
-                if mode == design::Mode::Light {
-                    assert!(
-                        contrast(bg, Color32::BLACK) > contrast(bg, Color32::WHITE),
-                        "light panel {scheme:?}"
-                    );
-                }
-                for node in doc.nodes.values() {
-                    if let Some(role) = node.ports.get("color").and_then(|v| v.as_str()) {
-                        assert!(
-                            role.starts_with("panel.") || role.starts_with("= "),
-                            "{role}"
-                        );
-                    }
-                }
+    fn placed_images_accept_bad_sizes_and_bound_animated_texture_variants() {
+        let document = scene::parse(
+            "---\nscene: 1\nname: icons\ncitizen: test\n---\n```mix\nroot: {widget: \"image\", src: \"icon:bell\", w: 24, h: 24}\n```\n",
+        ).unwrap();
+        let tree = scene::resolve(&document).unwrap();
+        let node = tree.nodes["root"].clone();
+        let lists = crate::templates::validate_templates(&tree).unwrap();
+        let mut scene = SceneUi::new(Arc::new(super::super::Content {
+            tree,
+            lists,
+            revision: 1,
+            frame: None,
+            dialog: false,
+        }));
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(2.5);
+        scene.setup(&ctx);
+        let mut placed = Placed {
+            parent: None,
+            key: "root".into(),
+            id: "root".into(),
+            source: Source::Tree,
+            rect: Rect::ZERO,
+            cell: false,
+            scroll_ancestors: Vec::new(),
+        };
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for size in [f32::INFINITY, f32::NAN, 0.0, -1.0] {
+                placed.rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(size, size));
+                let cache = paint_image(
+                    &mut scene,
+                    ui,
+                    ui.painter(),
+                    &placed,
+                    &node,
+                    placed.rect,
+                    Color32::WHITE,
+                )
+                .unwrap();
+                let expected = viu::icons::logical_size(size);
+                assert_eq!(cache.3, expected.to_bits());
+                assert_eq!(cache.1, (expected * 2.5).ceil() as u32);
+                assert_eq!(cache.2, cache.1);
             }
-        }
+            // Accumulate deliberately, bypassing the pass's normal eviction:
+            // thousands of fractional placements still need only 113 textures.
+            for step in 0..8_001 {
+                let size = step as f32 / 100.0;
+                placed.rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(size, size));
+                assert!(
+                    paint_image(
+                        &mut scene,
+                        ui,
+                        ui.painter(),
+                        &placed,
+                        &node,
+                        placed.rect,
+                        Color32::WHITE
+                    )
+                    .is_some()
+                );
+            }
+        });
+        output.textures_delta.clear();
+        assert_eq!(scene.textures.len(), 113);
+        assert_eq!(ctx.pixels_per_point(), 2.5);
     }
 }

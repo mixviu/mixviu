@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The GPU grid against the CPU painter, through real egui-wgpu.
 //!
 //! Each case paints one screen both ways at a device scale: `Raster::render`
@@ -97,7 +97,13 @@ fn compare(gpu: &[u8], cpu: &[u8], width: usize, label: &str) -> (usize, usize) 
     assert_eq!(gpu.len(), cpu.len(), "{label}: frame sizes");
     let mut one = 0;
     let mut more = Vec::new();
-    for (i, (g, c)) in gpu.chunks_exact(4).zip(cpu.chunks_exact(4)).enumerate() {
+    for (i, (g, c)) in gpu
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(cpu.as_chunks::<4>().0)
+        .enumerate()
+    {
         let worst = (0..3).map(|k| g[k].abs_diff(c[k])).max().unwrap();
         match worst {
             0 => {}

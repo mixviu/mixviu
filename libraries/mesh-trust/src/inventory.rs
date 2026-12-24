@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! SPEC 13 §7.1/§7.2 signed mesh inventory — types + verification.
 //!
@@ -768,7 +768,11 @@ mod tests {
     // ---- builders --------------------------------------------------
 
     fn keypair() -> (SigningKey, String) {
-        let sk = SigningKey::generate(&mut OsRng);
+        let sk = {
+            let mut seed = [0u8; 32];
+            rand::RngCore::fill_bytes(&mut OsRng, &mut seed);
+            SigningKey::from_bytes(&seed)
+        };
         let pubkey_b64 = B64.encode(sk.verifying_key().to_bytes());
         (sk, pubkey_b64)
     }

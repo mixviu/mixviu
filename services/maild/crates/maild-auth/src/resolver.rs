@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! DNS resolver coordination.
 //!
@@ -72,6 +72,9 @@ pub struct DnsResolver {
 
 impl DnsResolver {
     pub fn new(choice: ResolverChoice) -> Result<Self> {
+        // Hickory's DNSSEC feature compiles validation support. The system
+        // configuration and the default options for Cloudflare and custom
+        // resolvers keep validate false, as in mail-auth 0.11.
         let inner = match &choice {
             ResolverChoice::System => MessageAuthenticator::new_system_conf()
                 .map_err(|e| Error::Internal(format!("system resolv.conf: {e}")))?,

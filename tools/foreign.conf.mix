@@ -1,18 +1,43 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- foreign.conf.mix — policy for crates that compile or bind foreign (C, C++,
--- assembly) code. Read by tools/foreign_gate.mix. Rule: AGENTS.md "Foreign
+-- foreign.conf.mix — policy for native code and ArtCraft dependencies.
+-- Read by tools/foreign_gate.mix. Rule: AGENTS.md "Foreign
 -- code has a high bar" (2026-10-28).
 --
 -- allow: accepted code strict crates may reach; debt: existing code to remove.
 -- admitted: deliberately accepted for named non-strict members only.
 -- Every foreign crate is in exactly one list. Debt only shrinks.
--- `kind`: vendored compiles bundled C/C++; system binds a host library.
+-- `kind`: vendored compiles bundled C/C++; system binds a host library;
+-- asm builds hand-written assembly; rust is pure Rust.
 -- strict: crates whose closure may reach `allow` entries only (the `mix`
 --         shell is every server's login shell).
 foreign: {
   allow: {
+    "rustybuzz": {reason: "Pure-Rust OpenType shaping for SVG text via usvg", exit: "none needed: pure Rust"},
+    "unicode-bidi-mirroring": {reason: "Pure-Rust Unicode mirroring data for rustybuzz", exit: "none needed: pure Rust"},
+    "unicode-ccc": {reason: "Pure-Rust Unicode combining class data for rustybuzz", exit: "none needed: pure Rust"},
+    "unicode-vo": {reason: "Pure-Rust Unicode vertical orientation data for usvg", exit: "none needed: pure Rust"},
+    "curve25519-dalek": {reason: "5.1.0 BSD-3-Clause; Ed25519 and X25519 arithmetic; pure Rust and Rust intrinsics, build.rs selects cfgs using rustc_version only, no C build; default backends", exit: "none needed: pure Rust"},
+    "ed25519-dalek": {reason: "3.0.0 BSD-3-Clause; Bus identity signing and strict verification, zeroize enabled; pure Rust, no build script", exit: "none needed: pure Rust"},
+    "ed25519": {reason: "3.0.0 MIT OR Apache-2.0; dalek signature byte representation; pure Rust, no build script", exit: "none needed: pure Rust"},
+    "signature": {reason: "3.0.0 MIT OR Apache-2.0; signing and verification traits for dalek, RSA 0.10 and ML-DSA; pure Rust, no build script", exit: "none needed: pure Rust"},
+    "fiat-crypto": {reason: "0.3.0 MIT OR Apache-2.0 OR BSD-1-Clause; dalek portable field arithmetic, generated Rust; no build script or C build", exit: "none needed: pure Rust"},
+    "sha2": {reason: "0.11.0 MIT OR Apache-2.0; dalek SHA-512 (0.10.9 retained for HMAC 0.12); pure Rust and Rust intrinsics, no build script", exit: "none needed: pure Rust"},
+    "digest": {reason: "0.11.3 MIT OR Apache-2.0; dalek/SHA-2 digest traits; pure Rust, no build script", exit: "none needed: pure Rust"},
+    "crypto-common": {reason: "0.2.2 MIT OR Apache-2.0; digest 0.11 shared traits; pure Rust, no build script", exit: "none needed: pure Rust"},
+    "block-buffer": {reason: "0.12.1 MIT OR Apache-2.0; SHA-2 block buffering; pure Rust, no build script", exit: "none needed: pure Rust"},
+    "hybrid-array": {reason: "0.4.15 MIT OR Apache-2.0; fixed-size arrays for digest 0.11, ML-DSA and module-lattice; pure Rust, no build script", exit: "none needed: pure Rust"},
+    "ctutils": {reason: "0.4.8 MIT OR Apache-2.0; RustCrypto constant-time utilities also used by ML-DSA and module-lattice; pure Rust", exit: "remove when its RustCrypto consumers no longer require it"},
+    "ml-dsa": {reason: "0.1.3 Apache-2.0 OR MIT; mail-auth's RustCrypto backend includes ML-DSA for DKIM2; pure Rust", exit: "disable ML-DSA when mail-auth can build the existing DKIM/ARC backend without it"},
+    "module-lattice": {reason: "0.2.7 Apache-2.0 OR MIT; arithmetic used by ml-dsa; pure Rust", exit: "drop with ml-dsa"},
+    "keccak": {reason: "0.2.2 Apache-2.0 OR MIT; Keccak permutation used by shake; pure Rust", exit: "drop when shake is removed or no longer needs it"},
+    "shake": {reason: "0.1.0 MIT OR Apache-2.0; SHAKE used by ml-dsa; pure Rust", exit: "drop with ml-dsa"},
+    "sponge-cursor": {reason: "0.1.0 MIT OR Apache-2.0; manages absorption and squeezing state for shake; pure Rust", exit: "drop with shake"},
+    "encodify": {reason: "1.0.3 Apache-2.0 OR MIT; base64 and mail text decoding in mail-auth and mail-parser; pure Rust", exit: "drop when neither mail consumer requires it"},
+    "hashify": {reason: "0.3.2 Apache-2.0 OR MIT; compile-time lookups in mail-auth and mail-parser 1.0; 0.2.9 remains for the vendored parser; pure Rust proc macro", exit: "drop when the mail parsers and authenticator no longer use it"},
+    "sha1": {reason: "0.11.0 MIT OR Apache-2.0; legacy SHA-1 verification in mail-auth's RustCrypto backend; 0.10.7 serves existing consumers; pure Rust", exit: "drop 0.11 when the backend can omit legacy SHA-1 verification"},
+    "mail-parser": {reason: "1.0.6 Apache-2.0 OR MIT; mail-auth's header parsing; vendored 0.11.5 serves the mail app with its MIME limits; pure Rust", exit: "converge on one parser when the app can retain its MIME limits with 1.x"},
     "png": {reason: "0.18.1 MIT OR Apache-2.0; existing locked pure-Rust PNG decoder, fdeflate/flate2 Rust backend, no C build", exit: "none needed: pure Rust"},
-    "opus-pure": {reason: "0.2.3, BSD-3-Clause; pure-Rust Opus encoder/decoder, RFC 8251 conformance and bidirectional libopus spike passed; no build dependencies", exit: "none needed: pure Rust"},
+    "opus-pure": {reason: "0.2.3 vendored with CELT pitch-bound repair, BSD-3-Clause; pure-Rust Opus encoder/decoder, RFC 8251 conformance and bidirectional libopus spike passed; no build dependencies", exit: "none needed: pure Rust"},
     "audio-codec-algorithms": {reason: "0.8.1 0BSD OR Apache-2.0; pure-Rust sample conversion via rubato", exit: "none needed: pure Rust"},
     "audioadapter": {reason: "5.0.0 MIT OR Apache-2.0; pure-Rust buffer traits via rubato", exit: "none needed: pure Rust"},
     "audioadapter-buffers": {reason: "5.1.0 MIT OR Apache-2.0; pure-Rust buffers via rubato", exit: "none needed: pure Rust"},
@@ -24,7 +49,7 @@ foreign: {
     "ebur128": {reason: "0.1.11 MIT; pure-Rust BS.1770 loudness and FIR true peak, no c-tests feature", exit: "none needed: pure Rust"},
     "rubato": {reason: "5.1.0 MIT OR Apache-2.0; pure-Rust sinc resampling, FFT disabled", exit: "none needed: pure Rust"},
     "hound": {reason: "3.5.1 Apache-2.0; pure-Rust WAV I/O", exit: "none needed: pure Rust"},
-    "const-oid": {reason: "RustCrypto OID constants; pure Rust, no C, no build script or dependencies; MIT/Apache-2.0; mix reaches it only through digest oid under workspace feature unification (Mark, 2026-11-14)",
+    "const-oid": {reason: "0.9.6 and 0.10.3 RustCrypto OID constants; pure Rust, no C, no build script or dependencies; MIT/Apache-2.0; mix reaches it through digest oid under workspace feature unification (Mark, 2026-11-14); 0.10.3 also via dalek digest 0.11",
       exit: "none needed: pure-Rust constants"},
     "libsqlite3-sys": {reason: "SQLite; no pure-Rust equivalent yet",
       exit: "the planned Rust SQLite rewrite"},
@@ -32,19 +57,57 @@ foreign: {
       exit: "a pure-Rust rustls crypto provider when one is mature"}
   },
   admitted: {
-    "rav1d": {kind: "asm", via: "nasm", exit: "asm feature off (pure-Rust fallback)", only: ["media-av1", "av"], by: "Mark", on: "2026-11-14"},
+    "mailcraft-ber": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-charset": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-dav": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-html": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-i18n": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-jmap": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-jmap-types": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-link": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-mime": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-mime-model": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-model": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-names": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-pst": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-time": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-tnef": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "rav1d": {kind: "asm", via: "nasm", exit: "asm feature off (pure-Rust fallback)", only: ["media-av1", "av", "lib-viu", "viu"], by: "Mark", on: "2026-12-22", reason: "2026-12-22-welcome-wallpaper-default.md admits pure-Rust AVIF decoding in viu"},
     "rav1e": {kind: "asm", via: "nasm", exit: "asm feature off (pure-Rust fallback)", only: ["media-av1", "av"], by: "Mark", on: "2026-11-14"},
-    "pipewire-sys": {kind: "system", via: "pipewire (portald ScreenCast only)", exit: "a pure-Rust PipeWire native-protocol client once one can publish a video stream; until then OS interface", only: ["portald"], by: "Mark", on: "2026-11-12"},
-    "libspa-sys": {kind: "vendored", via: "pipewire (portald ScreenCast only); runs bindgen; compiles generated SPA inline shims and src/{type-info,command,node-command,meta}.c", exit: "with pipewire-sys", only: ["portald"], by: "Mark", on: "2026-11-12"},
-    "libspa": {kind: "vendored", via: "pipewire (portald ScreenCast only); compiles upstream tests/pod.c", exit: "with pipewire-sys", only: ["portald"], by: "Mark", on: "2026-11-12"}
+    "craft-video": {kind: "rust", via: "av H.264 decoder, H.264 and VP8 encoders", exit: "replace with an in-tree implementation or retire MP4 support", only: ["av"], by: "Mark", on: "2026-12-15"},
+    "craft-media": {kind: "rust", via: "av ISO BMFF and Ogg muxers and demuxers", exit: "replace with in-tree implementations or retire the corresponding containers", only: ["av"], by: "Mark", on: "2026-12-15"},
+    "craft-audio": {kind: "rust", via: "av native AAC-LC, MP3, FLAC and Vorbis encoders and decoders", exit: "replace with in-tree implementations or retire the corresponding codecs", only: ["av"], by: "Mark", on: "2026-12-15"},
+    "craft-cms": {kind: "rust", via: "av image codec and metadata support", exit: "replace with in-tree image support or remove the dependent format", only: ["av"], by: "Mark", on: "2026-12-15"},
+    "craft-color": {kind: "rust", via: "av image codec and metadata support", exit: "replace with in-tree image support or remove the dependent format", only: ["av"], by: "Mark", on: "2026-12-15"},
+    "craft-gif": {kind: "rust", via: "av image codec and metadata support", exit: "replace with in-tree image support or remove the dependent format", only: ["av"], by: "Mark", on: "2026-12-15"},
+    "craft-jpeg": {kind: "rust", via: "av image codec and metadata support", exit: "replace with in-tree image support or remove the dependent format", only: ["av"], by: "Mark", on: "2026-12-15"},
+    "craft-webp": {kind: "rust", via: "av image codec and metadata support", exit: "replace with in-tree image support or remove the dependent format", only: ["av"], by: "Mark", on: "2026-12-15"},
+    "pipewire-sys": {kind: "system", via: "pipewire (portald ScreenCast and media-out playback)", exit: "a pure-Rust PipeWire native-protocol client", only: ["portald", "media-out"], by: "Mark", on: "2026-12-03"},
+    "libspa-sys": {kind: "vendored", via: "pipewire (portald ScreenCast and media-out playback); runs bindgen; compiles generated SPA inline shims and src/{type-info,command,node-command,meta}.c", exit: "a pure-Rust PipeWire native-protocol client", only: ["portald", "media-out"], by: "Mark", on: "2026-12-03"},
+    "libspa": {kind: "vendored", via: "pipewire (portald ScreenCast and media-out playback); compiles upstream tests/pod.c", exit: "a pure-Rust PipeWire native-protocol client", only: ["portald", "media-out"], by: "Mark", on: "2026-12-03"}
   },
   debt: {
     -- vendored C/C++
     "libmimalloc-sys": {kind: "vendored", via: "mimalloc (dnsd, maild, monitord, noded, webd)",
       exit: "measure against the system allocator; drop where it does not pay"},
-    "sqlite-vec": {kind: "vendored", via: "indexd",
+    "sqlite-vec": {kind: "vendored", via: "standalone indexd and opt-in mixd/indexd",
       exit: "vector search in Rust (or with the SQLite rewrite)"},
-    "onig_sys": {kind: "vendored", via: "tokenizers (indexd embeddings)",
+    "onig_sys": {kind: "vendored", via: "tokenizers (standalone indexd and opt-in mixd/indexd)",
       exit: "tokenizers with the fancy-regex/pure-Rust regex backend"},
     "simdutf": {kind: "vendored", via: "rio-vt (Viu terminal widget); Fable D6: Viu is not strict",
       exit: "pure-Rust UTF-8 validation (std or simdutf8)"},
@@ -60,7 +123,6 @@ foreign: {
     "libseat-sys": {kind: "system", via: "smithay session", exit: "none planned: OS interface"},
     "khronos-egl": {kind: "system", via: "wgpu-hal GLES", exit: "none planned: GPU driver interface"},
     "x11-dl": {kind: "system", via: "winit X11 backend", exit: "disable winit's x11 feature"},
-    "libpulse-sys": {kind: "system", via: "drivers (audio)", exit: "PipeWire only"}
   },
   -- Crates that always declare a native helper but compile no foreign code
   -- when this feature is on (their build script skips it).
@@ -72,17 +134,19 @@ foreign: {
   --   libmimalloc-sys: the multi-call binary global allocator (daemon speed);
   --     exit: measure the system allocator, or mimalloc only in daemon builds.
   -- Fable D2/D3 admits mixd's existing vendored static C; its admission
-  -- boundary is no new DT_NEEDED library. These three are the pinned service
-  -- personalities' existing closure, not permission for Viu/Rio in mixd.
+  -- boundary is no new DT_NEEDED library.
   -- The strict_forbid package check and --elf check still apply to mixd.
   strict_exceptions: {
     -- Existing executable allocator debt follows system's shell profile.
     "mix": ["libmimalloc-sys"],
-    "mixd": ["libmimalloc-sys", "onig_sys", "sqlite-vec"]
+    "mixd": ["libmimalloc-sys"]
+  },
+  strict_all_features_exceptions: {
+    "mixd": ["onig_sys", "sqlite-vec"]
   },
   -- Tier 2: desktop-only crates the shell must never reach, pure Rust or not.
   -- A trailing * matches a prefix.
-  strict_forbid: ["png", "media-opus", "opus-pure", "audioadapter*", "audio-codec-algorithms", "dasp_frame", "dasp_sample", "visibility", "windowfunctions", "media-audio", "ebur128", "rubato", "hound", "media-av1", "rav1e", "rav1d", "pipewire*", "libspa*", "lib-viu", "viu", "viu-engine", "rio-vt", "teletypewriter", "simdutf", "egui*", "eframe", "epaint", "emath", "ecolor", "winit*", "wgpu*", "naga",
+  strict_forbid: ["fontdb", "media-quality", "png", "media-opus", "opus-pure", "audioadapter*", "audio-codec-algorithms", "dasp_frame", "dasp_sample", "visibility", "windowfunctions", "media-audio", "ebur128", "rubato", "hound", "media-av1", "rav1e", "rav1d", "pipewire*", "libspa*", "lib-viu", "viu", "viu-engine", "rio-vt", "teletypewriter", "simdutf", "egui*", "eframe", "epaint", "emath", "ecolor", "winit*", "wgpu*", "naga",
     "glow", "glutin*", "smithay*", "wayland-*", "x11*", "xkbcommon*", "calloop-wayland-source",
     "iced*", "bevy*", "vello*", "gpui*", "tiny-skia*", "softbuffer", "arboard", "accesskit*"],
   -- Shared libraries a built strict binary must not need (DT_NEEDED prefix).

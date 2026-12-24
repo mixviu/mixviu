@@ -37,6 +37,7 @@ tracing-subscriber.workspace = true
 buildinfo.workspace = true
 
 [dev-dependencies]
+design = { workspace = true, features = ["test-design"] }
 tempfile.workspace = true
 # The broker pair's signed inventory (tests/bus.rs), as noded's own tests sign it.
 base64.workspace = true
@@ -44,6 +45,7 @@ datetime.workspace = true
 ed25519-dalek.workspace = true
 mesh-trust.workspace = true
 settings = { workspace = true, features = ["native", "cache"] }
+test-broker = { path = "../../libraries/test-broker" }
 
 [build-dependencies]
 buildinfo.workspace = true

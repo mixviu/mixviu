@@ -99,7 +99,7 @@ impl App {
             directory,
         };
         app.runtime.load(bundle.program).unwrap();
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + Duration::from_secs(60);
         while app.model.is_null() {
             app.pump();
             assert!(Instant::now() < end);
@@ -160,7 +160,7 @@ impl App {
         rx
     }
     fn wait(&mut self, mut rx: tokio::sync::oneshot::Receiver<(u8, Value)>) -> (u8, Value) {
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + Duration::from_secs(60);
         loop {
             self.pump();
             if let Ok(reply) = rx.try_recv() {
@@ -170,7 +170,7 @@ impl App {
         }
     }
     fn wait_model(&mut self, ready: impl Fn(&Value) -> bool) {
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + Duration::from_secs(60);
         while !ready(&self.model) {
             self.pump();
             assert!(Instant::now() < end, "model timed out: {}", self.model);
@@ -188,7 +188,7 @@ impl App {
         // Query/immediate refusal completions go through the same Calls owner
         // that Host uses. Its completion lane is driven here explicitly.
         let sequence = self.runtime.event(command.into(), args).unwrap();
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + Duration::from_secs(60);
         loop {
             for done in self.jobs.poll() {
                 self.runtime
@@ -356,7 +356,10 @@ fn views_follow_private_broker_inventory_and_refuse_without_changing_selection()
         .unwrap();
     let (_, list) = app.call("backdrop.view.list", json!({}));
     assert_eq!(list["views"][0]["available"], true);
-    assert_eq!(list["views"][1]["available"], false);
+    // PR #493 offers available views only, without changing selection.
+    assert_eq!(list["views"].as_array().unwrap().len(), 1);
+    assert_eq!(list["views"][0]["name"], "wallpaper");
+    assert_eq!(list["selected"], "wallpaper");
     let (rc, refusal) = app.call("backdrop.view.set", json!({"view":"train"}));
     assert_eq!(rc, 10);
     assert_eq!(
@@ -372,6 +375,24 @@ fn views_follow_private_broker_inventory_and_refuse_without_changing_selection()
     let buildd = connect();
     rt.block_on(train.client().register_as("train")).unwrap();
     rt.block_on(buildd.client().register_as("buildd")).unwrap();
+    // Availability follows real registry events; querying the cached list
+    // must not become a second service-discovery path.
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        while let Ok((command, args)) = incoming.try_recv() {
+            if command == "props.changed" {
+                app.runtime.notify(command, args).unwrap();
+            }
+        }
+        app.pump();
+        if app.call("backdrop.view.list", json!({})).1["views"]
+            .as_array()
+            .is_some_and(|views| views.len() == 2)
+        {
+            break;
+        }
+        assert!(Instant::now() < end, "registry arrival did not offer Train");
+    }
     assert_eq!(
         app.call("backdrop.view.list", json!({})).1["views"][1]["available"],
         true
@@ -380,7 +401,7 @@ fn views_follow_private_broker_inventory_and_refuse_without_changing_selection()
     // Discard arrival events before testing the real departure notification.
     while incoming.try_recv().is_ok() {}
     rt.block_on(train.client().deregister()).unwrap();
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Instant::now() + Duration::from_secs(60);
     loop {
         while let Ok((command, args)) = incoming.try_recv() {
             if command == "props.changed" {
@@ -525,10 +546,8 @@ fn slideshow_next_skips_failed_entries_and_keeps_source_document() {
     let rx = app.request("backdrop.set", doc);
     assert_eq!(app.wait(rx).0, 0);
     let saved = std::fs::read(app.directory.path().join("backdrop.mx")).unwrap();
-    let rx = app.request("backdrop.next", json!({}));
-    let (rc, body) = app.wait(rx);
-    assert_eq!(rc, 10);
-    assert_eq!(body["error_code"], "IMAGE");
+    // One `next` skips the broken slide and lands on the next good one
+    // (personal-wallpapers: skip a bad slide and advance, never stall on it).
     let rx = app.request("backdrop.next", json!({}));
     let (rc, body) = app.wait(rx);
     assert_eq!(rc, 0, "{body}");

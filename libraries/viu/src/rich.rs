@@ -5,6 +5,7 @@ use crate::widgets::{Intent, Widget};
 use egui::{Rect, Ui};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use toolkit::tooltip::TooltipResponse;
 
 pub const KINDS: &[&str] = &[
     "menubar",
@@ -140,6 +141,7 @@ pub fn actions(kind: &str) -> Vec<&'static str> {
             "problem",
             "drawer.close",
             "focus.done",
+            "fragment",
         ],
         _ => vec!["set"],
     }
@@ -160,13 +162,14 @@ fn entries(value: &Value, depth: usize, ids: &mut BTreeSet<String>) -> Result<()
             || !ids.insert(text(entry, "id").into())
             || !entry["label"].is_string()
             || !entry["enabled"].is_boolean()
+            || entry.get("destructive").is_some_and(|v| !v.is_boolean())
         {
             return Err("command items require unique ID, label and enabled flag".into());
         }
-        if let Some(icon) = entry["icon"].as_str() {
-            if crate::icons::Icon::from_name(icon).is_none() {
-                return Err("unknown command icon".into());
-            }
+        if let Some(icon) = entry["icon"].as_str()
+            && crate::icons::Icon::from_name(icon).is_none()
+        {
+            return Err("unknown command icon".into());
         }
         if entry.get("children").is_some() {
             entries(&entry["children"], depth + 1, ids)?;
@@ -189,6 +192,10 @@ pub fn validate(kind: &str, value: &Value) -> Result<(), String> {
             }
         }
         "dialog-form" => {
+            crate::dialog_form::validate_options(value)?;
+            for row in value["fields"].as_array().into_iter().flatten() {
+                crate::dialog_form::validate_options(row)?;
+            }
             if let Some(commands) = value.get("shortcuts") {
                 crate::command_palette::validate(&json!({"open":false,"commands":commands}))?;
             }
@@ -203,6 +210,11 @@ pub fn validate(kind: &str, value: &Value) -> Result<(), String> {
                 .is_some_and(|f| !f.is_null() && !f.is_string())
             {
                 return Err("modal form field must be string or null".into());
+            }
+            if let Some(selection) = value.get("field_selection")
+                && (!value["field"].is_string() || field_selection(selection).is_none())
+            {
+                return Err("modal form field_selection requires two character offsets".into());
             }
             if value.get("fields").is_some_and(|f| {
                 f.as_array().is_none_or(|rows| {
@@ -336,14 +348,14 @@ pub fn menu_targets(value: &Value, id: &str, args: &Value) -> Result<Vec<String>
 pub fn menu_snapshot(value: &Value, id: &str, geometry: &BTreeMap<String, Rect>) -> Value {
     fn descend(value: &Value, id: &str, geometry: &BTreeMap<String, Rect>, path: &mut Vec<String>) {
         for item in value.as_array().into_iter().flatten() {
-            if let Some(children) = item["children"].as_array() {
-                if children.iter().any(|child| {
+            if let Some(children) = item["children"].as_array()
+                && children.iter().any(|child| {
                     geometry.contains_key(&format!("{id}.command.{}", text(child, "id")))
-                }) {
-                    path.push(text(item, "label").into());
-                    descend(&item["children"], id, geometry, path);
-                    break;
-                }
+                })
+            {
+                path.push(text(item, "label").into());
+                descend(&item["children"], id, geometry, path);
+                break;
             }
         }
     }
@@ -441,7 +453,7 @@ fn menu(
         }
         if item.get("children").is_some() {
             let shown = ui.add_enabled_ui(item["enabled"] == true, |ui| {
-                ui.menu_button(label(item), |ui| {
+                toolkit::menu::button(ui, label(item), |ui| {
                     menu(ui, &item["children"], id, geometry, events)
                 })
             });
@@ -486,7 +498,7 @@ fn menu_roots(
 ) {
     for item in value.as_array().into_iter().flatten() {
         let shown = ui.add_enabled_ui(item["enabled"] == true, |ui| {
-            ui.menu_button(text(item, "label"), |ui| {
+            toolkit::menu::button(ui, text(item, "label"), |ui| {
                 menu(ui, &item["children"], id, geometry, events)
             })
         });
@@ -667,14 +679,8 @@ pub(crate) fn draw(
         }
         return ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover());
     }
-    if widget.kind == "dialog-form"
-        && widget.properties["style"] == "gold"
-        && widget.properties["presentation"] != "form"
-        && (!value["grid"].is_array()
-            || value["grid_striped"] == true
-            || value["grid_monospace"] == true)
-    {
-        return gold_dialog(ui, widget, value, geometry, events);
+    if widget.kind == "dialog-form" {
+        return crate::dialog_form::draw(ui, widget, value, geometry, events);
     }
     match widget.kind.as_str() {
         "settings-browser" => crate::settings_browser::draw(ui, id, value, geometry, events),
@@ -721,15 +727,14 @@ pub(crate) fn draw(
                     true,
                     false,
                 )
-                .on_hover_text("Window menu");
+                .with_tooltip("Window menu");
                 geometry.insert(format!("{id}.toggle"), response.rect);
-                if let Some(shown) = egui::Popup::menu(&response).show(|ui| {
+                if let Some(shown) = toolkit::menu::button_popup(ui, &response).show(|ui| {
                     menu_roots(ui, value, id, geometry, events);
                     ui.is_visible() && !ui.is_sizing_pass()
-                }) {
-                    if shown.inner {
-                        geometry.insert(format!("{id}.popup"), shown.response.rect);
-                    }
+                }) && shown.inner
+                {
+                    geometry.insert(format!("{id}.popup"), shown.response.rect);
                 }
                 response
             };
@@ -746,6 +751,7 @@ pub(crate) fn draw(
                     ui.layer_id(),
                 )
                 .kind(egui::PopupKind::Menu)
+                .frame(toolkit::menu::frame(ui))
                 .layout(egui::Layout::top_down_justified(egui::Align::Min))
                 .align(if right {
                     egui::RectAlign::BOTTOM_END
@@ -756,10 +762,9 @@ pub(crate) fn draw(
                 .show(|ui| {
                     menu_roots(ui, value, id, geometry, events);
                     ui.is_visible() && !ui.is_sizing_pass()
-                }) {
-                    if shown.inner {
-                        geometry.insert(format!("{id}.popup"), shown.response.rect);
-                    }
+                }) && shown.inner
+                {
+                    geometry.insert(format!("{id}.popup"), shown.response.rect);
                 }
             }
             response
@@ -767,7 +772,14 @@ pub(crate) fn draw(
         "command-bar" => {
             let state = presentation(ui.ctx());
             let gold = widget.properties["style"] == "gold";
-            if gold && widget.properties["hostable"] != false {
+            let hostable = widget.properties["hostable"] != false;
+            let gold_icon_bar = gold
+                && value.as_array().is_some_and(|items| {
+                    items
+                        .iter()
+                        .all(|item| item["icon"].is_string() && item.get("children").is_none())
+                });
+            if gold && hostable {
                 let items = value
                     .as_array()
                     .into_iter()
@@ -796,17 +808,11 @@ pub(crate) fn draw(
                     .collect::<Vec<_>>();
                 toolkit::titlebar::hosting::publish(ui.ctx(), &items);
             }
-            let response = if widget.properties["hostable"] != false
+            let response = if hostable
                 && (state.hosted_actions || (gold && toolkit::titlebar::hosting::hosted(ui.ctx())))
             {
                 ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover())
-            } else if gold
-                && value
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .all(|item| item["icon"].is_string() && item.get("children").is_none())
-            {
+            } else if hostable && gold_icon_bar {
                 // Match the native title bar's fixed cells. Repeated automatic
                 // layout quantises every advance and accumulates fractional
                 // drift under compact density and text scaling.
@@ -870,6 +876,7 @@ pub(crate) fn draw(
                         toolkit::button::IconButton::new(
                             crate::icons::Icon::from_name(text(item, "icon")).unwrap(),
                         )
+                        .titlebar()
                         .selected(item["checked"] == true)
                         .tooltip(tip),
                     );
@@ -885,9 +892,7 @@ pub(crate) fn draw(
                 ui.allocate_rect(bounds, egui::Sense::hover())
             } else {
                 ui.allocate_ui_with_layout(
-                    if widget.properties["hostable"] == false
-                        && widget.properties["vertical"] != true
-                    {
+                    if !hostable && widget.properties["vertical"] != true {
                         egui::vec2(0.0, ui.available_height())
                     } else {
                         ui.available_size_before_wrap()
@@ -896,16 +901,14 @@ pub(crate) fn draw(
                         egui::Layout::top_down(egui::Align::Center)
                     } else if widget.properties["reverse"]
                         .as_bool()
-                        .unwrap_or(gold && widget.properties["hostable"] != false)
+                        .unwrap_or(gold && hostable)
                     {
                         egui::Layout::right_to_left(egui::Align::Center)
                     } else {
                         egui::Layout::left_to_right(egui::Align::Center)
                     },
                     |ui| {
-                        if widget.properties["style"] == "gold"
-                            && widget.properties["hostable"] != false
-                        {
+                        if gold && hostable {
                             let chrome = toolkit::chrome::Chrome::of(ui.ctx());
                             if chrome.band.actions.alignment()
                                 == design::title_band::Alignment::Right
@@ -928,7 +931,7 @@ pub(crate) fn draw(
                                 as f32;
                         }
                         let mut items = value.as_array().into_iter().flatten().collect::<Vec<_>>();
-                        if gold && widget.properties["hostable"] != false {
+                        if gold && hostable {
                             items.reverse();
                         }
                         for item in items {
@@ -948,31 +951,33 @@ pub(crate) fn draw(
                                     item["enabled"] == true,
                                     toolkit::button::PushButton::primary(text(item, "label")),
                                 )
-                            } else if widget.properties["style"] == "gold"
-                                && item["icon"].as_str().is_some()
-                            {
+                            } else if gold && item["icon"].as_str().is_some() {
                                 let icon =
                                     crate::icons::Icon::from_name(item["icon"].as_str().unwrap())
                                         .expect("validated icon");
+                                let button = toolkit::button::IconButton::new(icon);
+                                let button = if gold_icon_bar && !hostable {
+                                    button.size(toolkit::button::icon_button_of(ui.ctx()))
+                                } else {
+                                    button
+                                };
                                 ui.add_enabled(
                                     item["enabled"] == true,
-                                    toolkit::button::IconButton::new(icon)
-                                        .selected(item["checked"] == true)
-                                        .tooltip(
-                                            item["shortcut"]
-                                                .as_str()
-                                                .and_then(toolkit::keymap::parse_chord)
-                                                .map_or_else(
-                                                    || text(item, "label").to_owned(),
-                                                    |s| {
-                                                        format!(
-                                                            "{} ({})",
-                                                            text(item, "label"),
-                                                            ui.ctx().format_shortcut(&s)
-                                                        )
-                                                    },
-                                                ),
-                                        ),
+                                    button.selected(item["checked"] == true).tooltip(
+                                        item["shortcut"]
+                                            .as_str()
+                                            .and_then(toolkit::keymap::parse_chord)
+                                            .map_or_else(
+                                                || text(item, "label").to_owned(),
+                                                |s| {
+                                                    format!(
+                                                        "{} ({})",
+                                                        text(item, "label"),
+                                                        ui.ctx().format_shortcut(&s)
+                                                    )
+                                                },
+                                            ),
+                                    ),
                                 )
                             } else if let Some(icon) = item["icon"]
                                 .as_str()
@@ -1028,7 +1033,7 @@ pub(crate) fn draw(
                                     );
                                 }
                             }
-                            let response = response.on_hover_text(text(item, "label"));
+                            let response = response.with_tooltip(text(item, "label"));
                             if item["macro_anchor"] == true {
                                 toolkit::macros::anchor(ui.ctx(), response.rect);
                             }
@@ -1037,7 +1042,7 @@ pub(crate) fn draw(
                                 response.rect,
                             );
                             if item.get("children").is_some() {
-                                egui::Popup::menu(&response)
+                                toolkit::menu::button_popup(ui, &response)
                                     .show(|ui| menu(ui, &item["children"], id, geometry, events));
                             } else if response.clicked() {
                                 emit(events, id, "command", json!({"command":item["id"]}));
@@ -1060,6 +1065,7 @@ pub(crate) fn draw(
                     ui.layer_id(),
                 )
                 .kind(egui::PopupKind::Menu)
+                .frame(toolkit::menu::frame(ui))
                 .align(egui::RectAlign::BOTTOM_END)
                 .open_memory(None)
                 .show(|ui| menu(ui, &target["children"], id, geometry, events));
@@ -1080,426 +1086,177 @@ pub(crate) fn draw(
                             );
                             ui.add_space(8.0);
                         }
+                        let body_font =
+                            toolkit::collection::font(ui, toolkit::collection::metrics(ui).body);
+                        let body_values = widget.properties["values"] == "body";
                         for field in value.as_array().into_iter().flatten() {
                             ui.label(egui::RichText::new(text(field, "label")).small().weak());
-                            ui.add(egui::Label::new(text(field, "value")).wrap());
+                            let value = text(field, "value");
+                            if field["elide"] == "middle" {
+                                let shown =
+                                    crate::elide::fit(ui, value, &body_font, ui.available_width());
+                                let elided = shown != value;
+                                let label = egui::Label::new(
+                                    egui::RichText::new(shown).font(body_font.clone()),
+                                );
+                                let response = ui.add(label.extend());
+                                if elided {
+                                    response.with_tooltip(value);
+                                }
+                            } else {
+                                let mut text = egui::RichText::new(value);
+                                if body_values {
+                                    text = text.font(body_font.clone());
+                                }
+                                ui.add(egui::Label::new(text).wrap());
+                            }
                             ui.add_space(4.0);
                         }
                     });
             })
             .response
         }
-        "dialog-form" => {
-            if widget.properties["style"] == "gold" {
-                let dialog_id = egui::Id::unique((
-                    ui.ctx().viewport_id(),
-                    id,
-                    "gold-dialog",
-                    text(value, "instance"),
-                    text(value, "title"),
-                ));
-                let mut field = value["field"].as_str().map(str::to_owned);
-                let title_field = value["field_style"] == "title";
-                let mut submitted = false;
-                let choices: Vec<_> = value["choices"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|c| {
-                        toolkit::dialog::Choice::new(
-                            text(c, "label"),
-                            if c["default"] == true {
-                                toolkit::dialog::Role::Default
-                            } else if c["cancel"] == true {
-                                toolkit::dialog::Role::Cancel
-                            } else {
-                                toolkit::dialog::Role::Other
-                            },
-                        )
-                        .enabled(c["enabled"] == true)
-                    })
-                    .collect();
-                let mut dialog =
-                    toolkit::dialog::Dialog::new(dialog_id, text(value, "title")).buttons(choices);
-                if field.is_some() && !title_field {
-                    dialog = dialog.width(egui::Rangef::new(480.0, 600.0));
-                }
-                let shown = dialog.show(ui.ctx(), |ui| {
-                    if let Some(rows) = value["grid"].as_array() {
-                        egui::ScrollArea::vertical()
-                            .max_height(360.0)
-                            .show(ui, |ui| {
-                                egui::Grid::new((id, "shortcuts")).show(ui, |ui| {
-                                    for row in rows {
-                                        ui.label(text(row, "label"));
-                                        let keys = row["keys"]
-                                            .as_array()
-                                            .map(|keys| {
-                                                keys.iter()
-                                                    .filter_map(Value::as_str)
-                                                    .filter_map(toolkit::keymap::parse_chord)
-                                                    .map(|s| ui.ctx().format_shortcut(&s))
-                                                    .collect::<Vec<_>>()
-                                                    .join(", ")
-                                            })
-                                            .unwrap_or_else(|| text(row, "shortcut").into());
-                                        ui.weak(keys);
-                                        ui.end_row();
-                                    }
-                                });
-                            });
-                    } else if !text(value, "body").is_empty() {
-                        ui.add(egui::Label::new(text(value, "body")).wrap());
-                    }
-                    if !text(value, "note").is_empty() {
-                        ui.weak(text(value, "note"));
-                    }
-                    if let Some(path) = field.as_mut() {
-                        if !title_field {
-                            ui.label(value["field_label"].as_str().unwrap_or("Path"));
-                        }
-                        let response = ui.add(
-                            egui::TextEdit::singleline(path)
-                                .id(dialog_id.with("field"))
-                                .hint_text(text(value, "placeholder"))
-                                .desired_width(if title_field {
-                                    ui.spacing().text_edit_width
-                                } else {
-                                    f32::INFINITY
-                                }),
-                        );
-                        geometry.insert(format!("{id}.field"), response.rect);
-                        submitted =
-                            response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if !response.has_focus() && ui.memory(|m| m.focused().is_none()) {
-                            response.request_focus();
-                        }
-                        if response.changed() {
-                            emit(events, id, "edit", json!(path));
-                        }
-                        if !title_field {
-                            ui.label(egui::RichText::new(text(value, "status")).small().weak());
-                        }
-                    }
-                });
-                if let Some(index) = shown.chosen.or_else(|| {
-                    if submitted {
-                        value["choices"]
-                            .as_array()?
-                            .iter()
-                            .position(|v| v["default"] == true && v["enabled"] == true)
-                    } else {
-                        None
-                    }
-                }) {
-                    let choice = &value["choices"][index];
-                    emit(
-                        events,
-                        id,
-                        "answer",
-                        json!({"choice":choice["id"],"field":field,"instance":value["instance"]}),
-                    );
-                    toolkit::dialog::Dialog::reset(ui.ctx(), dialog_id);
-                } else if shown.dismissed {
-                    emit(
-                        events,
-                        id,
-                        "answer",
-                        json!({"choice":"close","instance":value["instance"]}),
-                    );
-                    toolkit::dialog::Dialog::reset(ui.ctx(), dialog_id);
-                }
-                return ui.interact(shown.rect, dialog_id.with("receipt"), egui::Sense::hover());
-            }
-            let mut field = value["field"].as_str().map(str::to_owned);
-            let modal = egui::Modal::new(egui::Id::unique((ui.ctx().viewport_id(), id, "modal")))
-                .show(ui.ctx(), |ui| {
-                    let width=value["width"].as_f64().unwrap_or(520.0) as f32;
-                    ui.set_min_width(width.min(ui.ctx().content_rect().width()-32.0).max(280.0));
-                    ui.set_max_width(width);
-                    ui.heading(text(value, "title"));
-                    if !text(value, "body").is_empty() {
-                        egui::ScrollArea::vertical()
-                            .id_salt((id, "body"))
-                            .max_height(350.0)
-                            .show(ui, |ui| {
-                                ui.add(egui::Label::new(text(value, "body")).wrap());
-                            });
-                    }
-                    if let Some(text) = field.as_mut() {
-                        let edit=if value["multiline"]==true{egui::TextEdit::multiline(text).desired_rows(value["rows"].as_u64().unwrap_or(16) as usize).code_editor()}else{egui::TextEdit::singleline(text)};
-                        let response = ui.add(
-                            edit
-                                .id(egui::Id::unique((ui.ctx().viewport_id(), id, "field")))
-                                .desired_width(ui.available_width()),
-                        );
-                        geometry.insert(format!("{id}.field"), response.rect);
-                        let marker = egui::Id::unique((
-                            ui.ctx().viewport_id(),
-                            id,
-                            "modal-focused",
-                        ));
-                        if ui.ctx().data(|d|d.get_temp::<Value>(marker)).as_ref()!=Some(&value["instance"])
-                            || (!response.has_focus() && ui.memory(|m|m.focused().is_none())) {
-                            response.request_focus();
-                            ui.ctx().data_mut(|d| d.insert_temp(marker,value["instance"].clone()));
-                        }
-                        if response.changed() {
-                            emit(events, id, "edit", json!(text));
-                        }
-                    }
-                    if !text(value, "error").is_empty() {
-                        ui.colored_label(ui.visuals().error_fg_color, text(value, "error"));
-                    }
-                    let mut choices = |ui: &mut Ui| {
-                        for choice in value["choices"].as_array().into_iter().flatten() {
-                            let response = ui.add_enabled(
-                                choice["enabled"] == true,
-                                egui::Button::new(text(choice, "label")),
-                            );
-                            geometry.insert(
-                                format!("{id}.choice.{}", text(choice, "id")),
-                                response.rect,
-                            );
-                            if response.clicked() {
-                                emit(
-                                    events,
-                                    id,
-                                    "answer",
-                                    json!({"choice":choice["id"],"field":field,"instance":value["instance"]}),
-                                );
-                            }
-                        }
-                    };
-                    if value["choice_layout"] == "list" {
-                        egui::ScrollArea::vertical()
-                            .id_salt((id, "choices"))
-                            .max_height(350.0)
-                            .show(ui, |ui| {
-                                ui.vertical(&mut choices);
-                            });
-                    } else {
-                        ui.horizontal(choices);
-                    }
-                });
-            if modal.should_close() {
-                if let Some(cancel) = value["choices"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|c| c["cancel"] == true)
-                {
-                    emit(
-                        events,
-                        id,
-                        "answer",
-                        json!({"choice":cancel["id"],"field":field,"instance":value["instance"]}),
-                    );
-                }
-            } else if ui.input(|i| {
-                (value["multiline"] != true && i.key_pressed(egui::Key::Enter))
-                    || (value["multiline"] == true
-                        && i.modifiers.ctrl
-                        && (i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::S)))
-            }) {
-                if let Some(default) = value["choices"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|c| c["default"] == true && c["enabled"] == true)
-                {
-                    emit(
-                        events,
-                        id,
-                        "answer",
-                        json!({"choice":default["id"],"field":field,"instance":value["instance"]}),
-                    );
-                }
-            }
-            modal.response
-        }
         _ => ui.colored_label(egui::Color32::RED, "Unsupported rich widget"),
     }
 }
 
-fn gold_dialog(
-    ui: &mut Ui,
-    widget: &Widget,
-    value: &Value,
-    geometry: &mut BTreeMap<String, Rect>,
-    events: &mut Vec<Intent>,
-) -> egui::Response {
-    use toolkit::dialog::{Choice, Dialog, Role};
-    let id = &widget.id;
-    let choices = value["choices"].as_array().unwrap();
-    let key = egui::Id::unique((
-        ui.ctx().viewport_id(),
-        id,
-        &value["instance"],
-        &value["title"],
-    ));
-    let mut field = value["field"].as_str().map(str::to_owned);
-    let mut accept = false;
-    let shown=Dialog::new(key,text(value,"title")).buttons(choices.iter().map(|c|Choice::new(text(c,"label"),if c["default"]==true {Role::Default}else if c["cancel"]==true{Role::Cancel}else{Role::Other}).enabled(c["enabled"]==true)).collect()).show(ui.ctx(),|ui|{
-        if let Some(field)=field.as_mut(){
-            let response=if value["field_style"]=="title" {
-                ui.add(egui::TextEdit::singleline(field).hint_text(text(value,"placeholder"))).accessible_name(text(value,"placeholder"))
-            } else if value["field_fill"]==true {
-                ui.add(egui::TextEdit::singleline(field).id(key.with("field")).desired_width(f32::INFINITY)).accessible_name(value["field_label"].as_str().unwrap_or(""))
-            } else {
-                toolkit::field::text(ui,field,text(value,"body"),420.0)
-            };
-            geometry.insert(format!("{id}.field"),response.rect);
-            if response.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter)){accept=true;}
-            else if !response.has_focus() && ui.memory(|m| m.focused().is_none()){response.request_focus();}
-            if response.changed(){emit(events,id,"edit",json!(field));}
-        }else if !text(value,"body").is_empty(){ui.add(egui::Label::new(text(value,"body")).wrap());}
-        if let Some(picks)=value["picks"].as_array(){
-            ui.horizontal_wrapped(|ui|for pick in picks {if toolkit::selectable(ui,pick["selected"]==true,text(pick,"label")).clicked(){emit(events,id,"answer",json!({"choice":pick["id"],"instance":value["instance"]}));}});
-        }
-        if let Some(tools)=value["tools"].as_array(){
-            ui.horizontal(|ui|for tool in tools {if ui.add_enabled(tool["enabled"]==true,toolkit::button::PushButton::secondary(text(tool,"label"))).clicked(){emit(events,id,"answer",json!({"choice":tool["id"],"instance":value["instance"]}));}});
-            ui.add_space(8.0);
-        }
-        if let Some(fields)=value["fields"].as_array().filter(|_|value["fields_layout"]=="stack"){
-            for row in fields {
-                let mut buffer=text(row,"value").to_owned();
-                let response=ui.add_enabled_ui(row["enabled"]==true,|ui|if row["multiline"]==true {ui.add(egui::TextEdit::multiline(&mut buffer).desired_rows(crate::widgets::whole(&row["rows"]).unwrap_or(4) as usize).desired_width(f32::INFINITY).hint_text(text(row,"hint"))).accessible_name(text(row,"label"))} else {toolkit::field::text(ui,&mut buffer,text(row,"hint"),ui.available_width()).accessible_name(text(row,"label"))}).inner;
-                geometry.insert(format!("{id}.field.{}",text(row,"id")),response.rect);
-                if response.changed(){let mut edit=serde_json::Map::new();edit.insert(text(row,"id").into(),json!(buffer));emit(events,id,"edit",Value::Object(edit));}
-            }
-        } else if let Some(fields)=value["fields"].as_array(){
-            egui::Grid::new((id,"fields")).num_columns(2).show(ui,|ui|{
-                let mut edits=serde_json::Map::new();
-                for row in fields {
-                    let caption=ui.label(text(row,"label"));let mut text_value=text(row,"value").to_owned();
-                    let response=ui.add_enabled_ui(row["enabled"]==true,|ui|toolkit::field::text(ui,&mut text_value,text(row,"hint"),300.0_f32.max(ui.available_width())).accessible_name(text(row,"label")).labelled_by(caption.id)).inner;
-                    geometry.insert(format!("{id}.field.{}",text(row,"id")),response.rect);
-                    if response.changed(){edits.insert(text(row,"id").to_owned(),json!(text_value));}
-                    ui.end_row();
-                }
-                if !edits.is_empty(){emit(events,id,"edit",Value::Object(edits));}
-            });
-        }
-        if let Some(error)=value["error"].as_str().filter(|error| !error.is_empty()){if value["error_warning"]==true{ui.add_space(6.0);}ui.colored_label(if value["error_warning"]==true{ui.visuals().warn_fg_color}else{ui.visuals().error_fg_color},error);}
-        if let Some(lines)=value["lines"].as_str(){
-            let max_height=ui.ctx().content_rect().height()*toolkit::chrome::Chrome::of(ui.ctx()).style.dialog_resize_max_share as f32/2.0;
-            egui::ScrollArea::vertical().max_height(max_height).show(ui,|ui|{ui.label(lines);});
-        }
-        if let Some(commands)=value.get("shortcuts"){crate::command_palette::shortcuts(ui,commands);}
-
-        if let Some(rows) = value["grid"].as_array() {
-            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                egui::Grid::new((id, "shortcuts"))
-                    .striped(value["grid_striped"] == true)
-                    .show(ui, |ui| {
-                        for row in rows {
-                            ui.label(text(row, "label"));
-                            let keys = row["keys"].as_array().map(|keys| {
-                                keys.iter().filter_map(Value::as_str)
-                                    .filter_map(toolkit::keymap::parse_chord)
-                                    .map(|s| ui.ctx().format_shortcut(&s))
-                                    .collect::<Vec<_>>().join(", ")
-                            }).unwrap_or_else(|| text(row, "shortcut").into());
-                            if value["grid_monospace"] == true { ui.monospace(keys); }
-                            else { ui.weak(keys); }
-                            ui.end_row();
-                        }
-                    });
-            });
-        }
-        if let Some(footer)=value["footer"].as_str(){ui.weak(footer);}
-        if let Some(details)=value["details"].as_array(){
-            ui.add_space(4.0);
-            for row in details {let mut text=egui::RichText::new(text(row,"text"));if row["strong"]==true{text=text.strong();}if row["weak"]==true{text=text.weak();}ui.label(text);}
-        }
-        if let Some(rows)=value["grid"].as_array(){
-            egui::ScrollArea::vertical().max_height(360.0).show(ui,|ui|{
-                egui::Grid::new("shortcut-grid").show(ui,|ui|{
-                    for row in rows {
-                        let keys:Vec<String>=row["keys"].as_array().into_iter().flatten()
-                            .filter_map(|key| key.as_str())
-                            .map(|key|toolkit::keymap::parse_chord(key).map_or_else(||key.to_owned(),|key|ui.ctx().format_shortcut(&key)))
-                            .collect();
-                        ui.label(text(row,"label"));
-                        ui.label(egui::RichText::new(keys.join(", ")).weak());
-                        ui.end_row();
-                    }
-                });
-            });
-        }
-        if let Some(items)=value["items"].as_array(){
-          if value["row_layout"]=="selectable" {
-            egui::ScrollArea::vertical().max_height(320.0).show(ui,|ui|{
-                for row in items {
-                    for c in row["choices"].as_array().unwrap(){
-                        let response=ui.add_enabled_ui(c["enabled"]==true,|ui|toolkit::selectable(ui,false,text(c,"label"))).inner;
-                        geometry.insert(format!("{id}.choice.{}",text(c,"id")),response.rect);
-                        if response.clicked(){emit(events,id,"answer",json!({"choice":c["id"],"instance":value["instance"]}));}
-                    }
-                }
-            });
-          } else if value["row_layout"]=="inline" {
-            for row in items {
-              ui.horizontal(|ui|{
-                ui.label(text(row,"label"));
-                for c in row["choices"].as_array().unwrap(){
-                  let response=ui.add_enabled(c["enabled"]==true,egui::Button::new(text(c,"label")));
-                  geometry.insert(format!("{id}.choice.{}",text(c,"id")),response.rect);
-                  if response.clicked(){emit(events,id,"answer",json!({"choice":c["id"],"field":field,"instance":value["instance"]}));}
-                }
-              });
-            }
-          } else {
-            egui::ScrollArea::vertical().max_height(360.0).show(ui,|ui|{
-                egui::Grid::new((id,"rows")).striped(true).show(ui,|ui|{
-                    for row in items {
-                        ui.label(text(row,"label"));
-                        if let Some(shortcut)=row["shortcut"].as_str(){ui.monospace(toolkit::keymap::parse_chord(shortcut).map_or_else(||shortcut.to_owned(),|key|ui.ctx().format_shortcut(&key)));}
-                        for c in row["choices"].as_array().unwrap(){
-                            let response=ui.add_enabled(c["enabled"]==true,egui::Button::new(text(c,"label")));
-                            geometry.insert(format!("{id}.choice.{}",text(c,"id")),response.rect);
-                            if response.clicked(){emit(events,id,"answer",json!({"choice":c["id"],"field":field,"instance":value["instance"]}));}
-                        }
-                        ui.end_row();
-                    }
-                });
-            });
-          }
-        }
-    });
-    for (index, rect) in &shown.buttons {
-        geometry.insert(
-            format!("{id}.choice.{}", text(&choices[*index], "id")),
-            *rect,
-        );
-    }
-    let chosen = shown.chosen.or_else(|| {
-        if shown.dismissed {
-            choices.iter().position(|c| c["cancel"] == true)
-        } else if accept {
-            choices
-                .iter()
-                .position(|c| c["default"] == true && c["enabled"] == true)
-        } else {
-            None
-        }
-    });
-    if let Some(i) = chosen {
-        emit(
-            events,
-            id,
-            "answer",
-            json!({"choice":choices[i]["id"],"field":field,"instance":value["instance"]}),
-        );
-        Dialog::reset(ui.ctx(), key);
-    }
-    ui.allocate_rect(shown.rect, egui::Sense::hover())
+/// Validated `[start, end]` character offsets of a dialog field's initial selection.
+pub(crate) fn field_selection(value: &Value) -> Option<[usize; 2]> {
+    let [start, end] = value.as_array()?.as_slice() else {
+        return None;
+    };
+    let start = usize::try_from(crate::widgets::whole(start)?).ok()?;
+    let end = usize::try_from(crate::widgets::whole(end)?).ok()?;
+    (start <= end).then_some([start, end])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn property_grid_body_values_are_opt_in() {
+        let contents = "1 folder, 65 files (14.7 KiB)";
+        let ctx = egui::Context::default();
+        let mut widgets = crate::widgets::Widgets::default();
+        let mut widget = Widget::new(
+            "properties",
+            "property-grid",
+            "Properties",
+            json!([{"label":"Contents", "value":contents}]),
+        );
+        for body_values in [false, true] {
+            if body_values {
+                widget.properties = json!({"values":"body"});
+            }
+            let mut expected_font = egui::FontId::default();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let default_font = egui::FontId::proportional(24.0);
+                ui.style_mut()
+                    .text_styles
+                    .insert(egui::TextStyle::Body, default_font.clone());
+                let body_font =
+                    toolkit::collection::font(ui, toolkit::collection::metrics(ui).body);
+                assert_ne!(default_font, body_font);
+                expected_font = if body_values { body_font } else { default_font };
+                widgets.begin_frame();
+                widgets.widget(ui, &widget, &json!({}));
+            });
+            output.textures_delta.clear();
+            let value = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.job.text == contents => {
+                        Some(&text.galley.job.sections[0].format.font_id)
+                    }
+                    _ => None,
+                })
+                .expect("painted property value");
+            assert_eq!(value, &expected_font);
+        }
+    }
+
+    #[test]
+    fn gold_frame_action_icons_use_menu_title_ink_at_fractional_scale() {
+        fn image_tints(shape: &egui::Shape, colours: &mut Vec<egui::Color32>) {
+            match shape {
+                egui::Shape::Rect(rect) if rect.brush.is_some() => {
+                    colours.push(rect.fill);
+                }
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        image_tints(shape, colours);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for mode in design::Mode::ALL {
+            let ctx = egui::Context::default();
+            toolkit::install(
+                &ctx,
+                &toolkit::Theme::for_context(design::DesignContext {
+                    scheme: design::Scheme::Crimson,
+                    mode,
+                    ..Default::default()
+                }),
+            );
+            ctx.set_pixels_per_point(2.5);
+            let ink = toolkit::chrome::Chrome::of(&ctx).palette.text_dim;
+            let mut widget = Widget::new(
+                "actions",
+                "command-bar",
+                "",
+                json!([
+                    {"id":"layout", "label":"Layout", "icon":"layout-grid", "enabled":true},
+                    {"id":"search", "label":"Search", "icon":"search", "enabled":true},
+                    {"id":"keys", "label":"Keys", "icon":"keyboard", "enabled":true},
+                    {"id":"theme", "label":"Theme", "icon":"sun", "enabled":true}
+                ]),
+            );
+            widget.properties = json!({"style":"gold"});
+            widget.validate_model(&json!({})).unwrap();
+            let mut widgets = crate::widgets::Widgets::default();
+            for state in 0..4 {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(180.0, 40.0),
+                    )),
+                    ..Default::default()
+                };
+                if state > 1 {
+                    let pos = widgets.geometry["actions.command.search"].center();
+                    input.events.push(egui::Event::PointerMoved(pos));
+                    if state == 3 {
+                        input.events.push(egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: true,
+                            modifiers: Default::default(),
+                        });
+                    }
+                }
+                let mut output = ctx.run_ui(input, |ui| {
+                    widgets.begin_frame();
+                    widgets.widget(ui, &widget, &json!({}));
+                });
+                let mut colours = Vec::new();
+                for shape in &output.shapes {
+                    image_tints(&shape.shape, &mut colours);
+                }
+                output.textures_delta.clear();
+                if state > 0 {
+                    assert_eq!(colours.len(), 4, "{mode:?}/{state}");
+                    assert!(
+                        colours.iter().all(|c| *c == ink),
+                        "{mode:?}/{state}: {colours:?}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn gold_shortcut_grid_reaches_the_live_widget_renderer() {

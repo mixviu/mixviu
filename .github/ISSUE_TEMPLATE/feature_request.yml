@@ -1,0 +1,42 @@
+name: Feature request
+description: Propose a change or an addition.
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to do, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: change
+    attributes:
+      label: The proposed change
+      description: What should change, and what it should look like to the person or agent using it.
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part
+      options:
+        - mix (shell and language)
+        - mixd (services)
+        - viu (apps and widgets)
+        - viud (compositor)
+        - A Mix app
+        - Docs
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other shapes the change could take, or the workaround you use today.
+  - type: markdown
+    attributes:
+      value: |
+        New application behaviour starts in Mix; Rust is for engine
+        primitives. Anything bigger than a fix is settled here, in this
+        issue, before any code is written.

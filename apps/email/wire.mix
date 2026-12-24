@@ -1,10 +1,11 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Native jobs own waits; request receipts remain held across callbacks.
 -- lint: globals ctx entries active session boxes box rows total offset selected message reader account mailbox connected revision serial status fixture c
+-- lint: globals push push_reset push_started push_finished
 $account_policy=require("accounts.mix")
 $argument_policy=require("arguments.mix")
 $request_policy=require("request.mix")
-$wire_sequence=0;$wire_pending={};$wire_sessions={};$wire_views={};$wire_generations={};$wire_data={};$wire_open_targets={};$wire_list_targets={};$wire_pim_targets={};$wire_waiting=[];$wire_running={}
+$wire_sequence=0;$wire_pending={};$wire_sessions={};$wire_views={};$wire_generations={};$wire_data={};$wire_open_targets={};$wire_list_targets={};$wire_box_asked={};$wire_box_listed={};$wire_pim_targets={};$wire_waiting=[];$wire_running={}
 $mail_settings={binding:{instance:env("MIX_INSTANCE",env("MIX_SETTINGS_INSTANCE",hostname())),profile:"default"},source:"cache",default_account:nil,page_size:100,mark_read_on_open:true,confirm_delete:true,quote_on_reply:true,reply_position:"above",revision:nil}
 fn wire_entry($id)
   for $e in $entries if $e.id==$id then return $e end end
@@ -26,7 +27,7 @@ fn wire_start($command,$args,$event=nil,$purpose="query")
   end
 end
 fn wire_schedule($command,$args,$event,$purpose)
-  global $wire_sequence,$wire_pending,$wire_views,$wire_sessions,$wire_generations,$wire_open_targets,$wire_list_targets,$wire_pim_targets,$wire_waiting
+  global $wire_sequence,$wire_pending,$wire_views,$wire_sessions,$wire_generations,$wire_open_targets,$wire_list_targets,$wire_box_asked,$wire_pim_targets,$wire_waiting
   if type($args)!="map" then return wire_refuse("INVALID_ARGUMENT","arguments must be an object") end
   $settings=contains(["email.account.set","email.account.remove","email.account.default","email.account.password.set","email.account.migrate"],$command)
   if $settings then $purpose="settings" end
@@ -53,12 +54,16 @@ fn wire_schedule($command,$args,$event,$purpose)
     $request_policy.check_request($command,$args)
   end
   if len(keys($wire_pending))>=512 then return wire_refuse("BUSY","Too many requests pending") end
-  if $command=="email.account.connect" then $wire_generations[$id]=($wire_generations[$id] ?? 0)+1;$wire_sessions=delete($wire_sessions,$id) end
+  if $command=="email.account.connect" then
+    $wire_generations[$id]=($wire_generations[$id] ?? 0)+1;$wire_sessions=delete($wire_sessions,$id)
+    if $id==$active then push_reset($id,time()) end
+  end
   $token=if $event!=nil then $event.headers["viu-call"] else nil end
   if $token!=nil and not viu_reply("hold",$token,{}) then return wire_refuse("BUSY","Request receipt unavailable") end
   $wire_sequence=$wire_sequence+1;$job="email-wire-"..to_string($wire_sequence)
-  $owner={id:$job,account:$id,entry:$entry,generation:$wire_generations[$id] ?? 0,command:$command,args:$args,token:$token,purpose:$purpose}
+  $owner={id:$job,sequence:$wire_sequence,account:$id,entry:$entry,generation:$wire_generations[$id] ?? 0,command:$command,args:$args,token:$token,purpose:$purpose}
   if contains(["list","refresh-list"],$purpose) then $wire_list_targets[$id]=$job end
+  if $purpose=="boxes" and $args._push_epoch==nil then $wire_box_asked[$id]=$wire_sequence end
   if contains(["events","contacts"],$purpose) then $wire_pim_targets[$id.."/"..$purpose]=$job end
   if $command=="email.open" then
     if $id!=$active then surface_account($id) end
@@ -72,14 +77,155 @@ fn wire_schedule($command,$args,$event,$purpose)
   wire_pump()
   return {rc:0,body:{}}
 end
+-- Ask again for the list still on its way, else for the one on screen, with its
+-- search, sort and page. `$box` and `$offset` alone would lose all three, and
+-- `$box` is empty while the first list loads after connecting.
+-- Returns nil when there is no list to refresh.
+fn wire_refresh_list($id,$push_epoch=nil)
+  $job=$wire_pending[$wire_list_targets[$id] ?? ""];$purpose="refresh-list"
+  if $job!=nil then $args=delete($job.args,"_push_epoch");$purpose=$job.purpose
+  elif $id==$active and $box!="" then
+    $args=($wire_data[$id] ?? {}).list_args ?? {}
+    if $args.mailbox!=$box then $args={mailbox:$box} end
+    $args.offset=$offset
+  else return nil end
+  $args.account=$id
+  if $push_epoch!=nil then $args._push_epoch=$push_epoch end
+  return wire_start("email.list",$args,nil,$purpose)
+end
+-- File > Refresh and email.refresh. A disconnected account has nothing to ask, so
+-- connect it again: that brings its folders, calendars and address books, and the
+-- list on screen, or the inbox if there is none.
+fn wire_refresh($id)
+  $entry=wire_entry($id)
+  if $entry==nil then return wire_refuse("UNKNOWN_ACCOUNT",if ($id ?? "")=="" then "No account is selected" else "No account "..to_string($id) end) end
+  if $entry.enabled==false then
+    $out=wire_refuse("NOT_CONNECTED","This account is turned off")
+    $out.body.hint="Turn it on: email.account.set "..json_encode({id:$id,enabled:true})
+    return $out
+  end
+  if $wire_sessions[$id]==nil then
+    if any(keys($wire_pending),fn($k)=$wire_pending[$k].command=="email.account.connect" and $wire_pending[$k].account==$id and wire_current($wire_pending[$k])) then return {rc:0,body:{}} end
+    $out=wire_start("email.account.connect",{id:$id},nil,"connect")
+    if $out.rc==0 and $wire_views[$id].state=="failed" then return wire_refuse("SERVER",$wire_views[$id].error) end
+    return $out
+  end
+  $out=wire_refresh_boxes($id)
+  -- rc 0 only means queued: without a worker the request has gone already.
+  if $out.rc==0 and not any(values($wire_pending),fn($j)=$j.account==$id and $j.purpose=="boxes" and $j.sequence==$wire_box_asked[$id]) then $out=wire_refuse("SERVER",$wire_data[$id].boxes_error) end
+  if $out.rc!=0 then return $out end
+  if $id==$active then wire_refresh_list($id) end
+  wire_start("email.calendars",{account:$id},nil,"parents");wire_start("email.books",{account:$id},nil,"parents")
+  return $out
+end
+-- Ask for the folder list. If it can't be asked for or doesn't come, the account
+-- keeps the reason and the status line shows it until a list arrives: until then
+-- the list on screen can still name a deleted folder.
+-- Job sequence numbers order the answers: $wire_box_asked is each account's newest
+-- request, $wire_box_listed the one whose list is on screen. A refused request
+-- takes a number too, so a list asked for earlier can't clear it.
+fn wire_refresh_boxes($id)
+  global $wire_sequence,$wire_box_asked
+  $out=wire_start("email.mailboxes",{account:$id},nil,"boxes")
+  if $out.rc!=0 and wire_entry($id)!=nil then
+    $wire_sequence=$wire_sequence+1;$wire_box_asked[$id]=$wire_sequence
+    wire_boxes_failed($id,$out.body.message)
+  end
+  return $out
+end
+fn wire_boxes_failed($id,$reason)
+  global $wire_data
+  $wire_data[$id]=merge($wire_data[$id] ?? {},{boxes_error:$reason})
+end
+-- A request ended without a folder list. It counts if it is the newest and no later
+-- list has come. A live-update catch-up never counts: it asks again by itself.
+-- Nor does one for an account that has been removed.
+fn wire_boxes_lost($job,$reason)
+  if $job.purpose=="boxes" and wire_entry($job.account)!=nil and $wire_box_asked[$job.account]==$job.sequence and $job.sequence>($wire_box_listed[$job.account] ?? 0) then wire_boxes_failed($job.account,$reason) end
+end
+-- A folder list arrived. Returns false when a newer one is on screen already. One
+-- asked for before the newest request does not clear its error, but connecting
+-- does: only a refusal can be newer than the connect, and it was for want of one.
+fn wire_boxes_arrived($job)
+  global $wire_data,$wire_box_listed
+  $id=$job.account
+  if $job.sequence<($wire_box_listed[$id] ?? 0) then return false end
+  $wire_box_listed[$id]=$job.sequence
+  if $job.command=="email.account.connect" or $job.sequence>=($wire_box_asked[$id] ?? 0) then $wire_data[$id].boxes_error=nil end
+  return true
+end
+fn wire_boxes_notice($id)
+  $reason=($wire_data[$id] ?? {}).boxes_error
+  -- One that is turned off is not going to connect.
+  if $reason==nil or (wire_entry($id) ?? {}).enabled==false then return "" end
+  -- Connecting brings the list. After one that failed, only Refresh tries again,
+  -- and with no password saved that fails too.
+  if $wire_sessions[$id]==nil then
+    $state=($wire_views[$id] ?? {}).state
+    if $state=="failed" then return " — The folder list may be out of date. Refresh to connect again" end
+    if $state=="no_password" then return " — The folder list may be out of date. Set a password in Email Settings to connect" end
+    return " — The folder list may be out of date until the account connects"
+  end
+  return " — The folder list may be out of date. Refresh to load it again ("..$reason..")"
+end
+-- Drop an unfinished "select everything" (selection.mix).
+fn wire_stop_selecting($id)
+  selection_cancel($id)
+end
+-- Nothing of a folder is on screen.
+fn wire_clear_mailbox()
+  global $box,$mailbox,$rows,$mail_emails,$message,$selected,$mail_selection,$mail_focus,$mail_everything,$total,$offset,$revision
+  $box="";$mailbox="";$rows=[];$mail_emails=[];$message=nil;$selected=nil;$mail_selection=[];$mail_focus=nil;$mail_everything=false;$total=0;$offset=0;$revision=$revision+1
+end
+-- A deleted mailbox cannot be listed again: forget it, with any list of it still
+-- on its way, and open the inbox if it was on screen.
+-- Returns true when it was, as there is then nothing to refresh.
+fn wire_leave_mailbox($id,$gone)
+  global $wire_list_targets,$wire_data
+  $job=$wire_pending[$wire_list_targets[$id] ?? ""]
+  if $job!=nil and $job.args.mailbox==$gone then $wire_list_targets=delete($wire_list_targets,$id) end
+  if ($wire_data[$id] ?? {}).box==$gone then
+    $kept=merge($wire_data[$id],{box:"",message:nil,emails:[],total:0,offset:0,list_args:{}})
+    -- What was selected in it goes too. The sort and the columns stay.
+    if $kept.table!=nil then $kept.table=merge($kept.table,{selection:[],focus:nil,everything:false}) end
+    $wire_data[$id]=$kept
+  end
+  if $id!=$active or $box!=$gone then return false end
+  wire_stop_selecting($id);wire_clear_mailbox()
+  $inbox=filter($boxes,fn($b)=$b.role=="inbox" and $b.id!=$gone)[0]
+  if $inbox!=nil then wire_start("email.list",{account:$id,mailbox:$inbox.id},nil,"list") end
+  return true
+end
+-- Another program can delete a folder too: the new folder list then lacks the one on
+-- screen, or the one kept for an account that is not. `$before` is the old list.
+-- Returns true when the folder on screen went, as the inbox is then on its way.
+fn wire_leave_missing($id,$before)
+  global $status
+  $shown=if $id==$active then $box else $wire_data[$id].box ?? "" end
+  if $shown=="" or any($wire_data[$id].boxes,fn($b)=$b.id==$shown) then return false end
+  $was=filter($before,fn($b)=$b.id==$shown)[0]
+  if not wire_leave_mailbox($id,$shown) then return false end
+  $status=(if $was!=nil then "The folder "..$was.name else "That folder" end).." is no longer on the server"
+  return true
+end
+-- A live-update catch-up waits for two requests. One that is refused, or not
+-- needed, counts as finished at once.
+fn push_start_catchup($epoch)
+  $out=wire_start("email.mailboxes",{account:$push.account,_push_epoch:$epoch},nil,"boxes")
+  if $out.rc!=0 then push_finished($epoch) end
+  $out=wire_refresh_list($push.account,$epoch)
+  if $out==nil or $out.rc!=0 then push_finished($epoch) end
+end
 fn wire_pump()
-  global $wire_waiting,$wire_running,$wire_pending
+  global $wire_waiting,$wire_running,$wire_pending,$wire_views
   while len(keys($wire_running))<4 and len($wire_waiting)>0
     $id=$wire_waiting[0];$job=$wire_pending[$id]
     if $job.purpose=="settings" and any(keys($wire_running),fn($id)=($wire_pending[$id] ?? {}).purpose=="settings") then return end
     if not wire_current($job) then
       $wire_waiting=slice($wire_waiting,1);$wire_pending=delete($wire_pending,$id)
-      if $job.purpose=="bulk-ids" then selection_cancel($job.account) end
+      if $job.args._push_epoch!=nil then push_finished($job.args._push_epoch) end
+      wire_boxes_lost($job,"The account reconnected")
+      if $job.purpose=="bulk-ids" then wire_stop_selecting($job.account) end
       if $job.purpose=="preview" then preview_completed($job,{rc:10,body:{message:"The account changed"}}) end
       if $job.token!=nil then viu_reply("finish",$job.token,{rc:10,body:{error_code:"STALE_CONNECTION",message:"The account reconnected while this was pending; try again"}}) end
       continue
@@ -93,9 +239,14 @@ fn wire_pump()
       $accepted=false
     end
     $wire_waiting=slice($wire_waiting,1)
-    if $accepted then $wire_running[$id]=true
+    if $accepted then
+      $wire_running[$id]=true
+      if $job.args._push_epoch!=nil then push_started($job.args._push_epoch) end
     else
       $wire_pending=delete($wire_pending,$id)
+      if $job.args._push_epoch!=nil then push_finished($job.args._push_epoch) end
+      wire_boxes_lost($job,"Mail worker unavailable")
+      if $job.command=="email.account.connect" then $wire_views[$job.account]={state:"failed",error:"Mail worker unavailable",has_password:true} end
       if $job.token!=nil then viu_reply("finish",$job.token,{rc:10,body:{error_code:"SERVER",message:"Mail worker unavailable"}}) end
     end
   end
@@ -144,13 +295,19 @@ fn wire_session($update)
   end
   if not any($entries,fn($e)=$e.id==$active) then
     $active=if len($entries)>0 then $entries[0].id else "" end
-    $connected=false;$box="";$boxes=[];$rows=[];$mail_emails=[];$mail_selection=[];$mail_focus=nil;$total=0;$offset=0;$message=nil
+    $connected=false;$boxes=[];wire_clear_mailbox()
     if $active!="" then surface_account($active) end
   end
   for $e in $entries
     $previous=filter($old,fn($a)=$a.id==$e.id)
     if len($previous)==0 or $previous[0].url!=$e.url or $previous[0].user!=$e.user or $previous[0].ca_file!=$e.ca_file or $previous[0].enabled!=$e.enabled then
       $wire_sessions=delete($wire_sessions,$e.id)
+      -- At another server or for another user, a folder id means something else.
+      if len($previous)>0 and ($previous[0].url!=$e.url or $previous[0].user!=$e.user) then
+        $wire_data=delete($wire_data,$e.id)
+        wire_stop_selecting($e.id)
+        if $e.id==$active then $connected=false;$boxes=[];wire_clear_mailbox() end
+      end
       if $e.enabled!=false then wire_start("email.account.connect",{id:$e.id},nil,"connect") else $wire_views[$e.id]={state:"disabled",error:nil,has_password:false} end
     end
   end
@@ -159,6 +316,11 @@ fn wire_session($update)
   composer_reconcile()
 end
 fn wire_completed($d)
+  $push_job=$wire_pending[$d.tag.owner.id]
+  wire_apply_completed($d)
+  if $push_job.args._push_epoch!=nil then push_finished($push_job.args._push_epoch) end
+end
+fn wire_apply_completed($d)
   global $wire_pending,$wire_sessions,$wire_views,$wire_data,$entries,$session,$boxes,$box,$rows,$total,$offset,$selected,$message,$reader,$account,$mailbox,$connected,$revision,$status,$mail_emails,$mail_selection,$mail_focus,$reader_markdown,$reader_detected,$reader_auto,$wire_running,$mail_form,$mail_everything
   $id=$d.tag.owner.id;$job=$wire_pending[$id]
   if $job==nil then wire_pump();return end
@@ -169,7 +331,8 @@ fn wire_completed($d)
   $answer=if $d.rc==0 then $d.body else {rc:10,body:{error_code:"SERVER",message:"Mail worker failed"}} end
   if $job.purpose=="preview" then preview_completed($job,$answer);return end
   if not wire_current($job) then
-    if $job.purpose=="bulk-ids" then selection_cancel($job.account) end
+    wire_boxes_lost($job,"The account reconnected")
+    if $job.purpose=="bulk-ids" then wire_stop_selecting($job.account) end
     if $job.purpose=="form" and $mail_form!=nil then $mail_form.busy=false;$mail_form.error="This account changed while the form was open. Close it and open it again." end
     if $job.purpose=="compose-send" then composer_sent($job.args.window,{rc:10,body:{error_code:"STALE_CONNECTION",message:"The account reconnected while this was pending; try again"},attempt:$answer.attempt}) end
     if $job.token!=nil then viu_reply("finish",$job.token,{rc:10,body:{error_code:"STALE_CONNECTION",message:"The account reconnected while this was pending; try again"}}) end
@@ -193,14 +356,17 @@ fn wire_completed($d)
     $raw=$answer.session.raw
     $wire_views[$job.account]={state:"ready",error:nil,has_password:true,session:{account_name:$raw.accounts[$answer.session.account].name ?? "",account_id:$answer.session.account,max_size_upload:($raw.capabilities["urn:ietf:params:jmap:core"] ?? {}).maxSizeUpload},unread:($wire_views[$job.account] ?? {}).unread ?? 0}
   end
+  if $answer.rc!=0 then wire_boxes_lost($job,$answer.body.message ?? "No reason given") end
+  $left_missing=false
   if $answer.rc==0 and $job.purpose!="settings" then
     $wire_data[$job.account]=$wire_data[$job.account] ?? {}
-    if $answer.body.mailboxes!=nil then
-      $wire_data[$job.account].boxes=$answer.body.mailboxes
+    if $answer.body.mailboxes!=nil and wire_boxes_arrived($job) then
+      $before=$wire_data[$job.account].boxes ?? [];$wire_data[$job.account].boxes=$answer.body.mailboxes
       if $job.account==$active then $boxes=$answer.body.mailboxes end
       $view=$wire_views[$job.account] ?? {};$view.unread=0
       for $mailbox_count in $answer.body.mailboxes $view.unread=$view.unread+$mailbox_count.unreadEmails end
       $wire_views[$job.account]=$view
+      $left_missing=wire_leave_missing($job.account,$before)
     end
     for $kind in ["calendars","books"]
       if $answer.body[$kind]!=nil then
@@ -238,9 +404,16 @@ fn wire_completed($d)
     if $answer.rc==0 and $job.account==$active then
       $session={account:$answer.session.account,accounts:map(keys($answer.session.raw.accounts),fn($k)=merge({id:$k},$answer.session.raw.accounts[$k]))}
       $boxes=$answer.body.mailboxes
-      $connected=true;$account=$entry.label.." · "..$entry.user;$status="";$box="";$rows=[]
+      $connected=true;$account=$entry.label.." · "..$entry.user;$status=if $left_missing then $status else "" end
+      -- For another server or user, wire_session has already emptied `$box`.
+      $keep=any($boxes,fn($b)=$b.id==$box)
+      if not $keep and not $left_missing then
+        -- The open message stays; the inbox takes the folder's place.
+        $open=$message;wire_stop_selecting($job.account);wire_clear_mailbox();$message=$open
+      end
       $inbox=filter($boxes,fn($b)=$b.role=="inbox")
-      if len($inbox)>0 then wire_start("email.list",{mailbox:$inbox[0].id,limit:$mail_settings.page_size},nil,"list") end
+      if $keep then wire_refresh_list($job.account)
+      elif len($inbox)>0 and not $left_missing then wire_start("email.list",{mailbox:$inbox[0].id,limit:$mail_settings.page_size},nil,"list") end
     end
     if $answer.rc==0 then
       wire_start("email.calendars",{account:$job.account},nil,"parents")
@@ -262,6 +435,7 @@ fn wire_completed($d)
       if $mail_focus!=nil and $mail_focus>=len($rows) then $mail_focus=nil end
     end
     $wire_data[$job.account].emails=$mail_emails;$wire_data[$job.account].total=$total;$wire_data[$job.account].offset=$offset;$wire_data[$job.account].box=$box
+    $wire_data[$job.account].list_args=delete($job.args,"_push_epoch")
     $match=filter($boxes,fn($b)=$b.id==$box);$mailbox=if len($match)>0 then $match[0].name else "" end
   elif $answer.rc==0 and $job.command=="email.open" and $job.account==$active then
     $m=$answer.body;$old=$message ?? {}
@@ -282,8 +456,10 @@ fn wire_completed($d)
   if $job.command=="email.print" and $answer.rc==0 then $status=if $answer.body.opened then "The print page is open in the browser: "..$answer.body.path else "No browser to print with: open "..$answer.body.path.." yourself" end end
   if $job.token!=nil then viu_reply("finish",$job.token,{rc:$answer.rc,body:$answer.body}) end
   if $answer.rc==0 and contains(["email.mark","email.move","email.junk","email.delete","email.mailbox.create","email.mailbox.rename","email.mailbox.delete"],$job.command) then
-    wire_start("email.mailboxes",{account:$job.account},nil,"boxes")
-    if $job.account==$active and $box!="" then wire_start("email.list",{account:$job.account,mailbox:$box,offset:$offset,limit:$mail_settings.page_size},nil,"refresh-list") end
+    wire_refresh_boxes($job.account)
+    $left=false
+    if $job.command=="email.mailbox.delete" then $left=wire_leave_mailbox($job.account,$job.args.id) end
+    if $job.account==$active and not $left then wire_refresh_list($job.account) end
   end
   if $answer.rc==0 and $job.account==$active and ($answer.body.calendars!=nil or $answer.body.books!=nil) then surface_mode($mode) end
   if $answer.rc==0 and contains(["email.event.create","email.event.update","email.event.delete","email.contact.create","email.contact.update","email.contact.delete"],$job.command) then

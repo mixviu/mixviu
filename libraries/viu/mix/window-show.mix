@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- Gold citizen::show_with at 8779f33. Mix owns this window command policy.
 fn failure($message)
   return {rc:10,body:{error_code:"ACTIVATION",message:$message,reason:"show_failed"}}

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::window::interface::record::window::LoopWindow;
 use dispatcher::wayland::xdg::activation::dispatch::wire::ActivationDetails;
 use dispatcher::wire::trait_::wire_trait::ActivationOrigin;
@@ -39,7 +39,11 @@ impl WindowLifecycleEvent {
             | Self::Fullscreen(candidate, _)
             | Self::Activate(candidate, _) => candidate == window,
             Self::Destroyed(uuid, _, _) => window.uuid() == Some(*uuid),
-            Self::DragSettled(surface) => protocols::window::find::is_surface(window, surface),
+            // Ordering outlives the role: retain the queued settle beside its
+            // dying Window rather than resolving a fresh live surface target.
+            Self::DragSettled(surface) => {
+                protocols::window::find::is_surface_including_dead(window, surface)
+            }
         }
     }
 

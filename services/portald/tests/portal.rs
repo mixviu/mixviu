@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Contract tests against a private dbus-daemon: the Settings interface on the
 //! wire, changed-only signals, the startup budget and single ownership.
 use anyhow::Context;
@@ -364,6 +364,7 @@ fn spawn_portal(
     let shared = status::shared();
     let task = tokio::spawn(live::serve(
         Config {
+            notifications: None,
             filechooser: None,
             address: address.to_owned(),
             state_dir,
@@ -915,6 +916,7 @@ impl NativePortal {
         ));
         let live = tokio::spawn(live::serve(
             Config {
+                notifications: None,
                 filechooser: None,
                 address: bus.address.clone(),
                 state_dir: None,

@@ -58,6 +58,7 @@ Each node has the following fields (nullable fields are present even when null):
 | `selected` | Boolean or null (not applicable) |
 | `checked` | `"true"`, `"false"`, `"mixed"` or null (not applicable) |
 | `children` | Ordered array of child id strings |
+| `key` | Stable scene node id, or null for a node without a scene identity |
 | `depth` | Non-negative integer, root zero |
 
 Logical points are converted to pixels with `window.state`'s pixels per point.
@@ -67,11 +68,48 @@ widget identity survives in the current window, with no guarantee across
 rebuilds, reordering, removal/recreation, windows or process runs. Re-read the
 tree after structural changes. Do not persist ids as application identifiers.
 
-Optional `label` filters by case-insensitive substring; `exact:true` instead
+For `ui.tree`, optional `label` filters by case-insensitive substring. `exact:true`
 compares the entire label case-sensitively. Optional `role` matches exactly.
 Filters retain original ordering, depth, child references, root and focus;
 they do not reparent nodes. The focused-node record in input replies uses the
 same fields except `depth` is absent.
+
+## Click targets
+
+`ui.click` accepts exactly one of `id`, `label` or `key`. Pass the decimal id
+string from `ui.tree` or an exact unsigned 64-bit integer. A `key` matches the
+scene id exactly, including repeated-row instance prefixes. Keys identify
+scene scopes whose children keep their native accessibility roles and actions.
+
+`label` compares labels and placeholders exactly and case-sensitively. When
+neither `within` nor `index` is set, placeholders are considered only if no
+label matches.
+
+`within` limits the search to a scope and its descendants. It resolves a
+scene key first and tries a label only when no key matches. An ambiguous key
+or label is an error.
+
+`index` selects a zero-based match in tree reading order, with or without
+`within`. If any label
+matches are actionable, only actionable matches count. An out-of-range
+index reports `index N of M matches`. Without an index, multiple matches
+are an error. Use `ui.pointer` for coordinate-level move, press and release.
+
+## File requester closure
+
+A `files.ui.*` input that ends the file requester gets rc 0 with
+`closed: true` and `outcome`, the body returned by its chooser effect.
+Inputs queued behind it get rc 0 with `closed: true` and no `outcome`.
+An input whose effect reaches the engine after a caller cancel gets the same
+closure reply without an `outcome`. An input still waiting when the window is
+retired without an effect in flight can receive `CHOOSER_CLOSED`. One still
+queued behind it then gets `OWNER_CLOSED`.
+
+`files.view.*`, `files.ui.*`, `files.window` and `files.window.state` take a
+JSON object. An empty body and `null` count as no arguments. The `viewport`
+may be left out while only one window is open; a command that needs more, such
+as the `size` of `files.window`, still needs it. Anything else, such as a bare
+id, is refused with `INVALID_ARGUMENT` and does not reach a window.
 
 ## Roles
 

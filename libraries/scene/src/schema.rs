@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The widget families and their ports: names, types, defaults, enum
 //! values and minimums, plus the value checks every port goes through.
 
@@ -155,7 +155,7 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         p("children", "list", true, None),
         p("wrap", "bool", false, Some("false")),
     ];
-    static ROW: [Port; 12] = [
+    static ROW: [Port; 15] = [
         p("children", "list", true, None),
         p("wrap", "bool", false, Some("false")),
         pnd("gap", "0", None),
@@ -174,10 +174,14 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         p("background", "string", false, None),
         p("hover", "string", false, None),
         p("on_click", "string", false, None),
+        p("activate_on_press", "bool", false, Some("false")),
+        p("on_hover", "string", false, None),
+        p("on_leave", "string", false, None),
         // A secondary (right) click: the `context` event kind.
         p("on_context", "string", false, None),
     ];
-    static TEXT: [Port; 12] = [
+    static TEXT: [Port; 13] = [
+        pn("height", false, Some(0.0)),
         p("text", "string", true, None),
         pnd("size", "13", Some(0.0)),
         p("bold", "bool", false, Some("false")),
@@ -191,16 +195,31 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         p("hidden", "bool", false, Some("false")),
         pe("align", "\"left\"", &["left", "center", "right"]),
     ];
-    static FIELD: [Port; 6] = [
+    static FIELD: [Port; 12] = [
         p("value", "string", true, None),
         p("placeholder", "string", false, None),
         pn("width", false, None),
+        p("fill", "bool", false, Some("false")),
         p("password", "bool", false, Some("false")),
+        p("search", "bool", false, None),
+        p("enabled", "bool", false, None),
+        p("invalid", "bool", false, None),
+        pn("rows", false, None),
+        Port {
+            enum_values: &["shared", "legacy"],
+            ..p("field_style", "string", false, None)
+        },
         p("on_change", "string", false, None),
         p("on_submit", "string", false, None),
     ];
-    static BUTTON: [Port; 5] = [
+    static BUTTON: [Port; 12] = [
+        pn("height", false, Some(0.0)),
         p("label", "string", true, None),
+        p("icon", "string", false, None),
+        pn("icon_size", false, Some(0.0)),
+        p("icon_with_label", "bool", false, None),
+        pe("button_size", "\"md\"", &["sm", "md", "lg"]),
+        pe("button_style", "\"standard\"", &["standard", "panel"]),
         Port {
             name: "tone",
             ty: "string",
@@ -213,16 +232,19 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         p("on_click", "string", false, None),
         // A secondary (right) click: the `context` event kind.
         p("on_context", "string", false, None),
+        p("context_menu", "list", false, None),
     ];
     static TOGGLE: [Port; 3] = [
         p("value", "bool", true, None),
         p("label", "string", true, None),
         p("on_change", "string", false, None),
     ];
-    static LIST: [Port; 11] = [
+    static LIST: [Port; 16] = [
         p("rows", "list", true, None),
         p("row", "string", true, None),
-        pn("row_height", true, Some(0.0)),
+        pnd("row_height", "24", None),
+        // Absence preserves existing resolved documents and fixed rows.
+        p("row_fit", "bool", false, None),
         pnd("gap", "0", None),
         pn("max_rows", false, Some(1.0)),
         p("fill", "bool", false, Some("false")),
@@ -230,10 +252,14 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         p("on_click", "string", false, None),
         // A secondary (right) click: the `context` event kind.
         p("on_context", "string", false, None),
+        p("context_menu", "list", false, None),
         // No default: absence keeps the historical resolved document and the
         // renderer's vertical list.
         p("flow", "string", false, None),
         p("align", "string", false, None),
+        p("viewport", "bool", false, None),
+        p("stick_to_bottom", "bool", false, None),
+        p("scroll_to", "object", false, None),
     ];
     static IMAGE: [Port; 4] = [
         p("src", "string", true, None),
@@ -248,7 +274,14 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
     ];
     static GRID: [Port; 6] = [
         p("children", "list", true, None),
-        pn("columns", true, Some(1.0)),
+        Port {
+            name: "columns",
+            ty: "number|string",
+            required: true,
+            default: None,
+            enum_values: &["auto"],
+            min: Some(1.0),
+        },
         p("identity", "string", false, None),
         pnd("column_gap", "12", None),
         pnd("row_gap", "3", None),
@@ -286,7 +319,7 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         "sides" => &SIDES,
         "row" => &ROW,
         "text" => &TEXT,
-        "field" => &FIELD,
+        "field" | "input" | "text_input" => &FIELD,
         "button" => &BUTTON,
         "toggle" => &TOGGLE,
         "list" => &LIST,
@@ -355,11 +388,12 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
             .enum_values = &["start", "center", "end", "stretch", "baseline"];
     }
     if f == "list" {
+        ports.push(p("scroll", "bool", false, None));
         ports
             .iter_mut()
             .find(|p| p.name == "flow")
             .unwrap()
-            .enum_values = &["vertical", "horizontal"];
+            .enum_values = &["vertical", "horizontal", "wrap"];
         ports
             .iter_mut()
             .find(|p| p.name == "align")
@@ -376,6 +410,7 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
             p("transition", "transitions", false, None),
             p("motion", "bool", false, None),
             pn("opacity", false, Some(0.0)),
+            pn("pulse_hz", false, Some(0.0)),
             p("offset", "offset", false, None),
             p("paint_effect", "object", false, None),
         ]);
@@ -411,6 +446,10 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
     // an object is accepted, bound or literal.
     if matches!(f, "row" | "column" | "button") {
         ports.push(p("tooltip", "object", false, None));
+        ports.push(p("tip", "object", false, None));
+    }
+    if matches!(f, "row" | "column") {
+        ports.push(p("context_menu", "list", false, None));
     }
     if matches!(f, "row" | "column") {
         ports.push(p("background_inset", "list", false, None));
@@ -442,7 +481,66 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
             pn("padding_left", false, None),
         ]);
     }
+    for port in &mut ports {
+        if port.ty == "number" && is_length_port(port.name) {
+            port.ty = "length";
+        }
+    }
     Some(ports)
+}
+
+/// Scalar geometry ports, in logical pixels. Counts, ratios and times are
+/// deliberately excluded. Keep schema typing and host resolution on this list.
+pub fn is_length_port(name: &str) -> bool {
+    matches!(
+        name,
+        "height"
+            | "width"
+            | "w"
+            | "h"
+            | "padding"
+            | "gap"
+            | "radius"
+            | "size"
+            | "max_width"
+            | "min_width"
+            | "icon_size"
+            | "spacing"
+            | "margin"
+            | "min_height"
+            | "max_height"
+            | "row_height"
+            | "padding_x"
+            | "padding_y"
+            | "padding_top"
+            | "padding_right"
+            | "padding_bottom"
+            | "padding_left"
+            | "margin_x"
+            | "margin_y"
+            | "margin_top"
+            | "margin_right"
+            | "margin_bottom"
+            | "margin_left"
+            | "column_gap"
+            | "row_gap"
+            | "min_column_width"
+            | "outline_width"
+            | "basis"
+            | "reserve_height"
+            | "divider"
+            | "compact_below"
+            | "narrow_below"
+            | "clip_below"
+            | "letter_spacing"
+            | "line_height"
+    )
+}
+
+pub(crate) fn length_token(value: &JsonValue) -> bool {
+    value
+        .as_str()
+        .is_some_and(|s| s.strip_prefix("design.").is_some_and(|s| !s.is_empty()))
 }
 
 /// The ports of family `f` for an editor or an agent, or `None` for an
@@ -454,7 +552,7 @@ pub fn describe(f: &str) -> Option<Vec<PortDescribe>> {
                 path: p.name.into(),
                 ty: p.ty.into(),
                 mutable: true,
-                sensitive: p.name == "value" && f == "field",
+                sensitive: p.name == "value" && matches!(f, "field" | "input" | "text_input"),
                 description: format!("{} port of {}", p.name, f),
                 enum_values: (!p.enum_values.is_empty())
                     .then(|| p.enum_values.iter().map(|x| (*x).into()).collect()),
@@ -463,7 +561,12 @@ pub fn describe(f: &str) -> Option<Vec<PortDescribe>> {
                     .and_then(|x| serde_json::from_str(x).ok())
                     .map(normalize_number),
                 min: p.min,
-                max: None,
+                max: match p.name {
+                    "padding" | "padding_top" | "padding_right" | "padding_bottom"
+                    | "padding_left" | "padding_x" | "padding_y" => Some(1024.0),
+                    "pulse_hz" => Some(motion::scene::MAX_PULSE_HZ),
+                    _ => None,
+                },
             })
             .collect()
     })
@@ -481,6 +584,25 @@ pub(crate) fn check_port_value(
     out: &mut Vec<Diagnostic>,
 ) {
     let k = p.name;
+    if matches!(
+        k,
+        "padding"
+            | "padding_top"
+            | "padding_right"
+            | "padding_bottom"
+            | "padding_left"
+            | "padding_x"
+            | "padding_y"
+    ) && v
+        .as_f64()
+        .is_some_and(|n| !n.is_finite() || !(0.0..=1024.0).contains(&n))
+    {
+        out.push(Diagnostic::error(
+            "padding-range",
+            line,
+            format!("port {k} on {id} must be between 0 and 1024 logical pixels"),
+        ));
+    }
     if k == "sample_time" && v.as_f64().is_none_or(|n| !n.is_finite() || n.abs() > 3600.) {
         out.push(Diagnostic::error(
             "motion-value",
@@ -488,10 +610,20 @@ pub(crate) fn check_port_value(
             "sample_time must be finite within +/-3600 seconds",
         ));
     }
-    if k == "shadow" {
-        if let Err(message) = crate::drawing::validate_shadow(v) {
-            out.push(Diagnostic::error("drawing-value", line, message));
-        }
+    if k == "pulse_hz" && v.as_f64().is_some_and(|n| n > motion::scene::MAX_PULSE_HZ) {
+        out.push(Diagnostic::error(
+            "motion-value",
+            line,
+            format!(
+                "pulse_hz must be at most {} Hz",
+                motion::scene::MAX_PULSE_HZ
+            ),
+        ));
+    }
+    if k == "shadow"
+        && let Err(message) = crate::drawing::validate_shadow(v)
+    {
+        out.push(Diagnostic::error("drawing-value", line, message));
     }
     if k == "paint_effect" {
         let valid = v.as_object().is_some_and(|o| o.len() == 2)
@@ -509,17 +641,20 @@ pub(crate) fn check_port_value(
             ));
         }
     }
-    if k == "letter_spacing" && v.as_f64().is_none_or(|n| !n.is_finite() || n.abs() > 100.) {
+    if k == "letter_spacing"
+        && !length_token(v)
+        && v.as_f64().is_none_or(|n| !n.is_finite() || n.abs() > 100.)
+    {
         out.push(Diagnostic::error(
             "port-range",
             line,
             "letter spacing must be within +/-100",
         ));
     }
-    if k == "primitives" {
-        if let Err(message) = crate::drawing::validate(v) {
-            out.push(Diagnostic::error("drawing-value", line, message));
-        }
+    if k == "primitives"
+        && let Err(message) = crate::drawing::validate(v)
+    {
+        out.push(Diagnostic::error("drawing-value", line, message));
     }
     if k == "background_radials" {
         let valid = v.as_array().is_some_and(|a| {
@@ -765,15 +900,8 @@ fn type_matches(v: &JsonValue, t: &str) -> bool {
     match t {
         "string" => v.is_string(),
         "number" => v.is_number(),
-        "length" => {
-            v.as_f64().is_some_and(|n| n.is_finite() && n >= 0.0)
-                || v.as_str().is_some_and(|s| {
-                    matches!(
-                        s,
-                        "design.bar_inset" | "design.bar_padding_y" | "design.tool_margin"
-                    )
-                })
-        }
+        "length" => v.as_f64().is_some_and(f64::is_finite) || length_token(v),
+        "number|string" => v.is_number() || v.is_string(),
         "bool" => v.is_boolean(),
         "list" => v.is_array(),
         "object" => v.is_object(),
@@ -811,6 +939,54 @@ fn validate_rows(value: &JsonValue, line: usize, o: &mut Vec<Diagnostic>) {
                     line,
                     "each row must contain string id and string cells",
                 ));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod padding_tests {
+    use super::*;
+
+    #[test]
+    fn padding_range_diagnostic_names_node_and_port() {
+        for port in [
+            "padding",
+            "padding_x",
+            "padding_y",
+            "padding_top",
+            "padding_right",
+            "padding_bottom",
+            "padding_left",
+        ] {
+            for value in [-1., 1024.5, 1025.] {
+                let mut diagnostics = Vec::new();
+                check_port_value(
+                    "padded-node",
+                    1,
+                    port_for("column", port).unwrap(),
+                    &serde_json::json!(value),
+                    &mut diagnostics,
+                );
+                let text = format!("{diagnostics:?}");
+                assert!(
+                    text.contains("padding-range")
+                        && text.contains("padded-node")
+                        && text.contains(port)
+                        && text.contains("1024"),
+                    "{text}"
+                );
+            }
+            for value in [0., 138., 138.5, 1024.] {
+                let mut diagnostics = Vec::new();
+                check_port_value(
+                    "padded-node",
+                    1,
+                    port_for("column", port).unwrap(),
+                    &serde_json::json!(value),
+                    &mut diagnostics,
+                );
+                assert!(diagnostics.is_empty(), "{diagnostics:?}");
             }
         }
     }

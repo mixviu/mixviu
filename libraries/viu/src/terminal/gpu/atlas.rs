@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The glyph atlas: every distinct [`GlyphKey`] rasterised once by the CPU
 //! raster and packed into one RGBA texture on shelves.
 //!

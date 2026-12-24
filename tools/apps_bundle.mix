@@ -10,13 +10,11 @@
 -- store is rebuilt from the pins whenever something is missing:
 -- - fonts: share/assets/install.mix --root DIR/assets downloads each pinned
 --   upstream URL at its revision and checks BLAKE3 and SHA-256 before storing;
--- - wallpapers: downloaded from the pinned GitHub release named in
---   share/wallpapers/manifest.conf.mix (asset name = path with / as --),
+-- - wallpapers: downloaded from the per-file URLs pinned in
+--   share/wallpapers/manifest.conf.mix,
 --   following at most 3 redirects, and stored only when size and SHA-256 match
 --   the pin; the gold install (/opt/mix/share/wallpapers, read only) is the
---   last resort. They are not rebuilt from Commons: the photos are 3840x2160
---   crops re-encoded at JPEG quality 92 and the generated ones plasma fields
---   with unrecorded seeds.
+--   last resort.
 -- Gold /opt/mix/share/assets is the last resort for fonts too. Every byte is
 -- checked against share/assets/core.conf.mix and share/wallpapers/
 -- manifest.conf.mix before it is stored and again before it is packed.
@@ -26,15 +24,20 @@
 --   share/mixviu/libraries/viu/mix/   the Viu Mix library the apps require
 --   share/mixviu/units/               unit templates (@{prefix} placeholders)
 --   share/mixviu/{LICENSE-*,NOTICE}, share/mixviu/BUNDLE.conf.mix (manifest)
+--   share/licenses/toolkit/          notices for embedded fonts and icons
 --   bin/<app>, share/applications/<id>.desktop   one per app with a desktop entry
+--   share/applications/mixviu-mimeapps.list     the desktop's default handlers
 --   share/scenes/, share/viud/scripts/
---   lib/{clipd,notifyd,exportd,dlnad}/   the Mix services
---   share/icons/, share/assets/, share/wallpapers/, share/layout/, share/daylight/
+--   lib/<owner>/                     every desk service's tracked scripts
+--   share/icons/, share/assets/, share/wallpapers/, share/layout/, share/daylight/,
+--   share/thumbnailers/ (the av thumbnailer for AVIF and WebM)
 --   env.mx                               setting defaults (tools/env_mx.mix), 0644
 $g = getopt(args(), {mix: {arg: true}, assets: {arg: true}})
 if len($g.errors) != 0 or len($g.rest) != 1 or $g.opts.mix == nil or $g.opts.assets == nil then
   raise("USAGE", "apps_bundle.mix OUT.tar --mix MIX --assets DIR")
 end
+$wall_manifest = require("wallpaper_manifest.mix")
+$walls = $wall_manifest.check_schema(load_data("share/wallpapers/manifest.conf.mix"))
 $out = $g.rest[0]
 $mix = realpath($g.opts.mix) ?? raise("USAGE", "no such mix: " .. $g.opts.mix)
 $viu = path_join(dirname($mix), "viu")
@@ -85,6 +88,7 @@ for $f in tracked("apps")
     if not contains($apps, $app) then push($apps, $app) end
   end
 end
+place($stage, "libraries/design/src/text-pane.json", "share/mixviu/libraries/design/src/text-pane.json")
 for $f in tracked("libraries/viu/mix") place($stage, $f, "share/mixviu/" .. $f) end
 -- Launchers: every app that carries a desktop entry (apps/<app>/<id>.desktop,
 -- Exec=/opt/mix/bin/<app>) gets bin/<app> and share/applications/<id>.desktop.
@@ -97,53 +101,65 @@ mkdir($stage .. "/bin", {parents: true})
 for $f in tracked("apps")
   if not ends_with($f, ".desktop") then continue end
   $app = split($f, "/")[1]
-  if not contains(lines(read_file($f)), "Exec=/opt/mix/bin/" .. $app) then
+  if not any(["", " %f", " %F"], fn($suffix) = contains(lines(read_file($f)), "Exec=/opt/mix/bin/" .. $app .. $suffix)) then
     raise("LAUNCHER", $f .. " must say Exec=/opt/mix/bin/" .. $app)
   end
   if contains($engines, $app) then raise("LAUNCHER", "bin/" .. $app .. " would shadow the " .. $app .. " engine binary") end
   if contains($launchers, $app) then raise("LAUNCHER", $app .. " carries more than one desktop entry") end
   push($launchers, $app)
   place($stage, $f, "share/applications/" .. basename($f))
-  if $app == "term" then
-    place($stage, "apps/term/term.mix", "bin/term")
+  if contains(["term", "viewer"], $app) then
+    place($stage, "apps/" .. $app .. "/" .. $app .. ".mix", "bin/" .. $app)
   else
     write_file($stage .. "/bin/" .. $app, replace($template, "__APP__", $app))
   end
   chmod($stage .. "/bin/" .. $app, 0o755)
 end
 if not contains($launchers, "term") then raise("LAUNCHER", "apps/term lost its desktop entry") end
+-- The desktop's default handlers (XDG_CURRENT_DESKTOP=MixViu reads
+-- <data dir>/applications/mixviu-mimeapps.list); a user's own list still wins.
+-- Every handler it names must be a desktop entry this bundle installs.
+$mimeapps = "share/applications/mixviu-mimeapps.list"
+for $l in lines(read_file($mimeapps))
+  if not contains($l, "=") then continue end
+  for $id in split(split($l, "=")[1], ";")
+    if $id != "" and not exists($stage .. "/share/applications/" .. $id) then raise("MIMEAPPS", $mimeapps .. " names " .. $id .. ", which no app installs") end
+  end
+end
+place($stage, $mimeapps, $mimeapps)
 for $f in ["LICENSE-APACHE", "LICENSE-MIT", "NOTICE"] place($stage, $f, "share/mixviu/" .. $f) end
-for $f in tracked("share/scenes") place($stage, $f, $f) end
+print(run_argv_must([$mix, "tools/third_party_notices.mix", "--dest", $stage], {timeout:1800, max_output:8000000}))
+$toolkit_licences = [$mix, "libraries/toolkit/scripts/install_licenses.mix", "--root", $stage .. "/share"]
+print(run_argv_must($toolkit_licences))
+print(run_argv_must(concat($toolkit_licences, ["--verify"])))
+for $f in tracked("share/scenes")
+  if runtime_file($f) then place($stage, $f, $f) end
+end
+-- prefs and the panel import the same canonical scene/model source closure.
+for $f in tracked("share/scenes/lib")
+  if runtime_file($f) then place($stage, $f, "share/mixviu/" .. $f) end
+end
 for $f in tracked("share/fonts") place($stage, $f, $f) end
 for $f in tracked("engines/viud/scripts") place($stage, $f, "share/viud/scripts/" .. substr($f, len("engines/viud/scripts/"))) end
--- Mix services: their scripts install at <prefix>/lib/<service>/.
-for $svc in ["clipd", "notifyd", "exportd", "dlnad", "agentd", "peersd", "releasesd", "daylight", "toolsd"]
-  $base = "services/" .. $svc .. "/scripts/"
-  for $f in tracked($base) place($stage, $f, "lib/" .. $svc .. "/" .. substr($f, len($base))) end
-end
+-- Mix services follow the unit catalogue's host-only marker and component profiles.
+-- BEGIN service-discovery (exercised by mix_services_bundle_test)
+$service_bundle = require("bundle_services.mix")
+$service_bundle.install($stage, tracked("services"), ".")
+-- END service-discovery
 place($stage, "services/webd/vhosts/apps/tools_registry.mix", "lib/toolsd/lib/tools_registry.mix")
 -- Every unit template the engines, their personalities, the Mix services and
 -- the apps carry (desk-specific drop-ins and session targets are the desk image's).
 -- sysusers/tmpfiles snippets are prefixed with their owner when not already.
 $layout = require("../share/layout/files.mix")
-for $f in tracked(".")
-  $unit = re_match($f, "\\.(service|socket|target|slice|timer|path)$")
-  $snippet = contains($f, "/units/") and ends_with($f, ".conf")
-  if ($unit or $snippet) and (starts_with($f, "engines/") or starts_with($f, "services/") or starts_with($f, "apps/")) and not contains($f, "/tests/") then
-    if not $layout.desk_unit(read_file($f)) then continue end
-    $owner = split($f, "/")[1]
-    $name = basename($f)
-    if $snippet and not starts_with($name, $owner .. ".") then $name = $owner .. "." .. $name end
-    place($stage, $f, "share/mixviu/units/" .. $name)
-  end
-end
-for $dir in ["share/layout", "share/daylight"]
+$unit_bundle = require("bundle_units.mix")
+$unit_bundle.install($stage, filter(tracked("."), fn($f) = not starts_with($f, "services/indexd/units/")))
+for $dir in ["share/layout", "share/daylight", "share/thumbnailers"]
   for $f in tracked($dir)
     if $dir == "share/layout" and ($f == "share/layout/templates.mx" or starts_with($f, "share/layout/manifests/")) then continue end
     place($stage, $f, $f)
   end
 end
-$layout.bundle("share/layout", $stage .. "/share/layout")
+$layout.bundle("share/layout", $stage .. "/share/layout", fn($entry) = not starts_with($entry.target, "@{prefix}/share/indexd/"))
 
 -- Icons and brand marks, through their own offline installers.
 for $installer in ["share/icons/install.mix", "share/brand/install.mix"]
@@ -187,21 +203,25 @@ for $file in $core.files
   end
   place($stage, $src, $dest .. "/" .. $file.path)
 end
-for $generated in ["manifest.conf.mix", "fonts.css"]
-  place($stage, $set .. "/" .. $generated, $dest .. "/" .. $generated)
+-- The generated files are pure functions of core.conf.mix, so derive them
+-- here rather than trust the store: a set_id that outlives a rename kept
+-- the old family names (gold 10d5e9c8 shipped "MixOS Sans" from a CBC
+-- store). The store copies are left alone: the store is shared by every
+-- build on a worker, and nothing reads them any more.
+for $generated in [{name: "manifest.conf.mix", text: $core_text}, {name: "fonts.css", text: $core.web_css}]
+  mkdir(dirname($stage .. "/" .. $dest .. "/" .. $generated.name), {parents: true})
+  write_file($stage .. "/" .. $dest .. "/" .. $generated.name, $generated.text)
 end
 symlink("sets/" .. $core.set_id, $stage .. "/share/assets/current")
 
 -- Wallpapers, pinned by hash.
-$walls = load_data("share/wallpapers/manifest.conf.mix")
 fn wall_ok($path, $file)
   return is_file($path) and stat($path).size == $file.bytes and hash_file($path, "sha256") == $file.sha256
 end
 -- One pinned wallpaper from the release: at most 3 redirects, then size and
 -- SHA-256 against the pin; the URL is never trusted. Returns "release" or nil.
-fn fetch_wallpaper($release, $file, $dest)
-  if $release == nil then return nil end
-  $url = $release.base_url .. "/" .. replace($file.path, "/", "--")
+fn fetch_wallpaper($file, $dest)
+  $url = $file.url
   $tmp = $dest .. ".fetch-" .. to_string(pid())
   $hops = 0
   while $hops <= 3
@@ -226,7 +246,7 @@ for $file in $walls.files
   $src = $store .. "/wallpapers/" .. $file.path
   if not wall_ok($src, $file) then
     mkdir(dirname($src), {parents: true})
-    $via = fetch_wallpaper($walls.release, $file, $src)
+    $via = fetch_wallpaper($file, $src)
     if $via == nil then
       $gpath = $gold .. "/wallpapers/" .. $file.path
       if not wall_ok($gpath, $file) then raise("WALLPAPER_HASH", "neither the release, the store nor gold has the pinned " .. $file.path) end
@@ -252,6 +272,7 @@ $host_roots = require("host_roots.mix")
 $host_roots.check_bundle($stage)
 
 -- Manifest of everything packed, then the tar (owner 0, commit time, sorted).
+-- BEGIN bundle-manifest (exercised by mix_services_bundle_test)
 $files = sort_by(filter(walk($stage), fn($p) = true), fn($p) = $p)
 $rows = []
 $bytes = 0
@@ -267,7 +288,9 @@ for $p in $files
 end
 write_file($stage .. "/share/mixviu/BUNDLE.conf.mix", data_encode({schema: 1, source: $sha, prefix: "/opt/mix", apps: $apps, files: $rows}, true) .. "\n")
 mkdir(dirname($out), {parents: true})
-run_argv_must(["tar", "--sort=name", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@" .. $when, "-C", $stage, "-cf", $out, "bin", "share", "lib", "env.mx"], {timeout: 600})
+run_argv_must(["tar", "--sort=name", "--owner=0", "--group=0", "--numeric-owner", "--mode=go-w", "--mtime=@" .. $when, "-C", $stage, "-cf", $out, "bin", "share", "lib", "env.mx"], {timeout: 600})
+-- END bundle-manifest
+run_argv_must([$mix, "tools/scene_bundle_check.mix", $out])
 $tops = {}
 for $r in $rows
   $parts = split($r.path, "/")

@@ -11,7 +11,7 @@ Paths are resolved by `paths`; no installation path or setting value is
 compiled into this adapter. Script execution uses the prefix's `bin/mix`.
 
 `mix-mcp` is an MCP stdio server for agents. Install the binary at
-`<prefix>/bin/mix-mcp`. Keep the `mcpServers` key `mixos` at cutover:
+`<prefix>/bin/mix-mcp`. Keep the `mcpServers` key `mix` at cutover:
 renaming it changes every `mcp__<key>__*` permission rule.
 
 ## Connection
@@ -57,7 +57,7 @@ reconnecting.
 ```json
 {
   "mcpServers": {
-    "mixos": {
+    "mix": {
       "command": "<prefix>/bin/mix-mcp",
       "env": {
         "MIX_NODED_URL": "ws://192.0.2.10:4200/ws",
@@ -71,7 +71,7 @@ reconnecting.
 
 ## Tools
 
-With that key, each name below is exposed as `mcp__mixos__<name>` in Claude Code.
+With that key, each name below is exposed as `mcp__mix__<name>` in Claude Code.
 
 - `bus_call`, `bus_list_services`, `bus_node_info`, `bus_list_peers`, `noded_ping`
   (`bus_list_peers` leaves retired mesh members out unless `include_retired: true`)
@@ -82,7 +82,7 @@ With that key, each name below is exposed as `mcp__mixos__<name>` in Claude Code
 - `clipboard_get`, `clipboard_set`
 - `context_search`, `index_workspace`, `knowledge_digest`
 - `docs_feedback`, `journal_feedback`, `memory_feedback`, `journal_supersede`
-- `mix_execute`, `mcp_status`
+- `mix_manual`, `mix_execute`, `mcp_status`
 - `await_op {service, op, deadline_s?, note?}` registers a suspending await
   for `MIX_AGENT_SESSION`. It returns the await id and tells the agent to
   end its turn now: agentd resumes the session with the outcome; do not poll
@@ -94,7 +94,23 @@ With that key, each name below is exposed as `mcp__mixos__<name>` in Claude Code
 `clipd`. Selection is `clipboard` or `primary`; `primary` remains an alias.
 Reads return encoding and continuation fields, or a blobd reference for
 binary/large content.
-See [clipd](../clipd/README.md) for limits and cross-session push semantics.
+See [clipd](../../services/clipd/README.md) for limits and cross-session push semantics.
+
+### Writing and running Mix
+
+The server instructions direct models to read the Mix manual before writing
+scripts. Call `mix_manual {page: "gotchas"}`, then read `syntax` and
+`overview`. Use `builtins` to find the relevant page for a builtin.
+Each page contains the same embedded text as `mix man PAGE`.
+`mix_manual {}` and unknown page names return one topic per line.
+The tool works without a broker.
+
+`mix_execute {script, cwd?}` returns `stdout`, `stderr` and `exit_code`.
+The optional `lint` array contains findings in the `mix lint --json -`
+format, including codes, messages and hints where available. Failed
+scripts include all findings. Successful scripts include warnings only.
+If the diagnostic pass fails, `lint_error` describes that failure
+alongside the execution result.
 
 ### Application commands
 
@@ -118,6 +134,96 @@ Retired tools: `app_actions_list`, `app_action_invoke`, `app_controls_list`,
 without aliases. Use `app_actions` and `app_execute` for registry commands,
 and `app_describe` to discover an application's state commands. These retired
 tool names must not be reused.
+
+### Worked example: an agent drives Calc
+
+This transcript was captured on 2026-12-13 on a running desk session. The client was a
+plain stdio MCP client, not a model, so each line below is exactly what an
+agent sends and gets back. The bridge ran as the session user against the
+session's Bus:
+
+```sh
+MIX_BUS_SOCKET=<runtime>/session/4/noded/bus.sock \
+MIX_BROKER_ACCOUNT=user \
+<prefix>/bin/mix-mcp
+```
+
+A desk session's noded runs as the session user, not as the system `noded`
+account. Without `MIX_BROKER_ACCOUNT` set to that user, the first Bus tool
+fails with `Unix endpoint or ancestor ownership/mode is not protected`.
+
+After the usual `initialize` and `notifications/initialized`, the agent
+finds what is running, starts Calc, learns its commands and uses one. Each
+request is a `tools/call`; only `params` is shown, and replies are cut to
+their `structuredContent`.
+
+1. List the session's services: `{"name": "bus_list_services", "arguments": {}}`.
+   The reply lists every registered citizen (`apps`, `clipd`, `comp`,
+   `edit`, `files`, ...) with its binary, version and git SHA.
+
+2. Start Calc through the `apps` citizen. `apps.list` gives the ids;
+   Calc's is `mix.calc`.
+
+   ```json
+   {"name": "bus_call", "arguments": {"to": "apps", "command": "apps.launch",
+     "args": "{\"id\": \"mix.calc\"}"}}
+   ```
+
+   ```json
+   {"rc": 0, "result": {"argv": ["<prefix>/bin/calc"], "handle": "682286b0218a-1",
+     "id": "mix.calc", "pid": 25507, "started_utc": "2026-12-13T10:21:17Z"}}
+   ```
+
+   The handle belongs to this MCP session. Only the same session can pass it
+   to `apps.stop`; a fresh bridge process gets `not_found` (rc 14).
+
+3. Ask Calc what it can do. The `app_*` tools take the Bus service name
+   (`calc`), not the launcher id (`mix.calc`):
+   `{"name": "app_actions", "arguments": {"service": "calc"}}`.
+   Each row carries a JSON Schema for its parameters, so the agent needs no
+   other documentation. The reply, with eight of its ten rows left out:
+
+   ```json
+   {"command": "calc.actions", "service": "calc", "result": {"actions": [
+     {"class": "intent", "enabled": true, "id": "calc.expression",
+      "label": "Calculate an expression (left to right)",
+      "schema": {"additionalProperties": false, "type": "object", "required": ["expression"],
+                 "properties": {"expression": {"type": "string", "minLength": 1, "maxLength": 256}}}},
+     {"class": "query", "enabled": true, "id": "calc.read", "label": "Read the display",
+      "schema": {"additionalProperties": false, "type": "object"}}
+   ]}}
+   ```
+
+   `class` separates commands that change state (`intent`) from reads
+   (`query`). Some rows also carry `menu` and `shortcut` fields (for example
+   `calc.clear`: `"menu": "Edit", "shortcut": "Escape"`); these match the
+   window's own menu bar and key bindings.
+
+4. Run a command:
+
+   ```json
+   {"name": "app_execute", "arguments": {"service": "calc", "id": "calc.expression",
+     "params": {"expression": "12*7+16"}}}
+   ```
+
+   ```json
+   {"command": "calc.execute", "result": {"display": "100", "error": false}, "service": "calc"}
+   ```
+
+   The window on the glass shows `100`, as if the keys had been pressed.
+   A later read changes nothing and returns the same display:
+   `{"name": "app_execute", "arguments": {"service": "calc", "id": "calc.read"}}`.
+
+`app_describe` sends the literal command `app.describe`, and Calc does not
+handle it. The tool error passes the citizen's reply through, which names
+every command Calc does handle:
+
+```text
+UNKNOWN_COMMAND: unknown command 'app.describe' (this citizen handles: calc.actions,
+calc.backspace, calc.clear, ... viu.timer; HELP lists them)
+```
+
+Apps that expose state commands (Files, for example) answer `app.describe`.
 
 ### Knowledge tools
 
@@ -161,7 +267,7 @@ The optional `docs_feedback`, `journal_feedback` and `memory_feedback` tools
 remain because indexd consumes their scores when ranking search results and
 selecting low-value staleness candidates. `journal_supersede` hides an obsolete
 chunk while retaining it for audit. To purge old CMM observations, use the
-existing [indexd filtered delete](../indexd/README.md#purging-retired-cmm-observations).
+existing [indexd filtered delete](../../services/indexd/README.md).
 
 ### Host indexd from a desk
 
@@ -204,7 +310,7 @@ Logical SSH command entries use the `mix:` scheme and resolve remotely with
 `mix_path`. Update existing command vectors explicitly when moving to MixViu;
 the adapter does not rewrite configuration files.
 
-The installed client domain map retains the frozen project/hub mappings and adds MixViu and its private hub. Custom
+The installed client domain map names only `~/Projects/mixviu` (as `mixviu`). Custom
 `domains.conf.mix` maps override these defaults. `index_workspace` expands
 only a leading `~` or `~/`, resolves the workspace to an absolute path, and
 sends absolute file paths and content to indexd.
@@ -254,6 +360,8 @@ Stdout is reserved for MCP. Logs go to stderr, journald and
 `<var-root>/log/mix-mcp.log`. Arguments and results are redacted by
 default; `RUST_LOG=mix_mcp=trace` explicitly enables full arguments.
 `--version --json` reports build provenance without starting MCP or the Bus.
+It includes `release` when the build sets `MIX_RELEASE_VERSION`. See the
+[binary version contract](../mix/invocation.md) for the text format and build input.
 
 Package tests cover parameter translation, target guards, output schemas,
 redaction and retirement of the skills protocol. The stdio integration test

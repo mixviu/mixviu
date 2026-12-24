@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! testkit-layer-client: a minimal wlr-layer-shell client, for viud's panel-holder
 //! gates.
 //!

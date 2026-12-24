@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Bounded MIME inspection and account-bound, hash-bound part identifiers.
 //!
@@ -8,15 +8,27 @@
 //! own raw buffer and therefore their own offset space.
 
 use crate::mailstore::{MailStore, SqliteMailStore, parse_hash};
+use mail_parser::parsers::message::{MAX_MIME_DEPTH, MAX_MIME_PARTS, ParseError};
 use mail_parser::{Message, MessageParser, MessagePart, MimeHeaders, PartType};
 use mds::{BlobHash, ItemId, Mds, blob};
 use std::{fmt, io::Read};
 use uuid::Uuid;
 
 pub const MAX_MESSAGE: usize = 64 * 1024 * 1024;
+// Shared compose/read budgets, including brackets but excluding folding whitespace.
+pub(crate) const MAX_MESSAGE_IDS: usize = 100;
+pub(crate) const MAX_MESSAGE_ID_BYTES: usize = 900;
+pub(crate) const MAX_MESSAGE_ID_LIST_BYTES: usize = 16 * 1024;
+// Per-call limits for individual Email/get header properties.
+pub(crate) const MAX_HEADER_PROPERTIES: usize = 64;
+pub(crate) const MAX_HEADER_PROJECTION_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_PART: usize = 64 * 1024 * 1024;
-pub const MAX_DEPTH: usize = 32;
-pub const MAX_PARTS: usize = 1000;
+pub const MAX_DEPTH: usize = MAX_MIME_DEPTH;
+pub(crate) const MIME_STRUCTURE_LIMIT: &str =
+    "MIME structure limit (depth 32, parts 1000, path 64)";
+pub(crate) const MIME_PREFLIGHT_STRUCTURE_LIMIT: &str = "MIME pre-parse structure limit";
+pub(crate) const MIME_PARSER_LIMIT: &str = "MIME parser limit (depth 32, parts 1000)";
+pub const MAX_PARTS: usize = MAX_MIME_PARTS;
 pub const MAX_PATH: usize = 64;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -121,6 +133,8 @@ pub struct Part {
 
 #[derive(Debug)]
 pub struct Inspection {
+    pub in_reply_to: Option<Vec<String>>,
+    pub references: Option<Vec<String>>,
     pub parts: Vec<Part>,
     /// Only populated when a caller requests extraction of one path.
     pub extracted: Option<Vec<u8>>,
@@ -219,6 +233,16 @@ pub fn inspect(
     selected: Option<&str>,
     body_values: bool,
 ) -> Result<Inspection, Error> {
+    inspect_projected(data, selected, body_values, |_, _| ()).map(|(inspection, ())| inspection)
+}
+
+/// Project owned metadata from the same parsed message, on the bounded MIME stack.
+pub(crate) fn inspect_projected<T: Send>(
+    data: &[u8],
+    selected: Option<&str>,
+    body_values: bool,
+    project: impl FnOnce(&Message<'_>, &Inspection) -> T + Send,
+) -> Result<(Inspection, T), Error> {
     if data.len() > MAX_MESSAGE {
         return Err(Error::TooLarge("raw message exceeds 64 MiB"));
     }
@@ -235,7 +259,9 @@ pub fn inspect(
         std::thread::Builder::new()
             .name("maild-mime".into())
             .stack_size(64 * 1024 * 1024)
-            .spawn_scoped(scope, || inspect_inner(data, selected, body_values))
+            .spawn_scoped(scope, || {
+                inspect_inner(data, selected, body_values, project)
+            })
             .map_err(|e| Error::Unreadable(format!("MIME thread: {e}")))?
             .join()
             .map_err(|_| Error::Unreadable("MIME worker panicked".into()))?
@@ -312,7 +338,7 @@ impl Preflight {
         // The iterator below processes non-overlapping candidate suffixes.
         self.blocks += data.windows(2).filter(|w| *w == b"--").count();
         if self.blocks > 2 * MAX_PARTS {
-            return Err(Error::TooLarge("MIME pre-parse structure limit"));
+            return Err(Error::TooLarge(MIME_PREFLIGHT_STRUCTURE_LIMIT));
         }
         let mut lines = PreflightLines(data).peekable();
         let mut starts_block = true;
@@ -362,7 +388,7 @@ impl Preflight {
                 self.blocks += 1;
                 starts_block = false;
                 if self.blocks > 2 * MAX_PARTS {
-                    return Err(Error::TooLarge("MIME pre-parse structure limit"));
+                    return Err(Error::TooLarge(MIME_PREFLIGHT_STRUCTURE_LIMIT));
                 }
             }
             if let Some((is_type, value)) = preflight_header_value(line, &mut lines, after_boundary)
@@ -412,7 +438,7 @@ impl Preflight {
                     message = true;
                     self.messages += 1;
                     if self.messages > MAX_PARTS {
-                        return Err(Error::TooLarge("MIME pre-parse structure limit"));
+                        return Err(Error::TooLarge(MIME_PREFLIGHT_STRUCTURE_LIMIT));
                     }
                 }
             }
@@ -579,14 +605,13 @@ impl PreflightMedia {
     }
 }
 
-fn inspect_inner(
+fn inspect_inner<T>(
     data: &[u8],
     selected: Option<&str>,
     body_values: bool,
-) -> Result<Inspection, Error> {
-    let message = MessageParser::default()
-        .parse(data)
-        .ok_or_else(|| Error::Unreadable("cannot parse message".into()))?;
+    project: impl FnOnce(&Message<'_>, &Inspection) -> T,
+) -> Result<(Inspection, T), Error> {
+    let message = parse_mime(data)?;
     let mut walker = Walker {
         count: 0,
         decoded_bytes: 0,
@@ -594,6 +619,8 @@ fn inspect_inner(
         selected,
         body_values,
         result: Inspection {
+            in_reply_to: projected_message_ids(message.in_reply_to(), "In-Reply-To"),
+            references: projected_message_ids(message.references(), "References"),
             parts: Vec::new(),
             extracted: None,
         },
@@ -602,7 +629,46 @@ fn inspect_inner(
     if selected.is_some() && walker.result.extracted.is_none() {
         return Err(Error::NotFound);
     }
-    Ok(walker.result)
+    let projection = project(&message, &walker.result);
+    Ok((walker.result, projection))
+}
+
+pub(crate) fn parse_mime(data: &[u8]) -> Result<Message<'_>, Error> {
+    MessageParser::default()
+        .parse_checked(data)
+        .map_err(|error| match error {
+            ParseError::MimeLimit => Error::TooLarge(MIME_PARSER_LIMIT),
+            ParseError::NoMessage => Error::Unreadable("cannot parse message".into()),
+        })
+}
+
+fn message_ids(value: &mail_parser::HeaderValue<'_>) -> Result<Vec<String>, Error> {
+    let ids: &[std::borrow::Cow<'_, str>] = match value {
+        mail_parser::HeaderValue::Text(id) => std::slice::from_ref(id),
+        mail_parser::HeaderValue::TextList(ids) => ids,
+        _ => &[],
+    };
+    // Check before allocating output; never return a silently truncated list.
+    if ids.len() > MAX_MESSAGE_IDS
+        || ids.iter().any(|id| id.len() + 2 > MAX_MESSAGE_ID_BYTES)
+        || ids.iter().map(|id| id.len() + 2).sum::<usize>() > MAX_MESSAGE_ID_LIST_BYTES
+    {
+        return Err(Error::TooLarge("message-id list budget"));
+    }
+    Ok(ids.iter().map(|id| format!("<{id}>")).collect())
+}
+
+pub(crate) fn projected_message_ids(
+    value: &mail_parser::HeaderValue<'_>,
+    header: &str,
+) -> Option<Vec<String>> {
+    match message_ids(value) {
+        Ok(ids) => Some(ids),
+        Err(error) => {
+            tracing::warn!(%header, %error, "reply header omitted; MIME content remains available");
+            None
+        }
+    }
 }
 
 struct Walker<'a> {
@@ -633,9 +699,7 @@ impl Walker<'_> {
     ) -> Result<(), Error> {
         self.count += 1;
         if self.count > MAX_PARTS || path.split('.').count() > MAX_DEPTH || path.len() > MAX_PATH {
-            return Err(Error::TooLarge(
-                "MIME structure limit (depth 32, parts 1000, path 64)",
-            ));
+            return Err(Error::TooLarge(MIME_STRUCTURE_LIMIT));
         }
         let part = message
             .parts
@@ -755,9 +819,7 @@ impl Walker<'_> {
                 self.charge(bytes.len())?;
                 structure_preflight(&bytes)?;
                 self.reparse_depth += 1;
-                let inner = MessageParser::default()
-                    .parse(&bytes)
-                    .ok_or_else(|| Error::Unreadable("cannot parse embedded message".into()))?;
+                let inner = parse_mime(&bytes)?;
                 self.visit(
                     &inner,
                     0,
@@ -776,6 +838,37 @@ impl Walker<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reply_header_projection_refuses_oversized_lists_before_copying() {
+        for header in ["In-Reply-To", "References"] {
+            for ids in [
+                vec!["<a@example.com>".to_owned(); MAX_MESSAGE_IDS + 1],
+                vec![format!(
+                    "<{}@example.com>",
+                    "a".repeat(MAX_MESSAGE_ID_BYTES)
+                )],
+                vec![format!("<{}@example.com>", "a".repeat(200)); MAX_MESSAGE_IDS],
+            ] {
+                let raw = format!("{header}: {}\r\n\r\nbody", ids.join("\r\n "));
+                let result =
+                    inspect(raw.as_bytes(), None, true).expect("reply budget must not hide body");
+                assert!(
+                    if header == "References" {
+                        result.references
+                    } else {
+                        result.in_reply_to
+                    }
+                    .is_none()
+                );
+                assert!(result.parts.iter().any(|part| {
+                    part.value
+                        .as_deref()
+                        .is_some_and(|text| text.contains("body"))
+                }));
+            }
+        }
+    }
 
     #[test]
     fn quoted_printable_nesting_has_one_global_decoded_budget() {
@@ -811,7 +904,7 @@ mod tests {
     }
 
     #[test]
-    fn preflight_refuses_unencoded_nesting_before_parse_and_walker_bounds_multipart() {
+    fn preflight_refuses_unencoded_nesting_and_parser_bounds_multipart() {
         let raw = format!(
             "{}Content-Type: text/plain\r\n\r\nx",
             "cOnTeNt-TyPe: MeSsAgE/RfC822\r\n\r\n".repeat(5000)
@@ -835,7 +928,7 @@ mod tests {
         structure_preflight(raw.as_bytes()).unwrap();
         assert_eq!(
             inspect(raw.as_bytes(), None, false).unwrap_err(),
-            Error::TooLarge("MIME structure limit (depth 32, parts 1000, path 64)")
+            Error::TooLarge(MIME_PARSER_LIMIT)
         );
     }
 
@@ -1189,9 +1282,9 @@ mod tests {
     }
 
     #[test]
-    fn five_hundred_message_levels_parse_and_drop_before_walker_refusal() {
+    fn parser_refuses_five_hundred_message_levels_after_preflight() {
         // No shared multipart boundaries: each wrapper is a complete message
-        // with its own headers, ending at EOF. This parses in both profiles.
+        // with its own headers, ending at EOF. The raw preflight accepts this.
         let raw = format!(
             "{}Subject: leaf\r\nContent-Type: text/plain\r\n\r\nx",
             "Subject: wrapper\r\nContent-Type: message/rfc822\r\n\r\n".repeat(500)
@@ -1199,7 +1292,7 @@ mod tests {
         structure_preflight(raw.as_bytes()).unwrap();
         assert_eq!(
             inspect(raw.as_bytes(), None, false).unwrap_err(),
-            Error::TooLarge("MIME structure limit (depth 32, parts 1000, path 64)")
+            Error::TooLarge(MIME_PARSER_LIMIT)
         );
     }
 

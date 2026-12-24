@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Bus recording sessions, serviced entirely without the interactive recorder.
 use comp_model::{
     capture::{CaptureFrameSpec, RecordCommand},
@@ -1236,7 +1236,7 @@ fn capture_tick(lp: &mut Loop, session: &Rc<RefCell<Session>>) {
                 event(&s, "finishing");
             }
         });
-        crate::capture::start(lp, target, Instant::now(), move |reply| {
+        crate::capture::record_frame(lp, target, Instant::now(), move |reply| {
             if !matches!(reply, ControlReply::Body(_)) {
                 let error = format!("capture: {:?}", reply.clone().into_wire());
                 screencopy::file::raw_fail(&token, reply);

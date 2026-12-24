@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Independent-rate probe against an owned render-node viud. Run with
 //! --nocapture to retain the baseline and positive-control summary lines.
 //! For timing, select an optimised viud through MIX_TEST_VIUD_EXE. The
@@ -14,17 +14,12 @@ use std::{
 
 #[path = "support/process.rs"]
 mod process;
+#[path = "../../../../../tests/lib/binaries.rs"]
+mod test_binaries;
 
 /// Runs one 60 s probe pass and returns `(achieved_hz, missed, cadence_missed)`.
 fn measurement(process: &mut process::Process, stalled: bool) -> (f64, usize, usize) {
-    let probe = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("testkit-presentation-probe");
-    assert!(probe.is_file(), "build testkit-presentation-probe first");
+    let probe = test_binaries::binary("testkit-presentation-probe", env!("CARGO_MANIFEST_DIR"));
     let mut command = Command::new(probe);
     command
         .args([

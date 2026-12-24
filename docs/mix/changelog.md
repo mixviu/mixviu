@@ -1,14 +1,22 @@
 ---
 title: mix — changelog
 description: Release notes of the mix component, mirrored from libraries/mix/CHANGELOG.md.
-generated: by docs/_build/gen-site.mix from libraries/mix/CHANGELOG.md; do not edit
+generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not edit
 ---
 
 # Changelog
 
-> Mirrored from [`libraries/mix/CHANGELOG.md`](https://github.com/mixviu/mixviu/blob/main/libraries/mix/CHANGELOG.md), where releases update it. The component's page is [mix](README.md). This page describes the current `main` branch of MixOS.
+> Mirrored from [`libraries/mix/CHANGELOG.md`](https://github.com/mixviu/mixviu/blob/main/libraries/mix/CHANGELOG.md), where releases update it. The component's page is [mix](README.md). This page describes the current `main` branch of MixViu.
 
 ## Unreleased
+
+### Runtime behaviour
+
+- Plain scripts keep pumping native events after their Bus stream closes,
+  including when no broker is installed. An uncancelled `interval` therefore
+  keeps a plain script alive until cancelled or explicitly terminated. The
+  closed Bus lane is retired and idle waits park on native readiness; serve
+  runtime transport-close behaviour is unchanged.
 
 ### Fixed
 

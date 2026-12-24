@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! In-process dispatch tests (ced E0 plan §6.2): no broker; synthesized
 //! `IncomingCommand`s with broker headers against a live `Editd` (router,
 //! actors, publisher, watcher), files in temp directories. Waits are
@@ -1310,7 +1310,7 @@ async fn replaced_parent_directory_rearms_through_dispatch() {
     std::fs::rename(&fresh, &dir).unwrap();
     h.event(|e| e["event"] == "disk" && e["disk"] == "clean")
         .await;
-    std::fs::write(&f, "later\n").unwrap();
+    h.write_atomic(&f, "later\n");
     h.event(|e| e["event"] == "edit" && e["kind"] == "reload" && e["buffer"] == b.as_str())
         .await;
     assert_eq!(h.text(&b).await, "later\n");

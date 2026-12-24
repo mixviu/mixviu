@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Validation and normalisation of one value against its [`Kind`]. A value
 //! that passes comes back in canonical form: whole numbers as integers,
 //! colours in lower case.
@@ -148,8 +148,11 @@ pub fn check(kind: &Kind, path: &str, value: &Value) -> Result<Value, Diagnostic
             {
                 return Err(error(path, "Expected an absolute path"));
             }
-            if images && !directory && !image(given) {
-                return Err(error(path, "Expected a PNG, JPEG or WebP image"));
+            if images && !directory && !wallpaper_media(given) {
+                return Err(error(
+                    path,
+                    "Expected an AVIF, PNG, JPEG, WebP or WebM wallpaper",
+                ));
             }
             Ok(given.into())
         }
@@ -186,6 +189,7 @@ pub fn check(kind: &Kind, path: &str, value: &Value) -> Result<Value, Diagnostic
         }
         Kind::Chords => chords(path, value),
         Kind::Spawn => spawn(path, value),
+        Kind::StartupPlacement => startup_placement(path, value),
         // The domain module checks the whole domain after the write.
         Kind::AppDomain => Ok(value.clone()),
         Kind::Tunable => tunable(path, value),
@@ -200,11 +204,49 @@ fn colour_message(alpha: Alpha) -> &'static str {
     }
 }
 
-fn image(path: &str) -> bool {
+fn startup_placement(path: &str, value: &Value) -> Result<Value, Diagnostic> {
+    let record = value
+        .as_object()
+        .ok_or_else(|| error(path, "Expected a placement record"))?;
+    let mut normal = Map::new();
+    for (key, value) in record {
+        let kind = match key.as_str() {
+            "workspace" => Kind::Int {
+                min: 1,
+                max: 16,
+                step: 1,
+            },
+            "placement" => Kind::Enum(&["floating", "maximized", "tiled"]),
+            "slot" => Kind::Enum(&[
+                "left",
+                "right",
+                "top",
+                "bottom",
+                "top_left",
+                "top_right",
+                "bottom_left",
+                "bottom_right",
+            ]),
+            "output" => Kind::Str(Grammar::Plain, 256),
+            _ => return Err(error(path, format!("Unknown placement field {key}"))),
+        };
+        normal.insert(key.clone(), check(&kind, path, value)?);
+    }
+    let tiled = normal.get("placement").and_then(Value::as_str) == Some("tiled");
+    if tiled != normal.contains_key("slot") {
+        return Err(error(
+            path,
+            "slot is required exactly when placement is tiled",
+        ));
+    }
+    Ok(Value::Object(normal))
+}
+
+fn wallpaper_media(path: &str) -> bool {
     let Some((_, ext)) = path.rsplit_once('.') else {
         return false;
     };
-    ["png", "jpg", "jpeg", "webp"]
+    ["avif", "png", "jpg", "jpeg", "webp", "webm"]
         .iter()
         .any(|e| ext.eq_ignore_ascii_case(e))
 }
@@ -263,6 +305,12 @@ fn string(grammar: Grammar, given: &str) -> Option<Value> {
                     .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
         }),
         Grammar::Applet => crate::keymap::valid_action(given),
+        Grammar::Page => {
+            !given.is_empty()
+                && given
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        }
         // Compiled by `check` before it gets here; refuse rather than pass.
         Grammar::Source => false,
         Grammar::WallpaperColour => return wallpaper_colour(given).map(Value::String),

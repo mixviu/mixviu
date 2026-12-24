@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The shared fixture of the title-bar, menu and chrome tests: a desktop
 //! editor's menu bar (ten menus; File with a disabled row, a submenu and
 //! groups), drawn by the real title bar, with every chosen command recorded.
@@ -102,6 +102,13 @@ macro_rules! commands {
 }
 
 pub fn registry() -> Registry<Fixture> {
+    registry_with_theme_menu(false)
+}
+
+#[path = "../fixtures/theme_menu_before.rs"]
+mod theme_menu_before;
+
+fn registry_with_theme_menu(legacy: bool) -> Registry<Fixture> {
     let mut r = Registry::new();
     commands! { r:
         "file.new" "new" "menu-file" None, 0, key(CTRL, Key::N), always;
@@ -144,11 +151,15 @@ pub fn registry() -> Registry<Fixture> {
         });
     }
     r.search_menu("menu-help");
-    r.theme_menu(
-        "menu-view",
-        |s: &Fixture| s.theme,
-        |s, choice| s.theme = choice,
-    );
+    if legacy {
+        theme_menu_before::register(&mut r);
+    } else {
+        r.theme_menu(
+            "menu-view",
+            |s: &Fixture| s.theme,
+            |s, choice| s.theme = choice,
+        );
+    }
     r
 }
 
@@ -163,11 +174,11 @@ pub fn theme(scheme: Scheme, mode: Mode) -> Theme {
 
 /// The five chrome themes of the chrome specification, by its theme id.
 pub const CHROME_THEMES: [(&str, Scheme, Mode); 5] = [
-    ("pro", Scheme::Pro, Mode::Dark),
-    ("proMedium", Scheme::Pro, Mode::Light),
-    ("studio", Scheme::Studio, Mode::Dark),
-    ("studioLight", Scheme::Studio, Mode::Light),
-    ("classic", Scheme::Classic, Mode::Light),
+    ("ocean", Scheme::Ocean, Mode::Dark),
+    ("oceanLight", Scheme::Ocean, Mode::Light),
+    ("forest", Scheme::Forest, Mode::Dark),
+    ("forestLight", Scheme::Forest, Mode::Light),
+    ("mono", Scheme::Mono, Mode::Light),
 ];
 
 /// A window of the fixture: global shortcuts, then the title bar with its
@@ -175,9 +186,28 @@ pub const CHROME_THEMES: [(&str, Scheme, Mode); 5] = [
 /// link), then an empty body and the resize edges, every chosen command
 /// executed.
 pub fn harness(builder: HarnessBuilder<Fixture>, theme: &Theme) -> Harness<'static, Fixture> {
+    harness_with_theme_menu(builder, theme, false)
+}
+
+pub fn harness_legacy_theme_menu(
+    builder: HarnessBuilder<Fixture>,
+    theme: &Theme,
+) -> Harness<'static, Fixture> {
+    harness_with_theme_menu(builder, theme, true)
+}
+
+fn harness_with_theme_menu(
+    builder: HarnessBuilder<Fixture>,
+    theme: &Theme,
+    legacy: bool,
+) -> Harness<'static, Fixture> {
     let builder = crate::test_harness::configure(builder);
-    let registry = registry();
-    let strings = Strings::new(FTL);
+    let registry = registry_with_theme_menu(legacy);
+    let strings = Strings::new(&if legacy {
+        format!("{FTL}\n{}", theme_menu_before::FTL)
+    } else {
+        FTL.to_owned()
+    });
     let dark = toolkit::chrome::dark_base(theme);
     let workspaces: Vec<String> = WORKSPACES.iter().map(|w| (*w).to_owned()).collect();
     let mut harness = builder.build_ui_state(

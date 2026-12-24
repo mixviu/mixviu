@@ -5,10 +5,11 @@ fn edited(model: &Value, edit: impl FnOnce(&mut Value)) -> Value {
     let source = model["presentation"]["scene"].as_str().unwrap();
     let start = source.find("```mix\n").unwrap() + 7;
     let end = source.rfind("\n```").unwrap();
-    let mut nodes: Value = serde_json::from_str(&source[start..end]).unwrap();
+    let mut nodes = mix::json::mix_to_json(&mix::parse_data(&source[start..end]).unwrap()).unwrap();
     edit(&mut nodes);
+    let encoded = mix::json::json_to_mix(nodes).to_mix_data_string().unwrap();
     model["presentation"]["scene"] =
-        json!(format!("{}{}{}", &source[..start], nodes, &source[end..]));
+        json!(format!("{}{}{}", &source[..start], encoded, &source[end..]));
     model
 }
 fn remove(model: &Value, preset: &str) -> Value {

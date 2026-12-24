@@ -19,7 +19,9 @@ fn reserved_chord($text)
   $text=canonical_chord($text)
   if $text==nil then return false end
   $parts=map(split($text,"+"),fn($p)=lower($p));$key=$parts[len($parts)-1]
-  return re_match($key,"^f([1-9]|1[0-2])$") or (contains(["left","right","up","down","arrowleft","arrowright","arrowup","arrowdown"],$key) and not contains($parts,"shift") and any($parts,fn($p)=contains(["ctrl","control","command","maccmd","alt"],$p)))
+  -- Only bare F1-F12 are the operator's (inputd_schema::is_user_key); chorded
+  -- F-keys (Ctrl+F1, Shift+F5, ...) are free for apps (Mark, 2026-12-03).
+  return (re_match($key,"^f([1-9]|1[0-2])$") and len($parts)==1) or (contains(["left","right","up","down","arrowleft","arrowright","arrowup","arrowdown"],$key) and not contains($parts,"shift") and any($parts,fn($p)=contains(["ctrl","control","command","maccmd","alt"],$p)))
 end
 fn check_default_chord($text,$path)
   if canonical_chord($text)==nil then raise("INVALID_DEFAULT_KEY",$path..": invalid default chord "..$text) end

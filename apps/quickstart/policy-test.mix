@@ -1,0 +1,80 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Pure script policy only; never boots a machine or changes a real host.
+-- CI sets MIX_TEST_MIX_EXE to the tree's mix; otherwise use mix on PATH
+-- (builders keep it in /opt/mix/bin, not always /usr/local/bin).
+$mix = env("MIX_TEST_MIX_EXE", "")
+if $mix == "" then $mix = which("mix") end
+if $mix == nil or $mix == "" then raise("TEST", "no mix to run try-mixviu.mix: set MIX_TEST_MIX_EXE=$(realpath target/debug/mix) after cargo build -p mix, or put mix on PATH") end
+$root = dirname(dirname(dirname(realpath(script_path()))))
+$tmp = trim(run_argv_must(["mktemp","-d"]))
+$script = $root .. "/share/quickstart/try-mixviu.mix"
+$key = $root .. "/etc/release/allowed_signers"
+$catalogue = $tmp .. "/release/share/mixviu/units"
+$fixture = $tmp .. "/host"
+try
+  -- docs/try/index.html embeds the script; a script fix must regenerate it.
+  -- The page may move to the mixviu.ai site build; check it while it is here.
+  $page = $root .. "/docs/try/index.html"
+  if is_file($page) and not contains(read_file($page),html_escape(read_file($script))) then
+    raise("TEST","docs/try/index.html embeds a stale copy of share/quickstart/try-mixviu.mix: regenerate its textarea with html_escape(read_file(\"share/quickstart/try-mixviu.mix\"))")
+  end
+  $units = require("../../tools/bundle_units.mix")
+  $units.install($tmp .. "/release",lines(run_argv_must(["git","-C",$root,"ls-files"])),$root)
+  mkdir($fixture)
+  $self_test = ["--self-test",$fixture,$key,$catalogue]
+  $r = run_argv(concat([$mix,$script],$self_test),{timeout:30})
+  if not $r.ok or not contains($r.stdout,"pure tests PASS") then raise("TEST",($r.error ?? "") .. $r.stdout .. $r.stderr) end
+  print($r.stdout)
+  if args()[0] != nil then
+    $bootstrap = realpath(args()[0])
+    $plan = $tmp .. "/plan"
+    mkdir($plan .. "/etc",{parents:true})
+    mkdir($plan .. "/sys/class/tty/tty0",{parents:true})
+    write_file($plan .. "/etc/os-release","ID=debian\nVERSION_ID=13\n")
+    write_file($plan .. "/sys/class/tty/tty0/active","tty1\n")
+    $dry_run = ["--dry-run","--test-root",$plan]
+    for $argv in [["--help"],$dry_run,$self_test]
+      if deep_eq($argv,$self_test) then
+        $file = $r
+        remove_dir($fixture)
+        mkdir($fixture)
+      else
+        $file = run_argv(concat([$mix,$script],$argv),{timeout:30})
+      end
+      $embedded = run_argv(concat([$bootstrap,"try"],$argv),{timeout:30})
+      $expected = $file.stdout
+      if $argv[0] == "--help" then
+        if not starts_with($expected,"sudo ./mixit try-mixviu.mix ") then raise("TEST","Standalone usage is missing") end
+        $expected = replace($expected,"sudo ./mixit try-mixviu.mix ","sudo ./mixit try ")
+      elif $argv[0] == "--dry-run" then
+        $hint = "To set a scale, run sudo ./mixit try-mixviu.mix --version "
+        if not contains($expected,$hint) then raise("TEST","Standalone scale hint is missing") end
+        $expected = replace($expected,$hint,"To set a scale, run sudo ./mixit try --version ")
+      end
+      if not $file.ok or not $embedded.ok or $embedded.stdout != $expected or $embedded.stderr != $file.stderr then
+        raise("TEST","Output differs for " .. $argv[0] .. "\nFile output:\n" .. $file.stdout .. $file.stderr .. "\nEmbedded output:\n" .. $embedded.stdout .. $embedded.stderr)
+      end
+      if $argv[0] == "--help" then
+        $bad = run_argv([$bootstrap,"try","bogus"],{timeout:10})
+        if $bad.exit_code != 1 or $bad.stdout != "" or $bad.stderr != "USAGE: " .. lines($embedded.stdout)[0] .. "\n" then
+          raise("TEST","Unexpected embedded usage refusal: " .. $bad.stderr)
+        end
+        $etc = $tmp .. "/prelude"
+        mkdir($etc)
+        write_file($etc .. "/prelude.mix","print(\"prelude loaded\")\n")
+        $env = {MIX_ETC:$etc}
+        $with_prelude = run_argv([$bootstrap,"try","--help"],{timeout:10,env:$env})
+        $without_prelude = run_argv([$bootstrap,"--no-prelude","try","--help"],{timeout:10,env:$env})
+        if not $with_prelude.ok or not $without_prelude.ok or $with_prelude.stdout != "prelude loaded\n" .. $expected or $without_prelude.stdout != $expected then
+          raise("TEST","Embedded help did not honour --no-prelude")
+        end
+        print("mixit --no-prelude try --help skips the configured prelude")
+      else
+        print("mixit try " .. $argv[0] .. " matches the script")
+      end
+    end
+  end
+catch $message, $error
+  remove_dir($tmp); raise($error.code,$message)
+end
+remove_dir($tmp)

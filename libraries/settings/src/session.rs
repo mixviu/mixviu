@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Session binding shared by native consumers. Explicit environment values
 //! win; the package session authority defaults to this machine's hostname.
 use crate::{Binding, Diagnostic};

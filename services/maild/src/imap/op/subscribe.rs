@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! `SUBSCRIBE` / `UNSUBSCRIBE` — RFC 9051 §6.3.7 / §6.3.8.
 //!

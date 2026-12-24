@@ -1,0 +1,167 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The desk's PipeWire control citizen. No live volume/mute settings writes.
+$s=require("lib/sound.mix")
+-- The shipped shared scene library is the volume-lab audio parser.
+$audio=require(mix_path("share").."/scenes/lib/audio.mix")
+$runtime=env("PIPEWIRE_RUNTIME_DIR",env("XDG_RUNTIME_DIR",""))
+$node=load_data(mix_path("etc").."/node.conf.mix")
+$binding={instance:$node.node,profile:"default"}
+$values={};$seen=nil;$connected=false
+$watch=nil;$watch_from=0;$unavailable=false;$retry=$s.retry_none()
+$preferred=nil
+-- What to say in the next sound.changed, and whether its wait is running.
+$told=[];$telling=false
+fn execute($id,$p)
+  global $unavailable
+  $s.check_action($id,$p)
+  if contains(["state","devices","streams"],$id) then
+    $read=$audio.snapshot($runtime)
+    -- It worked, so pw-dump has arrived since the watch gave up on it.
+    if $read.ok and $unavailable then
+      $unavailable=false
+      if not watch() then retry(true) end
+    end
+    return $read
+  end
+  if contains(["step_volume","toggle_mute"],$id) then
+    $snap=$audio.snapshot($runtime,false)
+    $argv=if $id=="step_volume" then $s.step_command($p,$snap) else $s.toggle_command($p,$snap) end
+    if len($argv)==0 then return {ok:false,message:"Audio target unavailable"} end
+    return $s.run_edge($argv,$runtime,fn($a,$o)=run_argv($a,$o))
+  end
+  $player="pw-play"
+  if $id=="test" then
+    if ($values["sound.test_enabled"] ?? true)!=true then return {ok:false,message:"Test sound disabled"} end
+    if which($player)==nil then return {ok:false,message:"pw-play is not installed"} end
+  end
+  $choice=$values["sound.test_sound"] ?? "chime"
+  if not contains(["chime","two-tone"],$choice) then return {ok:false,message:"Unknown test sound"} end
+  $file=path_join(dirname(script_path()),$choice..".wav")
+  $snap=$audio.snapshot($runtime,false)
+  $answer=$s.run_edge($s.command($id,$p,$player,$file,$snap),$runtime,fn($a,$o)=run_argv($a,$o))
+  if $answer.ok then $answer.message=$audio.pick_note($s.picked($id,$p,$snap)) end
+  return $answer
+end
+on sound.actions
+  reply(0,json_encode({actions:$s.actions()}))
+end
+on sound.execute async
+  try
+    $a=$event.args
+    $answer=execute($a.id,$a.params ?? {})
+    reply(0,json_encode($answer))
+  catch $m
+    reply(10,json_encode({ok:false,message:to_string($m)}))
+  end
+end
+-- Serialized follower owns its records. It works on change only: a settings
+-- publication, or a notice from the one PipeWire stream. Notices are hints; the
+-- graph is read again each time, and only while a preferred output is set.
+fn follow()
+  global $preferred, $unavailable
+  if $values["sound.preferred_output"]==nil then $preferred=nil;return true end
+  $snapshot=$audio.snapshot($runtime,false)
+  if not $snapshot.ok then return false end
+  -- A read needs pw-dump too, so it is there now and watching is worth a try.
+  $unavailable=false
+  $follow=$s.preferred_presence($snapshot,$values,$preferred)
+  if len($follow.argv)==0 or $s.run_edge($follow.argv,$runtime,fn($a,$o)=run_argv($a,$o)).ok then $preferred=$follow.next;return true end
+  return false
+end
+fn reconcile()
+  global $values, $seen
+  try
+    send "settingsd" "settings.get" body={binding:$binding,prefix:"sound"} timeout=3
+    if $rc!=0 or type($reply.values)!="map" then return false end
+    $values=$reply.values;$seen=$reply
+    return follow()
+  catch $m
+    eprint("sound: "..to_string($m))
+    return false
+  end
+end
+-- Tell the Bus which kinds of thing changed; whoever cares reads the state again.
+-- The message goes out after a short wait, so a volume drag is at most four a
+-- second and its last step is always covered. At rest there is none.
+fn announce($kinds)
+  global $told, $telling
+  $told=unique(concat($told,$kinds))
+  if $telling or len($told)==0 then return end
+  task_start("sound.announce","{}")
+  $telling=true
+end
+-- Only an I/O failure is worth another try; without pw-dump there is none until a
+-- read works or the Bus connects again.
+fn watch()
+  global $watch, $watch_from, $unavailable
+  if $watch!=nil or $unavailable then return true end
+  try
+    $watch=audio_watch({runtime_dir:$runtime,facilities:$s.watched()});$watch_from=monotonic()
+    return true
+  catch $m,$error
+    eprint("sound: audio_watch failed: "..to_string($m))
+    $unavailable=$error.code!="AUDIO_WATCH_IO"
+    return $unavailable
+  end
+end
+-- After a failure only. $fresh: this worked until now.
+fn retry($fresh=false)
+  global $retry
+  $plan=$s.retry_after($retry,$fresh,monotonic())
+  $retry=$plan.retry
+  if $plan.start!=nil then task_start("sound.retry",json_encode($plan.start)) end
+end
+fn start($fresh=false)
+  $read=reconcile()
+  if not watch() or not $read then retry($fresh) end
+end
+on bus.connected
+  -- pw-dump may have been installed since, so look for it again.
+  $connected=true;$retry=$s.retry_reset($retry);$unavailable=false
+  -- Changes while the Bus was away were not told.
+  announce(["server"])
+  start()
+end
+on bus.disconnected
+  $connected=false;$seen=nil;$preferred=nil
+end
+on settingsd.desktop.keys.default.sound
+  if $s.accept($event.headers ?? {},$event.args,$binding,$seen) then start(true) end
+end
+on audio.changed
+  if len(keys($event.headers ?? {}))!=0 then return end
+  $n=$s.notice($event.args,$watch,monotonic()-$watch_from,$retry.delay)
+  announce($n.touched)
+  if $n.act=="ignore" then return end
+  if $n.act=="closed" then
+    try
+      audio_unwatch($watch)
+    catch $m
+    end
+    $watch=$n.watch
+    retry($n.fresh)
+    return
+  end
+  if $seen!=nil and not follow() then retry(true) end
+end
+on sound.announce async
+  if len(keys($event.headers ?? {}))!=0 then return end
+  sleep(0.25)
+end
+on sound.announce
+  if len(keys($event.headers ?? {}))!=0 then return end
+  $kinds=$told;$told=[];$telling=false
+  if $connected then publish("sound.changed",json_encode({facilities:$kinds})) end
+end
+on sound.retry async
+  if len(keys($event.headers ?? {}))!=0 then return end
+  sleep($event.args.delay)
+end
+on sound.retry
+  if len(keys($event.headers ?? {}))!=0 then return end
+  $due=$s.retry_due($retry,$event.args.id)
+  if $due==nil then return end
+  $retry=$due
+  if $connected then start() end
+end
+subscribe("settingsd.desktop.keys.default.sound")

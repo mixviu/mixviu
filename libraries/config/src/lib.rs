@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! MixViu directories and configuration files.
 //!
@@ -27,6 +27,7 @@
 //! ```
 
 mod app_dirs;
+pub mod app_id;
 pub mod atomic;
 mod dir;
 pub mod node;

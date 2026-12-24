@@ -2,7 +2,7 @@
 
 Mix is two things at once: a **standalone shell** (where every builtin is allowed and the only limits are the self-protection caps) and an **embeddable interpreter** that daemons like `webd` and `maild` link as a library to run operator-authored scripts in-process. The second use case is why Mix has a **capability model**: a way to declare, per builtin, what *host authority* it exercises, so an embedder can hand a script a sandbox — "you may read the database and call JMAP, but not write files or spawn processes" — and have the evaluator enforce it before each call.
 
-This page covers the `CapabilityClass` taxonomy (the exact enum), the `CategoryAllowList` policy embedders use, how shell syntax is gated, the resource caps that bound any single run, and the in-proc-trusted vs out-of-proc-untrusted embedding model. It is accurate to the Rust source at `mixos-lib-mix/src/builtins.rs` and `evaluator.rs` as of Mix 0.21.x.
+This page covers the `CapabilityClass` taxonomy (the exact enum), the `CategoryAllowList` policy embedders use, how shell syntax is gated, the resource caps that bound any single run, and the in-proc-trusted vs out-of-proc-untrusted embedding model. It is accurate to the Rust source at `mix-lib-mix/src/builtins.rs` and `evaluator.rs` as of Mix 0.21.x.
 
 > If you are just **writing scripts for the `mix` CLI**, you never see any of this — the standalone binary allows every class. The capability gate only fires when Mix is *embedded* and the embedder installs a policy. Read on if you author scripts that run inside a daemon, or if you embed Mix yourself.
 
@@ -11,7 +11,7 @@ This page covers the `CapabilityClass` taxonomy (the exact enum), the `CategoryA
 Every builtin carries exactly one `CapabilityClass`, **declared at its table entry** in `BUILTINS` / `HOFS` (the `builtin_table!` macro) — a single source of truth. Adding a builtin without naming its class is a *compile error*, not a silent `Pure`-default that would open a sandbox hole. (An older hand-maintained `match` failed open; the table-declared form fails closed.)
 
 ```rust
-// mixos-lib-mix/src/builtins.rs
+// mix-lib-mix/src/builtins.rs
 pub enum CapabilityClass {
     Pure,     // no host authority: string/number/collection/in-memory ops
     FsRead,   // reads the filesystem
@@ -94,9 +94,9 @@ system builtins:
 An embedder gates a script by installing a `CapabilityPolicy`. The shipped, batteries-included one is `CategoryAllowList`: it **always allows `Pure`**, plus an explicit allow-set of other classes, and **denies everything else**.
 
 ```rust
-// mixos-lib-mix/src/builtins.rs
+// mix-lib-mix/src/builtins.rs
 use std::rc::Rc;
-use mixos_lib_mix::{CategoryAllowList, CapabilityClass};
+use mix_lib_mix::{CategoryAllowList, CapabilityClass};
 
 // A CMS handler: may read files + use the mediated DB seam, nothing else.
 let policy = CategoryAllowList::new(&[
@@ -227,7 +227,7 @@ This is the load-bearing distinction, and the capability gate's honest scope.
 
 What that means in practice:
 
-- **In-proc, trusted (the supported embedding).** A daemon links `mixos-lib-mix` and runs **operator- or agent-authored, reviewed** scripts in its own process — a webd CMS handler, a maild inbound filter, a Mix citizen daemon (SPEC 18). These scripts are the **same trust class as the Rust daemon itself**; they run under a real SPEC-10 UID (a registered serve-mode citizen takes a 600–699 identity UID; an unregistered transient citizen inherits its supervisor's 500–599 daemon UID). The `CategoryAllowList` here is **defence in depth** — it stops a *buggy* trusted script from doing something surprising (a filter that accidentally calls `run`), and it makes the script's authority **legible** ("this handler is FsRead + Db only"). It is not, and is not claimed to be, a wall against a malicious script.
+- **In-proc, trusted (the supported embedding).** A daemon links `mix-lib-mix` and runs **operator- or agent-authored, reviewed** scripts in its own process — a webd CMS handler, a maild inbound filter, a Mix citizen daemon (SPEC 18). These scripts are the **same trust class as the Rust daemon itself**; they run under a real SPEC-10 UID (a registered serve-mode citizen takes a 600–699 identity UID; an unregistered transient citizen inherits its supervisor's 500–599 daemon UID). The `CategoryAllowList` here is **defence in depth** — it stops a *buggy* trusted script from doing something surprising (a filter that accidentally calls `run`), and it makes the script's authority **legible** ("this handler is FsRead + Db only"). It is not, and is not claimed to be, a wall against a malicious script.
 
 - **Out-of-proc, untrusted (the only safe path for arbitrary code).** Genuinely untrusted or multi-tenant Mix must run in a **separate process** under OS-level isolation (its own UID, namespaces, cgroups, seccomp) — the maild/webd trust-split ADR. SPEC 18 §6 is explicit: *no in-process untrusted eval mode is specified or permitted.* The capability classes still apply inside that worker as defence in depth, but the real boundary is the process and the kernel, not the `CapabilityPolicy`.
 

@@ -1,0 +1,7 @@
+-- Shared notification markup stripping; retain paragraph breaks.
+fn plain($text)
+  $t = replace(replace(replace(to_string($text), "\r\n", "\n"), "\r", "\n"), "\t", " ")
+  $t = re_replace($t, "<[^>]*>", "")
+  $t = replace(replace(replace(replace(replace($t, "&lt;", "<"), "&gt;", ">"), "&quot;", "\""), "&apos;", "'"), "&#39;", "'")
+  return replace($t, "&amp;", "&")
+end

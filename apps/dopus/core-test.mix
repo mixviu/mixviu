@@ -1,6 +1,20 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
 -- Real filesystem checks; the supplied test directory must not exist.
+-- The Viu host supplies this function in embedded runs (builtins take
+-- precedence). Standalone Mix uses this strict UTF-8 fixture adapter only.
+$viu_files=fn($op,$a)
+  if starts_with($a.path ?? "","file://") then raise("TEST_BINDING","fixture expects native UTF-8 paths") end
+  if $op=="names" then
+    $names=ls($a.path)
+    if len($names)>$a.limit then raise("ENUMERATION_BUDGET","fixture enumeration budget exceeded") end
+    return map($names,fn($n)={name:$n,leaf:$n,path:path_join($a.path,$n)})
+  elif $op=="canonical" then return realpath($a.path)
+  elif $op=="read-link" then return read_link($a.path)
+  elif $op=="symlink" then return symlink($a.link,$a.path)
+  end
+  raise("TEST_BINDING","unsupported fixture file operation: "..$op)
+end
 $dp=require("core.mix")
 $ops=require("operations.mix")
 $view=require("presentation.mix")
@@ -24,12 +38,49 @@ write_file($base.."/left/Folder/inside.txt","inside")
 symlink("first.txt",$base.."/left/link")
 symlink("absent",$base.."/left/dangling")
 chmod($base.."/left/Folder",0o750)
+-- A remembered folder that is gone opens Home and says so.
+$viu_read_optional=fn($path)=if is_file($path) then {found:true,text:read_file($path)} else {found:false,text:""} end
+$app=require("reducer.mix")
+$home=env("HOME","/")
+mkdir($base.."/profile")
+$saved=require("config.mix").dp_defaults()
+$saved.left.path=$base.."/left";$saved.right.path=$base.."/gone"
+write_file($base.."/profile/config.conf.mix",data_encode($saved))
+$started=$app.dp_initialise({profile:$base.."/profile",app_dir:dirname(script_path()),paths:[]})
+dptest_assert($started.panes[0].path==$base.."/left","an existing remembered folder is kept")
+dptest_assert($started.panes[1].path==$home and $started.panes[1].error==nil,"a missing remembered folder opens Home")
+$other=$dp.dp_restore_folder($base.."/left/first.txt/inner")
+dptest_assert($other.path==$base.."/left/first.txt/inner" and $other.missing=="","any other failure keeps the folder and its error")
+dptest_assert($started.info==$base.."/gone could not be found, so Home is shown instead","the status line names the missing folder")
+-- The missing folder stays remembered until its pane moves, even if it comes back to Home.
+dptest_assert($app.dp_config($started).right.path==$base.."/gone","a missing folder is saved again")
+$moved=$app.dp_go($started,1,$base.."/right")
+dptest_assert($app.dp_config($moved).right.path==$base.."/right","moving the pane replaces the missing folder")
+$moved=$app.dp_go($moved,1,$home)
+dptest_assert($app.dp_config($moved).right.path==$home,"Home chosen after a move is remembered")
+$started=$app.dp_initialise({profile:$base.."/profile",app_dir:dirname(script_path()),paths:[$base.."/left",$base.."/right"]})
+dptest_assert($started.panes[1].path==$base.."/right" and $started.info==$dp.dp_idle_info,"a path given at start needs no notice")
+dptest_assert($app.dp_config($started).right.path==$base.."/right","a path given at start replaces the missing folder")
+$saved.left.path=$base.."/lost";write_file($base.."/profile/config.conf.mix",data_encode($saved))
+$started=$app.dp_initialise({profile:$base.."/profile",app_dir:dirname(script_path()),paths:[]})
+dptest_assert($started.info==$base.."/lost and "..$base.."/gone could not be found, so Home is shown instead","the status line names both missing folders")
+$twice=$saved;$twice.right.path=$twice.left.path
+mkdir($base.."/twice");write_file($base.."/twice/config.conf.mix",data_encode($twice))
+$started=$app.dp_initialise({profile:$base.."/twice",app_dir:dirname(script_path()),paths:[]})
+dptest_assert($started.info==$base.."/lost could not be found, so Home is shown instead","one folder missing from both panes is named once")
+write_file($base.."/twice/config.conf.mix","{left:")
+$started=$app.dp_initialise({profile:$base.."/twice",app_dir:dirname(script_path()),paths:[]})
+dptest_assert(starts_with($started.info,"Configuration retained:"),"a configuration warning is shown first")
+$started=$app.dp_initialise({profile:$base.."/profile",app_dir:dirname(script_path()),paths:[$base.."/left"]})
+dptest_assert($started.panes[0].path==$base.."/left" and $started.info==$base.."/gone could not be found, so Home is shown instead","one path given at start leaves the other pane's notice")
 
 dptest_assert($dp.dp_size(1536)=="1.5 KiB","binary size formatting")
 dptest_assert($dp.dp_permissions(0o4755)=="rwsr-xr-x (4755)","special permission bits")
 dptest_assert($dp.dp_display("a\nb")=="a�b","display sanitises controls")
 push($checks,"formatters")
 $p=$dp.dp_pane({path:$base.."/left"})
+dptest_assert($p.error==nil,"listing failed: "..to_string($p.error))
+dptest_assert(len($p.entries)==5,"fixture lists one directory, two files and two links")
 dptest_assert(not any($p.entries,fn($r)=$r.name==".hidden"),"hidden files initially absent")
 dptest_assert($p.entries[0].dir,"directories stay first")
 $p=$dp.dp_expand($p,$base.."/left/Folder")
@@ -51,6 +102,53 @@ $before=$p
 dptest_assert(dptest_refuses(fn()=$dp.dp_pick($p,"missing",false,false)),"missing row refuses")
 dptest_assert(deep_eq($p,$before),"refused selection leaves input state intact")
 push($checks,"tree-selection")
+$contract=json_parse(read_file(path_join(dirname(script_path()),"contract.json")))
+$paths=map($p.entries,fn($r)=$r.path)
+$unfocused=$app.dp_action($started,$contract,"selection.all",{pane:"left"}).panes[0]
+dptest_assert($unfocused.selected==$unfocused.selected_paths[0],"select all on a fresh listing gives file actions a focused row")
+$keys=$started
+$keys.active=1
+$keys.panes[0]=$dp.dp_pick($p,$paths[1],false,false)
+$keys.panes[1]=$dp.dp_pane({path:$base.."/right"})
+for $field in ["selected","anchor"]
+  $stale=$keys
+  $stale.panes[0][$field]=$base.."/left/gone"
+  $recovered=$app.dp_action($stale,$contract,"selection.all",{pane:"left"}).panes[0]
+  dptest_assert($recovered[$field]==$paths[0],"select all restores a stale "..$field.." to the first visible row")
+end
+for $case in [["extend-next",2,1,3],["extend-next",3,1,4],["extend-previous",2,1,3],["extend-first",0,0,2],["extend-last",len($paths)-1,1,len($paths)]]
+  $keys=$app.dp_action($keys,$contract,"selection."..$case[0],{pane:"left"})
+  $pane=$keys.panes[0]
+  dptest_assert($pane.selected==$paths[$case[1]] and $pane.anchor==$paths[1] and deep_eq($pane.selected_paths,slice($paths,$case[2],$case[3])),$case[0].." keeps the anchor and selects the visible range")
+end
+$all=$app.dp_action($keys,$contract,"selection.all",{pane:"left"})
+dptest_assert($all.active==1 and deep_eq($all.panes[0].selected_paths,$paths),"select all targets the requested pane and includes expanded rows")
+dptest_assert($all.panes[0].selected==$pane.selected and $all.panes[0].anchor==$pane.anchor,"select all keeps focus and anchor")
+for $id in ["all","extend-next","extend-previous","extend-first","extend-last"]
+  dptest_assert(deep_eq($app.dp_action($all,$contract,"selection."..$id,{}),$all),$id.." leaves the empty active pane alone")
+end
+$stale=$all
+$stale.dialog_status="Previous dialog"
+$stale.info=$stale.dialog_status
+$cleared=$app.dp_action($stale,$contract,"selection.all",{})
+dptest_assert($cleared.dialog_status==nil and $cleared.info==$dp.dp_idle_info and deep_eq($cleared.panes,$all.panes),"select all in an empty pane clears the previous dialog status")
+push($checks,"keyboard-selection-actions")
+$first=$base.."/left/first.txt";$second=$base.."/left/second.txt";$inside=$base.."/left/Folder/inside.txt"
+$named=$dp.dp_select($p,["second.txt","first.txt",$first],nil,false).pane
+dptest_assert(deep_eq($named.selected_paths,[$first,$second]) and $named.selected==$second and $named.anchor==$second,"names replace in listing order with the last match focused and anchored")
+$extended=$dp.dp_select($named,[$inside,"first.txt"],nil,true).pane
+dptest_assert(deep_eq($extended.selected_paths,[$inside,$first,$second]) and $extended.selected==$first and $extended.anchor==$first,"extend adds an exact expanded path without duplicates")
+$pattern=$dp.dp_select($p,[],"*.t?t",false).pane
+dptest_assert(deep_eq($pattern.selected_paths,[$first,$second]),"glob matches root names only")
+$before_named=$named
+$miss=$dp.dp_select($named,["link","missing","inside.txt",".hidden"],nil,true)
+dptest_assert(deep_eq($miss,{missing:["missing","inside.txt",".hidden"]}) and deep_eq($named,$before_named),"missing name, hidden row or plain name of nested row refuses the entire request")
+dptest_assert(deep_eq($dp.dp_select($named,[],"*.TXT",false),{missing:["*.TXT"]}),"glob with no case-sensitive match refuses")
+$shown=$dp.dp_pane({path:$p.path,show_hidden:true})
+dptest_assert($dp.dp_select($shown,[], ".hid*",false).pane.selected==$p.path.."/.hidden","hidden row matches when shown")
+dptest_assert($dp.dp_glob_matches("[a].+1",chars("[a].+?")) and not $dp.dp_glob_matches("[a]x+1",chars("[a].+?")) and not $dp.dp_glob_matches("a.+1",chars("[a].+?")) and not $dp.dp_glob_matches("[a].-1",chars("[a].+?")),"bracket, dot and plus are literal")
+dptest_assert(not $dp.dp_glob_matches(repeat("a",255),chars("*a*a*a*a*b")),"star-heavy glob refuses a 255-character mismatch")
+push($checks,"selection-by-name-and-glob")
 $refreshed=$dp.dp_refresh($p)
 dptest_assert(deep_eq($refreshed.selected_paths,$p.selected_paths),"projection refresh preserves current selection")
 $relisted=$dp.dp_relist($p)
@@ -76,7 +174,8 @@ dptest_assert(read_file($base.."/right/second.txt")=="retained collision","direc
 remove($base.."/right/second.txt")
 push($checks,"batch-preflight-no-overwrite")
 $r=$ops.dp_batch("copy",[$base.."/left/first.txt",$base.."/left/link",$base.."/left/dangling",$base.."/left/Folder"],$base.."/right")
-dptest_assert($r.ok and len($r.completed)==4,"copy batch completes")
+$sources=[$base.."/left/first.txt",$base.."/left/link",$base.."/left/dangling",$base.."/left/Folder"]
+dptest_assert($r.ok and deep_eq($r.result,{op:"copy",sources:$sources,destination:$base.."/right",items:map($sources,fn($path)={path:$path,to:$base.."/right/"..basename($path),ok:true})}),"copy reports each source and target")
 dptest_assert(read_file($base.."/right/first.txt")=="first content\n","file content equality")
 dptest_assert(read_link($base.."/right/link")=="first.txt","relative symlink target preserved")
 dptest_assert(read_link($base.."/right/dangling")=="absent","dangling symlink preserved")
@@ -88,17 +187,26 @@ dptest_assert(dptest_refuses(fn()=$ops.dp_batch("move",[$base.."/left/Folder",$b
 push($checks,"containment-and-overlap")
 $r=$ops.dp_execute_operation({kind:"mkdir",destination:$base.."/right",name:" New folder "})
 dptest_assert(is_dir($base.."/right/New folder"),"trimmed new-folder name")
+dptest_assert(deep_eq($r.result,{op:"mkdir",sources:[],destination:$base.."/right/New folder",items:[{path:$base.."/right/New folder",ok:true}]}),"mkdir receipt")
 dptest_assert(dptest_refuses(fn()=$ops.dp_execute_operation({kind:"mkdir",destination:$base.."/right",name:"../escape"})),"invalid name refuses")
 $r=$ops.dp_execute_operation({kind:"rename",source:$base.."/right/New folder",name:"Renamed"})
 dptest_assert(is_dir($base.."/right/Renamed") and not exists($base.."/right/New folder"),"rename moves exact entry")
+dptest_assert(deep_eq($r.result,{op:"rename",sources:[$base.."/right/New folder"],destination:$base.."/right/Renamed",items:[{path:$base.."/right/New folder",to:$base.."/right/Renamed",ok:true}]}),"rename receipt")
+$r=$ops.dp_run_operation({kind:"rename",source:$base.."/right/Renamed",name:"first.txt"})
+dptest_assert(not $r.ok and $r.error_code=="CONFLICT" and contains($r.message,$base.."/right/first.txt") and $r.hint.reason!="" and not $r.result.items[0].ok and deep_eq($r.result.items[0].error.hint,$r.hint) and is_dir($base.."/right/Renamed"),"rename clash reports path, error and hint")
 push($checks,"new-folder-and-rename")
 $r=$ops.dp_batch("move",[$base.."/left/second.txt"],$base.."/right")
 dptest_assert($r.ok and not exists($base.."/left/second.txt") and read_file($base.."/right/second.txt")=="second content\n","move content equality")
+dptest_assert(deep_eq($r.result,{op:"move",sources:[$base.."/left/second.txt"],destination:$base.."/right",items:[{path:$base.."/left/second.txt",to:$base.."/right/second.txt",ok:true}]}),"move receipt")
 push($checks,"move")
 dptest_assert(dptest_refuses(fn()=$ops.dp_batch("delete",[$base.."/right/first.txt",$base.."/missing"],nil)),"delete preflights missing sources")
 dptest_assert(exists($base.."/right/first.txt"),"failed delete keeps earlier source")
+$r=$ops.dp_run_operation({kind:"delete",sources:[$base.."/right/first.txt",$base.."/missing"]})
+dptest_assert(not $r.ok and $r.error_code=="NOT_FOUND" and contains($r.message,$base.."/missing") and $r.hint.reason!="" and len($r.result.items)==0,"preflight refusal receipt")
 $r=$ops.dp_batch("delete",[$base.."/right/first.txt",$base.."/right/Folder",$base.."/right/dangling"],nil)
 dptest_assert($r.ok and not exists($base.."/right/Folder") and $dp.dp_lstat($base.."/right/dangling")==nil,"delete removes actual entries")
+$sources=[$base.."/right/first.txt",$base.."/right/Folder",$base.."/right/dangling"]
+dptest_assert(deep_eq($r.result,{op:"delete",sources:$sources,items:map($sources,fn($path)={path:$path,ok:true})}),"delete receipt")
 dptest_assert(exists($base.."/left/first.txt"),"deleting copied link/tree never touches source")
 push($checks,"delete")
 -- Exercise actual listing metadata for links to files/directories and dangling links.

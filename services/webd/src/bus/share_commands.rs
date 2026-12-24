@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Mesh-open catalogue commands. JSON arguments only; no transport-header fallback.
 use crate::{NodeState, VhostState, shares};
 use ::bus::native_client::IncomingCommand;

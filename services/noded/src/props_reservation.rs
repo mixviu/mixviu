@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Broker reservation of property (SPEC 12 §15.5), pointer and titlebar event topics.
 //!
@@ -79,6 +79,7 @@ pub(crate) fn publisher_owner(name: &str) -> Option<&str> {
         ".corner.clicked",
         ".panel.command",
         ".chrome.action.hover",
+        ".window.menu.changed",
     ] {
         if let Some(owner) = name.strip_suffix(suffix).filter(|owner| !owner.is_empty()) {
             return Some(owner);
@@ -89,8 +90,24 @@ pub(crate) fn publisher_owner(name: &str) -> Option<&str> {
     if name == "files.chosen" {
         return Some("files");
     }
+    // Notifications are public outcomes, authenticated for portald's D-Bus edge.
+    if name == "notify.changed" {
+        return Some("notify");
+    }
+    if name == "scenes.changed" {
+        return Some("scenes");
+    }
     if settings_topic(name) {
         return Some("settingsd");
+    }
+    // A scene loader's inventory topic. Loader IDs are single labels; after
+    // settingsd's rules, so a settings key prefix ending in `scenes.changed`
+    // stays settingsd's, and a dotted prefix never names an owner.
+    if let Some(owner) = name
+        .strip_suffix(".scenes.changed")
+        .filter(|owner| !owner.is_empty() && !owner.contains('.'))
+    {
+        return Some(owner);
     }
     reserved_owner(name)
         .or_else(|| {
@@ -116,7 +133,8 @@ pub(crate) fn publisher_owner(name: &str) -> Option<&str> {
 /// (`settingsd.desktop.compact[.<profile>]`), and its summary
 /// (`settingsd.desktop.summary[.<profile>]`); contract 1.0.0's snapshot
 /// (schema 3) and look (`settingsd.desktop.snapshot|look[.<profile>]`) and
-/// its per-prefix keys (`settingsd.desktop.keys.<profile>.<prefix>`).
+/// its per-prefix keys (`settingsd.desktop.keys.<profile>.<prefix>`) and
+/// live deltas (`settingsd.desktop.delta.<profile>`).
 ///
 /// Contract 1.0.0 publishes none of the first three. They stay reserved for
 /// the downgrade window: an authority rolled back with `settingsd downgrade
@@ -133,6 +151,9 @@ fn settings_topic(name: &str) -> bool {
     .iter()
     .any(|base| settings_topic_under(name, base))
         || settings_keys_topic(name)
+        || name
+            .strip_prefix("settingsd.desktop.delta.")
+            .is_some_and(settings_profile)
 }
 
 /// `settingsd.desktop.keys.<profile>.<prefix>`: a profile as
@@ -280,6 +301,7 @@ mod tests {
             "settingsd.desktop.snapshot.default",
             "settingsd.desktop.look.default",
             "settingsd.desktop.keys.default.appearance",
+            "settingsd.desktop.delta.default",
             "settingsd.desktop.keys.default.shell.panels",
             "settingsd.desktop.keys.default.apps_default",
         ] {
@@ -289,6 +311,9 @@ mod tests {
         }
         for topic in [
             "settingsd.desktop.keys.default",
+            "settingsd.desktop.delta",
+            "settingsd.desktop.delta.",
+            "settingsd.desktop.delta.default.appearance",
             "settingsd.desktop.keys.default.",
             "settingsd.desktop.keys.default.Appearance",
             "settingsd.desktop.keys.a/b.appearance",
@@ -320,6 +345,25 @@ mod tests {
         ] {
             assert_ne!(publisher_owner(topic), Some("settingsd"), "{topic}");
         }
+    }
+
+    #[test]
+    fn scene_inventory_topics_are_owned_by_their_single_label_loader() {
+        assert_eq!(publisher_owner("scenes.changed"), Some("scenes"));
+        assert_eq!(
+            publisher_owner("scenes-test.scenes.changed"),
+            Some("scenes-test")
+        );
+        assert!(may_publish("scenes-test.scenes.changed", "scenes-test"));
+        assert!(!may_publish("scenes-test.scenes.changed", "operator"));
+        // A settings key prefix that ends in `scenes.changed` stays settingsd's.
+        assert_eq!(
+            publisher_owner("settingsd.desktop.keys.default.scenes.changed"),
+            Some("settingsd")
+        );
+        // A dotted prefix never becomes an owner through this rule.
+        assert_eq!(publisher_owner("a.b.scenes.changed"), None);
+        assert_eq!(publisher_owner(".scenes.changed"), None);
     }
 
     #[test]
@@ -359,6 +403,7 @@ mod tests {
         for (topic, owner) in [
             ("agent.op.done", "agent"),
             ("build.test.op.done", "build.test"),
+            ("comp.window.menu.changed", "comp"),
         ] {
             assert_eq!(publisher_owner(topic), Some(owner));
             assert_eq!(reserved_owner(topic), None);
@@ -510,6 +555,15 @@ mod tests {
         assert!(!may_publish("files.chosen", "other"));
         assert!(may_subscribe("files.chosen"));
         assert_eq!(publisher_owner("files.chosen.other"), None);
+    }
+
+    #[test]
+    fn notification_outcomes_are_public_but_only_notify_may_publish() {
+        assert_eq!(publisher_owner("notify.changed"), Some("notify"));
+        assert!(may_publish("notify.changed", "notify"));
+        assert!(!may_publish("notify.changed", "portald"));
+        assert!(may_subscribe("notify.changed"));
+        assert_eq!(publisher_owner("notify.changed.other"), None);
     }
 
     #[test]

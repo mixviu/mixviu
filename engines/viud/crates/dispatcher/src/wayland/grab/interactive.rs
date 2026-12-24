@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The interactive move/resize grab (xdg `move` / `resize`).
 //!
 //! World-free like every handler here: the grab only reports where the pointer
@@ -113,6 +113,7 @@ pub fn start(
     if !over_window {
         return false;
     }
+    dispatch.hover.cancel();
     dispatch.push_surface_event(SurfaceEvent::Interactive {
         handle: handle.clone(),
         op: InteractiveOp::Begin {
@@ -154,6 +155,7 @@ pub fn start_chrome(
     let Some(handle) = SurfaceHandle::of_window(window) else {
         return false;
     };
+    dispatch.hover.cancel();
     let Some(pointer) = dispatch.seat.seat.get_pointer() else {
         return false;
     };

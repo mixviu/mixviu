@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 // The engine half of the port, on a fake engine. Each test names the rule it
 // pins.
 
@@ -38,6 +38,7 @@ fn snapshot(context: &PortContext) -> CompSnapshot {
             instance: Arc::clone(&context.instance),
             explicit_sync_advertised: false,
             explicit_sync_healthy: true,
+            wayland_server_pid: std::process::id(),
         },
         outputs: Default::default(),
         surfaces: Default::default(),

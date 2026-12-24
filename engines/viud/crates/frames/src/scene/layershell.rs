@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Layer-shell contribution as renderer-agnostic draw nodes (goal B): we carry
 //! each layer's `wl_surface` + physical placement; the backend builds the
 //! `WaylandSurfaceRenderElement`s at lowering time. No renderer here.
@@ -36,6 +36,12 @@ pub fn layershell(
         let layer_map = layer_map_for_output(output);
 
         for layer in layer_map.layers().rev() {
+            if layer.layer() == Layer::Top
+                && !protocols::layershell::osd::marked(layer.wl_surface())
+                && world::comp::fullscreen::covers_top(&state.inner.space_state().state, output)
+            {
+                continue;
+            }
             // An empty OSD host detaches its buffer. Do not build or lower a
             // surface tree for it on unrelated client frames.
             if protocols::layershell::osd::marked(layer.wl_surface())

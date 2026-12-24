@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Real viud process, render node and Wayland registry. Build viud with
 //! backend-headless first; MIX_TEST_VIUD_EXE may select an explicit binary.
 
@@ -74,6 +74,8 @@ impl Dispatch<wl_output::WlOutput, ()> for OutputState {
 mod pattern;
 #[path = "support/process.rs"]
 mod process;
+#[path = "../../../../../tests/lib/binaries.rs"]
+mod test_binaries;
 use process::spawn;
 
 fn boot(scale: i32, explicit_node: bool) {

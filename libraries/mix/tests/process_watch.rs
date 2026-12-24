@@ -479,6 +479,7 @@ async fn bus_ping_is_dispatched_while_a_child_remains_alive() {
     .await
     .unwrap();
     tx.send(mix::evaluator::IncomingEvent {
+        caller: None,
         generation: 0,
         command: "ping".into(),
         body: "{}".into(),

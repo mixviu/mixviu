@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Per-pipe redraw scheduling: what each output has been asked to render, what
 //! it has rendered, and whether a flip of its own is in flight.
 //!
@@ -45,6 +45,7 @@ struct Pipe {
     deferred: bool,
     flips: u64,
     capture_revision: u64,
+    coverage_revision: u64,
 }
 
 /// A frame wanted at an instant rather than now: one
@@ -63,6 +64,9 @@ pub struct Schedule {
     epoch: u64,
     capture_revision: u64,
     pipes: Vec<Pipe>,
+    coverage_revision: u64,
+    global_coverage_revision: u64,
+    withheld_commit: bool,
     ping: Option<Ping>,
     ledger: FrameLedger,
     deadlines: Vec<Deadline>,
@@ -82,6 +86,9 @@ impl Schedule {
         Self {
             epoch: 1,
             capture_revision: 1,
+            coverage_revision: 1,
+            global_coverage_revision: 1,
+            withheld_commit: false,
             pipes: Vec::new(),
             ping: None,
             ledger: FrameLedger::new(monotonic_us()),
@@ -212,6 +219,43 @@ impl Schedule {
     pub fn capture_request_revision(&self) -> u64 {
         self.capture_revision
     }
+    /// Requests that can change what covers a background. Cursor-only and
+    /// background-only continuations cannot affect coverage.
+    pub fn coverage_revision(&self) -> u64 {
+        self.coverage_revision
+    }
+    /// The service stamp tracks every request. An individual sample only
+    /// expires on a global change or a later request for its own pipe.
+    pub fn coverage_revision_for(&self, key: &str) -> u64 {
+        self.global_coverage_revision
+            .max(self.get(key).map_or(0, |p| p.coverage_revision))
+    }
+    /// Account for the scene even though exclusive pacing withholds the wake.
+    pub fn withhold_commit(&mut self) {
+        self.note_scene_change(RedrawReason::Commit, None);
+        self.withheld_commit = true;
+    }
+    fn invalidate_coverage(&mut self, pipe: Option<&str>) {
+        self.coverage_revision = self.coverage_revision.wrapping_add(1);
+        if let Some(key) = pipe {
+            self.entry(key).coverage_revision = self.coverage_revision;
+        } else {
+            self.global_coverage_revision = self.coverage_revision;
+        }
+    }
+    pub fn set_pacing_gate(&mut self, gate: crate::tearing::gate::Gate) -> bool {
+        let changed = crate::tearing::gate::set(gate);
+        // A single pipe can end exclusivity and disarm the watchdog while
+        // another still owes the withheld commit. Rearm all pipes once.
+        if changed && gate == crate::tearing::gate::Gate::Off && self.withheld_commit {
+            self.force_for(RedrawReason::Rearm);
+        }
+        changed
+    }
+    /// One trace event per output actually re-sampled, excluding cache hits.
+    pub fn trace_coverage_sample(&self) {
+        ledger::frame_trace::event("comp_coverage_sample", || (self.coverage_revision, 0, 0));
+    }
     /// Changed submitted scenes on this output. A sibling's empty render and
     /// capture-only redraws do not invalidate an idle recording.
     pub fn capture_revision(&self, key: &str) -> u64 {
@@ -239,9 +283,12 @@ impl Schedule {
                 | RedrawReason::Rearm
         )
     }
-    fn changed_for_capture(&mut self, reason: RedrawReason) {
+    fn note_scene_change(&mut self, reason: RedrawReason, pipe: Option<&str>) {
         if Self::scene_reason(reason) {
             self.capture_revision = self.capture_revision.wrapping_add(1);
+            if !matches!(reason, RedrawReason::Background | RedrawReason::Cursor) {
+                self.invalidate_coverage(pipe);
+            }
         }
     }
 
@@ -260,7 +307,8 @@ impl Schedule {
     /// it now; the rest are in flight and their own vblank renders them. (No pipes
     /// known yet — boot — wakes too: the first render is what creates them.)
     pub fn request_for(&mut self, reason: RedrawReason) {
-        self.changed_for_capture(reason);
+        self.withheld_commit = false;
+        self.note_scene_change(reason, None);
         self.ledger.note_request(reason, RequestKind::Wake);
         self.epoch = self.epoch.wrapping_add(1);
         if self.pipes.is_empty() || self.pipes.iter().any(|p| !p.in_flight && !p.deferred) {
@@ -280,7 +328,7 @@ impl Schedule {
     /// and for continuation sources called from INSIDE a render (the parallax),
     /// whose pipe's vblank finds the epoch.
     pub fn request_silent_for(&mut self, reason: RedrawReason) {
-        self.changed_for_capture(reason);
+        self.note_scene_change(reason, None);
         self.ledger.note_request(reason, RequestKind::Silent);
         self.epoch = self.epoch.wrapping_add(1);
     }
@@ -290,7 +338,7 @@ impl Schedule {
     /// epoch move there would leave idle siblings behind with nothing to wake
     /// them.
     pub fn request_pipe_silent(&mut self, key: &str, reason: RedrawReason) {
-        self.changed_for_capture(reason);
+        self.note_scene_change(reason, Some(key));
         self.ledger
             .note_pipe_request(key, reason, RequestKind::Silent);
         let epoch = self.epoch;
@@ -302,7 +350,8 @@ impl Schedule {
     /// A request that wakes unconditionally — rescues and re-arms, where an idle
     /// cycle must restart whatever the bookkeeping says.
     pub fn force_for(&mut self, reason: RedrawReason) {
-        self.changed_for_capture(reason);
+        self.withheld_commit = false;
+        self.note_scene_change(reason, None);
         self.ledger.note_request(reason, RequestKind::Force);
         self.epoch = self.epoch.wrapping_add(1);
         self.wake();
@@ -408,6 +457,7 @@ impl Schedule {
                     deferred: false,
                     flips: 0,
                     capture_revision: 0,
+                    coverage_revision: 0,
                 });
                 self.pipes.len() - 1
             }
@@ -421,6 +471,39 @@ mod tests {
     use super::*;
     use smithay::reexports::calloop::EventLoop;
     use std::time::Duration;
+    #[test]
+    fn gate_release_rearms_a_sibling_that_missed_the_presenting_frame() {
+        use crate::tearing::gate::Gate;
+        let mut s = Schedule::new();
+        s.rendering("idle");
+        s.set_pacing_gate(Gate::Tagged);
+        s.withhold_commit();
+        let withheld = s.coverage_revision();
+        s.request_pipe_silent("presenting", RedrawReason::Rearm);
+        s.begin_render();
+        s.rendering("presenting");
+        s.set_pacing_gate(Gate::Off);
+        assert!(s.end_render(), "wake owed after the render");
+        assert!(s.needs("idle"));
+        assert_eq!(s.coverage_revision(), withheld);
+    }
+
+    #[test]
+    fn pacing_watchdog_presents_the_invalidated_revision() {
+        let mut s = Schedule::new();
+        s.rendering("a");
+        let sampled = s.coverage_revision();
+        s.withhold_commit();
+        let withheld = s.coverage_revision();
+        assert_ne!(withheld, sampled);
+        assert!(!s.needs("a"));
+        s.force_for(RedrawReason::Watchdog);
+        assert!(s.needs("a"));
+        s.rendering("a");
+        assert_eq!(s.coverage_revision(), withheld);
+        assert!(!s.withheld_commit);
+    }
+
     #[test]
     fn recording_does_not_observe_its_own_kms_flips_as_content() {
         let mut schedule = Schedule::new();

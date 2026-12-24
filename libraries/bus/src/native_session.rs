@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Additive native-session wire primitives (BUS-013–017).
 //!
@@ -8,6 +8,7 @@
 //! recipients on a verified broker connection may trust a principal header.
 
 mod bootstrap;
+mod delivery_identity;
 mod principal;
 mod record;
 #[cfg(test)]
@@ -15,6 +16,7 @@ mod tests;
 mod transcript;
 
 pub use bootstrap::*;
+pub use delivery_identity::*;
 pub use principal::*;
 pub use record::*;
 pub use transcript::*;
@@ -27,17 +29,18 @@ use std::net::IpAddr;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerContext {
     pub identity: PeerIdentity,
-    /// Present only after both TLS and exporter-bound D2 proofs complete.
+    /// Broker-owned transport snapshot. Presence alone proves no authentication:
+    /// LocalUnix/LegacyTcp are recorded too; Mesh/MeshTls carry mesh proofs.
     pub transport: Option<TransportIdentity>,
     pub address: Option<std::net::SocketAddr>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub enum PeerIdentity {
-    UnixPeer {
-        uid: u32,
-        pid: u32,
-    },
+    /// Must only be built from kernel peer credentials (SO_PEERCRED on AF_UNIX),
+    /// never caller-supplied data. `noded.history.identities` relies on this
+    /// invariant to authorise access to its private identity map.
+    UnixPeer { uid: u32, pid: u32 },
     MeshAdmitted {
         node: String,
         key: [u8; 32],
@@ -104,6 +107,7 @@ pub enum TransportIdentity {
 pub struct MeshAdmission {
     pub identity: PeerIdentity,
     pub admitted_node: Option<String>,
+    pub delivery_identity: bool,
     pub last_detail: Option<&'static str>,
     pub response_seen: bool,
 }
@@ -135,7 +139,7 @@ impl<'de, const N: usize> Deserialize<'de> for HexBytes<N> {
             return Err(de::Error::custom("invalid lowercase hexadecimal encoding"));
         }
         let mut bytes = [0; N];
-        for (out, pair) in bytes.iter_mut().zip(s.as_bytes().chunks_exact(2)) {
+        for (out, pair) in bytes.iter_mut().zip(s.as_bytes().as_chunks::<2>().0) {
             let nibble = |b: u8| if b <= b'9' { b - b'0' } else { b - b'a' + 10 };
             *out = (nibble(pair[0]) << 4) | nibble(pair[1]);
         }

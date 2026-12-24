@@ -14,6 +14,16 @@ fn apply($model,$options)
   $values["gold-toolbar"]=$options.toolbar
   $values["gold-status-text"]=if $options.status==nil then {left:"",right:[],icon:"plug"} elif type($options.status)=="string" then {left:$options.status,right:[],icon:"plug"} else $options.status end
   $model.values=$values
+  -- Native status-line's message slot extends right-to-left and clips its
+  -- beginning. Use its left slot, which already truncates at the end.
+  $status=$model.values["gold-status-text"]
+  $model.status_detail=$status.left
+  if type($status.message)=="string" and $status.message!="" then
+    $model.status_detail=$status.message
+    $status.left=$status.message
+    $status.message=nil
+    $model.values["gold-status-text"]=$status
+  end
   $model.frame.hide_status=$options.status==nil
   $model.appearance=$options.appearance ?? {scheme:"studio",mode:"dark"}
   $model.window_settings=$options.window ?? {"window.decorations":"csd"}

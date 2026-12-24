@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::state::DispatchWire;
 use protocols::viewporter::state::Viewporter;
 use smithay::reexports::wayland_protocols::wp::viewporter::server::{wp_viewport, wp_viewporter};

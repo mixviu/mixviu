@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Human selection and paste. The Bus control lane deliberately does not use
 //! this encoder: its synthetic-key restrictions remain in `encode_text`.
 
-use super::{Listener, SelectionSide, SelectionType, Terminal};
+use super::{Listener, SelectionSide, SelectionType, Terminal, WriteSource};
 use rio_vt::{
     crosswords::{
         Crosswords, Mode,
@@ -91,7 +91,7 @@ impl Terminal {
         let mut writes = self.listener.writes.lock().unwrap();
         Listener::revoke_writer(&mut writes);
         self.listener
-            .enqueue(&mut writes, bytes, None, None, false)?;
+            .enqueue(&mut writes, bytes, WriteSource::Paste, None, false)?;
         drop(writes);
         drop(term);
         self.listener.follow_input();
@@ -580,7 +580,7 @@ mod tests {
             assert_eq!(writes.control_bytes, 0);
             assert_eq!(writes.pending.len(), 1, "paste is one FIFO entry");
             assert!(
-                writes.pending[0].key.is_none(),
+                matches!(writes.pending[0].source, WriteSource::Paste),
                 "paste is not a key-latency sample"
             );
             assert!(writes.pending[0].permit.is_none());
@@ -599,7 +599,7 @@ mod tests {
         term.key(super::super::Key::Char('k'), Instant::now())
             .unwrap();
         term.listener.type_text("typed").unwrap();
-        term.listener.write(b"reply".to_vec(), None).unwrap();
+        term.listener.write_reply(b"reply".to_vec()).unwrap();
         // Even another human paste is independent of the control budget.
         term.paste("second").unwrap();
         let input = || match rx.try_recv().unwrap() {

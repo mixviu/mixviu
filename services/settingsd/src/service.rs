@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! One serialized authority, bounded native input, blocking work off Tokio.
 //!
 //! The same loop serves both roles (F1, design §5.4). The authority
@@ -38,6 +38,8 @@ pub const MIRROR_ATTACH: &str = "settings.mirror.attach";
 pub const MIRROR_REVISION: &str = "settings.mirror.revision";
 /// The writes a mirror forwards to its authority.
 const WRITES: [&str; 3] = ["settings.validate", "settings.apply", "settings.reset"];
+// A push carries a full sealed cache plus binding and per-topic revision metadata.
+const MAX_REVISION_PUSH_BYTES: usize = crate::store::MAX_STORE_BYTES as usize + 64 * 1024;
 
 pub fn manifest() -> Vec<bus::CommandDescriptor> {
     std::iter::once(bus::CommandDescriptor::new(
@@ -50,7 +52,9 @@ pub fn manifest() -> Vec<bus::CommandDescriptor> {
         bus::CommandDescriptor::new(
             command_name,
             &["body"],
-            &format!("Desktop settings contract {}", settings::CONTRACT_VERSION),
+            &if *command_name == "settings.palette" {
+                format!("Desktop settings contract {}; read palette {{binding, mode?, detail?:bool}}; detail adds canonical hex/OKLCH/alpha/origin, pair measurements/pass/fail and exact duplicate groups per mode", settings::CONTRACT_VERSION)
+            } else { format!("Desktop settings contract {}", settings::CONTRACT_VERSION) },
             !matches!(
                 *command_name,
                 "settings.apply" | "settings.reset" | MIRROR_ATTACH | MIRROR_REVISION
@@ -68,7 +72,11 @@ struct StatusRequest {
     operation_id: Option<String>,
 }
 fn decode<T: serde::de::DeserializeOwned>(body: &str) -> Result<T, Value> {
-    if body.len() > 384 * 1024 {
+    decode_bounded(body, 384 * 1024)
+}
+
+fn decode_bounded<T: serde::de::DeserializeOwned>(body: &str, limit: usize) -> Result<T, Value> {
+    if body.len() > limit {
         return Err(json!({"status":"validation_failed","message":"Request byte limit exceeded"}));
     }
     serde_json::from_str(body)
@@ -111,7 +119,17 @@ pub fn dispatch(authority: &mut Authority, command_name: &str, body: &str) -> Re
     match command_name {
         "HELP" => Ok(json!(manifest())),
         "settings.describe" => describe(body),
-        "settings.get" => authority.read(decode(body)?),
+        "settings.get" => {
+            let request: ReadRequest = decode(body)?;
+            if request.view == View::Values
+                && request.prefix.is_none()
+                && request.keys.is_none()
+                && request.prefixes.is_none()
+            {
+                tracing::debug!(profile = %request.binding.profile, "unselected settings.get");
+            }
+            authority.read(request)
+        }
         "settings.source" => authority.source(&decode(body)?),
         "settings.palette" => authority.palette(&decode(body)?),
         "settings.status" => {
@@ -147,32 +165,34 @@ async fn publish(authority: &mut Authority, client: &SupervisedClient) -> anyhow
         let (topic, body) = authority
             .topic(&key)
             .ok_or_else(|| anyhow::anyhow!("topic {key} has no body"))?;
-        publish_retained(client, topic, body).await?;
+        publish_topic(client, topic, body, true).await?;
         authority.board.published(&key);
     }
     authority.published = Some(authority.accepted.revision);
     Ok(())
 }
 
-async fn publish_retained(
+async fn publish_topic(
     client: &SupervisedClient,
     topic: String,
     body: String,
-) -> anyhow::Result<()> {
+    retain: bool,
+) -> anyhow::Result<Value> {
     let mut inner = bus::wire::BusMessage::new();
     inner.set("command", &topic);
     inner.body = body;
-    let headers = BTreeMap::from([("name".into(), topic), ("retain".into(), "true".into())]);
-    tokio::time::timeout(
+    let headers = BTreeMap::from([
+        ("name".into(), topic),
+        ("retain".into(), retain.to_string()),
+    ]);
+    Ok(tokio::time::timeout(
         Duration::from_secs(3),
         client.call_with_headers("noded", "topic.publish", &headers, &inner.to_wire()),
     )
-    .await??;
-    Ok(())
+    .await??)
 }
 
-/// One bounded retry job exists only while publication is pending. No idle
-/// interval or heartbeat. A new revision/connection starts a fresh attempt set.
+/// Backoff exists only while a publication is pending.
 #[derive(Default)]
 struct PublicationRetry {
     failures: u8,
@@ -223,20 +243,24 @@ struct Ctx {
     /// The authority's attached mirrors (empty on a mirror).
     mirrors: Attached,
     retry: PublicationRetry,
+    delta_retry: PublicationRetry,
+    /// Broker connection whose connect handling has started.
+    generation: u64,
     /// A mirror's attach is in flight.
     attaching: bool,
 }
 
 impl Ctx {
     async fn publish(&mut self, authority: &mut Authority) {
-        if !self.client.is_connected() || authority.recovering() {
+        // A mirror holds all publication until its attach resolves.
+        if !self.client.is_connected()
+            || self.generation != self.client.connection_generation()
+            || authority.recovering()
+            || self.attaching
+        {
             return;
         }
-        // A mirror attaching holds its topics until the answer, so a
-        // reconnect publishes the authority's revision, not the cache's.
-        if self.attaching {
-            return;
-        }
+        self.publish_delta(authority).await;
         if authority.board.is_current() && authority.published == Some(authority.accepted.revision)
         {
             return;
@@ -246,6 +270,30 @@ impl Ctx {
         self.retry.complete(result.is_ok());
         if let Err(error) = result {
             tracing::warn!(%error, failures=self.retry.failures, "settings publication pending");
+        }
+    }
+
+    async fn publish_delta(&mut self, authority: &mut Authority) {
+        if self.delta_retry.deadline.is_some() {
+            return;
+        }
+        let Some(delta) = authority.delta.take() else {
+            return;
+        };
+        let topic = topics::delta_topic(&delta.binding.profile);
+        let body = serde_json::to_string(&delta).expect("delta serializes");
+        let result = publish_topic(&self.client, topic, body, false)
+            .await
+            .and_then(|reply| {
+                let dropped = reply["dropped"].as_u64().unwrap_or_default();
+                anyhow::ensure!(dropped == 0, "broker dropped {dropped} delta deliveries");
+                Ok(())
+            });
+        self.delta_retry.complete(result.is_ok());
+        if let Err(error) = result {
+            authority.delta_publish_failures = authority.delta_publish_failures.saturating_add(1);
+            authority.fence_delta();
+            tracing::warn!(%error, revision = delta.revision.0, "settings delta publication failed");
         }
     }
 
@@ -724,6 +772,8 @@ async fn run(
         node: None,
         mirrors,
         retry: PublicationRetry::default(),
+        delta_retry: PublicationRetry::default(),
+        generation: 0,
         attaching: false,
     };
     connected(&mut authority, &mut ctx).await;
@@ -747,11 +797,16 @@ async fn run(
                 } else {
                     authority.published = None;
                     ctx.retry = PublicationRetry::default();
+                    ctx.delta_retry = PublicationRetry::default();
                     if matches!(authority.role, Role::Mirror { .. }) { authority.stale = true; }
                 }
             }
             _ = ctx.retry.wait() => {
                 ctx.retry.deadline = None;
+                ctx.publish(&mut authority).await;
+            }
+            _ = ctx.delta_retry.wait() => {
+                ctx.delta_retry.deadline = None;
                 ctx.publish(&mut authority).await;
             }
             _ = sleep_until(mirror_retry), if mirror_retry.is_some() => {
@@ -813,16 +868,23 @@ async fn sleep_until(at: Option<Instant>) {
     }
 }
 
-/// A (re)connected broker has none of our retained state: republish every
-/// topic. The authority pushes to every mirror again; a mirror re-attaches.
+/// Repopulate retained state and fence the live stream on reconnect.
+/// The authority pushes to every mirror again; a mirror re-attaches.
 async fn connected(authority: &mut Authority, ctx: &mut Ctx) {
+    let generation = ctx.client.connection_generation();
+    if generation > 1 && generation != ctx.generation {
+        authority.fence_delta();
+    }
+    ctx.generation = generation;
     authority.published = None;
     authority.board.republish_all();
     ctx.retry = PublicationRetry::default();
+    ctx.delta_retry = PublicationRetry::default();
     ctx.node = node_name(&ctx.client).await;
     match authority.role {
         Role::Authority(_) => {
             ctx.publish(authority).await;
+            theming_notice(authority, ctx).await;
             ctx.mirrors.forget_acks();
             ctx.push_due(authority).await;
         }
@@ -838,6 +900,38 @@ async fn connected(authority: &mut Authority, ctx: &mut Ctx) {
                 ctx.publish(authority).await;
             }
         }
+    }
+}
+
+/// A delivered notice has its own durable marker; it never changes the
+/// accepted profile or its source bytes. Failed delivery retries on reconnect.
+async fn theming_notice(authority: &Authority, ctx: &Ctx) {
+    const MARKER: &str = "theming-v1-notified";
+    let migrated = authority.accepted.receipts.iter().any(|receipt| {
+        let mut parts = receipt.operation_id.split('-');
+        parts.next() == Some("registry") && parts.next().is_some() && parts.next() == Some("7")
+    });
+    if !migrated || ctx.root.join(MARKER).exists() {
+        return;
+    }
+    let body = json!({
+        "app":"Preferences", "source":"settingsd", "summary":"Appearance is now Mono",
+        "body":"The MixViu form keeps the previous surface and layout. Its blue selection, focus rings, primary buttons, links and panel chips are now Mono’s neutral grey. Pick Ocean for blue with a lightly tinted surface. There is no Mono plus blue option.",
+    });
+    match tokio::time::timeout(
+        Duration::from_secs(2),
+        ctx.client.call("notify", "notify.send", body),
+    )
+    .await
+    {
+        Ok(Ok(_)) => {
+            if let Role::Authority(store) = &authority.role
+                && let Err(error) = store.replace(MARKER, b"1\n")
+            {
+                tracing::warn!(%error, "cannot retain theming notice delivery");
+            }
+        }
+        _ => tracing::warn!("theming notice delivery pending"),
     }
 }
 
@@ -941,68 +1035,75 @@ async fn handle(
     };
     let reply = match name {
         MIRROR_ATTACH => attach(&authority, ctx, sender, &command.body).await,
-        MIRROR_REVISION => match (mirror_of.as_deref(), decode::<RevisionPush>(&command.body)) {
-            (None, _) => Err(json!({"status":"wrong_role","role":"authority"})),
+        MIRROR_REVISION => match mirror_of.as_deref() {
+            None => Err(json!({"status":"wrong_role","role":"authority"})),
             // Only the configured authority's settingsd, as the broker
             // stamps it, may push or stop: anything else changes nothing,
             // not even `stale`.
-            (Some(node), _) if !sender.is_authority(node) => {
+            Some(node) if !sender.is_authority(node) => {
                 let refused = mirroring::wrong_sender(&sender, &mirroring::address(node));
                 tracing::warn!(%refused, "mirror command from the wrong sender refused");
                 Err(refused)
             }
-            (_, Ok(push)) if push.binding != authority.accepted.binding => {
-                Err(json!({"status":"wrong_target","binding":authority.accepted.binding}))
-            }
-            // A stop notice from an authority that still answers is not
-            // one: ignored.
-            (Some(node), Ok(push)) if push.stopping => {
-                let binding = authority.accepted.binding.clone();
-                if matches!(authority_status(ctx, node, &binding).await, Some((0, _))) {
-                    tracing::warn!("stop notice while the authority answers; ignored");
-                    Ok(json!({"status":"current","revision":authority.accepted.revision}))
-                } else {
-                    authority.stale = true;
-                    tracing::info!("authority stopping; serving the cache stale");
-                    Ok(json!({"status":"detached"}))
-                }
-            }
-            (Some(node), Ok(push)) => {
-                let binding = authority.accepted.binding.clone();
-                let confirmed = match &push.cache {
-                    Some(cache) => {
-                        let status = authority_status(ctx, node, &binding).await;
-                        mirroring::confirm(status.as_ref().map(|(rc, b)| (*rc, b.as_str())), cache)
+            Some(node) => {
+                match decode_bounded::<RevisionPush>(&command.body, MAX_REVISION_PUSH_BYTES) {
+                    Ok(push) if push.binding != authority.accepted.binding => {
+                        Err(json!({"status":"wrong_target","binding":authority.accepted.binding}))
                     }
-                    None => mirroring::Confirmation::Refused("no record".into()),
-                };
-                match confirmed {
-                    mirroring::Confirmation::Holds => {
-                        let (taken, reply) = adopt(authority, ctx, push).await;
-                        authority = taken;
-                        ctx.publish(&mut authority).await;
-                        reply
+                    // A stop notice from an authority that still answers is not
+                    // one: ignored.
+                    Ok(push) if push.stopping => {
+                        let binding = authority.accepted.binding.clone();
+                        if matches!(authority_status(ctx, node, &binding).await, Some((0, _))) {
+                            tracing::warn!("stop notice while the authority answers; ignored");
+                            Ok(json!({"status":"current","revision":authority.accepted.revision}))
+                        } else {
+                            authority.stale = true;
+                            tracing::info!("authority stopping; serving the cache stale");
+                            Ok(json!({"status":"detached"}))
+                        }
                     }
-                    // A newer push is on its way: nothing to take, nothing
-                    // stale about it.
-                    mirroring::Confirmation::Behind => {
-                        Ok(json!({"status":"current","revision":authority.accepted.revision}))
+                    Ok(push) => {
+                        let binding = authority.accepted.binding.clone();
+                        let confirmed = match &push.cache {
+                            Some(cache) => {
+                                let status = authority_status(ctx, node, &binding).await;
+                                mirroring::confirm(
+                                    status.as_ref().map(|(rc, b)| (*rc, b.as_str())),
+                                    cache,
+                                )
+                            }
+                            None => mirroring::Confirmation::Refused("no record".into()),
+                        };
+                        match confirmed {
+                            mirroring::Confirmation::Holds => {
+                                let (taken, reply) = adopt(authority, ctx, push).await;
+                                authority = taken;
+                                ctx.publish(&mut authority).await;
+                                reply
+                            }
+                            // A newer push is on its way: nothing to take, nothing
+                            // stale about it.
+                            mirroring::Confirmation::Behind => Ok(
+                                json!({"status":"current","revision":authority.accepted.revision}),
+                            ),
+                            // Not the authority's record: refused, the cache and
+                            // `stale` untouched.
+                            mirroring::Confirmation::Refused(why) => {
+                                tracing::warn!(%why, "pushed record is not the authority's; refused");
+                                Err(json!({"status":"not_confirmed","reason":why}))
+                            }
+                            mirroring::Confirmation::Unreachable => {
+                                authority.stale = true;
+                                Err(mirroring::unreachable(node))
+                            }
+                        }
                     }
-                    // Not the authority's record: refused, the cache and
-                    // `stale` untouched.
-                    mirroring::Confirmation::Refused(why) => {
-                        tracing::warn!(%why, "pushed record is not the authority's; refused");
-                        Err(json!({"status":"not_confirmed","reason":why}))
-                    }
-                    mirroring::Confirmation::Unreachable => {
+                    Err(error) => {
                         authority.stale = true;
-                        Err(mirroring::unreachable(node))
+                        Err(error)
                     }
                 }
-            }
-            (_, Err(error)) => {
-                authority.stale = true;
-                Err(error)
             }
         },
         _ => {
@@ -1068,6 +1169,202 @@ async fn handle(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bus::native_client::NodedClient;
+    use tokio::net::{TcpListener, TcpStream};
+
+    fn fixture_authority(root: &std::path::Path) -> Authority {
+        let binding = Binding {
+            instance: "fixture".into(),
+            profile: "default".into(),
+        };
+        let (store, accepted) = Store::create(root, binding, Default::default()).unwrap();
+        Authority::new(store, accepted).unwrap()
+    }
+
+    fn fixture_ctx(client: SupervisedClient, root: &std::path::Path) -> Ctx {
+        Ctx {
+            client: Arc::new(client),
+            root: root.to_owned(),
+            events: mpsc::unbounded_channel().0,
+            node: None,
+            mirrors: Attached::default(),
+            retry: PublicationRetry::default(),
+            delta_retry: PublicationRetry::default(),
+            generation: 0,
+            attaching: false,
+        }
+    }
+
+    fn apply_scale(authority: &mut Authority, operation: &str, scale: f64) {
+        let request = json!({
+            "binding": authority.accepted.binding,
+            "expected_incarnation": authority.accepted.incarnation,
+            "expected_revision": authority.accepted.revision,
+            "operation_id": operation,
+            "changes": {"accessibility.text_scale": scale}
+        });
+        let reply = dispatch(authority, "settings.apply", &request.to_string()).unwrap();
+        assert_eq!(reply["status"], "changed");
+    }
+
+    // Relay only the publisher's socket so the follower keeps its subscription.
+    fn relay(listener: Arc<TcpListener>, port: u16) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let (mut publisher, _) = listener.accept().await.unwrap();
+            let mut broker = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let _ = tokio::io::copy_bidirectional(&mut publisher, &mut broker).await;
+        })
+    }
+
+    #[tokio::test]
+    async fn disconnected_write_reaches_a_follower_on_reconnect() {
+        let broker = test_broker::Broker::start();
+        let listener = Arc::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        let first_link = relay(listener.clone(), broker.tcp_port());
+        let client = SupervisedClient::connect_options("settingsd", &url)
+            .connect()
+            .await
+            .unwrap();
+        let mut state = client.subscribe_state();
+        let dir = tempfile::tempdir().unwrap();
+        let mut authority = fixture_authority(dir.path());
+        let mut ctx = fixture_ctx(client, dir.path());
+        connected(&mut authority, &mut ctx).await;
+
+        let follower = NodedClient::connect("delta-follower", &broker.url)
+            .await
+            .unwrap();
+        let mut incoming = follower.incoming_async().await.unwrap();
+        let topic = settings::topics::delta_topic("default");
+        follower
+            .call_with_headers(
+                "noded",
+                "topic.subscribe",
+                &BTreeMap::from([("name".into(), topic.clone())]),
+                "",
+            )
+            .await
+            .unwrap();
+        let scope = json!({
+            "binding": authority.accepted.binding,
+            "keys": ["accessibility.text_scale"]
+        })
+        .to_string();
+        let held = dispatch(&mut authority, "settings.get", &scope).unwrap();
+
+        first_link.abort();
+        assert!(first_link.await.unwrap_err().is_cancelled());
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            state.wait_for(|state| *state != ConnState::Connected),
+        )
+        .await
+        .expect("publisher link stayed up")
+        .unwrap();
+        apply_scale(&mut authority, "offline-scale", 1.2);
+        ctx.publish(&mut authority).await;
+
+        let second_link = relay(listener, broker.tcp_port());
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            state.wait_for(|state| *state == ConnState::Connected),
+        )
+        .await
+        .expect("publisher did not reconnect")
+        .unwrap();
+        connected(&mut authority, &mut ctx).await;
+
+        let delta: topics::DeltaBody = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let event = incoming.recv().await.expect("follower link closed");
+                if event.topic() == Some(topic.as_str()) {
+                    break serde_json::from_str(&event.body).unwrap();
+                }
+            }
+        })
+        .await
+        .expect("stale follower saw no delta after settingsd reconnected");
+        assert_eq!(delta.binding, authority.accepted.binding);
+        assert_eq!(delta.incarnation, authority.accepted.incarnation);
+        assert_eq!(delta.revision, authority.accepted.revision);
+        assert!(delta.revision > serde_json::from_value(held["revision"].clone()).unwrap());
+        assert_eq!(delta.prev, delta.revision);
+        assert!(delta.changed.is_empty());
+        assert!(delta.resolved.is_empty());
+        let repaired = dispatch(&mut authority, "settings.get", &scope).unwrap();
+        assert_eq!(repaired["revision"], json!(delta.revision));
+        assert_eq!(repaired["values"], json!({"accessibility.text_scale": 1.2}));
+        second_link.abort();
+    }
+
+    #[tokio::test]
+    async fn mirror_holds_the_delta_until_attach_resolves() {
+        let broker = test_broker::Broker::start();
+        let client = SupervisedClient::connect_options("settingsd", &broker.url)
+            .connect()
+            .await
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut source = fixture_authority(dir.path());
+        let mut mirror = Authority::mirror(&source.cache("fixture").unwrap()).unwrap();
+        let mut ctx = fixture_ctx(client, dir.path());
+        ctx.generation = ctx.client.connection_generation();
+        ctx.attaching = true;
+
+        apply_scale(&mut source, "push-during-attach", 1.2);
+        mirror
+            .adopt(&source.cache("fixture").unwrap(), &BTreeMap::new())
+            .unwrap();
+        ctx.publish(&mut mirror).await;
+        assert!(mirror.delta.is_some(), "published during attach");
+        assert!(mirror.published.is_none());
+
+        apply_scale(&mut source, "attach-answer", 1.4);
+        mirror
+            .adopt(&source.cache("fixture").unwrap(), &BTreeMap::new())
+            .unwrap();
+        let delta = mirror.delta.as_ref().unwrap();
+        assert_eq!(delta.prev, source.accepted.revision);
+        assert_eq!(delta.revision, source.accepted.revision);
+        assert!(delta.changed.is_empty());
+        ctx.attaching = false;
+        ctx.publish(&mut mirror).await;
+        assert!(mirror.delta.is_none());
+        assert_eq!(mirror.delta_publish_failures, 0);
+    }
+
+    #[tokio::test]
+    async fn failed_delta_and_fence_attempts_are_counted_in_status() {
+        let broker = test_broker::Broker::start();
+        // noded refuses publication to settingsd topics by another service.
+        let client = SupervisedClient::connect_options("wrong-publisher", &broker.url)
+            .connect()
+            .await
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut authority = fixture_authority(dir.path());
+        let mut ctx = fixture_ctx(client, dir.path());
+        let status = json!({"binding": authority.accepted.binding}).to_string();
+        assert_eq!(
+            dispatch(&mut authority, "settings.status", &status).unwrap()["delta_publish_failures"],
+            0
+        );
+
+        apply_scale(&mut authority, "failed-delta", 1.2);
+        ctx.publish_delta(&mut authority).await;
+        let fence = authority.delta.as_ref().unwrap();
+        assert_eq!(fence.prev, fence.revision);
+        assert!(ctx.delta_retry.deadline.is_some());
+        ctx.delta_retry.wait().await;
+        ctx.delta_retry.deadline = None;
+        ctx.publish_delta(&mut authority).await;
+        assert_eq!(
+            dispatch(&mut authority, "settings.status", &status).unwrap()["delta_publish_failures"],
+            2
+        );
+        assert!(ctx.delta_retry.deadline.is_some());
+    }
 
     /// Contract 1.0.0 serves exactly its own commands: the 0.8.0
     /// `settings.appearance.get` and the `full`/`summary` views are gone.

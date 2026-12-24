@@ -47,7 +47,7 @@ fn panel_icon_frames() {
     if installed {
         let dir = root.path().join("icons/Fixture/32x32/status");
         for name in [
-            "dev.mixos",
+            "dev.mix",
             "preferences-system-notifications-symbolic",
             "audio-volume-high-symbolic",
             "network-wired-symbolic",
@@ -76,7 +76,7 @@ fn panel_icon_frames() {
         if external {
             let tree = &mut Arc::get_mut(&mut content).unwrap().tree;
             for (id, source) in [
-                ("launcher_icon", "dev.mixos"),
+                ("launcher_icon", "dev.mix"),
                 ("st_notes_i", "preferences-system-notifications-symbolic"),
                 ("st_vol_i", "audio-volume-high-symbolic"),
                 ("st_net_i", "network-wired-symbolic"),

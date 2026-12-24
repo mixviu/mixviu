@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[Unit]
+Description=MixViu desktop session %i
+Wants=seatd@%i.service session-dbus@%i.service noded@%i.service settingsd@%i.service editd@%i.service monitord@%i.service viud@%i.service viu-host@%i.service backdrop@%i.service apps@%i.service scenes@%i.service releasesd@%i.service files@%i.service portald@%i.service notifyd@%i.service clipd@%i.service pipewire@%i.service pipewire-pulse@%i.service wireplumber@%i.service sound@%i.service hostd.socket hostd.service inputd.service
+Upholds=seatd@%i.service session-dbus@%i.service noded@%i.service settingsd@%i.service editd@%i.service monitord@%i.service viud@%i.service viu-host@%i.service backdrop@%i.service apps@%i.service scenes@%i.service releasesd@%i.service files@%i.service portald@%i.service notifyd@%i.service clipd@%i.service pipewire@%i.service pipewire-pulse@%i.service wireplumber@%i.service sound@%i.service
+After=noded@%i.service
+
+[Install]
+WantedBy=multi-user.target

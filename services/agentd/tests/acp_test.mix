@@ -1,3 +1,4 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
 -- ACP client -> stdio facade -> private native Bus -> real agentd -> fixture.
@@ -9,7 +10,7 @@ $bus = nil
 $children = []
 mkdir($tmp .. "/workspace", {parents: true})
 try
-  $bus = $pb.start({dir: $tmp .. "/bus", name: "agent-acp-test", noded: env("MIX_TEST_NODED_EXE", mix_path("prefix", "bin/noded"))})
+  $bus = $pb.start({dir: $tmp .. "/bus", name: "agent-acp-test", noded: $test_bins.binary("noded")})
   $env = merge($pb.client_env($bus), {MIX_STATS: "off", MIX_AGENTD_ACP_AGENT: "fixture",
     MIX_TEST_MIX_EXE: $mix, MIX_AGENTD_MCP_DIR: $tmp .. "/mcp", ACP_TEST_DIR: $tmp,
     ACP_TEST_ADAPTER: $here .. "/../scripts/acp.mix"})

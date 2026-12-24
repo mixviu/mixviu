@@ -22,6 +22,10 @@ mod_module_files = "deny"
 name = "mix"
 path = "src/main.rs"
 
+[[test]]
+name = "arena_commit"
+path = "../arena_commit.rs"
+
 [dependencies]
 mix-shell = { path = "../../libraries/mix-shell" }
 mimalloc.workspace = true
@@ -44,6 +48,7 @@ blake3.workspace = true
 
 [features]
 test-hooks = ["mix-shell/test-hooks"]
+quickstart = ["mix-shell/quickstart"]
 
 [[test]]
 name = "native_session_pty"
@@ -66,7 +71,7 @@ tempfile = "3"
 proptest = "1"
 tungstenite = "0.29"
 sha2 = "0.10"
-ed25519-dalek = { version = "2", features = ["zeroize"] }
+ed25519-dalek = { version = "3", features = ["zeroize"] }
 # tests/owned_editor_pty.rs compiles the shell's editor and session-state
 # modules from source (#[path]), with their unit tests.
 rustyline = "15"

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Painted graph fixtures also exercise the delayed hover formatter.
 use egui::{Rect, Ui, vec2};
 use egui_kittest::Harness;
@@ -44,7 +44,15 @@ fn painted_history_and_hover_readout() {
     let mut h = test_harness::configure(Harness::builder())
         .with_context_setup(|ctx| {
             test_harness::reduced_motion(ctx);
-            toolkit::install(ctx, &toolkit::Theme::embedded());
+            // Pin the graph contract's historical fixture, independently of
+            // the user's current default colour/form selection.
+            toolkit::install(
+                ctx,
+                &toolkit::Theme::for_context(design::DesignContext {
+                    scheme: design::Scheme::Forest,
+                    ..Default::default()
+                }),
+            );
         })
         .with_size(vec2(480.0, 240.0))
         .wgpu()

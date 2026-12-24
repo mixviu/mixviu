@@ -1,0 +1,90 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+
+fn cargo_executable($argv, $name, $timeout = 14400)
+  $r = run_argv(concat($argv, ["--message-format", "json"]), {timeout: $timeout, stderr: "inherit", max_output: 64000000})
+  if not $r.ok then raise("BUILD_TEST", join($argv, " ") .. ": rc " .. $r.exit_code) end
+  $found = []
+  for $line in lines($r.stdout)
+    if not starts_with($line, "{") then continue end
+    $m = json_parse($line)
+    if $m.reason == "compiler-artifact" and $m.target.name == $name and $m.executable != nil then
+      push($found, $m.executable)
+    end
+  end
+  if len($found) != 1 then raise("BUILD_TEST", "expected one Cargo executable for " .. $name .. ": " .. json_encode($found)) end
+  return $found[0]
+end
+
+-- "match", "other" (not this harness) or "broken" (it could not list its tests).
+fn listing($exe, $markers)
+  if not is_file($exe) or not access($exe, "x") then return "other" end
+  $r = run_argv([$exe, "--list"], {timeout: 5})
+  if not $r.ok then return "broken" end
+  for $marker in $markers
+    if not contains($r.stdout, $marker) then return if $r.stdout_truncated then "broken" else "other" end end
+  end
+  return "match"
+end
+
+fn matching_candidates($pattern, $markers)
+  $found = []
+  $broken = []
+  for $exe in sort(glob($pattern))
+    $state = listing($exe, $markers)
+    if $state == "broken" then push($broken, $exe) end
+    if $state != "match" then continue end
+    $s = stat($exe)
+    push($found, {path: $exe, mtime: $s.mtime, mtime_nsec: $s.mtime_nsec})
+  end
+  return {found: $found, broken: $broken}
+end
+
+fn prebuilt_harness($bin, $name, $package, $pattern, $markers)
+  $named = $bin .. "/" .. $name
+  if is_file($named) then
+    $state = listing($named, $markers)
+    if $state == "broken" then raise("ENGINES", $named .. ": could not list its tests") end
+    if $state != "match" then raise("ENGINES", $named .. ": missing executable test contract " .. json_encode($markers)) end
+    return $named
+  end
+  $in_deps = matching_candidates($bin .. "/deps/" .. $pattern, $markers)
+  $in_build = matching_candidates($bin .. "/build/" .. $package .. "/*/out/" .. $pattern, $markers)
+  $deps = $in_deps.found
+  $build = $in_build.found
+  $found = concat($deps, $build)
+  $broken = concat($in_deps.broken, $in_build.broken)
+  -- Say so when a build that cannot start is passed over for an older one.
+  if len($broken) > 0 then print("prebuilt " .. $name .. ": passed over, could not list its tests: " .. json_encode($broken)) end
+  if len($found) == 1 then return $found[0].path end
+  if len($deps) == 1 and len($build) == 1 then
+    $a = $deps[0]
+    $b = $build[0]
+    if $a.mtime != $b.mtime or $a.mtime_nsec != $b.mtime_nsec then
+      $newer = if $a.mtime > $b.mtime or ($a.mtime == $b.mtime and $a.mtime_nsec > $b.mtime_nsec) then $a else $b end
+      print("prebuilt " .. $name .. ": selected newer harness " .. $newer.path .. " from " .. json_encode($found))
+      return $newer.path
+    end
+  end
+  raise("ENGINES", "need one prebuilt " .. $name .. " in " .. $bin .. "; matching harnesses with modification times: " .. json_encode($found) .. "; could not list their tests: " .. json_encode($broken))
+end
+
+fn capture_harness($bin)
+  return prebuilt_harness($bin, "deps/ci-capture-tests", "headless", "capture-*", ["capture_admission_native_and_tcp: test", "panel_snapshot::"])
+end
+
+fn capture_replay_path($exe, $bin)
+  -- The capture fixtures look two levels up from the running harness.
+  $deps = $bin .. "/deps"
+  if dirname($exe) == $deps then return $exe end
+  mkdir($deps, {parents: true})
+  $copy = trim(run_argv_must(["mktemp", $deps .. "/ci-capture-tests.XXXXXXXX"]))
+  try
+    run_argv_must(["cp", "--preserve=mode", "--", $exe, $copy])
+  catch $message, $error
+    run_argv_must(["rm", "-f", "--", $copy])
+    raise($error.code, $message)
+  end
+  return $copy
+end
+
+{cargo_executable: cargo_executable, prebuilt_harness: prebuilt_harness, capture_harness: capture_harness, capture_replay_path: capture_replay_path}

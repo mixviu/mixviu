@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Descriptor-bound local ingest. Like files' rooted_read helper,
 //! opened directories and the returned file are authority, not checked paths.
 use super::*;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 use config::node::{MaildConfig, NodeConfig, load_from};
 use config::{Dir, Error, ErrorKind, from_conf_mix_str, load_conf_mix_path, to_conf_mix_string};

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Mesh peer discovery and WebSocket connection management.
 //!
@@ -20,6 +20,10 @@ use tokio::sync::{RwLock, RwLockReadGuard, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite;
 
 use base64::Engine as _;
+use bus::native_session::{
+    DELIVERY_IDENTITY_ADVERTISEMENT, DELIVERY_IDENTITY_VERSION, RemoteVerdict, WireError,
+    strip_identity_headers, strip_mesh_egress_identity_headers,
+};
 use bus::wire::{BusMessage, BusTarget};
 use mesh_trust::admission::{AdmissionTranscript, sign_admission_transcript};
 pub use mesh_trust::routing::DEFAULT_NODED_PORT;
@@ -30,8 +34,7 @@ pub use mesh_trust::routing::DEFAULT_NODED_PORT;
 /// using the pre-rename `hub_port` key will fail to load instead of
 /// silently falling through to the `noded_port` default and connecting
 /// to the wrong port on a node that customized it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PeerConfig {
     /// Human-readable node name (used in Bus addresses like `files.delta.bus`)
     pub name: String,
@@ -43,9 +46,33 @@ pub struct PeerConfig {
     /// Broker WebSocket port on that node (default 4200)
     #[serde(default = "default_noded_port")]
     pub noded_port: u16,
-    /// Temporary until inventory endpoints and DNS-SD land in PR 4.
-    #[serde(default)]
-    pub tls_port: Option<u16>,
+    /// Runtime selection only; config cannot choose the transport.
+    #[serde(skip)]
+    pub transport: Option<mesh_trust::routing::EndpointTransport>,
+}
+
+impl<'de> Deserialize<'de> for PeerConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct RosterPeer {
+            name: String,
+            mesh_ip: IpAddr,
+            #[serde(default = "default_noded_port")]
+            noded_port: u16,
+            #[serde(default, rename = "tls_port")]
+            _obsolete: serde::de::IgnoredAny,
+        }
+        let peer = RosterPeer::deserialize(deserializer)?;
+        Ok(Self {
+            name: peer.name,
+            mesh_ip: peer.mesh_ip,
+            noded_port: peer.noded_port,
+            transport: None,
+        })
+    }
 }
 
 fn default_noded_port() -> u16 {
@@ -55,7 +82,7 @@ fn default_noded_port() -> u16 {
 impl PeerConfig {
     /// Typed transport address for cache identity and IPv6-safe URL rendering.
     pub fn noded_addr(&self) -> SocketAddr {
-        SocketAddr::new(self.mesh_ip, self.tls_port.unwrap_or(self.noded_port))
+        SocketAddr::new(self.mesh_ip, self.noded_port)
     }
 
     /// WebSocket URL for this peer's broker.
@@ -64,7 +91,11 @@ impl PeerConfig {
         // (`[::1]:4200`); direct interpolation would emit an invalid URL.
         format!(
             "{}://{}/ws",
-            if self.tls_port.is_some() { "wss" } else { "ws" },
+            if self.transport == Some(mesh_trust::routing::EndpointTransport::Tls) {
+                "wss"
+            } else {
+                "ws"
+            },
             self.noded_addr()
         )
     }
@@ -157,9 +188,13 @@ pub fn build_admit_response(
         expected_mesh,
         local_epoch,
         &[0; 32],
+        false,
     )
+    .map(|(wire, _)| wire)
 }
 
+/// Return the response wire and whether this challenge advertised delivery identity.
+#[allow(clippy::too_many_arguments)]
 pub fn build_bound_admit_response(
     challenge: &BusMessage,
     node_name: &str,
@@ -168,17 +203,20 @@ pub fn build_bound_admit_response(
     expected_mesh: &str,
     local_epoch: u64,
     binding: &[u8; 32],
-) -> Option<String> {
+    advertise_delivery_identity: bool,
+) -> Option<(String, bool)> {
+    use serde_json::Value;
+
     let seed = d2_seed.as_ref()?;
     let id = challenge.get("id")?.to_string();
-    let body: serde_json::Value = serde_json::from_str(&challenge.body).ok()?;
-    if body["verifying_broker_node"].as_str() != Some(expected_verifier)
-        || body["mesh_fqdn"].as_str() != Some(expected_mesh)
+    let body: Value = serde_json::from_str(&challenge.body).ok()?;
+    if body.get("verifying_broker_node").and_then(Value::as_str) != Some(expected_verifier)
+        || body.get("mesh_fqdn").and_then(Value::as_str) != Some(expected_mesh)
     {
         challenge_diagnostic(true, expected_verifier, expected_mesh, local_epoch, &body);
         return None;
     }
-    let challenge_epoch = body.get("inventory_epoch")?.as_u64()?;
+    let challenge_epoch = body.get("inventory_epoch").and_then(Value::as_u64)?;
     CHALLENGE_EPOCHS
         .lock()
         .expect("challenge epochs poisoned")
@@ -190,12 +228,16 @@ pub fn build_bound_admit_response(
     }
     let b64 = base64::engine::general_purpose::STANDARD;
     let transcript = AdmissionTranscript {
-        mesh_fqdn: body.get("mesh_fqdn")?.as_str()?.to_string(),
+        mesh_fqdn: expected_mesh.to_owned(),
         claimed_source_node: node_name.to_string(),
-        verifying_broker_node: body.get("verifying_broker_node")?.as_str()?.to_string(),
-        inventory_epoch: body.get("inventory_epoch")?.as_u64()?,
-        session_id: b64.decode(body.get("session_id")?.as_str()?).ok()?,
-        server_nonce: b64.decode(body.get("server_nonce")?.as_str()?).ok()?,
+        verifying_broker_node: expected_verifier.to_owned(),
+        inventory_epoch: challenge_epoch,
+        session_id: b64
+            .decode(body.get("session_id").and_then(Value::as_str)?)
+            .ok()?,
+        server_nonce: b64
+            .decode(body.get("server_nonce").and_then(Value::as_str)?)
+            .ok()?,
         client_ephemeral: vec![0u8; 32],
         channel_binding_hash: binding.to_vec(),
     };
@@ -206,19 +248,28 @@ pub fn build_bound_admit_response(
         .with_header("from", &format!("bridge-{node_name}"))
         .with_header("to", "noded")
         .with_header("id", &id);
-    resp.body = serde_json::json!({
+    let mut response_body = serde_json::json!({
         "claimed_source_node": node_name,
         "signed_epoch": transcript.inventory_epoch,
         "signature": b64.encode(sig),
         "client_ephemeral": b64.encode([0u8; 32]),
         "channel_binding_hash": b64.encode(binding),
-    })
-    .to_string();
+    });
+    // An identity-off listener ignores this field, and the dialler never attaches assertions on an unflagged link.
+    if advertise_delivery_identity {
+        response_body[DELIVERY_IDENTITY_ADVERTISEMENT] = DELIVERY_IDENTITY_VERSION.into();
+    }
+    resp.body = response_body.to_string();
     resp.originate_mesh(node_name);
     // Bootstrap carries the bridge registration label, not an application
     // from-address. The receiver consumes it before the all-frame gate.
     resp.set("from", &format!("bridge-{node_name}"));
-    Some(resp.to_wire())
+    let peer_advertised = advertise_delivery_identity
+        && body
+            .get(DELIVERY_IDENTITY_ADVERTISEMENT)
+            .and_then(Value::as_u64)
+            == Some(u64::from(DELIVERY_IDENTITY_VERSION));
+    Some((resp.to_wire(), peer_advertised))
 }
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -311,8 +362,10 @@ fn challenge_diagnostic(
             peer,
             mesh,
             local_epoch,
-            received_verifier = body["verifying_broker_node"].as_str(),
-            received_mesh = body["mesh_fqdn"].as_str(),
+            received_verifier = body
+                .get("verifying_broker_node")
+                .and_then(serde_json::Value::as_str),
+            received_mesh = body.get("mesh_fqdn").and_then(serde_json::Value::as_str),
             count,
             total,
             "Refusing admission challenge with unexpected verifier or mesh (coalesced)"
@@ -322,7 +375,9 @@ fn challenge_diagnostic(
             peer,
             mesh,
             local_epoch,
-            challenge_epoch = body["inventory_epoch"].as_u64(),
+            challenge_epoch = body
+                .get("inventory_epoch")
+                .and_then(serde_json::Value::as_u64),
             count,
             total,
             "Answering admission challenge despite inventory epoch skew (coalesced)"
@@ -431,6 +486,12 @@ pub struct MeshInbound {
     pub message: BusMessage,
 }
 
+#[derive(Debug)]
+pub struct MeshReply {
+    pub message: BusMessage,
+    pub verdict: Result<Option<RemoteVerdict>, WireError>,
+}
+
 /// Holds the transport read fence through the caller's final local enqueue.
 pub struct MeshInboundGuard<'a> {
     _state: RwLockReadGuard<'a, TransportState>,
@@ -439,6 +500,8 @@ pub struct MeshInboundGuard<'a> {
 /// A connection to a remote broker with send/receive channels.
 struct RemoteBroker {
     context: bus::native_session::PeerContext,
+    /// This connection's challenge advertised v2 and its reverse proof passed.
+    delivery_identity: bool,
     /// The exact resolved transport target this connection owns. A later
     /// inventory epoch may retain the name while changing its mesh address;
     /// such a call must not reuse this connection.
@@ -476,7 +539,7 @@ struct PendingCall {
     peer: String,
     connection_generation: uuid::Uuid,
     class: String,
-    response: oneshot::Sender<std::result::Result<BusMessage, String>>,
+    response: oneshot::Sender<std::result::Result<MeshReply, String>>,
 }
 
 /// A call future can be dropped at any await. Removing its entry synchronously
@@ -515,10 +578,18 @@ struct ConnectAttempt {
     outcome: watch::Receiver<AttemptOutcome>,
 }
 
+type SelectedCandidates = (
+    HashMap<String, mesh_trust::routing::EndpointTransport>,
+    HashMap<String, Vec<mesh_trust::routing::Endpoint>>,
+);
+
 struct TransportState {
+    candidates: HashMap<String, Vec<mesh_trust::routing::Endpoint>>,
+    transports: HashMap<String, mesh_trust::routing::EndpointTransport>,
     tls: Option<Arc<TlsRuntime>>,
     tls_keys: Arc<mesh_trust::identity::TlsAuthority>,
     frame_enforce: bool,
+    advertise_delivery_identity: bool,
     keys: Option<(mesh_trust::identity::KeyAuthority, String)>,
     desired: HashMap<String, SocketAddr>,
     revision: AuthorityRevision,
@@ -527,6 +598,12 @@ struct TransportState {
 }
 
 impl TransportState {
+    fn permits(&self, peer: &PeerConfig) -> bool {
+        use mesh_trust::routing::EndpointTransport::WsWg;
+        self.desired.get(&peer.name) == Some(&peer.noded_addr())
+            && self.transports.get(&peer.name).copied().unwrap_or(WsWg)
+                == peer.transport.unwrap_or(WsWg)
+    }
     fn authenticates(&self, context: &bus::native_session::PeerContext) -> bool {
         context.mesh_peer().is_some_and(|(node, key)| {
             self.keys.as_ref().is_some_and(|(keys, _)| {
@@ -548,6 +625,10 @@ pub struct TlsRuntime {
 ///
 /// Used by noded to bridge messages to remote nodes.
 pub struct MeshPeers {
+    legacy: std::sync::RwLock<config::node::LegacyTransport>,
+    legacy_started: AtomicBool,
+    count_malformed_verdicts: AtomicBool,
+    malformed_verdicts: AtomicU64,
     config: MeshConfig,
     /// Desired endpoints, active connections and shared attempts have one
     /// linearisation point. Network I/O never runs while this lock is held.
@@ -570,17 +651,28 @@ impl MeshPeers {
             .map(|peer| (peer.name.clone(), peer.noded_addr()))
             .collect();
         Self {
-            config,
+            legacy: std::sync::RwLock::new(config::node::LegacyTransport::Allow),
+            legacy_started: AtomicBool::new(false),
+            count_malformed_verdicts: AtomicBool::new(false),
+            malformed_verdicts: AtomicU64::new(0),
             state: Arc::new(RwLock::new(TransportState {
+                transports: config
+                    .peers
+                    .iter()
+                    .filter_map(|p| p.transport.map(|t| (p.name.clone(), t)))
+                    .collect(),
+                candidates: HashMap::new(),
                 tls: None,
                 tls_keys: Default::default(),
                 frame_enforce: false,
+                advertise_delivery_identity: false,
                 keys: None,
                 desired,
                 revision: AuthorityRevision::default(),
                 connections: HashMap::new(),
                 attempts: HashMap::new(),
             })),
+            config,
             pending: Arc::new(Mutex::new(HashMap::new())),
             incoming_tx,
         }
@@ -591,8 +683,87 @@ impl MeshPeers {
         self.state.write().await.frame_enforce = enforce;
     }
 
+    pub async fn set_advertise_delivery_identity(&self, enabled: bool) {
+        self.state.write().await.advertise_delivery_identity = enabled;
+    }
+
+    pub async fn delivery_identity_links(&self) -> Vec<(String, bool)> {
+        self.state
+            .read()
+            .await
+            .connections
+            .iter()
+            .filter(|(_, link)| link.connected.load(Ordering::Acquire))
+            .map(|(peer, link)| (peer.clone(), link.delivery_identity))
+            .collect()
+    }
+
+    /// Enable verdict diagnostics at startup when remote identity is enabled.
+    pub fn set_count_malformed_verdicts(&self, enabled: bool) {
+        self.count_malformed_verdicts
+            .store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn malformed_verdict_total(&self) -> u64 {
+        self.malformed_verdicts.load(Ordering::Relaxed)
+    }
+
     pub async fn set_tls(&self, tls: Arc<TlsRuntime>) {
         self.state.write().await.tls = Some(tls);
+    }
+
+    /// Configure once before startup selection. Changing policy requires restart.
+    pub fn set_legacy_transport(&self, legacy: config::node::LegacyTransport) {
+        let mut current = self.legacy.write().expect("legacy configuration poisoned");
+        debug_assert!(
+            !self.legacy_started.swap(true, Ordering::AcqRel) || *current == legacy,
+            "legacy_transport cannot change after start"
+        );
+        *current = legacy;
+    }
+
+    pub async fn selection_policy(&self) -> (bool, config::node::LegacyTransport) {
+        self.legacy_started.store(true, Ordering::Release);
+        (
+            self.state.read().await.tls.is_some(),
+            *self.legacy.read().expect("legacy configuration poisoned"),
+        )
+    }
+
+    pub async fn reconcile_selected(
+        &self,
+        peers: Vec<(PeerConfig, Vec<mesh_trust::routing::Endpoint>)>,
+        revision: AuthorityRevision,
+        keys: Option<(mesh_trust::identity::KeyAuthority, String)>,
+        tls_keys: Arc<mesh_trust::identity::TlsAuthority>,
+    ) -> ReconcileReport {
+        let transports = peers
+            .iter()
+            .map(|(p, _)| {
+                (
+                    p.name.clone(),
+                    p.transport
+                        .unwrap_or(mesh_trust::routing::EndpointTransport::WsWg),
+                )
+            })
+            .collect();
+        let desired = peers
+            .iter()
+            .map(|(p, _)| (p.name.clone(), p.noded_addr()))
+            .collect();
+        let candidates = peers.into_iter().map(|(p, c)| (p.name, c)).collect();
+        // Unlike an identity-only update, selection supplies an explicit TLS
+        // snapshot, including an empty one for Unverified. Never retain pins
+        // without inventory authority on a forced Verified->Unverified change;
+        // ordinary inventory reloads keep last good instead of downgrading.
+        self.reconcile(
+            desired,
+            revision,
+            keys,
+            Some(tls_keys),
+            Some((transports, candidates)),
+        )
+        .await
     }
 
     pub async fn peer_context(&self, peer: &str) -> Option<bus::native_session::PeerContext> {
@@ -636,7 +807,7 @@ impl MeshPeers {
         keys: mesh_trust::identity::KeyAuthority,
         mesh: String,
     ) -> ReconcileReport {
-        self.reconcile(desired, revision, Some((keys, mesh)), None)
+        self.reconcile(desired, revision, Some((keys, mesh)), None, None)
             .await
     }
 
@@ -645,7 +816,7 @@ impl MeshPeers {
         desired: HashMap<String, SocketAddr>,
         revision: AuthorityRevision,
     ) -> ReconcileReport {
-        self.reconcile(desired, revision, None, None).await
+        self.reconcile(desired, revision, None, None, None).await
     }
 
     pub async fn reconcile_security(
@@ -656,7 +827,7 @@ impl MeshPeers {
         mesh: String,
         tls_keys: Arc<mesh_trust::identity::TlsAuthority>,
     ) -> ReconcileReport {
-        self.reconcile(desired, revision, Some((keys, mesh)), Some(tls_keys))
+        self.reconcile(desired, revision, Some((keys, mesh)), Some(tls_keys), None)
             .await
     }
 
@@ -666,8 +837,18 @@ impl MeshPeers {
         revision: AuthorityRevision,
         keys: Option<(mesh_trust::identity::KeyAuthority, String)>,
         tls_keys: Option<Arc<mesh_trust::identity::TlsAuthority>>,
+        selection: Option<SelectedCandidates>,
     ) -> ReconcileReport {
         let mut state = self.state.write().await;
+        let (transports, candidates) = selection.unwrap_or_else(|| {
+            let candidates = state
+                .candidates
+                .iter()
+                .filter(|(name, _)| desired.get(*name) == state.desired.get(*name))
+                .map(|(name, candidates)| (name.clone(), candidates.clone()))
+                .collect();
+            (state.transports.clone(), candidates)
+        });
         // Older callers update D2 or endpoints only; they have no opinion on TLS.
         let tls_keys = tls_keys.unwrap_or_else(|| {
             if keys.is_some() {
@@ -685,7 +866,11 @@ impl MeshPeers {
                     report.removed += 1;
                     reasons.insert(name.clone(), ConnectionRetireReason::Removed);
                 }
-                Some(new_endpoint) if new_endpoint != old_endpoint => {
+                Some(new_endpoint)
+                    if new_endpoint != old_endpoint
+                        || transports.get(name) != state.transports.get(name)
+                        || candidates.get(name) != state.candidates.get(name) =>
+                {
                     report.endpoint_changed += 1;
                     reasons.insert(
                         name.clone(),
@@ -751,6 +936,8 @@ impl MeshPeers {
         }
 
         state.desired = desired;
+        state.transports = transports;
+        state.candidates = candidates;
         state.revision = revision;
         report.connections_retained = state
             .connections
@@ -836,6 +1023,12 @@ impl MeshPeers {
     /// policy belongs to noded's routing snapshot; this type owns transport and
     /// connection reuse only.
     pub async fn call(&self, peer: PeerConfig, msg: BusMessage) -> Result<BusMessage> {
+        Ok(self.call_with_verdict(peer, msg).await?.message)
+    }
+
+    /// Bind the verdict to the exact link request before restoring the
+    /// caller's connection-local ID. Only advertised links carry an assertion.
+    pub async fn call_with_verdict(&self, peer: PeerConfig, msg: BusMessage) -> Result<MeshReply> {
         let node_name = peer.name.clone();
         let connection = self.ensure_connected(&peer).await?;
 
@@ -851,6 +1044,7 @@ impl MeshPeers {
 
         // Send the message with the id
         let mut msg = msg;
+        strip_mesh_egress_identity_headers(&mut msg, connection.delivery_identity);
         msg.originate_mesh(&self.config.node_name);
         let caller_request_id = msg.get("request_id").map(str::to_owned);
         msg.forward_mesh().map_err(anyhow::Error::msg)?;
@@ -869,16 +1063,19 @@ impl MeshPeers {
 
         // Wait for response with timeout
         match tokio::time::timeout(RESPONSE_TIMEOUT, resp_rx).await {
-            Ok(Ok(Ok(mut resp))) => {
+            Ok(Ok(Ok(mut reply))) => {
+                if reply.verdict.is_err() && self.count_malformed_verdicts.load(Ordering::Relaxed) {
+                    self.malformed_verdicts.fetch_add(1, Ordering::Relaxed);
+                }
                 if let Some(request_id) = caller_request_id {
-                    resp.set("request_id", &request_id);
+                    reply.message.set("request_id", &request_id);
                 }
                 if let Some(caller_id) = caller_id {
-                    resp.set("id", &caller_id);
+                    reply.message.set("id", &caller_id);
                 } else {
-                    resp.headers.remove("id");
+                    reply.message.headers.remove("id");
                 }
-                Ok(resp)
+                Ok(reply)
             }
             Ok(Ok(Err(reason))) => anyhow::bail!("Call to {node_name} failed: {reason}"),
             Ok(Err(_)) => {
@@ -899,6 +1096,7 @@ impl MeshPeers {
         msg.forward_mesh().map_err(anyhow::Error::msg)?;
         let node_name = peer.name.clone();
         let connection = self.ensure_connected(&peer).await?;
+        strip_mesh_egress_identity_headers(&mut msg, connection.delivery_identity);
         let state = self.state.read().await;
         self.validate_outbound_locked(&state, &peer, &connection)?;
         connection
@@ -916,7 +1114,7 @@ impl MeshPeers {
         wire: String,
         message_id: String,
         class: String,
-        response: oneshot::Sender<std::result::Result<BusMessage, String>>,
+        response: oneshot::Sender<std::result::Result<MeshReply, String>>,
     ) -> Result<()> {
         let state = self.state.read().await;
         self.validate_outbound_locked(&state, peer, connection)?;
@@ -948,7 +1146,7 @@ impl MeshPeers {
     ) -> Result<()> {
         let target = peer.noded_addr();
         let current = state.connections.get(&peer.name);
-        if state.desired.get(&peer.name) != Some(&target)
+        if !state.permits(peer)
             || current.is_none_or(|cached| cached.generation != connection.generation)
             || connection.target != target
             || !connection.connected.load(Ordering::Acquire)
@@ -985,7 +1183,7 @@ impl MeshPeers {
 
         let attempt = {
             let mut state = self.state.write().await;
-            if state.desired.get(&peer.name) != Some(&target) {
+            if !state.permits(peer) {
                 anyhow::bail!("Route to {} is no longer authorised", peer.name);
             }
             if let Some(connection) = state.connections.get(&peer.name).filter(|connection| {
@@ -1077,7 +1275,7 @@ impl MeshPeers {
     async fn cached_connection(&self, peer: &PeerConfig) -> Option<Arc<RemoteBroker>> {
         let target = peer.noded_addr();
         let state = self.state.read().await;
-        if state.desired.get(&peer.name) != Some(&target) {
+        if !state.permits(peer) {
             return None;
         }
         state
@@ -1112,6 +1310,22 @@ impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> PeerIo for 
 #[error("TLS session-cap")]
 struct TlsSessionCap;
 
+fn record_dial_result<T>(
+    peer: &PeerConfig,
+    result: &std::result::Result<Result<T>, tokio::time::error::Elapsed>,
+) {
+    if peer.transport != Some(mesh_trust::routing::EndpointTransport::Tls) {
+        return;
+    }
+    match result {
+        Err(_) => crate::tls::DIAL_REFUSALS.record(peer.noded_addr(), "timeout"),
+        Ok(Err(error)) if !error.is::<TlsSessionCap>() => {
+            crate::tls::DIAL_REFUSALS.record(peer.noded_addr(), "dial-or-pin")
+        }
+        _ => {}
+    }
+}
+
 async fn dial(
     peer: &PeerConfig,
     tls: Option<Arc<TlsRuntime>>,
@@ -1122,41 +1336,42 @@ async fn dial(
 )> {
     let tcp = tokio::net::TcpStream::connect(peer.noded_addr()).await?;
     tcp.set_nodelay(true)?;
-    let (io, identity, closed): (Box<dyn PeerIo>, _, _) = if peer.tls_port.is_some() {
-        let tls =
-            tls.ok_or_else(|| anyhow::anyhow!("TLS peer configured without TLS credential"))?;
-        let config = tls
-            .credential
-            .client_config(tls.authority.clone(), peer.name.clone())?;
-        let stream = tokio_rustls::TlsConnector::from(config)
-            .connect(
-                rustls::pki_types::ServerName::try_from("bus.example.invalid")?,
-                tcp,
+    let (io, identity, closed): (Box<dyn PeerIo>, _, _) =
+        if peer.transport == Some(mesh_trust::routing::EndpointTransport::Tls) {
+            let tls =
+                tls.ok_or_else(|| anyhow::anyhow!("TLS peer configured without TLS credential"))?;
+            let config = tls
+                .credential
+                .client_config(tls.authority.clone(), peer.name.clone())?;
+            let stream = tokio_rustls::TlsConnector::from(config)
+                .connect(
+                    rustls::pki_types::ServerName::try_from("bus.example.invalid")?,
+                    tcp,
+                )
+                .await?;
+            let conn = stream.get_ref().1;
+            let member = crate::tls::verified_member(
+                &tls.authority,
+                conn.peer_certificates().unwrap_or(&[]),
+                Some(&peer.name),
+            )?;
+            let binding = crate::tls::client_channel_binding(conn)?;
+            let Some(session) = tls.sessions.acquire(&member.member) else {
+                crate::tls::DIAL_REFUSALS.record(peer.noded_addr(), "session-cap");
+                return Err(TlsSessionCap.into());
+            };
+            let closed = session.closed();
+            (
+                Box::new(crate::tls_limits::LeasedIo {
+                    io: stream,
+                    session,
+                }),
+                Some((member, binding)),
+                Some(closed),
             )
-            .await?;
-        let conn = stream.get_ref().1;
-        let member = crate::tls::verified_member(
-            &tls.authority,
-            conn.peer_certificates().unwrap_or(&[]),
-            Some(&peer.name),
-        )?;
-        let binding = crate::tls::client_channel_binding(conn)?;
-        let Some(session) = tls.sessions.acquire(&member.member) else {
-            crate::tls::DIAL_REFUSALS.record(peer.noded_addr(), "session-cap");
-            return Err(TlsSessionCap.into());
+        } else {
+            (Box::new(tcp), None, None)
         };
-        let closed = session.closed();
-        (
-            Box::new(crate::tls_limits::LeasedIo {
-                io: stream,
-                session,
-            }),
-            Some((member, binding)),
-            Some(closed),
-        )
-    } else {
-        (Box::new(tcp), None, None)
-    };
     let (ws, _) = tokio_tungstenite::client_async_with_config(peer.noded_url(), io, None).await?;
     if identity.is_some() {
         crate::tls::DIAL_REFUSALS.admitted();
@@ -1181,8 +1396,51 @@ async fn connect_and_publish(
 
     // Nagle off on this end too: TCP_NODELAY is per socket, so the remote
     // broker's accept hook cannot cover the side that dialled.
-    let tls = state.read().await.tls.clone();
-    let connect = tokio::time::timeout(CONNECT_TIMEOUT, dial(&peer, tls));
+    let (tls, candidates, advertise_delivery_identity) = {
+        let state = state.read().await;
+        (
+            state.tls.clone(),
+            state
+                .candidates
+                .get(&peer.name)
+                .cloned()
+                .unwrap_or_default(),
+            state.advertise_delivery_identity,
+        )
+    };
+    let connect = async {
+        if candidates.is_empty() {
+            let result = tokio::time::timeout(CONNECT_TIMEOUT, dial(&peer, tls)).await;
+            record_dial_result(&peer, &result);
+            return (target, result);
+        }
+        let mut last = None;
+        for candidate in candidates {
+            // Selection is authoritative: never cross transports on failure.
+            if candidate.transport
+                != peer
+                    .transport
+                    .unwrap_or(mesh_trust::routing::EndpointTransport::WsWg)
+            {
+                continue;
+            }
+            let mut retry = peer.clone();
+            retry.mesh_ip = candidate.addr.ip();
+            retry.noded_port = candidate.addr.port();
+            let result = tokio::time::timeout(CONNECT_TIMEOUT, dial(&retry, tls.clone())).await;
+            record_dial_result(&retry, &result);
+            if matches!(&result, Ok(Ok(_))) {
+                return (candidate.addr, result);
+            }
+            last = Some((candidate.addr, result));
+        }
+        last.unwrap_or_else(|| {
+            (
+                target,
+                Ok(Err(anyhow::anyhow!("no selected dial candidate"))),
+            )
+        })
+    };
     let (ws_stream, tls_peer, transport_closed) = tokio::select! {
         biased;
         changed = attempt_cancel.changed() => {
@@ -1190,30 +1448,28 @@ async fn connect_and_publish(
             anyhow::bail!("Route to {} was revoked during connection", peer.name);
         }
         result = connect => match result {
-            Err(_) => {
-                if peer.tls_port.is_some() {
-                    crate::tls::DIAL_REFUSALS.record(target, "timeout");
-                } else {
+            (failed_target, Err(_)) => {
+                if peer.transport != Some(mesh_trust::routing::EndpointTransport::Tls) {
                 tracing::warn!(
                     event = "mesh.connection.failed",
                     cause = "connect-timeout",
                     peer = %peer.name,
-                    endpoint = %target,
+                    endpoint = %failed_target,
                     timeout_ms = CONNECT_TIMEOUT.as_millis() as u64,
                 );
                 }
                 anyhow::bail!("Connection to {} timed out after {}ms", peer.name, CONNECT_TIMEOUT.as_millis());
             }
-            Ok(Err(error)) => {
-                if peer.tls_port.is_some() && !error.is::<TlsSessionCap>() { crate::tls::DIAL_REFUSALS.record(target, "dial-or-pin"); }
+            (_, Ok(Err(error))) => {
                 anyhow::bail!("Failed to connect to {}: {error}", peer.name)
             },
-            Ok(Ok(connected)) => connected,
+            (_, Ok(Ok(connected))) => connected,
         }
     };
 
     let (mut ws_sink, mut ws_stream_rx) = ws_stream.split();
     let mut early_inbound = None;
+    let mut peer_advertised = false;
 
     // SPEC 13 §9a (2-c-1c) — D2 admission prover. A 2-c broker's FIRST frame
     // is a `noded.admit.challenge`; respond with a signed transcript BEFORE
@@ -1245,17 +1501,21 @@ async fn connect_and_publish(
             if let Ok(bus_msg) = bus::parse(&t) {
                 if bus_msg.command_name() == Some("noded.admit.challenge") {
                     let authority = state.read().await.keys.clone();
-                    if let Some(resp_wire) = authority.as_ref().and_then(|(keys, mesh)| {
-                        build_bound_admit_response(
-                            &bus_msg,
-                            &node_name,
-                            &d2_seed,
-                            &peer.name,
-                            mesh,
-                            keys.epoch(),
-                            tls_peer.as_ref().map(|(_, hash)| hash).unwrap_or(&[0; 32]),
-                        )
-                    }) {
+                    if let Some((resp_wire, advertised)) =
+                        authority.as_ref().and_then(|(keys, mesh)| {
+                            build_bound_admit_response(
+                                &bus_msg,
+                                &node_name,
+                                &d2_seed,
+                                &peer.name,
+                                mesh,
+                                keys.epoch(),
+                                tls_peer.as_ref().map(|(_, hash)| hash).unwrap_or(&[0; 32]),
+                                advertise_delivery_identity,
+                            )
+                        })
+                    {
+                        peer_advertised = advertised;
                         // A send failure here means the connection died —
                         // bail rather than store it. The write is bounded and
                         // cancellable like every other await on this path: a
@@ -1377,6 +1637,7 @@ async fn connect_and_publish(
     let mut reader_cancel = connection_cancel.subscribe();
     let connection = Arc::new(RemoteBroker {
         context: context.clone(),
+        delivery_identity: peer_advertised && context.mesh_peer().is_some(),
         target,
         generation,
         tx,
@@ -1533,7 +1794,7 @@ async fn connect_and_publish(
                 _ => continue,
             };
 
-            let Ok(bus_msg) = bus::parse(&text) else {
+            let Ok(mut bus_msg) = bus::parse(&text) else {
                 continue;
             };
 
@@ -1612,28 +1873,35 @@ async fn connect_and_publish(
                 // sweep. A response must acquire that same fence before it
                 // can consume a call, so a retired route cannot win the race.
                 let transport = state_read.read().await;
-                let current = transport
-                    .connections
-                    .get(&peer_name)
-                    .is_some_and(|connection| {
-                        connection.generation == generation
-                            && connection.connected.load(Ordering::Acquire)
-                            && transport.desired.get(&peer_name) == Some(&connection.target)
-                    });
-                if !current {
+                let Some(connection) = transport.connections.get(&peer_name).filter(|connection| {
+                    connection.generation == generation
+                        && connection.connected.load(Ordering::Acquire)
+                        && transport.desired.get(&peer_name) == Some(&connection.target)
+                }) else {
                     continue;
-                }
+                };
                 let mut calls = pending.lock().expect("pending calls lock poisoned");
                 if calls
                     .get(id)
                     .is_some_and(|call| call.connection_generation == generation)
                 {
-                    let call = calls.remove(id).expect("pending call checked above");
-                    let _ = call.response.send(Ok(bus_msg));
+                    let (id, call) = calls.remove_entry(id).expect("pending call checked above");
+                    let verdict = if connection.delivery_identity {
+                        RemoteVerdict::take(&mut bus_msg, &text, &id)
+                            .map(|verdict| verdict.filter(|_| permitted))
+                    } else {
+                        Ok(None)
+                    };
+                    strip_identity_headers(&mut bus_msg);
+                    let _ = call.response.send(Ok(MeshReply {
+                        message: bus_msg,
+                        verdict,
+                    }));
                     continue;
                 }
             }
 
+            strip_identity_headers(&mut bus_msg);
             let _ = incoming_tx.send(MeshInbound {
                 context: context.clone(),
                 peer: peer_name.clone(),
@@ -2049,7 +2317,7 @@ mod tests {
 
     fn peer(name: &str, endpoint: SocketAddr) -> PeerConfig {
         PeerConfig {
-            tls_port: None,
+            transport: None,
             name: name.into(),
             mesh_ip: endpoint.ip(),
             noded_port: endpoint.port(),
@@ -2076,6 +2344,7 @@ mod tests {
         let (cancel, _cancel_rx) = watch::channel(false);
         Arc::new(RemoteBroker {
             context: Default::default(),
+            delivery_identity: false,
             target,
             generation: uuid::Uuid::new_v4(),
             tx,
@@ -2330,7 +2599,7 @@ mod tests {
     async fn cache_reuses_only_the_same_resolved_endpoint() {
         let mesh = test_mesh();
         let original = PeerConfig {
-            tls_port: None,
+            transport: None,
             name: "beta".into(),
             mesh_ip: "192.0.2.2".parse().unwrap(),
             noded_port: DEFAULT_NODED_PORT,
@@ -2350,14 +2619,14 @@ mod tests {
         assert!(Arc::ptr_eq(&reused, &connection));
 
         let changed_ip = PeerConfig {
-            tls_port: None,
+            transport: None,
             mesh_ip: "192.0.2.3".parse().unwrap(),
             ..original.clone()
         };
         assert!(mesh.cached_connection(&changed_ip).await.is_none());
 
         let changed_port = PeerConfig {
-            tls_port: None,
+            transport: None,
             noded_port: 4300,
             ..original.clone()
         };
@@ -2368,11 +2637,95 @@ mod tests {
         ));
     }
 
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "legacy_transport cannot change after start")]
+    fn legacy_policy_cannot_change_after_configuration() {
+        let mesh = test_mesh();
+        mesh.set_legacy_transport(config::node::LegacyTransport::Refuse);
+        mesh.set_legacy_transport(config::node::LegacyTransport::Allow);
+    }
+
+    #[tokio::test]
+    async fn transport_change_at_same_address_retires_link_and_refusal_removes_it() {
+        use mesh_trust::routing::{
+            Endpoint,
+            EndpointTransport::{Tls, WsWg},
+        };
+        let mesh = test_mesh();
+        let plain = PeerConfig {
+            name: "beta".into(),
+            mesh_ip: "192.0.2.2".parse().unwrap(),
+            noded_port: 4200,
+            transport: Some(WsWg),
+        };
+        let endpoint = |transport| Endpoint {
+            addr: plain.noded_addr(),
+            transport,
+        };
+        mesh.reconcile_selected(
+            vec![(plain.clone(), vec![endpoint(WsWg)])],
+            AuthorityRevision::default(),
+            None,
+            Default::default(),
+        )
+        .await;
+        let connection = test_connection(plain.noded_addr());
+        mesh.state
+            .write()
+            .await
+            .connections
+            .insert(plain.name.clone(), connection.clone());
+        let secure = PeerConfig {
+            transport: Some(Tls),
+            ..plain.clone()
+        };
+        let report = mesh
+            .reconcile_selected(
+                vec![(secure.clone(), vec![endpoint(Tls)])],
+                AuthorityRevision::default(),
+                None,
+                Default::default(),
+            )
+            .await;
+        assert_eq!(report.endpoint_changed, 1);
+        assert_eq!(
+            report.connections_retired[0].reason,
+            ConnectionRetireReason::EndpointChanged {
+                replacement: plain.noded_addr()
+            }
+        );
+        assert!(!connection.connected.load(Ordering::Acquire));
+        assert!(
+            mesh.ensure_connected(&plain).await.is_err(),
+            "stale plain selection is fenced"
+        );
+        let connection = test_connection(secure.noded_addr());
+        mesh.state
+            .write()
+            .await
+            .connections
+            .insert(secure.name.clone(), connection.clone());
+        let report = mesh
+            .reconcile_selected(
+                vec![],
+                AuthorityRevision::default(),
+                None,
+                Default::default(),
+            )
+            .await;
+        assert_eq!(
+            report.connections_retired[0].reason,
+            ConnectionRetireReason::Removed
+        );
+        assert!(mesh.ensure_connected(&secure).await.is_err());
+    }
+
     #[tokio::test]
     async fn disconnected_cache_entry_is_not_reused() {
         let mesh = test_mesh();
         let peer = PeerConfig {
-            tls_port: None,
+            transport: None,
             name: "beta".into(),
             mesh_ip: "192.0.2.2".parse().unwrap(),
             noded_port: DEFAULT_NODED_PORT,
@@ -2844,6 +3197,87 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unadvertised_link_strips_identity_headers_and_ignores_verdicts() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let beta = peer("beta", listener.local_addr().unwrap());
+        let (mesh, mut incoming) = test_mesh_with_peer(beta.clone());
+        let forged = |message: BusMessage| {
+            message
+                .with_header("Broker_Principal", "fixture-principal")
+                .with_header("BROKER_ACCOUNT", "fixture-account")
+                .with_header("Broker_Remote_Verdict", "fixture-verdict")
+        };
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            socket
+                .send(tungstenite::Message::Ping(Vec::new().into()))
+                .await
+                .unwrap();
+            next_bus_frame(&mut socket).await;
+            for kind in ["event", "response"] {
+                let message = forged(
+                    BusMessage::new()
+                        .with_header("type", kind)
+                        .with_header("id", "unsolicited")
+                        .with_header("command", "probe.changed"),
+                );
+                socket
+                    .send(tungstenite::Message::Text(message.to_wire().into()))
+                    .await
+                    .unwrap();
+            }
+            for _ in 0..2 {
+                let request = next_bus_frame(&mut socket).await;
+                let reply = forged(
+                    BusMessage::new()
+                        .with_header("type", "response")
+                        .with_header("id", request.get("id").unwrap())
+                        .with_header("rc", "0"),
+                );
+                socket
+                    .send(tungstenite::Message::Text(reply.to_wire().into()))
+                    .await
+                    .unwrap();
+            }
+        });
+        mesh.ensure_connected(&beta).await.unwrap();
+        for kind in ["event", "response"] {
+            let inbound = tokio::time::timeout(Duration::from_secs(2), incoming.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(inbound.message.message_type(), Some(kind));
+            assert_eq!(inbound.message.get("id"), Some("unsolicited"));
+            for name in [
+                "broker_principal",
+                "broker_account",
+                "broker_remote_verdict",
+            ] {
+                assert!(
+                    !inbound
+                        .message
+                        .headers
+                        .keys()
+                        .any(|key| key.eq_ignore_ascii_case(name))
+                );
+            }
+        }
+        let request = BusMessage::new().with_header("command", "probe.echo");
+        for count in [false, true] {
+            mesh.set_count_malformed_verdicts(count);
+            let reply = mesh
+                .call_with_verdict(beta.clone(), request.clone())
+                .await
+                .unwrap();
+            assert_eq!(reply.message.rc(), Some(0));
+            assert_eq!(reply.verdict.unwrap(), None);
+            assert_eq!(mesh.malformed_verdict_total(), 0);
+        }
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn registration_answer_stays_on_the_link() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let beta = peer("beta", listener.local_addr().unwrap());
@@ -3048,9 +3482,12 @@ mod tests {
         let old = test_connection(target);
         let replacement = test_connection(target);
         let state = RwLock::new(TransportState {
+            candidates: Default::default(),
+            transports: Default::default(),
             tls: None,
             tls_keys: Default::default(),
             frame_enforce: false,
+            advertise_delivery_identity: false,
             keys: None,
             desired: HashMap::from([("beta".into(), target)]),
             revision: AuthorityRevision::default(),

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::state::Dispatch;
 use crate::wayland::compositor::place::WindowPlacedMarker;
 use protocols::window::find;
@@ -22,7 +22,8 @@ pub fn compositor_state(dispatch: &mut Dispatch) -> &mut CompositorState {
 pub fn commit(dispatch: &mut Dispatch, surface: &WlSurface) {
     on_commit_buffer_handler::<Dispatch>(surface);
     crate::wayland::compositor::place::handle_commit(dispatch, surface);
-    dispatch.committed.push(surface.clone());
+    let reason = crate::wire::background_visibility::commit_reason(surface);
+    dispatch.committed.push((surface.clone(), reason));
 }
 
 /// World side of a commit (run by orchestration against the active Space at drain).

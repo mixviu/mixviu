@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Shared retained image-fill with original-pixel placement and crossfade.
 //! Composition/placement follow the pinned native toolkit raster contract.
 use crate::{
@@ -48,7 +48,9 @@ fn upload(image: &crate::raster_decode::Decoded, fallback: Color32) -> ColorImag
     let pixels = image
         .rgba
         .as_raw()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|p| match p[3] {
             255 => Color32::from_rgb(p[0], p[1], p[2]),
             0 => fallback,
@@ -173,13 +175,13 @@ impl Fill {
             self.current = None;
             self.previous = None;
         }
-        if let Some(slot) = &mut self.current {
-            if slot.base != colour || slot.fit != fit {
-                slot.texture
-                    .set(upload(&slot.pixels.decoded, colour), options(fit));
-                slot.base = colour;
-                slot.fit = fit;
-            }
+        if let Some(slot) = &mut self.current
+            && (slot.base != colour || slot.fit != fit)
+        {
+            slot.texture
+                .set(upload(&slot.pixels.decoded, colour), options(fit));
+            slot.base = colour;
+            slot.fit = fit;
         }
         let shows = if let Some(slot) = &self.current {
             if let Some(previous) = self.previous.as_ref().filter(|_| progress < 1.0) {

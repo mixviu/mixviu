@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Reproduce apparent missing DKIM results without publishing private mail.
 //! For the ignored test, set DKIM_GAP_FIXTURES to a directory containing three
@@ -8,37 +8,25 @@
 
 use mail_auth::{
     AuthenticatedMessage, AuthenticationResults, DkimResult, MessageAuthenticator, Parameters,
-    ResolverCache, Txt,
+    TxtRecord, dkim::DkimError,
 };
 use maild_auth::ar_trim::trim_forged_authentication_results;
-use std::{borrow::Borrow, hash::Hash, time::Instant};
 
-// Use mail-auth's TXT cache injection point to make every lookup return an
-// error locally. Resolver construction performs no network I/O.
-struct OfflineTxt;
+#[path = "../src/test_dns.rs"]
+mod test_dns;
+use test_dns::OfflineDns;
 
-impl ResolverCache<Box<str>, Txt> for OfflineTxt {
-    fn get<Q>(&self, _: &Q) -> Option<Txt>
-    where
-        Box<str>: Borrow<Q>,
-        Q: Hash + Eq + ?Sized,
-    {
-        Some(Txt::Error(mail_auth::Error::Dns(
+fn offline_dns() -> OfflineDns {
+    OfflineDns {
+        records: Default::default(),
+        fallback: Some(TxtRecord::Error(mail_auth::Error::Dns(
             mail_auth::DnsError::InvalidRecordType,
-        )))
+        ))),
     }
+}
 
-    fn remove<Q>(&self, _: &Q) -> Option<Txt>
-    where
-        Box<str>: Borrow<Q>,
-        Q: Hash + Eq + ?Sized,
-    {
-        None
-    }
-
-    fn insert(&self, _: Box<str>, _: Txt, _: Instant) {
-        panic!("offline TXT cache must satisfy every lookup");
-    }
+fn header_from<'a>(parsed: &'a AuthenticatedMessage<'_>) -> &'a str {
+    parsed.from_addresses().first().map_or("", String::as_str)
 }
 
 fn strip_leading_ar(mut raw: &[u8]) -> &[u8] {
@@ -69,9 +57,9 @@ async fn check_outer(label: &str, stored: &[u8]) {
     assert_eq!(trimmed, raw, "A-R trim must preserve input bytes");
     assert_eq!(stored_parsed.raw_body(), parsed.raw_body());
     assert_eq!(original.raw_body(), parsed.raw_body());
-    assert!(stored_parsed.dkim_headers.is_empty());
-    assert!(original.dkim_headers.is_empty());
-    assert!(parsed.dkim_headers.is_empty());
+    assert!(stored_parsed.dkim_signatures().is_empty());
+    assert!(original.dkim_signatures().is_empty());
+    assert!(parsed.dkim_signatures().is_empty());
 
     let signature = b"DKIM-Signature:";
     let nested_offset = raw
@@ -79,9 +67,10 @@ async fn check_outer(label: &str, stored: &[u8]) {
         .position(|s| s.eq_ignore_ascii_case(signature))
         .expect("fixture contains signature text");
     assert!(nested_offset >= parsed.body_offset());
+    let dns = offline_dns();
     let auth = MessageAuthenticator::new_cloudflare().unwrap();
     let outputs = auth
-        .verify_dkim(Parameters::new(&parsed).with_txt_cache(&OfflineTxt))
+        .verify_dkim(Parameters::new(&parsed).with_cache(&dns))
         .await;
     println!(
         "{label}: body_offset={} signature_offset={nested_offset} DKIM outputs={} results={:?}",
@@ -91,7 +80,7 @@ async fn check_outer(label: &str, stored: &[u8]) {
     );
     assert!(outputs.is_empty());
     let ar = AuthenticationResults::new("maild.example.org")
-        .with_dkim_results(&outputs, parsed.from())
+        .with_dkim_results(&outputs, header_from(&parsed))
         .to_string();
     assert!(!ar.contains("dkim="));
 
@@ -99,7 +88,7 @@ async fn check_outer(label: &str, stored: &[u8]) {
     // produces a result. It does not authenticate the enclosing bounce.
     let nested = AuthenticatedMessage::parse(&raw[nested_offset..]).unwrap();
     let nested_outputs = auth
-        .verify_dkim(Parameters::new(&nested).with_txt_cache(&OfflineTxt))
+        .verify_dkim(Parameters::new(&nested).with_cache(&dns))
         .await;
     println!(
         "{label}: nested DKIM outputs={} results={:?}",
@@ -110,7 +99,7 @@ async fn check_outer(label: &str, stored: &[u8]) {
             .collect::<Vec<_>>()
     );
     assert!(!nested_outputs.is_empty());
-    assert_eq!(nested_outputs.len(), nested.dkim_headers.len());
+    assert_eq!(nested_outputs.len(), nested.dkim_signatures().len());
 }
 
 #[tokio::test]
@@ -125,7 +114,7 @@ async fn attached_signature_does_not_authenticate_bounce() {
     check_outer("synthetic bounce", stored).await;
 }
 
-// mail-auth 0.11 requires d, s, b, bh and h before a signature reaches
+// mail-auth requires d, s, b, bh and h before a signature reaches
 // dkim_headers, so this fixture carries every tag with a bogus hash: the
 // folded, mixed-case header is still recognised and fails as neutral.
 #[tokio::test]
@@ -134,10 +123,11 @@ async fn malformed_folded_mixed_case_signature_still_produces_output() {
         \td=example.org; s=mail; h=from; bh=AAAA; b=AAAA\r\n\
         From: sender@example.org\r\n\r\nbody\r\n";
     let parsed = AuthenticatedMessage::parse(raw).unwrap();
-    assert_eq!(parsed.dkim_headers.len(), 1);
+    assert_eq!(parsed.dkim_signatures().len(), 1);
+    let dns = offline_dns();
     let auth = MessageAuthenticator::new_cloudflare().unwrap();
     let outputs = auth
-        .verify_dkim(Parameters::new(&parsed).with_txt_cache(&OfflineTxt))
+        .verify_dkim(Parameters::new(&parsed).with_cache(&dns))
         .await;
     assert_eq!(outputs.len(), 1);
     println!(
@@ -148,13 +138,13 @@ async fn malformed_folded_mixed_case_signature_still_produces_output() {
     assert!(matches!(outputs[0].result(), DkimResult::Neutral(_)));
     assert!(
         AuthenticationResults::new("maild.example.org")
-            .with_dkim_results(&outputs, parsed.from())
+            .with_dkim_results(&outputs, header_from(&parsed))
             .to_string()
             .contains("dkim=neutral")
     );
 }
 
-// mail-auth 0.11 turns a signature missing required tags into a
+// mail-auth turns a signature missing required tags into a
 // MissingParameters parse error and verify_dkim reports nothing for it (it
 // surfaces only Error::Dkim parse errors). Pin that upstream behaviour, then
 // check maild restores the RFC 8601 `dkim=neutral` result 0.7 produced.
@@ -163,17 +153,18 @@ async fn signature_missing_required_tags_is_reported_neutral() {
     let raw = b"DKIM-Signature: v=1; d=example.org; s=mail\r\n\
         From: sender@example.org\r\n\r\nbody\r\n";
     let parsed = AuthenticatedMessage::parse(raw).unwrap();
-    assert!(parsed.dkim_headers.is_empty());
-    assert!(parsed.has_dkim_errors);
+    assert!(parsed.dkim_signatures().is_empty());
+    assert!(parsed.has_dkim_errors());
     assert!(
         parsed
-            .errors
+            .errors()
             .iter()
             .any(|h| matches!(h.header, mail_auth::Error::MissingParameters))
     );
+    let dns = offline_dns();
     let auth = MessageAuthenticator::new_cloudflare().unwrap();
     let mut outputs = auth
-        .verify_dkim(Parameters::new(&parsed).with_txt_cache(&OfflineTxt))
+        .verify_dkim(Parameters::new(&parsed).with_cache(&dns))
         .await;
     assert!(outputs.is_empty(), "upstream behaviour changed; revisit");
 
@@ -182,7 +173,7 @@ async fn signature_missing_required_tags_is_reported_neutral() {
     assert!(matches!(outputs[0].result(), DkimResult::Neutral(_)));
     assert!(
         AuthenticationResults::new("maild.example.org")
-            .with_dkim_results(&outputs, parsed.from())
+            .with_dkim_results(&outputs, header_from(&parsed))
             .to_string()
             .contains("dkim=neutral")
     );
@@ -195,13 +186,60 @@ async fn dkim_parse_errors_are_not_reported_twice() {
     let raw = b"DKIM-Signature: v=2; d=example.org; s=mail\r\n\
         From: sender@example.org\r\n\r\nbody\r\n";
     let parsed = AuthenticatedMessage::parse(raw).unwrap();
+    let dns = offline_dns();
     let auth = MessageAuthenticator::new_cloudflare().unwrap();
     let mut outputs = auth
-        .verify_dkim(Parameters::new(&parsed).with_txt_cache(&OfflineTxt))
+        .verify_dkim(Parameters::new(&parsed).with_cache(&dns))
         .await;
     assert_eq!(outputs.len(), 1);
     maild_auth::mapping::surface_dkim_parse_errors(&parsed, &mut outputs);
     assert_eq!(outputs.len(), 1);
+    let rendered = AuthenticationResults::new("maild.example.org")
+        .with_dkim_results(&outputs, header_from(&parsed))
+        .to_string();
+    assert_eq!(rendered.matches("dkim=neutral").count(), 1);
+}
+
+#[tokio::test]
+async fn unsupported_and_malformed_signatures_each_emit_one_neutral_verdict() {
+    for (algorithm, headers, extra, error) in [
+        (
+            "rsa-sha1",
+            "from",
+            "",
+            mail_auth::Error::Dkim(DkimError::UnsupportedAlgorithm),
+        ),
+        (
+            "rsa-sha256",
+            "subject",
+            "",
+            mail_auth::Error::Dkim(DkimError::FromNotSigned),
+        ),
+        (
+            "rsa-sha256",
+            "from",
+            "; s=duplicate",
+            mail_auth::Error::Parse,
+        ),
+    ] {
+        let raw = format!(
+            "DKIM-Signature: v=1; a={algorithm}; d=example.org; s=mail; h={headers}; bh=AAAA; b=AAAA{extra}\r\n\
+             From: sender@example.org\r\nSubject: hello\r\n\r\nbody\r\n"
+        );
+        let parsed = AuthenticatedMessage::parse(raw.as_bytes()).unwrap();
+        let dns = offline_dns();
+        let auth = MessageAuthenticator::new_cloudflare().unwrap();
+        let mut outputs = auth
+            .verify_dkim(Parameters::new(&parsed).with_cache(&dns))
+            .await;
+        maild_auth::mapping::surface_dkim_parse_errors(&parsed, &mut outputs);
+        assert_eq!(outputs.len(), 1);
+        assert_eq!(outputs[0].result(), &DkimResult::Neutral(error));
+        let rendered = AuthenticationResults::new("maild.example.org")
+            .with_dkim_results(&outputs, header_from(&parsed))
+            .to_string();
+        assert_eq!(rendered.matches("dkim=neutral").count(), 1);
+    }
 }
 
 #[tokio::test]

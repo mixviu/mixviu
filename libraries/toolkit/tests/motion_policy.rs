@@ -19,6 +19,7 @@ fn production_defaults_and_explicit_motion_opt_in_still_animate() {
     let ctx = egui::Context::default();
     toolkit::install(&ctx, &toolkit::Theme::embedded());
     assert!(ctx.global_style().animation_time > 0.);
+    assert!(ctx.global_style().visuals.text_cursor.blink);
     let mut h = test_harness::with_motion(egui_kittest::Harness::builder()).build_ui(|ui| {
         assert!(ui.style().animation_time > 0.);
         ui.label("Motion enabled");
@@ -33,4 +34,5 @@ fn production_defaults_and_explicit_motion_opt_in_still_animate() {
         &toolkit::Theme::embedded().with_overlay(overlay).unwrap(),
     );
     assert_eq!(ctx.global_style().animation_time, 0.);
+    assert!(!ctx.global_style().visuals.text_cursor.blink);
 }

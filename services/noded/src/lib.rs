@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! noded — Consolidated node daemon.
 //!
@@ -16,6 +16,7 @@ use std::process::ExitCode;
 
 mod admission;
 mod authority;
+mod discovery;
 mod log_props;
 mod logger;
 mod mon_props;
@@ -137,9 +138,41 @@ async fn async_main() -> Result<()> {
         };
 
     // Load node.conf.mix, then apply CLI overrides
-    let node_cfg = config::node::require_node_config()?;
+    let config_path = config::node::NodeConfigSearch::capture()
+        .path()?
+        .ok_or_else(|| anyhow::anyhow!("node config not found"))?;
+    let mut config_file = std::fs::File::open(&config_path)?;
+    let mut config_source = String::new();
+    std::io::Read::read_to_string(&mut config_file, &mut config_source)?;
+    let node_cfg: config::node::NodeConfig = config::from_conf_mix_str(&config_source)?;
+    let raw: serde_json::Value = config::from_conf_mix_str(&config_source)?;
+    if raw
+        .get("noded")
+        .and_then(|n| n.get("name_owners"))
+        .is_some()
+    {
+        check_name_owners_config(&config_path, &config_file.metadata()?)?;
+    }
     let listen = cli_listen.unwrap_or_else(|| node_cfg.noded_listen());
     let node = cli_node.unwrap_or_else(|| node_cfg.node.clone());
+    if raw.pointer("/noded/remote/allow").is_some() {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = config_file.metadata()?;
+        anyhow::ensure!(
+            metadata.is_file() && metadata.uid() == 0 && metadata.mode() & 0o022 == 0,
+            "noded.remote.allow requires a root-owned config without group/other write access"
+        );
+    }
+    if !no_log
+        && node_cfg
+            .noded
+            .extra
+            .get("remote_policy")
+            .and_then(serde_json::Value::as_str)
+            == Some("observe")
+    {
+        logger::verify_private_history(&node)?;
+    }
     let mesh_config = cli_mesh_config.or_else(|| node_cfg.noded.mesh_config.clone());
     let history_config = if no_log {
         None
@@ -171,8 +204,15 @@ async fn async_main() -> Result<()> {
     let unix_socket = Some(node_cfg.noded.broker_unix_endpoint());
     let pending_grants_per_parent = node_cfg.noded.pending_grants_per_parent;
     let network = Some(node_cfg.noded.clone());
+    let tasks = noded::task_identity::TaskIdentities {
+        logger: history_config
+            .as_ref()
+            .map(|_| noded::task_identity::Token::new()),
+        monitor: (!no_monitor).then(noded::task_identity::Token::new),
+    };
+    let broker_tasks = tasks.clone();
     let mut noded_handle = tokio::spawn(async move {
-        noded::run(
+        noded::run_with_tasks(
             noded::RunConfig {
                 network,
                 #[cfg(test)]
@@ -188,6 +228,7 @@ async fn async_main() -> Result<()> {
                 pending_grants_per_parent,
             },
             ready_tx,
+            broker_tasks,
         )
         .await
     });
@@ -207,7 +248,9 @@ async fn async_main() -> Result<()> {
     let monitor_handle = if !no_monitor {
         let mon_url = noded_url.clone();
         Some(tokio::spawn(async move {
-            if let Err(e) = monitor::run(&mon_url).await {
+            if let Err(e) =
+                monitor::run(&mon_url, tasks.monitor.expect("enabled monitor token")).await
+            {
                 tracing::error!("Monitor module failed: {e}");
             }
         }))
@@ -219,7 +262,15 @@ async fn async_main() -> Result<()> {
     let logger_handle = if let Some(history_config) = history_config {
         let log_url = noded_url.clone();
         Some(tokio::spawn(async move {
-            if let Err(e) = logger::run(&log_url, node, history_config, logger_shutdown).await {
+            if let Err(e) = logger::run(
+                &log_url,
+                node,
+                history_config,
+                logger_shutdown,
+                tasks.logger.expect("enabled logger token"),
+            )
+            .await
+            {
                 tracing::error!("Logger module failed: {e}");
             }
         }))
@@ -259,6 +310,19 @@ async fn async_main() -> Result<()> {
     Ok(())
 }
 
+fn check_name_owners_config(path: &std::path::Path, metadata: &std::fs::Metadata) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let own_uid = unsafe { libc::geteuid() };
+    anyhow::ensure!(
+        metadata.is_file()
+            && (metadata.uid() == 0 || metadata.uid() == own_uid)
+            && metadata.mode() & 0o022 == 0,
+        "noded.name_owners: {} must be owned by root or noded and not group/other writable",
+        path.display()
+    );
+    Ok(())
+}
+
 async fn stop_logger(mut handle: tokio::task::JoinHandle<()>) {
     if tokio::time::timeout(std::time::Duration::from_secs(2), &mut handle)
         .await
@@ -275,5 +339,38 @@ async fn shutdown_signal() {
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {},
         _ = terminate.recv() => {},
+    }
+}
+
+#[cfg(test)]
+mod name_owner_config_tests {
+    #[test]
+    fn refuses_group_and_other_writable_config() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!(
+            "noded-name-owners-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        for (mode, accepted) in [
+            (0o600, true),
+            (0o644, true),
+            (0o620, false),
+            (0o602, false),
+            (0o666, false),
+        ] {
+            file.set_permissions(std::fs::Permissions::from_mode(mode))
+                .unwrap();
+            assert_eq!(
+                super::check_name_owners_config(&path, &file.metadata().unwrap()).is_ok(),
+                accepted
+            );
+        }
+        std::fs::remove_file(path).unwrap();
     }
 }

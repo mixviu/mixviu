@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Native-session fixtures: real Axum listeners, routing and response ownership.
 use super::*;
@@ -1090,6 +1090,8 @@ async fn assert_preclaim_refused<S: AsyncRead + AsyncWrite + Unpin>(
         "c1-234567aaaaaaaaaaaaaaaa",
         "t00-aaaaaaaaaaaaaaaaaaaaaa",
         "czzzzzzz-aaaaaaaaaaaaaaaaaaaaaa",
+        "svc-1",
+        "svc-overflow",
     ] {
         send(
             caller,

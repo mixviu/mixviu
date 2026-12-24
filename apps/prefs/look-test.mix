@@ -1,6 +1,8 @@
+-- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $m=require("look.mix")
 fn observed($l,$values,$revision)
+  $l.catalog=viu_settings("describe").keys
   return $m.observe($l,{incarnation:"inc",revision:$revision,values:$values})
 end
 $binding={instance:"example",profile:"default"}

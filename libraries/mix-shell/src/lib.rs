@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The mix shell. The `mix` engine (`engines/mix`) runs [`main`] with the shell
 //! profile; the `mixd` engine runs it with the service profile.
 
@@ -35,7 +35,6 @@ mod exec;
 mod job_control;
 mod jobs;
 mod lint;
-mod manual;
 mod meta;
 mod native_session;
 mod node_config;
@@ -49,6 +48,8 @@ mod script_meta;
 pub mod script_worker;
 #[cfg(feature = "serve")]
 mod serve_runtime;
+#[cfg(feature = "serve")]
+pub use serve_runtime::MixServeRuntime;
 mod session_execute;
 mod session_state;
 mod session_status;
@@ -65,6 +66,7 @@ use std::path::Path;
 use std::process;
 
 use mix::evaluator::Evaluator;
+use mix::manual;
 use mix::stats::{ExecutionMode, StatsContext, UsageStats};
 use mix::value::Value;
 
@@ -229,14 +231,40 @@ const KNOWN_MIX_FLAGS: &[&str] = &[
     "-V",
 ];
 
-fn warn_trailing_flag_args(script_args: &[String]) {
-    for a in script_args {
-        if KNOWN_MIX_FLAGS.contains(&a.as_str()) {
-            eprintln!(
-                "mix: warning: '{a}' after the source is a script argument, not a flag — \
-                 mix flags go BEFORE the script/-c source"
-            );
-        }
+fn trailing_flag_args(
+    script_args: &[String],
+    version_flag_script: bool,
+) -> impl Iterator<Item = &str> {
+    script_args.iter().map(String::as_str).filter(move |a| {
+        KNOWN_MIX_FLAGS.contains(a) && !(version_flag_script && matches!(*a, "--version" | "-V"))
+    })
+}
+
+/// The warning for each mix flag in `script_args`. `--help` and `-h` draw none
+/// when the script handles them, and another text when it seems not to.
+fn trailing_flag_warnings(script_args: &[String], source: &str) -> Vec<String> {
+    let opted_out = mix::parse_script_header(source).version_flag_script;
+    trailing_flag_args(script_args, opted_out)
+        .filter_map(|a| {
+            if !matches!(a, "--help" | "-h") {
+                return Some(format!(
+                    "'{a}' after the source is a script argument, not a flag — \
+                     mix flags go BEFORE the script/-c source"
+                ));
+            }
+            (!mix::script_answers_help(source, a)).then(|| {
+                format!(
+                    "'{a}' goes to the script, which does not seem to handle it \
+                     and runs as normal; for mix's help, run `mix --help`"
+                )
+            })
+        })
+        .collect()
+}
+
+fn warn_trailing_flag_args(script_args: &[String], source: &str) {
+    for warning in trailing_flag_warnings(script_args, source) {
+        eprintln!("mix: warning: {warning}");
     }
 }
 
@@ -423,7 +451,7 @@ pub(crate) fn build_runtime() -> tokio::runtime::Runtime {
 /// killed evaluation as a successful nil.
 ///
 /// Inlined here so mix has no dependency on the cos-side
-/// `mixos-lib-daemon` crate; behaviour-parity with that crate's
+/// `mix-lib-daemon` crate; behaviour-parity with that crate's
 /// `shutdown_signal()`.
 async fn shutdown_signal() -> i32 {
     #[cfg(unix)]
@@ -694,7 +722,7 @@ fn print_help() {
 /// tests independent of their executable. An explicit override fails closed.
 fn resolve_term(
     override_bin: Option<std::ffi::OsString>,
-    mixos: Option<std::ffi::OsString>,
+    mix: Option<std::ffi::OsString>,
     installed_bin: impl FnOnce() -> std::path::PathBuf,
     mut lookup: impl FnMut(&Path) -> Option<std::path::PathBuf>,
 ) -> Result<std::path::PathBuf, String> {
@@ -706,7 +734,7 @@ fn resolve_term(
     // The Term frontend is searched in the development, installed
     // and PATH tiers. An explicit MIX_TERM_EXE still overrides them.
     for name in TERM_FRONTENDS {
-        if let Some(root) = &mixos
+        if let Some(root) = &mix
             && let Some(path) = lookup(&Path::new(root).join("bin").join(name))
         {
             return Ok(path);
@@ -872,14 +900,19 @@ fn run_stats_subcommand(sub_args: &[String]) -> i32 {
 /// results, which is the correct behaviour: there IS no session.
 /// `mix agent ...`: run agentd's CLI script with this same binary and
 /// return its exit code.
-pub(crate) fn run_agent_cli(args: &[String]) -> i32 {
+fn run_agent_cli(args: &[String]) -> i32 {
     run_component_cli("agent", "agentd", "agent_cli.mix", args)
 }
 
 /// `mix peers ...`: run peersd's CLI script with this same binary and
 /// return its exit code.
-pub(crate) fn run_peers_cli(args: &[String]) -> i32 {
+fn run_peers_cli(args: &[String]) -> i32 {
     run_component_cli("peers", "peersd", "peers_cli.mix", args)
+}
+
+/// `mix remote ...`: noded's command line, likewise.
+fn run_remote_cli(args: &[String]) -> i32 {
+    run_component_cli("remote", "noded", "remote_cli.mix", args)
 }
 
 /// The signer belongs to the containing shell engine, not this library.
@@ -889,24 +922,52 @@ pub(crate) fn run_mesh_cli(args: &[String]) -> i32 {
         eprintln!("mix mesh: the signer requires the mix shell engine; invoke mix mesh");
         return 2;
     }
+    run_this_mix("mesh", args)
+}
+
+/// Run `mix NAME ARGS` with this same binary and return its exit code.
+fn run_this_mix(name: &str, args: &[String]) -> i32 {
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(error) => {
-            eprintln!("mix mesh: cannot find this mix binary: {error}");
+            eprintln!("mix {name}: cannot find this mix binary: {error}");
             return 1;
         }
     };
     match std::process::Command::new(exe)
-        .arg("mesh")
+        .arg(name)
         .args(args)
         .status()
     {
         Ok(status) => status.code().unwrap_or(1),
         Err(error) => {
-            eprintln!("mix mesh: {error}");
+            eprintln!("mix {name}: {error}");
             1
         }
     }
+}
+
+/// Subcommands with their own exit code, so `meta::dispatch` cannot serve
+/// them. The command line and the prompt each dispatch these themselves.
+pub(crate) const RESERVED_COMMANDS: &[&str] = &[
+    "stats", "lint", "edit", "agent", "peers", "remote", "mesh", "try", "install",
+];
+
+/// What the prompt runs for a reserved subcommand. `stats` is not here: it
+/// needs the live collector. `mesh`, `try` and `install` belong to the command
+/// line, so they run in a child.
+pub(crate) fn reserved_cli(name: &str) -> Option<fn(&[String]) -> i32> {
+    Some(match name {
+        "lint" => |args| lint::run_lint(args, VERSION),
+        "edit" => edit::run_edit,
+        "agent" => run_agent_cli,
+        "peers" => run_peers_cli,
+        "remote" => run_remote_cli,
+        "mesh" => run_mesh_cli,
+        "try" => |args| run_this_mix("try", args),
+        "install" => |args| run_this_mix("install", args),
+        _ => return None,
+    })
 }
 
 /// Run `<prefix>/lib/<component>/<script>` with this same binary, passing
@@ -1063,12 +1124,16 @@ const META_CLI_COMMANDS: &[&str] = &[
     "watch",
 ];
 
+#[cfg(feature = "quickstart")]
+mod quickstart;
+
 fn run_source(
     source: &str,
     filename: Option<&str>,
     script_args: &[String],
     no_prelude: bool,
     provenance: Option<mix::ScriptProvenance>,
+    globals: &[(&str, Value)],
 ) -> i32 {
     // `args()` reads this. It must be told, not left to guess from the
     // process argv — a flag before the script name shifts that by one.
@@ -1146,6 +1211,9 @@ fn run_source(
         }
         for (i, arg) in script_args.iter().enumerate() {
             eval.set_global(&(i + 1).to_string(), Value::String(arg.clone()));
+        }
+        for (name, value) in globals {
+            eval.set_global(name, value.clone());
         }
 
         // Race script execution against Ctrl-C directly.
@@ -1436,7 +1504,7 @@ fn run_command_line(
                 }
                 // A LONE command is parsed+expanded once (running any `$(...)`
                 // exactly once) so the in-process builtins below can intercept
-                // it: `exit`/`cd` and the REPL-launching bare `mix`. (REPL-only
+                // it: `exit`/`cd`/`exec` and the REPL-launching bare `mix`. (REPL-only
                 // builtins jobs/fg/bg/pushd/popd/history/unalias have no meaning
                 // under `-c` and spawn-and-fail — acceptable.)
                 if items.len() == 1 {
@@ -1451,6 +1519,14 @@ fn run_command_line(
                         && let Some(mut stats) = eval.stats_mut()
                     {
                         stats.track_command(&seg.program);
+                    }
+                    if let Some(code) = exec::builtin_exec(&pipeline, &eval, || {
+                        if result_fd.is_some() {
+                            return Err("exec would bypass --result-fd; run the target with run_argv instead");
+                        }
+                        Ok(())
+                    }) {
+                        return code;
                     }
                     if pipeline.segments.len() == 1 {
                         let seg = &pipeline.segments[0];
@@ -1492,12 +1568,7 @@ fn run_command_line(
                             0
                         }
                         Err(e) => {
-                            let prog = pipeline
-                                .segments
-                                .first()
-                                .map(|s| s.program.as_str())
-                                .unwrap_or("command");
-                            eprintln!("mix: {}: {}", prog, e);
+                            eprintln!("mix: {}", exec::launch_error(&pipeline, &e));
                             127
                         }
                     };
@@ -1541,7 +1612,10 @@ fn run_command_line(
 /// uses the bare `<d>` token (SPEC-10 / SPEC 18 §3.1); `mix-` is the
 /// system-user prefix only.
 fn strip_mix_prefix(s: &str) -> String {
-    s.strip_prefix("mix-").unwrap_or(s).to_string()
+    s.strip_prefix("mix-")
+        .or_else(|| s.strip_prefix("mixos-"))
+        .unwrap_or(s)
+        .to_string()
 }
 
 /// Derive the Bus service name for `mix --serve`.
@@ -1623,7 +1697,7 @@ enum ServeOutcome {
 }
 
 /// Initialize serve-mode logging via the shared `logging` core
-/// (the bus logging crate every mixos daemon now uses): native
+/// (the bus logging crate every mix daemon now uses): native
 /// **journald** with correct PRIORITY + structured fields, and an
 /// automatic **stderr fallback** when no journal socket is present
 /// (dev / non-systemd). `RUST_LOG`-overridable. Replaces the old
@@ -1639,7 +1713,7 @@ enum ServeOutcome {
 ///
 /// Returns the `LogHandle`, which the caller MUST hold for the serve
 /// lifetime — it owns the subscriber guards and the live-reload handle;
-/// dropping it flushes. (Mix has no `mixos-lib-props-store`, so the
+/// dropping it flushes. (Mix has no `mix-lib-props-store`, so the
 /// live SPEC-12 `<svc>.log` swap that webd/maild get is not wired here;
 /// `RUST_LOG` + restart is the control surface until a Mix-native Bus
 /// command drives the reload handle via props-core.)
@@ -1654,9 +1728,9 @@ fn init_serve_tracing() -> logging::LogHandle {
     //     whichever binary runs the shell;
     //   * `mix` has `[lib] name = "mix"` → the WS6
     //     §3.4 panic marker + pump lines log under `mix::…`;
-    //   * `mixos-lib-client` has `[lib] name = "::bus::native_client"` → the
+    //   * `mix-lib-client` has `[lib] name = "::bus::native_client"` → the
     //     §3.3 `supervised_reconnect` replay marker;
-    //   * `mixos-lib-bus` has `[lib] name = "::bus"`.
+    //   * `mix-lib-bus` has `[lib] name = "::bus"`.
     // Verified end-to-end against the WS8 acceptance harness — do not
     // "tidy" these back to package names. `RUST_LOG` overrides it.
     //
@@ -1780,7 +1854,7 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
     // pump body therefore MUST execute inside a `LocalSet`; otherwise
     // the first async-handler arrival panics at the spawn site.
     let local = tokio::task::LocalSet::new();
-    rt.block_on(local.run_until(async {
+    let exit_code = rt.block_on(local.run_until(async {
         let stmts = {
             let mut lexer = mix::lexer::Lexer::new(&source);
             let tokens = match lexer.tokenize() {
@@ -1832,11 +1906,20 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
         // The initial connect can stall for the whole registration budget.
         // A SIGINT/SIGTERM during it answers at once: nothing is registered
         // yet and there is no evaluator to drain, so exit 128+signal.
-        let connect = ::bus::native_client::SupervisedClient::connect_supervised_with_provenance(
-            service_name,
-            &noded_url,
-            Some(provenance),
-        );
+        let mut options = ::bus::native_client::SupervisedClient::connect_options(service_name, &noded_url)
+            .with_provenance(provenance);
+        if source.lines().any(|line| line.trim() == "-- bus-metadata: 2") {
+            let (mut unix, _) = match node_config::NativeEnvironment::capture().resolve() {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    serve_stderr(service_name, "cannot resolve verified broker", &error);
+                    return 1;
+                }
+            };
+            unix.require_native_session = true;
+            options = options.verified_unix(unix);
+        }
+        let connect = options.connect();
         let supervised = match until_shutdown(connect).await {
             Err(signal) => {
                 tracing::info!(
@@ -1886,6 +1969,7 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
         mix::interrupt::init(interrupt_flag.clone());
         async fn build_serve_eval(
             bus_handler: &std::rc::Rc<bus::MixServeHandler>,
+            supervised: &std::sync::Arc<::bus::native_client::SupervisedClient>,
             identity: &std::rc::Rc<serve_runtime::ReloadIdentity>,
             service_name: &str,
             script_path: &str,
@@ -1905,7 +1989,7 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
                     service_name,
                     script_path,
                     identity.clone(),
-                ),
+                ).with_bus(supervised.clone()),
             ));
             repl::register_ai_extensions(&mut eval);
             if !no_prelude {
@@ -1939,6 +2023,7 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
         // teardown.
         let mut eval = match until_shutdown(build_serve_eval(
             &bus_handler,
+            &supervised,
             &identity,
             service_name,
             script_path,
@@ -2082,6 +2167,7 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
                 signal = &mut shutdown => break ServeOutcome::StartupSignal(signal),
                 new_eval = build_serve_eval(
                     &bus_handler,
+                    &supervised,
                     &identity,
                     service_name,
                     script_path,
@@ -2217,6 +2303,11 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
                 }
             }
         };
+
+        // Long-poll HTTP is cancellable process work, not a reason to spend
+        // the reply-drain grace waiting for a remote server. Leave the
+        // evaluator interruption flag alone so handler cleanup/replies work.
+        eval.cancel_http_for_shutdown();
 
         // Fence ordinary outbound work and reconnect publication, then remove
         // the registration while retaining the delivery-generation transport.
@@ -2357,7 +2448,14 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
             stats_io::flush_batch(stats);
         }
         exit_code
-    }))
+    }));
+    drop(local);
+    // ureq workers own Rust records only and cannot be aborted mid-syscall.
+    // Their evaluator waits are cancelled above; joining the blocking pool
+    // here would keep a cleanly stopped citizen alive until HTTP timeout.
+    // run_serve returns directly to process exit, which closes their sockets.
+    rt.shutdown_background();
+    exit_code
 }
 
 fn check_syntax(source: &str, filename: &str) -> i32 {
@@ -2471,8 +2569,7 @@ pub fn main() -> process::ExitCode {
         let reserved = |s: &str| {
             // `mesh` is dispatched by the containing mix engine before this
             // parser; it must never be interpreted as a script-version query.
-            matches!(s, "stats" | "lint" | "edit" | "agent" | "peers" | "mesh")
-                || META_CLI_COMMANDS.contains(&s)
+            RESERVED_COMMANDS.contains(&s) || META_CLI_COMMANDS.contains(&s)
         };
         match script_meta::script_version_request(&args, &reserved) {
             script_meta::Answer::Print(line) => {
@@ -2666,7 +2763,7 @@ fn real_main() -> i32 {
                 }
                 let code = &args[i];
                 let script_args: Vec<String> = args[i + 1..].to_vec();
-                warn_trailing_flag_args(&script_args);
+                warn_trailing_flag_args(&script_args, code);
                 if let Some(exit) = exec_lint_gate(code, no_lint, agent_mode) {
                     return exit;
                 }
@@ -2830,7 +2927,7 @@ fn real_main() -> i32 {
                     return 1;
                 };
                 let script_args: Vec<String> = args[i + 1..].to_vec();
-                warn_trailing_flag_args(&script_args);
+                warn_trailing_flag_args(&script_args, &source);
                 if let Some(exit) = exec_lint_gate(&source, no_lint, agent_mode) {
                     return exit;
                 }
@@ -2840,6 +2937,7 @@ fn real_main() -> i32 {
                     &script_args,
                     no_prelude,
                     Some(provenance),
+                    &[],
                 );
             }
             arg if arg.starts_with('-') => {
@@ -2854,6 +2952,17 @@ fn real_main() -> i32 {
                 // Any remaining args are forwarded as the subcommand.
                 let sub_args: Vec<String> = args[i + 1..].to_vec();
                 return run_stats_subcommand(&sub_args);
+            }
+            entry @ ("try" | "install") => {
+                #[cfg(feature = "quickstart")]
+                return quickstart::run(entry, &args[i + 1..], no_prelude);
+                #[cfg(not(feature = "quickstart"))]
+                {
+                    eprintln!(
+                        "mix {entry} is available in mixit; run mix share/quickstart/{entry}-mixviu.mix from the source tree."
+                    );
+                    return 1;
+                }
             }
             "lint" => {
                 // `mix lint` owns its exit code (0/1/2 — the CI
@@ -2879,6 +2988,9 @@ fn real_main() -> i32 {
                 // `peers` is shadowed; run it as ./peers.
                 let sub_args: Vec<String> = args[i + 1..].to_vec();
                 return run_peers_cli(&sub_args);
+            }
+            "remote" => {
+                return run_remote_cli(&args[i + 1..]);
             }
             "edit" => {
                 // `mix edit` owns its exit code (0 edited / 1 absent /
@@ -2912,13 +3024,14 @@ fn real_main() -> i32 {
                     return code;
                 }
                 let script_args: Vec<String> = args[i + 1..].to_vec();
-                warn_trailing_flag_args(&script_args);
+                warn_trailing_flag_args(&script_args, &source);
                 return run_source(
                     &source,
                     Some(filename),
                     &script_args,
                     no_prelude,
                     Some(provenance),
+                    &[],
                 );
             }
         }
@@ -2926,6 +3039,82 @@ fn real_main() -> i32 {
 
     // If we get here with no script, start REPL
     repl::run_repl()
+}
+
+#[cfg(test)]
+mod reserved_command_tests {
+    use super::{RESERVED_COMMANDS, reserved_cli};
+
+    /// `edit`, then `remote`, `lint`, `try` and `install`, each worked on the
+    /// command line and not at the prompt. That the prompt uses this table is
+    /// tested in `engines/mix/tests/edit_repl.rs`.
+    #[test]
+    fn every_reserved_command_has_something_for_the_prompt_to_run() {
+        // The prompt gives `stats` its own arm.
+        for name in RESERVED_COMMANDS.iter().filter(|name| **name != "stats") {
+            assert!(reserved_cli(name).is_some(), "mix {name} at the prompt");
+        }
+    }
+}
+
+#[cfg(test)]
+mod trailing_flag_tests {
+    use super::{KNOWN_MIX_FLAGS, trailing_flag_args, trailing_flag_warnings};
+
+    #[test]
+    fn a_script_with_help_of_its_own_draws_no_help_warning() {
+        let warnings = |source: &str, args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            trailing_flag_warnings(&args, source)
+        };
+        let spec = r#"$g = getopt(args(), {help: {short: "h"}})"#;
+        assert!(warnings(spec, &["--help", "-h"]).is_empty());
+        // Any other mix flag still draws its warning there.
+        let strict = warnings(spec, &["--help", "--strict-arity"]);
+        assert_eq!(strict.len(), 1, "{strict:?}");
+        assert!(strict[0].starts_with("'--strict-arity' after the source is a script argument"));
+        // The flag in a usage text only.
+        for flag in ["--help", "-h"] {
+            let none = warnings(r#"print("usage: tool [--help | -h]")"#, &[flag]);
+            assert_eq!(none.len(), 1, "{none:?}");
+            assert!(none[0].starts_with(&format!("'{flag}' goes to the script")));
+            assert!(none[0].contains("does not seem to handle it"), "{none:?}");
+            assert!(none[0].contains("`mix --help`"), "{none:?}");
+        }
+        // Each flag by itself: this script knows no `-h`.
+        let long = "$g = getopt(args(), {help: {}})";
+        assert!(warnings(long, &["--help"]).is_empty());
+        assert_eq!(warnings(long, &["-h"]).len(), 1);
+    }
+
+    #[test]
+    fn script_version_flag_opt_out_only_suppresses_version_flags() {
+        let args: Vec<String> = KNOWN_MIX_FLAGS.iter().map(|a| (*a).to_owned()).collect();
+        let warnings: Vec<&str> = trailing_flag_args(&args, true).collect();
+        let expected: Vec<&str> = KNOWN_MIX_FLAGS
+            .iter()
+            .copied()
+            .filter(|a| !matches!(*a, "--version" | "-V"))
+            .collect();
+        assert_eq!(warnings, expected);
+        assert!(warnings.contains(&"--no-lint"));
+    }
+
+    #[test]
+    fn without_opt_out_all_known_flags_warn() {
+        let args: Vec<String> = KNOWN_MIX_FLAGS.iter().map(|a| (*a).to_owned()).collect();
+        assert_eq!(
+            trailing_flag_args(&args, false).collect::<Vec<_>>(),
+            KNOWN_MIX_FLAGS
+        );
+    }
+
+    #[test]
+    fn ordinary_script_arguments_do_not_warn() {
+        let args = vec!["value".to_owned(), "--version=1.2.3".to_owned()];
+        assert_eq!(trailing_flag_args(&args, false).count(), 0);
+        assert_eq!(trailing_flag_args(&args, true).count(), 0);
+    }
 }
 
 #[cfg(test)]
@@ -2937,8 +3126,8 @@ mod gui_tests {
     fn require_executable_image_rejects_non_elf_non_shebang() {
         use std::io::Write;
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("mix-gui-image-{}", std::process::id()));
-        let _ = fs::create_dir_all(&dir);
+        let temp = tempfile::TempDir::new().expect("create temporary test directory");
+        let dir = temp.path();
         let write_exec = |name: &str, bytes: &[u8]| {
             let p = dir.join(name);
             let mut f = fs::File::create(&p).unwrap();
@@ -2959,7 +3148,6 @@ mod gui_tests {
         assert!(require_executable_image(&bare).is_err());
         // A missing path is not launchable.
         assert!(require_executable_image(&dir.join("nope")).is_err());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// The PATH tier's candidates must reach `which` as BARE names.
@@ -3095,6 +3283,16 @@ mod serve_name_tests {
         // Only the FIRST `mix-` is stripped (single strip_prefix).
         assert_eq!(strip_mix_prefix("mix-mix-x"), "mix-x");
         assert_eq!(strip_mix_prefix("mix-"), "");
+        assert_eq!(strip_mix_prefix("mixos-statecache"), "statecache");
+        assert_eq!(strip_mix_prefix("mixos-mixos-x"), "mixos-x");
+        assert_eq!(
+            derive_serve_name(Some("mixos-foo"), "/x/statecache.mix").unwrap(),
+            "foo"
+        );
+        assert_eq!(
+            derive_serve_name(None, "/opt/mix/mixos-statecache.mix").unwrap(),
+            "statecache"
+        );
     }
 
     #[test]

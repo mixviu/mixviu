@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The props-tree projection: `Loop` → `CompSnapshot`.
 //!
 //! The comp registry says which surfaces exist, their
@@ -41,6 +41,7 @@ use dispatcher::wire::trait_::wire_trait::WireTrait;
 use surfaces::{SurfaceId, SurfaceRecord, SurfaceRole};
 use protocols::window::ident;
 use world::state::Loop;
+use world::window::interface::record::window::LoopWindow;
 use smithay::backend::renderer::utils::with_renderer_surface_state;
 use smithay::desktop::{PopupKind, PopupManager, Window, layer_map_for_output};
 use smithay::output::Output;
@@ -252,6 +253,7 @@ pub fn project(lp: &Loop, identity: Identity, scopes: &ReadScopes) -> CompSnapsh
             },
         },
         info: InfoSnapshot {
+            wayland_server_pid: std::process::id(),
             service,
             version,
             backend,
@@ -477,6 +479,9 @@ struct Placement {
     menu_button: bool,
     action_count: usize,
     fullscreen: bool,
+    wayland_surface_id: u32,
+    content_clipped: bool,
+    fullscreen_pending: bool,
     maximized: bool,
     foreign_id: Option<String>,
     layer: Option<LayerSnapshot>,
@@ -512,11 +517,8 @@ impl Placements {
                 let Some(location) = space.state.element_location(window) else {
                     continue;
                 };
-                let output = space
-                    .state
-                    .outputs_for_element(window)
-                    .first()
-                    .and_then(key_of);
+                let output = world::comp::geometry::window_output(&space.state, window)
+                    .and_then(|output| key_of(&output));
                 placements.place_window(lp, handle, window, location, output);
             }
         }
@@ -544,6 +546,9 @@ impl Placements {
                     } else {
                         "default"
                     },
+                    visibility: (stratum == Layer::Background)
+                        .then(|| dispatcher::wire::background_visibility::get(layer.wl_surface()))
+                        .flatten(),
                 };
                 placements.by_handle.insert(
                     handle,
@@ -588,14 +593,25 @@ impl Placements {
         location: Point<i32, Logical>,
         output: Option<String>,
     ) {
-        let geometry = window.geometry();
+        let mut geometry = window.geometry();
+        // Fullscreen is the applied compositor slot, even while the client
+        // has not yet acknowledged its configure or replaced its buffer.
+        if window.is_fullscreen()
+            && let Some(size) = world::camera::transform::translate::slot::expected_size(window)
+        {
+            geometry.loc = (0, 0).into();
+            geometry.size = size;
+        }
         // The buffer origin: the element location is the window geometry's.
         let origin = location - geometry.loc;
         let root = ident::surface(window);
-        let size = root
-            .as_ref()
-            .and_then(surface_size)
-            .unwrap_or_else(|| window.bbox().size);
+        let size = if window.is_fullscreen() {
+            geometry.size
+        } else {
+            root.as_ref()
+                .and_then(surface_size)
+                .unwrap_or_else(|| window.bbox().size)
+        };
         let decoration = match window.toplevel() {
             Some(toplevel) => Some(
                 match toplevel
@@ -637,7 +653,10 @@ impl Placements {
                 menu_button: decor::window::menu_side(window).is_some(),
                 action_count: decor::render::layout_of(window)
                     .map_or(0, |layout| layout.action_buttons.len()),
-                fullscreen: ident::states(window).fullscreen,
+                fullscreen: window.is_fullscreen(),
+                wayland_surface_id: root.as_ref().map_or(0, |s| s.id().protocol_id()),
+                content_clipped: decor::window::clips_content(window, window.is_fullscreen()),
+                fullscreen_pending: world::window::interface::draw::fullscreen::pending(window),
                 maximized: SurfaceHandle::of_window(window)
                     .and_then(|handle| lp.inner.comp.registry.id_for_handle(&handle))
                     .is_some_and(|id| lp.inner.comp.placement(id).maximized()),
@@ -745,6 +764,8 @@ fn project_surface(
         width: placement.size.0,
         height: placement.size.1,
         band: placement.band.unwrap_or_else(|| record.band().name()),
+        keep_above: record.keep_above(),
+        all_workspaces: record.all_workspaces(),
         // The stacking keys: `sequence` is the window's draw-order key,
         // allocated monotonically at insert and at every raise (the engine's
         // DrawOrder); surfaces outside the draw
@@ -775,6 +796,9 @@ fn project_surface(
         foreign_id: window_row.then_some(placement.foreign_id).flatten(),
         generation: record.generation(),
         window: WindowExtras {
+            wayland_surface_id: placement.wayland_surface_id,
+            content_clipped: placement.content_clipped,
+            fullscreen_pending: placement.fullscreen_pending,
             window_x,
             window_y,
             window_width,
@@ -884,6 +908,8 @@ fn project_scene_surface(lp: &Loop, row: &world::comp::scenes::SceneRow) -> Surf
         width: input.width,
         height: input.height,
         band: input.stratum,
+        keep_above: false,
+        all_workspaces: false,
         sequence: 0,
         tree_index: 0,
         parent: None,
@@ -904,6 +930,7 @@ fn project_scene_surface(lp: &Loop, row: &world::comp::scenes::SceneRow) -> Surf
             interactivity: input.interactivity,
             exclusive_zone: input.exclusive_zone,
             binding: "explicit",
+            visibility: None,
         }),
         foreign_id: None,
         generation: row.generation,

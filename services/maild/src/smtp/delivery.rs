@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Outbound delivery worker — polls queue, delivers via SMTP with STARTTLS, handles retries.
 
+use std::io::Read;
 use std::sync::Arc;
 
 use anyhow::Result;
 use hickory_resolver::{Resolver, TokioResolver};
 
-use mail_auth::common::crypto::RsaKey;
-use mail_auth::common::headers::HeaderWriter;
+use mail_auth::crypto::{RsaKey, Sha256};
 use mail_auth::dkim::DkimSigner;
+use mail_auth::headers::HeaderWriter;
+use rustls_pki_types::{PrivateKeyDer, pem::PemObject};
+use zeroize::Zeroizing;
 
 use ::props::RecordKey;
 use ::props::store::StoreError;
@@ -1099,7 +1102,12 @@ where
 {
     use tokio::io::AsyncWriteExt;
 
-    let utf8 = super::envelope::needs_smtputf8(from, recipients, data);
+    let utf8 = super::envelope::needs_smtputf8(from, recipients, data).map_err(|_| {
+        PermanentFailure(format!(
+            "552 5.3.4 {}",
+            crate::attachments::MIME_PARSER_LIMIT
+        ))
+    })?;
     let eight_bit = super::envelope::eight_bit_body(data);
     if utf8 && !super::envelope::has_extension(ehlo, "SMTPUTF8") {
         return Err(PermanentFailure(format!(
@@ -1313,7 +1321,7 @@ async fn dkim_sign(cfg: &super::SmtpConfig, data: &[u8]) -> Option<Vec<u8>> {
 
 /// Legacy single-key signer keyed by `dkim_selector` +
 /// `dkim_private_key`, with `d=` pinned to the daemon hostname.
-/// Stays synchronous — it does one `std::fs::read_to_string` per call
+/// Stays synchronous — it reads the PEM file once per call
 /// plus an in-memory mail-auth invocation; wrapping in async buys
 /// nothing. Returns `None` when no key is configured (the entire
 /// pre-`[[dkim.domain]]` no-DKIM deployment shape) or when key
@@ -1322,16 +1330,18 @@ fn legacy_dkim_sign(cfg: &super::SmtpConfig, data: &[u8]) -> Option<Vec<u8>> {
     let selector = cfg.dkim_selector.as_deref()?;
     let key_path = cfg.dkim_private_key.as_deref()?;
 
-    let key_pem = match std::fs::read_to_string(key_path) {
-        Ok(k) => k,
-        Err(e) => {
-            tracing::error!(error = %e, path = key_path, "Failed to read DKIM private key");
-            return None;
-        }
-    };
+    let mut key_pem = Zeroizing::new(String::new());
+    if let Err(e) =
+        std::fs::File::open(key_path).and_then(|mut file| file.read_to_string(&mut key_pem))
+    {
+        tracing::error!(error = %e, path = key_path, "Failed to read DKIM private key");
+        return None;
+    }
 
-    #[allow(deprecated)]
-    let pk = match RsaKey::from_pkcs8_pem(&key_pem).or_else(|_| RsaKey::from_rsa_pem(&key_pem)) {
+    let pk = match PrivateKeyDer::from_pem_slice(key_pem.as_bytes())
+        .map_err(|e| e.to_string())
+        .and_then(|der| RsaKey::<Sha256>::from_key_der(der).map_err(|e| e.to_string()))
+    {
         Ok(k) => k,
         Err(e) => {
             tracing::error!(error = %e, "Failed to parse DKIM RSA key");
@@ -1344,6 +1354,8 @@ fn legacy_dkim_sign(cfg: &super::SmtpConfig, data: &[u8]) -> Option<Vec<u8>> {
         .selector(selector)
         .headers(["From", "To", "Subject", "Date", "Message-ID"]);
 
+    // mail-auth 0.17.3 src/dkim/sign.rs:185 calls src/crypto/rust_crypto.rs:110.
+    // RSA 0.10.0 src/private_key.rs:586 uses the OS RNG for blinding with getrandom.
     match signer.sign(data) {
         Ok(signature) => {
             let header = signature.to_header();
@@ -1358,6 +1370,10 @@ fn legacy_dkim_sign(cfg: &super::SmtpConfig, data: &[u8]) -> Option<Vec<u8>> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../crates/maild-auth/src/test_dns.rs"]
+pub(super) mod test_dns;
 
 #[cfg(test)]
 mod dkim_dispatch_tests {
@@ -1417,7 +1433,7 @@ byAbwh4+HiZ5JISoRZpiZqy67aJNVoXmdtb/E9mi7ozzytpxMNql\n\
             domain: Domain::new(domain),
             selector: selector.into(),
             algorithm: DkimAlgorithm::RsaSha256,
-            private_key_pem: RSA_TEST_PEM.as_bytes().to_vec(),
+            private_key_pem: Zeroizing::new(RSA_TEST_PEM.as_bytes().to_vec()),
             canonicalization: (Canon::Relaxed, Canon::Relaxed),
             headers_to_sign: vec![
                 HeaderSpec::Oversign("From".into()),
@@ -1486,16 +1502,48 @@ byAbwh4+HiZ5JISoRZpiZqy67aJNVoXmdtb/E9mi7ozzytpxMNql\n\
 
     #[tokio::test]
     async fn dkim_sign_legacy_path_unchanged_when_no_signer_rows() {
+        use super::test_dns::OfflineDns;
+        use mail_auth::{
+            AuthenticatedMessage, DkimResult, MessageAuthenticator, Parameters, TxtRecord,
+            dkim::DomainKey, dns::TxtRecordParser,
+        };
+
         let dir = tempfile::tempdir().expect("tempdir");
-        let kp = write_test_key(dir.path());
-        let cfg = legacy_only_cfg("mail.example.org", kp, "k1");
+        let key_path = dir.path().join("dkim.pem");
+        let cfg = legacy_only_cfg(
+            "mail.example.org",
+            key_path.to_string_lossy().into_owned(),
+            "k1",
+        );
         let msg = sample_message("alice@example.org");
 
-        let signed = dkim_sign(&cfg, &msg).await.expect("legacy signs");
-        assert_eq!(dkim_tag(&signed, "d"), Some("mail.example.org"));
-        assert_eq!(dkim_tag(&signed, "s"), Some("k1"));
-        // Sanity: ends with the original body.
-        assert!(signed.ends_with(b"hello world\r\n"));
+        let txt = include_str!("../../crates/maild-auth/tests/fixtures/ring-rsa-dkim.txt");
+        let dns = OfflineDns {
+            records: [(
+                "k1._domainkey.mail.example.org.".into(),
+                TxtRecord::DomainKey(Arc::new(
+                    DomainKey::parse(txt.trim_end().as_bytes()).unwrap(),
+                )),
+            )]
+            .into(),
+            fallback: None,
+        };
+        let auth = MessageAuthenticator::new_cloudflare().unwrap();
+        let pkcs8_pem =
+            include_str!("../../crates/maild-auth/tests/fixtures/ring-rsa-test-pkcs8.pem.txt");
+        for pem in [RSA_TEST_PEM, pkcs8_pem] {
+            std::fs::write(&key_path, pem).unwrap();
+            let signed = dkim_sign(&cfg, &msg).await.expect("legacy signs");
+            assert_eq!(dkim_tag(&signed, "d"), Some("mail.example.org"));
+            assert_eq!(dkim_tag(&signed, "s"), Some("k1"));
+            assert!(signed.ends_with(&msg));
+            let parsed = AuthenticatedMessage::parse(&signed).unwrap();
+            let output = auth
+                .verify_dkim(Parameters::new(&parsed).with_cache(&dns))
+                .await;
+            assert_eq!(output.len(), 1);
+            assert_eq!(output[0].result(), &DkimResult::Pass);
+        }
     }
 
     // ---------- Bucket B — new signer happy path ----------

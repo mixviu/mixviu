@@ -1,0 +1,16 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- One node definition and model for the volume panel and Preferences.
+$m=require("models.mix")
+$nodes=require("volume-nodes.mix")
+fn model($snapshot,$ui=nil)
+  return $m.volume($snapshot,$ui)
+end
+fn scene_source()
+  return "---\nscene: 1\nname: volume\ncitizen: scene-volume\nwindow: {\"chrome\":false,\"edge\":\"right\",\"kind\":\"edge\",\"title\":\"Volume\",\"w\":400}\nmodel: "..json_encode(model(nil)).."\n---\n```mix\n"..json_encode($nodes).."\n```\n"
+end
+fn height($v)
+  return 100+if $v.has_note then 30 else 0 end+if $v.has_out then 160 else 0 end+if $v.has_outputs then len($v.outputs)*40+10 else 0 end+if $v.has_in then 160 else 0 end+if $v.has_inputs then len($v.inputs)*40+10 else 0 end+if $v.has_streams then len($v.streams)*48+30 else 0 end+if $v.stream.shown then 160 else 0 end
+end
+fn commands()
+  return ["vol_out_set","vol_in_set","vol_stream_set","vol_out_down","vol_out_up","vol_in_down","vol_in_up","vol_stream_down","vol_stream_up","vol_out_mute","vol_in_mute","vol_stream_mute","vol_output_pick","vol_input_pick","vol_stream_pick"]
+end

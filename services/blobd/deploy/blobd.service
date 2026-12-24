@@ -26,6 +26,8 @@ WorkingDirectory=@{var}/blobd
 ExecStart=@{prefix}/bin/blobd -c @{etc}/blobd/config.conf.mix
 Restart=on-failure
 RestartSec=30s
+# Bus and byte lane each drain for five seconds, then rollback and close.
+TimeoutStopSec=15s
 Environment=RUST_LOG=blobd=info
 Environment=HOME=@{var}/blobd
 Environment=MIX_NODE_CONFIG=@{etc}/node.conf.mix

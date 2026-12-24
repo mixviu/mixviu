@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Exercise the real reader and writer over a WebSocket, without a broker.
 #![cfg(feature = "native")]
 
@@ -25,12 +25,19 @@ async fn exercise(manifest: Option<Vec<CommandDescriptor>>) {
     let mut server = server.await.unwrap();
     let mut incoming = client.incoming_async().await.unwrap();
 
-    for id in [Some("help-1"), None] {
+    for (kind, id) in [
+        (Some("request"), Some("help-1")),
+        (Some("request"), None),
+        (None, None),
+        (Some("event"), Some("legacy-event")),
+    ] {
         let mut request = BusMessage::new()
             .with_header("command", "HELP")
-            .with_header("type", "request")
             .with_header("from", "caller")
             .with_header("to", "anonymous");
+        if let Some(kind) = kind {
+            request.set("type", kind);
+        }
         if let Some(id) = id {
             request = request.with_header("id", id);
         }
@@ -38,13 +45,17 @@ async fn exercise(manifest: Option<Vec<CommandDescriptor>>) {
             .send(Message::Text(request.to_wire().into()))
             .await
             .unwrap();
-        if manifest.is_none() {
+        let correlated_request = kind == Some("request") && id.is_some();
+        if manifest.is_none() || !correlated_request {
             let command = incoming.recv().await.unwrap();
             assert_eq!(command.command, "HELP");
             client
                 .respond(&command, 0, "application HELP")
                 .await
                 .unwrap();
+        }
+        if !correlated_request {
+            continue;
         }
         let wire = server.next().await.unwrap().unwrap().into_text().unwrap();
         let reply = bus::parse(&wire).unwrap();
@@ -78,7 +89,7 @@ async fn exercise(manifest: Option<Vec<CommandDescriptor>>) {
         timeout(Duration::from_millis(20), server.next())
             .await
             .is_err(),
-        "no duplicate replies"
+        "one reply for the correlated request only"
     );
     client.close().await;
 }

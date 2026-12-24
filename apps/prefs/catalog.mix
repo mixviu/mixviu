@@ -1,0 +1,27 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Resolve describe metadata once for both controls and default reads.
+fn definition($s,$key)
+  $catalog=$s.catalog ?? []
+  $meta=filter($catalog,fn($k)=$k.path==$key)[0]
+  if $meta==nil then
+    $parts=split($key,".")
+    for $entry in $s.catalog_all ?? $catalog
+      $pattern=split($entry.path,".");$captures=[];$matches=len($pattern)==len($parts)
+      if not $matches then continue end
+      for $i=0 to len($parts)-1
+        if starts_with($pattern[$i],"<") and ends_with($pattern[$i],">") then push($captures,$parts[$i])
+        elif $pattern[$i]!=$parts[$i] then $matches=false;break end
+      end
+      if $matches then
+        $meta=$entry
+        if contains(keys($meta.default_by ?? {}),$captures[0]) then $meta.default=$meta.default_by[$captures[0]] end
+        $meta.path=$key
+        break
+      end
+    end
+  end
+  $meta=$meta ?? {}
+  -- App-domain leaves describe their defaults and names in their own schema.
+  if $meta.default==nil and contains(keys($meta.domain ?? {}),"default") then $meta.default=$meta.domain.default end
+  return $meta
+end

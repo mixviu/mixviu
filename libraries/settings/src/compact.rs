@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Snapshot schema 2: the wire form with each distinct design projection
 //! sent once.
 //!
@@ -37,6 +37,11 @@ pub const MAX_OVERHEAD_BYTES: usize = 8 * 1024;
 #[serde(deny_unknown_fields)]
 pub struct CompactSnapshot {
     pub schema: u32,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::model::is_legacy_interpretation"
+    )]
+    pub interpretation_revision: u32,
     pub binding: Binding,
     pub incarnation: String,
     pub revision: Revision,
@@ -54,6 +59,10 @@ pub struct CompactSnapshot {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CompactEffective {
+    #[serde(default, skip_serializing_if = "crate::model::no_tint")]
+    pub ink_tint: f64,
+    #[serde(default, skip_serializing_if = "crate::model::no_tint")]
+    pub border_tint: f64,
     pub scheme: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<String>,
@@ -141,6 +150,8 @@ pub fn encode(snapshot: &Snapshot) -> Result<CompactSnapshot, serde_json::Error>
         effective.insert(
             context.clone(),
             CompactEffective {
+                ink_tint: e.ink_tint,
+                border_tint: e.border_tint,
                 scheme: e.scheme.clone(),
                 style: e.style.clone(),
                 mode: e.mode.clone(),
@@ -169,6 +180,7 @@ pub fn encode(snapshot: &Snapshot) -> Result<CompactSnapshot, serde_json::Error>
     }
     Ok(CompactSnapshot {
         schema: COMPACT_SCHEMA,
+        interpretation_revision: snapshot.interpretation_revision,
         binding: snapshot.binding.clone(),
         incarnation: snapshot.incarnation.clone(),
         revision: snapshot.revision,
@@ -196,6 +208,8 @@ impl CompactSnapshot {
             effective.insert(
                 context,
                 Effective {
+                    ink_tint: e.ink_tint,
+                    border_tint: e.border_tint,
                     scheme: e.scheme,
                     style: e.style,
                     mode: e.mode,
@@ -227,6 +241,7 @@ impl CompactSnapshot {
         }
         Ok(Snapshot {
             schema: crate::SCHEMA,
+            interpretation_revision: self.interpretation_revision,
             binding: self.binding,
             incarnation: self.incarnation,
             revision: self.revision,
@@ -263,6 +278,11 @@ pub const VALUES_SCHEMA: u32 = 3;
 #[serde(deny_unknown_fields)]
 pub struct ValuesSnapshot {
     pub schema: u32,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::model::is_legacy_interpretation"
+    )]
+    pub interpretation_revision: u32,
     pub binding: Binding,
     pub incarnation: String,
     pub revision: Revision,
@@ -282,6 +302,7 @@ pub fn encode_values(
     let compact = encode(snapshot)?;
     Ok(ValuesSnapshot {
         schema: VALUES_SCHEMA,
+        interpretation_revision: compact.interpretation_revision,
         binding: compact.binding,
         incarnation: compact.incarnation,
         revision: compact.revision,
@@ -304,6 +325,7 @@ impl ValuesSnapshot {
         let desktop = crate::migrate::reverse(&self.values).desktop;
         let mut snapshot = CompactSnapshot {
             schema: COMPACT_SCHEMA,
+            interpretation_revision: self.interpretation_revision,
             binding: self.binding,
             incarnation: self.incarnation,
             revision: self.revision,
@@ -328,6 +350,7 @@ mod tests {
         let effective = crate::v1::resolve(&desktop).unwrap();
         Snapshot {
             schema: crate::SCHEMA,
+            interpretation_revision: design::INTERPRETATION_REVISION,
             binding: Binding {
                 instance: "example".into(),
                 profile: "default".into(),
@@ -373,11 +396,9 @@ mod tests {
     #[test]
     fn with_no_design_shared_the_overhead_stays_bounded() {
         let mut desktop = Desktop::default();
-        let schemes = [
-            "ocean", "crimson", "stone", "forest", "sunset", "mono", "pro", "studio", "classic",
-            "breeze", "adwaita",
-        ];
-        for i in 0..16 {
+        let schemes = ["ocean", "crimson", "stone", "forest", "sunset", "mono"];
+        // Eleven distinct app contexts plus the desktop's Mono dark context.
+        for i in 0..11 {
             desktop.apps.insert(
                 format!("app{i:02}"),
                 crate::AppOverride {
@@ -391,7 +412,7 @@ mod tests {
         let compact = encode(&full).unwrap();
         let full_len = serde_json::to_vec(&full).unwrap().len();
         let compact_len = serde_json::to_vec(&compact).unwrap().len();
-        assert!(compact.designs.len() >= 17, "{}", compact.designs.len());
+        assert_eq!(compact.designs.len(), 12);
         assert!(
             compact_len <= full_len + MAX_OVERHEAD_BYTES,
             "{compact_len} vs {full_len}"

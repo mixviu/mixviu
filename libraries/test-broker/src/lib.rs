@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Tests-only embedding of the real noded, with no broker source refactor.
 //! Keep module paths pointed at production sources: no simulated session RPCs.
 //! Fixture clients omit environment/system candidates when their socket is absent.
@@ -19,6 +19,8 @@ pub mod session_fd;
 mod admission;
 #[path = "../../../services/noded/src/authority.rs"]
 mod authority;
+#[path = "../../../services/noded/src/discovery.rs"]
+mod discovery;
 #[path = "../../../services/noded/src/native_ingress.rs"]
 mod native_ingress;
 #[path = "../../../services/noded/src/noded.rs"]

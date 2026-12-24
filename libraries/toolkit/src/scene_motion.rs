@@ -1,6 +1,7 @@
 //! Scene painter adapter. Retained frames contain paint only, never widgets,
 //! routes or model state, so departing nodes cannot consume input.
 use egui::{Context, LayerId, Rect, Ui, epaint::ClippedShape, layers::ShapeIdx};
+pub use motion::scene::MENU_PRESET;
 use motion::scene::{Entrance, Transition};
 use motion::{Preset, Property};
 use serde_json::Value;
@@ -52,7 +53,15 @@ pub struct Capture {
     outer: egui::emath::TSTransform,
     offset: [f64; 2],
 }
+
+type ExitObserver<'a> = &'a mut dyn FnMut(&str, Rect, f64);
+
 impl SceneMotion {
+    /// Current entrance opacity, including inherited fades.
+    pub fn opacity(&self, key: &str) -> f64 {
+        self.nodes.get(key).map_or(1.0, |node| node.opacity)
+    }
+
     /// A laid-out node outside its paint viewport is still present. Do not
     /// turn scrolling into an exit, or retain a stale visible image for it.
     pub fn keep_unpainted(&mut self, key: &str) {
@@ -347,12 +356,17 @@ impl SceneMotion {
         }
     }
     pub fn end(&mut self, ui: &Ui) {
+        self.end_with_exits(ui, None);
+    }
+
+    /// Observe the boxes of retained exits as they are replayed this pass.
+    pub fn end_with_exits(&mut self, ui: &Ui, mut observe: Option<ExitObserver<'_>>) {
         if self.reduced {
             self.nodes.clear();
             return;
         }
         let now = self.now;
-        self.nodes.retain(|_, n| {
+        self.nodes.retain(|key, n| {
             if n.seen {
                 return true;
             }
@@ -369,6 +383,15 @@ impl SceneMotion {
                 return false;
             }
             let values = p.sample(now);
+            if let Some(observe) = observe.as_deref_mut() {
+                let rect = preset_transform(n.paint_rect, &values).mul_rect(n.paint_rect);
+                let visible = n.shapes.iter().fold(Rect::NOTHING, |bounds, shape| {
+                    bounds.union(rect.intersect(shape.clip_rect).intersect(ui.clip_rect()))
+                });
+                if visible.is_positive() {
+                    observe(key, visible, n.opacity * values.get(Property::Opacity));
+                }
+            }
             for shape in &n.shapes {
                 let mut shape = shape.clone();
                 transform(&mut shape, n.paint_rect, &values);
@@ -584,16 +607,20 @@ pub fn highlight(
         });
     }
 }
-fn transform(shape: &mut ClippedShape, rect: Rect, values: &motion::Values) {
+fn preset_transform(rect: Rect, values: &motion::Values) -> egui::emath::TSTransform {
     let scale = values.get(Property::Scale) as f32;
     let offset = egui::vec2(
         values.get(Property::Tx) as f32,
         values.get(Property::Ty) as f32,
     );
-    shape.shape.transform(egui::emath::TSTransform {
+    egui::emath::TSTransform {
         scaling: scale,
         translation: rect.center().to_vec2() * (1.0 - scale) + offset,
-    });
+    }
+}
+
+fn transform(shape: &mut ClippedShape, rect: Rect, values: &motion::Values) {
+    shape.shape.transform(preset_transform(rect, values));
     let opacity = values.get(Property::Opacity).clamp(0.0, 1.0) as f32;
     if opacity != 1.0 {
         egui::epaint::shape_transform::adjust_colors(&mut shape.shape, move |c| {
@@ -671,6 +698,22 @@ pub fn paint_effect(
 #[path = "scene_blur.rs"]
 mod scene_blur;
 
+/// Modulate the node's opacity using the renderer's clock. Steady and
+/// reduced-motion nodes request no animation frames.
+pub fn pulse_opacity(ctx: &Context, hz: Option<&Value>, enabled: bool) -> f64 {
+    let Some(hz) = hz.and_then(Value::as_f64).filter(|hz| *hz > 0.0) else {
+        return 1.0;
+    };
+    if !enabled || ctx.global_style().animation_time == 0.0 {
+        return 1.0;
+    }
+    let phase = ctx.input(|i| i.time) * hz.min(motion::scene::MAX_PULSE_HZ);
+    ctx.request_repaint_after(std::time::Duration::from_millis(
+        motion::scene::PULSE_FRAME_MS,
+    ));
+    0.7 + 0.3 * (std::f64::consts::TAU * phase).cos()
+}
+
 /// Shared deterministic state transition for built-in widgets. Retargets from
 /// the value sampled at this frame; settled widgets request no repaint.
 pub fn scalar(ctx: &Context, id: egui::Id, target: f64, ms: f64, enabled: bool) -> f32 {
@@ -733,6 +776,9 @@ pub fn install(ctx: &Context) {
     ctx.on_begin_pass(
         "scene surface motion policy",
         std::sync::Arc::new(|ui| {
+            let menus = egui::Id::unique(("menu-motion-surfaces", ui.ctx().viewport_id()));
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(menus, std::collections::HashSet::<LayerId>::new()));
             let key = egui::Id::unique(("motion-disabled-surfaces", ui.ctx().viewport_id()));
             ui.ctx()
                 .data_mut(|d| d.insert_temp(key, std::collections::HashSet::<LayerId>::new()));
@@ -778,12 +824,21 @@ pub fn install(ctx: &Context) {
                 let disabled = ctx
                     .data(|d| d.get_temp::<std::collections::HashSet<LayerId>>(disabled_key))
                     .is_some_and(|ids| ids.contains(&layer));
+                let menus = egui::Id::unique(("menu-motion-surfaces", viewport));
+                let menu = ctx
+                    .data(|d| d.get_temp::<std::collections::HashSet<LayerId>>(menus))
+                    .is_some_and(|ids| ids.contains(&layer));
+                let entrance = serde_json::json!(if menu {
+                    motion::scene::MENU_PRESET
+                } else {
+                    "fade"
+                });
                 let mut capture = state.capture(
                     ui,
                     &format!("{layer:?}"),
                     None,
-                    Some(&serde_json::json!("fade")),
-                    Some(&serde_json::json!("fade")),
+                    Some(&entrance),
+                    Some(&entrance),
                     !disabled,
                 );
                 if let Some(c) = capture.as_mut() {
@@ -797,6 +852,18 @@ pub fn install(ctx: &Context) {
             state.end(ui);
         }),
     );
+}
+
+/// Identify a native or data-authored menu Area to the shared surface policy.
+pub fn menu_surface(ui: &Ui) {
+    let key = egui::Id::unique(("menu-motion-surfaces", ui.ctx().viewport_id()));
+    ui.ctx().data_mut(|d| {
+        let mut ids = d
+            .get_temp::<std::collections::HashSet<LayerId>>(key)
+            .unwrap_or_default();
+        ids.insert(ui.layer_id());
+        d.insert_temp(key, ids);
+    });
 }
 
 pub struct SurfacePolicy {
@@ -879,6 +946,134 @@ mod tests {
         let ctx = Context::default();
         ctx.global_style_mut(|style| style.animation_time = 0.2);
         ctx
+    }
+
+    #[test]
+    fn pulse_uses_render_time_and_leaves_steady_nodes_asleep() {
+        let ctx = motion_context();
+        let hz = json!(2);
+        let off = json!(0);
+        for (time, expected) in [(0.0, 1.0), (0.25, 0.4), (0.5, 1.0)] {
+            ctx.run_ui(raw(time), |ui| {
+                let opacity = pulse_opacity(ui.ctx(), Some(&hz), true);
+                assert!((opacity - expected).abs() < 1e-9);
+                assert!(ui.ctx().has_requested_repaint());
+            })
+            .drop_without_applying_deltas();
+        }
+        for (frequency, enabled, reduced) in [
+            (None, true, false),
+            (Some(&off), true, false),
+            (Some(&hz), false, false),
+            (Some(&hz), true, true),
+        ] {
+            let ctx = motion_context();
+            if reduced {
+                ctx.global_style_mut(|s| s.animation_time = 0.0);
+            }
+            for time in [0.0, 0.05, 0.1, 0.15, 0.2] {
+                ctx.run_ui(raw(time), |_| {}).drop_without_applying_deltas();
+            }
+            ctx.run_ui(raw(0.25), |ui| {
+                assert_eq!(pulse_opacity(ui.ctx(), frequency, enabled), 1.0);
+            })
+            .drop_without_applying_deltas();
+            assert!(!ctx.has_requested_repaint());
+        }
+    }
+
+    #[test]
+    fn menu_surface_timing_probe() {
+        for reduced in [false, true] {
+            let ctx = motion_context();
+            install(&ctx);
+            if reduced {
+                ctx.global_style_mut(|s| s.animation_time = 0.);
+            }
+            // Open a menu in an established host, as the app-menu probe does.
+            ctx.run_ui(raw(-1. / 60.), |_| {})
+                .drop_without_applying_deltas();
+            let mut first_visible = None;
+            let mut opaque = None;
+            for frame in 0..=65 {
+                let t = f64::from(frame) / 60.;
+                let output = ctx.run_ui(raw(t), |ui| {
+                    crate::menu::anchored(
+                        ui,
+                        egui::Id::unique("timing-menu"),
+                        Rect::from_min_size(egui::pos2(20., 20.), egui::vec2(30., 20.)),
+                        &mut true,
+                        crate::menu::Menu {
+                            title: "Timing".into(),
+                            entries: vec![crate::menu::Entry::Row(crate::menu::Row::command(
+                                "timing",
+                                "Timing item",
+                                None,
+                                true,
+                            ))],
+                        },
+                        &[],
+                    );
+                });
+                let key = egui::Id::unique(("scene-surfaces", ctx.viewport_id()));
+                let shared = ctx
+                    .data(|d| d.get_temp::<std::sync::Arc<std::sync::Mutex<SceneMotion>>>(key))
+                    .unwrap();
+                let state = shared.lock().unwrap();
+                let opacity = if reduced {
+                    // Reduced motion deliberately creates no animation node.
+                    // Require real menu paint instead of assuming opacity.
+                    fn painted(shape: &egui::Shape) -> bool {
+                        match shape {
+                            egui::Shape::Vec(shapes) => shapes.iter().any(painted),
+                            egui::Shape::Text(text) => text.galley.text() == "Timing item",
+                            _ => false,
+                        }
+                    }
+                    assert!(
+                        output.shapes.iter().any(|s| painted(&s.shape)),
+                        "reduced menu paints in frame {frame}"
+                    );
+                    1.
+                } else {
+                    state
+                        .nodes
+                        .values()
+                        .next()
+                        .unwrap_or_else(|| panic!("menu node missing: frame={frame}"))
+                        .opacity
+                };
+                output.drop_without_applying_deltas();
+                if opacity > 0. {
+                    first_visible.get_or_insert(t);
+                }
+                if opacity >= 1. {
+                    opaque.get_or_insert(t);
+                }
+            }
+            assert_eq!(
+                first_visible,
+                Some(0.),
+                "menu must paint in its opening frame"
+            );
+            assert!(
+                opaque.unwrap() <= 5. / 60.,
+                "menu must finish within 80 ms, sampled at 60 Hz"
+            );
+            for t in [1.2, 1.281] {
+                ctx.run_ui(raw(t), |_| {}).drop_without_applying_deltas();
+                let key = egui::Id::unique(("scene-surfaces", ctx.viewport_id()));
+                let shared = ctx
+                    .data(|d| d.get_temp::<std::sync::Arc<std::sync::Mutex<SceneMotion>>>(key))
+                    .unwrap();
+                if reduced || t > 1.28 {
+                    assert!(
+                        shared.lock().unwrap().nodes.is_empty(),
+                        "menu exit finishes in 80 ms; reduced motion instant"
+                    );
+                }
+            }
+        }
     }
     #[test]
     fn a_child_without_retained_exit_shapes_does_not_claim_parent_paint() {

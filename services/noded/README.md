@@ -1,5 +1,61 @@
 # noded
 
+`noded.legacy_transport` accepts `"allow"` (the default) or `"refuse"`.
+It is fixed until restart and independent of admission and frame policy.
+With `refuse`, a non-TLS TCP listener on a non-loopback address prevents
+startup, including the legacy single listen bind.
+
+Outbound transport comes from accepted signed inventory endpoints. A node
+with a configured, successfully prepared TLS listener prefers the peer's
+`tls` endpoints in signed order and requires its current signed `bus-tls`
+credential. TLS failures retry TLS only; they never fall back to plain
+WebSockets. Otherwise `allow` permits signed `ws-wg` endpoints. Only an
+absent endpoints field permits an implicit `mesh_ip:noded_port` legacy
+endpoint; an explicit empty list permits none. Unverified startup uses the
+roster address under the same legacy setting. The obsolete roster
+`tls_port` key is ignored.
+
+`noded.discovery_domain` is optional and has no default. For example,
+`discovery_domain: "mesh.example.org"` enables bounded DNS-SD lookups of
+`_mixbus._tcp.mesh.example.org`: PTR instances, SRV locations, TXT metadata,
+then address records. Only TLS locations matching a signed TLS endpoint
+may be selected. TXT keys are diagnostic evidence only, never identity or
+admission authority. Unknown locations are dropped and counted in the
+reconciliation diagnostic. Missing configuration performs no lookup; DNS
+failure preserves inventory endpoints. Discovery and selection run at boot
+and on accepted inventory reloads. A changed address or transport retires
+the old link; losing the last usable endpoint removes it.
+
+The DNS-SD TXT contract is `txtvers=1`, `proto=wss`, `path=/ws`,
+`epoch=<inventory epoch>` and `key=<public key>`. `proto` names the dial
+scheme; `txtvers=1`, `proto=wss` and `path=/ws` are required, with other values
+dropped in one summary per discovery pass. The TXT epoch and key are informational only. Admission and key
+pinning always use the accepted signed inventory.
+
+Discovery never changes signed candidate order or membership; it only marks
+matching endpoint sources as `dns`. Source returns to `inventory` when no
+match remains. Each SRV target contributes at most 16 A/AAAA addresses and
+each instance at most 1024 bytes of TXT data. Excess data is dropped and
+summarised. Resolver errors skip the affected instance; a pass timeout keeps
+the inventory candidates. Empty or invalid discovery domains fail startup;
+one trailing dot is stripped.
+
+`noded.peers` adds `selected_endpoint` to each peer, with `address`,
+`transport` and `source` (`inventory` or `dns`). `noded.info` exposes the
+same entries under `meta.peers`.
+
+## Broker naming reservations
+
+Ordinary registrations cannot claim `noded`, `noded-*`, `log`,
+`log-observe-*`, `anon-*`, `bridge-*` or `mon` (rc 10, `reserved_name`).
+BROKER-017's session-name shape rule also applies. Only tokened in-process
+logger/monitor tasks may claim their names; only an admitted peer may claim
+its own `bridge-<peer>`. Disabled tasks leave their names unavailable.
+See [BUS-HISTORY.md](BUS-HISTORY.md) for identity origins and token handling.
+
+A service, instance, peer or `bus-svc` name is infrastructure. Never derive
+one from an account, customer, mailbox or domain.
+
 ## TLS broker links
 
 An absent `noded.listen` preserves the legacy listener. An explicit list is
@@ -63,10 +119,10 @@ names, even to the same value, refuses startup. `noded.peers` emits `mesh_addr`
 for self and each peer, with `wg_ip` retained as a one-release JSON alias;
 `noded.info` also preserves that alias.
 
-A mesh peer's optional `tls_port` selects `wss://` with a mandatory member pin.
-It is temporary until PR 4 adds inventory endpoints and DNS-SD. A failed TLS
-dial never falls back to the peer's legacy `noded_port`. A node with configured
-TLS peers also needs its own TLS credential, even without a TLS listener.
+TLS dials use selected signed endpoints with a mandatory member pin. Local
+TLS capability comes from a configured TLS listener and successful credential
+preparation. A failed TLS dial retries TLS endpoints only and never falls
+back to a legacy endpoint.
 
 Both D2 proof directions run inside TLS and bind to its RFC 9266 exporter.
 TLS admission always requires both credentials, including when legacy admission
@@ -89,7 +145,7 @@ diagnostic data, not authenticated inventory authority; epoch skew stays at debu
 
 The native ABP broker: service discovery, routing, subscriptions and authenticated local session grants.
 
-Documentation: <https://mixos.dev/noded/> — source the component manual (not included in this source tree).
+Documentation: <https://mixviu.ai/noded/> — source the component manual (not included in this source tree).
 
 ## Inter-node frame policy rollout
 
@@ -210,3 +266,163 @@ uninstalled.
 The fixture needs Linux subordinate UID/GID mappings and native `unshare`,
 `chroot`, `mount`, `ip`, `readelf`, `ldconfig` and `pidwait` facilities; unsupported
 namespace policy is a fixture environment failure, not a noded regression.
+## Fixed registration owners
+
+The startup node config may bind fixed legacy names to operating-system accounts:
+
+```mix
+noded: {
+  name_owners: {maild: "maild", webd: "webd"}
+}
+```
+
+Only a local Unix peer with the owner's kernel UID, or root, may register a
+listed name. Other transports are always refused with `reserved_name`.
+Missing accounts prevent startup. An absent or empty table preserves existing
+registration behaviour. Names use the normal service-name grammar; accounts
+use letters, digits, underscores and hyphens, starting with a letter or underscore.
+This table grants no command authority and does not change native-session leases.
+
+When the field is present, noded refuses a config owned by anyone except root
+or its effective UID, or writable by group or others (including a writable
+POSIX ACL mask). Protect the config's parent directories from replacement too.
+Refusals carry only configured name, kernel UID/PID and transport in Bus history
+and a warning in the journal, including with `--no-log`.
+## Remote delivery policy
+
+Set `noded.remote_policy` in `node.conf.mix`. An absent setting selects
+`off` and retains the existing wire and history format. `observe` records
+the receiving broker's proposed decisions and requires a private Bus history
+file unless started with `--no-log`. `enforce` requires admission and frame
+policy to be in `enforce`. If `noded.ping` omits `meta.remote_policy`, the
+mode is `off`.
+
+A recipient can publish names or descriptors through `noded.commands.set`.
+Descriptors accept `kind: "query" | "private" | "intent"` and an optional
+`selector: "id"` for `execute`. Bare and undeclared commands are intents.
+Directed remote events use the same policy as intents. A topic publish already
+permitted by the gate still uses the receiving broker's subscription records
+for delivery.
+
+The local operator can discover allow actions with `noded.actions` and call
+them with `noded.execute`. The installed `mix remote` command uses this
+contract and exposes `actions`, `list`, `show ID`, `grant JSON` and
+`revoke ID`. A grant names `node`, `account`, `service` and exact
+`commands`. Both runtime and standing allows require one named account.
+The wildcard `account: "*"` is refused. Optional fields are `agent`
+(`deny`, `allow` or `require`),
+`ids`, `transport`, `seconds` and `note`. Runtime grants default to eight
+hours and can last at most 30 days. When the caller has a single live inbound
+transport, the broker uses it for an omitted transport. Specify `tls` or
+`ws-d2` when the link is offline or has multiple transports.
+
+Standing allows use the `noded.remote.allow` array in the root-owned config.
+They require one named account, the default agent scope and an operator note.
+`noded.remote.never_free` adds exact commands to the broker's floor.
+`noded.remote.peers` maps node names to `query` or `none`.
+
+Use `noded.remote.trusted` for standing operator access from an exact node
+and resolved account. Trusted entries are set in the receiving broker's
+startup config and apply to non-query calls, including directed events,
+when no named allow matches.
+
+```mix
+noded: {
+  remote: {
+    trusted: [
+      {node: "alpha", account: "operator", agent: "allow", sensitive: true,
+       transport: "ws-d2", note: "Example operator access"}
+    ]
+  }
+}
+```
+
+The broker accepts up to 32 entries, one per node and account pair.
+`agent` defaults to `deny` (unclassified callers only). Use `allow` for
+either marker or `require` for registered agents only. `sensitive` defaults
+to false. `transport` is `tls` or `ws-d2`. When omitted, the broker
+requires a single configured transport for the node. `note` is optional
+and can be up to 512 bytes.
+
+The peer policy, work budgets and broker command floor still apply. A
+trusted recipient must advertise Bus principal v2 through
+`principal_versions` at registration or in `noded.commands.set`. In enforce
+mode, an otherwise matching call to a v1 recipient receives a migration
+hint. A trusted match records a `trusted` decision in operator history in
+both observe and enforce modes. Local operators can see the entries in
+`noded.remote.status` and counts by decision in
+`noded.info` under `meta.remote_decision_totals`.
+
+Run the production canary as `mix --serve /opt/mix/lib/noded/bus_probe.mix
+--name probe` against the node's verified Unix broker. Its queries describe
+the delivered caller and local counters. Its intent increments a counter,
+and its topic and directed notification paths exercise event delivery.
+
+Run `mix tools/bus_preflip.mix` on the node as root or the broker user over
+the local Unix socket before switching from observe to enforce. To select
+the target broker from the shared inventory, run
+`mix tools/bus_preflip.mix NODES.json example-desk`. Pre-flip reads the
+account list on the target and the citizen list over each grant origin's
+local broker. Include the grant origins in the inventory. When running on
+the target directly, a legacy JSON map of origin names to SSH destinations
+can still be supplied for origins with working Unix socket discovery.
+
+Pre-flip emits JSON and exits 1 for blocking citizens or grants, peer
+links without an advertised flag, non-zero identity counters, invalid
+account names or unreachable grant origins. Every configured peer in
+`noded.remote.status.links` must have an advertised link. Investigate
+any increment in `unadvertised_origin_assertion_total` or
+`invalid_origin_assertion_total` before flipping.
+
+Each inventory record has a node `name` and a broker `kind` of `system`
+or `desk-session`. Set `socket` to the absolute Unix socket path on that
+node. A desk session can instead use `session_env`, the absolute path to
+its systemd session environment file. The tools load that file with
+`systemd-run --user` under the desk user's login, which needs access to
+the active user manager. Set `host` to the operator's SSH destination.
+Omit `host` only for a broker on the machine running the tool.
+
+```json
+[
+  {"name":"example-system","host":"system.example","kind":"system","socket":"/run/example/system/bus.sock"},
+  {"name":"example-desk","host":"operator@desk.example","kind":"desk-session","session_env":"/etc/example/session/5.env"}
+]
+```
+
+`mix remote readiness NODES.json` reads each local Unix socket as root or
+the broker user. It reports the broker
+build, remote policy, identity counters
+and both ends of each directed link. It accepts the ring inventory and
+exits 0 when all listed nodes share a build in observe, both counters
+are zero and all directed links advertise. Check the reported build
+against the 2c gold and the inventory against the fleet before the first flip.
+Readiness and pre-flip fail if the link flags or either counter are missing.
+For an enforce node, readiness reports probe query failures in
+`probe_query_errors`. It checks `probe.whoami` and `probe.count` from an
+eligible peer and identifies handlers refused as intents.
+
+`mix tools/bus_ring.mix NODES.json RECEIPTS [OBSERVE_RECEIPTS]` runs each
+ordered cross-node pair. Each input record names a mesh node, the originating
+operator `account` and absolute local Bus `history` file in addition to
+the shared inventory fields. The SSH
+login must be root or the broker user so the ring can read the counters over
+the local Unix socket. A node with
+`role: "none"` must be refused in enforce. In observe, its probe must reach
+the target and leave a would-refuse request in the target's inbound mesh
+history after the cursor. The ring requires both `peer` and `caller.node`
+to name the source and accepts the probe verb or the projected `unknown`
+command.
+Supply the observe receipts to compare p99 latency. For the second-account
+check (T8), set either `second_host` to a different login on the same node
+or `second_uid` to the string `"nobody"`. With `second_uid`, the main login
+must be uid 0 and the ring runs the probe as `nobody` via `runuser`. For one
+enforce pair per source, the ring verifies the account differs from the main
+login and checks that the broker refuses `probe.poke` while the main
+account's grant is live.
+Supply `health_checks` with local service, command and optional args for
+the post-run monitor. Each pair writes its own JSON receipt. The summary
+records failures, the two broker counters before and after, and checks
+exercised, including the post-run monitor. In enforce, the canary must see
+the origin broker's account even when the local request supplied a different
+account header. Observe deliveries remain anonymous.
+

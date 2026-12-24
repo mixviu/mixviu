@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! `maild.dkim.*` Bus action handlers — per-domain DKIM key lifecycle.
 //!
@@ -37,6 +37,7 @@ use maild_auth::{
 };
 use serde_json::{Value as JsonValue, json};
 use tokio::sync::Mutex;
+use zeroize::Zeroizing;
 
 use crate::dkim_rebuild;
 use crate::props::domains;
@@ -128,7 +129,7 @@ async fn handle_check(cmd: &IncomingCommand, state: &DkimState) -> Result<JsonVa
             .ok_or_else(|| anyhow!("domain has no active DKIM selector"))?;
         let pem =
             tokio::fs::read(dkim_rebuild::pem_path(&state.key_root, &domain, &selector)).await?;
-        (selector, pem)
+        (selector, Zeroizing::new(pem))
     };
     let name = format!("{selector}._domainkey.{domain}.");
     let resolver = hickory_resolver::TokioResolver::builder_tokio()?.build()?;
@@ -992,7 +993,7 @@ mod tests {
             domain: Domain::new("k8.example".to_string()),
             selector: "config".into(),
             algorithm: DkimAlgorithm::RsaSha256,
-            private_key_pem: Vec::new(),
+            private_key_pem: Zeroizing::default(),
             canonicalization: (maild_auth::Canon::Relaxed, maild_auth::Canon::Relaxed),
             headers_to_sign: Vec::new(),
             active_for_signing: true,

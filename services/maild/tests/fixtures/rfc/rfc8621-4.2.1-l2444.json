@@ -1,0 +1,59 @@
+[
+  [
+    "Email/get",
+    {
+      "accountId": "abc",
+      "list": [
+        {
+          "bodyValues": {
+            "1": {
+              "isEncodingProblem": false,
+              "isTruncated": true,
+              "value": "<html><body><p>Hello ..."
+            },
+            "2": {
+              "isEncodingProblem": false,
+              "isTruncated": false,
+              "value": "-- Sent by your friendly mailing list ..."
+            }
+          },
+          "from": [
+            {
+              "email": "joe@example.com",
+              "name": "Joe Bloggs"
+            }
+          ],
+          "header:List-POST:asURLs": [
+            "mailto:partytime@lists.example.com"
+          ],
+          "htmlBody": [
+            {
+              "blobId": "B841623871",
+              "partId": "1",
+              "size": 283331,
+              "type": "text/html"
+            },
+            {
+              "blobId": "B319437193",
+              "partId": "2",
+              "size": 10343,
+              "type": "text/plain"
+            }
+          ],
+          "id": "f123u457",
+          "mailboxIds": {
+            "f123": true
+          },
+          "receivedAt": "2013-10-13T14:12:00Z",
+          "subject": "Dinner on Thursday?",
+          "threadId": "ef1314a"
+        }
+      ],
+      "notFound": [
+        "f123u456"
+      ],
+      "state": "41234123231"
+    },
+    "#1"
+  ]
+]

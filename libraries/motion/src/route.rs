@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! A route through waypoints: a centripetal Catmull-Rom curve (Yuksel, Schaefer
 //! and Keyser, 2011), sampled into a polyline and indexed by arc length. Easing
 //! is applied to distance travelled, so speed stays smooth through waypoints.

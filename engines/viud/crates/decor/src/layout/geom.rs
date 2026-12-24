@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Minimal geometry and colour types for the chrome engine.
 //!
 //! All values are logical pixels; the rasteriser multiplies by the output
@@ -83,7 +83,7 @@ impl Srgba {
 }
 
 /// Oklch to sRGB, the colour space the design system states its scheme hues
-/// in, so the mixos preset derives its accents from the same hues as the
+/// in, so the mix preset derives its accents from the same hues as the
 /// widgets (`l` in 0..100, `c` chroma, `h` degrees).
 ///
 /// Out-of-gamut results are clamped per channel.

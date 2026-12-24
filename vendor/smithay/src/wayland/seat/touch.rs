@@ -129,6 +129,7 @@ where
     D: CompositorHandler,
 {
     fn down(&self, seat: &Seat<D>, _data: &mut D, event: &DownEvent) {
+        _data.surface_input(seat, self);
         let serial = event.serial;
         let slot = event.slot;
 
@@ -155,6 +156,7 @@ where
     }
 
     fn up(&self, seat: &Seat<D>, _data: &mut D, event: &UpEvent) {
+        _data.surface_input(seat, self);
         let serial = event.serial;
         let slot = event.slot;
         for_each_focused_touch(seat, self, |touch| {
@@ -167,6 +169,7 @@ where
     }
 
     fn motion(&self, seat: &Seat<D>, _data: &mut D, event: &MotionEvent) {
+        _data.surface_input(seat, self);
         let slot = event.slot;
         for_each_focused_touch(seat, self, |touch| {
             let client_scale = touch
@@ -200,6 +203,7 @@ where
     }
 
     fn shape(&self, seat: &Seat<D>, _data: &mut D, event: &ShapeEvent) {
+        _data.surface_input(seat, self);
         let slot = event.slot;
         for_each_focused_touch(seat, self, |touch| {
             touch.shape(slot.into(), event.major, event.minor);
@@ -207,6 +211,7 @@ where
     }
 
     fn orientation(&self, seat: &Seat<D>, _data: &mut D, event: &OrientationEvent) {
+        _data.surface_input(seat, self);
         let slot = event.slot;
         for_each_focused_touch(seat, self, |touch| {
             touch.orientation(slot.into(), event.orientation);

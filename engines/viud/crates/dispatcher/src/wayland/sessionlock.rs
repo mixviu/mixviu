@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! ext-session-lock-v1 (integration batch C).
 //!
 //! What the protocol must decide on the spot is decided here, in the
@@ -200,6 +200,7 @@ impl SessionLockHandler for Dispatch {
         }
         lock.generation = lock.generation.wrapping_add(1);
         lock.phase = Phase::Locking;
+        self.hover.clear();
         lock.resource = Some(confirmation.ext_session_lock().clone());
         lock.locker = Some(confirmation);
         lock.surfaces.clear();

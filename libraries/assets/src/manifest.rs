@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! The locked manifest: what a published set contains and the rules every
 //! manifest must satisfy before a set is opened.
@@ -11,7 +11,7 @@ use serde::Deserialize;
 use crate::error::{Result, invalid};
 
 /// The one manifest schema this crate accepts.
-pub const SCHEMA: &str = "mixos.static-assets.v1";
+pub const SCHEMA: &str = "mix.static-assets.v1";
 
 /// The manifest's file name inside a published set.
 pub const MANIFEST_FILE: &str = "manifest.conf.mix";
@@ -100,7 +100,7 @@ pub fn valid_relative_path(path: &str) -> bool {
 
 /// The rules a parsed manifest must satisfy before its set is opened.
 pub(crate) fn validate(manifest: &Manifest, id: &str) -> Result<()> {
-    if manifest.schema != SCHEMA {
+    if manifest.schema != SCHEMA && manifest.schema != "mixos.static-assets.v1" {
         return Err(invalid(format!(
             "unsupported asset manifest schema {:?} (expected {SCHEMA:?})",
             manifest.schema

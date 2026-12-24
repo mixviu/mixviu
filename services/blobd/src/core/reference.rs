@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The blob reference wire shape (D6).
 //!
 //! `{"blob":"b3:<64 hex>","size":N,"mime":"…","name":"…"?,

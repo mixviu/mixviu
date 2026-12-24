@@ -1,0 +1,40 @@
+-- host: viu
+-- version: 0.1.0
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$core=require("core.mix")
+fn check($ok,$message)
+  if not $ok then raise("TEST",$message) end
+end
+$s=$core.initial();$s.files=["/a.png","/b.JPG"]; $s.index=0
+check($core.destination($s,"prev")=="/a.png","first boundary")
+check($core.destination($s,"next")=="/b.JPG","next")
+$s.index=1
+check($core.destination($s,"next")=="/b.JPG","last boundary")
+check($core.destination($s,"first")=="/a.png","home")
+check($core.supported("photo.JPEG") and $core.supported("photo.svg"),"format filter")
+$none=fn($p)=false
+check($core.refusal("/p/a.png",$none)==nil,"no refusal for a supported format")
+$r=$core.refusal("/p/my pic.HEIC",$none)
+check($r.hint.command=="heif-convert '/p/my pic.HEIC' '/p/my pic.png'","heic hint names the real file")
+check(contains($r.message,"patent") and contains($r.message,"not part of MixViu"),"heic message says why and names the outside tool")
+check($core.supported("/p/x.AVIF") and $core.refusal("/p/x.avif",$none)==nil,"open AVIF")
+check($core.refusal("/p/it's.tif",$none).hint.command=="magick '/p/it'\\''s.tif' '/p/it'\\''s.png'","quoted fallback hint")
+check($core.refusal("/p/README",$none).hint.command=="file '/p/README'","no extension: identify, don't claim a conversion")
+check($core.refusal("/p/.hidden",$none).hint.command=="file '/p/.hidden'","a leading dot is not an extension")
+check($core.refusal("/p/a.hif",$none).hint.command=="heif-convert '/p/a.hif' '/p/a.png'","hif uses libheif")
+check($core.refusal("/p/a.heic",fn($p)=contains(["/p/a.png","/p/a-converted.png"],$p)).hint.command=="heif-convert '/p/a.heic' '/p/a-converted-2.png'","never suggest overwriting an existing png")
+check($core.refusal("/p/..hidden",$none).hint.command=="file '/p/..hidden'","leading dots")
+check(not $core.supported("/p/.png") and $core.supported("/p/a.PNG"),"supported agrees with extension")
+check($core.refusal("/p/x.2024/a.bmp",$none).hint.command=="magick '/p/x.2024/a.bmp' '/p/x.2024/a.png'","dotted folder")
+$s=$core.view($s,"actual",{});$s=$core.view($s,"zoom",{factor:2})
+check($s.actual and $s.zoom==2,"actual zoom")
+$s=$core.view($s,"fit",{})
+check(not $s.actual and $s.zoom==1 and $s.pan.x==0,"fit resets")
+$caught=false
+try $s=$core.view($s,"zoom",{factor:0}) catch $ignored $caught=true end
+check($caught,"reject zero zoom")
+print("viewer core: pass")
+check(deep_eq($core.paths({paths:["/b.gif","/a.png"],index:1}),["/b.gif","/a.png"]),"explicit order")
+$caught=false
+try $r=$core.paths({paths:["/a.png"],index:2}) catch $ignored $caught=true end
+check($caught,"reject out of range index")

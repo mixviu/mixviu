@@ -142,7 +142,7 @@ try
     checked("comp-p2","comp.capture.frame",{path:$run.path.."/backdrop-"..$fit..".png",cursor:false})
   end
   $binding={instance:"example",profile:"default"}
-  $settings=checked("settingsd","settings.get",{binding:$binding,view:"values"})
+  $settings=checked("settingsd","settings.get",{binding:$binding,view:"values",keys:[]})
   checked("settingsd","settings.apply",{binding:$binding,expected_incarnation:$settings.incarnation,expected_revision:$settings.revision,operation_id:uuid(),changes:{"wallpaper.color":"#bada55","wallpaper.slideshow.enabled":false},reset:["wallpaper.image"]})
   checked("backdrop","backdrop.follow",{on:true})
   $until=monotonic()+10;$followed=false

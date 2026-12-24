@@ -5,6 +5,83 @@ $renderer = require("../share/layout/render.mix")
 $release = require("release_set.mix")
 $roots = {prefix: "/srv/mixtest", etc: "/srv/mixtest/etc", var: "/srv/mixtest/var", run: "/srv/mixtest/run", cache: "/srv/mixtest/cache", share: "/srv/mixtest/share", lib: "/srv/mixtest/lib"}
 $guard.check_sources()
+$quickstart = "share/quickstart/try-mixviu.mix"
+if not $guard.bundle_text($quickstart) then raise("HOST_ROOT_TEST", "quickstart missing from source scan") end
+$source = read_file($quickstart)
+$guest_write = 'write_file(guest_path($root, "/etc/mix/x"), "guest")'
+$guard.check_text($quickstart, $source .. "\n" .. $guest_write)
+$guard.check_text($quickstart, $source .. "\n" .. "write_file(guest_path($root, '/etc/mix/x.conf'), 'guest')")
+-- A stale fragment fails closed: change one exempted line and the scan sees it.
+$stale = replace($source, '"MIX_ETC=/etc/mix", "MIX_VAR=', '"MIX_ETC=/etc/mix",  "MIX_VAR=')
+if $stale == $source then raise("HOST_ROOT_TEST", "stale-fragment fixture did not change the source") end
+$stale_refused = false
+try $guard.check_text($quickstart, $stale) catch $msg, $err
+  if $err.code != "HOST_ROOT" then raise("HOST_ROOT_TEST", $msg) end
+  $stale_refused = true
+end
+if not $stale_refused then raise("HOST_ROOT_TEST", "accepted a changed exempt line") end
+for $bad in [
+  'write_file(guest_path($root, "/../../../../etc/mix/x"), "host")',
+  "write_file(guest_path(\$root, '/var/lib/../../etc/mix/x'), 'host')",
+  'write_file("/etc/mix/x", "host")',
+  $guest_write .. '; write_file("/run/mix/x", "host")',
+  'write_file(guest_path($root, "/etc/mix/" .. read_file("/etc/mix/x")), "guest")',
+  'write_file(guest_path("/etc/mix/x", "/guest/path"), "host")',
+  "print('guest_path(\$root, \"/etc/mix/x\")')",
+  'run_argv(["env", "MIX_ETC=/etc/mix", "settingsd", "seed"])'
+]
+  $refused = false
+  try $guard.check_text($quickstart, $source .. "\n" .. $bad) catch $msg, $err
+    if $err.code != "HOST_ROOT" then raise("HOST_ROOT_TEST", $msg) end
+    $refused = true
+  end
+  if not $refused then raise("HOST_ROOT_TEST", "accepted planted quickstart root: " .. $bad) end
+end
+-- install-mixviu.mix: only its two guest-read lines are exempt.
+$installer = "share/quickstart/install-mixviu.mix"
+$install_source = read_file($installer)
+$guard.check_text($installer, $install_source)
+$env_line = '  $env = "/etc/mix/session/" .. $vt .. ".env"'
+$run_line = '  if $scale == nil or not contains(lines($text),"MIX_RUN=/run/mix/session/" .. $vt) then'
+for $line in [$env_line, $run_line]
+  if not contains(lines($install_source), $line) then raise("HOST_ROOT_TEST", "installer fixture line missing: " .. $line) end
+end
+-- The literals above duplicate the guard's list on purpose: they pin it.
+-- Each case is a whole installer text that must be refused, and `by` names
+-- the rule that must refuse it. `scan` cases keep both exempt lines intact
+-- (each still exactly once), so only the root scan after masking can catch
+-- them; a mask that stopped matching whole lines would let them through.
+$scan_msg = "root outside the prefix"
+$once_msg = "exactly once"
+$edited_env = replace($env_line, '" .. $vt', '"  .. $vt')
+$edited_run = replace($run_line, '" .. $vt)', '"  .. $vt)')
+$install_bad = {
+  planted_host_write: {by: $scan_msg, text: $install_source .. "\n" .. 'write_file("/etc/mix/x", "host")'},
+  planted_session_write: {by: $scan_msg, text: $install_source .. "\n" .. 'write_file("/etc/mix/session/x", "host")'},
+  -- An edited copy beside the intact line: its own root must be scanned.
+  env_line_edited_copy: {by: $scan_msg, text: $install_source .. "\n" .. $edited_env},
+  run_line_edited_copy: {by: $scan_msg, text: $install_source .. "\n" .. $edited_run},
+  -- A same-line suffix with no root of its own: only the fragment's root
+  -- remains, so this fails only if the mask matches whole lines.
+  env_line_suffix: {by: $scan_msg, text: $install_source .. "\n" .. $env_line .. " ; nil"},
+  run_line_suffix: {by: $scan_msg, text: $install_source .. "\n" .. $run_line .. " nil end"},
+  -- Editing an exempt line in place, or copying it, fails closed.
+  env_line_edited: {by: $once_msg, text: replace($install_source, $env_line, $edited_env)},
+  run_line_edited: {by: $once_msg, text: replace($install_source, $run_line, $edited_run)},
+  env_line_twice: {by: $once_msg, text: $install_source .. "\n" .. $env_line},
+  run_line_twice: {by: $once_msg, text: $install_source .. "\n" .. $run_line}
+}
+for $case in keys($install_bad)
+  $want = $install_bad[$case]
+  if $want.text == $install_source then raise("HOST_ROOT_TEST", "installer fixture did not change the source: " .. $case) end
+  $refused = false
+  try $guard.check_text($installer, $want.text) catch $msg, $err
+    if $err.code != "HOST_ROOT" then raise("HOST_ROOT_TEST", $msg) end
+    if not contains($msg, $want.by) then raise("HOST_ROOT_TEST", "installer case " .. $case .. " refused by the wrong rule: " .. $msg) end
+    $refused = true
+  end
+  if not $refused then raise("HOST_ROOT_TEST", "accepted installer case: " .. $case) end
+end
 $noded = $renderer.external(read_file("services/noded/units/noded.service"), $roots, "unit")
 for $directive in ["ReadWritePaths=", "RequiresMountsFor="]
   $optional = if $directive == "ReadWritePaths=" then "-" else "" end
@@ -99,4 +176,4 @@ try
 finally
   remove_dir($dir)
 end
-print("HOST_ROOTS_TEST passed: relocated templates, planted units/bundle, release checksums")
+print("HOST_ROOTS_TEST passed: quickstart guest paths, relocated templates, planted units/bundle, release checksums")

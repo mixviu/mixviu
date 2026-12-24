@@ -1,0 +1,21 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Check the actual apps.tar, including the duplicated scene library closure.
+-- Usage: mix tools/scene_bundle_check.mix /absolute/path/apps.tar
+if len(args()) != 1 then raise("USAGE", "scene_bundle_check.mix APPS.tar") end
+$packed = lines(trim(run_argv_must(["tar", "-tf", args()[0]])))
+fn scene_test($path)
+  return contains($path, "/tests/") or ends_with($path, "_test.mix") or ends_with($path, "-test.mix")
+end
+for $path in $packed
+  if contains($path, "share/scenes/") and not ends_with($path, "/") and scene_test($path) then
+    raise("SCENE_TEST", "bundle contains scene test: " .. $path)
+  end
+end
+for $path in lines(trim(run_argv_must(["git", "ls-files", "share/scenes"])))
+  if scene_test($path) then continue end
+  if not contains($packed, $path) then raise("SCENE_RUNTIME", "bundle missing runtime file: " .. $path) end
+  if starts_with($path, "share/scenes/lib/") and not contains($packed, "share/mixviu/" .. $path) then
+    raise("SCENE_RUNTIME", "bundle missing scene library copy: " .. $path)
+  end
+end
+print("Scene bundle runtime closure passed")

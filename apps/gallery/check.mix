@@ -2,7 +2,12 @@
 -- version: 0.1.0
 -- Native Bus parity/stress driver; inherits the caller's session environment.
 -- mix check.mix parity|stress [rounds] [receipt.json]
+-- mix check.mix errors (standalone action-error regressions; no session needed)
 $mode=args()[0] ?? "parity"
+if $mode=="errors" then
+  require("action-errors-test.mix")
+  exit(0)
+end
 $rounds=to_number(args()[1] ?? "5")
 if not contains(["parity","stress"],$mode) or $rounds<1 or $rounds>10000 or floor($rounds)!=$rounds then
   raise("USAGE","parity|stress [integer rounds 1..10000] [receipt.json]")

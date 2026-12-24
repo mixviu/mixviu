@@ -1,0 +1,88 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Copyright 2026 Mark Constable
+-- Adapted from the MixViu maintainers' brief lint.
+
+$WRITE_KINDS = ["desk-bug", "fix", "feature", "tooling"]
+
+fn field($body, $name)
+  $matches = re_find($body, '(?mi)^(?:\*\*)?' .. $name .. ':(?:\*\*)?[ \t]*([^\r\n]*)')
+  if len($matches) == 0 then return nil end
+  return trim($matches[0].groups[0])
+end
+
+fn contract($body, $kind)
+  if contains($WRITE_KINDS, $kind) then
+    for $name in ["Verification", "Stop when"]
+      $value = field($body, $name)
+      if $value == nil or $value == "" then
+        return $kind .. " brief needs a non-empty " .. $name .. ": line. Give the exact verification command or gate and the state that ends the job."
+      end
+    end
+  end
+  if $kind == "review" then
+    $output = field($body, "Output")
+    if $output == nil or $output == "" then
+      return "review brief needs an Output: line, for example Output: reports/pr-1-review.md"
+    end
+    if re_match($output, '(?i)(^|/)last\.md$') then
+      return "last.md is reserved for the worker's receipt. Use a dedicated review report path in Output:"
+    end
+  end
+  return nil
+end
+
+fn inspect($body)
+  $kinds = re_find($body, '(?m)^Kind:[ \t]*([^\r\n]*)')
+  if len($kinds) != 1 or not re_match(trim($kinds[0].groups[0]), '^[a-z][a-z0-9-]*$') then
+    return {error: "use one Kind: line with a lower-case job kind, for example Kind: feature"}
+  end
+  $kind = trim($kinds[0].groups[0])
+  $missing = contract($body, $kind)
+  if $missing != nil then return {kind: $kind, error: $missing} end
+  $result = {kind: $kind}
+  if $kind != "desk-bug" then return $result end
+
+  -- The Finish section runs until the next heading at its own level or
+  -- higher, so subheadings inside it are still checked. A `Finish:`
+  -- paragraph ends at any heading.
+  $finish_level = nil
+  for $line in lines($body)
+    $heading = re_find($line, '^(#{1,6})\s')
+    if len($heading) > 0 then
+      $level = len($heading[0].groups[0])
+      if $finish_level != nil and $level <= $finish_level then $finish_level = nil end
+      if re_match($line, '(?i)^#{1,6}\s+.*\bFinish\b') then $finish_level = $level end
+    elif re_match($line, '(?i)^(?:\*\*)?Finish:') then
+      $finish_level = 6
+    end
+    if $finish_level == nil then continue end
+    for $clause in split($line, ";")
+      $suite = re_match($clause, '(?i)\b(?:ci\.mix|clippy|suites?|cargo (?:test|nextest)|(?:all|every|full)[ -](?:the )?(?:proofs?|tests?|targets?)|(?:full|fast) gate|pr_gate)\b')
+      $later = re_match($clause, '(?i)\b(?:after (?:the )?(?:desk|ship)|second job|post.ship)')
+      $before = re_match($clause, '(?i)\b(?:before (?:the )?(?:desk|ship|push)|pre.ship)')
+      $skip = re_match($clause, '(?i)^\s*(?:[-*]\s*)?(?:no|skip) (?:the )?(?:full |crate )?suites?\b')
+      -- A negated run ("Do not run the full suites before the ship") forbids
+      -- the proofs rather than demanding them. Only a negation directly on
+      -- running or waiting counts: "do not skip", "do not forget to run" and
+      -- "do not push without running" still demand them. A plain "without
+      -- running/waiting for" waives them unless a negation comes first (a
+      -- double negative is a demand).
+      $negated = re_match($clause, "(?i)\\b(?:do not|don['’]t|never|no need to) (?:run|wait for)\\b")
+      if not $negated and re_match($clause, "(?i)\\bwithout (?:running|waiting for)\\b") then
+        $negated = not re_match($clause, "(?i)\\b(?:do not|don['’]t|never|no)\\b.*\\bwithout\\b")
+      end
+      if $suite and not $skip and not $negated and ($before or not $later) then
+        $overrides = re_find($body, '(?m)^Override:[ \t]*([^\r\n]*)')
+        if len($overrides) == 1 and trim($overrides[0].groups[0]) != "" then
+          $result.override = trim($overrides[0].groups[0])
+        elif len($overrides) > 1 then
+          $result.error = "use exactly one Override: line; this brief has " .. to_string(len($overrides)) .. "."
+        else
+          $result.error = "desk-bug Finish requires suites or full proofs before shipping. Move them to a second job or add one Override: line with a reason."
+        end
+        return $result
+      end
+    end
+  end
+  return $result
+end

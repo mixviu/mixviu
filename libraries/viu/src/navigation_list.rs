@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! A bounded navigation rail. The Mix owner supplies selection and destinations.
+use egui::{Sense, Vec2, vec2};
 use serde_json::{Value, json};
+use toolkit::collection;
+use toolkit::tooltip::TooltipResponse;
 
 pub fn validate(value: &Value) -> Result<(), String> {
     if value["rows"].as_array().is_some_and(|rows| {
@@ -21,6 +24,21 @@ pub fn validate(value: &Value) -> Result<(), String> {
     }
 }
 
+pub fn admit(model: &Value, value: &Value) -> Result<(), String> {
+    if model["enabled"] == false {
+        return Err("DISABLED".into());
+    }
+    if let Some(key) = value["key"].as_str()
+        && model["rows"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| row["key"] == key))
+    {
+        Ok(())
+    } else {
+        Err("unknown navigation row".into())
+    }
+}
+
 pub fn draw(
     ui: &mut egui::Ui,
     id: &str,
@@ -35,43 +53,65 @@ pub fn draw(
         } else {
             toolkit::panel::section_label(ui, label);
         }
-        let font = egui::TextStyle::Body.resolve(ui.style());
+        let metrics = collection::metrics(ui);
+        let font = collection::font(ui, metrics.body);
         ui.add_enabled_ui(value["enabled"] != false, |ui| {
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
                 .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
                     for row in value["rows"].as_array().unwrap() {
                         ui.push_id(row["key"].as_str().unwrap(), |ui| {
-                            ui.horizontal(|ui| {
-                                let icon =
-                                    crate::icons::Icon::from_name(row["icon"].as_str().unwrap())
-                                        .unwrap();
-                                ui.add(crate::icons::image_of(
-                                    ui.ctx(),
-                                    icon,
-                                    16.0,
-                                    ui.visuals().weak_text_color(),
-                                ));
-                                let width = (ui.available_width()
-                                    - 2.0 * ui.spacing().button_padding.x)
-                                    .max(0.0);
-                                let text = crate::elide::fit(
-                                    ui,
-                                    row["cells"][0].as_str().unwrap(),
-                                    &font,
-                                    width,
-                                );
-                                let response =
-                                    toolkit::selectable(ui, row["selected"] == true, text)
-                                        .on_hover_text(row["path"].as_str().unwrap_or(""));
-                                if response.clicked() {
-                                    events.push(crate::widgets::Intent {
-                                        id: id.into(),
-                                        action: "select".into(),
-                                        value: json!({"key":row["key"]}),
-                                    });
-                                }
+                            let icon = crate::icons::Icon::from_name(row["icon"].as_str().unwrap())
+                                .unwrap();
+                            let selected = row["selected"] == true;
+                            let label = row["cells"][0].as_str().unwrap();
+                            let (rect, response) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), collection::height(ui, metrics)),
+                                Sense::click(),
+                            );
+                            response.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::Role::Button,
+                                    ui.is_enabled(),
+                                    selected,
+                                    label,
+                                )
                             });
+                            let response =
+                                response.with_tooltip(row["path"].as_str().unwrap_or(""));
+                            collection::row_surface(ui, rect, selected, response.hovered());
+                            let mut content = rect.shrink2(vec2(metrics.pad, 0.0));
+                            let icon_rect = egui::Rect::from_center_size(
+                                content.left_center() + vec2(metrics.icon / 2.0, 0.0),
+                                Vec2::splat(metrics.icon),
+                            );
+                            crate::icons::image_of(
+                                ui.ctx(),
+                                icon,
+                                metrics.icon,
+                                collection::row_ink(ui, selected, true),
+                            )
+                            .paint_at(ui, icon_rect);
+                            content.min.x = (icon_rect.right() + metrics.gap).min(content.right());
+                            collection::label(
+                                ui,
+                                content,
+                                label,
+                                font.clone(),
+                                collection::row_ink(ui, selected, false),
+                                false,
+                            );
+                            if response.has_focus() {
+                                collection::focus(ui, rect, design::collection::ROW_RADIUS);
+                            }
+                            if response.clicked() {
+                                events.push(crate::widgets::Intent {
+                                    id: id.into(),
+                                    action: "select".into(),
+                                    value: json!({"key":row["key"]}),
+                                });
+                            }
                         });
                     }
                 });

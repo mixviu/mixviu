@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Real keyboard delivery and binding queues behind the blank policy gate.
 //! TestHost models backend-free wake; production Loop timer/backend wiring is
 //! exercised separately, rather than pretending this harness owns a DRM device.

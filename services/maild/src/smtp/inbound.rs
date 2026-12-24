@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Inbound mail delivery — verify, classify, parse, store in JMAP.
 
@@ -203,10 +203,7 @@ pub async fn deliver(
     }
 
     // --- Parse the message ---
-    let parser = MessageParser::default();
-    let message = parser
-        .parse(&augmented_data)
-        .ok_or_else(|| anyhow::anyhow!("Failed to parse message"))?;
+    let message = crate::attachments::parse_mime(&augmented_data)?;
 
     // Extract headers used by routing (subject feeds the Mix filter)
     // and the verdict event (message_id). The RFC 5322 origination
@@ -578,7 +575,7 @@ pub async fn deliver(
             None => (false, "", ""),
         };
         let filter_target = run_inbound_filter(
-            &state.config,
+            state.config.inbound_filter.as_deref(),
             mail_from,
             rcpt,
             subject.as_deref().unwrap_or(""),
@@ -828,13 +825,7 @@ pub async fn deliver(
                 || vacation_sender_verified(&verify_result, mail_from)
                 || reply_sender_verified(&verify_result, mail_from))
             && let Ok(Some(vr)) = legacy_vacation(&state.db, account.id).await
-            && (crate::submission_guard::is_guarded(&state.db, account.id)
-                .await
-                .unwrap_or(true)
-                || matches!(
-                    db::vacation::mark_reply_if_due(&state.db.conn, account.id, mail_from).await,
-                    Ok(true)
-                ))
+            && legacy_reply_due(&state.db, account.id, mail_from).await
         {
             // Decide proof, suppression and quota before generating or storing
             // reply bytes. Failures after reservation under-send, never refund.
@@ -1124,7 +1115,7 @@ pub(crate) async fn route_sieve_redirect(
         .parse(data)
         .ok_or_else(|| anyhow::anyhow!("redirect message parse error"))?;
     let filter = run_inbound_filter(
-        &state.config,
+        state.config.inbound_filter.as_deref(),
         from,
         to,
         message.subject().unwrap_or(""),
@@ -1181,9 +1172,82 @@ async fn legacy_vacation(
     db::vacation::is_active(&db.conn, account).await
 }
 
+// A failed guard read must suppress this attempt. Treating it as guarded skips
+// the legacy stamp, so a later successful unguarded read could send a duplicate.
+async fn legacy_reply_due(db: &crate::db::Db, account: i32, from: &str) -> bool {
+    match crate::submission_guard::is_guarded(db, account).await {
+        Ok(true) => true, // reserve_automatic_reply owns guarded suppression
+        Ok(false) => matches!(
+            db::vacation::mark_reply_if_due(&db.conn, account, from).await,
+            Ok(true)
+        ),
+        Err(error) => {
+            tracing::warn!(%error, account, "Legacy vacation guard lookup failed; reply suppressed");
+            false
+        }
+    }
+}
+
 fn filter_target_policy(name: &str) -> (&str, bool) {
     name.strip_prefix("junk-if-missing:")
         .map_or((name, false), |n| (n, true))
+}
+
+/// Local queue entries retain the envelope, not the submitting login or socket.
+/// Never infer AUTH_USER from FROM (which may be an authorised alias), or trust
+/// authentication headers supplied in the blob. Unknown facts stay empty/none.
+pub(crate) async fn local_filter_target(
+    db: &crate::db::Db,
+    store: &Arc<crate::mailstore::SqliteMailStore>,
+    account: i32,
+    from: &str,
+    to: &str,
+    data: &[u8],
+) -> Result<mds::ContainerId> {
+    let message = MessageParser::default()
+        .parse(data)
+        .ok_or_else(|| anyhow::anyhow!("local message parse error"))?;
+    let target = run_inbound_filter(
+        db.inbound_filter.as_deref(),
+        from,
+        to,
+        message.subject().unwrap_or(""),
+        &render_header_from(&message),
+        "UNKNOWN",
+        0.0,
+        false,
+        "",
+        "",
+        message.attachment_count() as i64,
+        data.len() as i64,
+        vec![
+            ("AUTH", "local-auth".into()),
+            ("AUTH_USER", "".into()),
+            ("SPF", "none".into()),
+            ("DKIM", "none".into()),
+            ("DMARC", "none".into()),
+            ("REMOTE_IP", "".into()),
+        ],
+    )
+    .await;
+    let store = store.clone();
+    tokio::task::spawn_blocking(move || {
+        if let Some(target) = target {
+            let (name, closed) = filter_target_policy(&target);
+            if let Some(id) = store.mailbox_by_name(account, name)? {
+                return Ok(id);
+            }
+            if closed {
+                return store
+                    .mailbox_by_role(account, MailboxRole::Junk)?
+                    .ok_or_else(|| anyhow::anyhow!("guard target and Junk missing"));
+            }
+        }
+        store
+            .mailbox_by_role(account, MailboxRole::Inbox)?
+            .ok_or_else(|| anyhow::anyhow!("local recipient has no Inbox"))
+    })
+    .await?
 }
 
 #[cfg(test)]
@@ -1456,15 +1520,7 @@ fn filter_auth(
         ("AUTH_USER", user.into()),
         ("SPF", spf.into()),
         ("DKIM", dkim.into()),
-        (
-            "DMARC",
-            match verify.dmarc.outcome {
-                DmarcOutcome::Pass => "pass",
-                DmarcOutcome::Fail { .. } => "fail",
-                DmarcOutcome::None => "none",
-            }
-            .into(),
-        ),
+        ("DMARC", verify.dmarc.outcome.verdict().into()),
         ("REMOTE_IP", ip.to_string()),
     ]
 }
@@ -1583,7 +1639,7 @@ where
 }
 
 async fn run_inbound_filter(
-    config: &super::SmtpConfig,
+    filter_path: Option<&str>,
     from: &str,
     to: &str,
     subject: &str,
@@ -1597,7 +1653,7 @@ async fn run_inbound_filter(
     message_size: i64,
     auth_facts: Vec<(&'static str, String)>,
 ) -> Option<String> {
-    let filter_path = config.inbound_filter.as_deref()?;
+    let filter_path = filter_path?;
 
     let source = match std::fs::read_to_string(filter_path) {
         Ok(s) => s,
@@ -1913,7 +1969,7 @@ pub(crate) fn synthesize_temperror_verify(
          \tiprev=temperror policy.iprev={peer_ip};\r\n\
          \tspf=temperror {}={};\r\n\
          \tdkim=temperror;\r\n\
-         \tdmarc=temperror header.from={};\r\n\
+         \tdmarc=temperror (dns error) header.from={} policy.dmarc=none;\r\n\
          \tarc=temperror smtp.remote-ip={peer_ip}\r\n",
         identity_kind.0,
         header_value_safe(&identity_kind.1),
@@ -1942,7 +1998,7 @@ pub(crate) fn synthesize_temperror_verify(
             capped: false,
         },
         dmarc: DmarcResult {
-            outcome: DmarcOutcome::None,
+            outcome: DmarcOutcome::TempError,
             report_record: DmarcReportRecord {
                 org_domain: from_domain,
                 source_ip: peer_ip,
@@ -2088,6 +2144,360 @@ mod tests {
 
 #[cfg(test)]
 mod sieve_vacation_tests {
+    #[tokio::test]
+    async fn local_filter_missing_target_never_falls_through_when_closed() -> anyhow::Result<()> {
+        use crate::mailstore::{MailStore, MailboxRole, SqliteMailStore};
+        let tmp = tempfile::tempdir()?;
+        let mut db = crate::db::Db::connect(
+            tmp.path().join("mail.db").to_str().unwrap(),
+            tmp.path().join("blobs").to_str().unwrap(),
+        )
+        .await?;
+        let store = std::sync::Arc::new(SqliteMailStore::new(std::sync::Arc::new(
+            mds::SqliteCasMds::open(tmp.path().join("mds"))?,
+        )));
+        let inbox = store.create_mailbox(
+            1,
+            "Inbox",
+            None,
+            mds::ContainerAttrs {
+                special_use: Some("\\Inbox".into()),
+                subscribed: true,
+                extra: serde_json::json!({}),
+            },
+        )?;
+        let path = tmp.path().join("filter.mix");
+        db.inbound_filter = Some(path.to_str().unwrap().into());
+        let data = b"From: sender@example.org\r\nSubject: test\r\n\r\nBody";
+        std::fs::write(&path, "return \"junk-if-missing:Absent\"")?;
+        assert!(
+            super::local_filter_target(
+                &db,
+                &store,
+                1,
+                "sender@example.org",
+                "bob@example.com",
+                data
+            )
+            .await
+            .is_err(),
+            "missing guard target and Junk must refuse delivery"
+        );
+        let junk = store.create_mailbox(
+            1,
+            "Junk",
+            None,
+            mds::ContainerAttrs {
+                special_use: Some("\\Junk".into()),
+                subscribed: true,
+                extra: serde_json::json!({}),
+            },
+        )?;
+        assert_eq!(store.mailbox_by_role(1, MailboxRole::Junk)?, Some(junk));
+        assert_eq!(
+            super::local_filter_target(
+                &db,
+                &store,
+                1,
+                "sender@example.org",
+                "bob@example.com",
+                data
+            )
+            .await?,
+            junk
+        );
+        std::fs::write(&path, "return \"Absent\"")?;
+        assert_eq!(
+            super::local_filter_target(
+                &db,
+                &store,
+                1,
+                "sender@example.org",
+                "bob@example.com",
+                data
+            )
+            .await?,
+            inbox
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn legacy_guard_read_error_does_not_skip_the_legacy_stamp() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = crate::db::Db::connect(
+            tmp.path().join("mail.db").to_str().unwrap(),
+            tmp.path().join("blobs").to_str().unwrap(),
+        )
+        .await?;
+        db.migrate().await?;
+        db.conn.lock().unwrap().execute(
+            "INSERT INTO accounts(email,password) VALUES('bob@example.com','test')",
+            [],
+        )?;
+        // Simulate a transient schema/read failure, then recover the same row.
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch("ALTER TABLE accounts RENAME TO temporarily_unavailable")?;
+        assert!(
+            !super::legacy_reply_due(&db, 1, "sender@example.org").await,
+            "guard read errors must suppress legacy replies"
+        );
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch("ALTER TABLE temporarily_unavailable RENAME TO accounts")?;
+        assert!(super::legacy_reply_due(&db, 1, "sender@example.org").await);
+        assert!(!super::legacy_reply_due(&db, 1, "sender@example.org").await);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn filter_receives_all_six_computed_auth_facts() -> anyhow::Result<()> {
+        use super::*;
+        let tmp = tempfile::NamedTempFile::new()?;
+        std::fs::write(
+            tmp.path(),
+            r#"if $AUTH == "local-auth" and $AUTH_USER == "bob@example.com" and $SPF == "temperror" and $DKIM == "temperror" and $DMARC == "none" and $REMOTE_IP == "192.0.2.1" then return "Matched" end
+return "Wrong""#,
+        )?;
+        let ip = "192.0.2.1".parse()?;
+        let verify =
+            synthesize_temperror_verify("mail.example.com", ip, "a@example.org", "example.org");
+        let ingress = IngressAuth::LocalAuth {
+            account_id: 1,
+            email: "bob@example.com".into(),
+        };
+        let result = run_inbound_filter(
+            tmp.path().to_str(),
+            "a@example.org",
+            "bob@example.com",
+            "",
+            "",
+            "HAM",
+            0.0,
+            false,
+            "",
+            "",
+            0,
+            1,
+            filter_auth(&ingress, &verify, ip),
+        )
+        .await;
+        assert_eq!(result.as_deref(), Some("Matched"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dmarc_header_bus_filter_and_rules_agree_on_single_record_verdicts()
+    -> anyhow::Result<()> {
+        use super::*;
+        use mail_auth::{
+            AuthenticatedMessage, AuthenticationResults, DnsError, MessageAuthenticator,
+            Parameters, SpfOutput, TxtRecord, dmarc::DmarcRecord, dmarc::verify::DmarcParameters,
+            dns::TxtRecordParser,
+        };
+        use maild_auth::auth_results::with_dmarc_result;
+        use maild_rules::{
+            AccountId, AccountOverrides, DefaultRuleEngine, EngineConfig, RuleContext, RuleEngine,
+        };
+
+        let (engine, _) = DefaultRuleEngine::with_pack_str(
+            EngineConfig::default(),
+            r#"
+pack_version: "dmarc-verdict"
+rule: [
+  { id: "pass", description: "DMARC pass", weight: 1, match: { kind: "mail_auth", dmarc: "pass" } },
+  { id: "fail", description: "DMARC fail", weight: 1, match: { kind: "mail_auth", dmarc: "fail" } },
+  { id: "none", description: "DMARC none", weight: 1, match: { kind: "mail_auth", dmarc: "none" } }
+]
+"#,
+        )?;
+        let raw = b"From: sender@example.org\r\n\r\nhello\r\n";
+        let message = AuthenticatedMessage::parse(raw).unwrap();
+        let auth = MessageAuthenticator::new_cloudflare().unwrap();
+        let ip = "192.0.2.1".parse()?;
+        let reject = TxtRecord::from(DmarcRecord::parse_records(
+            &[b"v=DMARC1; p=reject".to_vec()],
+        ));
+        let invalid = DmarcRecord::parse_records(&[b"v=DMARC1; p=invalid".to_vec()]);
+        assert!(matches!(invalid, Err(mail_auth::Error::Parse)));
+        let dns_error =
+            TxtRecord::Error(mail_auth::Error::Dns(DnsError::Resolver("offline".into())));
+        for (record, spf, verdict, header_word, policy, disposition) in [
+            (
+                reject.clone(),
+                mail_auth::SpfResult::Fail,
+                "fail",
+                "fail",
+                DmarcPolicy::Reject,
+                DmarcDisposition::Reject,
+            ),
+            (
+                reject,
+                mail_auth::SpfResult::Pass,
+                "pass",
+                "pass",
+                DmarcPolicy::Reject,
+                DmarcDisposition::None,
+            ),
+            (
+                invalid.into(),
+                mail_auth::SpfResult::Fail,
+                "none",
+                "permerror",
+                DmarcPolicy::None,
+                DmarcDisposition::None,
+            ),
+            (
+                dns_error,
+                mail_auth::SpfResult::Fail,
+                "none",
+                "temperror",
+                DmarcPolicy::None,
+                DmarcDisposition::None,
+            ),
+        ] {
+            let cache = crate::smtp::delivery::test_dns::OfflineDns {
+                records: [("_dmarc.example.org.".into(), record)].into(),
+                fallback: Some(TxtRecord::Error(mail_auth::Error::Dns(
+                    DnsError::InvalidRecordType,
+                ))),
+            };
+            let spf = SpfOutput::new("example.org".into()).with_result(spf);
+            let params = DmarcParameters::new(&message, &[], "example.org", &spf);
+            let output = auth
+                .verify_dmarc(Parameters::new(params).with_cache(&cache))
+                .await;
+            let host = "mail.example.org";
+            let (dmarc, rendered) =
+                with_dmarc_result(AuthenticationResults::new(host), &output, ip);
+            assert!(
+                rendered.contains(&format!("\r\n\tdmarc={header_word} ")),
+                "{rendered}"
+            );
+            let policy_word = if policy == DmarcPolicy::Reject {
+                "reject"
+            } else {
+                "none"
+            };
+            assert!(
+                rendered.ends_with(&format!(" policy.dmarc={policy_word}\r\n")),
+                "{rendered}"
+            );
+            assert_eq!(dmarc.report_record.policy_published, policy);
+            assert_eq!(dmarc.report_record.policy_evaluated, policy);
+            assert_eq!(dmarc.report_record.disposition, disposition);
+
+            let mut verify =
+                synthesize_temperror_verify(host, ip, "sender@example.org", "example.org");
+            if header_word == "temperror" {
+                let upstream = AuthenticationResults::new(host)
+                    .with_dmarc_result(&output)
+                    .to_string();
+                let (_, upstream_dmarc) = upstream.split_once(";\r\n\tdmarc=").unwrap();
+                let (_, synthesized) = verify
+                    .authentication_results_header
+                    .rendered
+                    .split_once(";\r\n\tdmarc=")
+                    .unwrap();
+                let (synthesized_dmarc, _) = synthesized.split_once(";\r\n\tarc=").unwrap();
+                assert!(rendered.contains("temperror (dns error)"));
+                assert_eq!(synthesized_dmarc, upstream_dmarc);
+            }
+            verify.dmarc = dmarc;
+            verify.authentication_results_header.rendered = rendered;
+            assert!(
+                crate::bus::verdict::auth_summary(&verify).ends_with(&format!(" dmarc={verdict}"))
+            );
+            let facts = filter_auth(&IngressAuth::ExternalUnverified, &verify, ip);
+            assert!(facts.contains(&("DMARC", verdict.into())));
+            let script = tempfile::NamedTempFile::new()?;
+            std::fs::write(script.path(), "return $DMARC")?;
+            let selected = run_inbound_filter(
+                script.path().to_str(),
+                "sender@example.org",
+                "bob@example.com",
+                "",
+                "",
+                "HAM",
+                0.0,
+                false,
+                "",
+                "",
+                0,
+                1,
+                facts,
+            )
+            .await;
+            assert_eq!(selected.as_deref(), Some(verdict));
+
+            let explanation = engine
+                .explain(&RuleContext {
+                    peer_ip: ip,
+                    envelope_from: "sender@example.org",
+                    envelope_to: &["bob@example.com".into()],
+                    message: raw,
+                    mail_auth: &verify,
+                    sender_authenticated: false,
+                    account: &AccountId::new("bob@example.com"),
+                    overrides: &AccountOverrides::default(),
+                })
+                .await?;
+            let matched: Vec<_> = explanation
+                .rules
+                .iter()
+                .filter(|rule| rule.matched)
+                .map(|rule| rule.id.as_str())
+                .collect();
+            assert_eq!(matched, [verdict]);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dmarc_evaluates_the_first_parsable_record() {
+        use super::*;
+        use mail_auth::{
+            AuthenticatedMessage, AuthenticationResults, DnsError, MessageAuthenticator,
+            Parameters, SpfOutput, TxtRecord, dmarc::DmarcRecord, dmarc::verify::DmarcParameters,
+            dns::TxtRecordParser,
+        };
+
+        let message =
+            AuthenticatedMessage::parse(b"From: sender@example.org\r\n\r\nhello\r\n").unwrap();
+        let auth = MessageAuthenticator::new_cloudflare().unwrap();
+        let spf = SpfOutput::new("example.org".into()).with_result(mail_auth::SpfResult::Fail);
+        let record = DmarcRecord::parse_records(&[
+            b"v=DMARC1; p=invalid".to_vec(),
+            b"v=DMARC1; p=reject".to_vec(),
+            b"v=DMARC1; p=none".to_vec(),
+        ])
+        .unwrap();
+        let cache = crate::smtp::delivery::test_dns::OfflineDns {
+            records: [("_dmarc.example.org.".into(), TxtRecord::from(Ok(record)))].into(),
+            fallback: Some(TxtRecord::Error(mail_auth::Error::Dns(
+                DnsError::InvalidRecordType,
+            ))),
+        };
+        let params = DmarcParameters::new(&message, &[], "example.org", &spf);
+        let output = auth
+            .verify_dmarc(Parameters::new(params).with_cache(&cache))
+            .await;
+        let (dmarc, rendered) = maild_auth::auth_results::with_dmarc_result(
+            AuthenticationResults::new("mail.example.org"),
+            &output,
+            "192.0.2.1".parse().unwrap(),
+        );
+        assert_eq!(dmarc.outcome.verdict(), "fail");
+        assert_eq!(dmarc.report_record.policy_published, DmarcPolicy::Reject);
+        assert_eq!(dmarc.report_record.policy_evaluated, DmarcPolicy::Reject);
+        assert_eq!(dmarc.report_record.disposition, DmarcDisposition::Reject);
+        assert!(rendered.contains("\r\n\tdmarc=fail "));
+        assert!(rendered.ends_with(" policy.dmarc=reject\r\n"));
+    }
+
     #[tokio::test]
     async fn active_sieve_suppresses_legacy_vacation_until_disabled() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;

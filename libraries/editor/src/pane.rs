@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The editor widget: input, scrolling and caret following over visual rows,
 //! and drawing.
 //!
@@ -27,7 +27,7 @@ use edit::text::Text;
 use edit::view::{MeasureCfg, prev_grapheme};
 use editor_model::diag::Severity;
 use editor_model::highlight::SliceBudget;
-use editor_model::model::{clamp_offset, line_of};
+use editor_model::model::{clamp_offset, content_end, line_of};
 use egui::output::IMEOutput;
 use egui::{
     Color32, CursorIcon, EventFilter, FontId, Galley, IMEPurpose, Painter, PointerButton, Pos2,
@@ -87,6 +87,8 @@ struct State {
     wheel: Vec2,
     ime: ime::Composition,
     was_focused: bool,
+    /// Escape was the last key: Tab leaves the editor instead of indenting.
+    escaped: bool,
     last_report: Option<LayoutReport>,
     ck: Checkpoints,
     rows: Rows,
@@ -155,6 +157,24 @@ struct Row {
     text: Option<String>,
 }
 
+/// Resolve the selected primary face through egui's installed family stack.
+pub fn text_grid(ctx: &egui::Context, font: &FontId) -> design::text_pane::Grid {
+    let scale = ctx.pixels_per_point();
+    ctx.fonts(|fonts| {
+        let definitions = fonts.definitions();
+        definitions
+            .families
+            .get(&font.family)
+            .and_then(|names| {
+                names.iter().find_map(|name| {
+                    let data = definitions.font_data.get(name)?;
+                    design::text_pane::font_grid(data.bytes(), data.index, font.size, scale)
+                })
+            })
+            .expect("text pane requires a readable primary font")
+    })
+}
+
 /// Show `doc` filling the space left in `ui`. `id_salt` keeps the view state
 /// (scroll, drag, composition) apart from other editors in the same `ui`.
 pub fn show(
@@ -163,6 +183,18 @@ pub fn show(
     doc: &Doc<'_>,
     palette: &Palette,
     view: &View,
+) -> Output {
+    show_padded(ui, id_salt, doc, palette, view, egui::Margin::ZERO)
+}
+
+/// Show an editor with the given inset between its grid and scrollbars.
+pub fn show_padded(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    doc: &Doc<'_>,
+    palette: &Palette,
+    view: &View,
+    padding: egui::Margin,
 ) -> Output {
     let id = ui.make_persistent_id(id_salt);
     let rect = ui.available_rect_before_wrap();
@@ -196,7 +228,7 @@ pub fn show(
         now: 0.0,
         projected: None,
     };
-    pane.run(rect);
+    pane.run(rect, padding);
     let events = pane.events;
     if !events.is_empty() {
         response.ctx.request_repaint();
@@ -250,12 +282,12 @@ impl Pane<'_, '_> {
                 .style()
                 .text_styles
                 .get(&TextStyle::Monospace)
-                .map_or(13.0, |f| f.size)
+                .map_or(design::text_pane::profile().size as f32, |f| f.size)
         });
         FontId::monospace(size)
     }
 
-    fn run(&mut self, rect: Rect) {
+    fn run(&mut self, rect: Rect, padding: egui::Margin) {
         self.now = self.ui.input(|i| i.time);
         let font = self.font();
         let cell_w = self
@@ -265,15 +297,33 @@ impl Pane<'_, '_> {
             .max(1.0);
         let metrics = Metrics {
             cell_w,
-            row_h: (font.size * self.view.line_height).round().max(1.0),
+            row_h: text_grid(self.ui.ctx(), &font).pitch_px as f32
+                / self.ui.ctx().pixels_per_point(),
         };
-        let g = Geometry::new(rect, metrics, self.line_count(), self.view.line_numbers);
+        let scale = self.ui.ctx().pixels_per_point();
+        let rect = Rect::from_min_max(
+            pos2(
+                design::text_pane::snap(rect.min.x, scale),
+                design::text_pane::snap(rect.min.y, scale),
+            ),
+            rect.max,
+        );
+        let base = Geometry::new(
+            rect,
+            metrics,
+            self.line_count(),
+            self.view.line_numbers,
+            padding,
+            false,
+        );
         let version = (self.doc.identity, self.doc.revision, self.doc.text.len());
         let cfg = self.view.measure();
         // A switch resets the state, so it comes before this frame's layout.
         self.switch_document();
         self.st.ck.sync(version, &cfg);
-        self.st.rows.sync(version, &cfg, self.view.wrap, g.cols());
+        self.st
+            .rows
+            .sync(version, &cfg, self.view.wrap, base.cols());
         self.focus();
         self.sync_composition();
         self.adopt_model_scroll();
@@ -281,12 +331,52 @@ impl Pane<'_, '_> {
         // it, and tell the owner, so a stored scroll never restores a row
         // that no longer exists.
         self.scroll_to(self.st.top, self.st.x_cells);
+        let top = self.st.top;
+        let g = self.with_scroll_lanes(base, padding);
         self.input_events(&g);
         self.pointer(&g);
         self.follow(&g, version);
+        let g = if self.st.top == top {
+            g
+        } else {
+            self.with_scroll_lanes(base, padding)
+        };
         self.paint(&g, &font);
         self.output(&g);
         self.report_selection();
+    }
+
+    fn with_scroll_lanes(&mut self, base: Geometry, padding: egui::Margin) -> Geometry {
+        if self.wraps() {
+            return base;
+        }
+        let first = self.st.top.line;
+        let line_count = self.line_count();
+        let scrolled = self.st.x_cells > 0;
+        let measure = self.measure();
+        let cols = base.whole_cols();
+        // Check the rows that would be visible without the lane. Reserving
+        // the lane can cover the last candidate row, so keep the test stable.
+        // A view already scrolled right keeps its lane, so the thumb (the
+        // mouse route back) stays even when the visible lines are short.
+        let overflow = scrolled
+            || (first..line_count).take(base.drawn_rows()).any(|line| {
+                let (offset, _) =
+                    lines::boundary_at(measure.text, &measure.cfg, measure.ck, line, cols);
+                offset < content_end(measure.text, line)
+            });
+        if overflow {
+            Geometry::new(
+                base.surface,
+                base.metrics,
+                line_count,
+                self.view.line_numbers,
+                padding,
+                true,
+            )
+        } else {
+            base
+        }
     }
 
     /// Offer a settled, non-empty selection as the primary selection
@@ -347,16 +437,41 @@ impl Pane<'_, '_> {
             r.request_focus();
         }
         let focused = r.has_focus();
+        // Escape keeps the keyboard here. It does let the next Tab out, so
+        // that the keyboard alone can leave the editor.
+        let last = self.ui.input(|i| {
+            i.events.iter().rev().find_map(|event| match event {
+                egui::Event::Key {
+                    key,
+                    modifiers,
+                    pressed: true,
+                    ..
+                } => Some(*key == egui::Key::Escape && modifiers.is_none()),
+                egui::Event::PointerButton { pressed: true, .. }
+                | egui::Event::Text(_)
+                | egui::Event::Paste(_)
+                | egui::Event::Ime(_)
+                | egui::Event::WindowFocused(_) => Some(false),
+                _ => None,
+            })
+        });
+        // An Escape that closed something else and brought the keyboard here
+        // does not count.
+        self.st.escaped = focused
+            && !r.gained_focus()
+            && !self.st.ime.active()
+            && last.unwrap_or(self.st.escaped);
         if focused {
             let id = r.id;
+            let tab = !self.st.escaped;
             self.ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
                     id,
                     EventFilter {
-                        tab: true,
+                        tab,
                         horizontal_arrows: true,
                         vertical_arrows: true,
-                        escape: false,
+                        escape: true,
                     },
                 )
             });
@@ -552,7 +667,7 @@ impl Pane<'_, '_> {
     /// not under anything drawn above it.
     fn ours(&self, g: &Geometry, pos: Pos2) -> bool {
         self.ui.is_enabled()
-            && g.bounds.contains(pos)
+            && g.surface.contains(pos)
             && self.ui.clip_rect().contains(pos)
             && self.ui.ctx().layer_id_at(pos) == Some(self.ui.layer_id())
     }
@@ -828,7 +943,7 @@ impl Pane<'_, '_> {
                 Some(Drag::Text) => CursorIcon::Text,
                 Some(Drag::VBar(_) | Drag::HBar(_)) => CursorIcon::Grabbing,
                 _ if g.vbar_track().contains(p)
-                    || self.hbar_shown(g) && g.hbar_track().contains(p) =>
+                    || g.hbar_track().contains(p) && self.hbar_thumb(g).is_some() =>
                 {
                     CursorIcon::Default
                 }
@@ -839,15 +954,17 @@ impl Pane<'_, '_> {
         }
     }
 
-    fn hbar_shown(&self, g: &Geometry) -> bool {
-        !self.wraps()
-            && geo::thumb(
-                g.hbar_track().width(),
-                self.h_extent(g),
-                g.cols(),
-                self.st.x_cells,
-            )
-            .is_some()
+    fn hbar_thumb(&self, g: &Geometry) -> Option<(f32, f32)> {
+        let track = g.hbar_track();
+        if track.height() <= 0.0 {
+            return None;
+        }
+        geo::thumb(
+            track.width(),
+            self.h_extent(g),
+            g.whole_cols(),
+            self.st.x_cells,
+        )
     }
 
     fn h_extent(&self, g: &Geometry) -> usize {
@@ -939,7 +1056,7 @@ impl Pane<'_, '_> {
                 let x = geo::thumb_to_first(
                     track.width(),
                     self.h_extent(g),
-                    g.cols(),
+                    g.whole_cols(),
                     p.x - track.left() - grab,
                 );
                 self.scroll_to(self.st.top, x);
@@ -1010,9 +1127,8 @@ impl Pane<'_, '_> {
         }
         let h = g.hbar_track();
         let cols = g.cols();
-        if self.hbar_shown(g)
-            && h.contains(p)
-            && let Some((off, len)) = geo::thumb(h.width(), self.h_extent(g), cols, self.st.x_cells)
+        if h.contains(p)
+            && let Some((off, len)) = self.hbar_thumb(g)
         {
             let left = h.left() + off;
             if p.x >= left && p.x <= left + len {
@@ -1214,24 +1330,31 @@ impl Pane<'_, '_> {
         let caret = self.caret_rect(g);
         let tints = self.tints();
         let vbar = self.vbar(g);
-        let row_font_h = self.ui.ctx().fonts_mut(|f| f.row_height(font));
-        let painter = self.ui.painter_at(g.bounds);
-        painter.rect_filled(g.bounds, 0.0, self.palette.background);
-        let text_painter = painter.with_clip_rect(g.text_rect().intersect(g.bounds));
+        let sample = self
+            .ui
+            .painter()
+            .layout_no_wrap("M".into(), font.clone(), Color32::WHITE);
+        let baseline = sample.rows[0].pos.y + sample.rows[0].glyphs[0].pos.y;
+        let text_dy = text_grid(self.ui.ctx(), font).baseline_px as f32
+            / self.ui.ctx().pixels_per_point()
+            - baseline;
+        let painter = self.ui.painter_at(g.surface);
+        painter.rect_filled(g.surface, 0.0, self.palette.background);
+        let text_painter = painter.with_clip_rect(g.text_rect());
         let d = Draw {
             p: self,
             g,
             rows: &rows,
             font,
-            row_font_h,
+            text_dy,
             tints,
             vbar,
         };
         d.backgrounds(&text_painter);
         d.text(&text_painter);
         d.squiggles(&text_painter);
-        d.gutter(&painter);
-        d.preedit(&painter, caret);
+        d.gutter(&painter.with_clip_rect(g.bounds));
+        d.preedit(&text_painter, caret);
         d.remote_carets(&text_painter);
         d.own_caret(&text_painter, caret);
         d.scrollbars(&painter);
@@ -1337,7 +1460,7 @@ struct Draw<'d, 'u, 'a> {
     rows: &'d [Row],
     font: &'d FontId,
     /// The font's own row height, centred in the editor row.
-    row_font_h: f32,
+    text_dy: f32,
     /// Live change tints.
     tints: Vec<(Range<usize>, OriginKind)>,
     /// The vertical scrollbar's total and top index ([`Pane::vbar`]).
@@ -1462,7 +1585,7 @@ impl Draw<'_, '_, '_> {
         let doc = self.p.doc;
         let mut budget = SliceBudget::default();
         let mut buf = String::new();
-        let dy = ((self.g.metrics.row_h - self.row_font_h) / 2.0).round();
+        let dy = self.text_dy;
         if doc.text.is_empty()
             && let Some(placeholder) = &self.p.view.placeholder
             && let Some(row) = self.rows.first()
@@ -1658,7 +1781,7 @@ impl Draw<'_, '_, '_> {
         let gr = g.gutter_rect();
         let cw = g.metrics.cell_w;
         let caret_line = line_of(doc.text, doc.model.sel.head);
-        let dy = ((g.metrics.row_h - self.row_font_h) / 2.0).round();
+        let dy = self.text_dy;
         let gp = painter.with_clip_rect(gr);
         if g.digits > 0 {
             for row in self.rows.iter().filter(|r| r.pos.row == 0) {
@@ -1747,7 +1870,7 @@ impl Draw<'_, '_, '_> {
         let pal = self.p.palette;
         let galley = painter.layout_no_wrap(st.ime.preedit.clone(), self.font.clone(), pal.text);
         let w = galley.size().x;
-        let dy = ((self.g.metrics.row_h - self.row_font_h) / 2.0).round();
+        let dy = self.text_dy;
         painter.rect_filled(
             Rect::from_min_size(caret.min, vec2(w, caret.height())),
             0.0,
@@ -1817,21 +1940,16 @@ impl Draw<'_, '_, '_> {
         let v = g.vbar_track();
         let (total, first) = self.vbar;
         if let Some((off, len)) = geo::thumb(v.height(), total, rows, first) {
-            let r = Rect::from_min_size(
-                pos2(v.left() + 2.0, v.top() + off),
-                vec2(v.width() - 4.0, len),
-            );
-            painter.rect_filled(r, (v.width() - 4.0) / 2.0, colour);
+            let width = (v.width() - 4.0).max(0.0);
+            let r = Rect::from_min_size(pos2(v.right() - width, v.top() + off), vec2(width, len));
+            painter.rect_filled(r, width / 2.0, colour);
         }
-        if p.hbar_shown(g) {
+        if let Some((off, len)) = p.hbar_thumb(g) {
             let h = g.hbar_track();
-            if let Some((off, len)) = geo::thumb(h.width(), p.h_extent(g), g.cols(), p.st.x_cells) {
-                let r = Rect::from_min_size(
-                    pos2(h.left() + off, h.top() + 2.0),
-                    vec2(len, h.height() - 4.0),
-                );
-                painter.rect_filled(r, (h.height() - 4.0) / 2.0, colour);
-            }
+            let height = (h.height() - 4.0).max(0.0);
+            let r =
+                Rect::from_min_size(pos2(h.left() + off, h.bottom() - height), vec2(len, height));
+            painter.rect_filled(r, height / 2.0, colour);
         }
     }
 
@@ -1913,7 +2031,7 @@ impl Draw<'_, '_, '_> {
             Stroke::new(1.0, accent),
             egui::StrokeKind::Inside,
         );
-        let dy = ((self.g.metrics.row_h - self.row_font_h) / 2.0).round();
+        let dy = self.text_dy;
         painter.galley(pos2(x + pad, at.y + dy), galley, pal.text);
     }
 }

@@ -9,15 +9,18 @@ use editor_model::{
     types::{Intent, OpIdGen, Outgoing},
 };
 use serde_json::{Value, json};
+use toolkit::markdown::{BlockId, PositionedDocument};
 mod tools;
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     hash::{BuildHasher, Hasher},
     sync::{Arc, Mutex},
 };
 
 struct Document {
-    preview: Option<(u64, Arc<toolkit::markdown::Document>)>,
+    preview: Option<(u64, Arc<PositionedDocument>)>,
+    /// The caret the preview last followed. Other people's edits carry it along.
+    followed: Option<PreviewCaret>,
     diagnostics: editor_model::diag::Diagnostics,
     matches: Vec<std::ops::Range<usize>>,
     resyncs: u64,
@@ -60,6 +63,181 @@ impl Default for State {
 }
 #[derive(Clone, Default)]
 pub struct Documents(Arc<Mutex<State>>);
+
+#[derive(Default)]
+pub(crate) struct Focus {
+    previous: HashMap<egui::Id, (egui::Id, u64)>,
+    panes: Vec<FocusPane>,
+    /// The control whose pane last had the keyboard.
+    last: Option<egui::Id>,
+    /// A search bar was closed: for this many more frames, a document may
+    /// take a keyboard that nothing has.
+    search_closed: u8,
+    /// Where search bars were drawn in this frame.
+    bars: Vec<(egui::LayerId, egui::Rect)>,
+    /// At the end of the last frame the keyboard was in a control that is
+    /// neither a document nor in a search bar.
+    elsewhere: bool,
+}
+
+struct FocusPane {
+    owner: egui::Id,
+    widget: String,
+    identity: u64,
+    response: egui::Response,
+}
+
+impl Focus {
+    /// A dialog can outlive what opened it. Resolve a document opener to the
+    /// pane now shown by that control, and an opener that has left the screen
+    /// or been disabled to the visible pane.
+    pub(crate) fn dialog_opener(
+        &self,
+        ctx: &egui::Context,
+        opener: Option<egui::Id>,
+    ) -> Option<egui::Id> {
+        let owner = opener.and_then(|id| {
+            let marker = id.with("document-focus-owner");
+            ctx.data(|d| d.get_temp::<egui::Id>(marker))
+        });
+        // The whole scene is drawn by now, so this is the state in this frame.
+        // A control that went in this very frame is still found, in the frame
+        // before.
+        let usable = |id| ctx.read_response(id).is_some_and(|r| r.enabled());
+        if owner.is_none() && opener.is_some_and(usable) {
+            return opener;
+        }
+        if menu_open(ctx) {
+            return None;
+        }
+        self.panes
+            .iter()
+            .find(|pane| {
+                pane.response.enabled()
+                    && pane.response.ctx.viewport_id() == ctx.viewport_id()
+                    && owner.is_none_or(|owner| pane.owner == owner)
+            })
+            .map(|pane| pane.response.id)
+    }
+
+    pub(crate) fn finish_frame(&mut self, dialog_open: bool) -> bool {
+        let mut focused = false;
+        let mut granted = false;
+        let bars = std::mem::take(&mut self.bars);
+        let ctx = self.panes.first().map(|p| p.response.ctx.clone());
+        let mut shown = HashMap::new();
+        let mut back = None;
+        // Under a dialog the request waits until the dialog has gone.
+        if !dialog_open && self.search_closed > 0 {
+            self.search_closed -= 1;
+            let mut usable = self.panes.iter().filter(|p| p.response.enabled());
+            back = usable
+                .clone()
+                .find(|p| Some(p.owner) == self.last)
+                .or_else(|| usable.next())
+                .map(|p| p.owner);
+        }
+        for pane in self.panes.drain(..) {
+            let response = pane.response;
+            let ctx = &response.ctx;
+            let current = (response.id, pane.identity);
+            shown.insert(pane.owner, current);
+            let previous = self.previous.get(&pane.owner).copied();
+            if response.enabled()
+                && back.map_or(previous != Some(current), |back| back == pane.owner)
+                && !dialog_open
+                && ctx.memory(|m| {
+                    // A replaced tab has no response this frame. Its old
+                    // focus ID can linger until the frame ends.
+                    m.top_modal_layer().is_none()
+                        && m.focused()
+                            .is_none_or(|id| previous.is_some_and(|(old, _)| id == old))
+                })
+                && !menu_open(ctx)
+            {
+                response.request_focus();
+                granted = true;
+                ctx.request_repaint();
+            }
+            if response.has_focus() {
+                focused = true;
+                self.last = Some(pane.owner);
+                ctx.data_mut(|d| {
+                    d.insert_temp(egui::Id::unique("viu-editor-focused"), true);
+                    d.insert_temp(crate::widgets::focus_key(), pane.widget);
+                });
+            }
+        }
+        // A dialog keeps the answer from before it opened.
+        if !dialog_open {
+            // `focused` is false while the window itself has no focus, so ask
+            // whether the control is one of the panes.
+            let held = ctx.as_ref().and_then(keyboard);
+            let document = held.is_some_and(|h| shown.values().any(|(pane, _)| *pane == h.id));
+            let in_bar = held.is_some_and(|h| bars.iter().any(|bar| inside(&h, bar)));
+            self.elsewhere = held.is_some() && !document && !in_bar;
+            if document || granted || self.elsewhere {
+                self.search_closed = 0;
+            } else if self.search_closed > 0
+                && let Some(ctx) = ctx
+            {
+                ctx.request_repaint();
+            }
+        }
+        self.previous = shown;
+        focused
+    }
+
+    /// A search bar was drawn. If the user closed it, the document that last
+    /// had the keyboard, or else the first one, gets it back, unless another
+    /// control has it by the end of the frame. Escape in a field outside the
+    /// bar closes it too, and that field's keys are not for the document.
+    pub(crate) fn note_search(&mut self, bar: &egui::Response, closed: bool) {
+        let ctx = &bar.ctx;
+        let bar = (bar.layer_id, bar.rect);
+        self.bars.push(bar);
+        if !closed {
+            return;
+        }
+        // Close pressed by key, and Escape with a modifier, leave the
+        // keyboard in a bar that is about to go.
+        let held = keyboard(ctx).filter(|held| inside(held, &bar));
+        if let Some(held) = &held {
+            ctx.memory_mut(|m| m.surrender_focus(held.id));
+        }
+        // `elsewhere` is from the last frame. A click in the bar takes the
+        // keyboard out of a field outside it, but a field drawn after the bar
+        // loses it only when it is drawn. The end of the frame has the answer.
+        let clicked = ctx.input(|i| {
+            i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|p| bar.1.contains(p))
+        });
+        // A dialog that closes next can hand the keyboard to the field of the
+        // bar, which has gone by then. egui drops that after a frame or two.
+        self.search_closed = if self.elsewhere && held.is_none() && !clicked {
+            0
+        } else {
+            4
+        };
+    }
+}
+
+/// The control that has the keyboard, if it was drawn in this frame. The ID of
+/// a control that has gone can linger for a frame or two.
+fn keyboard(ctx: &egui::Context) -> Option<egui::WidgetRect> {
+    let id = ctx.memory(|m| m.focused())?;
+    ctx.viewport(|v| v.this_pass.widgets.get(id).copied())
+}
+
+/// Whether a control is part of a bar, not of something drawn over it.
+fn inside(control: &egui::WidgetRect, bar: &(egui::LayerId, egui::Rect)) -> bool {
+    control.layer_id == bar.0 && bar.1.contains(control.rect.center())
+}
+
+fn menu_open(ctx: &egui::Context) -> bool {
+    toolkit::menu::is_open(ctx)
+        || toolkit::titlebar::window_menu_open(ctx, ctx.viewport_id())
+        || egui::Popup::is_any_open(ctx)
+}
 
 /// Mix numbers arrive as JSON floats. Admit exact, safe whole numbers only.
 fn normalize(value: Value) -> Result<Value, String> {
@@ -142,6 +320,13 @@ fn scalar_offset(text: &edit::text::Text, mut n: usize) -> usize {
 }
 impl Document {
     fn step(&mut self, step: Step) {
+        let own = step.deltas.iter().any(|delta| {
+            delta.kind == editor_model::types::DeltaKind::Local
+                || delta
+                    .origin
+                    .as_ref()
+                    .is_some_and(|o| o.to_string() == editor_model::types::UI_ORIGIN)
+        });
         for delta in step.deltas {
             if delta.kind == editor_model::types::DeltaKind::Resync {
                 self.resyncs += 1;
@@ -149,9 +334,18 @@ impl Document {
             self.diagnostics.apply_delta(&delta);
             self.matches.clear();
             self.model.apply_delta(&delta);
+            if let Some(followed) = &mut self.followed {
+                for edit in &delta.edits {
+                    followed.byte =
+                        edit::anchor::map_point(followed.byte, edit::anchor::Bias::Before, edit).0;
+                }
+            }
             self.highlight.apply_delta(self.mirror.text(), &delta);
         }
         self.model.clamp(self.mirror.text());
+        if own {
+            self.followed = None;
+        }
         self.model.remote = self
             .mirror
             .remote_cursors()
@@ -164,6 +358,20 @@ impl Document {
         if self.notices.len() > 64 {
             self.notices.drain(..self.notices.len() - 64);
         }
+    }
+    /// The block to scroll the preview to: only after the person's own edit, or
+    /// when their own caret has moved to another block.
+    fn preview_target(&mut self, generation: u64, preview: &PositionedDocument) -> Option<BlockId> {
+        let byte = self.model.sel.head;
+        let last = self.followed;
+        if last.is_some_and(|last| last.generation == generation && last.byte == byte) {
+            return None;
+        }
+        self.followed = Some(PreviewCaret { generation, byte });
+        let block = preview.block_at(byte);
+        // Both places are looked up in this parse: `last` moved with the text.
+        let seen = last.is_some_and(|last| preview.block_at(last.byte) == block);
+        if seen { None } else { block }
     }
     fn state(&self, key: &str) -> Value {
         let m = &self.mirror;
@@ -256,22 +464,22 @@ impl Documents {
             return Ok(Value::Null);
         }
         if op == "preview" {
-            let (text, generation) = {
+            let (text, generation, identity) = {
                 let state = self.0.lock().map_err(|_| "document owner poisoned")?;
                 let doc = state.documents.get(key).ok_or("unknown document")?;
                 let mut text = String::new();
                 doc.mirror
                     .text()
                     .read(0..doc.mirror.text().len(), &mut text);
-                (text, doc.mirror.view_gen())
+                (text, doc.mirror.view_gen(), doc.identity)
             };
-            let preview = Arc::new(toolkit::markdown::Document::parse(&text));
+            let preview = Arc::new(PositionedDocument::parse(&text));
             let mut state = self.0.lock().map_err(|_| "document owner poisoned")?;
             let doc = state
                 .documents
                 .get_mut(key)
                 .ok_or("document closed while parsing")?;
-            if doc.mirror.view_gen() != generation {
+            if doc.identity != identity || doc.mirror.view_gen() != generation {
                 return Err("document changed while parsing".into());
             }
             doc.preview = Some((generation, preview));
@@ -298,6 +506,7 @@ impl Documents {
             state.next += 1;
             let mut doc = Document {
                 preview: None,
+                followed: None,
                 diagnostics: Default::default(),
                 matches: Vec::new(),
                 resyncs: 0,
@@ -469,14 +678,13 @@ impl Documents {
             }
             "saved" => {
                 let list: edit::wire::ListReply = decode(&a)?;
-                if list.epoch == doc.mirror.epoch() {
-                    if let Some(row) = list
+                if list.epoch == doc.mirror.epoch()
+                    && let Some(row) = list
                         .buffers
                         .iter()
                         .find(|b| b.buffer == doc.mirror.buffer())
-                    {
-                        doc.mirror.note_saved(row.saved_rev, row.recovered);
-                    }
+                {
+                    doc.mirror.note_saved(row.saved_rev, row.recovered);
                 }
             }
             "keep-mine" => {
@@ -581,24 +789,25 @@ impl Documents {
             .len()
             .saturating_sub(previous_conflicts);
         *state.counters.entry("conflicts").or_default() += new_conflicts as u64;
-        if next_phase != previous_phase {
-            if let Phase::Recovering { how, .. } = next_phase {
-                let counter = match how {
-                    editor_model::mirror::RecoverHow::History => "history_recoveries",
-                    editor_model::mirror::RecoverHow::Snapshot => "snapshot_recoveries",
-                };
-                *state.counters.entry(counter).or_default() += 1;
-            }
+        if next_phase != previous_phase
+            && let Phase::Recovering { how, .. } = next_phase
+        {
+            let counter = match how {
+                editor_model::mirror::RecoverHow::History => "history_recoveries",
+                editor_model::mirror::RecoverHow::Snapshot => "snapshot_recoveries",
+            };
+            *state.counters.entry(counter).or_default() += 1;
         }
         Ok(value)
     }
-    pub fn draw(
+    pub(crate) fn draw(
         &self,
         ui: &mut egui::Ui,
         widget: &crate::widgets::Widget,
         value: &Value,
         selection: Option<[usize; 2]>,
         events: &mut Vec<crate::widgets::Intent>,
+        focus: &mut Focus,
     ) -> egui::Response {
         let Some(key) = value["document"].as_str() else {
             return ui.colored_label(egui::Color32::RED, "missing document handle");
@@ -621,30 +830,40 @@ impl Documents {
         view.matches = doc.matches.clone();
         let diagnostics = tools::render_diagnostics(doc);
         let palette = crate::editor::native_palette(ui, widget);
-        let padding = widget.properties["padding"].as_f64().unwrap_or(0.0).round() as i8;
-        let out = egui::Frame::new()
-            .fill(palette.background)
-            .inner_margin(egui::Margin::same(padding))
-            .show(ui, |ui| {
-                editor::show(
-                    ui,
-                    (&widget.id, key),
-                    &Doc {
-                        text: doc.mirror.text(),
-                        identity: doc.identity,
-                        revision: doc.mirror.view_gen(),
-                        model: &doc.model,
-                        highlight: Some(&doc.highlight),
-                        diagnostics: &diagnostics,
-                    },
-                    &palette,
-                    &view,
-                )
-            })
-            .inner;
-        if out.response.has_focus() {
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(egui::Id::unique("viu-editor-focused"), true));
+        let out = editor::show_padded(
+            ui,
+            (&widget.id, key),
+            &Doc {
+                text: doc.mirror.text(),
+                identity: doc.identity,
+                revision: doc.mirror.view_gen(),
+                model: &doc.model,
+                highlight: Some(&doc.highlight),
+                diagnostics: &diagnostics,
+            },
+            &palette,
+            &view,
+            content_padding(widget, 0.0),
+        );
+        if !ui.is_sizing_pass() {
+            let owner = ui.make_persistent_id((&widget.id, "document-focus"));
+            ui.data_mut(|d| d.insert_temp(out.response.id.with("document-focus-owner"), owner));
+            focus.panes.push(FocusPane {
+                owner,
+                widget: widget.id.clone(),
+                identity: doc.identity,
+                response: out.response.clone(),
+            });
+        }
+        if let Some(items) = widget.properties.get("context_menu") {
+            let entries = crate::native_menu::context_entries(items, None);
+            if let Some(command) = toolkit::menu::context(ui, &out.response, &entries) {
+                events.push(crate::widgets::Intent {
+                    id: widget.id.clone(),
+                    action: "context".into(),
+                    value: json!({"command":command,"document":key}),
+                });
+            }
         }
         for event in out.events {
             match event {
@@ -681,41 +900,103 @@ impl Documents {
         widget: &crate::widgets::Widget,
         value: &Value,
     ) -> egui::Response {
+        let key = value["document"].as_str();
+        let mode = widget.properties["preview_mode"].as_str();
         let preview = {
-            let state = self.0.lock().unwrap();
-            value["document"]
-                .as_str()
-                .and_then(|key| state.documents.get(key))
+            let mut state = self.0.lock().unwrap();
+            key.and_then(|key| state.documents.get_mut(key))
                 .and_then(|d| {
-                    d.preview
-                        .as_ref()
-                        .filter(|(generation, _)| *generation == d.mirror.view_gen())
-                        .map(|(_, preview)| preview.clone())
+                    let (generation, preview) = d.preview.clone()?;
+                    let current = generation == d.mirror.view_gen();
+                    // Keep Ced's scroll extent while a replacement parse is in flight.
+                    if !current && !matches!(mode, Some("split" | "preview")) {
+                        return None;
+                    }
+                    let follow = current && mode == Some("split") && !ui.is_sizing_pass();
+                    let target = follow
+                        .then(|| d.preview_target(generation, &preview))
+                        .flatten();
+                    Some((preview, target))
                 })
         };
+        let target = preview.as_ref().and_then(|(_, target)| *target);
         let palette = crate::editor::native_palette(ui, widget);
         let view = crate::editor::native_view(ui, widget);
+        let theme = crate::editor::content_theme(ui.ctx(), widget);
         egui::Frame::new()
             .fill(palette.background)
-            .inner_margin(widget.properties["padding"].as_f64().unwrap_or(8.0) as i8)
             .show(ui, |ui| {
-                ui.set_min_size(ui.available_size());
+                let previous_chrome = theme.as_ref().map(|theme| {
+                    let previous = toolkit::chrome::Chrome::of(ui.ctx());
+                    toolkit::chrome::install(ui.ctx(), &toolkit::chrome::Chrome::for_theme(theme));
+                    ui.style_mut().visuals = toolkit::style::style(theme).visuals;
+                    previous
+                });
                 for style in [egui::TextStyle::Body, egui::TextStyle::Monospace] {
                     if let Some(font) = ui.style_mut().text_styles.get_mut(&style) {
                         font.size = view.font_size.unwrap_or(13.0);
                     }
                 }
+                let nested_scroll = ui.spacing().scroll;
+                let scroll = &mut ui.spacing_mut().scroll;
+                // Allocate the full bar width while retaining the theme's opacities.
+                scroll.bar_inner_margin = 0.0;
+                scroll.bar_outer_margin = 0.0;
+                scroll.floating_width = scroll.bar_width;
+                scroll.floating_allocated_width = scroll.bar_width;
                 egui::ScrollArea::both()
-                    .id_salt((&widget.id, "markdown"))
+                    .id_salt((&widget.id, key, "markdown"))
                     .auto_shrink([false, false])
+                    .animated(target.is_none())
                     .show(ui, |ui| {
-                        if let Some(document) = preview {
-                            toolkit::markdown::show(ui, &document);
-                        } else {
-                            ui.weak("Preparing preview…");
+                        ui.spacing_mut().scroll = nested_scroll;
+                        let bounds = egui::Frame::new()
+                            .inner_margin(content_padding(widget, 8.0))
+                            .show(ui, |ui| {
+                                if let Some((document, _)) = preview {
+                                    document.show(ui, target)
+                                } else {
+                                    ui.weak("Preparing preview…");
+                                    None
+                                }
+                            })
+                            .inner;
+                        if let Some(bounds) = bounds {
+                            let clip = ui.clip_rect();
+                            // Room for the strip that fades out at each edge.
+                            let margin = (1.5 * ui.text_style_height(&egui::TextStyle::Body))
+                                .min(clip.height() / 4.0);
+                            let top = clip.top() + margin - bounds.min;
+                            let bottom = clip.bottom() - margin - bounds.max;
+                            // Fit the block, or as much of it as the viewport can show.
+                            let delta = 0.0_f32.clamp(top.min(bottom), top.max(bottom));
+                            if delta != 0.0 {
+                                ui.scroll_with_delta_animation(
+                                    egui::vec2(0.0, delta),
+                                    egui::style::ScrollAnimation::none(),
+                                );
+                            }
                         }
                     });
+                if let Some(chrome) = previous_chrome {
+                    toolkit::chrome::install(ui.ctx(), &chrome);
+                }
             })
             .response
     }
+}
+
+#[derive(Clone, Copy)]
+struct PreviewCaret {
+    generation: u64,
+    byte: usize,
+}
+
+fn content_padding(widget: &crate::widgets::Widget, default: f64) -> egui::Margin {
+    let padding = widget.properties["padding"].as_f64().unwrap_or(default);
+    let mut margin = egui::Margin::same(padding.round() as i8);
+    if let Some(bottom) = widget.properties["padding_bottom"].as_f64() {
+        margin.bottom = bottom.round() as i8;
+    }
+    margin
 }

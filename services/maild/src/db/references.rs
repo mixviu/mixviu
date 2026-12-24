@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Validated blobd references. No DB lock survives an HTTP await. Concurrent
 //! exporters converge on one row; blobd's owner/hash pin is idempotent too.
@@ -132,6 +132,7 @@ mod tests {
             sieve_external_domains: Arc::new(Vec::new()),
             sieve_vacation_external: true,
             sieve_hostname: Arc::new("localhost".into()),
+            inbound_filter: None,
         };
         let key = Key {
             account: 1,
@@ -174,6 +175,7 @@ mod tests {
             sieve_external_domains: Arc::new(Vec::new()),
             sieve_vacation_external: true,
             sieve_hostname: Arc::new("localhost".into()),
+            inbound_filter: None,
             blob_dir: Default::default(),
         };
         let mut key = Key {

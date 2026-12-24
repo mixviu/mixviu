@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! inputd's pure core. No evdev, no Bus, no clock: the daemon feeds it the
 //! facts and acts on its answers.
 //!
@@ -262,11 +262,42 @@ pub const SCENE_EDITOR_CHORDS: [SideModifiers; 2] = [
     },
 ];
 
-/// The shipped keymap. It binds **no user key**: every bare F-key and every
-/// right-hand arrow is unbound, so the classifier swallows it until the
-/// person binds it. The only rows are the system-reserved scene-editor
-/// recovery chord, `scenes.editor.open {"safe":true}` sent to the loader,
-/// which treats a safe open over a visible editor as a close.
+/// Canonical audio keys, shared by inputd's grab and viud's native interceptor.
+pub fn audio_keymap() -> Vec<PhysicalBinding> {
+    [
+        (115, "step_volume", Some(5)),
+        (114, "step_volume", Some(-5)),
+        (113, "toggle_mute", None),
+    ]
+    .into_iter()
+    .map(|(code, action, delta)| {
+        let mut params = serde_json::json!({"target":"out"});
+        if let Some(delta) = delta {
+            params["delta"] = delta.into();
+        }
+        PhysicalBinding {
+            stroke: PhysicalStroke {
+                code,
+                modifiers: SideModifiers::NONE,
+            },
+            action: ActionId::from_static("sound.execute"),
+            args: Some(serde_json::json!({"id":action,"params":params})),
+            service: Some("sound".into()),
+            scope: BindingScope::default(),
+            repeat: if delta.is_some() {
+                RepeatPolicy::Allow
+            } else {
+                RepeatPolicy::Ignore
+            },
+            passthrough: false,
+        }
+    })
+    .collect()
+}
+
+/// Shipped recovery bindings: scene editor (Ctrl+Alt+P), audio and fullscreen exit
+/// (Super+Escape). Bare F-keys and Right-modifier arrows remain unbound user
+/// keys. A held recovery chord fires once and never reaches the client.
 pub fn default_keymap() -> InputKeymap {
     InputKeymap {
         version: inputd_schema::KEYMAP_SCHEMA_VERSION,
@@ -285,6 +316,34 @@ pub fn default_keymap() -> InputKeymap {
                 repeat: RepeatPolicy::Ignore,
                 passthrough: false,
             })
+            .chain(
+                [
+                    SideModifiers {
+                        left_super: true,
+                        ..SideModifiers::NONE
+                    },
+                    SideModifiers {
+                        right_super: true,
+                        ..SideModifiers::NONE
+                    },
+                    SideModifiers {
+                        left_super: true,
+                        right_super: true,
+                        ..SideModifiers::NONE
+                    },
+                ]
+                .into_iter()
+                .map(|modifiers| PhysicalBinding {
+                    stroke: PhysicalStroke { code: 1, modifiers },
+                    action: ActionId::from_static("comp.window.exit_fullscreen"),
+                    args: None,
+                    service: Some("comp".into()),
+                    scope: BindingScope::default(),
+                    repeat: RepeatPolicy::Ignore,
+                    passthrough: false,
+                }),
+            )
+            .chain(audio_keymap())
             .collect(),
     }
 }

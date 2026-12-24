@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Every row of the theme-model spec's §4.5 worked numbers, plus the
 //! fresh 1.10.0 dark background write.
 
@@ -446,8 +446,8 @@ fn window_hint_is_copied_through() {
 #[test]
 fn consumer_accessors() {
     let t = dark_default();
-    for k in 0..11 {
-        assert_eq!(t.control(k), Some(DARK_PALETTE.neutral[k]));
+    for (k, &neutral) in DARK_PALETTE.neutral.iter().enumerate() {
+        assert_eq!(t.control(k), Some(neutral));
     }
     assert_eq!(t.control(11), None);
     assert_eq!(t.accent_text_colour(), t.accent.base);

@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- version: 0.1.0
 -- notify: the notification store behind notifyd, pure. A record is open until
 -- it gets exactly one outcome; the first outcome wins and later ones are
@@ -7,7 +7,7 @@
 -- one (Mix maps are values), so the Bus surface owns the only copy.
 --
 -- State: {schema: 1, seq, records: [record, ...]} oldest first.
--- Record: {id, summary, body, app, source, actions: [{id, label}], thread,
+-- Record: {id, summary, body, app, source, actions: [{id, label, confirm?}], thread,
 --   request_id, urgency, presented, created_at, created_t, deadline_t, outcome}
 -- Outcome: nil while open, else {kind, action, at}; kind is one of
 --   action (a button; action is its id), dismissed (the human closed it
@@ -57,7 +57,12 @@ fn _actions($args)
     if $a.label == "" or len($a.label) > 32 then _usage("action label must be 1 to 32 characters") end
     if $seen[$a.id] != nil then _usage("duplicate action id " .. $a.id) end
     $seen[$a.id] = true
-    push($out, {id: $a.id, label: $a.label})
+    $action = {id: $a.id, label: $a.label}
+    if has_key($a, "confirm") then
+      if type($a.confirm) != "bool" then _usage("action confirm must be a bool") end
+      $action.confirm = $a.confirm
+    end
+    push($out, $action)
   end
   return $out
 end
@@ -125,11 +130,14 @@ fn add($state, $args, $now, $now_iso)
     end
     $deadline = $now + $t / 1000
   end
-  if len($actions) > 0 and open_actionable($state) >= $OPEN_ACTIONABLE_MAX then
-    raise("TOO_MANY_OPEN", to_string($OPEN_ACTIONABLE_MAX) .. " notifications are already waiting for an answer")
-  end
+  -- The total first: once it is reached, leaving the buttons out doesn't help.
   if len(filter($state.records, fn($r) = is_open($r))) >= $RECORDS_MAX then
-    raise("TOO_MANY_OPEN", to_string($RECORDS_MAX) .. " notifications are open")
+    raise("TOO_MANY_OPEN", to_string($RECORDS_MAX) .. " notifications are open",
+      {hint: "make room first: notify.close_all closes those that have no buttons, and notify.close {id} closes any one from notify.list"})
+  end
+  if len($actions) > 0 and open_actionable($state) >= $OPEN_ACTIONABLE_MAX then
+    raise("TOO_MANY_OPEN", to_string($OPEN_ACTIONABLE_MAX) .. " notifications are already waiting for an answer",
+      {hint: "if no answer is needed, send it without actions: with urgency critical it stays on screen until closed. Else make room first: notify.close {id} withdraws one from notify.list"})
   end
   $state.seq = $state.seq + 1
   $rec = {id: $state.seq, summary: $summary, body: $body, app: $app, source: $source,
@@ -159,6 +167,7 @@ fn settle($state, $id, $kind, $action, $now_iso)
         end
       end
       $r.outcome = {kind: $kind, action: if $kind == "action" then $action else nil end, at: $now_iso}
+      if $kind == "action" then $r.read = true end
       $r.presented = {}
       $found = $r
     end
@@ -179,7 +188,23 @@ fn view($r)
   return {id: $r.id, summary: $r.summary, body: $r.body, app: $r.app, source: $r.source,
     actions: $r.actions, thread: $r.thread, request_id: $r.request_id,
     created_at: $r.created_at, status: if is_open($r) then "open" else "done" end,
-    outcome: $r.outcome, urgency: $r.urgency ?? "normal", presented: $r.presented ?? {}}
+    outcome: $r.outcome, read: $r.read ?? ($r.outcome != nil),
+    urgency: $r.urgency ?? "normal", presented: $r.presented ?? {}}
+end
+
+-- Reading keeps the outcome and creation order intact.
+fn mark_read($state, $id)
+  if type($id) != "number" or floor($id) != $id then _usage("id must be a whole number") end
+  for $i = 0 to len($state.records) - 1
+    $r = $state.records[$i]
+    if $r.id == $id then
+      if view($r).read then return {state: $state, record: $r, changed: false} end
+      $r.read = true
+      $state.records[$i] = $r
+      return {state: $state, record: $r, changed: true}
+    end
+  end
+  raise("NOT_FOUND", "no notification " .. to_string($id))
 end
 
 -- A surface owns one opaque reference per open notification.
@@ -204,10 +229,72 @@ fn present($state, $args)
   return {state: $state, record: $found}
 end
 
+-- notify.forget {ids?}: drop settled records only; unknown/open ids are skipped.
+-- Returns {state, forgotten}; omitted ids means all settled records.
+fn forget($state, $args)
+  $ids = $args.ids
+  if $ids != nil then
+    if type($ids) != "list" then _usage("ids must be a list of whole numbers") end
+    for $id in $ids
+      if type($id) != "number" or floor($id) != $id then _usage("ids must be a list of whole numbers") end
+    end
+  end
+  $kept = []
+  $forgotten = []
+  for $r in $state.records
+    if not is_open($r) and ($ids == nil or contains($ids, $r.id)) then
+      push($forgotten, $r.id)
+    else
+      push($kept, $r)
+    end
+  end
+  $state.records = $kept
+  return {state: $state, forgotten: $forgotten}
+end
+
 -- notify.list: open records (or every record with all: true), oldest first.
+-- settled_limit?: 0..200; with all:true, keep only the newest N settled
+-- records, while returning every open record. Default is all retained history.
 fn list($state, $args)
   $all = type($args) == "map" and $args.all == true
   $rows = if $all then $state.records else filter($state.records, fn($r) = is_open($r)) end
+  $limit = $args.settled_limit
+  if $args.offset != nil or $args.limit != nil then
+    if $limit != nil then _usage("offset and limit cannot be combined with settled_limit") end
+    $offset = $args.offset ?? 0
+    $size = $args.limit ?? $RECORDS_MAX
+    if type($offset) != "number" or floor($offset) != $offset or $offset < 0 then
+      _usage("offset must be a non-negative whole number")
+    end
+    if type($size) != "number" or floor($size) != $size or $size < 1 or $size > $RECORDS_MAX then
+      _usage("limit must be a whole number from 1 to 200")
+    end
+    $end = max(0, len($rows) - $offset)
+    return map(reverse(slice($rows, max(0, $end - $size), $end)), fn($r) = view($r))
+  end
+  if $limit != nil then
+    if type($limit) != "number" or floor($limit) != $limit or $limit < 0 or $limit > $RECORDS_MAX then
+      _usage("settled_limit must be a whole number from 0 to 200")
+    end
+    -- Group by settlement time, preserving creation order for timestamp ties.
+    $times = {}
+    $open = []
+    for $r in $rows
+      if is_open($r) then
+        push($open, $r)
+      else
+        $at = $r.outcome.at ?? $r.created_at ?? ""
+        $bucket = $times[$at] ?? []
+        push($bucket, $r)
+        $times[$at] = $bucket
+      end
+    end
+    $history = []
+    for $at in sort(keys($times))
+      $history = concat($history, $times[$at])
+    end
+    $rows = concat($open, slice($history, max(0, len($history) - $limit)))
+  end
   return map($rows, fn($r) = view($r))
 end
 
@@ -237,6 +324,9 @@ fn restore($text)
     for each $a in $r.actions
       if type($a) != "map" or type($a.id) != "string" or type($a.label) != "string" then
         raise("STATE_INVALID", "record " .. to_string($r.id) .. " has a malformed action")
+      end
+      if has_key($a, "confirm") and type($a.confirm) != "bool" then
+        raise("STATE_INVALID", "record has a malformed action confirm")
       end
     end
     -- An id is never handed out twice, even from a hand-edited file.

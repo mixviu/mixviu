@@ -35,6 +35,11 @@ fn every_app_mix_test_runs_with_real_host_bindings() {
     }
     scripts.sort();
     assert!(!scripts.is_empty());
+    // Scripts that start mix fall back to /proc/self/exe, which here is this
+    // Rust test binary. Use the documented default instead (etc/env.conf.mix).
+    let mix_exe = std::env::var_os("MIX_TEST_MIX_EXE")
+        .filter(|path| !path.is_empty())
+        .unwrap_or_else(|| "/opt/mix/bin/mix".into());
     for path in &scripts {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
@@ -43,6 +48,7 @@ fn every_app_mix_test_runs_with_real_host_bindings() {
                 "--nocapture",
             ])
             .env("MIX_TEST_VIU_APP_SCRIPT", path)
+            .env("MIX_TEST_MIX_EXE", &mix_exe)
             .output()
             .unwrap();
         assert!(
@@ -68,6 +74,8 @@ fn run_script(path: &std::path::Path) {
                 .to_string_lossy()
                 .into_owned(),
         ]
+    } else if path.ends_with("scenes_upgrade_negative_test.mix") {
+        vec!["--negative-no-rearm".to_owned()]
     } else {
         Vec::new()
     };

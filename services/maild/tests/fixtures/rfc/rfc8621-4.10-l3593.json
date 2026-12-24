@@ -1,0 +1,19 @@
+[
+  [
+    "Email/set",
+    {
+      "accountId": "ue150411c",
+      "created": {
+        "k192": {
+          "blobId": "Gf40b5f831efa7233b9eb1c7f8f97d84eeeee64f7",
+          "id": "Mf40b5f831efa7233b9eb1c7f",
+          "size": 359,
+          "threadId": "Td957e72e89f516dc"
+        }
+      },
+      "newState": "780839",
+      "oldState": "780823"
+    },
+    "0"
+  ]
+]

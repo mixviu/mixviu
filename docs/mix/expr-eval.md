@@ -3,7 +3,7 @@
 Sometimes a host doesn't want to *run a Mix program* — it wants to
 *evaluate one Mix expression*: a scene host resolving a binding like
 `$model.a * 2`, a config layer computing a default, a template filling a
-field from preset values. For that, `mixos-lib-mix` exposes
+field from preset values. For that, `mix-lib-mix` exposes
 `eval_expr_string` — a synchronous entry point that evaluates **exactly
 one expression** under an optional capability policy and the standard
 eval limits, rejecting everything that isn't a pure expression shape
@@ -17,7 +17,7 @@ or running builtins. Runtime errors such as division by zero remain evaluation
 errors; this check does not predict values or enforce a host capability policy.
 
 ```rust
-use mixos_lib_mix::{
+use mix_lib_mix::{
     eval_expr_string, CategoryAllowList, EvalLimits, IndexMap, Value,
 };
 

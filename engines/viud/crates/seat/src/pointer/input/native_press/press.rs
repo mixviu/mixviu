@@ -1,19 +1,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use dispatcher::state::Dispatch;
+use protocols::window::ident;
+use protocols::window::shell;
 use smithay::backend::input::{ButtonState, Event, InputBackend, PointerButtonEvent};
 use smithay::desktop::{WindowSurfaceType, layer_map_for_output};
 use smithay::input::keyboard::KeyboardHandle;
 use smithay::input::pointer::{ButtonEvent, PointerHandle};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{SERIAL_COUNTER, Serial};
+use smithay::utils::Serial;
 use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, Layer};
 use world::state::Loop;
 use world::surface::interface::hit::SurfaceHit;
-// Trait import: provides `uuid()` / `is_fullscreen()` on `Window` below.
-use protocols::window::ident;
-use protocols::window::shell;
-use world::window::interface::record::window::LoopWindow;
 
 // This is only called on presses when there was a surface hit.
 // Currently, I cancel wayland focus on a different place. so please provide a snippet on how to invoke the de-activation.
@@ -24,7 +22,7 @@ use world::window::interface::record::window::LoopWindow;
 //         });
 //
 //         // Deactivate keyboard focus
-//         keyboard.set_focus(&mut _loop.state, Option::<WlSurface>::None, serial);
+//         _loop.state.focus_keyboard(&keyboard, Option::<WlSurface>::None, serial);
 //         pointer.button(
 //             _loop,
 //             &ButtonEvent {
@@ -55,11 +53,17 @@ fn layer_keyboard_interactivity(
 /// The topmost mapped Top/Overlay layer surface that requested `Exclusive` keyboard
 /// interactivity, if any. While one exists it owns the keyboard (wlr layer-shell), so a click
 /// elsewhere must not steal focus from it.
-fn exclusive_layer(_loop: &Loop) -> Option<WlSurface> {
+pub(crate) fn exclusive_layer(_loop: &Loop) -> Option<WlSurface> {
     for output in _loop.inner.space_state().state.outputs() {
         let map = layer_map_for_output(output);
         for band in [Layer::Overlay, Layer::Top] {
             for layer in map.layers_on(band).rev() {
+                if band == Layer::Top
+                    && !protocols::layershell::osd::marked(layer.wl_surface())
+                    && world::comp::fullscreen::covers_top(&_loop.inner.space_state().state, output)
+                {
+                    continue;
+                }
                 if layer.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive
                     && !protocols::layershell::osd::marked(layer.wl_surface())
                 {
@@ -85,15 +89,53 @@ pub fn input_received<I: InputBackend>(
     button_state: ButtonState,
     grabbed: bool,
 ) {
-    let serial = SERIAL_COUNTER.next_serial();
+    let serial = world::comp::panels::input::serial();
     let button = event.button_code();
+    if !grabbed
+        && button == super::super::touch::backend::BTN_RIGHT
+        && !crate::pointer::input::constraint::constraint_active(_loop)
+        && let Some(window) = match &hit {
+            SurfaceHit::Window {
+                window,
+                surface,
+                position,
+            } if in_title_band(window, surface, pointer.current_location() - *position) => {
+                Some(window)
+            }
+            SurfaceHit::WindowChrome {
+                window,
+                chrome: Some(chrome),
+            } if chrome.part == decor::layout::ChromePart::TitlebarDrag => Some(window),
+            _ => None,
+        }
+        // Refused (fullscreen, keep-above, locked) falls through so the
+        // client gets its right-click; AlreadyBottom is still the lower
+        // gesture and must not reach apply_focus_on, which would raise.
+        && world::state::lower_window(_loop, window) != world::state::LowerOutcome::Refused
+    {
+        _loop.state.title_lower_pressed = true;
+        crate::pointer::input::retarget_stationary(_loop);
+        _loop.state.hover.clear();
+        super::super::hover::motion(_loop);
+        return;
+    }
 
     // Raise / activate / keyboard-focus what was hit. Shared with touch-down so a
     // tap focuses a window exactly like a click does. Never mid-grab.
     if !grabbed {
-        apply_focus(_loop, &hit, keyboard, serial);
+        apply_focus_on(
+            _loop,
+            surfaces::SeatKind::Human,
+            &hit,
+            keyboard,
+            serial,
+            Some(pointer.current_location()),
+        );
     }
 
+    if !grabbed && let Some(surface) = pointer.current_focus() {
+        _loop.state.note_window_menu_press(surface, serial, button);
+    }
     pointer.button(
         &mut _loop.state,
         &ButtonEvent {
@@ -103,6 +145,12 @@ pub fn input_received<I: InputBackend>(
             time: event.time_msec(),
         },
     );
+    if let Some(surface) = pointer.current_focus() {
+        // The event serial predates apply_focus's focus change above. Equal
+        // serials cannot authorise a request, so a focus-moving press alone
+        // does not grant one-shot keyboard authority.
+        world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
+    }
     pointer.frame(&mut _loop.state);
 
     // Server-side chrome (decor): a primary press on a chrome part starts a
@@ -133,9 +181,9 @@ pub fn input_received<I: InputBackend>(
     }
 }
 
-/// Raise, activate and move keyboard focus to the surface a press/tap landed on:
-/// windows → their toplevel (raised, activated, others deactivated, fullscreen
-/// re-raised); Top/Overlay layers → the layer surface; UI → raise the drawable
+/// Activate and move keyboard focus to the surface a press/tap landed on:
+/// windows → their toplevel (raised according to policy, others deactivated,
+/// fullscreen re-raised); Top/Overlay layers → the layer surface; UI → raise the drawable
 /// and clear window activation. Does NOT deliver a button — callers that need one
 /// (pointer clicks) send it separately; touch delivers `wl_touch` instead.
 pub fn apply_focus(
@@ -143,10 +191,30 @@ pub fn apply_focus(
     hit: &SurfaceHit,
     keyboard: &KeyboardHandle<Dispatch>,
     serial: Serial,
+    position: smithay::utils::Point<f64, smithay::utils::Logical>,
 ) {
-    // Pointer-only OSD input leaves the person's keyboard focus untouched.
+    apply_focus_on(
+        _loop,
+        surfaces::SeatKind::Human,
+        hit,
+        keyboard,
+        serial,
+        Some(position),
+    );
+}
+
+pub fn apply_focus_on(
+    _loop: &mut Loop,
+    seat: surfaces::SeatKind,
+    hit: &SurfaceHit,
+    keyboard: &KeyboardHandle<Dispatch>,
+    serial: Serial,
+    press_position: Option<smithay::utils::Point<f64, smithay::utils::Logical>>,
+) {
+    // Pointer-only furniture keeps the application's keyboard focus.
     if let SurfaceHit::Layer { surface, .. } = hit
-        && protocols::layershell::osd::marked(surface)
+        && (protocols::layershell::osd::marked(surface)
+            || world::comp::placement_menu::is_menu_surface(_loop, surface))
     {
         return;
     }
@@ -181,44 +249,42 @@ pub fn apply_focus(
 
     let focus_surface: Option<WlSurface> = match hit {
         // Chrome joins the window arm deliberately: a press on the letterbox
-        // raises, activates and focuses the window exactly like a press on its
-        // content. Only the pointer delivery differs, and that is decided by
+        // activates and focuses the window like a press on its content, and
+        // always raises it. Pointer delivery is decided by
         // `hit.surface()` elsewhere, not here — this arm derives everything from
         // the window and ends by taking the toplevel's surface for KEYBOARD
         // focus, which is a property of the window, not of where the click fell.
         SurfaceHit::Window { window, .. } | SurfaceHit::WindowChrome { window, .. } => {
-            _loop
-                .inner
-                .space_state_mut()
-                .state
-                .raise_element(window, true);
-            if let Some(uuid) = window.uuid() {
-                _loop.inner.raise_drawable(uuid);
+            if let Some(surface) = protocols::window::ident::surface(window) {
+                protocols::window::ident::allow_fullscreen_cover(&surface, true);
+            }
+            let band = if let Some(press_position) =
+                press_position.filter(|_| seat == surfaces::SeatKind::Human)
+            {
+                match hit {
+                    SurfaceHit::Window {
+                        surface, position, ..
+                    } => {
+                        let point = press_position - *position;
+                        in_title_band(window, surface, point)
+                    }
+                    _ => false,
+                }
+            } else {
+                false
+            };
+            if !decor::window::focus_policy().titlebar
+                || matches!(hit, SurfaceHit::WindowChrome { .. })
+                || band
+            {
+                world::state::raise_window(_loop, window, true);
+            } else {
+                _loop.inner.keep_fullscreen_above(window);
             }
 
             for w in _loop.inner.space_state().state.elements() {
                 w.set_activated(w == window);
                 shell::send_pending(w);
-            }
-
-            // A fullscreen window must stay above its peers even when another
-            // window (outside its bounds) is raised.
-            let fullscreen = _loop
-                .inner
-                .space_state()
-                .state
-                .elements()
-                .find(|w| w.is_fullscreen() && *w != window)
-                .cloned();
-            if let Some(fullscreen) = fullscreen {
-                _loop
-                    .inner
-                    .space_state_mut()
-                    .state
-                    .raise_element(&fullscreen, false);
-                if let Some(uuid) = fullscreen.uuid() {
-                    _loop.inner.raise_drawable(uuid);
-                }
             }
 
             // KEYBOARD focus is a property of the WINDOW, not of where the click fell —
@@ -280,15 +346,55 @@ pub fn apply_focus(
     // swallowed the click first, so those still own the keyboard while active.
     let focus_surface = exclusive_layer(_loop).or(focus_surface);
 
-    keyboard.set_focus(&mut _loop.state, focus_surface, serial);
+    _loop.state.focus_keyboard(&keyboard, focus_surface, serial);
 
     let ui_focus = match hit {
         SurfaceHit::UI { handle, .. } => Some(*handle),
         _ => None,
     };
-    if let Some(registry) = _loop.inner.surface_mut().registry.as_mut() {
+    if seat == surfaces::SeatKind::Human
+        && let Some(registry) = _loop.inner.surface_mut().registry.as_mut()
+    {
         registry.set_keyboard_focus(ui_focus);
     }
+}
+
+/// Translate a subsurface hit into the declaring toplevel's geometry. Popups
+/// have no compositor parent chain to that root and cannot impersonate its band.
+fn in_title_band(
+    window: &smithay::desktop::Window,
+    surface: &WlSurface,
+    mut point: smithay::utils::Point<f64, smithay::utils::Logical>,
+) -> bool {
+    use smithay::wayland::compositor::{SubsurfaceCachedState, get_parent, with_states};
+    let Some(root) = ident::surface(window) else {
+        return false;
+    };
+    let mut current = surface.clone();
+    for _ in 0..64 {
+        if current == root {
+            let geometry = window.geometry();
+            let x = point.x - f64::from(geometry.loc.x);
+            let y = point.y - f64::from(geometry.loc.y);
+            return x >= 0.0
+                && x < f64::from(geometry.size.w)
+                && y >= 0.0
+                && decor::window::title_band(window).is_some_and(|height| y < height);
+        }
+        let Some(parent) = get_parent(&current) else {
+            return false;
+        };
+        point += with_states(&current, |states| {
+            states
+                .cached_state
+                .get::<SubsurfaceCachedState>()
+                .current()
+                .location
+                .to_f64()
+        });
+        current = parent;
+    }
+    false
 }
 
 /// The clicked surface, if it is a TRACKED X11 POPUP — the one thing that takes keyboard

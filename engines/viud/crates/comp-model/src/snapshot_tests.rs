@@ -1,11 +1,88 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 // The snapshot tree and the read commands over it. The read commands are
 // synchronous, so the single-flight test races two threads.
 
 use super::*;
+
+#[test]
+fn placement_flags_are_selected_and_observed_on_both_row_families() {
+    let old = fixture();
+    let mut new = old.clone();
+    for row in new.surfaces.values_mut() {
+        row.keep_above = !row.keep_above;
+        row.all_workspaces = !row.all_workspaces;
+    }
+    for row in new.windows.values_mut() {
+        row.keep_above = !row.keep_above;
+        row.all_workspaces = !row.all_workspaces;
+    }
+    let mut changes = crate::observation::PendingPropChanges::new();
+    crate::diff::collect_snapshot_diff(&old, &new, "comp.window", &mut changes);
+    for (family, keys) in [
+        ("surfaces", new.surfaces.keys().collect::<Vec<_>>()),
+        ("windows", new.windows.keys().collect::<Vec<_>>()),
+    ] {
+        for key in keys {
+            for flag in ["keep_above", "all_workspaces"] {
+                assert!(new.select(&[family, key, flag]).unwrap().is_boolean());
+                assert!(changes.contains_key(&format!("{family}.{key}.{flag}")));
+            }
+        }
+    }
+}
 use crate::observation::{SetValidationError as SetError, validate_set_request};
 use surfaces::{AGENT_SEAT_NAME, HUMAN_SEAT_NAME};
+
+#[test]
+fn layer_visibility_merge_priority_is_least_to_most_visible() {
+    use LayerVisibilityReason::*;
+    let order = [
+        Unmapped, Concealed, Parked, OutputOff, Blanked, Locked, Covered, Exposed,
+    ];
+    assert!(order.windows(2).all(|pair| pair[0] < pair[1]));
+}
+
+#[test]
+fn background_visibility_uses_targeted_reads_and_layer_deltas() {
+    let mut before = fixture();
+    let layer = before
+        .surfaces
+        .get_mut("s1")
+        .unwrap()
+        .layer
+        .as_mut()
+        .unwrap();
+    layer.stratum = "background";
+    layer.visibility = Some(LayerVisibility::new(LayerVisibilityReason::Exposed));
+    let mut after = before.clone();
+    after
+        .surfaces
+        .get_mut("s1")
+        .unwrap()
+        .layer
+        .as_mut()
+        .unwrap()
+        .visibility = Some(LayerVisibility::new(LayerVisibilityReason::Covered));
+    let path = "surfaces.s1.layer.visibility";
+    for (suffix, expected) in [
+        ("", json!({"visible": false, "reason": "covered"})),
+        (".visible", json!(false)),
+        (".reason", json!("covered")),
+    ] {
+        let (rc, body) = dispatch_read(
+            &after,
+            "comp.props.get",
+            &json!({"path": format!("{path}{suffix}")}),
+        );
+        assert_eq!(rc, 0);
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), expected);
+    }
+    let mut changes = crate::observation::PendingPropChanges::new();
+    crate::diff::collect_snapshot_diff(&before, &after, "wayland.visibility", &mut changes);
+    assert!(changes.contains_key(&format!("{path}.visible")));
+    assert!(changes.contains_key(&format!("{path}.reason")));
+}
 
 fn fixture() -> CompSnapshot {
     let output = "o_dp_1".to_string();
@@ -50,6 +127,8 @@ fn fixture() -> CompSnapshot {
         width: 1920.0,
         height: 30.0,
         band: "top",
+        keep_above: false,
+        all_workspaces: false,
         sequence: 2,
         tree_index: 0,
         parent: None,
@@ -70,6 +149,7 @@ fn fixture() -> CompSnapshot {
             interactivity: "exclusive",
             exclusive_zone: 30,
             binding: "explicit",
+            visibility: None,
         }),
         foreign_id: None,
         generation: 3,
@@ -86,6 +166,8 @@ fn fixture() -> CompSnapshot {
         width: 800.0,
         height: 600.0,
         band: "normal",
+        keep_above: true,
+        all_workspaces: true,
         sequence: 1,
         tree_index: 0,
         parent: None,
@@ -105,6 +187,9 @@ fn fixture() -> CompSnapshot {
         foreign_id: Some("foreign-2".into()),
         generation: 4,
         window: WindowExtras {
+            wayland_surface_id: 0,
+            content_clipped: false,
+            fullscreen_pending: false,
             window_x: 52.0,
             window_y: 72.0,
             window_width: 776.0,
@@ -158,6 +243,9 @@ fn fixture() -> CompSnapshot {
     windows.insert(
         "s2".into(),
         WindowSnapshot {
+            wayland_surface_id: 0,
+            content_clipped: false,
+            fullscreen_pending: false,
             agent_seat: false,
             opacity: 1.0,
             z: 0,
@@ -182,6 +270,8 @@ fn fixture() -> CompSnapshot {
             minimized: toplevel.minimized,
             output: toplevel.output.clone(),
             band: toplevel.band,
+            keep_above: toplevel.keep_above,
+            all_workspaces: toplevel.all_workspaces,
             generation: toplevel.generation,
             window_x: toplevel.window.window_x,
             window_y: toplevel.window.window_y,
@@ -238,6 +328,7 @@ fn fixture() -> CompSnapshot {
         session: None,
         occlusion: Default::default(),
         info: InfoSnapshot {
+            wayland_server_pid: 42,
             service: Arc::from("comp-nested"),
             version: Arc::from("0.37.0"),
             backend: "nested",
@@ -285,6 +376,8 @@ fn fixture() -> CompSnapshot {
                 (
                     "human",
                     SeatSnapshot {
+                        colour: None,
+                        label: None,
                         name: HUMAN_SEAT_NAME,
                         keyboard_focus: Some(SeatFocusSnapshot {
                             id: 2,
@@ -305,6 +398,8 @@ fn fixture() -> CompSnapshot {
                 (
                     "agent",
                     SeatSnapshot {
+                        colour: None,
+                        label: None,
                         name: AGENT_SEAT_NAME,
                         keyboard_focus: None,
                         pointer_focus: None,
@@ -651,6 +746,15 @@ fn descriptor_table_and_serialised_fixture_have_exact_parity() {
         width: 64.0,
         height: 48.0,
     });
+    let layer = snapshot
+        .surfaces
+        .get_mut("s1")
+        .unwrap()
+        .layer
+        .as_mut()
+        .unwrap();
+    layer.stratum = "background";
+    layer.visibility = Some(LayerVisibility::new(LayerVisibilityReason::Exposed));
     leaves.extend(flattened_paths(&serde_json::to_value(snapshot).unwrap()));
     for leaf in &leaves {
         let matches = DESCRIPTORS
@@ -701,8 +805,8 @@ fn descriptor_volatility_matches_the_path_rule() {
     }
     // + 8: the four `input.corners.enforced.*` and four `held.*` counts.
     // + 3: the `dmabuf.*` import ledger.
-    // + 13: per-seat observations and last input origin.
-    assert_eq!(volatile, 13 + 8 + 4 + 19 + 4 + 8 + 3 + 13);
+    // + 15: per-seat observations (including colour and label) and last input origin.
+    assert_eq!(volatile, 13 + 8 + 4 + 19 + 4 + 8 + 3 + 15);
 }
 
 #[test]
@@ -1185,7 +1289,7 @@ fn info_and_windows_list_bodies_are_comps() {
     assert_eq!(rc, 0);
     assert_eq!(
         body.as_ref(),
-        r#"{"backend":"nested","engine":"bevy-0.19/wgpu","event_seq":0,"lost_count":0,"output_count":1,"service":"comp-nested","surface_count":5,"version":"0.37.0"}"#
+        r#"{"backend":"nested","capture_window_max":{"height":512,"in_flight":1,"interval_ms":250,"width":512},"engine":"bevy-0.19/wgpu","event_seq":0,"lost_count":0,"output_count":1,"service":"comp-nested","surface_count":5,"version":"0.37.0"}"#
     );
     let list = |args: Value| {
         let (rc, body) = dispatch_read(&snapshot, "comp.windows.list", &args);

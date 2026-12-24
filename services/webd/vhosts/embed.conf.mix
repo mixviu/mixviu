@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# Copyright 2026 Mark Constable <mc@mixos.dev>
+# Copyright 2026 Mark Constable <mc@mixviu.ai>
 # Strict data for tools/lib/command_registry_embed.mix. Paths are relative to here.
 # The generated route stub loads site.conf.mix ($SITE), lib/lib.mix, then
 # apps/h_<handler>.mix (routes.mix). Helpers and widgets share that scope.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use dispatcher::state::RedrawReason;
 use dispatcher::wire::trait_::wire_trait::WireTrait;
 use protocols::window::find;
@@ -84,7 +84,7 @@ fn activate_window(_loop: &mut Loop, window: Window) {
     }
     if let Some(keyboard) = _loop.state.seat.seat.get_keyboard() {
         let serial = smithay::utils::SERIAL_COUNTER.next_serial();
-        keyboard.set_focus(&mut _loop.state, surface, serial);
+        _loop.state.focus_keyboard(&keyboard, surface, serial);
     }
 }
 
@@ -159,7 +159,13 @@ pub fn drain_lifecycle(_loop: &mut Loop) {
                     );
                 }
             }
-            WindowLifecycleEvent::Activate(window, _origin) => {
+            WindowLifecycleEvent::Activate(window, origin) => {
+                if let Some(surface) = ident::surface(&window) {
+                    ident::allow_fullscreen_cover(
+                        &surface,
+                        origin == dispatcher::wire::trait_::wire_trait::ActivationOrigin::Operator,
+                    );
+                }
                 if world::comp::live_window_space(
                     &_loop.inner.comp,
                     _loop.inner.all_world_spaces(),
@@ -235,7 +241,7 @@ pub fn drain_lifecycle(_loop: &mut Loop) {
 /// coordinates and the camera is applied at render time — so it goes in
 /// unprojected.
 fn _apply_toplevel_drag_moves(state: &mut Loop) {
-    for (surface, location) in std::mem::take(&mut state.state.toplevel_drag.moves) {
+    for (_, surface, location) in std::mem::take(&mut state.state.toplevel_drag.moves) {
         // Resolved across ALL worlds, and mapped into the one that actually holds
         // it. A drag can outlive the world it started in, and every `space_state`
         // accessor is bound to `spawn_target` — so after a switch the carried
@@ -303,16 +309,23 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
     //
     // Resolved BEFORE the restore below, because it decides whether the restore's
     // verdict may be honoured at all.
-    let carried = state
-        .state
-        .toplevel_drag
-        .carried_with_offset()
-        .filter(|(surface, _)| find::is_surface(&window, surface))
-        .and_then(|(_, offset)| {
-            let pointer = state.state.seat.seat.get_pointer()?;
-            let at = pointer.current_location() - offset.to_f64();
-            Some((at.x, at.y))
-        });
+    let carried = [
+        world::comp::injection::SeatKind::Human,
+        world::comp::injection::SeatKind::Agent,
+    ]
+    .into_iter()
+    .find_map(|kind| {
+        let (surface, offset) = state.state.toplevel_drag.carried_with_offset(kind)?;
+        if !find::is_surface(&window, &surface) {
+            return None;
+        }
+        let seat = match kind {
+            world::comp::injection::SeatKind::Human => Some(&state.state.seat.seat),
+            world::comp::injection::SeatKind::Agent => state.state.seat.agent.as_ref(),
+        }?;
+        let at = seat.get_pointer()?.current_location() - offset.to_f64();
+        Some((at.x, at.y))
+    });
 
     // The slot we lock the window to. For X11 this is its CONFIGURE size, not its
     // `geometry`: smithay subtracts `_GTK_FRAME_EXTENTS` from the latter, so locking
@@ -390,7 +403,16 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
     } else {
         (x, y)
     };
-    let at = Point::<f64, Logical>::from((x, y)).to_i32_round();
+    let at = if let Some(area) = window
+        .user_data()
+        .get::<world::comp::expected::InitialArea>()
+        .and_then(|m| m.0.lock().unwrap().take())
+    {
+        geometry.size = area.size;
+        area.loc
+    } else {
+        Point::<f64, Logical>::from((x, y)).to_i32_round()
+    };
 
     state
         .inner
@@ -448,7 +470,34 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
         .x11_surface()
         .is_some_and(|x11| x11.is_override_redirect())
     {
-        activate_window(state, window.clone());
+        if let Some(surface) = ident::surface(&window) {
+            // Initial-map policy grants focus again on remap too, after a
+            // previous foreign activation may have denied cover authority.
+            ident::allow_fullscreen_cover(&surface, true);
+        }
+        let current = state.inner.comp.current_workspace();
+        let visible = window
+            .uuid()
+            .and_then(|uuid| state.inner.comp.registry.id_for_uuid(uuid))
+            .and_then(|id| state.inner.comp.registry.get(id))
+            .is_none_or(|r| r.workspace() == Some(current));
+        // Under pointer focus, mapping must not steal an existing keyboard
+        // target. The new drawable still maps on top. Explicit activations
+        // continue through activate_window independently of this map policy.
+        let pointer_focus = decor::window::focus_policy().follows
+            && state.state.seat.seat.get_pointer().is_some()
+            && state
+                .state
+                .seat
+                .seat
+                .get_keyboard()
+                .and_then(|k| k.current_focus())
+                .is_some();
+        if visible && !pointer_focus {
+            activate_window(state, window.clone());
+        } else if visible {
+            world::state::raise_window(state, &window, false);
+        }
     }
 
     // A window may map ALREADY fullscreen, and nothing else notices.

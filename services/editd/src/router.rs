@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The router: global commands, buffer table, and every cross-buffer invariant
 //! (plan §4.8, D10).
 //!
@@ -151,7 +151,7 @@ impl Budget {
     /// Reserve `n` bytes, or `false` with nothing reserved.
     pub fn try_lease(&self, n: u64) -> bool {
         self.used
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 used.checked_add(n).filter(|total| *total <= self.cap)
             })
             .is_ok()
@@ -161,7 +161,7 @@ impl Budget {
     pub fn release(&self, n: u64) {
         let _ = self
             .used
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 Some(used.saturating_sub(n))
             });
     }

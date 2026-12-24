@@ -1,0 +1,72 @@
+[
+  [
+    "Email/query",
+    {
+      "accountId": "ue150411c",
+      "calculateTotal": true,
+      "collapseThreads": true,
+      "filter": {
+        "inMailbox": "fb666a55"
+      },
+      "limit": 30,
+      "position": 0,
+      "sort": [
+        {
+          "isAscending": false,
+          "property": "receivedAt"
+        }
+      ]
+    },
+    "0"
+  ],
+  [
+    "Email/get",
+    {
+      "#ids": {
+        "name": "Email/query",
+        "path": "/ids",
+        "resultOf": "0"
+      },
+      "accountId": "ue150411c",
+      "properties": [
+        "threadId"
+      ]
+    },
+    "1"
+  ],
+  [
+    "Thread/get",
+    {
+      "#ids": {
+        "name": "Email/get",
+        "path": "/list/*/threadId",
+        "resultOf": "1"
+      },
+      "accountId": "ue150411c"
+    },
+    "2"
+  ],
+  [
+    "Email/get",
+    {
+      "#ids": {
+        "name": "Thread/get",
+        "path": "/list/*/emailIds",
+        "resultOf": "2"
+      },
+      "accountId": "ue150411c",
+      "properties": [
+        "threadId",
+        "mailboxIds",
+        "keywords",
+        "hasAttachment",
+        "from",
+        "subject",
+        "receivedAt",
+        "size",
+        "preview"
+      ]
+    },
+    "3"
+  ]
+]

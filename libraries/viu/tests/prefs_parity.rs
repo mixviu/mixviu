@@ -91,7 +91,7 @@ fn prefs_search_is_read_only_and_every_gold_page_mounts() {
     }
     let pages: serde_json::Value =
         serde_json::from_str(include_str!("../../../apps/prefs/pages.json")).unwrap();
-    assert_eq!(pages.as_array().unwrap().len(), 43);
+    assert_eq!(pages.as_array().unwrap().len(), 42);
     let ctx = eframe::egui::Context::default();
     viu::icons::install(&ctx);
     for page in pages.as_array().unwrap() {
@@ -118,6 +118,77 @@ fn prefs_search_is_read_only_and_every_gold_page_mounts() {
         )
         .drop_without_applying_deltas();
         assert!(view.geometry.contains_key("browser"));
+    }
+}
+
+#[test]
+fn reset_and_registry_select_refuse_with_a_working_hint() {
+    let bundle = Bundle::load(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/prefs"),
+        &[],
+    )
+    .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let mut runtime = Runtime::new(
+        8,
+        Arc::new(move || {
+            let _ = tx.send(());
+        }),
+        None,
+    );
+    runtime.load(bundle.program).unwrap();
+    rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let done = runtime.try_completion().unwrap();
+    assert!(done.error.is_none(), "{:?}", done.error);
+    let missing = "missing field `key`";
+    let unknown = "unknown field `path`, expected `key`";
+    // No settings service answers here, so a good key meets a store that has
+    // not been read.
+    for (command, args, code, message) in [
+        (
+            "prefs.reset",
+            json!({"path":"window.gaps"}),
+            "ARGUMENT",
+            unknown,
+        ),
+        ("prefs.reset", json!({}), "ARGUMENT", missing),
+        (
+            "prefs.reset",
+            json!({"key":"window.gaps"}),
+            "NOT_WRITABLE",
+            "",
+        ),
+        ("prefs.registry.select", json!({}), "ARGUMENT", missing),
+        (
+            "prefs.registry.select",
+            json!({"key":"no.such.key"}),
+            "KEY",
+            "",
+        ),
+    ] {
+        runtime.event(command.into(), args.clone()).unwrap();
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let done = runtime.try_completion().unwrap();
+        assert!(done.error.is_none(), "{command} {args}: {:?}", done.error);
+        let reply = done.reply.unwrap();
+        assert_eq!(reply.rc, 10, "{command} {args}: {}", reply.body);
+        assert_eq!(reply.body["error_code"], code, "{command} {args}");
+        if !message.is_empty() {
+            assert_eq!(reply.body["message"], message);
+        }
+        // A hint must be safe to follow as it stands.
+        let hint = &reply.body["hint"];
+        let lookups = ["settings.describe", "prefs.refresh", "prefs.actions"];
+        assert!(
+            lookups.contains(&hint["command"].as_str().unwrap()),
+            "{command} {args}: {hint}"
+        );
+        assert_eq!(hint["body"], json!({}), "{command} {args}");
+        // Nothing may be left for a later prefs.refresh to send.
+        runtime.event("prefs.info".into(), json!({})).unwrap();
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let info = runtime.try_completion().unwrap().reply.unwrap();
+        assert_eq!(info.body["store"]["waiting"], json!([]), "{command} {args}");
     }
 }
 
@@ -213,6 +284,10 @@ fn email_uses_native_registry_admission_and_redacts_credentials() {
 #[test]
 fn settings_fences_appearance_and_navigation_use_the_embedded_native_path() {
     for (name, source) in [
+        (
+            "describe-test.mix",
+            include_str!("../../../apps/prefs/describe-test.mix"),
+        ),
         (
             "power-test.mix",
             include_str!("../../../apps/prefs/power-test.mix"),

@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- Real loader reducer + shipped planner, with explicit injected boundary I/O.
 $root=dirname(dirname(dirname(dirname(realpath($0)))))
 $loader=require("../scripts/lib/scenes.mix")
@@ -10,10 +10,19 @@ mkdir($tmp)
 fn check($condition,$message)
   if not $condition then raise("EDITOR_APP_TEST",$message) end
 end
+fn editor_host_snapshot()
+  $panels={}
+  for $edge in ["left","right","top","bottom"]
+    $panels[$edge]={output:"test-output",edge:$edge,mode:$edge=="bottom" ? "docked" : "hidden",
+      mapped:false,visible:false,fraction:0,pages:[],page:nil,declared:[],settings_owner:nil,
+      width_px:40,requested_px:nil,fitted_px:nil,presented_px:40,reserved_px:0,max_thickness_px:nil}
+  end
+  return {generation:"editor-fixture-incarnation",revision:0,output:"test-output",panels:$panels,dialog:{occupied:false}}
+end
 fn rpc($target,$command,$args)
   if $target=="scenes" then raise("SELF_RPC","recursive loader RPC") end
   if $command=="shell.scenes.list" then return [] end
-  if $command=="shell.props.get" then return {panels:{bottom:{mode:"docked",width_px:40,pages:[],declared:[]}}} end
+  if $command=="shell.props.get" then return editor_host_snapshot() end
   if $command=="shell.scene.validate" then
     if type($args)=="map" and $args.write==true then raise("EDITOR_WRITE","editor validation must be read-only") end
     $source=type($args)=="map" ? $args.source : $args
@@ -80,8 +89,8 @@ try
   check($s.rc==10 and $s.response.error_code=="SCENES_ARGUMENT","invalid view refused")
   $s.editor_app=true;$s.editor_frontend=$app;$s.services=["apps"]
   $s=$loader.request($s,"editor.open",{view:"arrange",scene:"panel",first_run:true})
-  check($s.rc==0 and $s.response.source=="application" and $s.response.launch.args.id=="dev.mixos.scene-editor","cold activation routes apps.launch")
-  check($s.response.launch.args.uris[0]=="mixos-scene-editor:arrange/panel" and $s.editor_first_run_pending and not $s.scenes.editor.dismissed,"cold activation preserves selection and waits for actual activation")
+  check($s.rc==0 and $s.response.source=="application" and $s.response.launch.args.id=="mix.scene-editor","cold activation routes apps.launch")
+  check($s.response.launch.args.uris[0]=="mix-scene-editor:arrange/panel" and $s.editor_first_run_pending and not $s.scenes.editor.dismissed,"cold activation preserves selection and waits for actual activation")
   $s.services=["apps","scene-editor"]
   $s=$loader.request($s,"editor.open",{view:"installed",scene:"panel",first_run:true})
   check($s.rc==0 and $s.response.shown and $s.response.args.scene=="panel","warm activation forwards selection")

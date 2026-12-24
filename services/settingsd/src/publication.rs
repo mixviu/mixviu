@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Change-only publication of the 1.0.0 topics (key space v2 §5.1).
 //!
 //! The [`Board`] holds each topic's last content and the revision that last

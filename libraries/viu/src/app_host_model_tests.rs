@@ -2,6 +2,77 @@
 use super::*;
 
 #[test]
+fn capture_immediately_after_theme_change_uses_the_next_painted_revision() {
+    let mut host = create(review_bundle("on test.noop\nend\n"), Arc::new(|| {}));
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    host.capture = crate::capture::Capture::new(dir.path().into(), Arc::new(|| {}));
+    host.ready = true;
+    host.model = json!({"label":"Ocean"});
+    host.view = crate::view::SceneView::with_model(
+        "---\nscene: 1\nname: capture\ncitizen: test\n---\n```mix\n{root:{widget:\"text\",text:\"= $model.label\"}}\n```\n",
+        host.model.clone(),
+    ).unwrap();
+    let theme = |scheme| {
+        toolkit::Theme::for_context(design::DesignContext {
+            scheme,
+            mode: design::Mode::Light,
+            ..Default::default()
+        })
+    };
+    crate::appearance::install_theme(&ctx, &theme(design::Scheme::Ocean)).unwrap();
+    ctx.run_ui(Default::default(), |ui| host.frame(ui))
+        .drop_without_applying_deltas();
+    let previous_revision = host.view.revision;
+
+    host.model["label"] = "Crimson".into();
+    host.view.apply_model(host.model.clone()).unwrap();
+    let crimson = theme(design::Scheme::Crimson);
+    crate::appearance::install_theme(&ctx, &crimson).unwrap();
+    // No draw or elapsed-time wait between selection and capture admission.
+    host.capture.request(&ctx, Some("crimson.png")).unwrap();
+    let before_paint = ctx.run_ui(Default::default(), |_| {});
+    assert!(before_paint.viewport_output.values().all(|v| {
+        v.commands
+            .iter()
+            .all(|c| !matches!(c, egui::ViewportCommand::Screenshot(_)))
+    }));
+    before_paint.drop_without_applying_deltas();
+    assert!(host.capture.poll(&ctx).is_none());
+    let painted = ctx.run_ui(Default::default(), |ui| host.frame(ui));
+    let callbacks = painted
+        .viewport_output
+        .values()
+        .flat_map(|v| &v.commands)
+        .filter_map(|c| {
+            if let egui::ViewportCommand::Screenshot(callback) = c {
+                Some(callback.clone())
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(callbacks.len(), 1);
+    // Model the renderer callback with the colour role from this painted pass.
+    // The test above fails if readback is issued against the old surface.
+    let colour = ctx.global_style().visuals.panel_fill;
+    assert_eq!(colour, toolkit::style::visuals(&crimson).panel_fill);
+    callbacks[0]
+        .clone()
+        .complete(Arc::new(egui::ColorImage::filled([1, 1], colour)));
+    let receipt = host.capture.poll(&ctx).unwrap().1.unwrap();
+    assert_eq!(receipt["painted"]["theme"]["scheme"], "crimson");
+    assert!(receipt["painted"]["scene_revision"].as_u64().unwrap() > previous_revision);
+    assert_eq!(
+        crate::image_view::decode_surface(&dir.path().join("crimson.png"))
+            .unwrap()
+            .pixels[0],
+        colour
+    );
+    painted.drop_without_applying_deltas();
+}
+
+#[test]
 fn malformed_native_theme_has_no_design_notice() {
     let bundle = review_bundle(
         r#"
@@ -313,6 +384,92 @@ end
         "2",
         "retained acceptance must reach the evaluator"
     );
+}
+
+/// Pump until the ticks rest, or fail.
+fn settle_resting(host: &mut Host, ctx: &egui::Context) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while !(host.tick_rests && host.inflight.is_empty()) {
+        host.pump(ctx);
+        assert!(Instant::now() < end, "ticks never rest: {}", host.error);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_tick_with_nothing_to_wait_for_rests_until_the_next_event() {
+    let mut bundle = review_bundle(
+        r#"
+$ctx=viu_context();$ticks=0;$wants=2
+send "viu-local" "scenes.model" body={generation:$ctx.generation,revision:1,value:{label:"0"}}
+on viu.tick
+  $ticks=$ticks+1;$wants=max($wants-1,0)
+  reply(0,json_encode({rest:$wants==0}))
+end
+on test.count
+  send "viu-local" "scenes.model" body={generation:$ctx.generation,revision:$event.args.revision,value:{label:to_string($ticks)}}
+end
+on test.want
+  $wants=3
+end
+"#,
+    );
+    bundle.manifest.tick_ms = Some(100);
+    let mut host = create(bundle, Arc::new(|| {}));
+    let ctx = egui::Context::default();
+    // The first tick still wants one more, so the second is the one that rests.
+    settle_resting(&mut host, &ctx);
+    assert_eq!(host.tick_due(), None);
+    let end = Instant::now() + Duration::from_millis(350);
+    while Instant::now() < end {
+        host.pump(&ctx);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let count = |host: &mut Host, revision: u64| {
+        host.dispatch(
+            "test.count".into(),
+            json!({ "revision": revision }),
+            BTreeMap::new(),
+            None,
+        );
+        settle(host, &ctx);
+        host.view.model()["label"].clone()
+    };
+    assert_eq!(count(&mut host, 2), "2", "no tick while they rest");
+    // Any event starts them again, and one with nothing to do rests again.
+    settle_resting(&mut host, &ctx);
+    assert_eq!(count(&mut host, 3), "3");
+    settle_resting(&mut host, &ctx);
+    // Work given by an event gets as many ticks as it takes.
+    host.dispatch("test.want".into(), json!({}), BTreeMap::new(), None);
+    settle(&mut host, &ctx);
+    settle_resting(&mut host, &ctx);
+    assert_eq!(count(&mut host, 4), "7");
+    assert!(host.error.is_empty(), "{}", host.error);
+}
+
+#[test]
+fn a_tick_without_an_answer_goes_on() {
+    let mut bundle = review_bundle(
+        r#"
+$ctx=viu_context();$ticks=0
+send "viu-local" "scenes.model" body={generation:$ctx.generation,revision:1,value:{label:"0"}}
+on viu.tick
+  $ticks=$ticks+1
+  if $ticks==3 then send "viu-local" "scenes.model" body={generation:$ctx.generation,revision:2,value:{label:"3"}} end
+end
+"#,
+    );
+    bundle.manifest.tick_ms = Some(100);
+    let mut host = create(bundle, Arc::new(|| {}));
+    let ctx = egui::Context::default();
+    let end = Instant::now() + Duration::from_secs(5);
+    while host.view.model()["label"] != "3" {
+        host.pump(&ctx);
+        assert!(!host.tick_rests, "only an answer rests the ticks");
+        assert!(Instant::now() < end, "ticks stopped: {}", host.error);
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 fn settle(host: &mut Host, ctx: &egui::Context) {

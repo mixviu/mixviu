@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Real PTYs and a re-executed Rust fixture (no shell/interpreter helpers).
 //! A process-wide fixture lock serialises tests: openpty has no atomic CLOEXEC
 //! option, so sibling fixture forks must not overlap openpty/dup/close.
@@ -563,6 +563,23 @@ fn unmanaged_stream_stop_is_visible_to_outer_parent_and_resumes() {
 }
 
 #[test]
+fn typeahead_runs_every_line_after_a_blocking_command() {
+    let _fixture = fixture_guard();
+    let mut p = Pty::interactive();
+    p.send("print(\"TYPEAHEAD-\" .. \"RUNNING\"); sleep(2); print(71001)\n");
+    // Match output rather than echoed source: both subsequent lines arrive
+    // while the evaluator is blocked and the PTY is in cooked mode.
+    p.until("\r\nTYPEAHEAD-RUNNING\r\n");
+    p.send("print(71002)\n");
+    p.send("print(71003)\n");
+    p.until("\r\n71001\r\n");
+    p.until("\r\n71002\r\n");
+    p.until("\r\n71003\r\n");
+    p.until(PROMPT);
+    p.exit();
+}
+
+#[test]
 fn idle_prompt_ctrl_z_keeps_readline_usable() {
     let _fixture = fixture_guard();
     // This session-leader group is orphaned: default SIGTSTP is discarded.
@@ -709,7 +726,7 @@ fn failed_later_exec_kills_and_reaps_pipeline() {
     );
     let out = p.command(&line);
     assert!(
-        out.contains("No such file") || out.contains("os error 2"),
+        out.contains("/nonexistent-p0j-executable: No such file"),
         "{out}"
     );
     let jobs = p.command("jobs");

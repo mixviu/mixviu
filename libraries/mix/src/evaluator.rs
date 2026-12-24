@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use indexmap::IndexMap;
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -169,6 +169,26 @@ fn value_matches_shape(v: &Value, shape: &crate::builtin_info::TypeShape) -> boo
     }
 }
 
+/// A `${name}` that neither the scope nor the environment has. A name of
+/// digits only is a script argument, or else a group reference meant for
+/// `re_replace`, which the string has taken for itself: the message names
+/// both, because only the author knows which was meant.
+fn undefined_in_interpolation(name: &str) -> MixError {
+    let number = if !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()) {
+        "; a number names a script argument; for a regex group, put the whole replacement in \
+         single quotes"
+    } else {
+        ""
+    };
+    MixError::RuntimeError {
+        span: None,
+        msg: format!(
+            "undefined variable '${name}' in interpolation \
+             (use ${{{name} ?? default}} for a fallback){number}"
+        ),
+    }
+}
+
 pub(crate) fn split_interp_coalesce(spec: &str) -> (&str, Option<(InterpCoalesce, &str)>) {
     let bytes = spec.as_bytes();
     let mut i = 0;
@@ -308,6 +328,9 @@ pub(crate) fn incoming_event_to_mix_value(event: &IncomingEvent) -> Value {
     event_map.insert("command".to_string(), Value::String(event.command.clone()));
     event_map.insert("headers".to_string(), Value::map(headers_map));
     event_map.insert("body".to_string(), Value::String(event.body.clone()));
+    if let Some(caller) = &event.caller {
+        event_map.insert("caller".into(), caller.clone());
+    }
     let mut args = parse_event_args(&event.body);
     if event.headers.get("native-uevent").is_some_and(|v| v == "1")
         && let Value::Map(m) = &mut args
@@ -410,6 +433,14 @@ fn json_quote(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+fn value_method_hint(example: Option<&str>) -> String {
+    let form = match example {
+        Some(example) => format!("use the function form, for example `{example}`"),
+        None => "use a function call with the value as an argument".to_string(),
+    };
+    format!(" — Mix has no type-specific methods; {form} (see: mix man from-bash)")
 }
 
 /// In-place `container[idx] = val`. Returns `Some(error_message)` to
@@ -1039,7 +1070,7 @@ fn push_through_path(
 ///
 /// This is the **neutral language-level event type**. Mix is a reusable
 /// scripting language and not every host of `mix` will be
-/// `mixos-noded` — a future host could be a test harness, a standalone CLI
+/// `mix-noded` — a future host could be a test harness, a standalone CLI
 /// tool, a different message bus, or something that doesn't yet exist. The
 /// trait boundary between `lib-mix` and its event source is the interface
 /// that lets alternative hosts plug in their own event stream implementations,
@@ -1057,12 +1088,16 @@ fn push_through_path(
 /// lifted one layer up.
 #[derive(Debug, Clone)]
 pub struct IncomingEvent {
+    /// Caller metadata derived by the host from its verified broker delivery.
+    pub caller: Option<Value>,
     /// Local transport generation, captured on delivery; never a wire header.
     pub generation: u64,
     pub command: String,
     pub headers: BTreeMap<String, String>,
     pub body: String,
 }
+
+const TOPIC_FALLBACK: &str = "topic.*";
 
 /// SPEC 18 Phase 2 WS3-C.7c — opaque per-citizen invocation id.
 ///
@@ -1766,6 +1801,7 @@ pub(crate) struct HandlerEntry {
     /// runtime as the command's HELP `description`. With multiple handlers on
     /// one command, the first documented one wins.
     doc: Option<String>,
+    kind: Option<crate::ast::HandlerKind>,
     /// Captured at parse time from `StmtKind::On { is_async, .. }`.
     /// `true` means the source declared `on <cmd> async` (Class C);
     /// `false` is a plain `on <cmd>` (Class S).
@@ -1788,7 +1824,7 @@ pub type DbFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 /// [`Evaluator::set_db_handler`].
 ///
 /// Methods are **async** (returning a [`DbFuture`]) on purpose: an
-/// in-process embedder (e.g. `mixos-webd`'s trusted handler) binds the
+/// in-process embedder (e.g. `mix-webd`'s trusted handler) binds the
 /// handler to a local `Connection` and resolves immediately, while an
 /// out-of-process worker can implement the same trait by RPC-ing the
 /// query back to its host — **the Mix script is identical either way**.
@@ -1835,7 +1871,7 @@ pub struct JmapCall {
 /// [`Evaluator::set_jmap_handler`].
 ///
 /// Async (returning a [`JmapFuture`]) for the same reason as
-/// [`DbHandler`]: an in-process embedder (e.g. `mixos-webd`) resolves it
+/// [`DbHandler`]: an in-process embedder (e.g. `mix-webd`) resolves it
 /// over its HTTP client to the vhost's configured maild upstream, while
 /// an out-of-process worker could RPC it — **the Mix script is identical
 /// either way**. Gated by [`crate::builtins::CapabilityClass::Jmap`], so
@@ -1890,7 +1926,7 @@ pub type BusCallFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 ///
 /// This is deliberately NOT [`BusHandler`] (`send`/`emit`): a sandboxed web
 /// handler must not get the raw broker. Instead the embedder (e.g.
-/// `mixos-webd`) bounds **which commands** are reachable (a per-route
+/// `mix-webd`) bounds **which commands** are reachable (a per-route
 /// exact-command allowlist) and injects the **delegation envelope** (the
 /// authenticated actor, vhost, route_id, csrf flag) from TRUSTED request
 /// state — the Mix script supplies only `command` + `args` and can name no
@@ -2204,7 +2240,7 @@ pub trait BusHandler {
     /// inbound command, `id` correlates the response, `rc` is the Bus
     /// return code, `body` the payload. The host adapts these neutral
     /// parts onto its transport's correlated-response primitive (for
-    /// `mix-shell`, `mixos-lib-client::NodedClient::respond_parts`).
+    /// `mix-shell`, `mix-lib-client::NodedClient::respond_parts`).
     ///
     /// No correlation is invented here: the evaluator supplies the parts
     /// it captured from the in-flight [`IncomingEvent`]; this method only
@@ -2286,7 +2322,7 @@ pub trait BusHandler {
     /// Drop any cached broker connection so the *next* outbound call
     /// re-dials (SPEC 18 §3.3 acceptance affordance; the
     /// `bus_reconnect()` builtin routes here). A `mix --serve` citizen
-    /// recovers from a `mixos-noded` bounce on its own via the
+    /// recovers from a `mix-noded` bounce on its own via the
     /// supervised client, but a plain `mix` *driver* (the WS8 acceptance
     /// harness) caches an anonymous broker client with no re-dial — when
     /// it induces the bounce it must be able to reset its own client.
@@ -2323,11 +2359,18 @@ pub trait BusHandler {
 /// not replace the commands.
 ///
 /// The trait is intentionally `&str`/`String`-only (no `serde_json`,
-/// no `mixos_props`): the prop-tree model and JSON encoding live in
+/// no `mix_props`): the prop-tree model and JSON encoding live in
 /// the citizen layer (`mix-shell`, which owns the citizen runtime),
 /// keeping `mix` core feature-clean per the core/citizen
 /// split — the same shape as [`BusHandler`].
 pub trait ServeRuntime {
+    /// Publish the declared handler set when a serve generation enters its pump.
+    fn publish_commands<'a>(
+        &'a self,
+        _handlers: &'a [(String, Option<crate::ast::HandlerKind>)],
+    ) -> BusFuture<'a, ()> {
+        Box::pin(async {})
+    }
     /// If `command` is a runtime-reserved command, service it and return
     /// the reply parts plus whether the runtime must now begin graceful
     /// shutdown. `None` ⇒ not a reserved command; the pump dispatches to
@@ -2580,7 +2623,7 @@ impl DispatchScheduler {
     /// [`InvocationCtx::class_c_read_permit`] so that
     /// [`Evaluator::await_with_class_c_yield`] (C.7e) can `take()` it
     /// across every handler-body `.await` and reacquire afterwards.
-    /// Released across every yield point (`send`, `sleep_ms`, `reply`
+    /// Released across every yield point (`send`, `sleep`, `sleep_ms`, HTTP, `reply`
     /// send, future async builtins) via that helper, and per-entry
     /// transitions are re-acquired in `run_handlers_for` for
     /// subsequent entries. Multiple Class C readers may be admitted
@@ -4681,7 +4724,7 @@ mod dirroot {
             use std::sync::atomic::{AtomicU64, Ordering};
             static COUNTER: AtomicU64 = AtomicU64::new(0);
             let path = std::env::temp_dir().join(format!(
-                "mixos-dirroot-{tag}-{}-{}",
+                "mix-dirroot-{tag}-{}-{}",
                 std::process::id(),
                 COUNTER.fetch_add(1, Ordering::Relaxed)
             ));
@@ -5384,6 +5427,10 @@ pub(crate) struct EvaluatorGlobals {
     /// slice lets C.5 wrap `globals` without a follow-up reshape on
     /// `serve_runtime` if a future runtime command gains an async leg.
     serve_runtime: Option<Rc<dyn ServeRuntime>>,
+    /// One-way process shutdown, separate from reload and Ctrl-C evaluation
+    /// interrupts. HTTP invocations share this across activation records.
+    #[cfg(feature = "http")]
+    http_shutdown: tokio::sync::watch::Sender<bool>,
     native_events: crate::native_events::NativeEvents,
     /// The entry script's provenance — what `script_version()` returns.
     /// Lives in `globals`, so a `require`d module (same evaluator) and every
@@ -5483,6 +5530,7 @@ pub(crate) struct EvaluatorGlobals {
     /// citizen-scoped LocalSet and runs its entries sequentially with
     /// C.7e's release/reacquire yield discipline.
     handlers: HashMap<String, Vec<HandlerEntry>>,
+    handlers_published: bool,
     /// SPEC 18 Phase 2 WS3-C.6b — dispatch admission scheduler. Sole
     /// reentrancy gate as of C.6b. As of C.7d/C.7g B1 the only call
     /// shapes are `acquire_writer_dispatch()` (Class S inline path,
@@ -5545,6 +5593,8 @@ impl EvaluatorGlobals {
             bus_call_handler: None,
             shell_handler: None,
             serve_runtime: None,
+            #[cfg(feature = "http")]
+            http_shutdown: tokio::sync::watch::channel(false).0,
             native_events: crate::native_events::NativeEvents::default(),
             script_provenance: None,
             entry_script: None,
@@ -5562,6 +5612,7 @@ impl EvaluatorGlobals {
             trace: false,
             stats: None,
             handlers: HashMap::new(),
+            handlers_published: false,
             scheduler: Rc::new(DispatchScheduler::new()),
             reply_registry: Rc::new(InvocationReplyRegistry::new()),
             task_registry: Rc::new(ClassCTaskRegistry::new()),
@@ -6089,10 +6140,20 @@ impl Evaluator {
     /// `Scope::shared_globals_handle` / `shared_functions_handle`
     /// mutates the parent Scope on first call (hoisting owned
     /// `frames[0]` / `functions` into `Rc<RefCell<_>>`). Promotion
-    /// happens at dispatch setup before the handler body runs,
-    /// outside any raw-slot live window (the existing fast-path AST
-    /// classifiers make that window structurally non-yielding).
+    /// may happen during a function call. Raw-slot loop classifiers reject
+    /// all calls, not merely yielding calls; sync recursive functions cannot
+    /// dispatch either. Thus neither a raw pointer in a Rust local nor a
+    /// cached pointer can survive a dispatch. Keep both cache checks in all
+    /// builds as a backstop against classifier changes.
     pub(crate) fn for_invocation(&mut self) -> Evaluator {
+        assert!(
+            self.ctx.require_stack.is_empty(),
+            "cannot dispatch while a module is loading"
+        );
+        assert!(
+            self.ctx.var_slot_cache.is_empty() && self.ctx.var_slot_cache_f64.is_empty(),
+            "cannot dispatch inside a raw-slot window"
+        );
         let globals = Rc::clone(&self.globals);
         let shared_globals = self.scope.shared_globals_handle();
         let shared_functions = self.scope.shared_functions_handle();
@@ -6268,6 +6329,20 @@ impl Evaluator {
         self.globals.borrow_mut().serve_runtime = Some(runtime);
     }
 
+    /// Stop HTTP waits before draining a terminating citizen. Does not affect
+    /// reload candidates or ordinary evaluator interruption/cleanup policy.
+    #[cfg(feature = "http")]
+    pub fn cancel_http_for_shutdown(&self) {
+        self.globals.borrow().http_shutdown.send_replace(true);
+    }
+
+    #[cfg(feature = "http")]
+    pub(crate) fn serve_http_shutdown(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        let globals = self.globals.borrow();
+        globals.serve_runtime.as_ref()?;
+        Some(globals.http_shutdown.subscribe())
+    }
+
     /// Mark this evaluator as a hot-reload candidate while its init body
     /// executes (SPEC 18 RELOAD, post-commit handover). The serve driver
     /// sets this on the replacement evaluator BEFORE `execute()` and clears
@@ -6311,6 +6386,7 @@ impl Evaluator {
         }
         g.lifecycle_commit_queued = true;
         g.pending_local.push_back(IncomingEvent {
+            caller: None,
             generation: 0,
             command: "lifecycle.commit".to_string(),
             headers: std::collections::BTreeMap::new(),
@@ -6556,6 +6632,10 @@ impl Evaluator {
         self.ctx.class_c_read_permit = Some(guard);
 
         Ok(out)
+    }
+
+    pub(crate) fn in_class_c_handler(&self) -> bool {
+        self.ctx.class_c_read_permit.is_some()
     }
 
     /// SPEC 18 Phase 2 WS3-C.7f — drain in-flight Class C tasks under
@@ -6850,13 +6930,23 @@ impl Evaluator {
         // at once (UNKNOWN_COMMAND) rather than dropped: dropping it left
         // the caller waiting out its whole timeout and then blaming the
         // mesh for a mistyped command. Topic deliveries stay silent.
-        let entries: Vec<HandlerEntry> = self
-            .globals
-            .borrow()
-            .handlers
-            .get(&event.command)
-            .cloned()
-            .unwrap_or_default();
+        let entries: Vec<HandlerEntry> = {
+            let globals = self.globals.borrow();
+            let handlers = &globals.handlers;
+            let is_topic = event.headers.contains_key("topic")
+                && event.headers.contains_key("topic_seq")
+                && !event.headers.contains_key("id")
+                && matches!(
+                    event.headers.get("type").map(String::as_str),
+                    None | Some("event")
+                );
+            handlers
+                .get(&event.command)
+                .filter(|_| event.command != TOPIC_FALLBACK)
+                .or_else(|| is_topic.then(|| handlers.get(TOPIC_FALLBACK)).flatten())
+                .cloned()
+                .unwrap_or_default()
+        };
         if entries.is_empty() {
             self.refuse_unknown_command(&event).await;
             return Ok(());
@@ -7026,6 +7116,27 @@ impl Evaluator {
     ///     dispatch (future: reachable once `off` lands; today the
     ///     registry is append-only, so this branch is future-proofing)
     pub async fn run_event_pump(&mut self) -> MixResult<()> {
+        let runtime = self.globals.borrow().serve_runtime.clone();
+        if let Some(runtime) = runtime {
+            let handlers = {
+                let mut globals = self.globals.borrow_mut();
+                globals.handlers_published = true;
+                globals
+                    .handlers
+                    .iter()
+                    .filter(|(name, _)| name.as_str() != TOPIC_FALLBACK)
+                    .map(|(name, entries)| {
+                        // A command is free only if every handler explicitly
+                        // declares it a query.
+                        let kind = entries[0]
+                            .kind
+                            .filter(|kind| entries.iter().all(|entry| entry.kind == Some(*kind)));
+                        (name.clone(), kind)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            runtime.publish_commands(&handlers).await;
+        }
         let _native_consumer = self.globals.borrow().native_events.enter_pump()?;
         // Plain scripts may have native sources on machines without a broker.
         // Once their Bus stream ends, stop polling it (None is immediately
@@ -7180,6 +7291,7 @@ impl Evaluator {
                             let handler_cmds: Vec<(&str, Option<&str>)> = if ev.command == "HELP" {
                                 g.handlers
                                     .iter()
+                                    .filter(|(cmd, _)| cmd.as_str() != TOPIC_FALLBACK)
                                     .map(|(cmd, entries)| {
                                         // First documented handler wins.
                                         let doc = entries.iter().find_map(|e| e.doc.as_deref());
@@ -8622,13 +8734,7 @@ impl Evaluator {
                             None => match coalesce {
                                 Some((_, src)) => return self.eval_interp_default(src).await,
                                 None => {
-                                    return Err(MixError::RuntimeError {
-                                        span: None,
-                                        msg: format!(
-                                            "undefined variable '${base}' in interpolation \
-                                             (use ${{{base} ?? default}} for a fallback)"
-                                        ),
-                                    });
+                                    return Err(undefined_in_interpolation(base));
                                 }
                             },
                         }
@@ -10899,10 +11005,17 @@ impl Evaluator {
 
                 StmtKind::On {
                     command,
+                    kind,
                     doc,
                     is_async,
                     body,
                 } => {
+                    if self.globals.borrow().handlers_published {
+                        return Err(MixError::structured(
+                            "MANIFEST_SEALED",
+                            "Register serve handlers during generation initialisation",
+                        ));
+                    }
                     // Register the handler body. Multiple `on <same-command>`
                     // statements append additional handlers; they fire in
                     // registration order at dispatch time.
@@ -10943,6 +11056,7 @@ impl Evaluator {
                     let entry = HandlerEntry {
                         body: Arc::new(body.clone()),
                         doc: doc.clone(),
+                        kind: *kind,
                         is_async: *is_async,
                     };
                     if entry.is_async {
@@ -11161,13 +11275,7 @@ impl Evaluator {
                             let mut val: Value = match resolved {
                                 Some(v) => v,
                                 None => {
-                                    return Some(Err(MixError::RuntimeError {
-                                        span: None,
-                                        msg: format!(
-                                            "undefined variable '${head}' in interpolation \
-                                             (use ${{{head} ?? default}} for a fallback)"
-                                        ),
-                                    }));
+                                    return Some(Err(undefined_in_interpolation(head)));
                                 }
                             };
                             for field in parts_iter {
@@ -11535,10 +11643,17 @@ impl Evaluator {
             // fallthrough — `cannot index <T> with <U>` rather than a
             // silent Nil. Without this, sync paths diverged from the
             // canonical error semantics for non-indexable values.
-            _ => Err(MixError::RuntimeError {
-                span: None,
-                msg: format!("cannot index {} with {}", obj.type_name(), idx.type_name()),
-            }),
+            _ => {
+                let mut msg = format!("cannot index {} with {}", obj.type_name(), idx.type_name());
+                if matches!((obj, idx), (Value::String(_), Value::String(_))) {
+                    msg.push_str(
+                        " — use a numeric index for text or a map for named keys. \
+                        run returns text; use `run_argv([\"ls\"]).exit_code` for status \
+                        (see: mix man from-bash)",
+                    );
+                }
+                Err(MixError::RuntimeError { span: None, msg })
+            }
         }
     }
 
@@ -13883,11 +13998,51 @@ impl Evaluator {
                         "fs_wait is unavailable in serve mode; use on fs.changed",
                     ));
                 }
+                let deadline = crate::fs_watch::wait_deadline(eval_args.get(1))?;
                 let queue = self.globals.borrow().native_events.queue.clone();
-                let ev = self
-                    .await_with_class_c_yield(queue.next(Some(arg)))
+                let batch = self
+                    .await_with_class_c_yield(async {
+                        let ev = if let Some(deadline) = deadline {
+                            loop {
+                                // Tokio rounds timer deadlines up internally. Keep
+                                // the true (possibly maximal) deadline, but never
+                                // feed the clock limit into that rounding step.
+                                let interval = tokio::time::Instant::now()
+                                    .checked_add(std::time::Duration::from_secs(86400))
+                                    .unwrap_or(deadline)
+                                    .min(deadline);
+                                match tokio::time::timeout_at(interval, queue.next(Some(arg))).await
+                                {
+                                    Ok(ev) => break Some(ev?),
+                                    Err(_) if interval == deadline => break None,
+                                    Err(_) => continue,
+                                }
+                            }
+                        } else {
+                            Some(queue.next(Some(arg)).await?)
+                        };
+                        let mut batch = if let Some(ev) = &ev {
+                            let batch = parse_event_args(&ev.body);
+                            debug_assert!(
+                                matches!(batch, Value::Map(_)),
+                                "filesystem batch must be a map"
+                            );
+                            batch
+                        } else {
+                            Value::map(indexmap::indexmap! {
+                                "watch".into() => Value::String(arg.clone()),
+                                "changes".into() => Value::list(vec![]),
+                                "overflow".into() => Value::Bool(false),
+                            })
+                        };
+                        if let Value::Map(ref mut fields) = batch {
+                            std::rc::Rc::make_mut(fields)
+                                .insert("timed_out".into(), Value::Bool(ev.is_none()));
+                        }
+                        Ok::<_, crate::MixError>(batch)
+                    })
                     .await??;
-                return Ok(Some(parse_event_args(&ev.body)));
+                return Ok(Some(batch));
             }
             if matches!(
                 name,
@@ -14237,6 +14392,14 @@ impl Evaluator {
                                 "task_start expects command and body strings",
                             ));
                         };
+                        if let Some(path) = self.ctx.require_stack.last() {
+                            return Err(crate::native_events::refusal(
+                                "TASK_MODULE_INIT",
+                                format!(
+                                    "task_start cannot run while a module is loading (require: {path}); call it from a module function after require() returns"
+                                ),
+                            ));
+                        }
                         // Only Class C chains can be started from inside a
                         // dispatch: a synchronous chain would reacquire the
                         // writer lock held by its caller. Plain entries in a
@@ -14254,6 +14417,7 @@ impl Evaluator {
                             ));
                         }
                         self.dispatch_event(IncomingEvent {
+                            caller: None,
                             generation: 0,
                             command: command.clone(),
                             headers: BTreeMap::new(),
@@ -14427,7 +14591,12 @@ impl Evaluator {
                             // no-op fast path; the writer permit stays
                             // held and the sleep blocks all other
                             // dispatches as today's contract requires.
-                            if self.globals.borrow().scheduler.is_dispatching() {
+                            // require has temporarily taken the caller's scope.
+                            // Leave arrivals queued until its caller resumes;
+                            // refusing after dequeue would silently lose them.
+                            if !self.ctx.require_stack.is_empty()
+                                || self.globals.borrow().scheduler.is_dispatching()
+                            {
                                 self.await_with_class_c_yield(tokio::time::sleep(duration))
                                     .await?;
                                 return Ok(Value::Nil);
@@ -15310,7 +15479,7 @@ impl Evaluator {
                     // bus_reconnect() — drop the cached broker client so
                     // the next send/emit re-dials (SPEC 18 §3.3
                     // acceptance affordance for a driver that induces a
-                    // `mixos-noded` bounce). DELIBERATELY does NOT
+                    // `mix-noded` bounce). DELIBERATELY does NOT
                     // hard-error when no handler is registered, unlike
                     // the siblings below: "no Bus wired" means "nothing
                     // cached to drop", which IS the requested
@@ -15742,10 +15911,21 @@ impl Evaluator {
                         // `$a?.b`: only nil is forgiven. A string or a list on the
                         // left still raises, so a wrong shape is never silent.
                         Value::Nil if *optional => Ok(Value::Nil),
-                        _ => Err(MixError::RuntimeError {
-                            span: None,
-                            msg: format!("cannot access field '{}' on {}", field, obj.type_name()),
-                        }),
+                        _ => {
+                            let mut msg =
+                                format!("cannot access field '{}' on {}", field, obj.type_name());
+                            if field == "argv"
+                                && matches!(&**object, Expr::StringLiteral(name) if name == "sys")
+                            {
+                                msg.push_str(" — Python's `sys.argv`: ");
+                                msg.push_str(crate::analyzer::ARGUMENTS_HINT);
+                            } else if let Some(example) =
+                                crate::analyzer::value_method_example(field)
+                            {
+                                msg.push_str(&value_method_hint(Some(example)));
+                            }
+                            Err(MixError::RuntimeError { span: None, msg })
+                        }
                     }
                 }
 
@@ -15864,13 +16044,16 @@ impl Evaluator {
                     let func = match &callee_val {
                         Value::Function(rc) => Rc::clone(rc),
                         other => {
-                            return Err(MixError::RuntimeError {
-                                span: None,
-                                msg: format!(
-                                    "cannot call value of type '{}' as a function",
-                                    other.type_name()
-                                ),
-                            });
+                            let mut msg = format!(
+                                "cannot call value of type '{}' as a function",
+                                other.type_name()
+                            );
+                            if let Expr::FieldAccess { field, .. } = &**callee {
+                                msg.push_str(&value_method_hint(
+                                    crate::analyzer::value_method_example(field),
+                                ));
+                            }
+                            return Err(MixError::RuntimeError { span: None, msg });
                         }
                     };
                     let mut eval_args = Vec::new();
@@ -15956,15 +16139,32 @@ impl Evaluator {
                     // 5. Enriched undefined error — with a nearest-name
                     // suggestion, same as the plain call sites (a method typo
                     // `$obj.lenght()` is exactly the case this helps).
-                    let hint =
-                        crate::analyzer::undefined_function_hint(field, &self.function_names())
-                            .unwrap_or_default();
+                    let name = if field == "listdir"
+                        && matches!(&**object, Expr::StringLiteral(name) if name == "os")
+                    {
+                        "os.listdir"
+                    } else {
+                        field
+                    };
+                    let example = crate::analyzer::value_method_example(field);
+                    let mut hint = if name == "os.listdir" {
+                        String::new()
+                    } else {
+                        value_method_hint(example)
+                    };
+                    if example.is_none() {
+                        hint.push_str(
+                            crate::analyzer::undefined_function_hint(name, &self.function_names())
+                                .as_deref()
+                                .unwrap_or_default(),
+                        );
+                    }
                     Err(MixError::structured(
                         "FUNCTION_UNDEFINED",
                         format!(
                             "undefined function '{}' (and the object has no \
                              function-valued member '{}'){}",
-                            field, field, hint
+                            name, field, hint
                         ),
                     ))
                 }
@@ -16516,14 +16716,19 @@ impl Evaluator {
                     })
             });
         }
-        if name == "has_builtin" && args.len() == 1 {
-            if let Value::String(target) = &args[0] {
-                if self.check_capability(target).is_err() {
-                    return Ok(Some(Value::Bool(false)));
-                }
-            }
+        if name == "has_builtin"
+            && args.len() == 1
+            && let Value::String(target) = &args[0]
+            && self.check_capability(target).is_err()
+        {
+            return Ok(Some(Value::Bool(false)));
         }
         builtins::call_builtin(name, args)
+    }
+
+    /// Replace this process through the same guarded builtin used by Mix code.
+    pub fn exec_argv(&self, args: Vec<Value>) -> MixResult<Option<Value>> {
+        self.call_policy_builtin("exec_argv", args)
     }
 
     pub(crate) fn check_capability(&self, name: &str) -> MixResult<()> {
@@ -16938,18 +17143,15 @@ impl Evaluator {
         if let Some(info) = builtins::builtin_info_of(name)
             && !info.contract.accepts_arity(n)
         {
-            return Err(self.snapshot_builtin_error(
-                name,
-                self.coded_err(
-                    "ARITY_MISMATCH",
-                    format!(
-                        "{}: {} argument(s) not accepted (contract: {})",
-                        name,
-                        n,
-                        info.signature()
-                    ),
-                ),
-            ));
+            let mut msg = format!(
+                "{name}: {n} argument(s) not accepted (contract: {})",
+                info.signature()
+            );
+            if let Some(hint) = builtins::range_arity_hint(name, n) {
+                msg.push_str(" — ");
+                msg.push_str(hint);
+            }
+            return Err(self.snapshot_builtin_error(name, self.coded_err("ARITY_MISMATCH", msg)));
         }
         Ok(())
     }
@@ -17031,6 +17233,12 @@ impl Evaluator {
                     msg.push(')');
                 }
                 if let Some(hint) = info.contract.arg_hint(arg_info.name) {
+                    msg.push_str(" — ");
+                    msg.push_str(hint);
+                }
+                if let Some(hint) =
+                    builtins::process_list_hint(name, arg_info.name, value.type_name())
+                {
                     msg.push_str(" — ");
                     msg.push_str(hint);
                 }
@@ -18427,7 +18635,7 @@ impl Evaluator {
 
     /// `require(path)` — evaluate a Mix module ONCE in a fresh, fully
     /// isolated `Scope::new()` and return its exports (Card 3; spec:
-    /// mixos `_plan/2026-07-06-mix-4-feature-rebuild.md` + the
+    /// mix `_plan/2026-07-06-mix-4-feature-rebuild.md` + the
     /// regenerated card3-require spec).
     ///
     /// FIX 1 (the load-bearing constraint): the module executes against
@@ -19487,6 +19695,7 @@ mod chain_class_tests {
         HandlerEntry {
             body: Arc::new(Vec::new()),
             doc: None,
+            kind: None,
             is_async,
         }
     }
@@ -20406,6 +20615,7 @@ mod event_args_tests {
     #[test]
     fn incoming_event_exposes_args_alongside_raw_body() {
         let ev = IncomingEvent {
+            caller: None,
             generation: 0,
             command: "probe.echo".to_string(),
             headers: BTreeMap::new(),
@@ -20439,6 +20649,7 @@ mod event_args_tests {
     fn incoming_event_text_body_has_nil_args() {
         // A plain-text body: args is nil, body carries the raw text.
         let ev = IncomingEvent {
+            caller: None,
             generation: 0,
             command: "probe.echo".to_string(),
             headers: BTreeMap::new(),
@@ -20460,6 +20671,390 @@ mod event_args_tests {
 #[cfg(all(test, feature = "tokio-sleep", feature = "json"))]
 mod local_task_tests {
     use super::*;
+
+    #[test]
+    fn module_dispatch_without_any_handler_is_module_refusal() {
+        run(async {
+            let path = std::env::temp_dir()
+                .join(format!("promotion-no-handler-{}.mix", std::process::id()));
+            std::fs::write(&path, "task_start(\"absent\", \"{}\")").unwrap();
+            let mut eval = Evaluator::new();
+            let result = eval
+                .execute_script_source(&format!(
+                    "require({})",
+                    serde_json::to_string(path.to_str().unwrap()).unwrap()
+                ))
+                .await;
+            std::fs::remove_file(path).unwrap();
+            assert!(
+                matches!(result, Err(MixError::Structured(info)) if info.code == "TASK_MODULE_INIT")
+            );
+        });
+    }
+
+    #[test]
+    fn handler_defined_function_uses_shared_registry_preexisting() {
+        run(async {
+            let mut eval = Evaluator::new();
+            eval.execute_script_source(
+                "on register async\n fn handler_defined() return 42 end\nend\ntask_start(\"register\", \"{}\")"
+            ).await.unwrap();
+            settle(&eval).await;
+            eval.execute_script_source(
+                "if handler_defined() != 42 then raise(\"TEST\", \"shared function registry\") end",
+            )
+            .await
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn promotion_error_and_task_cancellation_leave_roots_intact() {
+        run(async {
+            let mut eval = Evaluator::new();
+            eval.execute_script_source(
+                r#"
+                $state = {entered:false}
+                on idle async
+                end
+                fn fail_after_spawn()
+                  $local = 1
+                  task_start("idle", "{}")
+                  raise("EXPECTED", "unwind")
+                end
+                try fail_after_spawn() catch $m, $e
+                  if $e.code != "EXPECTED" then raise("TEST", "wrong error") end
+                end
+                on blocked async
+                  $local = 2
+                  $state.entered = true
+                  sleep(3600)
+                end
+                task_start("blocked", "{}")
+            "#,
+            )
+            .await
+            .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                while !eval.scope.with_value("state", |v| matches!(v, Value::Map(m) if m.get("entered") == Some(&Value::Bool(true)))).unwrap() {
+                    tokio::task::yield_now().await;
+                }
+            }).await.unwrap();
+            eval.drain_class_c_for_shutdown(std::time::Duration::ZERO, false)
+                .await;
+            assert_eq!(eval.class_c_task_count(), 0);
+            assert_eq!(eval.scope.frame_count(), 1);
+            assert_eq!(eval.ctx.function_depth, 0);
+            assert!(eval.scope.get_value("local").is_none());
+            eval.execute_script_source("$after = 42").await.unwrap();
+            let child = eval.for_invocation();
+            assert_eq!(
+                child.scope.get_global_only("after"),
+                Some(Value::Number(42.0))
+            );
+        });
+    }
+
+    #[test]
+    fn promotion_keeps_function_locals_and_nested_mutations() {
+        run(async {
+            let mut eval = Evaluator::new();
+            eval.execute_script_source(r#"
+                $same = "global"
+                $state = {nested:{xs:[1]}, calls:0}
+                on idle async
+                  $handler_local = "private"
+                  $state.calls = $state.calls + 1
+                end
+                fn check($p)
+                  $local = 1
+                  try global $local catch $m, $e
+                    if $e.code != "GLOBAL_AFTER_LOCAL" then raise("TEST", "local validation") end
+                  end
+                  try global $p catch $m, $e
+                    if $e.code != "GLOBAL_PARAM" then raise("TEST", "param validation") end
+                  end
+                end
+                fn init($same)
+                  $local = "function"
+                  task_start("idle", "{}")
+                  $state.nested.xs[0] = 2
+                  $state.nested.xs = push($state.nested.xs, 3)
+                  global $created
+                  $created = 99
+                  return $same .. ":" .. $local
+                end
+                check(0)
+                $answer = init("param")
+                check(0)
+                if $answer != "param:function" or $same != "global" or $created != 99 then raise("TEST", "local/global collision") end
+                if not deep_eq($state.nested.xs, [2,3]) then raise("TEST", "nested write") end
+            "#).await.unwrap();
+            settle(&eval).await;
+            assert!(eval.scope.get_value("handler_local").is_none());
+            assert!(eval.scope.get_value("local").is_none());
+        });
+    }
+
+    #[test]
+    fn module_sleep_defers_queued_event_until_caller_resumes() {
+        run(async {
+            tokio::time::pause();
+            let path =
+                std::env::temp_dir().join(format!("promotion-sleep-{}.mix", std::process::id()));
+            std::fs::write(&path, "sleep(0.01)\nreturn 42\n").unwrap();
+            let mut eval = Evaluator::new();
+            eval.execute_script_source(
+                "$hits = 0\non proc.exited\n global $hits\n $hits = $hits + 1\nend",
+            )
+            .await
+            .unwrap();
+            eval.globals
+                .borrow()
+                .native_events
+                .queue
+                .child(serde_json::json!({"pid": 42}));
+            let source = format!(
+                "$m = require({})",
+                serde_json::to_string(path.to_str().unwrap()).unwrap()
+            );
+            let result = std::panic::AssertUnwindSafe(eval.execute_script_source(&source))
+                .catch_unwind()
+                .await;
+            std::fs::remove_file(path).unwrap();
+            result.unwrap().unwrap();
+            eval.execute_script_source("if $m != 42 or $hits != 0 then raise(\"TEST\", \"module pumped event\") end\nsleep(0.01)\nif $hits != 1 then raise(\"TEST\", \"queued event lost\") end").await.unwrap();
+        });
+    }
+
+    #[test]
+    fn module_dispatch_refusal_restores_caller_and_does_not_cache() {
+        run(async {
+            let path =
+                std::env::temp_dir().join(format!("promotion-module-{}.mix", std::process::id()));
+            let quoted = serde_json::to_string(path.to_str().unwrap()).unwrap();
+            for promoted in [false, true] {
+                for body in [
+                    "task_start(\"idle\", \"{}\")",
+                    "fn init() task_start(\"idle\", \"{}\") end\ninit()",
+                ] {
+                    std::fs::write(&path, body).unwrap();
+                    let mut eval = Evaluator::new();
+                    eval.execute_script_source("$caller = 7\n$code = nil\n$state = {runs:0}\non idle async\n $state.runs = $state.runs + 1\nend").await.unwrap();
+                    if promoted {
+                        eval.execute_script_source("task_start(\"idle\", \"{}\")")
+                            .await
+                            .unwrap();
+                        settle(&eval).await;
+                    }
+                    let error = eval
+                        .execute_script_source(&format!("require({quoted})"))
+                        .await
+                        .unwrap_err();
+                    assert!(
+                        matches!(error, MixError::Structured(ref info) if info.code == "TASK_MODULE_INIT"),
+                        "{error:?}"
+                    );
+                    assert!(eval.ctx.require_stack.is_empty());
+                    assert!(eval.globals.borrow().module_cache.is_empty());
+                    assert_eq!(eval.scope.uses_shared_globals(), promoted);
+                    eval.execute_script_source(&format!("on load\n global $code\n try require({quoted}) catch $msg, $err\n $code = $err.code\n end\nend")).await.unwrap();
+                    eval.dispatch_event(IncomingEvent {
+                        caller: None,
+                        generation: 0,
+                        command: "load".into(),
+                        headers: BTreeMap::new(),
+                        body: "{}".into(),
+                    })
+                    .await
+                    .unwrap();
+                    eval.execute_script_source("if $caller != 7 or $code != \"TASK_MODULE_INIT\" then raise(\"TEST\", \"caller restoration\") end").await.unwrap();
+                    // A failed require did not cache: the same path now loads,
+                    // auto-exports, resolves a private sibling and dispatches.
+                    std::fs::write(&path, "$value = 42\nfn _private() return $value end\nfn start() task_start(\"idle\", \"{}\"); return _private() end\n").unwrap();
+                    eval.execute_script_source(&format!("$module = require({quoted})\nif $module.start() != 42 then raise(\"TEST\", \"module environment\") end")).await.unwrap();
+                    settle(&eval).await;
+                    assert!(!eval.scope.has_function("_private"));
+                }
+            }
+            std::fs::remove_file(path).unwrap();
+        });
+    }
+
+    #[test]
+    fn module_nested_export_cannot_dispatch_during_loading() {
+        run(async {
+            let mut eval = Evaluator::new();
+            eval.execute_script_source(
+                "$runs = 0\non idle async\n global $runs\n $runs = $runs + 1\nend",
+            )
+            .await
+            .unwrap();
+            let inner =
+                std::env::temp_dir().join(format!("promotion-inner-{}.mix", std::process::id()));
+            let outer = inner.with_extension("outer.mix");
+            std::fs::write(&inner, "fn start() task_start(\"idle\", \"{}\") end").unwrap();
+            std::fs::write(
+                &outer,
+                format!(
+                    "$inner = require({})\n$inner.start()",
+                    serde_json::to_string(inner.to_str().unwrap()).unwrap()
+                ),
+            )
+            .unwrap();
+            let error = eval
+                .execute_script_source(&format!(
+                    "require({})",
+                    serde_json::to_string(outer.to_str().unwrap()).unwrap()
+                ))
+                .await
+                .unwrap_err();
+            // The outer module failed and was not cached. It can also catch
+            // the refusal itself and finish loading without sharing its scope.
+            std::fs::write(
+                &outer,
+                "try task_start(\"idle\", \"{}\") catch $m, $e\n return $e.code\nend",
+            )
+            .unwrap();
+            eval.execute_script_source(&format!("$caught = require({})\nif $caught != \"TASK_MODULE_INIT\" then raise(\"TEST\", \"module catch\") end", serde_json::to_string(outer.to_str().unwrap()).unwrap())).await.unwrap();
+            assert!(!eval.scope.uses_shared_globals());
+            // First promotion inside an exported module function must use
+            // the restored caller root, not the injected module environment.
+            eval.execute_script_source(&format!(
+                "$loaded = require({})\n$loaded.start()",
+                serde_json::to_string(inner.to_str().unwrap()).unwrap()
+            ))
+            .await
+            .unwrap();
+            std::fs::remove_file(inner).unwrap();
+            std::fs::remove_file(outer).unwrap();
+            assert!(matches!(error, MixError::Structured(info) if info.code == "TASK_MODULE_INIT"));
+            settle(&eval).await;
+            assert_eq!(eval.scope.get_global_only("runs"), Some(Value::Number(1.0)));
+        });
+    }
+
+    #[test]
+    fn promotion_probe_new_global() {
+        run(async {
+            let mut eval = Evaluator::new();
+            eval.execute_script_source(
+                r#"
+                $seen = []
+                on read async
+                  push($seen, $g)
+                end
+                fn init()
+                  task_start("read", "{}")
+                end
+                init()
+                $g = 42
+            "#,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                eval.scope.get_value("g").unwrap().into_value(),
+                Value::Number(42.0)
+            );
+            assert!(eval.scope.all_variables().iter().any(|(k, _)| k == "g"));
+            settle(&eval).await;
+            eval.execute_script_source("task_start(\"read\", \"{}\")")
+                .await
+                .unwrap();
+            settle(&eval).await;
+            eval.execute_script_source(
+                "if not deep_eq($seen, [42,42]) then raise(\"TEST\", json_encode($seen)) end",
+            )
+            .await
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn promotion_probe_global_declaration() {
+        run(async {
+            let mut eval = Evaluator::new();
+            eval.execute_script_source(
+                r#"
+                $n = 1
+                on idle async
+                end
+                fn init()
+                  task_start("idle", "{}")
+                  global $n
+                  $n = $n + 1
+                end
+                init()
+                if $n != 2 then raise("TEST", "wrong global frame") end
+            "#,
+            )
+            .await
+            .unwrap();
+            assert!(eval.scope.variable_names().iter().any(|k| k == "n"));
+            assert!(
+                eval.scope
+                    .all_variables()
+                    .iter()
+                    .any(|(k, v)| k == "n" && *v == Value::Number(2.0))
+            );
+            settle(&eval).await;
+        });
+    }
+
+    #[test]
+    fn promotion_probe_raw_slot_shapes() {
+        let spawn = Expr::FunctionCall {
+            name: "task_start".into(),
+            args: Vec::new(),
+        };
+        assert!(!Evaluator::is_expr_sync(&spawn));
+        assert!(!Evaluator::is_expr_sync_self(&spawn, "helper", 0));
+        run(async {
+            for source in [
+                "for $i = 1 to 3\n $x = task_start(\"idle\", \"{}\")\nend",
+                "$xs = [0,0,0]\nfor $i = 0 to 2\n $xs[$i] = task_start(\"idle\", \"{}\")\nend",
+                "for each $i in [1,2,3]\n $x = task_start(\"idle\", \"{}\")\nend",
+            ] {
+                let mut eval = Evaluator::new();
+                eval.execute_script_source("on idle async\nend")
+                    .await
+                    .unwrap();
+                eval.execute_script_source(source).await.unwrap();
+                settle(&eval).await;
+            }
+        });
+    }
+
+    #[test]
+    fn promotion_probe_late_function() {
+        run(async {
+            let mut eval = Evaluator::new();
+            eval.execute_script_source(
+                r#"
+                $seen = 0
+                on read async
+                  $seen = late()
+                end
+                fn init()
+                  task_start("read", "{}")
+                end
+                init()
+            "#,
+            )
+            .await
+            .unwrap();
+            eval.execute_script_source("fn late()\n return 42\nend")
+                .await
+                .unwrap();
+            settle(&eval).await;
+            eval.execute_script_source(
+                "if $seen != 42 then raise(\"TEST\", \"late function missing\") end",
+            )
+            .await
+            .unwrap();
+        });
+    }
 
     fn run(test: impl std::future::Future<Output = ()>) {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -20511,6 +21106,7 @@ mod local_task_tests {
             .await
             .unwrap();
             let event = |command: &str| IncomingEvent {
+                caller: None,
                 generation: 0,
                 command: command.into(),
                 headers: BTreeMap::new(),
@@ -20544,13 +21140,9 @@ mod local_task_tests {
         });
     }
 
-    /// A top-level helper that starts a task: the first dispatch comes
-    /// from inside a function. The global scope must already be shared
-    /// (promoted when `on` registered), so the dispatch neither promotes
-    /// with the helper's frames live nor loses the helper's view of
-    /// globals afterwards. The scene editor's behaviour does exactly this.
+    /// The first dispatch promotes inside a function without losing its
+    /// locals or globals. Scene behaviours start tasks from init this way.
     #[test]
-    #[ignore = "debug builds panic in Scope::shared_globals_handle: the first dispatch promotes the global scope with this function's frames live (the scene editor behaviour's startup); promoting earlier changes where new top-level globals land, so the fix needs a scope design decision"]
     fn task_start_from_a_function_shares_globals_with_its_caller() {
         run(async {
             let mut eval = Evaluator::new();

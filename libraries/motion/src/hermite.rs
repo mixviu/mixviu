@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Cubic Hermite segment over time. A retarget starts from the value and
 //! velocity the motion had at the moment of the new call, so the path has no
 //! kink. The segment runs `t` in [0, duration] with

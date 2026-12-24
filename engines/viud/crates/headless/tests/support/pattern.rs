@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Shm test client: four opaque quadrants. Cursor tests use the agent arrow.
 macro_rules! mapping_trace {
     ($($arg:tt)*) => {
@@ -41,6 +41,17 @@ use wayland_protocols::{
         wp_presentation::{self, WpPresentation},
         wp_presentation_feedback::{self, WpPresentationFeedback},
     },
+    wp::{
+        fractional_scale::v1::client::{
+            wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+            wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+        },
+        pointer_constraints::zv1::client::{
+            zwp_confined_pointer_v1::{self, ZwpConfinedPointerV1},
+            zwp_pointer_constraints_v1::{Lifetime, ZwpPointerConstraintsV1},
+        },
+        viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
+    },
     xdg::decoration::zv1::client::{
         zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
         zxdg_toplevel_decoration_v1::{self, ZxdgToplevelDecorationV1},
@@ -58,8 +69,23 @@ pub const COLOURS: [u32; 4] = [0xffd02030, 0xff20d040, 0xff3040d0, 0xffe0d020];
 
 #[derive(Default)]
 pub struct State {
+    pub scale_probe: bool,
+    seats: Vec<(WlSeat, String)>,
+    pub dnd_offer: Option<wayland_client::protocol::wl_data_offer::WlDataOffer>,
+    pub dnd_enters: Vec<String>,
+    pub dnd_drops: usize,
+    pub dnd_cancelled: usize,
+    pub dnd_finished: usize,
+    pub dnd_performed: usize,
+    commit_id: u64,
+    buffer_info: (i32, i32, u32),
+    pub scale120: u32,
+    pub events: Vec<(Instant, ScaleEvent)>,
+    scale_dirty: bool,
+    fractional_received: bool,
     globals: Vec<(u32, String, u32)>,
     configured: bool,
+    configured_surface: Option<XdgSurface>,
     pointers: Vec<WlPointer>,
     pub size: (i32, i32),
     pub callbacks: u64,
@@ -67,22 +93,53 @@ pub struct State {
     pub pointer_buttons: u64,
     pub pointer_positions: Vec<(f64, f64)>,
     pub pointer_motions: u64,
+    pub pointer_axes: u64,
     pub keys: u64,
+    pub key_codes: Vec<u32>,
     pub keyboard_enters: u64,
+    pub keyboard_focus: Option<WlSurface>,
+    pub activated: bool,
+    pub popup_done: u64,
     last_press: Option<(u32, WlSeat)>,
     last_enter: Option<(u32, WlPointer)>,
     pub pointer_focus: Option<WlSurface>,
     popup_configured: bool,
     pub locked: bool,
+    pub confined: bool,
     pub presented: u64,
     pub discarded: u64,
     pub clock: Option<u32>,
     pub times: Vec<u64>,
     pub idled: u64,
     layer_size: Option<(i32, i32)>,
+    activation_token: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScaleEvent {
+    Preferred(u32),
+    ChildPreferred(String, u32),
+    BufferScale(i32),
+    Configure(i32, i32, Vec<u32>),
+    Ack(u32),
+    Callback,
+    Commit(i32, i32, u32),
+    Presented(u64, i32, i32, u32),
+}
+
+impl State {
+    fn log_scale(&mut self, event: ScaleEvent) {
+        if self.scale_probe {
+            let at = Instant::now();
+            eprintln!("FRACTIONAL_EVENT at={at:?} event={event:?}");
+            self.events.push((at, event));
+        }
+    }
 }
 
 pub struct Pattern {
+    viewport: Option<WpViewport>,
+    _fractional: Option<WpFractionalScaleV1>,
     conn: Connection,
     queue: EventQueue<State>,
     pub state: State,
@@ -99,6 +156,136 @@ pub struct Pattern {
 }
 
 impl Pattern {
+    pub fn drag_device(
+        &mut self,
+        name: &str,
+    ) -> wayland_client::protocol::wl_data_device::WlDataDevice {
+        use wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager;
+        let global = self
+            .state
+            .globals
+            .iter()
+            .find(|(_, i, _)| i == "wl_data_device_manager")
+            .unwrap()
+            .0;
+        let seat = &self
+            .state
+            .seats
+            .iter()
+            .find(|(_, n)| n == name)
+            .expect("seat advertised")
+            .0;
+        let qh = self.queue.handle();
+        let manager: WlDataDeviceManager = self.registry.bind(global, 3, &qh, ());
+        let device = manager.get_data_device(seat, &qh, name.to_owned());
+        self.conn.flush().unwrap();
+        device
+    }
+
+    pub fn start_drag(
+        &mut self,
+        device: &wayland_client::protocol::wl_data_device::WlDataDevice,
+    ) -> WlSurface {
+        use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
+        let global = self
+            .state
+            .globals
+            .iter()
+            .find(|(_, i, _)| i == "wl_data_device_manager")
+            .unwrap()
+            .0;
+        let qh = self.queue.handle();
+        let manager: WlDataDeviceManager = self.registry.bind(global, 3, &qh, ());
+        let source = manager.create_data_source(&qh, ());
+        source.offer("text/plain;charset=utf-8".into());
+        source.set_actions(DndAction::Copy);
+        let serial = self.state.last_press.as_ref().expect("implicit press").0;
+        let icon = self.compositor.create_surface(&qh, ());
+        let pixels = buffer(&self.shm, &qh, 32, 32, |_, _| 0xffed12ab);
+        device.start_drag(Some(&source), &self.surface, Some(&icon), serial);
+        icon.attach(Some(&pixels), 0, 0);
+        icon.damage_buffer(0, 0, 32, 32);
+        icon.commit();
+        self.conn.flush().unwrap();
+        icon
+    }
+
+    pub fn receive_drag(&mut self) -> std::io::PipeReader {
+        use std::os::fd::{AsFd, AsRawFd};
+        let (read, write) = std::io::pipe().unwrap();
+        unsafe {
+            let flags = libc::fcntl(read.as_raw_fd(), libc::F_GETFL);
+            assert_ne!(
+                libc::fcntl(read.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK),
+                -1
+            );
+        }
+        self.state
+            .dnd_offer
+            .as_ref()
+            .unwrap()
+            .receive("text/plain;charset=utf-8".into(), write.as_fd());
+        self.conn.flush().unwrap();
+        read
+    }
+
+    pub fn finish_drag(&mut self) {
+        self.state.dnd_offer.as_ref().unwrap().finish();
+        self.conn.flush().unwrap();
+    }
+
+    pub fn minimize(&mut self) {
+        self._top.set_minimized();
+        self.queue.roundtrip(&mut self.state).unwrap();
+    }
+
+    pub fn confine(&mut self) -> ZwpConfinedPointerV1 {
+        self.confine_region(1280, 680)
+    }
+
+    pub fn confine_region(&mut self, width: i32, height: i32) -> ZwpConfinedPointerV1 {
+        let name = self
+            .state
+            .globals
+            .iter()
+            .find(|(_, name, _)| name == "zwp_pointer_constraints_v1")
+            .unwrap()
+            .0;
+        let qh = self.queue.handle();
+        let manager: ZwpPointerConstraintsV1 = self.registry.bind(name, 1, &qh, ());
+        let region = self.compositor.create_region(&qh, ());
+        region.add(0, 0, width, height);
+        let (_, pointer) = self.state.last_enter.clone().expect("pointer entered app");
+        let confined = manager.confine_pointer(
+            &self.surface,
+            &pointer,
+            Some(&region),
+            Lifetime::Persistent,
+            &qh,
+            (),
+        );
+        self.surface.commit();
+        self.queue.roundtrip(&mut self.state).unwrap();
+        region.destroy();
+        manager.destroy();
+        confined
+    }
+    /// Observe a child separately: its events must not resize the toplevel.
+    pub fn observe_child_scale(&mut self, surface: &WlSurface, label: &str) -> WpFractionalScaleV1 {
+        let name = self
+            .state
+            .globals
+            .iter()
+            .find(|(_, name, _)| name == "wp_fractional_scale_manager_v1")
+            .unwrap()
+            .0;
+        let qh = self.queue.handle();
+        let manager: WpFractionalScaleManagerV1 = self.registry.bind(name, 1, &qh, ());
+        let scale = manager.get_fractional_scale(surface, &qh, label.to_string());
+        self.queue.roundtrip(&mut self.state).unwrap();
+        scale
+    }
+
     /// Send a new buffer and destroy its role in the same Wayland read batch.
     pub fn commit_then_destroy(&mut self) {
         self.surface.attach(Some(&self.buffer), 0, 0);
@@ -221,6 +408,19 @@ impl Pattern {
         WlSurface,
         wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
     ) {
+        self.layer_on(None, namespace, layer, colour)
+    }
+
+    pub fn layer_on(
+        &mut self,
+        surface: Option<WlSurface>,
+        namespace: &str,
+        layer: wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer,
+        colour: u32,
+    ) -> (
+        WlSurface,
+        wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+    ) {
         use wayland_protocols_wlr::layer_shell::v1::client::{
             zwlr_layer_shell_v1::ZwlrLayerShellV1, zwlr_layer_surface_v1::Anchor,
         };
@@ -232,11 +432,19 @@ impl Pattern {
             .unwrap()
             .0;
         let qh = self.queue.handle();
-        let shell: ZwlrLayerShellV1 = self.registry.bind(name, 1, &qh, ());
-        let surface = self.compositor.create_surface(&qh, ());
+        let shell: ZwlrLayerShellV1 = self.registry.bind(name, 4, &qh, ());
+        let surface = surface.unwrap_or_else(|| self.compositor.create_surface(&qh, ()));
         let role = shell.get_layer_surface(&surface, None, layer, namespace.into(), &qh, ());
-        role.set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right);
-        role.set_size(0, 0);
+        if namespace == "viu-panel-bottom" {
+            role.set_anchor(Anchor::Bottom | Anchor::Left | Anchor::Right);
+            role.set_size(0, 40);
+        } else if namespace == "viu-panel-left" {
+            role.set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left);
+            role.set_size(40, 0);
+        } else {
+            role.set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right);
+            role.set_size(0, 0);
+        }
         role.set_exclusive_zone(-1);
         self.state.layer_size = None;
         surface.commit();
@@ -343,13 +551,35 @@ impl Pattern {
         decorated: bool,
         size: (i32, i32),
     ) -> Self {
-        Self::from_connection_requests(conn, name, fullscreen, decorated, size, &[])
+        Self::from_connection_requests(conn, name, fullscreen, decorated, size, &[], false)
     }
 
     pub fn premap_fullscreen(stream: UnixStream, requests: &[bool]) -> Self {
         stream.set_nonblocking(true).unwrap();
         let conn = Connection::from_socket(stream).unwrap();
-        Self::from_connection_requests(conn, "headless-pattern", true, false, (1280, 720), requests)
+        Self::from_connection_requests(
+            conn,
+            "headless-pattern",
+            true,
+            false,
+            (1280, 720),
+            requests,
+            false,
+        )
+    }
+
+    /// Opt-in protocol oracle; existing clients keep their original behaviour.
+    pub fn scale_probe(stream: UnixStream) -> Self {
+        stream.set_nonblocking(true).unwrap();
+        Self::from_connection_requests(
+            Connection::from_socket(stream).unwrap(),
+            "headless-pattern",
+            false,
+            false,
+            (200, 160),
+            &[],
+            true,
+        )
     }
 
     fn from_connection_requests(
@@ -359,11 +589,16 @@ impl Pattern {
         decorated: bool,
         size: (i32, i32),
         requests: &[bool],
+        scale_probe: bool,
     ) -> Self {
         let mut queue = conn.new_event_queue::<State>();
         let qh = queue.handle();
         let registry = conn.display().get_registry(&qh, ());
-        let mut state = State::default();
+        let mut state = State {
+            scale_probe,
+            scale120: 120,
+            ..State::default()
+        };
         queue.roundtrip(&mut state).unwrap();
         let find = |name: &str| {
             state
@@ -374,14 +609,28 @@ impl Pattern {
                 .unwrap()
         };
         let (n, _, v) = find("wl_compositor");
-        let compositor: WlCompositor = registry.bind(n, v.min(4), &qh, ());
+        let compositor: WlCompositor =
+            registry.bind(n, v.min(if scale_probe { 6 } else { 4 }), &qh, ());
         let (n, _, _) = find("wl_shm");
         let shm: WlShm = registry.bind(n, 1, &qh, ());
-        let (n, _, _) = find("xdg_wm_base");
-        let shell: XdgWmBase = registry.bind(n, 1, &qh, ());
+        let (n, _, v) = find("xdg_wm_base");
+        let shell: XdgWmBase = registry.bind(n, if scale_probe { v.min(6) } else { 1 }, &qh, ());
         let (n, _, _) = find("wp_presentation");
         let presentation: WpPresentation = registry.bind(n, 1, &qh, ());
         let surface = compositor.create_surface(&qh, ());
+        let (viewport, fractional) = if scale_probe {
+            let (n, _, _) = find("wp_viewporter");
+            let manager: WpViewporter = registry.bind(n, 1, &qh, ());
+            let viewport = manager.get_viewport(&surface, &qh, ());
+            let (n, _, _) = find("wp_fractional_scale_manager_v1");
+            let manager: WpFractionalScaleManagerV1 = registry.bind(n, 1, &qh, ());
+            (
+                Some(viewport),
+                Some(manager.get_fractional_scale(&surface, &qh, ())),
+            )
+        } else {
+            (None, None)
+        };
         let xdg = shell.get_xdg_surface(&surface, &qh, ());
         let top = xdg.get_toplevel(&qh, ());
         let decoration = decorated.then(|| {
@@ -429,6 +678,8 @@ impl Pattern {
             COLOURS[usize::from(x >= w / 2) + 2 * usize::from(y >= h / 2)]
         });
         let mut client = Self {
+            viewport,
+            _fractional: fractional,
             conn,
             queue,
             state,
@@ -463,17 +714,46 @@ impl Pattern {
             }
         }
         self.queue.dispatch_pending(&mut self.state).unwrap();
+        if self.state.scale_probe && self.state.scale_dirty {
+            self.commit(true);
+        }
+    }
+
+    #[allow(dead_code)] // Used by the panel capture fixtures.
+    pub fn roundtrip(&mut self) {
+        self.queue.roundtrip(&mut self.state).unwrap();
     }
 
     pub fn commit(&mut self, damage: bool) {
-        if damage {
+        if self.state.scale_probe && damage {
+            let scale = self.state.scale120;
+            let (lw, lh) = self.state.size;
+            let w = ((lw as f64 * scale as f64 / 120.0).ceil() as i32).max(1);
+            let h = ((lh as f64 * scale as f64 / 120.0).ceil() as i32).max(1);
+            self.buffer = buffer(&self.shm, &self.queue.handle(), w, h, |x, y| {
+                COLOURS[usize::from(x >= w / 2) + 2 * usize::from(y >= h / 2)]
+            });
+            self.viewport.as_ref().unwrap().set_destination(lw, lh);
+            self.surface.set_buffer_scale(1);
+            self.surface.attach(Some(&self.buffer), 0, 0);
+            self.surface.damage_buffer(0, 0, w, h);
+            self.state.buffer_info = (w, h, scale);
+            self.state.log_scale(ScaleEvent::Commit(w, h, scale));
+            self.state.scale_dirty = false;
+        }
+        if damage && !self.state.scale_probe {
             self.surface.attach(Some(&self.buffer), 0, 0);
             self.surface
                 .damage_buffer(0, 0, self.state.size.0, self.state.size.1);
         }
         self.surface.frame(&self.queue.handle(), ());
-        self.presentation
-            .feedback(&self.surface, &self.queue.handle(), ());
+        self.state.commit_id += 1;
+        let (w, h, scale) = self.state.buffer_info;
+        self.presentation.feedback(
+            &self.surface,
+            &self.queue.handle(),
+            (self.state.commit_id, w, h, scale),
+        );
         self.surface.commit();
         self.conn.flush().unwrap();
     }
@@ -496,11 +776,36 @@ impl Pattern {
         self.buffer = buffer(&self.shm, &self.queue.handle(), w, h, |_, _| colour);
     }
 
+    #[allow(dead_code)] // Shared client; only the placement capture uses dialogs.
+    pub fn dialog(&mut self, name: &str, colour: u32) -> (WlSurface, XdgSurface, XdgToplevel) {
+        let qh = self.queue.handle();
+        let surface = self.compositor.create_surface(&qh, ());
+        let xdg = self.shell.get_xdg_surface(&surface, &qh, ());
+        let top = xdg.get_toplevel(&qh, ());
+        top.set_app_id(name.into());
+        top.set_parent(Some(&self._top));
+        top.set_min_size(200, 160);
+        top.set_max_size(200, 160);
+        surface.commit();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.state.configured_surface.as_ref() != Some(&xdg) {
+            self.queue.roundtrip(&mut self.state).unwrap();
+            assert!(Instant::now() < deadline, "dialog configure timed out");
+        }
+        let buffer = buffer(&self.shm, &qh, 200, 160, |_, _| colour);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, 200, 160);
+        surface.commit();
+        self.queue.roundtrip(&mut self.state).unwrap();
+        (surface, xdg, top)
+    }
+
     pub fn remap(&mut self) {
         self.surface.attach(None, 0, 0);
         self.surface.commit();
         self.queue.roundtrip(&mut self.state).unwrap();
         self.state.configured = false;
+        self.state.configured_surface = None;
         self.surface.commit();
         while !self.state.configured {
             self.queue.roundtrip(&mut self.state).unwrap();
@@ -510,19 +815,39 @@ impl Pattern {
     }
 
     pub fn retake_role(&mut self, name: &str) {
+        self.retake_role_inner(name, true);
+    }
+
+    pub fn retake_role_batched(&mut self, name: &str) {
+        self.retake_role_inner(name, false);
+    }
+
+    fn retake_role_inner(&mut self, name: &str, sync_destroy: bool) {
         self.surface.attach(None, 0, 0);
         self.surface.commit();
         self._top.destroy();
         self.xdg.destroy();
-        self.queue.roundtrip(&mut self.state).unwrap();
+        if sync_destroy {
+            self.queue.roundtrip(&mut self.state).unwrap();
+        }
         let qh = self.queue.handle();
         self.xdg = self.shell.get_xdg_surface(&self.surface, &qh, ());
         self._top = self.xdg.get_toplevel(&qh, ());
         self._top.set_app_id(name.into());
         self.state.configured = false;
+        self.state.configured_surface = None;
         self.surface.commit();
-        while !self.state.configured {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut roundtrips = 0;
+        // A configure already in flight for the retired role may still arrive.
+        // Only the successor's configure authorises its first buffer.
+        while self.state.configured_surface.as_ref() != Some(&self.xdg) {
             self.queue.roundtrip(&mut self.state).unwrap();
+            roundtrips += 1;
+            assert!(
+                Instant::now() < deadline,
+                "retake_role received {roundtrips} roundtrip replies without a configure"
+            );
         }
         self.commit(true);
         self.queue.roundtrip(&mut self.state).unwrap();
@@ -558,7 +883,123 @@ impl Pattern {
         (surface, popup)
     }
 
+    pub fn allow_resize(&mut self) {
+        self._top.set_min_size(0, 0);
+        self._top.set_max_size(0, 0);
+        self.surface.commit();
+        self.queue.roundtrip(&mut self.state).unwrap();
+    }
+
+    pub fn commit_configured_size(&mut self) {
+        let (width, height) = self.state.size;
+        self.xdg.set_window_geometry(0, 0, width, height);
+        self.buffer = buffer(&self.shm, &self.queue.handle(), width, height, |_, _| {
+            0xff336699
+        });
+        self.commit(true);
+        self.queue.roundtrip(&mut self.state).unwrap();
+    }
+
+    /// Offset zero names the live press; a nonzero offset is a stale-serial control.
+    pub fn request_move(&mut self, offset: u32) {
+        let (serial, seat) = self.state.last_press.clone().expect("pressed pointer");
+        self._top._move(&seat, serial.wrapping_add(offset));
+        self.conn.flush().unwrap();
+    }
+    pub fn request_foreign_move(&mut self, other: &Pattern) {
+        let serial = other.state.last_press.as_ref().expect("foreign press").0;
+        let seat = self.state.last_press.as_ref().expect("own seat").1.clone();
+        self._top._move(&seat, serial);
+        self.conn.flush().unwrap();
+    }
+    pub fn request_resize(&mut self, offset: u32) {
+        let (serial, seat) = self.state.last_press.clone().expect("pressed pointer");
+        self._top.resize(
+            &seat,
+            serial.wrapping_add(offset),
+            wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge::BottomRight,
+        );
+        self.conn.flush().unwrap();
+    }
+
+    pub fn fullscreen(&mut self, on: bool) {
+        if on {
+            self._top.set_fullscreen(None);
+        } else {
+            self._top.unset_fullscreen();
+        }
+        self.queue.roundtrip(&mut self.state).unwrap();
+    }
+
+    pub fn self_activate_without_serial(&mut self) {
+        use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
+        let name = self
+            .state
+            .globals
+            .iter()
+            .find(|(_, name, _)| name == "xdg_activation_v1")
+            .unwrap()
+            .0;
+        let qh = self.queue.handle();
+        let manager: XdgActivationV1 = self.registry.bind(name, 1, &qh, ());
+        let token = manager.get_activation_token(&qh, ());
+        self.state.activation_token = None;
+        token.commit();
+        while self.state.activation_token.is_none() {
+            self.queue.roundtrip(&mut self.state).unwrap();
+        }
+        manager.activate(self.state.activation_token.take().unwrap(), &self.surface);
+        self.queue.roundtrip(&mut self.state).unwrap();
+        token.destroy();
+        manager.destroy();
+    }
+
+    pub fn layer_popup(
+        &mut self,
+        parent: &wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+    ) -> (WlSurface, XdgPopup) {
+        self.layer_popup_grabbed(parent, false)
+    }
+
+    pub fn layer_popup_grabbed(
+        &mut self,
+        parent: &wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+        grab: bool,
+    ) -> (WlSurface, XdgPopup) {
+        let qh = self.queue.handle();
+        let surface = self.compositor.create_surface(&qh, ());
+        let positioner = self.shell.create_positioner(&qh, ());
+        positioner.set_size(80, 60);
+        positioner.set_anchor_rect(0, 0, 1, 1);
+        positioner.set_anchor(Anchor::TopLeft);
+        positioner.set_gravity(Gravity::TopRight);
+        positioner.set_offset(20, 0);
+        let xdg = self.shell.get_xdg_surface(&surface, &qh, ());
+        let popup = xdg.get_popup(None, &positioner, &qh, ());
+        parent.get_popup(&popup);
+        if grab {
+            let (serial, seat) = self.state.last_press.clone().expect("pressed layer");
+            popup.grab(&seat, serial);
+        }
+        self.state.popup_configured = false;
+        surface.commit();
+        while !self.state.popup_configured {
+            self.queue.roundtrip(&mut self.state).unwrap();
+        }
+        let buffer = buffer(&self.shm, &qh, 80, 60, |_, _| 0xffff00ff);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, 80, 60);
+        surface.commit();
+        self.queue.roundtrip(&mut self.state).unwrap();
+        (surface, popup)
+    }
+
     pub fn lock_session(&mut self) -> ExtSessionLockV1 {
+        self.lock_session_before(Instant::now() + Duration::from_secs(5))
+    }
+
+    pub fn lock_session_before(&mut self, deadline: Instant) -> ExtSessionLockV1 {
+        self.state.locked = false;
         let (n, _, v) = self
             .state
             .globals
@@ -567,15 +1008,28 @@ impl Pattern {
             .unwrap();
         let manager: ExtSessionLockManagerV1 = self.registry.bind(*n, *v, &self.queue.handle(), ());
         let lock = manager.lock(&self.queue.handle(), ());
-        let deadline = Instant::now() + Duration::from_secs(5);
         while !self.state.locked {
+            assert!(
+                Instant::now() < deadline,
+                "waiting for ext_session_lock_v1.locked"
+            );
             self.pump();
-            assert!(Instant::now() < deadline, "session lock not accepted");
             thread::sleep(Duration::from_millis(5));
         }
         lock
     }
 }
+
+impl Dispatch<wayland_protocols::xdg::activation::v1::client::xdg_activation_token_v1::XdgActivationTokenV1, ()> for State {
+    fn event(state: &mut Self, _: &wayland_protocols::xdg::activation::v1::client::xdg_activation_token_v1::XdgActivationTokenV1,
+        event: wayland_protocols::xdg::activation::v1::client::xdg_activation_token_v1::Event,
+        _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let wayland_protocols::xdg::activation::v1::client::xdg_activation_token_v1::Event::Done { token } = event {
+            state.activation_token = Some(token);
+        }
+    }
+}
+delegate_noop!(State: ignore wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1);
 
 fn buffer(
     shm: &WlShm,
@@ -643,8 +1097,10 @@ impl Dispatch<XdgSurface, ()> for State {
         if let xdg_surface::Event::Configure { serial } = event {
             mapping_trace!("PATTERN xdg_surface.configure serial={serial}");
             surface.ack_configure(serial);
+            state.log_scale(ScaleEvent::Ack(serial));
             mapping_trace!("PATTERN ack_configure serial={serial}");
             state.configured = true;
+            state.configured_surface = Some(surface.clone());
         }
     }
 }
@@ -657,7 +1113,30 @@ impl Dispatch<XdgToplevel, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let xdg_toplevel::Event::Configure { width, height, .. } = event {
+        if let xdg_toplevel::Event::Configure {
+            width,
+            height,
+            states,
+        } = event
+        {
+            state.activated =
+                states.as_chunks::<4>().0.iter().any(|bytes| {
+                    u32::from_ne_bytes(*bytes) == xdg_toplevel::State::Activated as u32
+                });
+            state.log_scale(ScaleEvent::Configure(
+                width,
+                height,
+                states
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(u32::from_ne_bytes)
+                    .collect(),
+            ));
+            if state.scale_probe {
+                state.scale_dirty = true;
+            }
             mapping_trace!("PATTERN xdg_toplevel.configure size={width}x{height}");
             state.size = (width, height);
         }
@@ -673,6 +1152,7 @@ impl Dispatch<WlCallback, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         if let wl_callback::Event::Done { .. } = event {
+            state.log_scale(ScaleEvent::Callback);
             state.callbacks += 1;
         }
     }
@@ -686,6 +1166,9 @@ impl Dispatch<WlSeat, ()> for State {
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
+        if let wl_seat::Event::Name { name } = &event {
+            state.seats.push((seat.clone(), name.clone()));
+        }
         if let wl_seat::Event::Capabilities {
             capabilities: WEnum::Value(caps),
         } = event
@@ -713,12 +1196,12 @@ impl Dispatch<WpPresentation, ()> for State {
         }
     }
 }
-impl Dispatch<WpPresentationFeedback, ()> for State {
+impl Dispatch<WpPresentationFeedback, (u64, i32, i32, u32)> for State {
     fn event(
         state: &mut Self,
         _: &WpPresentationFeedback,
         event: wp_presentation_feedback::Event,
-        _: &(),
+        buffer: &(u64, i32, i32, u32),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
@@ -735,6 +1218,9 @@ impl Dispatch<WpPresentationFeedback, ()> for State {
                     wayland_client::WEnum::Value(wp_presentation_feedback::Kind::empty())
                 );
                 state.presented += 1;
+                state.log_scale(ScaleEvent::Presented(
+                    buffer.0, buffer.1, buffer.2, buffer.3,
+                ));
                 state.times.push(
                     (((tv_sec_hi as u64) << 32) | tv_sec_lo as u64) * 1_000_000_000
                         + tv_nsec as u64,
@@ -746,13 +1232,84 @@ impl Dispatch<WpPresentationFeedback, ()> for State {
     }
 }
 delegate_noop!(State: ignore WlCompositor);
+delegate_noop!(State: ignore wayland_client::protocol::wl_region::WlRegion);
+delegate_noop!(State: ignore ZwpPointerConstraintsV1);
+impl Dispatch<ZwpConfinedPointerV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &ZwpConfinedPointerV1,
+        event: zwp_confined_pointer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_confined_pointer_v1::Event;
+        match event {
+            Event::Confined => state.confined = true,
+            Event::Unconfined => state.confined = false,
+            _ => {}
+        }
+    }
+}
 delegate_noop!(State: ignore wayland_client::protocol::wl_subcompositor::WlSubcompositor);
 delegate_noop!(State: ignore wayland_client::protocol::wl_subsurface::WlSubsurface);
 delegate_noop!(State: ignore wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
 delegate_noop!(State: ignore wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
 delegate_noop!(State: ignore wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager);
 delegate_noop!(State: ignore wayland_client::protocol::wl_data_device::WlDataDevice);
+impl Dispatch<wayland_client::protocol::wl_data_device::WlDataDevice, String> for State {
+    fn event(
+        state: &mut Self,
+        _: &wayland_client::protocol::wl_data_device::WlDataDevice,
+        event: wayland_client::protocol::wl_data_device::Event,
+        seat: &String,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use wayland_client::protocol::{wl_data_device::Event, wl_data_device_manager::DndAction};
+        match event {
+            Event::Enter {
+                serial,
+                id: Some(offer),
+                ..
+            } => {
+                offer.accept(serial, Some("text/plain;charset=utf-8".into()));
+                offer.set_actions(DndAction::Copy, DndAction::Copy);
+                state.dnd_offer = Some(offer);
+                state.dnd_enters.push(seat.clone());
+            }
+            Event::Drop => state.dnd_drops += 1,
+            _ => {}
+        }
+    }
+    wayland_client::event_created_child!(State, wayland_client::protocol::wl_data_device::WlDataDevice, [
+        wayland_client::protocol::wl_data_device::EVT_DATA_OFFER_OPCODE => (wayland_client::protocol::wl_data_offer::WlDataOffer, ()),
+    ]);
+}
 delegate_noop!(State: ignore wayland_client::protocol::wl_data_offer::WlDataOffer);
+impl Dispatch<wayland_client::protocol::wl_data_source::WlDataSource, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &wayland_client::protocol::wl_data_source::WlDataSource,
+        event: wayland_client::protocol::wl_data_source::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use std::io::Write;
+        use wayland_client::protocol::wl_data_source::Event;
+        match event {
+            Event::Send { fd, .. } => std::fs::File::from(fd)
+                .write_all(b"agent drag payload")
+                .unwrap(),
+            Event::Cancelled => state.dnd_cancelled += 1,
+            Event::DndFinished => state.dnd_finished += 1,
+            Event::DndDropPerformed => state.dnd_performed += 1,
+            _ => {}
+        }
+    }
+}
+
 delegate_noop!(State: ignore wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1);
 impl
     Dispatch<
@@ -787,7 +1344,59 @@ impl Dispatch<wayland_protocols::ext::idle_notify::v1::client::ext_idle_notifica
 }
 delegate_noop!(State: ignore wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1);
 delegate_noop!(State: ignore wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1);
-delegate_noop!(State: ignore WlSurface);
+impl Dispatch<WlSurface, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &WlSurface,
+        event: wayland_client::protocol::wl_surface::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wayland_client::protocol::wl_surface::Event::PreferredBufferScale { factor } = event
+        {
+            state.log_scale(ScaleEvent::BufferScale(factor));
+            if state.scale_probe && !state.fractional_received {
+                state.scale120 = factor as u32 * 120;
+                state.scale_dirty = true;
+            }
+        }
+    }
+}
+delegate_noop!(State: ignore WpViewporter);
+delegate_noop!(State: ignore WpViewport);
+delegate_noop!(State: ignore WpFractionalScaleManagerV1);
+impl Dispatch<WpFractionalScaleV1, String> for State {
+    fn event(
+        state: &mut Self,
+        _: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        label: &String,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            state.log_scale(ScaleEvent::ChildPreferred(label.clone(), scale));
+        }
+    }
+}
+impl Dispatch<WpFractionalScaleV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            state.log_scale(ScaleEvent::Preferred(scale));
+            state.scale120 = scale;
+            state.fractional_received = true;
+            state.scale_dirty = true;
+        }
+    }
+}
 delegate_noop!(State: ignore WlShm);
 delegate_noop!(State: WlShmPool);
 impl Dispatch<WlBuffer, ()> for State {
@@ -828,6 +1437,9 @@ impl Dispatch<WlPointer, WlSeat> for State {
             }
             _ => {}
         }
+        if matches!(event, wl_pointer::Event::Axis { .. }) {
+            state.pointer_axes += 1;
+        }
         if matches!(event, wl_pointer::Event::Motion { .. }) {
             state.pointer_motions += 1;
         }
@@ -865,8 +1477,15 @@ impl Dispatch<WlKeyboard, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            wl_keyboard::Event::Key { .. } => state.keys += 1,
-            wl_keyboard::Event::Enter { .. } => state.keyboard_enters += 1,
+            wl_keyboard::Event::Key { key, .. } => {
+                state.keys += 1;
+                state.key_codes.push(key);
+            }
+            wl_keyboard::Event::Enter { surface, .. } => {
+                state.keyboard_enters += 1;
+                state.keyboard_focus = Some(surface);
+            }
+            wl_keyboard::Event::Leave { .. } => state.keyboard_focus = None,
             _ => {}
         }
     }
@@ -880,8 +1499,10 @@ impl Dispatch<XdgPopup, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if matches!(event, xdg_popup::Event::Configure { .. }) {
-            state.popup_configured = true;
+        match event {
+            xdg_popup::Event::Configure { .. } => state.popup_configured = true,
+            xdg_popup::Event::PopupDone => state.popup_done += 1,
+            _ => {}
         }
     }
 }

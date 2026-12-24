@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Read-only Bus surface (citizen build only) — plan §7.
 //!
 //! v0 exposes **no Bus writes** (writes = v1 gossip, out of scope —

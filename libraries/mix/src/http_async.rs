@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Scoped HTTP response reads. Dropping the future drops the response/socket;
-//! no reader thread or handle can outlive the evaluator that called it.
+//! asynchronous reads and Class C buffered exchanges alike. Ordinary buffered workers own
+//! Rust records only and retain the ureq timeout (30 seconds by default), even
+//! if the waiting invocation is cancelled. Serve shutdown cancels the wait;
+//! its final runtime teardown does not join those detached blocking workers.
+//! Explicit timeout: 0 still disables the ordinary request deadline.
 use super::*;
 use crate::evaluator::Evaluator;
 use std::future::Future;
@@ -9,6 +13,47 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 type Reply<'a> = Pin<Box<dyn Future<Output = MixResult<Value>> + 'a>>;
+
+/// Explicit redirect policy shared by buffered and asynchronous requests.
+/// Returns whether the body must be discarded. Legacy traversal stays below.
+pub(super) fn redirect_hop(
+    status: u16,
+    location: Option<&str>,
+    url: &str,
+    method: &mut String,
+    headers: &mut Vec<(String, String)>,
+) -> Result<Option<(String, bool)>, String> {
+    if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+        return Ok(None);
+    }
+    let Some(location) = location else {
+        return Ok(None);
+    };
+    let current = reqwest::Url::parse(url).map_err(|e| e.to_string())?;
+    let mut next = current.join(location).map_err(|e| e.to_string())?;
+    if !matches!(next.scheme(), "http" | "https") {
+        return Err(format!("unsupported redirect scheme: {}", next.scheme()));
+    }
+    if current.origin() != next.origin() {
+        headers.retain(|(key, _)| {
+            !["authorization", "cookie", "proxy-authorization"]
+                .contains(&key.to_ascii_lowercase().as_str())
+        });
+        let _ = next.set_username("");
+        let _ = next.set_password(None);
+    }
+    headers.retain(|(key, _)| !key.eq_ignore_ascii_case("host"));
+    let discard = matches!(status, 301..=303);
+    if discard {
+        if !["GET", "HEAD"].contains(&method.as_str()) {
+            *method = "GET".into();
+        }
+        headers.retain(|(key, _)| {
+            !["content-length", "transfer-encoding"].contains(&key.to_ascii_lowercase().as_str())
+        });
+    }
+    Ok(Some((next.to_string(), discard)))
+}
 
 pub(crate) fn get(eval: &mut Evaluator, args: Vec<Value>) -> Reply<'_> {
     Box::pin(buffered(eval, "http_get", args))
@@ -25,7 +70,10 @@ pub(crate) fn request(eval: &mut Evaluator, args: Vec<Value>) -> Reply<'_> {
 async fn buffered(eval: &mut Evaluator, name: &str, args: Vec<Value>) -> MixResult<Value> {
     // Resolve slots before parsing options: ordinary calls must not load a CA
     // twice (or otherwise alter the established path's observable behaviour).
-    if !conditional_cap_engaged(name, &args, "idle_timeout") {
+    let idle = conditional_cap_engaged(name, &args, "idle_timeout");
+    let class_c = eval.in_class_c_handler();
+    let shutdown = eval.serve_http_shutdown();
+    if !idle && !class_c && shutdown.is_none() {
         return Ok(call_builtin(name, args)?.unwrap_or(Value::Nil));
     }
     let (method, url, body, headers, opts) = match name {
@@ -67,6 +115,47 @@ async fn buffered(eval: &mut Evaluator, name: &str, args: Vec<Value>) -> MixResu
             )
         }
     };
+    if !idle {
+        // Keep the ordinary ureq result/error contract. Only owned Rust
+        // input/output records cross the worker boundary, never Mix Values.
+        let body = body
+            .as_ref()
+            .filter(|value| name != "http_request" || !matches!(value, Value::Nil))
+            .map(|value| {
+                let (text, bytes) = http_body_from(value);
+                match bytes {
+                    Some(bytes) => http_buffered::Body::Bytes(bytes),
+                    None => http_buffered::Body::Text(text.unwrap_or_default()),
+                }
+            });
+        let request = http_buffered::Request {
+            method,
+            url,
+            body,
+            headers,
+            opts,
+        };
+        let started = Instant::now();
+        let url = request.url.clone();
+        let explicit = request.opts.max_redirects.is_some();
+        if shutdown.as_ref().is_some_and(|shutdown| *shutdown.borrow()) {
+            return Ok(http_buffered::Outcome::interrupted(url, explicit, started).into_value());
+        }
+        let mut worker = tokio::task::spawn_blocking(move || request.execute());
+        let outcome = eval.await_with_class_c_yield(async move {
+            tokio::select! {
+                biased;
+                () = serve_stopped(shutdown) => {
+                    // Prevent a queued worker starting after shutdown. An
+                    // already-running blocking request ends at process exit.
+                    worker.abort();
+                    Ok(http_buffered::Outcome::interrupted(url, explicit, started))
+                },
+                result = &mut worker => result.map_err(|e| MixError::structured("HTTP_WORKER", format!("HTTP worker failed: {e}"))),
+            }
+        }).await??;
+        return Ok(outcome.into_value());
+    }
     perform(eval, &method, &url, body.as_ref(), &headers, opts, None).await
 }
 
@@ -115,6 +204,15 @@ async fn interrupted(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
     }
 }
 
+async fn serve_stopped(shutdown: Option<tokio::sync::watch::Receiver<bool>>) {
+    match shutdown {
+        Some(mut shutdown) => {
+            let _ = shutdown.wait_for(|stopped| *stopped).await;
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
 // Only cancel network futures. Dropping a callback future midway through its
 // evaluator frame would skip the normal scope/depth restoration. Callbacks
 // unwind through the evaluator's own interrupt checkpoints instead.
@@ -122,6 +220,7 @@ async fn io_wait<T>(
     operation: impl Future<Output = T>,
     flag: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     deadline: Option<Instant>,
+    shutdown: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<T, (&'static str, &'static str)> {
     if let Some(reason) = stop_reason(flag, deadline) {
         return Err(reason);
@@ -135,6 +234,7 @@ async fn io_wait<T>(
     };
     tokio::select! {
         biased;
+        () = serve_stopped(shutdown) => Err(("HTTP_INTERRUPTED", "HTTP request interrupted by serve shutdown")),
         () = interrupted(flag.clone()) => Err(("HTTP_INTERRUPTED", "HTTP request interrupted")),
         () = expired => Err(("HTTP_TIMEOUT", "HTTP whole-call timeout expired")),
         output = operation => Ok(output),
@@ -185,8 +285,10 @@ async fn perform(
     }
     let mut bytes = Vec::new();
     let mut received = 0usize;
+    let mut attempted = url.to_string();
     let mut pending = Vec::new();
     let flag = eval.interrupt_flag();
+    let shutdown = eval.serve_http_shutdown();
     let result = async {
         if !is_http_token(method) {
             failure(&mut map, "HTTP_PROTOCOL", "invalid HTTP method");
@@ -241,6 +343,7 @@ async fn perform(
         let mut current_headers = headers.to_vec();
         let mut redirects = 0;
         let mut response = loop {
+            attempted = current_url.to_string();
             // ureq encodes URL userinfo literally, without percent-decoding,
             // and an explicit Authorization header takes precedence. Prevent
             // reqwest from applying its different automatic userinfo handling.
@@ -286,13 +389,22 @@ async fn perform(
                     }
                 };
             }
-            let response = match io_wait(request.send(), &flag, deadline).await {
+            let response = match eval
+                .await_with_class_c_yield(io_wait(
+                    request.send(),
+                    &flag,
+                    deadline,
+                    shutdown.clone(),
+                ))
+                .await?
+            {
                 Ok(Ok(response)) => response,
                 Err((code, error)) => {
                     failure(&mut map, code, error);
                     return Ok(());
                 }
                 Ok(Err(e)) => {
+                    http_os_errno_into_map(&mut map, &e);
                     let code = if e.is_timeout() {
                         "HTTP_IDLE_TIMEOUT"
                     } else if source_is_tls(&e) {
@@ -307,6 +419,40 @@ async fn perform(
                 }
             };
             let status = response.status().as_u16();
+            if let Some(limit) = opts.max_redirects {
+                if limit == 0 {
+                    break response;
+                }
+                let location = response
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|value| value.to_str().ok());
+                match redirect_hop(
+                    status,
+                    location,
+                    current_url.as_str(),
+                    &mut current_method,
+                    &mut current_headers,
+                ) {
+                    Ok(Some((next, discard))) => {
+                        if redirects == limit {
+                            http_redirect_limit(&mut map, location.unwrap_or_default());
+                            return Ok(());
+                        }
+                        if discard {
+                            current_body = None;
+                        }
+                        current_url = reqwest::Url::parse(&next).expect("resolved URL");
+                        redirects += 1;
+                        continue;
+                    }
+                    Ok(None) => break response,
+                    Err(error) => {
+                        failure(&mut map, "HTTP_PROTOCOL", error);
+                        return Ok(());
+                    }
+                }
+            }
             if !(300..399).contains(&status) {
                 break response;
             }
@@ -350,7 +496,14 @@ async fn perform(
         };
         let status = response.status().as_u16();
         map.insert("status".into(), Value::Number(status as f64));
-        map.insert("final_url".into(), Value::String(current_url.to_string()));
+        map.insert(
+            "final_url".into(),
+            Value::String(if opts.max_redirects == Some(0) {
+                url.into()
+            } else {
+                current_url.to_string()
+            }),
+        );
         let mut response_headers = indexmap::IndexMap::new();
         for key in response.headers().keys() {
             response_headers.insert(
@@ -370,13 +523,22 @@ async fn perform(
             return Ok(());
         }
         loop {
-            let chunk = match io_wait(response.chunk(), &flag, deadline).await {
+            let chunk = match eval
+                .await_with_class_c_yield(io_wait(
+                    response.chunk(),
+                    &flag,
+                    deadline,
+                    shutdown.clone(),
+                ))
+                .await?
+            {
                 Ok(Ok(chunk)) => chunk,
                 Err((code, error)) => {
                     failure(&mut map, code, error);
                     return Ok(());
                 }
                 Ok(Err(e)) => {
+                    http_os_errno_into_map(&mut map, &e);
                     let code = if e.is_timeout() {
                         "HTTP_IDLE_TIMEOUT"
                     } else {
@@ -462,6 +624,9 @@ async fn perform(
     http_body_into_map(status, bytes, &mut map);
     if callback.is_some() || status == 0 {
         map.insert("bytes_received".into(), Value::Number(received as f64));
+    }
+    if opts.max_redirects.is_some() {
+        http_explicit_outcome(&mut map, &attempted);
     }
     map.insert(
         "duration_ms".into(),
