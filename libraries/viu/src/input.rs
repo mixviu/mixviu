@@ -605,9 +605,112 @@ mod tests {
         }
     }
 
+    fn button_focused_between_passes() -> (egui::Context, egui::Pos2) {
+        let ctx = egui::Context::default();
+        key_focus(&ctx, false);
+        let mut button = None;
+        ctx.run_ui(Default::default(), |ui| {
+            let r = ui.button("Open");
+            button = Some((r.id, r.rect.center()));
+            assert!(scene_events(ui.ctx(), true, false, false).is_empty());
+        })
+        .drop_without_applying_deltas();
+        let (id, pos) = button.unwrap();
+        ctx.memory_mut(|m| m.request_focus(id));
+        (ctx, pos)
+    }
+
+    #[test]
+    fn host_activation_after_focus_granted_between_passes() {
+        let (ctx, _) = button_focused_between_passes();
+        let input = egui::RawInput {
+            events: vec![key_event(egui::Key::Enter, true, egui::Modifiers::NONE)],
+            ..Default::default()
+        };
+        let mut clicks = 0;
+        ctx.run_ui(input, |ui| {
+            let opener = ui.button("Open");
+            let next =
+                ui.allocate_response(egui::vec2(20., 20.), egui::Sense::focusable_noninteractive());
+            if opener.clicked() {
+                clicks += 1;
+                next.request_focus();
+                assert!(next.has_focus());
+                ui.ctx().request_discard("redraw after focus transfer");
+            }
+            let sent = scene_events(ui.ctx(), true, false, false);
+            assert!(sent.is_empty(), "{sent:?}");
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(clicks, 1);
+    }
+
+    #[test]
+    fn host_activation_capture_keeps_enter_even_after_a_reported_click() {
+        let (ctx, _) = button_focused_between_passes();
+        let input = egui::RawInput {
+            events: vec![key_event(egui::Key::Enter, true, egui::Modifiers::NONE)],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            assert!(ui.button("Open").clicked());
+            let sent = capture_scene_events(ui.ctx(), true, false, false);
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].1["key"], "Enter");
+            assert!(!ui.input(|i| i.key_pressed(egui::Key::Enter)));
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn host_activation_primary_click_in_same_batch_preserves_enter() {
+        let (ctx, pos) = button_focused_between_passes();
+        let pointer = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let input = egui::RawInput {
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                pointer(true),
+                pointer(false),
+                key_event(egui::Key::Enter, true, egui::Modifiers::NONE),
+                key_event(egui::Key::Enter, false, egui::Modifiers::NONE),
+            ],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            let button = ui.button("Open");
+            assert!(button.has_focus() && button.clicked_by(egui::PointerButton::Primary));
+            let sent = scene_events(ui.ctx(), true, false, false);
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].1["key"], "Enter");
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn host_activation_includes_modified_enter() {
+        for modifiers in [egui::Modifiers::CTRL, egui::Modifiers::ALT] {
+            let (ctx, _) = button_focused_between_passes();
+            let input = egui::RawInput {
+                events: vec![key_event(egui::Key::Enter, true, modifiers)],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                assert!(ui.button("Open").clicked());
+                assert!(scene_events(ui.ctx(), true, false, false).is_empty());
+            })
+            .drop_without_applying_deltas();
+        }
+    }
+
     #[test]
     fn a_key_belongs_to_the_control_that_used_it_in_this_pass() {
         let ctx = egui::Context::default();
+        key_focus(&ctx, false);
         // `drawn` is false when the opener has gone and something else is clicked.
         let pass = |events: Vec<egui::Event>, focus: bool, drawn: bool| {
             let (mut clicks, mut sent) = (0, Vec::new());
