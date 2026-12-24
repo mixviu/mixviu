@@ -1,6 +1,8 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $pb=require("../../../tests/lib/private_bus.mix")
 $root=realpath(dirname($0).."/../../..")
+$order = filter(read_lines($root .. "/engines/viud/units/scenes@.service"),fn($line) = starts_with($line,"After="))
+if not deep_eq($order,["After=viud@%i.service"]) then raise("STARTUP_TEST","loader must be ordered after the compositor alone") end
 $mix=env("MIX_TEST_MIX_EXE")!="" ? env("MIX_TEST_MIX_EXE") : "/opt/mix/bin/mix"
 $noded=env("MIX_TEST_NODED_EXE")!="" ? env("MIX_TEST_NODED_EXE") : "/opt/mix/bin/noded"
 $tmp=trim(run_argv_must(["mktemp","-d","/tmp/startup-test.XXXXXXXX"]))

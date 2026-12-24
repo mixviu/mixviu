@@ -53,6 +53,7 @@ $state = {ready:true, themed:{miss:true}, pushes:0, clock:{changed:false}}
 $real = require($1 .. "/../lib/runtime.mix")
 $r = {event_args:fn($e) = $e.args, arrived:$real.arrived, read_clock:fn($c) = {changed:true}}
 fn forget_icons() $state.themed = {} end
+fn sync_popup_inventory() $state.syncs = ($state.syncs ?? 0) + 1 end
 fn push_model() $state.pushes = $state.pushes + 1 end
 fn registration($event)
 ' .. $handler .. '
@@ -64,6 +65,18 @@ if $state.themed.miss != nil or $state.pushes != 1 then raise("TEST","refresh th
 if $state.clock.changed then raise("TEST","apps is not the clock service") end
 registration({headers:{topic:"noded.props.changed"},args:{path:"services.registered",old:["apps"],new:["apps","settingsd"]}})
 if not $state.clock.changed or $state.pushes != 2 then raise("TEST","settingsd arriving reads the clock and draws it once") end
+$state.themed = {miss:true}
+registration({headers:{topic:"noded.props.changed"},args:{path:"services.registered",old:["apps"],new:[]}})
+registration({headers:{topic:"noded.props.changed"},args:{path:"services.registered",old:[],new:["apps"]}})
+if $state.themed.miss != nil or $state.pushes != 3 or $state.syncs != nil then raise("TEST","apps restart refreshes icons only") end
+$state.ready = false
+for $header in [true,false]
+  $before = $state.pushes
+  $state.syncs = 0
+  $state.themed = {miss:true}
+  registration({headers:{topic:"noded.props.changed",gap:$header ? "true" : "false"},args:{path:"bus.activity",new:{level:"busy"},gap:not $header}})
+  if $state.syncs != 1 or $state.pushes != $before + 1 or $state.themed.miss != nil or $state.bus_activity.level != "busy" then raise("TEST","activity gap must refresh popups and draw once") end
+end
 ')
   run_argv_must([env("MIX_TEST_MIX_EXE", "mix"), $probe, $dir], {timeout:4})
 finally
