@@ -180,7 +180,13 @@ fn keyboard_click(ctx: &egui::Context, before: Option<egui::Id>) -> bool {
     // hands it on, neither focus snapshot sees the control that reported it.
     if ctx.input(|i| {
         i.events.iter().any(|e| {
-            matches!(e, egui::Event::Key { key: egui::Key::Tab, .. }) && filtered_key(e)
+            matches!(
+                e,
+                egui::Event::Key {
+                    key: egui::Key::Tab,
+                    ..
+                }
+            ) && filtered_key(e)
         })
     }) {
         return true;
