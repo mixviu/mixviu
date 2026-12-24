@@ -30,6 +30,42 @@ fn check_params($params,$allowed,$required)
   end
   for $key in $required if not contains(keys($params),$key) then raise("ARGUMENT","missing field `"..$key.."`") end end
 end
+fn key_argument($args)
+  check_params($args,["key"],["key"])
+  if type($args.key)!="string" then raise("ARGUMENT","key must be a string") end
+  return $args.key
+end
+$busy_hint={command:"prefs.actions",body:{},reason:"A settings operation is running; try again once `view.refresh` is listed as enabled"}
+-- A refused key command. The hint only ever looks something up: a retry of a
+-- reset with an example key would clear a setting nobody asked about.
+fn key_refusal($s,$message,$error)
+  $hint=($error.details ?? {}).hint
+  $unread=$error.code=="NOT_WRITABLE" or ($error.code=="KEY" and ($s.stale or len($s.catalog ?? [])==0))
+  if $hint!=nil then
+    -- the raise knew better
+  elif $unread and $s.busy and not $s.uncertain then
+    $hint=$busy_hint
+  elif $unread and ($s.uncertain or len(keys($s.queue_changes ?? {}))>0) then
+    -- a refresh also sends what is waiting, so name that first
+    $hint={command:"prefs.info",body:{},reason:"The settings service has not answered. The `store.waiting` field of the prefs.info reply lists the changes that prefs.refresh will send once it does"}
+  elif $unread then
+    $hint={command:"prefs.refresh",body:{},reason:"Read the settings again, then retry"}
+  elif contains(["ARGUMENT","KEY"],$error.code) then
+    $hint={command:"settings.describe",body:{},reason:"Look the key up in this list, then send it as `key`"}
+  elif $error.code=="RETIRED_KEY" then
+    $hint={command:"prefs.pages",body:{},reason:"This key is no longer used and cannot be reset; prefs.pages lists the pages there are now"}
+  elif $error.code=="READ_ONLY" then
+    $hint={command:"settings.describe",body:{},reason:"This key cannot be reset here; its entry in this list names its `writer`, if it has one"}
+  end
+  $body={error_code:$error.code,message:$message}
+  if $hint!=nil then $body.hint=$hint end
+  return $body
+end
+fn refresh_refusal($message,$error)
+  $body={error_code:$error.code,message:$message}
+  if $error.code=="BUSY" then $body.hint=$busy_hint end
+  return $body
+end
 fn action_result($s,$id,$params)
   if $id=="page.open" then return {page:$s.nav.page,row:$params.row,drawer:$s.nav.drawer} end
   if $id=="set" then return {key:$params.key,value:stored($s,$params.key),writing:store_view($s).writing} end
