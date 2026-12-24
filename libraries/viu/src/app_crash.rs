@@ -21,14 +21,13 @@ const REPEAT: Duration = Duration::from_secs(60);
 const PLACES: usize = 32;
 
 /// Where a panic happened and how it got there. Kept to compare with the next
-/// one, never sent. The calls are part of it, so a caught panic does not hide one at the
-/// same line that came another way and ended the app. So is the name of the
-/// thread. Its identity is not: a job that starts a new thread each time would
-/// never repeat.
+/// one, never sent. The calls are part of it, so a caught panic does not hide
+/// one at the same line that came another way and ended the app. The thread is
+/// not: a job that starts a new one each time would never repeat, and a worker
+/// already differs from the main thread by its calls.
 #[derive(PartialEq)]
 struct Place {
     at: Option<String>,
-    thread: Option<String>,
     trace: String,
 }
 
@@ -125,7 +124,6 @@ pub fn install(app: &str) {
         std::panic::set_hook(Box::new(move |info| {
             let place = Place {
                 at: info.location().map(ToString::to_string),
-                thread: std::thread::current().name().map(str::to_owned),
                 trace: std::backtrace::Backtrace::force_capture().to_string(),
             };
             let recent = || RECENT.lock().unwrap_or_else(|e| e.into_inner());
@@ -365,42 +363,40 @@ mod tests {
 
     #[test]
     fn a_repeating_panic_is_due_once_a_minute() {
-        let place = |line: u32, thread: Option<&str>| Place {
+        let place = |line: u32| Place {
             at: Some(format!("handler.rs:{line}:1")),
-            thread: thread.map(Into::into),
             trace: "called from a timer".into(),
         };
         let start = Instant::now();
         let at = |seconds| start + Duration::from_secs(seconds);
         let mut recent = Recent::default();
         // Due until a record is saved, however often it is asked.
-        assert!(recent.due(&place(1, None), start));
-        assert!(recent.due(&place(1, None), start));
-        recent.saved(place(1, None), start);
-        assert!(!recent.due(&place(1, None), start));
-        assert!(!recent.due(&place(1, None), at(59)));
-        // Another place, or another thread, has its own minute.
-        assert!(recent.due(&place(2, None), at(1)));
-        assert!(recent.due(&place(1, Some("main")), at(1)));
+        assert!(recent.due(&place(1), start));
+        assert!(recent.due(&place(1), start));
+        recent.saved(place(1), start);
+        assert!(!recent.due(&place(1), start));
+        assert!(!recent.due(&place(1), at(59)));
+        // Another place has its own minute.
+        assert!(recent.due(&place(2), at(1)));
         // So has the same line reached by other calls.
         let other = Place {
             trace: "called from a button".into(),
-            ..place(1, None)
+            ..place(1)
         };
         assert!(recent.due(&other, at(1)));
-        recent.saved(place(2, None), at(1));
-        assert!(!recent.due(&place(1, None), at(59)));
+        recent.saved(place(2), at(1));
+        assert!(!recent.due(&place(1), at(59)));
         // The next minute counts from the new record.
-        assert!(recent.due(&place(1, None), at(60)));
-        recent.saved(place(1, None), at(61));
-        assert!(!recent.due(&place(1, None), at(120)));
-        assert!(recent.due(&place(1, None), at(121)));
+        assert!(recent.due(&place(1), at(60)));
+        recent.saved(place(1), at(61));
+        assert!(!recent.due(&place(1), at(120)));
+        assert!(recent.due(&place(1), at(121)));
         for line in 10..110 {
-            recent.saved(place(line, None), at(121));
+            recent.saved(place(line), at(121));
         }
         assert_eq!(recent.0.len(), PLACES);
-        assert!(!recent.due(&place(109, None), at(122)));
-        assert!(recent.due(&place(10, None), at(122)));
+        assert!(!recent.due(&place(109), at(122)));
+        assert!(recent.due(&place(10), at(122)));
     }
 
     #[test]
