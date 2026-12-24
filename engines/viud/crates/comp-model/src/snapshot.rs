@@ -992,13 +992,32 @@ flat_snapshot!(
     broker,
 );
 flat_snapshot!(RectSnapshot, x, y, width, height);
-flat_snapshot!(
-    LayerSnapshot,
-    stratum,
-    interactivity,
-    exclusive_zone,
-    binding,
-);
+flat_snapshot!(LayerVisibility, visible, reason);
+
+impl LayerSnapshot {
+    fn select(&self, path: &[&str]) -> Option<Value> {
+        match path {
+            [] => serialise_selected(self),
+            ["stratum"] => serialise_selected(&self.stratum),
+            ["interactivity"] => serialise_selected(&self.interactivity),
+            ["exclusive_zone"] => serialise_selected(&self.exclusive_zone),
+            ["binding"] => serialise_selected(&self.binding),
+            ["visibility"] => serialise_selected(&self.visibility),
+            ["visibility", tail @ ..] => self.visibility.as_ref()?.select(tail),
+            _ => None,
+        }
+    }
+
+    fn node_kind(&self, path: &[&str]) -> Option<SnapshotNodeKind> {
+        match path {
+            [] => Some(SnapshotNodeKind::Object),
+            ["stratum" | "interactivity" | "exclusive_zone" | "binding"] => Some(SnapshotNodeKind::Leaf),
+            ["visibility"] if self.visibility.is_none() => Some(SnapshotNodeKind::Leaf),
+            ["visibility", tail @ ..] => self.visibility.as_ref()?.node_kind(tail),
+            _ => None,
+        }
+    }
+}
 
 impl OutputSnapshot {
     fn select(&self, path: &[&str]) -> Option<Value> {

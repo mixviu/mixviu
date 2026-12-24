@@ -71,7 +71,7 @@ where
     {
         return plan.lower(renderer);
     }
-    let bounds = Rectangle::from_size(size);
+    let bounds = Rectangle::from_size(output.current_transform().invert().transform_size(size));
     let scale = Scale::from(output.current_scale().fractional_scale());
     let mut opaque = None;
     let mut covered = HashSet::new();

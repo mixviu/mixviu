@@ -34,6 +34,27 @@ fn placement_flags_are_selected_and_observed_on_both_row_families() {
 use crate::observation::{SetValidationError as SetError, validate_set_request};
 use surfaces::{AGENT_SEAT_NAME, HUMAN_SEAT_NAME};
 
+#[test]
+fn background_visibility_uses_targeted_reads_and_layer_deltas() {
+    let mut before = fixture();
+    let layer = before.surfaces.get_mut("s1").unwrap().layer.as_mut().unwrap();
+    layer.stratum = "background";
+    layer.visibility = Some(LayerVisibility::new(LayerVisibilityReason::Exposed));
+    let mut after = before.clone();
+    after.surfaces.get_mut("s1").unwrap().layer.as_mut().unwrap().visibility =
+        Some(LayerVisibility::new(LayerVisibilityReason::Covered));
+    let path = "surfaces.s1.layer.visibility";
+    for (suffix, expected) in [("", json!({"visible": false, "reason": "covered"})), (".visible", json!(false)), (".reason", json!("covered"))] {
+        let (rc, body) = dispatch_read(&after, "comp.props.get", &json!({"path": format!("{path}{suffix}")}));
+        assert_eq!(rc, 0);
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), expected);
+    }
+    let mut changes = crate::observation::PendingPropChanges::new();
+    crate::diff::collect_snapshot_diff(&before, &after, "wayland.visibility", &mut changes);
+    assert!(changes.contains_key(&format!("{path}.visible")));
+    assert!(changes.contains_key(&format!("{path}.reason")));
+}
+
 fn fixture() -> CompSnapshot {
     let output = "o_dp_1".to_string();
     let mut outputs = BTreeMap::new();
