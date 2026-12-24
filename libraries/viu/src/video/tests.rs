@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use super::*;
+
+fn picture(ms: i64, pixel: u8) -> Frame {
+    Frame {
+        width: 2,
+        height: 2,
+        timestamp_ns: ms * 1_000_000,
+        planes: [vec![pixel; 4], vec![128], vec![128]],
+        primaries: 1,
+        transfer: 1,
+        matrix: 1,
+        full_range: false,
+    }
+}
+
+#[test]
+fn repeated_planes_leave_one_upload_and_late_pictures_coalesce() {
+    let stream = Stream::default();
+    let mut time = Timeline::default();
+    for ms in [10, 20, 60] {
+        time.picture(&stream, picture(ms, 16)).unwrap();
+    }
+    assert_eq!(stream.state.lock().unwrap().queue.len(), 1);
+    time.picture(&stream, picture(70, 17)).unwrap();
+    time.picture(&stream, picture(90, 18)).unwrap();
+    let mut s = stream.state.lock().unwrap();
+    assert!(s.advance(Duration::from_millis(80)));
+    assert_eq!(s.current.as_ref().unwrap().planes[0][0], 18);
+    assert!(!s.advance(Duration::from_secs(1)));
+}
+
+#[test]
+fn vfr_rewind_holds_last_until_prerolled_first_is_due() {
+    let stream = Stream::default();
+    let mut time = Timeline::default();
+    for ms in [10, 20, 60] {
+        time.picture(&stream, picture(ms, ms as u8)).unwrap();
+    }
+    time.rewind(None, Duration::ZERO).unwrap();
+    time.picture(&stream, picture(10, 10)).unwrap();
+    let mut s = stream.state.lock().unwrap();
+    assert!(s.advance(Duration::from_millis(89)));
+    assert_eq!(s.current.as_ref().unwrap().planes[0][0], 60);
+    assert!(s.advance(Duration::from_millis(90)));
+    assert_eq!(s.current.as_ref().unwrap().planes[0][0], 10);
+}
+
+#[test]
+fn only_last_output_pauses_decode_and_clock_until_visibility_edge() {
+    let ctx = egui::Context::default();
+    let other = egui::Context::default();
+    let stream = Arc::new(Stream::default());
+    let epoch = Instant::now();
+    stream.state.lock().unwrap().epoch = Some(epoch);
+    for output in [&ctx, &other] {
+        output.data_mut(|data| {
+            data.get_temp_mut_or_default::<Output>(key())
+                .streams
+                .push(Arc::downgrade(&stream));
+        });
+        stream.state.lock().unwrap().outputs.push((output.clone(), true));
+        visibility(output, true);
+    }
+    visibility(&ctx, false);
+    assert!(stream.state.lock().unwrap().paused.is_none());
+    visibility(&other, false);
+    let paused = stream.state.lock().unwrap().paused.unwrap();
+    let worker = stream.clone();
+    let job = thread::spawn(move || Timeline::default().picture(&worker, picture(0, 16)));
+    thread::sleep(Duration::from_millis(20));
+    assert!(!job.is_finished());
+    assert!(stream.state.lock().unwrap().queue.is_empty());
+    let before = Instant::now();
+    visibility(&ctx, true);
+    job.join().unwrap().unwrap();
+    let s = stream.state.lock().unwrap();
+    assert!(s.epoch.unwrap() >= epoch + (before - paused));
+    assert_eq!(s.queue.len(), 1);
+    assert_eq!(s.visible(), [ctx]);
+}
+
+#[test]
+fn empty_or_truncated_webm_returns_to_poster() {
+    for bytes in [b"".as_slice(), b"\x1a\x45\xdf\xa3\xff"] {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), bytes).unwrap();
+        let ctx = egui::Context::default();
+        let player = Player::new(file.path().to_str().unwrap(), &ctx);
+        let stream = &player.source.stream;
+        let s = stream.state.lock().unwrap();
+        let (s, _) = stream.event.wait_timeout_while(s, Duration::from_secs(2), |s| s.error.is_none()).unwrap();
+        assert!(s.error.as_ref().unwrap().contains("Showing poster"));
+        assert!(s.current.is_none());
+    }
+}

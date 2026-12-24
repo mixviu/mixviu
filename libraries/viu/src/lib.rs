@@ -57,12 +57,12 @@ pub mod navigation_list;
 pub mod raster;
 pub mod raster_decode;
 pub mod raster_fill;
-mod video;
 pub mod raster_fit;
 #[cfg(test)]
 mod registry_tests;
 mod sse;
 pub mod svg_image;
+mod video;
 
 pub mod lengths;
 pub(crate) mod model_patch;

@@ -92,9 +92,14 @@ fn placement(ui: &Ui, slot: &Slot, rect: Rect) -> (Rect, Rect) {
         ),
     )
 }
-fn paint(ui: &Ui, slot: &Slot, rect: Rect, alpha: f32) -> Result<bool,String> {
-    let video=slot.player.as_ref().map_or(Ok(false),|p|p.paint(ui,rect,slot.fit,alpha));
-    if matches!(video,Ok(true)){return video;}
+fn paint(ui: &Ui, slot: &Slot, rect: Rect, alpha: f32) -> Result<bool, String> {
+    let video = slot
+        .player
+        .as_ref()
+        .map_or(Ok(false), |p| p.paint(ui, rect, slot.fit, alpha));
+    if matches!(video, Ok(true)) {
+        return video;
+    }
     let (dest, uv) = placement(ui, slot, rect);
     ui.painter().image(
         slot.texture.id(),
@@ -159,7 +164,7 @@ impl Fill {
                                         options(fit),
                                     );
                                     let outgoing = self.current.replace(Slot {
-                                        player:None,
+                                        player: None,
                                         handle: handle.into(),
                                         pixels,
                                         texture,
@@ -189,13 +194,15 @@ impl Fill {
             slot.fit = fit;
         }
         let shows = if let Some(slot) = &mut self.current {
-            let path=value["video"].as_str().filter(|_|Some(slot.handle.as_str())==handle);
-            if slot.player.as_ref().map(|p|p.path.as_str())!=path {
-                slot.player=path.map(|p|crate::video::Player::new(p,ui.ctx()));
+            let path = value["video"]
+                .as_str()
+                .filter(|_| Some(slot.handle.as_str()) == handle);
+            if slot.player.as_ref().map(|p| p.path.as_str()) != path {
+                slot.player = path.map(|p| crate::video::Player::new(p, ui.ctx()));
             }
-            let video=if let Some(previous) = self.previous.as_ref().filter(|_| progress < 1.0) {
+            let video = if let Some(previous) = self.previous.as_ref().filter(|_| progress < 1.0) {
                 ui.painter().rect_filled(rect, 0.0, previous.base);
-                let _=paint(ui, previous, rect, 1.0);
+                let _ = paint(ui, previous, rect, 1.0);
                 let (dest, _) = placement(ui, slot, rect);
                 for bar in [
                     Rect::from_min_max(rect.min, pos2(rect.max.x, dest.min.y)),
@@ -215,9 +222,12 @@ impl Fill {
                 paint(ui, slot, rect, 1.0)
             };
             match video {
-                Ok(true)=>"video",
-                Ok(false)=>"image",
-                Err(message)=>{error=Some(message);"image"}
+                Ok(true) => "video",
+                Ok(false) => "image",
+                Err(message) => {
+                    error = Some(message);
+                    "image"
+                }
             }
         } else {
             ui.painter().rect_filled(rect, 0.0, colour);
