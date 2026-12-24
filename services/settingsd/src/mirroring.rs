@@ -29,6 +29,10 @@ pub const MAX_PUSH_FAILURES: u8 = 8;
 pub const PUSH_TIMEOUT: Duration = Duration::from_secs(5);
 /// A forwarded write waits this long for the authority's receipt.
 pub const FORWARD_TIMEOUT: Duration = Duration::from_secs(15);
+/// At most this many forwarded writes wait for the authority at once; the
+/// next is refused as busy, never queued. Each holds a body of at most
+/// 64 KiB (the receive lane) for at most [`FORWARD_TIMEOUT`].
+pub const MAX_FORWARDS: usize = 16;
 /// At most this many mirrors attach to one authority: a machine has a few
 /// desks, and an attach is refused beyond it.
 pub const MAX_MIRRORS: usize = 16;
@@ -275,9 +279,17 @@ impl Attached {
 
     /// Only the reply of a v1 mirror to an unknown-mode notice permits a
     /// full push. A concurrent attach takes precedence.
+    ///
+    /// The mirror has just answered, so it exists: an entry loaded from
+    /// `mirrors.json` stops being a hint, and the full push that follows
+    /// gets the normal bounded retry instead of being dropped on its first
+    /// failure.
     pub fn legacy_refusal(&mut self, node: &str) {
         if let Some(mirror) = self.mirrors.get_mut(node) {
             mirror.busy = false;
+            mirror.hinted = false;
+            mirror.failures = 0;
+            mirror.retry_at = None;
             if mirror.mode == Mode::Unknown {
                 mirror.mode = Mode::Full;
                 self.save();
@@ -521,6 +533,44 @@ mod tests {
         assert_eq!(again.due(Revision(3), now).len(), 1);
         assert!(!again.finished("delta", Revision(3), false, now));
         assert_eq!(again.nodes(), ["delta"]);
+    }
+
+    #[test]
+    fn an_old_list_entry_that_refuses_the_notice_keeps_the_bounded_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        // A plain node list, as a v1 authority wrote it.
+        std::fs::write(dir.path().join("mirrors.json"), br#"["beta"]"#).unwrap();
+        let mut table = Attached::load(dir.path());
+        let now = Instant::now();
+        assert_eq!(
+            table.due(Revision(2), now),
+            [("beta".to_owned(), None, Mode::Unknown)],
+            "a notice first"
+        );
+        // The v1 mirror's exact refusal: it exists, and wants full pushes.
+        table.legacy_refusal("beta");
+        assert_eq!(
+            table.due(Revision(2), now),
+            [("beta".to_owned(), None, Mode::Full)]
+        );
+        // One transient failure of the full push is retried, not dropped.
+        assert!(
+            !table.finished("beta", Revision(2), false, now),
+            "the answered mirror is no longer a hint"
+        );
+        assert_eq!(table.nodes(), ["beta"]);
+        let at = table.next_retry().expect("backing off");
+        assert_eq!(
+            table.due(Revision(2), at),
+            [("beta".to_owned(), None, Mode::Full)]
+        );
+        assert!(!table.finished("beta", Revision(2), true, at));
+        assert!(table.due(Revision(2), at).is_empty());
+        assert_eq!(
+            Attached::load(dir.path()).status()["beta"]["mode"],
+            "full",
+            "the mode is kept"
+        );
     }
 
     #[test]

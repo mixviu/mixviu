@@ -44,8 +44,16 @@ mirrors. Revision notices must come from the configured authority's settingsd.
 A v2 mirror attached to a v1 authority reports `authority_requires_upgrade`
 in `settings.status` and catches up on contact from the upgraded authority,
 a forwarded write or its own reconnect. The mirror relays the authority's
-receipts and refusals. A failed route or a broker delivery refusal marks the
-cache stale. Requests exceeding 65,536 bytes including headers
+receipts and refusals unchanged, the `BUSY` of its receive lane and noded's
+`remote_not_allowed` included; any other broker error is answered as
+`authority_unreachable`. `authority_unreachable` and `remote_not_allowed`
+mark the cache stale; `BUSY` does not, since the authority is up. At most 16
+forwarded writes wait for the authority at once; the next is refused as
+`BUSY` with a hint. Forwarded writes reach the authority as the mirror's
+settingsd, so an authority's allow for a mirror extends to every caller that
+mirror admits. Known gap: a crashed authority is noticed only at the next
+forwarded write (noded has no peer-down event). Requests exceeding 65,536
+bytes including headers
 receive the Bus supervisor's `BUSY` refusal. Protected commands require a
 verified local caller or a resolved remote account. Settings values are
 declared private for remote access.

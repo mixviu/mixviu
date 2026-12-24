@@ -87,6 +87,10 @@ fn remote_manifest() -> Vec<CommandManifestEntry> {
         .collect()
 }
 
+/// A remote caller arrives here only with a delivery identity, which noded
+/// stamps only under `remote_policy = enforce` and only on a delivery its gate
+/// admitted (free, allowed or trusted). Under `observe` no identity is stamped,
+/// so a would-refuse delivery is `Caller::Anonymous` and refused below.
 fn admit(name: &str, caller: Caller<'_>) -> Result<(), Value> {
     if !COMMANDS.contains(&name) {
         return Ok(());
@@ -306,6 +310,8 @@ struct Ctx {
     attaching: bool,
     pending_notice: Option<Notice>,
     legacy_authority: bool,
+    /// A mirror's forwarded writes waiting for the authority.
+    forwards: Arc<tokio::sync::Semaphore>,
 }
 
 impl Ctx {
@@ -485,10 +491,20 @@ impl Ctx {
     }
 
     /// Forward a write to the authority and relay its answer; refuse it with
-    /// `authority_unreachable` when the authority cannot be reached.
-    fn forward(&self, authority: &Authority, command: &IncomingCommand) {
+    /// `authority_unreachable` when the authority cannot be reached. At most
+    /// [`mirroring::MAX_FORWARDS`] wait at once: beyond that the write is
+    /// refused here as busy (the returned body), never queued.
+    fn forward(&self, authority: &Authority, command: &IncomingCommand) -> Result<(), Value> {
         let Role::Mirror { node } = &authority.role else {
-            return;
+            return Ok(());
+        };
+        let Ok(slot) = self.forwards.clone().try_acquire_owned() else {
+            tracing::warn!(
+                node,
+                limit = mirroring::MAX_FORWARDS,
+                "forwarded write refused as busy"
+            );
+            return Err(forwards_busy(node));
         };
         let (client, events, node) = (self.client.clone(), self.events.clone(), node.clone());
         let (generation, from, name, id, body) = (
@@ -509,15 +525,18 @@ impl Ctx {
                 )
                 .await;
             let (rc, answer, error, reached) = match reply {
-                // Keep the reply even when the broker cannot confirm delivery.
-                // Enforce mode can refuse a call to an absent service without
-                // disclosing that it is absent.
-                Ok((rc, answer, error)) if !route_failed(rc, error.as_deref()) => {
-                    let reached = error.as_deref() != Some("remote_not_allowed");
-                    (rc, answer, error, reached)
-                }
-                other => {
-                    tracing::warn!(node, reply=?other, "write not forwarded; authority unreachable");
+                Ok((rc, answer, error)) => match relayed(error.as_deref()) {
+                    Relayed::Authority => (rc, answer, error, true),
+                    // Enforce mode refuses a call to an absent service
+                    // without disclosing that it is absent: relayed as is.
+                    Relayed::Refused => (rc, answer, error, false),
+                    Relayed::Unreachable => {
+                        tracing::warn!(node, rc, ?error, "write not forwarded; authority unreachable");
+                        (10, mirroring::unreachable(&node).to_string(), None, false)
+                    }
+                },
+                Err(error) => {
+                    tracing::warn!(node, %error, "write not forwarded; authority unreachable");
                     (10, mirroring::unreachable(&node).to_string(), None, false)
                 }
             };
@@ -525,9 +544,12 @@ impl Ctx {
                 && client.connection_generation() == generation
             {
                 let result = if let Some(error) = error {
-                    // Keep the supervisor's error header as well as its body.
-                    // The broker binds this response id to the old transport
-                    // if a reconnect races the header-bearing send.
+                    // Keep the error header as well as the body. No Bus send
+                    // with headers takes the delivery's generation, so this
+                    // checks it just before sending; noded completes a reply
+                    // only from the connection the request went to, so one
+                    // that a reconnect lands on the new transport is dropped
+                    // there, never delivered as another request's answer.
                     let headers = BTreeMap::from([
                         ("type".into(), "response".into()),
                         ("id".into(), id),
@@ -546,18 +568,60 @@ impl Ctx {
                     tracing::warn!(%error, "forwarded reply unavailable; the authority holds the receipt");
                 }
             }
+            drop(slot);
             let _ = events.send(Event::Forwarded { reached });
         });
+        Ok(())
     }
 }
 
-fn route_failed(rc: u8, error: Option<&str>) -> bool {
-    rc >= 10
-        && error.is_some_and(|error| {
-            error.starts_with("Mesh bridge error:")
-                || (error.starts_with("Service '")
-                    && (error.ends_with("' not found") || error.ends_with("' disconnected")))
-        })
+/// The refusal of a forwarded write while [`mirroring::MAX_FORWARDS`] already
+/// wait for the authority.
+fn forwards_busy(node: &str) -> Value {
+    json!({
+        "error_code": "BUSY",
+        "status": "busy",
+        "node": node,
+        "limit": mirroring::MAX_FORWARDS,
+        "message": format!("This mirror already has {} writes waiting for the settings authority on {node}", mirroring::MAX_FORWARDS),
+        "hint": format!("Retry with the same operation_id once an earlier write has its receipt; each waits at most {} s", mirroring::FORWARD_TIMEOUT.as_secs()),
+    })
+}
+
+/// Who answered a forwarded write, judged by the reply's `error` header.
+#[derive(Debug, PartialEq, Eq)]
+enum Relayed {
+    /// The authority's settingsd, or the receive lane in front of it:
+    /// relayed unchanged, and the authority is up.
+    Authority,
+    /// The authority's broker refused delivery without saying whether the
+    /// service is there: relayed unchanged, but the authority was not reached.
+    Refused,
+    /// Anything else: answered as `authority_unreachable`.
+    Unreachable,
+}
+
+/// The `error` header of the receive lane's refusal (`libraries/bus`
+/// supervisor), which the authority's own lane sends.
+const LANE_BUSY: &str = "BUSY";
+/// noded's refusal under `remote_policy = enforce`, sent for a command the
+/// policy refuses and for a service that is not registered (`remote_refusal`
+/// in `services/noded/src/noded.rs`).
+const BROKER_REFUSED: &str = "remote_not_allowed";
+
+/// Fails closed: only the replies listed here are relayed. This is coupled to
+/// noded and `libraries/bus`, which mark every reply they make themselves with
+/// an `error` header (noded's `identity_refusal`, `session_delivery_error`,
+/// `unavailable_service_reply` and the mesh bridge's `Mesh bridge error:`; the
+/// supervisor's `BUSY`). settingsd never sets one, so a reply without it is the
+/// authority's own. A broker error this list does not name, a reworded one
+/// included, makes the write `authority_unreachable` and the cache stale.
+fn relayed(error: Option<&str>) -> Relayed {
+    match error {
+        None | Some(LANE_BUSY) => Relayed::Authority,
+        Some(BROKER_REFUSED) => Relayed::Refused,
+        Some(_) => Relayed::Unreachable,
+    }
 }
 
 /// The push of `authority`'s current record to a mirror that holds `since`.
@@ -965,6 +1029,7 @@ async fn run(
         attaching: false,
         pending_notice: None,
         legacy_authority: bootstrap.as_ref().is_some_and(|attached| attached.legacy),
+        forwards: Arc::new(tokio::sync::Semaphore::new(mirroring::MAX_FORWARDS)),
     };
     if let Some(attached) = bootstrap
         && client.is_connected()
@@ -1257,7 +1322,11 @@ async fn handle(
     }
     let mirror = matches!(authority.role, Role::Mirror { .. });
     if mirror && WRITES.contains(&name) {
-        ctx.forward(&authority, command);
+        if let Err(busy) = ctx.forward(&authority, command)
+            && let Err(error) = ctx.client.respond(command, 10, &busy.to_string()).await
+        {
+            tracing::warn!(%error, "settings refusal unavailable");
+        }
         return Ok(authority);
     }
     let sender = match caller {
@@ -1467,6 +1536,7 @@ mod tests {
             attaching: false,
             pending_notice: None,
             legacy_authority: false,
+            forwards: Arc::new(tokio::sync::Semaphore::new(mirroring::MAX_FORWARDS)),
         }
     }
 
@@ -1723,6 +1793,87 @@ mod tests {
             })
             .collect();
         assert_eq!(free, ["HELP"]);
+    }
+
+    /// The `error` headers as noded and the Bus supervisor write them
+    /// (`services/noded/src/noded.rs`: `unavailable_service_reply`, the mesh
+    /// bridge, `identity_refusal`/`remote_refusal`, `session_delivery_error`;
+    /// `libraries/bus`: the receive lane's `BUSY`).
+    #[test]
+    fn only_the_authority_and_its_lane_are_relayed_and_any_other_broker_error_is_unreachable() {
+        assert_eq!(relayed(None), Relayed::Authority, "settingsd's own reply");
+        assert_eq!(relayed(Some("BUSY")), Relayed::Authority, "its receive lane");
+        assert_eq!(relayed(Some("remote_not_allowed")), Relayed::Refused);
+        for error in [
+            "Service 'settingsd.alpha.bus' not found",
+            "Service 'settingsd.alpha.bus' disconnected",
+            "Mesh bridge error: peer alpha is not connected",
+            "remote_work_limit",
+            "unsupported_principal_version",
+            "invalid_origin_assertion",
+            "UNAVAILABLE",
+            "RESOURCE_LIMIT",
+            // A reworded route failure is still a route failure.
+            "settingsd.alpha.bus is not registered",
+            "",
+        ] {
+            assert_eq!(relayed(Some(error)), Relayed::Unreachable, "{error:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_mirror_refuses_writes_beyond_the_forward_bound_and_queues_none() {
+        let broker = test_broker::Broker::start();
+        let client = SupervisedClient::connect_options("settingsd", &broker.url)
+            .connect()
+            .await
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let source = fixture_authority(dir.path());
+        let mirror = Authority::mirror(&source.cache("fixture").unwrap()).unwrap();
+        let mut ctx = fixture_ctx(client, dir.path());
+        let (events, mut reports) = mpsc::unbounded_channel();
+        ctx.events = events;
+        let command = IncomingCommand {
+            generation: ctx.client.connection_generation(),
+            from: "caller".into(),
+            command: "settings.apply".into(),
+            id: Some("1".into()),
+            args: Value::Null,
+            body: "{}".into(),
+            headers: BTreeMap::new(),
+        };
+        let waiting = ctx
+            .forwards
+            .clone()
+            .try_acquire_many_owned(mirroring::MAX_FORWARDS as u32)
+            .unwrap();
+        let busy = ctx.forward(&mirror, &command).unwrap_err();
+        assert_eq!(busy["error_code"], "BUSY", "{busy}");
+        assert_eq!(busy["limit"], mirroring::MAX_FORWARDS);
+        assert!(busy["hint"].as_str().is_some_and(|h| h.contains("operation_id")));
+        tokio::task::yield_now().await;
+        assert!(reports.try_recv().is_err(), "nothing forwarded or queued");
+        drop(waiting);
+        ctx.forward(&mirror, &command).unwrap();
+        assert_eq!(
+            ctx.forwards.available_permits(),
+            mirroring::MAX_FORWARDS - 1,
+            "the forward holds a slot while it waits"
+        );
+        let report = tokio::time::timeout(
+            mirroring::FORWARD_TIMEOUT + Duration::from_secs(5),
+            reports.recv(),
+        )
+        .await
+        .expect("the forward finished")
+        .unwrap();
+        assert!(matches!(report, Event::Forwarded { reached: false }));
+        assert_eq!(
+            ctx.forwards.available_permits(),
+            mirroring::MAX_FORWARDS,
+            "and frees it when done"
+        );
     }
 
     #[test]

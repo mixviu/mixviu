@@ -1500,7 +1500,43 @@ fn a_mirror_on_a_second_broker_republishes_forwards_serves_stale_and_catches_up(
             mirror_log.contains("mirror took the authority's revision"),
             "{mirror_log}"
         );
+
+        // The authority's broker goes away. Whatever the mirror's broker then
+        // answers is no authority's reply: the write is refused as
+        // authority_unreachable and the cache goes stale.
         a.client.close().await;
+        fixture.brokers[0].process.stop();
+        let held = status_until(&b.client, "settingsd", "alpha", "read", |_| true).await;
+        let lost = apply(
+            "alpha",
+            &held,
+            "authority-broker-down",
+            json!({"accessibility.invert": false}),
+        );
+        let (rc, body) = raw(&b.client, "settingsd", "settings.apply", &lost).await;
+        assert!(rc >= 10, "{rc} {body}");
+        assert_eq!(body["status"], "authority_unreachable", "{body}");
+        assert_eq!(body["node"], "alpha");
+        status_until(
+            &b.client,
+            "settingsd",
+            "alpha",
+            "stale with the authority's broker down",
+            |s| s["stale"] == true,
+        )
+        .await;
+        // Its broker back, the authority reconnects and tells the mirror,
+        // which holds its revision and is current again.
+        fixture.brokers[0].start();
+        let healed = status_until(
+            &b.client,
+            "settingsd",
+            "alpha",
+            "current with the authority's broker back",
+            |s| s["stale"] == false,
+        )
+        .await;
+        assert_eq!(healed["revision"], held["revision"]);
         b.client.close().await;
     });
 }
