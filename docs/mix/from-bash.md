@@ -13,6 +13,8 @@ and system categories). Read a function's full contract with `mix builtins len`.
 | `for i in {1..15}; do …; done` | `for $i = 1 to 15; print($i); end` or `for each $i in range(1, 15); print($i); end`. Both ends are included. |
 | Python `range(4)` | `range(0, 3)`. For a variable count, use `$n = 4; if $n > 0 then range(0, $n - 1) else [] end`. |
 | `if cond:`, `if (cond) { … }` | `if true then print("yes"); elif false then print("maybe"); else print("no"); end`. A while loop is written `while false; print("loop body"); end`. |
+| `case $x in a) …;; *) …;; esac` | `$x = "b"; select $x when "a" then print("one") otherwise print("other") end` |
+| `[ -f data.txt ]`, `[[ -z $x ]]`, `[ $x = 1 ]` | `if is_file("data.txt") then print("found") end` or `$x = ""; if $x == "" then print("empty") end`. Do not put a condition in brackets: they make a list, and a list with anything in it counts as true. |
 | `yes if cond else no`, `cond ? yes : no` | `true ? "yes" : "no"` or `if true then "yes" else "no" end` |
 | `def f(x):`, `function f(x) { … }` | `fn f($x); return $x + 1; end` or `fn f($x) = $x + 1` for one expression. |
 | `try { … } catch (e) { … }` | `try; print("ok"); catch $msg, $err; print($msg); end`. The first binding is text, the second a map. |
