@@ -239,9 +239,11 @@ fn read_windows()
   -- they are. Those changes are logged and applied again on top; one that is
   -- older than the lists is put right by its own later record. Changes lost
   -- on the way are in no log, so lists asked for before the loss do not count.
+  -- One gap can count twice, itself and by the registry read it starts, so
+  -- the third pass is the one that outlasts it.
   $state.comp_reads = $state.comp_reads + 1
   try
-    for each $pass in [1, 2]
+    for each $pass in [1, 2, 3]
       $lost = $state.comp_lost
       $from = len($state.comp_log)
       $out = $r.call($COMP, "comp.windows.list", {})
