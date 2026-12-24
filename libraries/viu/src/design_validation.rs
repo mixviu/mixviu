@@ -91,7 +91,7 @@ fn scan(path: &std::path::Path, previous: &mut Option<String>, solicited: bool) 
     })
 }
 
-fn process_task(task: Task, file: &mut Option<(PathBuf, Option<String>)>) -> Option<Report> {
+fn process_task(task: Task, file: &mut Watched) -> Option<Report> {
     let ((digest, path), document, context) = task;
     if let Some(path) = path {
         let retired = if file.as_ref().map(|f| &f.0) != Some(&path) {
@@ -122,10 +122,16 @@ fn process_task(task: Task, file: &mut Option<(PathBuf, Option<String>)>) -> Opt
     }
 }
 
-/// The next task, or a timeout when there is a file to look at again. With no
-/// file, the worker sleeps until it is given a source.
-fn next_task(tasks: &mpsc::Receiver<Task>, has_file: bool) -> Result<Task, mpsc::RecvTimeoutError> {
-    if has_file {
+/// The file the worker looks at again, and the digest it last saw there.
+type Watched = Option<(PathBuf, Option<String>)>;
+
+/// The next task, or a timeout when a file is registered and due another look.
+/// With none, the worker sleeps until a task comes or its host goes.
+fn next_task(
+    tasks: &mpsc::Receiver<Task>,
+    file: &Watched,
+) -> Result<Task, mpsc::RecvTimeoutError> {
+    if file.is_some() {
         tasks.recv_timeout(std::time::Duration::from_millis(500))
     } else {
         tasks
@@ -180,9 +186,9 @@ impl Validation {
             let worker = std::thread::Builder::new()
                 .name("design-report".into())
                 .spawn(move || {
-                    let mut file: Option<(PathBuf, Option<String>)> = None;
+                    let mut file: Watched = None;
                     loop {
-                        let report = match next_task(&tasks, file.is_some()) {
+                        let report = match next_task(&tasks, &file) {
                             Ok(task) => process_task(task, &mut file),
                             Err(mpsc::RecvTimeoutError::Timeout) => file
                                 .as_mut()
@@ -523,18 +529,20 @@ mod tests {
     }
 
     #[test]
-    fn the_worker_sleeps_until_there_is_a_file_to_look_at() {
+    fn the_worker_wakes_by_itself_only_with_a_file_registered() {
         use mpsc::RecvTimeoutError::{Disconnected, Timeout};
         let limit = std::time::Duration::from_secs(30);
         let (tx, tasks) = mpsc::sync_channel::<Task>(4);
         let (done, woke) = mpsc::channel();
         let worker = std::thread::spawn(move || {
-            done.send(next_task(&tasks, false).is_ok()).unwrap();
-            let again = next_task(&tasks, true);
+            done.send(true).unwrap(); // running: the clock below starts here
+            done.send(next_task(&tasks, &None).is_ok()).unwrap();
+            let again = next_task(&tasks, &Some(("theme.mix".into(), None)));
             done.send(matches!(again, Err(Timeout))).unwrap();
-            let closed = next_task(&tasks, false);
+            let closed = next_task(&tasks, &None);
             done.send(matches!(closed, Err(Disconnected))).unwrap();
         });
+        assert_eq!(woke.recv_timeout(limit), Ok(true));
         assert!(
             woke.recv_timeout(std::time::Duration::from_millis(700))
                 .is_err(),
@@ -548,9 +556,9 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(woke.recv_timeout(limit), Ok(true), "a task wakes it");
-        assert_eq!(woke.recv_timeout(limit), Ok(true), "a file is read again");
+        assert_eq!(woke.recv_timeout(limit), Ok(true), "a file is due another look");
         drop(tx);
-        assert_eq!(woke.recv_timeout(limit), Ok(true), "it ends with the app");
+        assert_eq!(woke.recv_timeout(limit), Ok(true), "it sees its host go");
         worker.join().unwrap();
     }
 
