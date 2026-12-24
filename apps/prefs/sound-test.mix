@@ -84,9 +84,14 @@ $late=plugged($sound.changed($plain,401),8,"speakers")
 check($sound.wants_outputs($late,"sound.preferred_output","dock"),"a change during a read: read again")
 $plain=plugged($plain,8,"dock")
 check(set_refusal($plain,"sound.preferred_output","dock")=="" and contains(set_refusal($plain,"sound.preferred_output","speakers"),"use dock"),"the new output can be set, the old one not")
-$plain=$sound.changed($plain,402);$plain.connected=false;$plain.stale=true
-check(set_refusal($plain,"sound.preferred_output","dock")=="" and not $sound.wants_outputs($plain,"sound.preferred_output","dock"),"off the Bus: the write itself refuses")
-$plain.connected=true;$plain.stale=false
+-- Either alone refuses: a refresh that ends after the Bus went clears stale.
+for each $gone in [{connected:false,stale:false},{connected:true,stale:true}]
+  $off=merge($plain,$gone)
+  for each $v in ["dock","nowhere",nil]
+    check(contains(set_refusal($off,"sound.preferred_output",$v),"nothing was changed") and set_hint($off,$v).command=="prefs.refresh","out of reach: refused, and the hint is to refresh")
+  end
+end
+check(not $sound.wants_outputs(merge($plain,{connected:false}),"sound.preferred_output","nowhere"),"off the Bus: no read")
 check($sound.fragment_request($s,"vol_out_up",{}).params.delta==5,"output step")
 check($sound.fragment_request($s,"vol_in_mute",{}).params.mute==false,"input mute")
 check($sound.fragment_request($s,"vol_output_pick",{item:{id:"sink_2"}}).params.output=="headphones","output pick is live only")

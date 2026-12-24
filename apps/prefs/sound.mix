@@ -56,9 +56,9 @@ end
 fn check_set($s,$key,$value)
   $row=filter(sections($s)[1].rows,fn($r)=$r.id==$key)[0]
   if $row.blocked!=nil then raise("FAILED",$row.blocked) end
-  if $key!="sound.preferred_output" or output_kept($s,$value) then return nil end
-  -- Nothing can be written now, and the write itself says what to do.
-  if not $s.connected or ($s.stale ?? false) then return nil end
+  if $key!="sound.preferred_output" then return nil end
+  if not $s.connected or ($s.stale ?? false) then raise("NOT_READY","Settings are disconnected or out of date, so nothing was changed",{hint:{command:"prefs.refresh",body:{},reason:"Refresh once the Bus is back, then send the request again"}}) end
+  if output_kept($s,$value) then return nil end
   $live=$s.sound ?? {}
   if not outputs_current($s) then
     $failed=($s.sound ?? nil)!=nil and $live.ok!=true
