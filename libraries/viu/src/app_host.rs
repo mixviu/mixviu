@@ -1877,11 +1877,18 @@ impl Host {
                                 .notify("viu.keymap.changed".into(), json!(keymap));
                         }
                         self.last_ui = common_ui;
-                        self.session_update =
-                            Some(crate::appearance::session_update(ctx, &snapshot));
-                        self.session_notice = Some(snapshot.clone());
                         self.session_dirty = false;
-                        self.session_appearance = Some(appearance);
+                        // A local choice can come before the first settings.
+                        // Its theme is applied, but there is no session to
+                        // tell the application about yet: the notices carry
+                        // the snapshot, never the model's own theme_values.
+                        let delivered = snapshot["state"]["values"].is_object();
+                        if delivered {
+                            self.session_update =
+                                Some(crate::appearance::session_update(ctx, &snapshot));
+                            self.session_notice = Some(snapshot.clone());
+                            self.session_appearance = Some(appearance);
+                        }
                         let mut window =
                             if snapshot["state"]["lost"] == true && self.retain_window_on_loss {
                                 self.session_window
@@ -1898,7 +1905,9 @@ impl Host {
                                 window[key] = self.model["theme_choice"][axis].clone();
                             }
                         }
-                        self.session_window = Some(window);
+                        if delivered {
+                            self.session_window = Some(window);
+                        }
                         if (refresh_key.is_none() || key_changed)
                             && !self.model["theme_choice"].is_object()
                             && self
@@ -3688,6 +3697,14 @@ pub mod test_support {
             .unwrap();
             self.host.session_appearance = Some(snapshot["appearance"].clone());
             self.owner_event("viu.session", snapshot);
+        }
+        /// The time before the first settings arrive, for as long as wanted.
+        pub fn withhold_session(&mut self) {
+            self.host.session.as_mut().unwrap().withhold();
+        }
+        /// Whether the application has been told about a session.
+        pub fn session_told(&self) -> bool {
+            self.host.session_appearance.is_some()
         }
         pub fn dark_visuals(&self) -> bool {
             self.ctx.global_style().visuals.dark_mode
