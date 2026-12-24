@@ -5,7 +5,7 @@ $m = require($LIB .. "/models.mix")
 $p = require($LIB .. "/data.mix")
 $ctx = $r.scene_context("calendar")
 $APPS = env("APPS_SERVICE", "apps")
-$state = {offset: 0, clock_armed: false, ready: false, marker_size: 38, clock: $r.CLOCK, gap: false, model: $m.calendar(time(), 0)}
+$state = {offset: 0, clock_armed: false, ready: false, marker_size: 38, clock: $r.CLOCK, gap: false, event_reads: 0, model: $m.calendar(time(), 0)}
 
 fn marker_size($width)
   -- Leave room around the circle and cap it at the fixed week-row height.
@@ -35,6 +35,13 @@ fn refresh()
   return $r.publish_model($ctx, $state.model)
 end
 
+-- The clock setting, read for an event. The count tells the minute task that its
+-- own answer, still on its way, is the older one.
+fn read_setting()
+  $state.event_reads = $state.event_reads + 1
+  $state.clock = $r.read_clock($state.clock)
+end
+
 fn start_clock()
   if $state.clock_armed then return end
   $state.clock_armed = true
@@ -58,10 +65,9 @@ on clock.deadline async
           $state.clock.owed = max($state.clock.owed, 1)
         end
         if $state.clock.owed > 0 then
-          $was = $state.clock
-          $clock = $r.read_clock($was, true)
-          -- An event may have read it while this answer was on its way.
-          if deep_eq($state.clock, $was) then $state.clock = $clock end
+          $before = $state.event_reads
+          $clock = $r.read_clock($state.clock, true)
+          if $state.event_reads == $before then $state.clock = $clock end
         end
         refresh()
       catch $message
@@ -116,7 +122,7 @@ end
 on bus.connected
   if len(keys($event.headers)) != 0 then return end
   start_clock()
-  $state.clock = $r.read_clock($state.clock)
+  read_setting()
   $state.ready = false
   $ready = $r.ready($ctx)
   $state.ready = $ready.ok
@@ -126,13 +132,13 @@ on bus.connected
   end
 end
 on "settingsd.desktop.keys.default.time"
-  $state.clock = $r.read_clock($state.clock)
+  read_setting()
   if $state.clock.changed then refresh() end
 end
 on props.changed
   $a = $r.event_args($event)
   if $r.arrived($a, "settingsd") then
-    $state.clock = $r.read_clock($state.clock)
+    read_setting()
     if $state.clock.changed and $state.ready then refresh() end
   elif $event.headers.gap == "true" or $a.gap == true then
     -- A gap can hide that arrival, whatever path it came with. The minute task
@@ -152,7 +158,7 @@ end
 subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
 subscribe($ctx.host .. ".panel.changed")
 subscribe($r.CLOCK_TOPIC)
-$state.clock = $r.read_clock($state.clock)
+read_setting()
 $ready = $r.ready($ctx)
 -- A failed startup handshake waits for the next minute, registration or connection.
 $state.ready = $ready.ok

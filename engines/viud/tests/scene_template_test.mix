@@ -177,6 +177,7 @@ check(deep_eq($models.calendar($nine_pm, 0, false, "someday"), $models.calendar(
 -- leaves one read of the clock setting to the next minute.
 $cal_source = read_file($root .. "/share/scenes/calendar/behaviour.mix")
 $cal_handler = "fn delivered($event)" .. before(after($cal_source, "on props.changed"), "subscribe(")
+$cal_read = "fn read_setting()" .. before(after($cal_source, "fn read_setting()"), "fn start_clock()")
 $cal_minute = "fn minute()" .. before(after($cal_source, "sleep($p.seconds_to_next_minute(time()))"), "    end\n  finally") .. "end\n"
 $cal_probe = trim(run_argv_must(["mktemp", "/tmp/calendar-gap.XXXXXXXX.mix"]))
 try
@@ -184,7 +185,7 @@ try
 $real = require(' .. json_encode($root .. "/share/scenes/lib/runtime.mix") .. ')
 $seen = []
 $answers = {clock: true, ready: true}
-$fresh = {ready: true, gap: false, clock: {owed: 0, day: "monday", changed: false}}
+$fresh = {ready: true, gap: false, event_reads: 0, clock: {owed: 0, day: "monday", changed: false}}
 $state = $fresh
 $during = nil
 -- As runtime.mix does: an unanswered read is owed three more, or one fewer when asked
@@ -213,7 +214,7 @@ fn refresh()
   push($seen, "draw")
 end
 $r = {event_args: $real.event_args, arrived: $real.arrived, read_clock: fn($c, $again = false) = read_clock($c, $again), ready: fn($c) = ask()}
-' .. $cal_handler .. $cal_minute .. '
+' .. $cal_read .. $cal_handler .. $cal_minute .. '
 fn expect($what, $calls, $clock = nil)
   global $seen
   $got = {calls: $seen, clock: {owed: $state.clock.owed, day: $state.clock.day}}
@@ -244,6 +245,11 @@ expect("a gap in the body", ["read", "draw"], $sunday)
 $state = $fresh
 arrives()
 expect("settingsd arrives", ["read", "draw"], $sunday)
+$state = $fresh
+delivered({headers: {gap: "true"}, args: $settingsd})
+expect("settingsd arrives with a gap", ["read", "draw"], $sunday)
+minute()
+expect("the minute after that arrival", ["draw"], $sunday)
 $answers.clock = false
 gap()
 minute()
@@ -272,6 +278,20 @@ end
 $during = fn() = answered()
 minute()
 expect("an arrival during the read", ["read", "read", "draw", "draw"], $sunday)
+-- The same, but the newer read fails too: it keeps all three of its retries.
+$state = merge($fresh, {clock: {owed: 3, day: "monday", changed: false}})
+$answers.clock = false
+$during = fn() = arrives()
+minute()
+expect("a failed arrival during a failed read", ["read", "read", "draw"], {owed: 3, day: "monday"})
+$answers.clock = true
+fn refused()
+  $answers.clock = false
+  arrives()
+end
+$during = fn() = refused()
+minute()
+expect("a failed arrival during a good read", ["read", "read", "draw"], {owed: 3, day: "monday"})
 $state = merge($fresh, {ready: false})
 gap()
 expect("gap before the handshake", [])
