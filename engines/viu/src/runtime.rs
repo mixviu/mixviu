@@ -365,9 +365,7 @@ impl State {
 
     fn registry_changed(&mut self, comp: &str, body: &Value, gap: bool) -> bool {
         let registered = body["path"] == "services.registered";
-        if registered
-            && let Some(names) = body["new"].as_array()
-        {
+        if registered && let Some(names) = body["new"].as_array() {
             self.release_absent_holders(names);
         }
         let contains = |names: &Value| {
