@@ -1463,10 +1463,17 @@ impl LayerProgram for TooltipProgram {
             shared.started.elapsed().as_secs_f64(),
             candidate,
             active && hover["pressed"] == true,
+            // Title bars do not scroll.
+            false,
         ) {
             Outcome::Show(at) => card.shown = Some(at),
             Outcome::Hide => card.shown = None,
-            Outcome::Wait(delay) => ctx.request_repaint_after(delay),
+            Outcome::Wait { after, hide } => {
+                if hide {
+                    card.shown = None;
+                }
+                ctx.request_repaint_after(after);
+            }
             Outcome::Same => {}
         }
         // Panel configures describe the surface after exclusive-zone layout,
