@@ -43,10 +43,11 @@ fn key_refusal($s,$message,$error)
   $unread=$error.code=="NOT_WRITABLE" or ($error.code=="KEY" and ($s.stale or len($s.catalog ?? [])==0))
   if $hint!=nil then
     -- the raise knew better
-  elif $unread and $s.uncertain then
-    $hint={command:"prefs.info",body:{},reason:"The settings service stopped answering. `store.waiting` lists the changes that prefs.refresh will send once it is back"}
-  elif $unread and $s.busy then
+  elif $unread and $s.busy and not $s.uncertain then
     $hint=$busy_hint
+  elif $unread and ($s.uncertain or len(keys($s.queue_changes ?? {}))>0) then
+    -- a refresh also sends what is waiting, so name that first
+    $hint={command:"prefs.info",body:{},reason:"The settings service has not answered. The `store.waiting` field of this reply lists the changes that prefs.refresh will send once it does"}
   elif $unread then
     $hint={command:"prefs.refresh",body:{},reason:"Read the settings again, then retry"}
   elif contains(["ARGUMENT","KEY"],$error.code) then

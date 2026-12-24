@@ -31,6 +31,7 @@ $read=$fresh;$read.catalog=$catalog;$read.revision="1";$read.incarnation="keys";
 $busy=$fresh;$busy.busy=true
 $held=$read;$held.uncertain=true
 $old=$read;$old.stale=true
+$waiting=$old;$waiting.queue_changes={"window.gaps":0}
 if $pages.key_argument({key:"appearance.density"})!="appearance.density" then raise("KEY_ARGUMENT","A key must come through") end
 for $case in [{args:{path:"appearance.density"},text:"unknown field `path`, expected `key`"},{args:{},text:"missing field `key`"},{args:{key:7},text:"key must be a string"},{args:nil,text:"parameters must be an object"}]
   $refused=nil
@@ -39,7 +40,7 @@ for $case in [{args:{path:"appearance.density"},text:"unknown field `path`, expe
   if $refused==nil or $refused.error_code!="ARGUMENT" or $refused.message!=$case.text then raise("KEY_ARGUMENT","Wrong refusal, expected: "..$case.text) end
   if $refused.hint.command!="settings.describe" or not deep_eq($refused.hint.body,{}) then raise("KEY_ARGUMENT","A wrong argument must point to the list of keys") end
 end
-for $case in [{state:$read,key:"no.such.key",code:"KEY",hint:"settings.describe"},{state:$fresh,key:"no.such.key",code:"KEY",hint:"prefs.refresh"},{state:$old,key:"no.such.key",code:"KEY",hint:"prefs.refresh"},{state:$busy,key:"no.such.key",code:"KEY",hint:"prefs.actions"}]
+for $case in [{state:$read,key:"no.such.key",code:"KEY",hint:"settings.describe"},{state:$fresh,key:"no.such.key",code:"KEY",hint:"prefs.refresh"},{state:$old,key:"no.such.key",code:"KEY",hint:"prefs.refresh"},{state:$waiting,key:"no.such.key",code:"KEY",hint:"prefs.info"},{state:$busy,key:"no.such.key",code:"KEY",hint:"prefs.actions"}]
   $refused=nil
   try $core.choose($case.state,$case.key)
   catch $message, $error $refused=$pages.key_refusal($case.state,$message,$error) end

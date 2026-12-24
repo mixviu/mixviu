@@ -184,6 +184,11 @@ fn reset_and_registry_select_refuse_with_a_working_hint() {
             "{command} {args}: {hint}"
         );
         assert_eq!(hint["body"], json!({}), "{command} {args}");
+        // Nothing may be left for a later prefs.refresh to send.
+        runtime.event("prefs.info".into(), json!({})).unwrap();
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let info = runtime.try_completion().unwrap().reply.unwrap();
+        assert_eq!(info.body["store"]["waiting"], json!([]), "{command} {args}");
     }
 }
 
