@@ -326,6 +326,11 @@ pub const LINT_DOCS: &[LintDoc] = &[
         detail: "A function named after an extension the `mix` binary registers in every mode (`ai`, `ai_diagnose`, `context`). An extension beats a user function at a bareword call, so `context()` in the defining file runs the shell's extension (a `\"pid=…, cwd=…\"` string), not the function. A member call on a `require()` exports map (`$m.context()`) does reach the function — in every mode, `--serve` included, since 0.117.0. Found when a serve citizen's module exported `fn context`. Rename it (e.g. `new_context`).",
     },
     LintDoc {
+        code: "MIX-W2317",
+        summary: "bareword condition is always true",
+        detail: "A bareword used as a condition, or as an operand of its `and`, `or` or `not`. A bareword is a string literal, and a string that is not empty is true: `if APPLY then` runs its branch whatever `$APPLY` holds, `if ready then` does not call `fn ready()`, and `if False then` runs too. A dry run deleted files this way (2026-12-09). Covers `if`/`elif`, `while`, `break if`/`continue if`, an `if` used as a value, and the condition of `? :`. A quoted string, a comparison (`$x == ready`) and a fallback value (`$x = $given or fallback`) stay silent. Write `$APPLY` for the variable, `ready()` for the call, `true` or `false` for the constants.",
+    },
+    LintDoc {
         code: "MIX-W2401",
         summary: "source/include defeats analysis",
         detail: "One `source`/`include` anywhere disables the undefined-name checks for the whole file (the loaded file can define anything) — reported once so you know analysis is degraded. Prefer `require()`: it is isolated, statically resolvable, and MIX-E1401/E1402 verify literal-path modules parse.",
