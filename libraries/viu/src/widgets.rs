@@ -1365,14 +1365,9 @@ impl Widgets {
                 let before = events.len();
                 let response = crate::editor_controls::draw(ui, id, &widget.kind, value, events);
                 if widget.kind == "search-bar" {
-                    if events[before..].iter().any(|e| e.action == "close") {
-                        self.document_focus.note_search_closed();
-                    }
-                    let inside = ui
-                        .memory(|m| m.focused())
-                        .and_then(|id| ui.ctx().read_response(id))
-                        .is_some_and(|focused| response.rect.contains_rect(focused.rect));
-                    self.document_focus.note_search(inside);
+                    let closed = events[before..].iter().any(|e| e.action == "close");
+                    self.document_focus
+                        .note_search(ui.ctx(), response.rect, closed);
                 }
                 response
             }

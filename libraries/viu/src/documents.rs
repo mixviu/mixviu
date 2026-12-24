@@ -73,9 +73,10 @@ pub(crate) struct Focus {
     /// A search bar was closed: for this many more frames, a document may
     /// take a keyboard that nothing has.
     search_closed: u8,
-    /// The keyboard is inside a search bar in this frame.
-    in_search: bool,
-    /// In the last frame it was in neither a document nor a search bar.
+    /// Where search bars were drawn in this frame.
+    bars: Vec<egui::Rect>,
+    /// At the end of the last frame the keyboard was in a control that is
+    /// neither a document nor in a search bar.
     elsewhere: bool,
 }
 
@@ -87,19 +88,25 @@ struct FocusPane {
 }
 
 impl Focus {
-    /// The user closed a search bar: the document they searched, or else the
-    /// first one, gets the keyboard, unless something else has it by the end
-    /// of the frame. Escape in a field outside the bar closes it too, and
-    /// that field's keys are not for the document.
-    pub(crate) fn note_search_closed(&mut self) {
+    /// A search bar was drawn. If the user closed it, the document that last
+    /// had the keyboard, or else the first one, gets it back, unless another
+    /// control has it by the end of the frame. Escape in a field outside the
+    /// bar closes it too, and that field's keys are not for the document.
+    pub(crate) fn note_search(&mut self, ctx: &egui::Context, bar: egui::Rect, closed: bool) {
+        self.bars.push(bar);
+        if !closed {
+            return;
+        }
+        // Close pressed by key, and Escape with a modifier, leave the
+        // keyboard in a bar that is about to go.
+        if let Some((id, rect)) = keyboard(ctx)
+            && bar.contains(rect.center())
+        {
+            ctx.memory_mut(|m| m.surrender_focus(id));
+        }
         // A dialog that closes next can hand the keyboard to the field of the
         // bar, which has gone by then. egui drops that after a frame or two.
         self.search_closed = if self.elsewhere { 0 } else { 4 };
-    }
-
-    /// A search bar was drawn, with the keyboard inside it or not.
-    pub(crate) fn note_search(&mut self, focused: bool) {
-        self.in_search |= focused;
     }
 
     /// A dialog can outlive the document that opened it. Resolve a document
@@ -132,8 +139,8 @@ impl Focus {
     pub(crate) fn finish_frame(&mut self, dialog_open: bool) -> bool {
         let mut focused = false;
         let mut granted = false;
-        let mut anywhere = false;
-        let in_search = std::mem::take(&mut self.in_search);
+        let bars = std::mem::take(&mut self.bars);
+        let ctx = self.panes.first().map(|p| p.response.ctx.clone());
         let mut shown = HashMap::new();
         let mut back = None;
         // Under a dialog the request waits until the dialog has gone.
@@ -153,7 +160,7 @@ impl Focus {
             shown.insert(pane.owner, current);
             let previous = self.previous.get(&pane.owner).copied();
             if response.enabled()
-                && (previous != Some(current) || back == Some(pane.owner))
+                && back.map_or(previous != Some(current), |back| back == pane.owner)
                 && !dialog_open
                 && ctx.memory(|m| {
                     // A replaced tab has no response this frame. Its old
@@ -176,21 +183,31 @@ impl Focus {
                     d.insert_temp(crate::widgets::focus_key(), pane.widget);
                 });
             }
-            anywhere = ctx.memory(|m| m.focused().is_some());
-            if !dialog_open && self.search_closed > 0 {
-                ctx.request_repaint();
-            }
-        }
-        if focused || granted {
-            self.search_closed = 0;
         }
         self.previous = shown;
         // A dialog keeps the answer from before it opened.
         if !dialog_open {
-            self.elsewhere = anywhere && !focused && !granted && !in_search;
+            let other = ctx.as_ref().and_then(keyboard);
+            self.elsewhere = !focused
+                && !granted
+                && other.is_some_and(|(_, at)| !bars.iter().any(|b| b.contains(at.center())));
+            if focused || granted || self.elsewhere {
+                self.search_closed = 0;
+            } else if self.search_closed > 0
+                && let Some(ctx) = ctx
+            {
+                ctx.request_repaint();
+            }
         }
         focused
     }
+}
+
+/// The control that has the keyboard and where it is, if it was drawn in this
+/// frame. The ID of a control that has gone can linger for a frame or two.
+fn keyboard(ctx: &egui::Context) -> Option<(egui::Id, egui::Rect)> {
+    let id = ctx.memory(|m| m.focused())?;
+    ctx.viewport(|v| v.this_pass.widgets.get(id).map(|w| (id, w.rect)))
 }
 
 fn menu_open(ctx: &egui::Context) -> bool {

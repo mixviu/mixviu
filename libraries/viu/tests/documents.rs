@@ -241,6 +241,96 @@ fn closing_find_from_a_field_outside_it_leaves_the_document_alone() {
 }
 
 #[test]
+fn closing_find_leaves_the_keyboard_with_a_field_that_takes_it() {
+    let form = |instance: u8| {
+        Widget::new(
+            "form",
+            "form-fields",
+            "",
+            json!([{"id":"name","label":"Name","value":"",
+                    "focus":instance > 0,"focus_instance":instance}]),
+        )
+    };
+    // The field asks for the keyboard as Find closes, or one frame before.
+    for before in [false, true] {
+        let mut h = Keyboard::default();
+        seed(&h.docs, "one", "/tmp/one.txt", "");
+        h.frame(&[form(0), document("one")], "");
+        h.frame(&[find(), form(0), document("one")], "");
+        h.frame(&[find(), form(0), document("one")], "needle");
+        let asked = [find(), form(1), document("one")];
+        if before {
+            h.frame(&asked, "");
+        }
+        let events = h.key(&asked, egui::Key::Escape);
+        assert!(events.iter().any(|e| e.id == "find" && e.action == "close"));
+        let left = [form(1), document("one")];
+        if !before {
+            let events = h.frame(&left, "n");
+            assert!(events.iter().any(|e| e.id == "form"), "the field has it");
+            h.key(&left, egui::Key::Escape);
+        }
+        h.frame(&left, "");
+        h.frame(&left, "lost");
+        assert_eq!(h.text("one"), "", "asked before: {before}");
+    }
+}
+
+#[test]
+fn closing_find_prefers_the_last_document_to_a_new_one() {
+    let mut h = Keyboard::default();
+    seed(&h.docs, "one", "/tmp/one.txt", "");
+    seed(&h.docs, "two", "/tmp/two.txt", "");
+    seed(&h.docs, "three", "/tmp/three.txt", "");
+    let mut second = document("two");
+    second.id = "second".into();
+    // The second pane is there first, so it has the keyboard.
+    h.frame(&[second.clone()], "");
+    h.frame(&[second.clone()], "x");
+    assert_eq!(h.text("two"), "x");
+    let searching = [find(), document("one"), second.clone()];
+    h.frame(&searching, "");
+    h.frame(&searching, "needle");
+    assert_eq!(h.text("two"), "x", "the field has the keyboard");
+    // The first pane changes its document as Find closes.
+    h.key(
+        &[find(), document("three"), second.clone()],
+        egui::Key::Escape,
+    );
+    h.frame(&[document("three"), second], "back");
+    assert_eq!(h.text("three"), "");
+    assert_eq!(h.text("two"), "xback");
+}
+
+#[test]
+fn closing_find_with_a_modifier_held_gives_the_keyboard_back() {
+    let mut h = Keyboard::default();
+    seed(&h.docs, "one", "/tmp/one.txt", "");
+    let searching = [find(), document("one")];
+    h.frame(&[document("one")], "");
+    h.frame(&searching, "");
+    h.frame(&searching, "needle");
+    // egui itself lets go of the keyboard only on a bare Escape.
+    let events = h.events(
+        &searching,
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::SHIFT,
+        }],
+    );
+    assert!(events.iter().any(|e| e.id == "find" && e.action == "close"));
+    // The app takes a few frames to hide the bar.
+    for _ in 0..5 {
+        h.frame(&searching, "");
+    }
+    h.frame(&[document("one")], "back");
+    assert_eq!(h.text("one"), "back");
+}
+
+#[test]
 fn closing_find_under_a_dialog_gives_the_keyboard_back_after_it() {
     let mut h = Keyboard::default();
     seed(&h.docs, "one", "/tmp/one.txt", "");
