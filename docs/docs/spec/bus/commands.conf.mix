@@ -26,6 +26,9 @@
 -- version, status, class, schema, with no comments inside the commands list. Status is
 -- accepted, draft or deprecated; versions are release versions
 -- (MAJOR.MINOR.PATCH).
+-- Both maild stats reads below have contract class query. Under remote
+-- enforcement, maild.rules.stats is private and the broker promotes
+-- maild.stats.server to intent under its maild.* rule. Both need an allow.
 --
 -- Schema 5 (docs/docs/decisions/2026-10-24-bus-commands-and-actions.md) is
 -- schema 4 renamed: the list is `commands` and the registry is the command

@@ -38,7 +38,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ::bus::native_client::{
-    IncomingCommand, NodedClient, UnixConnectOptions, UnixConnectOutcome, VerifiedConnection,
+    IncomingCommand, NodedClient, UnixConnectOptions, UnixConnectOutcome, VerifiedCommand,
+    VerifiedConnection,
 };
 use ::bus::native_session::{Caller, RemoteKind};
 use ::props::bus::mutation::PropsRouter;
@@ -611,7 +612,10 @@ pub fn command_manifest() -> Vec<::bus::CommandDescriptor> {
 
 fn command_kind(name: &str) -> RemoteKind {
     match name {
-        "HELP" | "maild.rules.stats" | "maild.stats.server" => RemoteKind::Query,
+        // Under enforce, noded promotes maild.* queries to intents. Server
+        // stats therefore need a remote allow just like private rule stats.
+        "HELP" | "maild.stats.server" => RemoteKind::Query,
+        "maild.rules.stats" => RemoteKind::Private,
         _ => RemoteKind::Intent,
     }
 }
@@ -710,8 +714,29 @@ fn submission_actor(cmd: &IncomingCommand, caller: Caller<'_>) -> Option<String>
 fn caller_required() -> (u8, String) {
     (
         10,
-        serde_json::json!({"error": "caller identity required"}).to_string(),
+        serde_json::json!({
+            "error": "caller identity required",
+            "hint": "Use the local Unix Bus socket. For mesh calls, the destination node needs noded.remote_policy=enforce and an allow for this command."
+        })
+        .to_string(),
     )
+}
+
+async fn admit_for_dispatch<'a>(
+    client: &NodedClient,
+    delivery: &'a VerifiedCommand,
+) -> Option<(&'a IncomingCommand, Caller<'a>)> {
+    let cmd = delivery.command();
+    if cmd.is_topic_delivery() {
+        return None;
+    }
+    let caller = delivery.caller();
+    if !admits(cmd, caller) {
+        let (rc, body) = caller_required();
+        crate::blob_lane::bounded_response(client.respond(cmd, rc, &body)).await;
+        return None;
+    }
+    Some((cmd, caller))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -747,16 +772,9 @@ async fn dispatch_loop(
                 tracing::warn!(error = %e, "migration task failed");
             }
         }
-        let cmd = delivery.command();
-        if cmd.is_topic_delivery() {
+        let Some((cmd, caller)) = admit_for_dispatch(client, &delivery).await else {
             continue;
-        }
-        let caller = delivery.caller();
-        if !admits(cmd, caller) {
-            let (rc, body) = caller_required();
-            crate::blob_lane::bounded_response(client.respond(cmd, rc, &body)).await;
-            continue;
-        }
+        };
         if cmd.command == "maild.blob.migrate" {
             let Ok(permit) = db.migration.clone().try_acquire_owned() else {
                 let body =
@@ -1014,7 +1032,7 @@ mod tests {
             "/ws",
             axum::routing::get(|ws: WebSocketUpgrade| async {
                 ws.on_upgrade(|mut socket| async move {
-                    for expected in ["noded.ping", "noded.register"] {
+                    for expected in ["noded.ping", "noded.register", "noded.commands.set"] {
                         let Message::Text(wire) = socket.recv().await.unwrap().unwrap() else {
                             panic!("expected a Bus frame");
                         };
@@ -1022,10 +1040,24 @@ mod tests {
                         assert_eq!(request.command_name(), Some(expected));
                         let body = if expected == "noded.ping" {
                             json!({"extensions":{"native-session":"1","delivery-identity":2}})
-                        } else {
+                        } else if expected == "noded.register" {
                             assert_eq!(request.get("from"), Some(BUS_SERVICE));
                             assert_eq!(request.get("principal_versions"), Some("[1,2]"));
                             json!({"registered":BUS_SERVICE})
+                        } else {
+                            assert_eq!(request.get("from"), Some(BUS_SERVICE));
+                            let entries: Vec<serde_json::Value> =
+                                serde_json::from_str(&request.body).unwrap();
+                            assert_eq!(entries.len(), command_manifest().len());
+                            for (entry, command) in entries.iter().zip(command_manifest()) {
+                                let kind = match command.name.as_str() {
+                                    "HELP" | "maild.stats.server" => "query",
+                                    "maild.rules.stats" => "private",
+                                    _ => "intent",
+                                };
+                                assert_eq!(entry, &json!({"name":command.name, "kind":kind}));
+                            }
+                            json!({})
                         };
                         let response = BusMessage::new()
                             .with_header("type", "response")
@@ -1071,12 +1103,36 @@ mod tests {
                         json!({"name":INVALID_ACCOUNT,"uid":1000,"name_resolved":false});
                     let unresolved =
                         mesh.with_header("broker_principal", &remote_identity.to_string());
-                    let query = request.clone().with_header("command", "maild.rules.stats");
+                    let rules = request
+                        .clone()
+                        .with_header("command", "maild.rules.stats")
+                        .with_header("id", "rules");
+                    let server = request.clone().with_header("command", "maild.stats.server");
                     let mut unregistered = local
                         .clone()
                         .with_header("broker_connection", CONNECTION_ID);
                     unregistered.headers.remove("from");
-                    for frame in [local, request, resolved, unresolved, query, unregistered] {
+                    for frame in [local, request, resolved, unresolved, rules] {
+                        socket
+                            .send(Message::Text(frame.to_wire().into()))
+                            .await
+                            .unwrap();
+                    }
+                    // Release the remaining requests only after checking the refusal.
+                    let Message::Text(wire) = socket.recv().await.unwrap().unwrap() else {
+                        panic!("expected a refusal");
+                    };
+                    let reply = ::bus::parse(&wire).unwrap();
+                    assert_eq!(reply.message_type(), Some("response"));
+                    assert_eq!(reply.get("id"), Some("rules"));
+                    assert_eq!(reply.get("rc"), Some("10"));
+                    let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+                    assert_eq!(body["error"], "caller identity required");
+                    let hint = body["hint"].as_str().unwrap();
+                    assert!(hint.contains("local Unix Bus socket"));
+                    assert!(hint.contains("remote_policy=enforce"));
+                    assert!(hint.contains("allow"));
+                    for frame in [server, unregistered] {
                         socket
                             .send(Message::Text(frame.to_wire().into()))
                             .await
@@ -1100,7 +1156,8 @@ mod tests {
             for (index, expected) in [true, false, true, false].into_iter().enumerate() {
                 let delivery = connection.recv_shared().await.unwrap();
                 let caller = delivery.caller();
-                assert_eq!(admits(delivery.command(), caller), expected);
+                let admitted = admit_for_dispatch(connection.client(), &delivery).await;
+                assert_eq!(admitted.is_some(), expected, "submit frame {index}");
                 if index == 2 {
                     let Caller::Remote(peer) = caller else {
                         panic!("expected a remote caller");
@@ -1111,10 +1168,17 @@ mod tests {
                 }
             }
 
-            let query = connection.recv_shared().await.unwrap();
-            assert_eq!(query.command().command, "maild.rules.stats");
-            assert_eq!(query.caller(), Caller::Anonymous);
-            assert!(admits(query.command(), query.caller()));
+            let rules = connection.recv_shared().await.unwrap();
+            assert_eq!(rules.command().command, "maild.rules.stats");
+            assert_eq!(rules.caller(), Caller::Anonymous);
+            let admitted = admit_for_dispatch(connection.client(), &rules).await;
+            assert!(admitted.is_none(), "anonymous rule stats must be refused");
+
+            let server = connection.recv_shared().await.unwrap();
+            assert_eq!(server.command().command, "maild.stats.server");
+            assert_eq!(server.caller(), Caller::Anonymous);
+            let admitted = admit_for_dispatch(connection.client(), &server).await;
+            assert!(admitted.is_some());
 
             let submit = connection.recv_shared().await.unwrap();
             assert_eq!(submit.command().command, "maild.submit");
