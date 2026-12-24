@@ -303,27 +303,52 @@ print("PASS legacy app-call and scene runtime absence on the real Bus")
   -- one handler so no machine speed can let the timer run halfway through.
   $burst = replace(read_file($loader_script), 'require("lib/', 'require("' .. dirname($loader_script) .. '/lib/')
   $burst = replace($burst, "on fs.changed", "on fixture.unused")
+  $burst = replace($burst, "fn panel_progress($s)\n", "fn panel_progress($s)\n  if $s.fixture_refused == true then raise(\"FIXTURE\", \"timer refused\") end\n")
   write_file($tmp .. "/burst.mix", $burst .. '
+fn fixture_scene($name)
+  mkdir($ROOT .. "/" .. $name)
+  write_file($ROOT .. "/" .. $name .. "/scene.mix",replace(read_file($TEMPLATES .. "/alpha/scene.mix"),"alpha",$name))
+end
 on fixture.burst
+  -- On disk before the burst: only a deferred scan leaves it unseen here.
+  fixture_scene($event.args.early)
   $ids = []
   for $i = 1 to 43
-    $state = filesystem_notice($state, {overflow:true,changes:[]})
+    filesystem_notice({overflow:true,changes:[]})
     push($ids,$state.rescan_timer)
   end
-  mkdir($ROOT .. "/late")
-  write_file($ROOT .. "/late/scene.mix",read_file($TEMPLATES .. "/alpha/scene.mix"))
-  reply(0,json_encode({timers:unique($ids),early:$state.scenes.late != nil}))
+  $seen = $state.scenes[$event.args.early] != nil
+  fixture_scene($event.args.late)
+  reply(0,json_encode({timers:unique($ids),seen:$seen}))
+end
+on fixture.refused
+  fixture_scene("kept")
+  $state.fixture_refused = true
+  $raised = false
+  try
+    apply_filesystem({overflow:true,changes:[]})
+  catch $message
+    $raised = true
+  end
+  $state.fixture_refused = false
+  reply(0,json_encode({raised:$raised,kept:$state.scenes.kept != nil}))
 end
 ')
   $children.loader = start("scenes", $tmp .. "/burst.mix")
   wait_service("scenes")
-  $burst = call("scenes","fixture.burst").value
-  check(not $burst.early and len($burst.timers) == 1 and $burst.timers[0] != nil, "one pending rescan for a burst")
-  $deadline = monotonic() + 5
-  while monotonic() < $deadline and rows().late == nil sleep(0.02) end
-  check(rows().late.installed, "overflow rescan includes change after last notification")
+  -- Twice: the timer must arm again once the first one has fired.
+  for $n in ["one", "two"]
+    $burst = call("scenes","fixture.burst",{early:"early-" .. $n,late:"late-" .. $n}).value
+    check(not $burst.seen, "no scan inside a burst")
+    check(len($burst.timers) == 1 and $burst.timers[0] != nil, "one pending rescan for a burst")
+    $deadline = monotonic() + 5
+    while monotonic() < $deadline and rows()["late-" .. $n] == nil sleep(0.02) end
+    check(rows()["late-" .. $n].installed and rows()["early-" .. $n].installed, "overflow rescan includes change after last notification")
+  end
+  $refused = call("scenes","fixture.refused").value
+  check($refused.raised and $refused.kept, "a refused follow-up keeps the finished scan")
   stop($children.loader)
-  remove_dir($tmp .. "/scenes/late")
+  for $n in ["early-one", "late-one", "early-two", "late-two", "kept"] remove_dir($tmp .. "/scenes/" .. $n) end
   print("PASS overflow burst and late edit")
   $children.loader = start("scenes", $loader_script)
   wait_service("scenes")

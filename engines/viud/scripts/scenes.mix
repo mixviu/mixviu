@@ -58,7 +58,7 @@ on timer.tick
     $state.rescan_timer = nil
     -- Overflow means that paths may be missing. Read the library and all
     -- scenes from disk, including edits made after the first notification.
-    $state = apply_filesystem($state, {overflow:true, changes:[]})
+    apply_filesystem({overflow:true, changes:[]})
     return
   end
   if $event.args.tag != "panel-read" or $event.args.id != $state.panel_retry_timer then return end
@@ -291,37 +291,40 @@ on scenes.library.retry
   $state = schedule_library_retry($loader.changed($state))
 end
 
-fn apply_filesystem($s, $batch)
+-- Commit the scan before arming follow-up work. The scan has already mounted
+-- scenes and started children, so a refused timer or task must not discard it.
+fn apply_filesystem($batch)
+  global $state
   try
-    $s = $loader.filesystem($s, $batch)
+    $state = $loader.filesystem($state, $batch)
   catch $message, $error
-    $s.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
+    $state.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
   end
-  $s = panel_progress($s)
-  $s = schedule_library_retry($s)
-  return schedule_editor_diagnostics($s)
+  $state = panel_progress($state)
+  $state = schedule_library_retry($state)
+  $state = schedule_editor_diagnostics($state)
 end
 
-fn filesystem_notice($s, $batch)
+fn filesystem_notice($batch)
+  global $state
   -- Recursive watches invalidate their inventory when a directory appears.
   -- Bound a burst from its first overflow. Later events cannot postpone it.
   if $batch.overflow then
-    if $s.rescan_timer == nil then
-      try
-        $s.rescan_timer = timer_once(0.1, "scene-rescan")
-      catch $message
-        return apply_filesystem($s, $batch)
-      end
+    if $state.rescan_timer != nil then return end
+    try
+      $state.rescan_timer = timer_once(0.1, "scene-rescan")
+      return
+    catch $message
+      -- No timer: scan now.
     end
-    return $s
   end
-  return apply_filesystem($s, $batch)
+  apply_filesystem($batch)
 end
 
 on fs.changed
   if len(keys($event.headers)) != 0 then return end
   if contains([$WATCH, $PARENT_WATCH, $LIB_WATCH, $EXTRA_LIB_WATCH], $event.args.watch) then
-    $state = filesystem_notice($state, $event.args)
+    filesystem_notice($event.args)
   end
 end
 
