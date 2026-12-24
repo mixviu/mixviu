@@ -356,12 +356,13 @@ fn escape_keeps_the_keyboard_and_lets_the_next_tab_leave() {
     assert_eq!(focused(&h), Some(editor), "handed over in that frame");
     key(&mut h, Key::Tab, Modifiers::NONE);
     assert_eq!(focused(&h), Some(editor));
-    let indented = h.state().doc.contents();
+    let after_handover = h.state().doc.contents();
+    assert_ne!(after_handover, indented, "and Tab still indents");
 
     key(&mut h, Key::Escape, Modifiers::NONE);
     key(&mut h, Key::Tab, Modifiers::NONE);
     assert_ne!(focused(&h), Some(editor), "Tab after Escape leaves");
-    assert_eq!(h.state().doc.contents(), indented, "and does not indent");
+    assert_eq!(h.state().doc.contents(), after_handover, "and does not indent");
 }
 
 /// A press and its release delivered in one frame still place the caret.

@@ -442,8 +442,11 @@ impl Pane<'_, '_> {
         let last = self.ui.input(|i| {
             i.events.iter().rev().find_map(|event| match event {
                 egui::Event::Key {
-                    key, pressed: true, ..
-                } => Some(*key == egui::Key::Escape),
+                    key,
+                    modifiers,
+                    pressed: true,
+                    ..
+                } => Some(*key == egui::Key::Escape && modifiers.is_none()),
                 egui::Event::PointerButton { pressed: true, .. }
                 | egui::Event::Text(_)
                 | egui::Event::Paste(_)
