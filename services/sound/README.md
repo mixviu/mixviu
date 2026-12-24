@@ -25,10 +25,15 @@ The service never stores live volume/mute. Preferred output is reapplied when
 it appears; a matching live default absorbs the write's echo. Only local
 settingsd publications for the bound profile trigger a refresh, and reconnection
 reads the current settings owner before applying. One `pw-dump --monitor` stream
-says when a device comes or goes; the service does nothing in between. It tries
+says when something changes; the service does nothing in between. It tries
 again on its own only after a failure, from 5 to 60 seconds apart.
 Once applied, the preference leaves later live output picks alone until the
 preference changes or the device reappears.
+
+`sound.changed {facilities: [sink|source|sink-input|server|card]}` is published
+when any of these change, at most four times a second and never at rest. It
+says what kind of thing changed, not the new state: read `state` for that.
+Prefs follows it while its Sound page is open.
 
 prefs embeds the panel's native nodes through a bounded `scene-fragment`
 browser row. `share/scenes/lib/volume-nodes.mix` is the sole node definition;

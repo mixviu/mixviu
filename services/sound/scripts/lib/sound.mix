@@ -113,17 +113,22 @@ fn preferred_presence($snapshot,$values,$previous)
   $argv=if $present and ($was.name!=$want or not ($was.present ?? false) or $was.serial!=$next.serial) then preferred_command($snapshot,$values) else [] end
   return {next:$next,argv:$argv}
 end
--- What a notice from the PipeWire stream asks for. "closed" also gives the
+-- Everything the shared snapshot shows, as in the volume popup.
+fn watched() = ["sink","source","sink-input","server","card"]
+-- What a notice from the PipeWire stream asks for, and the kinds of thing it
+-- touched, to pass on in sound.changed. "closed" also gives the
 -- handle to keep, which is none: a stale one would stop the next stream from
 -- being opened. It is a fresh failure if the stream outlived the next delay, or
 -- ten seconds: the delay can still be a minute from an outage that is over.
 fn notice($args,$watch,$lived,$delay)
-  if $watch==nil or $args.watch!=$watch then return {act:"ignore",watch:$watch} end
-  if $args.closed!=nil then return {act:"closed",watch:nil,fresh:$lived>=min($delay,10)} end
-  -- A volume drag sends a "change" for every step; only a device that comes or
-  -- goes can matter here.
-  if not ($args.overflow ?? false) and not any($args.changes ?? [],fn($c)=$c.kind!="change") then return {act:"ignore",watch:$watch} end
-  return {act:"read",watch:$watch}
+  if $watch==nil or $args.watch!=$watch then return {act:"ignore",watch:$watch,touched:[]} end
+  if $args.closed!=nil then return {act:"closed",watch:nil,fresh:$lived>=min($delay,10),touched:["server"]} end
+  $changes=$args.changes ?? [];$overflow=$args.overflow ?? false
+  $touched=if $overflow then watched() else unique(map($changes,fn($c)=$c.facility)) end
+  -- A volume drag sends a "change" for every step; only an output that comes or
+  -- goes can matter to the preferred output.
+  $read=$overflow or any($changes,fn($c)=$c.facility=="sink" and $c.kind!="change")
+  return {act:if $read then "read" else "ignore" end,watch:$watch,touched:$touched}
 end
 -- One retry counts at a time: {delay: the next delay, due, id}. Delays double
 -- to a minute. A fresh failure starts again from five seconds, and replaces a
