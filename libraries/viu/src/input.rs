@@ -37,6 +37,7 @@ pub(crate) fn key_focus_for_viewport(ctx: &egui::Context, viewport: egui::Viewpo
 struct FocusOwner {
     app: bool,
     menu: bool,
+    initial_focus: Option<egui::Id>,
 }
 
 fn focus_owner(ctx: &egui::Context) -> FocusOwner {
@@ -77,7 +78,14 @@ impl egui::Plugin for AppKeyFocus {
             // Ownership belongs to this input batch, even if a scene or menu
             // changes while drawing it. Never replay an undelivered old batch.
             d.remove::<Vec<egui::Event>>(id);
-            d.insert_temp(owner_id, FocusOwner { app, menu });
+            d.insert_temp(
+                owner_id,
+                FocusOwner {
+                    app,
+                    menu,
+                    initial_focus: None,
+                },
+            );
         });
         if !app || menu {
             return;
@@ -86,6 +94,19 @@ impl egui::Plugin for AppKeyFocus {
         // Releases must reach egui: their press may have gone to a menu in an
         // earlier batch. They cannot activate a widget or traverse focus.
         raw.events.retain(|e| !filtered_key(e));
+    }
+
+    fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
+        // egui has applied pending focus changes for this viewport. Sample
+        // before a control can activate and move focus, even on a redraw or
+        // when the previous pass skipped scene event delivery.
+        if ui.input(|i| i.events.iter().any(activation_press)) {
+            let id = focus_id(ui.ctx(), "owner");
+            ui.memory_mut(|m| {
+                let focused = m.focused();
+                m.data.get_temp_mut_or_default::<FocusOwner>(id).initial_focus = focused;
+            });
+        }
     }
 }
 
@@ -123,7 +144,7 @@ fn activation_press(event: &egui::Event) -> bool {
 
 // egui synthesises a primary click for every focused click target, even a
 // canvas that only handles double clicks and drags. Require a reported widget
-// click as well. Capture runs before widgets, so it sees no such output.
+// click as well. A primary pointer click makes its source ambiguous.
 // read_response recomputes clicks using focus *now*. A control can hand
 // focus on as it acts, so check both focus IDs against this pass alone.
 fn keyboard_click(ctx: &egui::Context, before: Option<egui::Id>) -> bool {
@@ -156,13 +177,6 @@ pub(crate) fn scene_events(
     typing: bool,
 ) -> Vec<(&'static str, Value)> {
     let owner = focus_owner(ctx);
-    let last = focus_id(ctx, "last");
-    let focused = ctx.memory(|m| m.focused());
-    let before = ctx.data_mut(|d| {
-        let before = d.get_temp::<Option<egui::Id>>(last).flatten();
-        d.insert_temp(last, focused);
-        before
-    });
     let mut events = focus_events(ctx).unwrap_or_else(|| ctx.input(|i| i.events.clone()));
     if owner.app && owner.menu {
         events.retain(|event| !app_key(event));
@@ -171,7 +185,7 @@ pub(crate) fn scene_events(
         && keyboard
         && !typing
         && events.iter().any(activation_press)
-        && keyboard_click(ctx, before)
+        && keyboard_click(ctx, owner.initial_focus)
     {
         events.retain(|event| !activation_press(event));
     }
@@ -193,7 +207,13 @@ pub(crate) fn capture_scene_events(
 ) -> Vec<(&'static str, Value)> {
     let owner = focus_owner(ctx);
     let menu = owner.app && owner.menu;
-    let events = scene_events(ctx, keyboard, text, typing);
+    // Host capture owns the remaining input regardless of earlier widget
+    // output. App focus still needs its reserved keys and menu handling.
+    let events = if owner.app {
+        scene_events(ctx, keyboard, text, typing)
+    } else {
+        ctx.input(|i| owner_events(&i.events, i.modifiers, keyboard, text, typing))
+    };
     ctx.input_mut(|input| {
         input.events.retain(|event| {
             !(!menu && keyboard && matches!(event, egui::Event::Key { .. })
@@ -628,10 +648,12 @@ mod tests {
             ..Default::default()
         };
         let mut clicks = 0;
+        let mut passes = 0;
         ctx.run_ui(input, |ui| {
+            passes += 1;
             let opener = ui.button("Open");
-            let next =
-                ui.allocate_response(egui::vec2(20., 20.), egui::Sense::focusable_noninteractive());
+            let passive = egui::Sense::focusable_noninteractive();
+            let next = ui.allocate_response(egui::vec2(20., 20.), passive);
             if opener.clicked() {
                 clicks += 1;
                 next.request_focus();
@@ -643,6 +665,31 @@ mod tests {
         })
         .drop_without_applying_deltas();
         assert_eq!(clicks, 1);
+        assert_eq!(passes, 2);
+    }
+
+    #[test]
+    fn host_activation_redraw_forgets_focus_even_if_delivery_was_skipped() {
+        let (ctx, _) = button_focused_between_passes();
+        let input = egui::RawInput {
+            events: vec![key_event(egui::Key::Space, true, egui::Modifiers::NONE)],
+            ..Default::default()
+        };
+        let mut redrawn = false;
+        ctx.run_ui(input, |ui| {
+            let button = ui.button("Open");
+            if ui.current_pass_index() == 0 {
+                assert!(button.clicked());
+                button.surrender_focus();
+                ui.request_discard("skip scene delivery");
+                return;
+            }
+            redrawn = true;
+            assert_ne!(focus_owner(ui.ctx()).initial_focus, Some(button.id));
+            assert!(scene_events(ui.ctx(), true, false, false).is_empty());
+        })
+        .drop_without_applying_deltas();
+        assert!(redrawn);
     }
 
     #[test]
