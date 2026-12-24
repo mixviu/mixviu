@@ -38,8 +38,8 @@ struct Item {
     initial_elapsed: f64,
     scene: Value,
     view: SceneView,
-    /// The backing as last painted, before motion, from the top left of the
-    /// item's box. It is all of the item that takes the pointer.
+    /// Last measured backing relative to the layout box, before placement
+    /// and motion. Presentation applies the same transform as paint.
     plate: Option<egui::Rect>,
 }
 
@@ -270,72 +270,99 @@ fn shape_geometry(scene: &Value, origin: egui::Pos2) -> Option<egui::Rect> {
     })
 }
 
-/// Paint a text item and return its backing, if it has one.
+/// Measure the same plate even when the caller hides the backing.
 fn show_text_item(
     ui: &mut egui::Ui,
     view: &mut SceneView,
     bounds: egui::Rect,
     backing: Option<egui::Color32>,
     fill_box: bool,
-) -> Option<egui::Rect> {
+) -> egui::Rect {
     const PADDING: f32 = 12.;
     // Reserve the backing's place in the paint list before laying out the text.
-    let background = backing.map(|fill| (ui.painter().add(egui::Shape::Noop), fill));
+    let index = ui.painter().add(egui::Shape::Noop);
     let content = bounds.shrink(PADDING).intersect(bounds);
     let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content));
     content_ui.set_clip_rect(content);
     let _ = view.show(&mut content_ui);
 
-    background.map(|(index, fill)| {
-        let text_rect = ui.ctx().graphics_mut(|graphics| {
-            let list = graphics.entry(ui.layer_id());
-            let start = index.0 + 1;
-            let ink = list
-                .all_entries()
-                .skip(start)
-                .filter(|paint| {
-                    matches!(&paint.shape, egui::Shape::Text(text) if text.galley.mesh_bounds.is_positive())
-                })
-                .fold(egui::Rect::NOTHING, |rect, paint| {
-                    rect.union(paint.shape.visual_bounding_rect())
-                });
-            // Fit the full glyphs vertically before applying the scene limit.
-            // The empty heading in a caption can put its sole line too low.
-            let mut shift = egui::Vec2::ZERO;
-            if ink.is_positive() && ink.height() <= content.height() {
-                shift.y = (content.bottom() - ink.bottom())
-                    .min(0.)
-                    .max(content.top() - ink.top());
-                if shift.y != 0. {
-                    for i in start..list.next_idx().0 {
-                        list.mutate_shape(egui::layers::ShapeIdx(i), |paint| {
-                            if matches!(paint.shape, egui::Shape::Text(_)) {
-                                paint.shape.translate(shift);
-                            }
-                        });
-                    }
+    let text_rect = ui.ctx().graphics_mut(|graphics| {
+        let list = graphics.entry(ui.layer_id());
+        let start = index.0 + 1;
+        let ink = list
+            .all_entries()
+            .skip(start)
+            .filter(|paint| {
+                matches!(&paint.shape, egui::Shape::Text(text) if text.galley.mesh_bounds.is_positive())
+            })
+            .fold(egui::Rect::NOTHING, |rect, paint| {
+                rect.union(paint.shape.visual_bounding_rect())
+            });
+        // Fit the full glyphs vertically before applying the scene limit.
+        // The empty heading in a caption can put its sole line too low.
+        let mut shift = egui::Vec2::ZERO;
+        if ink.is_positive() && ink.height() <= content.height() {
+            shift.y = (content.bottom() - ink.bottom())
+                .min(0.)
+                .max(content.top() - ink.top());
+            if shift.y != 0. {
+                for i in start..list.next_idx().0 {
+                    list.mutate_shape(egui::layers::ShapeIdx(i), |paint| {
+                        if matches!(paint.shape, egui::Shape::Text(_)) {
+                            paint.shape.translate(shift);
+                        }
+                    });
                 }
             }
-            ink.translate(shift).intersect(content)
-        });
-        // A card given a size covers its whole box; anything else hugs its text.
-        let rect = if text_rect.is_positive() && !fill_box {
-            text_rect.expand(PADDING)
-        } else {
-            bounds
-        };
+        }
+        ink.translate(shift).intersect(content)
+    });
+    // A card given a size covers its whole box; anything else hugs its text.
+    let rect = if text_rect.is_positive() && !fill_box {
+        text_rect.expand(PADDING)
+    } else {
+        bounds
+    };
+    if let Some(fill) = backing {
         ui.painter()
             .set(index, egui::Shape::rect_filled(rect, 8., fill));
-        rect
-    })
+    }
+    rect
 }
 
-/// How an item's motion moves what it paints: about the centre of its box.
-fn moved(rect: egui::Rect, values: &motion::Values) -> egui::emath::TSTransform {
+/// Align the plate to the same edge of the box that geometry anchored.
+/// Scaling about its original centre then translating keeps that centre fixed.
+fn moved(
+    item: &Value,
+    rect: egui::Rect,
+    plate: egui::Rect,
+    values: &motion::Values,
+) -> egui::emath::TSTransform {
+    use egui::Align2;
+    let offset = if plate == rect
+        || (item["anchor"]["window"].is_object() && item["scene"]["kind"] == "title")
+    {
+        egui::Vec2::ZERO
+    } else {
+        let align = match item["anchor"]["edge"].as_str() {
+            Some("top") => Align2::CENTER_TOP,
+            Some("top-right") => Align2::RIGHT_TOP,
+            Some("left") => Align2::LEFT_CENTER,
+            Some("center") => Align2::CENTER_CENTER,
+            Some("right") => Align2::RIGHT_CENTER,
+            Some("bottom-left") => Align2::LEFT_BOTTOM,
+            Some("bottom") => Align2::CENTER_BOTTOM,
+            Some("bottom-right") => Align2::RIGHT_BOTTOM,
+            // Top-left and window offsets both place the plate's origin.
+            _ => Align2::LEFT_TOP,
+        };
+        align.align_size_within_rect(plate.size(), rect).min - plate.min
+    };
     let scaling = values.get(motion::Property::Scale) as f32;
     egui::emath::TSTransform {
         scaling,
-        translation: rect.center().to_vec2() * (1. - scaling)
+        translation: offset
+            + plate.center().to_vec2() * (1. - scaling)
             + egui::vec2(
                 values.get(motion::Property::Tx) as f32,
                 values.get(motion::Property::Ty) as f32,
@@ -459,7 +486,8 @@ impl LayerProgram for Program {
                         .and_then(|entry| entry.plate)
                         .map_or(rect, |plate| plate.translate(rect.min.to_vec2()));
                     // Points to logical pixels, as `osd.list` reports what is painted.
-                    let drawn = moved(rect, &values).mul_rect(plate) * ctx.zoom_factor();
+                    let drawn =
+                        moved(item, rect, plate, &values).mul_rect(plate) * ctx.zoom_factor();
                     regions.push(pointer_region(drawn));
                 }
             }
@@ -653,16 +681,22 @@ impl LayerProgram for Program {
                 let entry = self.items.get_mut(&key).unwrap();
                 let backing = (snapshot["backing"] != "none").then_some(colours.fill);
                 let fill_box = snapshot["scene"]["fill"] == true;
-                plate = show_text_item(&mut child, &mut entry.view, draw_rect, backing, fill_box)
-                    .map(|plate| plate.translate(-rect.min.to_vec2()));
+                plate = Some(show_text_item(
+                    &mut child,
+                    &mut entry.view,
+                    draw_rect,
+                    backing,
+                    fill_box,
+                ));
             }
             let entry = self.items.get_mut(&key).unwrap();
-            if entry.plate != plate {
-                entry.plate = plate;
+            let relative = plate.map(|p| p.translate(-rect.min.to_vec2()));
+            if entry.plate != relative {
+                entry.plate = relative;
                 // The click region was set before this frame was laid out.
                 ui.ctx().request_repaint();
             }
-            let transform = moved(rect, &values);
+            let transform = moved(&snapshot, rect, plate.unwrap_or(rect), &values);
             #[allow(deprecated)]
             ui.ctx().transform_layer_shapes(layer, transform);
             if let Some(items) = &mut self.painted_layout {
@@ -1153,8 +1187,11 @@ mod tests {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1536., 864.))),
                     ..Default::default()
                 };
-                input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point =
-                    Some(info.scale);
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(info.scale);
                 let (reply, mut rx) = tokio::sync::oneshot::channel();
                 let request = crate::native_bus::Request {
                     dispatch: Default::default(),
@@ -1169,7 +1206,11 @@ mod tests {
                     delivery: Default::default(),
                     deferred: Default::default(),
                 };
-                self.program.host.as_mut().unwrap().request(request, &self.ctx);
+                self.program
+                    .host
+                    .as_mut()
+                    .unwrap()
+                    .request(request, &self.ctx);
                 self.ctx
                     .run_ui(input, |ui| self.program.show(ui, &info))
                     .drop_without_applying_deltas();
@@ -1231,7 +1272,10 @@ mod tests {
             let r = Frame::caption("left", 16).drawn();
             near(r.min, pos2(16., 411.2));
             near(r.max, pos2(95.2, 452.8));
-            near(Frame::caption("center", 99).drawn().center(), pos2(768., 432.));
+            near(
+                Frame::caption("center", 99).drawn().center(),
+                pos2(768., 432.),
+            );
         }
 
         #[test]
@@ -1293,14 +1337,25 @@ mod tests {
             let mut frame = Frame::caption("bottom", 72);
             let rest = frame.drawn();
             // Freeze pop at half scale and full opacity, independent of the clock.
-            let mut pop = motion::presets().into_iter().find(|p| p.name == "pop").unwrap();
+            let mut pop = motion::presets()
+                .into_iter()
+                .find(|p| p.name == "pop")
+                .unwrap();
             for track in &mut pop.tracks {
                 for key in &mut track.keyframes {
-                    key.value = if track.property == motion::Property::Scale { 0.5 } else { 1. };
+                    key.value = if track.property == motion::Property::Scale {
+                        0.5
+                    } else {
+                        1.
+                    };
                 }
             }
             frame.program.presets.insert("pop".into(), pop);
-            accepted(&mut frame.program, "osd.update", json!({"id":"test","enter":"pop"}));
+            accepted(
+                &mut frame.program,
+                "osd.update",
+                json!({"id":"test","enter":"pop"}),
+            );
             let half = frame.draw();
             assert_eq!(half["scale"], 0.5);
             near(bounds(&half["drawn_bounds"]).center(), rest.center());
@@ -1308,11 +1363,12 @@ mod tests {
     }
 
     fn paint_text_item(
-        scene: &Value,
+        item: &Value,
         info: &SurfaceInfo,
         bounds: egui::Rect,
         fill: egui::Color32,
     ) -> Vec<egui::epaint::ClippedShape> {
+        let scene = &item["scene"];
         let mut view = SceneView::with_model(
             include_str!("../../../../apps/osd/scene.mix"),
             scene.clone(),
@@ -1336,7 +1392,10 @@ mod tests {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bounds));
             child.set_clip_rect(bounds);
             let fill_box = scene["fill"] == true;
-            show_text_item(&mut child, &mut view, bounds, Some(fill), fill_box);
+            let plate = show_text_item(&mut child, &mut view, bounds, Some(fill), fill_box);
+            let transform = moved(item, bounds, plate, &motion::Values::default());
+            #[allow(deprecated)]
+            ui.ctx().transform_layer_shapes(child.layer_id(), transform);
         });
         let shapes = std::mem::take(&mut output.shapes);
         output.drop_without_applying_deltas();
@@ -1352,13 +1411,12 @@ mod tests {
             scale: 2.5,
         };
         let model = json!({"windows":{"1":{"generation":7,"visible":true,"output":"HEADLESS-1","x":100,"y":200}}});
-        for (item, origin, lines) in [
+        for (item, lines) in [
             (
                 json!({
                     "scene":{"kind":"caption","title":"","text":"Bottom caption","text_size":22,"width":600,"height":80},
                     "anchor":{"output":"HEADLESS-1","edge":"bottom","margin":{"bottom":72}}
                 }),
-                egui::pos2(468., 712.),
                 1,
             ),
             (
@@ -1366,14 +1424,12 @@ mod tests {
                     "scene":{"kind":"card","title":"Card title","title_size":24,"text":"Beside the window","text_size":22,"width":400,"height":160},
                     "anchor":{"window":{"id":1,"generation":7},"offset":{"x":520,"y":24}}
                 }),
-                egui::pos2(620., 224.),
                 2,
             ),
         ] {
             let bounds = geometry(&item, &model, &info).unwrap();
-            assert_eq!(bounds.min, origin);
             let fill = Colours::resolve(&toolkit::Theme::embedded()).fill;
-            let shapes = paint_text_item(&item["scene"], &info, bounds, fill);
+            let shapes = paint_text_item(&item, &info, bounds, fill);
             let mut backing = None;
             let mut text_rect = egui::Rect::NOTHING;
             let mut text_count = 0;
@@ -1400,6 +1456,12 @@ mod tests {
             }
             assert_eq!(text_count, lines, "{}", item["scene"]["kind"]);
             assert_eq!(backing.unwrap(), text_rect.expand(12.));
+            let backing = backing.unwrap();
+            if item["anchor"]["window"].is_object() {
+                assert_eq!(backing.min, egui::pos2(620., 224.));
+            } else {
+                assert_eq!(backing.center_bottom(), egui::pos2(768., 792.));
+            }
         }
     }
 
@@ -1425,7 +1487,7 @@ mod tests {
             assert_eq!(bounds.size(), egui::vec2(352., 212.));
             let mut backing = None;
             let mut text = egui::Rect::NOTHING;
-            for paint in paint_text_item(&item["scene"], &info, bounds, fill) {
+            for paint in paint_text_item(&item, &info, bounds, fill) {
                 match &paint.shape {
                     egui::Shape::Rect(rect) if rect.fill == fill => backing = Some(rect.rect),
                     egui::Shape::Text(shape) if shape.galley.mesh_bounds.is_positive() => {
@@ -1460,7 +1522,7 @@ mod tests {
         };
         let bounds = geometry(&item, &Value::Null, &info).unwrap();
         let fill = Colours::resolve(&toolkit::Theme::embedded()).fill;
-        let shapes = paint_text_item(&item["scene"], &info, bounds, fill);
+        let shapes = paint_text_item(&item, &info, bounds, fill);
         let (backing, backing_clip) = shapes
             .iter()
             .find_map(|paint| match &paint.shape {
@@ -1482,6 +1544,9 @@ mod tests {
         assert!(backing.contains_rect(glyphs));
         assert_eq!(backing, glyphs.expand(12.));
         assert!(backing_clip.contains_rect(backing));
+        assert_eq!(backing.center_bottom(), egui::pos2(768., 792.));
+        let surface = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1536., 864.));
+        assert!(surface.contains_rect(backing));
     }
 
     #[test]
