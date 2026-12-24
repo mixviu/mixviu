@@ -7,7 +7,8 @@
 use super::session_fd::{LaunchFd, fresh_key};
 use ::bus::native_client::session::{Deadline, ExpectedScope, GrantResult, Hello, SessionFailure};
 use ::bus::native_client::{
-    NodedClient, UnixConnectOptions, UnixConnectOutcome, VerifiedConnection,
+    LostRequestLog, LostRequests, NodedClient, UnixConnectOptions, UnixConnectOutcome,
+    VerifiedConnection,
 };
 use ::bus::native_session::*;
 use ed25519_dalek::SigningKey;
@@ -70,6 +71,12 @@ fn clock_ms() -> Option<u64> {
 fn present(activity: &AtomicU64, now: u64) -> bool {
     let last = activity.load(Ordering::Acquire);
     last != 0 && now >= last && now - last < PRESENCE_MS
+}
+
+fn report_lost(counts: Option<LostRequests>) {
+    if let Some(counts) = counts {
+        eprintln!("term native session: requests dropped without a reply: {counts}");
+    }
 }
 
 async fn close_connection(connection: &VerifiedConnection) {
@@ -665,6 +672,7 @@ impl Supervisor {
                         url,
                         key,
                         connection: None,
+                        lost: LostRequestLog::default(),
                         parent: None,
                         own_lease: None,
                         children: HashMap::new(),
@@ -836,6 +844,8 @@ struct Actor {
     url: String,
     key: SigningKey,
     connection: Option<Arc<VerifiedConnection>>,
+    /// Requests the current connection dropped unanswered.
+    lost: LostRequestLog,
     parent: Option<SessionRecord>,
     /// The recipient's own conservative deadline and the context it is bound
     /// to, refreshed by the renew cadence so no protected request ever
@@ -1378,8 +1388,11 @@ impl Actor {
         }
         self.withdraw_ready();
         if let Some(old) = self.connection.take() {
+            report_lost(self.lost.flush(old.lost_requests()));
             close_connection(&old).await;
         }
+        // The counts belong to one connection.
+        self.lost = LostRequestLog::default();
         let connection = tokio::time::timeout(
             RPC_BUDGET,
             NodedClient::connect_unix("", &self.url, &self.options, None),
@@ -1914,6 +1927,9 @@ impl Actor {
                 event = async { self.connection.as_ref().expect("guarded connection").recv_shared().await }, if self.connection.is_some() => {
                     match event {
                         Some(event) => {
+                            if let Some(connection) = &self.connection {
+                                report_lost(self.lost.due(connection.lost_requests(), std::time::Instant::now()));
+                            }
                             // The lane says what this delivery is before the command
                             // does. A Gap is the absence of a delivery — the
                             // dropped envelope may have been a lifecycle notice,
@@ -1961,6 +1977,11 @@ impl Actor {
                         None => { self.connect().await; }
                     }
                 }
+                // Below the receive arm, so a flood of drops never starves it.
+                // It catches a drop that queued nothing to receive.
+                counts = async { self.connection.as_ref().expect("guarded connection").lost_changed(self.lost.seen()).await }, if self.connection.is_some() => {
+                    report_lost(self.lost.due(counts, std::time::Instant::now()));
+                }
             }
         }
         // Nothing queued may be served after the identity loop stops: shutdown
@@ -1989,6 +2010,9 @@ impl Actor {
             eprintln!(
                 "term abandoned child revoke batch; remaining records rely on parent revoke or 15s lease / 30s window expiry"
             );
+        }
+        if let Some(connection) = &self.connection {
+            report_lost(self.lost.flush(connection.lost_requests()));
         }
         if let (Some(connection), Some(parent)) = (&self.connection, &self.parent) {
             if bounded(connection.session_revoke(parent.reference()))
@@ -2229,6 +2253,7 @@ pub(crate) mod tests {
             url: broker.url.clone(),
             key: fresh_key().unwrap(),
             connection: None,
+            lost: LostRequestLog::default(),
             parent: None,
             own_lease: None,
             children: HashMap::new(),

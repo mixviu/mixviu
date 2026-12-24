@@ -14,7 +14,7 @@
 
 use ::bus::native_client::session::{ChallengeResult, ExpectedScope, Hello, SessionFailure};
 use ::bus::native_client::{
-    ConnectError, Delivery, NodedClient, UnixConnectOptions, UnixConnectOutcome, VerifiedConnection,
+    ConnectError, Delivery, LostRequestLog, LostRequests, NodedClient,UnixConnectOptions, UnixConnectOutcome, VerifiedConnection,
 };
 use ::bus::native_session::*;
 use ed25519_dalek::SigningKey;
@@ -289,6 +289,14 @@ fn loud(stage: &str) {
     diagnostic(format_args!(
         "mix native-session FAILED at {stage}; shell remains usable without binding"
     ));
+}
+
+fn report_lost(counts: Option<LostRequests>) {
+    if let Some(counts) = counts {
+        diagnostic(format_args!(
+            "mix native-session: requests dropped without a reply: {counts}"
+        ));
+    }
 }
 
 fn diagnostic(message: std::fmt::Arguments<'_>) {
@@ -614,6 +622,7 @@ async fn own(
             }
         };
         let mut record: Option<SessionRecord> = None;
+        let mut lost = LostRequestLog::default();
         let mut pending = Some(Instant::now());
         let mut next_attempt = Instant::now();
         let mut wake_retry_used = false;
@@ -695,6 +704,7 @@ async fn own(
                 event = connection.recv_shared(), if refusal.is_none() => {
                     let Some(event) = event else { break true };
                     if !connection.client().is_connected() { break true; }
+                    report_lost(lost.due(connection.lost_requests(), std::time::Instant::now()));
                     let command = event.command();
                     if event.delivery() == Delivery::Refuse {
                         // The reader never writes: an overflowed request is
@@ -746,8 +756,14 @@ async fn own(
                         }
                     }
                 }
+                // Below the receive arm, so a flood of drops never starves it.
+                // It catches a drop that queued nothing to receive.
+                counts = connection.lost_changed(lost.seen()) => {
+                    report_lost(lost.due(counts, std::time::Instant::now()));
+                }
             }
         };
+        report_lost(lost.flush(connection.lost_requests()));
         requests.abort_all();
         while requests.join_next().await.is_some() {}
         drop(renewal);
