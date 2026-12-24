@@ -708,7 +708,9 @@ impl GlowWinitRunning<'_> {
             (raw_input, viewport_ui_cb, is_visible, show_ui)
         };
 
-        let raw_input = self.integration.prepare_raw_input(self.app.as_mut(), raw_input);
+        let raw_input = self
+            .integration
+            .prepare_raw_input(self.app.as_mut(), raw_input);
         if !show_ui {
             // Nothing will be shown, so we run no egui pass at all.
             // That way all ui state is left untouched, and is still there

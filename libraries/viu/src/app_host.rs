@@ -1978,7 +1978,8 @@ impl Host {
         // Toolkit steps are injected by an egui plugin inside run_ui, after
         // eframe chooses the pass. Hidden windows also need to cross the
         // geometry barrier before admitting a queued input request.
-        if (!self.held_requests.is_empty() || toolkit::drive::pending(ctx)
+        if (!self.held_requests.is_empty()
+            || toolkit::drive::pending(ctx)
             || (!self.view.current_revision_drawn()
                 && (self.input_reply.is_some() || !self.drive_answers.is_empty())))
             && ctx.input(|i| i.viewport().visible() == Some(false))

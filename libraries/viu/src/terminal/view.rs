@@ -1437,11 +1437,13 @@ mod pointer_order_tests {
         )
         .unwrap();
         let mut input = crate::input::Input::default();
-        input.queue(
-            "clipboard",
-            &json!({"kind":"paste","text":"中","ctrl":true,"shift":true}),
-            &mut view,
-        ).unwrap();
+        input
+            .queue(
+                "clipboard",
+                &json!({"kind":"paste","text":"中","ctrl":true,"shift":true}),
+                &mut view,
+            )
+            .unwrap();
         let mut native = egui::RawInput {
             focused: false,
             events: vec![egui::Event::WindowFocused(false)],
@@ -1450,13 +1452,23 @@ mod pointer_order_tests {
         assert!(!input.inject(&mut native));
         term.frame(native.focused, native.events);
         for _ in 0..2 {
-            let mut raw = egui::RawInput { focused: false, ..Default::default() };
+            let mut raw = egui::RawInput {
+                focused: false,
+                ..Default::default()
+            };
             assert!(input.inject(&mut raw));
             term.frame(raw.focused, raw.events);
         }
-        let pastes: Vec<_> = term.intents.iter().filter(|i| i.action == "clipboard").collect();
+        let pastes: Vec<_> = term
+            .intents
+            .iter()
+            .filter(|i| i.action == "clipboard")
+            .collect();
         assert_eq!(pastes.len(), 1);
-        assert_eq!(pastes[0].value, json!({"kind":"paste","handle":"vt-1","text":"中"}));
+        assert_eq!(
+            pastes[0].value,
+            json!({"kind":"paste","handle":"vt-1","text":"中"})
+        );
     }
 
     #[test]

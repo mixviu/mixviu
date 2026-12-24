@@ -149,7 +149,12 @@ async fn subscribe(client: &SupervisedClient, comp: &str) {
         tokio::time::timeout(limit, client.call(comp, "comp.props.watch", json!({}))),
     );
     if !matches!(props, Ok(Ok(_))) || !matches!(noded, Ok(Ok(_))) || !matches!(watch, Ok(Ok(_))) {
-        logging::info!(?props, ?noded, ?watch, "visibility watch incomplete, polling");
+        logging::info!(
+            ?props,
+            ?noded,
+            ?watch,
+            "visibility watch incomplete, polling"
+        );
     }
 }
 
@@ -285,7 +290,8 @@ mod tests {
         let start = tokio::time::Instant::now();
         let mut first = true;
         follow(&running, &mut incoming, async || {
-            let rows = json!({"a":{"pid":std::process::id(),"wayland_surface_id":9,"visible":!first}});
+            let rows =
+                json!({"a":{"pid":std::process::id(),"wayland_surface_id":9,"visible":!first}});
             owner.publish(snapshot(42, 9, Some(json!(42)), Some(rows)).unwrap());
             assert_eq!(ctx.data(|d| d.get_temp::<bool>(hidden)), Some(first));
             if !first {

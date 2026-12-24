@@ -234,16 +234,16 @@ fn random_damage_matches_full_repaint_pixel_for_pixel() {
                 let x = next() % 12;
                 let y = next() % 4;
                 match next() % 10 {
-            0 => term.resize(12 + next() % 9, 4 + next() % 3, 0, 0),
-            1 => term.advance_test_vt(b"\r\none\r\ntwo\r\nthree\r\nfour"),
-            2 => term.selection_start(x, y, SelectionSide::Left, SelectionType::Simple),
-            3 => term.selection_update(x, y, SelectionSide::Right),
-            4 => term.selection_clear(),
-            5 => term.advance_test_vt(format!("\x1b[{};{}H", y + 1, x + 1).as_bytes()),
-            6 => term.advance_test_vt(b"\x1b[K"),
-            7 => term.scroll_view(ScrollRequest::Lines(i64::from(next() % 5) - 2)),
-            8 => term.scroll_view(ScrollRequest::Bottom),
-            _ => term.advance_test_vt("中e\u{301}abc".as_bytes()),
+                    0 => term.resize(12 + next() % 9, 4 + next() % 3, 0, 0),
+                    1 => term.advance_test_vt(b"\r\none\r\ntwo\r\nthree\r\nfour"),
+                    2 => term.selection_start(x, y, SelectionSide::Left, SelectionType::Simple),
+                    3 => term.selection_update(x, y, SelectionSide::Right),
+                    4 => term.selection_clear(),
+                    5 => term.advance_test_vt(format!("\x1b[{};{}H", y + 1, x + 1).as_bytes()),
+                    6 => term.advance_test_vt(b"\x1b[K"),
+                    7 => term.scroll_view(ScrollRequest::Lines(i64::from(next() % 5) - 2)),
+                    8 => term.scroll_view(ScrollRequest::Bottom),
+                    _ => term.advance_test_vt("中e\u{301}abc".as_bytes()),
                 }
             }
         }

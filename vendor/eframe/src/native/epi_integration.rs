@@ -212,7 +212,10 @@ pub struct EpiIntegration {
 
 impl EpiIntegration {
     #[cfg(all(test, feature = "wgpu_no_default_features"))]
-    #[expect(clippy::used_underscore_items, reason = "eframe's test frame constructor")]
+    #[expect(
+        clippy::used_underscore_items,
+        reason = "eframe's test frame constructor"
+    )]
     pub(super) fn for_test() -> Self {
         Self {
             frame: epi::Frame::_new_kittest(),

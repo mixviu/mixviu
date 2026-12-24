@@ -1667,7 +1667,8 @@ impl Drive {
         }
         // A background drive step has its own logical focus for one pass.
         // Never give a simultaneous unfocused seat event that privilege.
-        if !input.focused && self.input_had_local_events
+        if !input.focused
+            && self.input_had_local_events
             && matches!(running.steps.front(), Some(Step::Input(_)))
         {
             ctx.request_repaint();

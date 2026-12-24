@@ -701,7 +701,10 @@ impl WgpuWinitRunning<'_> {
                 return Ok(EventResult::Wait);
             };
             egui_winit::update_viewport_info(info, &integration.egui_ctx, window, false);
-            let wants_paint = viewport.actions_requested.iter().any(ActionRequested::wants_paint);
+            let wants_paint = viewport
+                .actions_requested
+                .iter()
+                .any(ActionRequested::wants_paint);
 
             {
                 profiling::scope!("set_window");
@@ -728,7 +731,9 @@ impl WgpuWinitRunning<'_> {
                                 raw_input.events.push(egui::Event::Paste(contents));
                             }
                         } else if let Some(image) = egui_winit.clipboard_image() {
-                            raw_input.events.push(egui::Event::PasteImage(Arc::new(image)));
+                            raw_input
+                                .events
+                                .push(egui::Event::PasteImage(Arc::new(image)));
                         }
                     }
                     _ => return true,
@@ -754,7 +759,8 @@ impl WgpuWinitRunning<'_> {
 
         // The app hook can supply Bus input. Run it once, outside the shared
         // borrow, before deciding whether widgets need to process this batch.
-        let (raw_input, show_ui) = prepare_ui_input(integration, app.as_mut(), raw_input, render_ui);
+        let (raw_input, show_ui) =
+            prepare_ui_input(integration, app.as_mut(), raw_input, render_ui);
 
         if !show_ui {
             // Nothing will be shown, so we run no egui pass at all.
@@ -1170,7 +1176,11 @@ impl Viewport {
                 window,
                 &mut self.actions_requested,
             );
-            if self.actions_requested.iter().any(|action| !action.wants_paint()) {
+            if self
+                .actions_requested
+                .iter()
+                .any(|action| !action.wants_paint())
+            {
                 egui_ctx.request_repaint_of(self.ids.this);
             }
         }
@@ -1258,7 +1268,10 @@ fn prepare_ui_input(
     render_ui: bool,
 ) -> (egui::RawInput, bool) {
     let input = integration.prepare_raw_input(app, input);
-    let show_ui = render_ui || !input.events.is_empty() || !input.dropped_files.is_empty() || !input.hovered_files.is_empty();
+    let show_ui = render_ui
+        || !input.events.is_empty()
+        || !input.dropped_files.is_empty()
+        || !input.hovered_files.is_empty();
     (input, show_ui)
 }
 
@@ -1280,11 +1293,17 @@ fn render_pass(
             }
         }
     });
-    let visible = |id| input.viewports.get(&id).is_some_and(|info| info.visible().unwrap_or(true));
+    let visible = |id| {
+        input
+            .viewports
+            .get(&id)
+            .is_some_and(|info| info.visible().unwrap_or(true))
+    };
     // Explicitly unmapped service roots still need to create their children.
     let full = mode == PassMode::Full && visible(input.viewport_id);
     let paint = (full && (input.viewport_id != ViewportId::ROOT || root_visible)) || wants_paint;
-    let render_ui = full || wants_paint
+    let render_ui = full
+        || wants_paint
         || (mode == PassMode::Full && descendant_visible(viewports, input.viewport_id, &visible));
     (paint, render_ui)
 }
@@ -1323,18 +1342,21 @@ fn hidden_viewports_run_logic_until_native_or_hook_input_arrives() {
     let root = ViewportId::ROOT;
     let child = ViewportId::from_hash_of("child");
     let mut viewports = Viewports::default();
-    viewports.insert(child, Viewport {
-        ids: ViewportIdPair::from_self_and_parent(child, root),
-        class: ViewportClass::Immediate,
-        builder: Default::default(),
-        deferred_commands: vec![],
-        info: Default::default(),
-        actions_requested: vec![],
-        viewport_ui_cb: None,
-        window: None,
-        egui_winit: None,
-        pending_delta: Default::default(),
-    });
+    viewports.insert(
+        child,
+        Viewport {
+            ids: ViewportIdPair::from_self_and_parent(child, root),
+            class: ViewportClass::Immediate,
+            builder: Default::default(),
+            deferred_commands: vec![],
+            info: Default::default(),
+            actions_requested: vec![],
+            viewport_ui_cb: None,
+            window: None,
+            egui_winit: None,
+            pending_delta: Default::default(),
+        },
+    );
     let ctx = integration.egui_ctx.clone();
     let hide = |id| ctx.data_mut(|data| data.insert_temp(compositor_hidden::key(id), true));
     let pass = |mode, capture| {
@@ -1370,7 +1392,9 @@ fn hidden_viewports_run_logic_until_native_or_hook_input_arrives() {
         }
         let (input, show_ui) = prepare_ui_input(&mut integration, &mut app, input, render);
         assert!(show_ui);
-        integration.update(&mut app, None, input).drop_without_applying_deltas();
+        integration
+            .update(&mut app, None, input)
+            .drop_without_applying_deltas();
     }
     assert_eq!(app.received, [key, paste]);
 }

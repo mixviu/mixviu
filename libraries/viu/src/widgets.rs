@@ -2812,13 +2812,15 @@ fn gold_bar_minimum_matches_a_full_model_with_only_standard_actions() {
         "bar":[{"id":"custom"},{"id":"help.keys","label":"Keys"},{"id":"view.mode.dark","enabled":false}],
         "other":"unrelated text"
     }});
-    egui::Context::default().run_ui(Default::default(), |ui| {
-        let minimum = bar.minimum_width(ui, &model).unwrap();
-        assert!(minimum > 0.0 && minimum < bar.intrinsic_width(ui, &model).unwrap());
-        let mut previous = model.clone();
-        previous["values"]["bar"].as_array_mut().unwrap().remove(0);
-        assert_eq!(minimum, bar.intrinsic_width(ui, &previous).unwrap());
-    }).drop_without_applying_deltas();
+    egui::Context::default()
+        .run_ui(Default::default(), |ui| {
+            let minimum = bar.minimum_width(ui, &model).unwrap();
+            assert!(minimum > 0.0 && minimum < bar.intrinsic_width(ui, &model).unwrap());
+            let mut previous = model.clone();
+            previous["values"]["bar"].as_array_mut().unwrap().remove(0);
+            assert_eq!(minimum, bar.intrinsic_width(ui, &previous).unwrap());
+        })
+        .drop_without_applying_deltas();
 }
 
 #[cfg(test)]
