@@ -179,7 +179,7 @@ check(deep_eq($models.calendar($nine_pm, 0, false, "someday"), $models.calendar(
 $tmp_power = trim(run_argv_must(["mktemp", "-d", "/tmp/topbar-power.XXXXXXXX"]))
 try
   $source = read_file($root .. "/share/scenes/topbar/behaviour.mix")
-  $identity = "fn identity()" .. before(after($source, "fn identity()"), "-- Misses are cached")
+  $identity = "fn identity()" .. before(after($source, "fn identity()"), "fn apps_icon(")
   $handler = "fn power($key)" .. before(after($source, "fn power($key)"), "on apps\n")
   $guard = before(after($handler, "fn power($key)\n"), "  $now = monotonic()")
   check(contains($guard, "identity_unconfigured"), "guard fixture matches")
