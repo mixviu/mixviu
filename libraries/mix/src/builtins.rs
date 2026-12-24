@@ -404,7 +404,7 @@ builtin_table! {
     ("mix_version", CapabilityClass::Pure,    "type",    "The language runtime version as structured data: {major, minor, patch, string} — so a version gate never parses --version text (v0.78.0)", contract!(() -> map("mix_version"))),
     ("which", CapabilityClass::Env,           "system",  "Locate an EXECUTABLE in PATH: a PATH entry is returned only if it is a regular file the kernel says this process may execute (faccessat2 X_OK, so POSIX ACLs count), never merely a file that exists, and never a directory. cmd must be a string and is not coerced. Returns nil when nothing on PATH is runnable under that name (executability enforced since v0.52.0)", contract!((cmd: string) -> any_of(string, nil); failure[raises])),
     ("date_format", CapabilityClass::Pure,     "system",  "Format Unix timestamp with strftime pattern: date_format(ts[, fmt][, {utc}]). Local time by default; {utc: true} formats in UTC (%z prints +0000), the form for ISO 8601 `Z` stamps. fmt nil selects the default \"%Y-%m-%d %H:%M:%S\"", contract!((ts: number, fmt?: any_of(string, nil), opts?: any_of(map("date_format_options", {utc: bool}), nil)) -> string; failure[raises])),
-    ("date_parse", CapabilityClass::Pure,      "system",  "Parse date string with strftime pattern into Unix timestamp", contract!((s: string) -> number; failure[raises])),
+    ("date_parse", CapabilityClass::Pure,      "system",  "Parse an RFC 3339 / ISO 8601 date or date-time into a Unix timestamp. Without an offset it is read as UTC", contract!((s: string) -> number; failure[raises])),
     ("now_iso", CapabilityClass::Pure,         "system",  "Current time as ISO 8601 string", contract!(() -> string)),
     ("duration_format", CapabilityClass::Pure, "system",  "Format seconds as human-readable duration (e.g. \"2h 15m\")", contract!((secs: number) -> string; failure[raises])),
     ("relative_time", CapabilityClass::Pure,   "system",  "Format timestamp as relative string (e.g. \"3 hours ago\")", contract!((ts: number) -> string; failure[raises])),
@@ -17893,12 +17893,32 @@ fn builtin_date_format(args: Vec<Value>) -> MixResult<Option<Value>> {
     Ok(Some(Value::String(text)))
 }
 
+/// Rewrite the offset `%z` prints (`+1000`, after a space or not) as RFC 3339
+/// spells it (`+10:00`).
+#[cfg(feature = "datetime")]
+fn rfc3339_offset(s: &str) -> Option<String> {
+    let at = s.len().checked_sub(5)?;
+    let [b'+' | b'-', digits @ ..] = &s.as_bytes()[at..] else {
+        return None;
+    };
+    if !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let clock = s[..at].strip_suffix(' ').unwrap_or(&s[..at]);
+    Some(format!("{clock}{}:{}", &s[at..at + 3], &s[at + 3..]))
+}
+
 #[cfg(feature = "datetime")]
 fn builtin_date_parse(args: Vec<Value>) -> MixResult<Option<Value>> {
     expect_args("date_parse", &args, 1)?;
     let s = args[0].to_mix_string();
     // Try ISO 8601 first, then common formats
     if let Ok(dt) = datetime::DateTime::parse_from_rfc3339(&s) {
+        return Ok(Some(Value::Number(dt.timestamp() as f64)));
+    }
+    if let Some(s) = rfc3339_offset(&s)
+        && let Ok(dt) = datetime::DateTime::parse_from_rfc3339(&s)
+    {
         return Ok(Some(Value::Number(dt.timestamp() as f64)));
     }
     if let Ok(dt) = datetime::NaiveDateTime::parse_from_str(&s, "%Y-%m-%d %H:%M:%S") {
@@ -41705,6 +41725,50 @@ mod loud_numeric_argument_tests {
                 call_builtin("date_parse", vec![Value::String(text.into())]).is_err(),
                 "input {text}"
             );
+        }
+    }
+
+    #[cfg(feature = "datetime")]
+    #[test]
+    fn date_parse_reads_the_offset_date_format_prints() {
+        let parse = |text: &str| call_builtin("date_parse", vec![Value::String(text.into())]);
+        for (text, expected) in [
+            ("1970-01-01T10:00:00+1000", 0.0),
+            ("1970-01-01 10:00:00 +1000", 0.0),
+            ("1969-12-31T18:30:00-0530", 0.0),
+            ("2023-11-15T08:13:20.5+1000", 1700000000.0),
+        ] {
+            assert_eq!(
+                parse(text).unwrap().unwrap(),
+                Value::Number(expected),
+                "input {text}"
+            );
+        }
+        for pattern in ["%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%d %H:%M:%S %z"] {
+            let text = call_builtin(
+                "date_format",
+                vec![Value::Number(1700000000.0), Value::String(pattern.into())],
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                parse(&text.to_mix_string()).unwrap().unwrap(),
+                Value::Number(1700000000.0),
+                "{pattern}: {text:?}"
+            );
+        }
+        for text in [
+            "+1000",
+            "2023-11-15+1000",
+            "2023-11-15T08:13+1000",
+            "2023-11-15T08:13:20+9900",
+            "2023-11-15T08:13:20+1060",
+            "2023-11-15 08:13:20 +10:00",
+            "2023-11-15T08:13:20+100",
+            "2023-11-15T08:13:20  +1000",
+            "2023-11-15T08:13:20\u{ff0b}1000",
+        ] {
+            assert!(parse(text).is_err(), "input {text}");
         }
     }
 
