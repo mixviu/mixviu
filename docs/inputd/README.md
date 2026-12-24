@@ -157,6 +157,6 @@ body. A row with `"passthrough": true` re-emits its stroke instead.
 Bindings are written through to the keymap file. The broker verifies a local
 Unix caller or supplies the remote caller's node and resolved account.
 The remote policy treats keymap and device reads as intents, like mutations.
-Key and pointer injection (`input.key`, `input.pointer.*`) requires a local
-Unix caller. For a remote request, the refusal names the compositor's matching
-command (`comp.input.key`, `comp.input.pointer.*`).
+A local Unix caller is required to change bindings or mode, reload the
+keymap, or inject keys or pointer input. Remote callers can drive input
+through the compositor's `comp.input.key` and `comp.input.pointer.*` commands.

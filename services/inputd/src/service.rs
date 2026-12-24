@@ -3,9 +3,9 @@
 //! The `input.*` Bus command surface, dispatched over the shared [`Resolver`].
 //!
 //! This module needs no keyboard at all: an agent can query and rebind the
-//! keymap whether or not the evdev reader is running. Keymap commands and
-//! device discovery require a verified local principal or a resolved remote
-//! account. Key and pointer injection requires a verified local principal.
+//! keymap whether or not the evdev reader is running. Keymap and device reads
+//! require a verified local principal or a resolved remote account. Changing
+//! bindings or mode, reloading, and injecting input require a local principal.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -159,14 +159,34 @@ pub fn dispatch(
     {
         return injection_refusal(name);
     }
+    // Fired bindings run as inputd's local principal.
+    if matches!(
+        name,
+        commands::BIND | commands::UNBIND | commands::MODE | commands::RELOAD
+    ) && !local
+    {
+        return (
+            10,
+            json!({
+                "error": "input binding changes require a verified local Bus caller",
+                "hint": "Change bindings on the desk itself through the local Unix Bus socket. To drive input remotely, use comp.input.*."
+            })
+            .to_string(),
+        );
+    }
     match caller {
         Caller::Local(_) => {}
         Caller::Remote(remote) if remote.account.name_resolved => {
             tracing::debug!(command = name, node = %remote.node, account = %remote.account.name, "remote input request");
         }
         _ => {
-            return error(
-                "input commands require a verified local caller or a resolved remote account",
+            return (
+                10,
+                json!({
+                    "error": "input commands require a verified local caller or a resolved remote account",
+                    "hint": "Use the local Unix Bus socket. For mesh calls, the destination needs noded.remote_policy=enforce and an allow for this command."
+                })
+                .to_string(),
             );
         }
     }
@@ -908,80 +928,70 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_mesh_caller_reaches_every_keymap_mutation() {
-        let (_dir, path) = keymap_dir("mesh", r#"{"version":1,"physical":[]}"#);
-        let store = Store::new(Some(path.clone()), None, None);
-        let resolver = resolver();
+    fn assert_binding_command_is_local(
+        resolver: &Shared,
+        store: &Store,
+        name: &str,
+        body: Value,
+    ) -> Value {
         let before = resolver.lock().unwrap().generation();
-        let mesh = Some("mesh");
-        // bind: reaches the live keymap, bumps the generation, persists.
-        let (rc, reply) = run_as(&resolver, &store, mesh, commands::BIND, bind_row());
-        assert_eq!(rc, 0, "{reply}");
-        let bound = reply["generation"].as_u64().unwrap();
-        assert!(bound > before, "{reply}");
-        assert_eq!(resolver.lock().unwrap().generation(), bound);
-        assert!(
-            resolver
-                .lock()
-                .unwrap()
-                .physical_rows()
-                .iter()
-                .any(|r| r.action.as_str() == "user.f05")
+        for origin in [Some("mesh"), Some("unresolved"), None] {
+            let (rc, reply) = run_as(resolver, store, origin, name, body.clone());
+            assert_eq!(rc, 10, "{name} {origin:?}: {reply}");
+            assert_eq!(
+                reply["error"],
+                "input binding changes require a verified local Bus caller"
+            );
+            let hint = reply["hint"].as_str().unwrap();
+            assert!(hint.contains("on the desk itself"));
+            assert!(hint.contains("local Unix Bus socket"));
+            assert!(hint.contains("comp.input.*"));
+            assert_eq!(resolver.lock().unwrap().generation(), before);
+        }
+        let (rc, reply) = run(resolver, store, name, body);
+        assert_eq!(rc, 0, "{name}: {reply}");
+        assert!(reply["generation"].as_u64().unwrap() > before, "{reply}");
+        reply
+    }
+
+    #[test]
+    fn binding_commands_bind_is_local() {
+        let reply = assert_binding_command_is_local(
+            &resolver(),
+            &Store::default(),
+            commands::BIND,
+            bind_row(),
         );
-        let written = keymap_file::load(&path).unwrap();
-        assert!(written.rows.iter().any(|r| r.action.as_str() == "user.f05"));
-        // unbind, mode and reload too.
-        let (rc, reply) = run_as(
-            &resolver,
-            &store,
-            mesh,
-            commands::UNBIND,
-            json!({"code":63}),
-        );
-        assert_eq!(rc, 0, "{reply}");
-        assert!(reply["generation"].as_u64().unwrap() > bound, "{reply}");
-        assert!(
-            reply.get("removed").is_none(),
-            "a live row was removed: {reply}"
-        );
-        let (rc, reply) = run_as(
-            &resolver,
-            &store,
-            mesh,
-            commands::MODE,
-            json!({"mode":"transparent"}),
-        );
-        assert_eq!(rc, 0, "{reply}");
-        assert_eq!(reply["mode"], "transparent");
-        let (rc, reply) = run_as(&resolver, &store, mesh, commands::RELOAD, json!({}));
-        assert_eq!(rc, 0, "{reply}");
         assert_eq!(reply["ok"], true);
     }
 
     #[test]
-    fn a_mesh_bind_is_still_held_to_admission() {
-        // Opening the gate removes "who may", not "is this well-formed": an
-        // invalid row from a mesh caller is refused exactly as from a local one
-        // and leaves the generation where it was.
+    fn binding_commands_unbind_is_local() {
         let resolver = resolver();
-        let before = resolver.lock().unwrap().generation();
-        let bad = json!({"layer":"physical","stroke":{"code":63},"action":"x","service":"Desktop"});
-        for origin in [Some("mesh"), Some("local")] {
-            let (rc, reply) = run_as(
-                &resolver,
-                &Store::default(),
-                origin,
-                commands::BIND,
-                bad.clone(),
-            );
-            assert_eq!(rc, 10, "{origin:?}: {reply}");
-            assert!(
-                reply["error"].as_str().unwrap().contains("rebind refused"),
-                "{reply}"
-            );
-        }
-        assert_eq!(resolver.lock().unwrap().generation(), before);
+        let store = Store::default();
+        assert_eq!(run(&resolver, &store, commands::BIND, bind_row()).0, 0);
+        let reply =
+            assert_binding_command_is_local(&resolver, &store, commands::UNBIND, json!({"code":63}));
+        assert_eq!(reply["ok"], true);
+    }
+
+    #[test]
+    fn binding_commands_mode_is_local() {
+        let reply = assert_binding_command_is_local(
+            &resolver(),
+            &Store::default(),
+            commands::MODE,
+            json!({"mode":"transparent"}),
+        );
+        assert_eq!(reply["mode"], "transparent");
+    }
+
+    #[test]
+    fn binding_commands_reload_is_local() {
+        let (_dir, path) = keymap_dir("local-only", r#"{"version":1,"physical":[]}"#);
+        let store = Store::new(Some(path), None, None);
+        let reply = assert_binding_command_is_local(&resolver(), &store, commands::RELOAD, json!({}));
+        assert_eq!(reply["ok"], true);
     }
 
     #[test]
@@ -989,8 +999,8 @@ mod tests {
         let store = Store::default();
         let resolver = resolver();
         for origin in [None, Some("unresolved")] {
-            for name in [commands::BIND, commands::QUERY, commands::DEVICES] {
-                let (rc, reply) = run_as(&resolver, &store, origin, name, bind_row());
+            for name in [commands::QUERY, commands::DEVICES] {
+                let (rc, reply) = run_as(&resolver, &store, origin, name, json!({}));
                 assert_eq!(rc, 10, "{origin:?}: {reply}");
                 assert!(
                     reply["error"]
@@ -999,6 +1009,10 @@ mod tests {
                         .contains("resolved remote account"),
                     "{reply}"
                 );
+                let hint = reply["hint"].as_str().unwrap();
+                assert!(hint.contains("local Unix Bus socket"));
+                assert!(hint.contains("noded.remote_policy=enforce"));
+                assert!(hint.contains("an allow"));
             }
         }
         assert_eq!(resolver.lock().unwrap().generation(), 0);

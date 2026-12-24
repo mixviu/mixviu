@@ -8,6 +8,8 @@ use edit::error::{ErrorCode, reason};
 use edit::origin::{Origin, OriginKind, Via};
 use edit::wire::Refusal;
 
+use crate::refusal::RefusalExt;
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum CallerKey {
     Local(String),
@@ -72,6 +74,10 @@ impl Identity {
                 ErrorCode::InvalidArgument,
                 Some(reason::UNSTAMPED),
                 "this edit command requires a verified local caller or a resolved remote account",
+            )
+            .with(
+                "hint",
+                "Use the local Unix Bus socket. For mesh calls, the destination needs noded.remote_policy=enforce and an allow for this command.",
             ));
         }
         Ok(())

@@ -636,7 +636,12 @@ async fn every_protected_command_refuses_an_unverified_caller() {
         assert_eq!(body["error_code"], "INVALID_ARGUMENT", "{name}: {body}");
         assert_eq!(body["reason"], "unstamped", "{name}: {body}");
         let error: edit::wire::Refusal = serde_json::from_value(body).unwrap();
-        assert!(error.context.is_empty() && error.rev.is_none(), "{name}");
+        assert_eq!(error.context.len(), 1, "{name}: {:?}", error.context);
+        assert!(error.buffer.is_none() && error.rev.is_none(), "{name}");
+        let hint = error.context["hint"].as_str().unwrap();
+        assert!(hint.contains("local Unix Bus socket"), "{name}: {hint}");
+        assert!(hint.contains("noded.remote_policy=enforce"), "{name}: {hint}");
+        assert!(hint.contains("an allow"), "{name}: {hint}");
     }
 }
 
