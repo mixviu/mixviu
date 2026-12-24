@@ -447,7 +447,8 @@ impl Pane<'_, '_> {
                 egui::Event::PointerButton { pressed: true, .. }
                 | egui::Event::Text(_)
                 | egui::Event::Paste(_)
-                | egui::Event::Ime(_) => Some(false),
+                | egui::Event::Ime(_)
+                | egui::Event::WindowFocused(_) => Some(false),
                 _ => None,
             })
         });
