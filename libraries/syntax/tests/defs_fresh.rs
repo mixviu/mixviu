@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `src/defs.rs` is generated and committed: regenerate it in memory and
 //! require the committed bytes to match exactly.
 
@@ -8,7 +8,7 @@ use std::path::Path;
 #[test]
 fn committed_defs_match_the_definitions() {
     let fresh = syntax::compiler::generate_defs().expect("the vendored definitions compile");
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(syntax::compiler::DEFS_PATH);
+    let path = syntax::compiler::crate_dir().join(syntax::compiler::DEFS_PATH);
     let committed = std::fs::read_to_string(&path).expect("src/defs.rs is readable");
     assert!(
         fresh == committed,

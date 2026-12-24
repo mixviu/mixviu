@@ -19,9 +19,9 @@ These options also work with `idle_timeout` and `http_stream`.
 HTTP transport failures add `os_errno` when the underlying OS error supplies
 one. `failed_url` names the current attempted hop on every explicit-path failure
 and is absent on success or when `max_redirects` is omitted.
-Existing `error` text is retained. `http_get_file` and `http_put_file` keep
-redirects disabled and do not accept `max_redirects`; they add `os_errno`
-where available.
+Existing `error` text is retained. `http_get_file` accepts `max_redirects` but
+returns redirects when it is omitted; `http_put_file` keeps redirects disabled
+and does not accept it. Both add `os_errno` where available.
 
 Explicit traversal rejects redirect schemes other than HTTP/HTTPS with
 `HTTP_PROTOCOL`. Failure maps set `final_url` to the current hop, include
@@ -79,7 +79,16 @@ names are refused. All three watch builtins require `FsRead` capability.
 
 `fs_unwatch(handle) -> nil` removes the watch and pending changes. An already
 dispatched handler may still finish; a waiting `fs_wait` wakes with cancellation.
-`fs_wait(handle) -> batch` suspends outside serve mode, without polling. Dropping
+`fs_wait(handle[, {timeout: seconds}]) -> batch` suspends outside serve mode, without polling.
+When supplied, the options map must contain exactly `timeout`, a positive finite
+number of seconds; empty maps and extra keys raise `FS_WATCH_ARGUMENT`. Omitting
+the options argument or passing explicit `nil` waits indefinitely. A finite
+timeout beyond the clock’s range is clamped to its maximum representable deadline.
+Every returned batch has `timed_out`: false for a delivered filesystem batch,
+true on timeout. Only the timeout case returns the empty batch
+`{watch: handle, changes: [], overflow: false, timed_out: true}`. Timeout does not
+raise or remove the watch; callers can report their own failure or wait again.
+Dropping
 the waiting evaluation does not consume an event. In `--serve`, use `on fs.changed`:
 `fs_wait` is refused so there cannot be competing consumers. Expression mode
 also denies `fs_wait`. In a plain script, a top-level `sleep()` dispatches native
@@ -337,7 +346,7 @@ for "replace this file safely". Every reader and every crash sees either the
 ```mix
 write_atomic("/etc/myapp/config.json", json_encode($cfg, true))
 write_atomic("/srv/state.db", $bytes, {durability: "full"})
-write_atomic("/home/u/.ssh/authorized_keys", $keys, {mode: 0o600})
+write_atomic("/home/user/.ssh/authorized_keys", $keys, {mode: 0o600})
 ```
 
 1. It claims a hidden temp name beside the target, `.NAME.mixtmp-…`, with

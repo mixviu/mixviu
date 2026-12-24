@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Shared broker discovery for native ABP clients. Explicit socket, node
 //! config and environment runtime precede TCP ping discovery. A run root from
@@ -126,27 +126,64 @@ fn resolve_account_from(
     account_selection(None, settings.account.as_deref()).lookup()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExplicitAccountSource {
+    Environment,
+    NodeFile,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AccountSource {
+    Explicit(ExplicitAccountSource),
+    Implicit,
+}
+
+impl AccountSource {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Explicit(ExplicitAccountSource::Environment) => "MIX_BROKER_ACCOUNT",
+            Self::Explicit(ExplicitAccountSource::NodeFile) => "node.conf noded.account",
+            Self::Implicit => "default",
+        }
+    }
+}
+
+/// Selection failed because no operator-named broker account was supplied.
+#[derive(Debug)]
+pub struct BrokerAccountUnconfigured;
+
+impl std::fmt::Display for BrokerAccountUnconfigured {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("broker_account_unconfigured")
+    }
+}
+
+impl std::error::Error for BrokerAccountUnconfigured {}
+
 struct AccountSelection<'a> {
     name: &'a str,
-    source: &'static str,
+    source: AccountSource,
 }
 
 fn account_selection<'a>(
     environment: Option<&'a str>,
     configured: Option<&'a str>,
 ) -> AccountSelection<'a> {
-    match (environment, configured) {
+    match (
+        environment.filter(|name| !name.trim().is_empty()),
+        configured.filter(|name| !name.trim().is_empty()),
+    ) {
         (Some(name), _) => AccountSelection {
             name,
-            source: "MIX_BROKER_ACCOUNT",
+            source: AccountSource::Explicit(ExplicitAccountSource::Environment),
         },
         (_, Some(name)) => AccountSelection {
             name,
-            source: "node.conf noded.account",
+            source: AccountSource::Explicit(ExplicitAccountSource::NodeFile),
         },
         _ => AccountSelection {
             name: "noded",
-            source: "default",
+            source: AccountSource::Implicit,
         },
     }
 }
@@ -156,7 +193,8 @@ impl AccountSelection<'_> {
         self.lookup_inner().with_context(|| {
             format!(
                 "broker account {:?} from {} is unavailable",
-                self.name, self.source
+                self.name,
+                self.source.label()
             )
         })
     }
@@ -201,7 +239,7 @@ pub struct BrokerConfiguration {
     options: UnixConnectOptions,
     pub url: String,
     account: String,
-    account_source: &'static str,
+    account_source: AccountSource,
     account_error: Option<anyhow::Error>,
 }
 
@@ -228,6 +266,15 @@ impl BrokerConfiguration {
         }
         self.options.broker_account = self.account_selection().lookup()?;
         Ok(self.options)
+    }
+
+    /// Resolve an explicitly named broker account, never the system default.
+    /// Use when trusting another uid requires an operator's account selection.
+    pub fn into_explicit_account_options(self) -> anyhow::Result<UnixConnectOptions> {
+        if !matches!(self.account_source, AccountSource::Explicit(_)) {
+            return Err(BrokerAccountUnconfigured.into());
+        }
+        self.into_options()
     }
 }
 
@@ -336,6 +383,7 @@ fn environment_account(account: Option<&std::ffi::OsStr>) -> anyhow::Result<Opti
             })
         })
         .transpose()
+        .map(|account| account.filter(|name| !name.trim().is_empty()))
 }
 
 /// Decode only the field being relied on, so an overridden field cannot veto it.
@@ -536,6 +584,74 @@ pub async fn connect_default_with_provenance(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn desk_server_session_lookup() {
+        // Separate processes exercise the real capture paths without racing
+        // other tests over process-global environment variables.
+        if let Ok(kind) = std::env::var("DESK_LOOKUP_CASE") {
+            let run = PathBuf::from(std::env::var_os("MIX_RUN").unwrap());
+            let expected = if kind == "desk-server" {
+                run.parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .join("noded/bus.sock")
+            } else {
+                run.join("noded/bus.sock")
+            };
+            let configuration = BrokerEnvironment::capture().configuration().unwrap();
+            assert_eq!(configuration.endpoint_candidates().unwrap()[0], expected);
+            assert_eq!(
+                configuration.account,
+                if kind == "desk-server" {
+                    "noded"
+                } else {
+                    "desktop"
+                }
+            );
+            assert_eq!(
+                crate::client::noded_url(),
+                format!("unix://{}", expected.display())
+            );
+            assert_eq!(config::path(config::Dir::Run), run);
+            return;
+        }
+        let dir = TestDir::new();
+        let run = dir.0.join("run/session/3");
+        for kind in ["desk", "desk-server"] {
+            let path = dir.0.join("client.conf.mix");
+            let source = if kind == "desk-server" {
+                format!(
+                    "node: 'example'\nnoded: {{ unix_socket: '{}', account: 'noded' }}",
+                    dir.0.join("run/noded/bus.sock").display()
+                )
+            } else {
+                "node: 'example'\nnoded: { account: 'desktop' }".to_owned()
+            };
+            std::fs::write(&path, source).unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "client_helpers::tests::desk_server_session_lookup",
+                    "--nocapture",
+                ])
+                .env_clear()
+                .env("DESK_LOOKUP_CASE", kind)
+                .env("MIX_NODE_CONFIG", &path)
+                .env("MIX_RUN", &run)
+                .env("MIX_ETC", dir.0.join("session-etc"))
+                .env("MIX_VAR", dir.0.join("session-var"))
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{kind}: {} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
@@ -980,15 +1096,17 @@ pub(crate) mod tests {
                 Some("env-user"),
                 Some("config-user"),
                 "env-user",
-                "MIX_BROKER_ACCOUNT",
+                AccountSource::Explicit(ExplicitAccountSource::Environment),
             ),
             (
                 None,
                 Some("config-user"),
                 "config-user",
-                "node.conf noded.account",
+                AccountSource::Explicit(ExplicitAccountSource::NodeFile),
             ),
-            (None, None, "noded", "default"),
+            (None, None, "noded", AccountSource::Implicit),
+            (Some(""), None, "noded", AccountSource::Implicit),
+            (None, Some(""), "noded", AccountSource::Implicit),
         ] {
             let selected = account_selection(environment, configured);
             assert_eq!(selected.name, name);
@@ -1000,7 +1118,7 @@ pub(crate) mod tests {
             .lookup()
             .unwrap_err();
             assert!(error.to_string().contains("invalid\\0account"));
-            assert!(error.to_string().contains(source));
+            assert!(error.to_string().contains(source.label()));
             let error = AccountSelection {
                 name: "mix-no-such-account",
                 source,
@@ -1008,7 +1126,72 @@ pub(crate) mod tests {
             .lookup()
             .unwrap_err();
             assert!(error.to_string().contains("mix-no-such-account"));
-            assert!(error.to_string().contains(source));
+            assert!(error.to_string().contains(source.label()));
+        }
+    }
+
+    #[test]
+    fn explicit_account_options_refuse_the_default_before_lookup() {
+        let configuration = BrokerConfiguration {
+            options: UnixConnectOptions::new(BrokerAccount { uid: 0, gid: 0 }),
+            url: "unix:///run/example/bus.sock".into(),
+            account: "noded".into(),
+            account_source: AccountSource::Implicit,
+            account_error: None,
+        };
+        assert_eq!(
+            configuration
+                .into_explicit_account_options()
+                .unwrap_err()
+                .to_string(),
+            "broker_account_unconfigured"
+        );
+    }
+
+    #[test]
+    fn node_files_without_valid_accounts_are_implicit() {
+        assert_eq!(
+            environment_account(Some(std::ffi::OsStr::new(""))).unwrap(),
+            None
+        );
+        for contents in [
+            "{}",
+            "noded: {}",
+            "noded: { unix_socket: '/tmp/example.sock' }",
+            "noded: { account: '' }",
+        ] {
+            let dir = TestDir::new();
+            let path = dir.0.join("node.conf.mix");
+            std::fs::write(&path, contents).unwrap();
+            let directories = config::Environment {
+                run: Some(dir.0.join("run")),
+                prefix: Some(dir.0.clone()),
+                ..Default::default()
+            };
+            let configuration = BrokerEnvironment {
+                search: config::node::NodeConfigSearch::from_environment(
+                    Some(path),
+                    directories.clone(),
+                ),
+                directories,
+                endpoint: None,
+                account: None,
+                url: None,
+            }
+            .configuration()
+            .unwrap();
+            assert_eq!(
+                configuration.account_source,
+                AccountSource::Implicit,
+                "{contents}"
+            );
+            assert!(
+                configuration
+                    .into_explicit_account_options()
+                    .unwrap_err()
+                    .is::<BrokerAccountUnconfigured>(),
+                "{contents}"
+            );
         }
     }
 
@@ -1042,6 +1225,9 @@ pub(crate) mod tests {
             dir.0.join("run/noded/bus.sock")
         );
         assert_eq!(configuration.account, "config-user");
-        assert_eq!(configuration.account_source, "node.conf noded.account");
+        assert_eq!(
+            configuration.account_source,
+            AccountSource::Explicit(ExplicitAccountSource::NodeFile)
+        );
     }
 }

@@ -1,0 +1,61 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- CBC measurement only: resolve two transactions against an empty, temporary
+-- local database and the worker's existing Arch sync databases. --print
+-- downloads/installs no packages and never changes the worker's package DB.
+-- Apply its saved JSON output from the repository root with --apply FILE.
+-- The standalone script carries the dated estimate for offline dry runs.
+if len(args()) != 0 then
+  if len(args()) != 2 or args()[0] != "--apply" then raise("USAGE","Run mix tools/try_download_size.mix on CBC or mix tools/try_download_size.mix --apply MEASUREMENT.json") end
+  $sample = json_parse(read_file(args()[1]))
+  $bytes = $sample.added_bytes
+  if type($bytes) != "number" or $bytes < 0 or $bytes != floor($bytes) or not re_match($sample.measured ?? "",'^[0-9]{4}-[0-9]{2}-[0-9]{2}$') then
+    raise("SIZE","Invalid browser download measurement")
+  end
+  $mib = to_string(round($bytes / 104857.6) / 10)
+  $display = "  Firefox system libraries (gtk3, alsa-lib): " .. to_string($bytes) .. " bytes (" .. $mib .. " MiB) extra download, measured " .. $sample.measured .. "; current packages may differ"
+  $script = "share/quickstart/try-mixviu.mix"
+  $source = read_file($script)
+  $line = '(?m)^  print\("  Firefox system libraries .* extra download, measured .*"\)$'
+  if len(re_find($source,$line)) != 1 then raise("SIZE","Expected one browser estimate in " .. $script) end
+  $source = re_replace($source,$line,"  print(" .. json_encode($display) .. ")")
+  write_file($script,$source)
+  print(trim($display))
+  exit(0)
+end
+$tmp = trim(run_argv_must(["mktemp","-d"]))
+try
+  mkdir($tmp .. "/db/local",{parents:true})
+  mkdir($tmp .. "/db/sync",{parents:true})
+  mkdir($tmp .. "/cache")
+  for $repo in ["core","extra"]
+    copy("/var/lib/pacman/sync/" .. $repo .. ".db",$tmp .. "/db/sync/" .. $repo .. ".db")
+    if is_file("/var/lib/pacman/sync/" .. $repo .. ".db.sig") then copy("/var/lib/pacman/sync/" .. $repo .. ".db.sig",$tmp .. "/db/sync/" .. $repo .. ".db.sig") end
+  end
+  write_file($tmp .. "/pacman.conf","[options]\nArchitecture = x86_64\nSigLevel = Required DatabaseOptional\n[core]\nServer = https://geo.mirror.pkgbuild.com/$repo/os/$arch\n[extra]\nServer = https://geo.mirror.pkgbuild.com/$repo/os/$arch\n")
+  $baseline = ["base","seatd","mesa","libinput","libxkbcommon","xkeyboard-config","pipewire","wireplumber","dbus","pipewire-pulse","openssh","curl","ttf-dejavu","wl-clipboard"]
+  $baseline = unique(concat($baseline,concat(load_data("etc/release/deps.conf.mix").server,load_data("etc/release/deps.conf.mix").desktop)))
+  $command = ["pacman","--config",$tmp .. "/pacman.conf","--dbpath",$tmp .. "/db","--cachedir",$tmp .. "/cache","-Sp","--noconfirm","--print-format","%n %v %s"]
+  fn resolve_sizes($command,$targets)
+    $out = {}
+    for $line in lines(trim(run_argv_must(concat($command,$targets),{timeout:30})))
+      $fields = split(trim($line)," ")
+      if len($fields)!=3 or to_number($fields[2])==nil then raise("SIZE","Unexpected pacman row: " .. $line) end
+      $out[$fields[0]] = {version:$fields[1],bytes:to_number($fields[2])}
+    end
+    return $out
+  end
+  $before = resolve_sizes($command,$baseline)
+  $after = resolve_sizes($command,concat($baseline,["gtk3","alsa-lib"]))
+  $added = 0
+  $rows = []
+  for $name in sort(keys($after))
+    if not has_key($before,$name) then
+      $added = $added + $after[$name].bytes
+      push($rows,merge({package:$name},$after[$name]))
+    end
+  end
+  print(json_encode({measured:date_format(time(),"%Y-%m-%d"),baseline:$baseline,added_bytes:$added,added_packages:$rows,sync_sha256:{core:hash_file($tmp .. "/db/sync/core.db","sha256"),extra:hash_file($tmp .. "/db/sync/extra.db","sha256")}}))
+catch $message, $error
+  remove_dir($tmp); raise($error.code,$message)
+end
+remove_dir($tmp)

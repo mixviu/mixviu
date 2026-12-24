@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The few PNG facts the thumbnail cache needs, read from the bytes with no
 //! pixel decoding: the image size (IHDR), the `tEXt` keys, and a copy with
 //! keys set. The Thumbnail Managing Standard keeps its `Thumb::*` keys in
@@ -7,6 +7,22 @@
 //! adds the keys itself.
 
 const SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
+
+#[cfg(test)]
+#[path = "../../media/test_support/hammer.rs"]
+mod hammer;
+
+#[test]
+fn thumbnail_png_parser_hammer() {
+    let seed = with_text(&blank(), &[("Thumb::URI", "file:///seed.png")]).unwrap();
+    assert!(is_whole(&seed));
+    hammer::hammer("thumbnail PNG", &seed, |bytes| {
+        let _ = size(bytes);
+        let _ = is_whole(bytes);
+        let _ = text(bytes, "Thumb::URI");
+        let _ = with_text(bytes, &[("Thumb::MTime", "1")]);
+    });
+}
 
 /// One chunk: its type and data.
 struct Chunk<'a> {

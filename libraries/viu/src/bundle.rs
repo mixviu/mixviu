@@ -21,6 +21,9 @@ pub struct Manifest {
     pub surface: String,
     pub frame: Option<String>,
     pub follow_settings: bool,
+    /// Extra stored settings read by the session follower.
+    #[serde(deserialize_with = "settings_selection")]
+    pub settings: SettingsSelection,
     pub macros: bool,
     pub native_drive: bool,
     pub native_selection: bool,
@@ -56,6 +59,13 @@ pub struct Manifest {
     /// Preserve applications whose gold HELP puts UI before debug commands.
     pub native_debug_after_ui: bool,
     pub activation: Option<String>,
+    /// The app's open command, taking `{paths: [absolute path...]}`. When set
+    /// (and the bundle has no `launch` program of its own), viu owns the
+    /// standard command line `APP [--] [FILE...]`: it makes each FILE
+    /// absolute against the caller's directory (`~` expands), sends `open`
+    /// and then `activation` to a running instance, or delivers `open` to a
+    /// new instance as soon as it is on the Bus.
+    pub open: Option<String>,
     /// Discovery replies are owned by the authored behaviour instead of the SDK.
     pub authored_discovery: bool,
     pub window_app_id: Option<String>,
@@ -73,6 +83,7 @@ pub struct Manifest {
     pub app: Option<String>,
     pub bus_url: Option<String>,
     pub bus: bool,
+    pub bus_metadata_v2: bool,
     pub require_bus: bool,
     pub forward_output: bool,
     pub allow_native_overrides: bool,
@@ -82,6 +93,116 @@ pub struct Manifest {
     /// Close after a successful native quit reply when the bundle opts in.
     pub quit_reply_closes: bool,
 }
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SettingsSelection {
+    pub keys: Vec<String>,
+    pub prefixes: Vec<String>,
+    #[serde(skip)]
+    pub(crate) registry_error: Option<String>,
+}
+
+pub(crate) fn under_prefix(path: &str, prefix: &str) -> bool {
+    path == prefix
+        || path
+            .strip_prefix(prefix)
+            .is_some_and(|tail| tail.starts_with('.'))
+}
+
+impl SettingsSelection {
+    pub(crate) fn covers(&self, key: &str) -> bool {
+        self.keys.iter().any(|path| path == key)
+            || self.prefixes.iter().any(|prefix| under_prefix(key, prefix))
+    }
+
+    pub(crate) fn overlaps(&self, topic: &str) -> bool {
+        self.covers(topic)
+            || self
+                .keys
+                .iter()
+                .chain(&self.prefixes)
+                .any(|path| under_prefix(path, topic))
+    }
+
+    pub(crate) fn normalise(&mut self) {
+        self.prefixes.sort_unstable();
+        self.prefixes.dedup();
+        let prefixes = self.prefixes.clone();
+        self.prefixes.retain(|prefix| {
+            !prefixes
+                .iter()
+                .any(|parent| prefix != parent && under_prefix(prefix, parent))
+        });
+        self.keys.sort_unstable();
+        self.keys.dedup();
+        self.keys
+            .retain(|key| !self.prefixes.iter().any(|prefix| under_prefix(key, prefix)));
+    }
+}
+
+fn settings_selection<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<SettingsSelection, D::Error> {
+    use serde::de::Error;
+    use settings::{registry, topics};
+
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let mut selection: SettingsSelection =
+        serde_json::from_value(value.clone()).map_err(|error| {
+            D::Error::custom(format!("invalid settings declaration {value}: {error}"))
+        })?;
+    if selection.keys.is_empty() && selection.prefixes.is_empty() {
+        return Err(D::Error::custom(
+            "settings needs at least one key or prefix",
+        ));
+    }
+    for (field, paths) in [("keys", &selection.keys), ("prefixes", &selection.prefixes)] {
+        if paths.len() > 64 {
+            return Err(D::Error::custom(format!(
+                "settings.{field} exceeds 64 entries"
+            )));
+        }
+        for path in paths {
+            let invalid =
+                |why: &str| D::Error::custom(format!("settings.{field} entry {path:?}: {why}"));
+            if path.len() > 256 || path.split('.').any(|part| !registry::scoped_id(part)) {
+                return Err(invalid("expected a dotted path of at most 256 bytes"));
+            }
+            if field == "keys" {
+                if registry::lookup(path).is_ok_and(|matched| matched.def.is_live()) {
+                    return Err(invalid("live keys have their own owner"));
+                }
+            } else if registry::is_prefix(path) {
+                topics::view_values(&Default::default(), Some(path), None, None)
+                    .map_err(|errors| invalid(&errors[0].code))?;
+            }
+        }
+    }
+    let mut unknown = Vec::new();
+    selection.keys.retain(|path| {
+        let known = registry::lookup(path).is_ok();
+        if !known {
+            unknown.push(format!("key {path}"));
+        }
+        known
+    });
+    selection.prefixes.retain(|path| {
+        let known = registry::is_prefix(path);
+        if !known {
+            unknown.push(format!("prefix {path}"));
+        }
+        known
+    });
+    if !unknown.is_empty() {
+        selection.registry_error = Some(format!(
+            "Settings declaration unknown to this viu: {}",
+            unknown.join(", ")
+        ));
+    }
+    selection.normalise();
+    Ok(selection)
+}
+
 impl Default for Manifest {
     fn default() -> Self {
         Self {
@@ -99,6 +220,7 @@ impl Default for Manifest {
             surface: "window".into(),
             frame: None,
             follow_settings: false,
+            settings: SettingsSelection::default(),
             macros: false,
             native_drive: false,
             native_selection: false,
@@ -123,7 +245,9 @@ impl Default for Manifest {
             native_debug: false,
             native_debug_after_ui: false,
             activation: None,
+            open: None,
             authored_discovery: false,
+            bus_metadata_v2: false,
             window_app_id: None,
             command_namespace: None,
             text_replies: false,
@@ -170,6 +294,8 @@ pub struct Bundle {
     pub launch: serde_json::Value,
     pub launch_plan: serde_json::Value,
     pub startup: Option<crate::runtime::Program>,
+    #[cfg(feature = "test-support")]
+    pub broker_options: Option<bus::native_client::UnixConnectOptions>,
 }
 impl Bundle {
     pub fn load(root: &Path, args: &[String]) -> Result<Self, String> {
@@ -216,6 +342,9 @@ impl Bundle {
                 serde_json::from_str(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?;
             manifest = serde_json::from_value(value["host"].clone()).map_err(|e| e.to_string())?;
+        }
+        if let Some(error) = &manifest.settings.registry_error {
+            tracing::warn!(app = manifest.app(), %error, "Settings declaration entries dropped");
         }
         manifest.app = Some(manifest.app().to_owned());
         if let Some(service) = options.service {
@@ -295,8 +424,8 @@ impl Bundle {
         {
             return Err("invalid host size, service, commands or timer budget".into());
         }
-        if let Some(surface) = &manifest.bus_surface {
-            if !surface.is_object()
+        if let Some(surface) = &manifest.bus_surface
+            && (!surface.is_object()
                 || surface["commands"].as_array().is_none_or(|a| {
                     a.len() > 128
                         || a.iter().any(|c| {
@@ -306,10 +435,9 @@ impl Bundle {
                                 || !c["description"].is_string()
                                 || !c["read_only"].is_boolean()
                         })
-                })
-            {
-                return Err("invalid app Bus surface".into());
-            }
+                }))
+        {
+            return Err("invalid app Bus surface".into());
         }
         let relative = Path::new(&manifest.behaviour);
         if relative
@@ -373,6 +501,8 @@ impl Bundle {
             citizen: manifest.service.clone(),
         };
         Ok(Self {
+            #[cfg(feature = "test-support")]
+            broker_options: None,
             root,
             manifest,
             scene,
@@ -418,13 +548,59 @@ mod tests {
             serde_json::json!({"size":[0,100]}),
             serde_json::json!({"reply_timeout_secs":0}),
             serde_json::json!({"reply_timeout_secs":181}),
+            serde_json::json!({"settings":null}),
+            serde_json::json!({"settings":{}}),
+            serde_json::json!({"settings":{"keys":"email.accounts"}}),
+            serde_json::json!({"settings":{"keys":[42]}}),
+            serde_json::json!({"settings":{"keys":[""]}}),
+            serde_json::json!({"settings":{"keys":["system.hostname"]}}),
+            serde_json::json!({"settings":{"keys":vec!["email.accounts"; 65]}}),
+            serde_json::json!({"settings":{"prefixes":["terminal.*"]}}),
+            serde_json::json!({"settings":{"prefixes":["."]}}),
+            serde_json::json!({"settings":{"prefixes":["email.reader."]}}),
+            serde_json::json!({"settings":{"prefixes":["system"]}}),
         ] {
             std::fs::write(
                 dir.path().join("contract.json"),
                 serde_json::json!({"host":host}).to_string(),
             )
             .unwrap();
-            assert!(Bundle::load(dir.path(), &[]).is_err());
+            assert!(Bundle::load(dir.path(), &[]).is_err(), "{host}");
         }
+    }
+
+    #[test]
+    fn manifest_validates_and_normalises_settings_in_launch_variants() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("scene.mix"), "{}").unwrap();
+        std::fs::write(dir.path().join("app.mix"), "").unwrap();
+        std::fs::write(
+            dir.path().join("contract.json"),
+            r#"{"host":{"launch_variants":{"--variant":"variant.json"}}}"#,
+        )
+        .unwrap();
+        let variant = dir.path().join("variant.json");
+        let args = ["--variant".into()];
+        std::fs::write(
+            &variant,
+            r#"{"host":{"settings":{"keys":["terminal.unknown","terminal.padding"],"prefixes":["email.nope","email.reader"]}}}"#,
+        )
+        .unwrap();
+        let selection = Bundle::load(dir.path(), &args).unwrap().manifest.settings;
+        assert_eq!(selection.keys, ["terminal.padding"]);
+        assert_eq!(selection.prefixes, ["email.reader"]);
+        let error = selection.registry_error.unwrap();
+        assert!(error.contains("terminal.unknown") && error.contains("email.nope"));
+        std::fs::write(&variant, r#"{"host":{"settings":{"prefixes":["email."]}}}"#).unwrap();
+        assert!(Bundle::load(dir.path(), &args).is_err());
+        std::fs::write(
+            &variant,
+            r#"{"host":{"settings":{"keys":["terminal.padding","terminal.padding","email.accounts"],"prefixes":["email.reader","email"]}}}"#,
+        ).unwrap();
+        let selection = Bundle::load(dir.path(), &args).unwrap().manifest.settings;
+        assert_eq!(selection.keys, ["terminal.padding"]);
+        assert_eq!(selection.prefixes, ["email"]);
+        let default = Bundle::load(dir.path(), &[]).unwrap().manifest.settings;
+        assert!(default.keys.is_empty() && default.prefixes.is_empty());
     }
 }

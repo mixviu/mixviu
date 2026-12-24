@@ -1,6 +1,10 @@
 -- The scene loader owns the live bar, including while its behaviour is off.
 $n=require("navigation.mix")
 $EDGES=["top","bottom","left","right"]
+$LOADER=env("SCENES_SERVICE","scenes")
+fn topic()
+  return $LOADER=="scenes" ? "scenes.changed" : $LOADER..".scenes.changed"
+end
 fn supports($key)
   return contains(["shell.panels.top.enabled","shell.panels.top.edge"],$key)
 end
@@ -10,22 +14,35 @@ fn definition($key)
 end
 fn from_inventory($inventory)
   for $row in $inventory.scenes ?? []
-    if $row.name=="panel" then return {enabled:$row.enabled,edge:$row.edge ?? "bottom",position_supported:$row.position_supported ?? true} end
+    if $row.name=="panel" then return {enabled:$row.enabled,edge:$row.edge,position_supported:$row.position_supported==true} end
   end
   return nil
 end
 fn refresh($s)
-  send "scenes" "scenes.list" body={} timeout=5
+  send $LOADER "scenes.list" body={names:["panel"],fields:["enabled","edge","position_supported"]} timeout=5
   return refreshed($s,$rc,$reply)
 end
 fn refreshed($s,$code,$body)
-  -- A transport failure is not evidence that a confirmed scene disappeared.
-  if $code==0 then
-    if type($body)!="map" or type($body.scenes)!="list" then
-      $s.panel_error=$n.text_for("panel-inventory-invalid")
-      return $s
+  -- Preserve the last confirmed scene on a transport or inventory error.
+  if $code!=0 or type($body)!="map" or type($body.scenes)!="list" then
+    $s.panel_error=$n.text_for("panel-inventory-invalid")
+    return $s
+  end
+  $s.panel=from_inventory($body);$s.panel_error=nil
+  return $s
+end
+fn delta($s,$change)
+  if contains($change.removed ?? [],"panel") then
+    $s.panel=nil;$s.panel_error=nil
+  end
+  for $row in $change.scenes ?? []
+    if $row.name!="panel" then continue end
+    $fields=filter(["enabled","edge","position_supported"],fn($field)=has_key($row,$field))
+    if len($fields)>0 then
+      $s.panel=$s.panel ?? {}
+      for $field in $fields $s.panel[$field]=$row[$field] end
+      $s.panel_error=nil
     end
-    $s.panel=from_inventory($body);$s.panel_error=nil
   end
   return $s
 end
@@ -51,7 +68,7 @@ fn request($key,$value)
   end
 end
 fn apply_request($s,$req)
-  send "scenes" $req.command body=$req.args timeout=5
+  send $LOADER $req.command body=$req.args timeout=5
   if $rc!=0 then raise("FAILED",$n.text_for("panel-change-refused").." "..to_string($result)) end
   $s=confirmed($s,$req)
   return refresh($s)

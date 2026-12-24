@@ -47,13 +47,7 @@ async fn finished(client: &NodedClient, play: Value) -> Value {
 #[test]
 #[ignore = "requires CBC-built viud backend-headless, viu, mixd and render node"]
 fn bus_sweep_record_reference_play_and_decode_build_states() {
-    let bin = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_owned();
+    let bin = test_binaries::profile_dir(env!("CARGO_MANIFEST_DIR"));
     for name in ["viud", "viu", "mixd"] {
         assert!(bin.join(name).is_file(), "build {name} first");
     }
@@ -204,7 +198,9 @@ fn bus_sweep_record_reference_play_and_decode_build_states() {
             if (frame.t_us as f64 / 1e6 - target).abs() < 0.045 {
                 let rgb: Vec<u8> = frame
                     .pixels
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .flat_map(|p| [p[2], p[1], p[0]])
                     .collect();
                 let image = image::RgbImage::from_raw(width, height, rgb).unwrap();
@@ -250,3 +246,6 @@ fn bus_sweep_record_reference_play_and_decode_build_states() {
     std::fs::copy(root.path().join("native.log"), evidence.join("native.log")).unwrap();
     println!("DECK_NATIVE={} samples={samples:?}", evidence.display());
 }
+#[path = "../../../tests/lib/binaries.rs"]
+#[allow(dead_code)] // This target uses the shared profile lookup.
+mod test_binaries;

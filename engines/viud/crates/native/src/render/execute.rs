@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The frame executor: runs the compositor-issued FramePlan against the
 //! hosted pipe. (Ex draw.scene/scene.rs `scene()`, now plan-driven — the pass
 //! presence/ordering comes from `frames::draw::plan::frame`, not from a
@@ -302,16 +302,22 @@ fn capture_windows_offscreen(ctx_rc: &Rc<RefCell<NativeRenderContext>>, state: &
         screencopy::offscreen::capture_windows(
             renderer,
             &pipe.output,
-            |renderer, target, recording| {
-                let window = world::window::draw::frame::scene::capture_window(
-                    state,
-                    target.id,
-                    target.generation,
-                )
-                .map_err(|error| screencopy::file::ControlReply::WindowTarget {
-                    id: target.id,
-                    error,
-                })?;
+            |renderer, target, recording, thumbnail| {
+                let window = if thumbnail {
+                    world::window::draw::frame::scene::thumbnail_window(state, target)?
+                } else {
+                    world::window::draw::frame::scene::capture_window(
+                        state,
+                        target.id,
+                        target.generation,
+                    )
+                    .map_err(|error| {
+                        screencopy::file::ControlReply::WindowTarget {
+                            id: target.id,
+                            error,
+                        }
+                    })?
+                };
                 if recording {
                     recorder::interface::render::bus_window_elements(renderer, &window, scale)
                 } else {
@@ -335,8 +341,11 @@ pub fn frames_parked(state: &Loop) -> bool {
     if matches!(state.inner.status_session, StatusSession::Paused) {
         return !headless::wire::available();
     }
+    display_off(state) || NO_OUTPUT_PARKED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn display_off(state: &Loop) -> bool {
     *state.inner.kernel.get(&drivers::lid::base::DISPLAY_OFF)
-        || NO_OUTPUT_PARKED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Set by [`execute`]'s no-output gate, cleared by the first frame past it.
@@ -1707,7 +1716,7 @@ fn present(
         } else {
             gate::Gate::Off
         };
-        if gate::set(g) {
+        if state.state.redraw.set_pacing_gate(g) {
             info!("tearing: redraw gate = {g:?} ({excl:?}, scene={scene:?})");
             // The floor watchdog exists only to rescue a gated loop, so it lives
             // exactly as long as the gate does.

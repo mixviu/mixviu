@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! `maild-auth` — SPF / DKIM / DMARC / ARC / iprev primitives.
 //!
@@ -19,11 +19,14 @@
 
 pub mod ar_trim;
 pub mod auth_results;
+mod dkim_verify;
 pub mod error;
 pub mod keygen;
 pub mod mapping;
 pub mod resolver;
 pub mod signer;
+#[cfg(test)]
+mod test_dns;
 pub mod types;
 pub mod verifier;
 

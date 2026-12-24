@@ -1,11 +1,12 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Real broker bounces and the shipped toast/runtime; host, loader and notify
 -- stand-ins use the same Bus contracts as the existing behaviour tests.
 -- No desktop or scene reset. Exercise both dependency registration orders.
 $root = realpath(dirname(realpath($0)) .. "/../../..")
 $pb = require("../../../tests/lib/private_bus.mix")
-$mix = env("MIX_TEST_MIX_EXE", (mix_path("prefix") .. "/bin/mix"))
-$noded = env("MIX_TEST_NODED_EXE", (mix_path("prefix") .. "/bin/noded"))
+$mix = $test_bins.binary("mix")
+$noded = $test_bins.binary("noded")
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/scene-reconnect.XXXXXXXX"]))
 $bus = nil
 $pids = {host: nil, loader: nil, notify: nil, toast: nil}
@@ -82,7 +83,12 @@ on scenes.model
 end
 ')
   write_file($tmp .. "/notify.mix", 'on notify.list
-  reply(0, read_file(env("FIXTURE_DIR") .. "/notes"))
+  $dir = env("FIXTURE_DIR")
+  if is_file($dir .. "/malformed-list") then
+    reply(0, "{}")
+  else
+    reply(0, read_file($dir .. "/notes"))
+  end
 end
 on create
   $notes = json_parse(read_file(env("FIXTURE_DIR") .. "/notes"))
@@ -104,17 +110,18 @@ end
   wait_service("scene-toast")
   check(call("scene-toast", "refresh").rc == 0, "initial readiness")
 
-  -- A malformed upstream summary raises inside the real refresh, rather than
-  -- returning an outcome. The caller must get a failure, and a later event
-  -- must still schedule work after the failed queued refresh.
-  write_file($tmp .. "/notes", json_encode([{id: 900, summary: {}, body: "",
+  -- Queue a refresh with a valid event while notify.list returns a map
+  -- where the contract requires a list. A later event must still schedule work.
+  write_file($tmp .. "/notes", json_encode([{id: 900, summary: "Malformed list reply", body: "",
     actions: [{id: "ok", label: "OK"}]}]))
-  check(call("notify-stub", "create").rc == 0, "publish malformed notification")
+  write_file($tmp .. "/malformed-list", "")
+  check(call("notify-stub", "create").rc == 0, "publish event during malformed list reply")
   $failed = call("scene-toast", "refresh")
-  check($failed.rc == 10 and $failed.value.error_code == "scene_refresh", "raised refresh must respond")
-  write_file($tmp .. "/notes", json_encode([{id: 901, summary: "After raised refresh", body: "",
+  check($failed.rc == 10 and $failed.value.error_code == "notify_invalid_reply", "malformed list reply must be refused")
+  write_file($tmp .. "/notes", json_encode([{id: 901, summary: "After malformed list reply", body: "",
     actions: [{id: "ok", label: "OK"}]}]))
-  check(call("notify-stub", "create").rc == 0, "publish after raised refresh")
+  $_ = run_argv_must(["rm", $tmp .. "/malformed-list"])
+  check(call("notify-stub", "create").rc == 0, "publish after malformed list reply")
   wait_shown(901)
 
   for $cycle = 1 to 2

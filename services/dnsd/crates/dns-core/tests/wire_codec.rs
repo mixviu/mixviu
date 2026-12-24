@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! §9 tier-4: codec round-trip for every `RecordType`, wire/TC/EDNS0,
 //! header hygiene, and the single mandatory ANY assertion at the codec
 //! edge (no synthetic RR appears for ANY).

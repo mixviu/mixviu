@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The chrome components' behaviour, driven through kittest: checkboxes
 //! and switches, the combo's keyboard, value-field scrubbing, editing and
 //! stepping, push-button focus, dialogs, panel groups, document tabs,
@@ -48,7 +48,7 @@ fn pro<S: 'static>(
     state: S,
     app: impl FnMut(&mut egui::Ui, &mut S) + 'static,
 ) -> Harness<'static, S> {
-    harness(Scheme::Pro, Mode::Light, state, app)
+    harness(Scheme::Ocean, Mode::Light, state, app)
 }
 
 /// Press at `from`, move to `to` in steps, release there.
@@ -376,6 +376,7 @@ struct Asked {
     chosen: Vec<usize>,
     dismissed: bool,
     rect: Rect,
+    activation_key_left: bool,
 }
 
 fn dialog() -> Harness<'static, Asked> {
@@ -384,6 +385,7 @@ fn dialog() -> Harness<'static, Asked> {
             chosen: Vec::new(),
             dismissed: false,
             rect: Rect::NOTHING,
+            activation_key_left: false,
         },
         |ui, s| {
             let r = Dialog::new(egui::Id::unique("size"), "Image Size")
@@ -392,6 +394,10 @@ fn dialog() -> Harness<'static, Asked> {
                     Choice::new("Cancel", DialogRole::Cancel),
                 ])
                 .show(ui.ctx(), |ui| ui.label("Width and height"));
+            if r.chosen.is_some() {
+                s.activation_key_left =
+                    ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space));
+            }
             s.chosen.extend(r.chosen);
             s.dismissed |= r.dismissed;
             s.rect = r.rect;
@@ -416,7 +422,52 @@ fn enter_confirms_and_escape_cancels_a_dialog() {
     h.get_by_label("Cancel").click();
     h.run();
     assert_eq!(h.state().chosen, [0, 1, 1]);
+    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.run();
+    assert_eq!(h.state().chosen, [0, 1, 1, 1], "the corner action cancels");
     assert!(!h.state().dismissed);
+}
+
+#[test]
+fn the_focused_dialog_corner_close_consumes_enter_and_space() {
+    let close_id = egui::Id::unique("size").with("close");
+    for key in [Key::Enter, Key::Space] {
+        let mut h = dialog();
+        for _ in 0..6 {
+            h.key_press(Key::Tab);
+            h.run();
+            if h.ctx.memory(|m| m.has_focus(close_id)) {
+                break;
+            }
+        }
+        assert!(h.ctx.memory(|m| m.has_focus(close_id)));
+        h.key_press(key);
+        h.run();
+        assert_eq!(h.state().chosen, [1], "{key:?} only runs Cancel");
+        assert!(!h.state().activation_key_left, "{key:?} was consumed");
+    }
+}
+
+#[test]
+fn a_dialog_title_strip_grows_with_the_scaled_heading_line() {
+    let mut h = dialog();
+    let close = |h: &Harness<'_, Asked>| h.get_by_role_and_label(Role::Button, "Close").rect();
+    let normal = close(&h).height();
+    let theme = fixture::theme(Scheme::Ocean, Mode::Light).with_ui(settings::model::CommonUi {
+        text_scale: 2.25,
+        ..Default::default()
+    });
+    toolkit::install(&h.ctx, &theme);
+    h.run_steps(5);
+    let strip = close(&h);
+    let title = h.get_by_role_and_label(Role::Label, "Image Size").rect();
+    let padding = toolkit::chrome::Chrome::of(&h.ctx).style.space_md as f32;
+    assert!(strip.height() > normal, "{strip:?} vs {normal}");
+    let one_pixel = 1.0 / h.ctx.pixels_per_point();
+    assert!(
+        strip.height() + one_pixel >= title.height() + padding,
+        "{strip:?} must fit {title:?} with padding {padding}"
+    );
 }
 
 #[test]
@@ -429,8 +480,10 @@ fn a_dialog_opens_centred_ignores_clicks_outside_and_moves_by_its_title() {
         (first.center() - (screen.center() + vec2(0.0, 1.75))).length() < 4.0,
         "{first:?}"
     );
+    let style = toolkit::chrome::Chrome::of(&h.ctx).style;
+    let frame = 2.0 * (style.space_md + style.hairline_width) as f32;
     assert!(
-        first.width() >= 380.0 && first.width() <= 440.0 + 2.0 * 7.0,
+        first.width() >= 380.0 && first.width() <= 440.0 + frame,
         "{first:?}"
     );
     h.get_by_label("Width and height");
@@ -473,7 +526,7 @@ struct Dock {
 
 #[test]
 fn panel_groups_select_and_collapse_from_their_tabs_in_both_styles() {
-    for (scheme, mode) in [(Scheme::Pro, Mode::Light), (Scheme::Studio, Mode::Dark)] {
+    for (scheme, mode) in [(Scheme::Ocean, Mode::Light), (Scheme::Forest, Mode::Dark)] {
         let mut h = harness(scheme, mode, Dock::default(), |ui, s| {
             let r = panel::group(ui, "dock", &["Layers", "Channels", "Paths"], |ui, tab| {
                 ui.label(["Layer body", "Channel body", "Path body"][tab]);
@@ -498,6 +551,41 @@ fn panel_groups_select_and_collapse_from_their_tabs_in_both_styles() {
     }
 }
 
+#[test]
+fn a_dock_panel_keeps_the_overflow_chevron_inside_its_header() {
+    for (width, chevron_width) in [(60.0, 18.0), (130.0, 36.0)] {
+        let mut h = pro(Rect::NOTHING, move |ui, header| {
+            ui.allocate_ui(vec2(width, 0.0), |ui| {
+                ui.set_width(width);
+                *header = panel::group(
+                    ui,
+                    "dock",
+                    &["Color", "Swatches", "Gradients", "Patterns"],
+                    |_, _| {},
+                )
+                .menu
+                .rect;
+            });
+        });
+        let mut overlay = toolkit::theme::Overlay::default();
+        overlay.style.insert(
+            "tabs_chevron".into(),
+            design::StyleValueSource::Number(chevron_width),
+        );
+        let theme = fixture::theme(Scheme::Ocean, Mode::Light)
+            .with_overlay(overlay)
+            .unwrap();
+        toolkit::install(&h.ctx, &theme);
+        h.run();
+        let header = *h.state();
+        let chevron = h.get_by_role_and_label(Role::Button, "More tabs").rect();
+        assert!(header.contains_rect(chevron), "{chevron:?} in {header:?}");
+        assert_eq!(chevron.width(), chevron_width as f32);
+        let shown_tab = h.get_by_role_and_label(Role::Tab, "Color").rect();
+        assert!(shown_tab.right() <= chevron.left());
+    }
+}
+
 struct Column {
     order: Vec<usize>,
     strips: Vec<Rect>,
@@ -505,7 +593,7 @@ struct Column {
 
 #[test]
 fn dragging_a_group_by_its_strip_reorders_the_dock() {
-    for (scheme, mode) in [(Scheme::Pro, Mode::Light), (Scheme::Studio, Mode::Dark)] {
+    for (scheme, mode) in [(Scheme::Ocean, Mode::Light), (Scheme::Forest, Mode::Dark)] {
         let state = Column {
             order: vec![0, 1, 2],
             strips: vec![Rect::NOTHING; 3],
@@ -550,7 +638,7 @@ fn stacked_groups_keep_their_own_scroll_and_widget_ids_across_a_reorder() {
         order: vec![0, 1],
         strips: vec![Rect::NOTHING; 2],
     };
-    let mut h = harness(Scheme::Pro, Mode::Light, state, |ui, s| {
+    let mut h = harness(Scheme::Ocean, Mode::Light, state, |ui, s| {
         let names = ["Alpha", "Beta"];
         let order = s.order.clone();
         let strips = &mut s.strips;
@@ -637,8 +725,8 @@ fn document_tabs_select_and_close() {
         },
     ];
     for (scheme, mode, second) in [
-        (Scheme::Pro, Mode::Dark, "Photo @ 50% (RGB/16)  •"),
-        (Scheme::Studio, Mode::Light, "Photo  •"),
+        (Scheme::Ocean, Mode::Dark, "Photo  •"),
+        (Scheme::Forest, Mode::Light, "Photo  •"),
     ] {
         let docs = docs.clone();
         let mut h = harness(scheme, mode, Docs::default(), move |ui, s| {
@@ -651,11 +739,7 @@ fn document_tabs_select_and_close() {
         h.get_by_label(second).click();
         h.run();
         assert_eq!(h.state().selected, 1, "{scheme:?}");
-        let close = if scheme == Scheme::Pro {
-            "Close Untitled @ 100% (RGB/8)"
-        } else {
-            "Close Untitled"
-        };
+        let close = "Close Untitled";
         h.get_by_label(close).click();
         h.run();
         assert_eq!(h.state().closed, [0], "{scheme:?}");
@@ -705,6 +789,9 @@ fn sliders_follow_the_pointer_reset_on_double_click_and_step_on_the_wheel() {
     }
     h.run();
     assert_eq!(h.state().value, 100.0, "a double-click resets");
+    // Wheel adjustment is opt-in through focus; pointer clicks alone leave
+    // this value control available to the surrounding scrolling list.
+    h.get_by_label("Opacity").focus();
     h.hover_at(at(0.5));
     h.run();
     let wheel = |modifiers| Event::MouseWheel {
@@ -1192,7 +1279,7 @@ fn the_right_hand_group_gives_way_link_first_then_icons_and_the_combo_shrinks() 
 fn title_bar_controls_never_overlap_the_caption_buttons() {
     for width in [760.0, 1100.0, 1700.0] {
         let builder = test_harness::configure(Harness::builder()).with_size(vec2(width, 300.0));
-        let h = fixture::harness(builder, &fixture::theme(Scheme::Pro, Mode::Light));
+        let h = fixture::harness(builder, &fixture::theme(Scheme::Ocean, Mode::Light));
         let minimize = h.get_by_label("Minimize").rect();
         let help = h.get_by_label("Help").rect();
         let Some(combo) = h.query_by_role(Role::ComboBox) else {

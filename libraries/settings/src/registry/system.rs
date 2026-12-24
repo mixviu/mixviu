@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! §2.13 `system.*`: live, per machine, through hostd on the machine the
 //! desk runs on.
 use super::KeyDef as K;

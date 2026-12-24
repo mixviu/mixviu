@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Sliding-window write limits, per caller and command, plus a host-wide cap.
 use std::{
     collections::{HashMap, VecDeque},

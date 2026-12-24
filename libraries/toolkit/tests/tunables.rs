@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Installed values update idle widgets and cached icon resources.
 
 use egui::{Color32, Id, Rect, Ui, vec2};
@@ -29,14 +29,13 @@ fn gallery(ui: &mut Ui, text: &mut String) {
 fn theme() -> Theme {
     Theme::for_context(design::DesignContext {
         scheme: design::Scheme::Ocean,
-        style: Some(design::Style::Plain),
         mode: design::Mode::Dark,
         ..Default::default()
     })
 }
 
 #[test]
-fn distinct_roles_under_the_pair_renderer() {
+fn distinct_roles_under_the_house_renderer() {
     let mut overlay = toolkit::theme::Overlay::default();
     for (role, value) in [
         ("field", [83, 42, 51, 255]),
@@ -69,7 +68,7 @@ fn distinct_roles_under_the_pair_renderer() {
     assert_eq!(chrome.style.canvas_dot_size, 1.0);
     assert_eq!(chrome.palette.canvas_dot, Color32::from_rgb(50, 185, 132));
     h.run();
-    h.snapshot("distinct_roles_plain");
+    h.snapshot("distinct_roles_house");
 }
 
 #[test]

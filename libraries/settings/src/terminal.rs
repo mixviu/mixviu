@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The terminal's preferences (`terminal.*`): text, layout, cursor, focus,
 //! mouse and environment. Every default reproduces the term as it was before
 //! these settings existed, except padding (8 px instead of 1 px) and the focus

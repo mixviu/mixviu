@@ -1,12 +1,13 @@
 # gotchas — what you will guess wrong on your first try
 
+Start with `mix man from-bash` for a short translation table. Use
+`mix builtins CATEGORY --brief` for signatures and `mix builtins NAME`
+for one function's full contract.
+
 Mix has almost no presence in any model's training data, so a new session
 extrapolates from bash, Python and JavaScript — and several of those guesses
 are **silently wrong**: they run, produce a value, and mean something else.
 This page is the list of them.
-
-Read it before writing Mix. It is the one page that pays for itself in a
-single session. `mix man syntax` is the mental model; this is the errata.
 
 Every row below is executed by `cargo test -p mix --test man_gotchas`,
 which runs the **probe** column through `mix -c` and compares the **prints**
@@ -22,9 +23,14 @@ must appear in the error.
 |---|---|---|---|
 | a bare name reads the variable | a bare word is a **string literal** — `$` is not optional, and omitting it is silent | `$x = 5; print(x)` | `x` |
 | `null` (or `None`, `undefined`) is null | it is a bare word, so it is the **string** `"null"`; Mix's null is `nil` (`mix lint` warns, MIX-W2312, and `--fix` rewrites it) | `print(json_encode({a: null}))` | `{"a":"null"}` |
+| `if ready then` reads the variable, or calls the function | a bare word is text, and text that is not empty is **true**: write `$ready` or `ready()` (`mix lint` warns, MIX-W2317) | `if False then print("ran") end` | `ran` |
+| `if [ $x == 2 ] then` tests `$x` | brackets make a **list**, and a list with anything in it is true: write the condition without them (`mix lint` warns, MIX-W2317) | `$x = 1; if [ $x == 2 ] then print("ran") end` | `ran` |
+| `$x == 2 && …` runs the right side when the test holds | `&&` looks at `$rc`, the last exit code, not at the value: write `if … then … end` (`mix lint` warns, MIX-W2318) | `$x = 1; $x == 2 && print("ran")` | `ran` |
 | `let i = 0` declares a variable | Mix has no `let`, `var` or `const`: write `$i = 0` (and `$i = $i + 1`, never a bare `i = …`) | `let i = 0` | `!$i =` |
 | `"hi $name"` interpolates | only `${...}` interpolates; a bare `$name` in a string is **literal text** | `$n = "world"; print("hi $n")` | `hi $n` |
 | — so use braces | `${name}` — and it is the **same rule everywhere** a string is built, heredocs included | `$n = "world"; print("hi ${n}")` | `hi world` |
+| `+` joins two strings | `+` **adds** whenever both sides parse as numbers, so two digit strings become a number, silently; it only joins non-numeric text | `print("4" + "5")` | `9` |
+| — so how do I join them | `..`, which always joins | `print("4" .. "5")` | `45` |
 | `elseif` | `elif` | `if 1 == 2 then print("a") elif 1 == 1 then print("b") end` | `b` |
 | `str(x)` | `to_string(x)` | `print(to_string(5))` | `5` |
 | `print(a, b)` | `print` is a **statement**, not a function, so `(a, b)` is read as an expression and fails | `print("a", "b")` | `!expected RParen` |

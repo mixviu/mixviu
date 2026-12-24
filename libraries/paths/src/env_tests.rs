@@ -266,6 +266,7 @@ fn settings_prefix_is_the_override_or_the_strict_rule() {
     for tree in [
         "/srv/fixture/target/debug/mix",
         "/srv/fixture/target/debug/deps/paths-0123",
+        "/srv/fixture/target/debug/build/paths/0123/out/paths-0123",
     ] {
         assert_eq!(settings_prefix(&with(None, Some(tree))).unwrap(), None);
     }

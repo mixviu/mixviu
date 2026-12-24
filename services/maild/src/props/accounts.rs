@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Property-store namespace for `maild.accounts`.
 //!
@@ -42,7 +42,7 @@ use ::props::namespace::{
 use ::props::record::{Actor as RecordActor, RecordKey};
 use ::props::runtime::{DeleteOpts, Runtime, RuntimeError};
 use ::props::sqlite::{SqliteStore, SqliteTableMapping};
-use ::props::store::StoreError;
+use ::props::store::{PropertyStore, StoreError};
 use ::props::value::PropValue;
 use anyhow::Result;
 use mds::Mds;
@@ -301,20 +301,28 @@ impl SqliteTableMapping for AccountsMapping {
                 let mut patterns = Vec::new();
                 for item in items {
                     let PropValue::String(pattern) = item else {
-                        return Err(rusqlite::Error::InvalidQuery);
+                        return Err(guard_error("allowed_recipients", "entries must be strings"));
                     };
                     maild_rules::glob_match::validate_sender_glob(pattern)
-                        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                        .map_err(|e| guard_error("allowed_recipients", &e.to_string()))?;
                     patterns.push(pattern);
                 }
-                Some(serde_json::to_string(&patterns).map_err(|_| rusqlite::Error::InvalidQuery)?)
+                Some(
+                    serde_json::to_string(&patterns)
+                        .map_err(|e| guard_error("allowed_recipients", &e.to_string()))?,
+                )
             }
-            _ => return Err(rusqlite::Error::InvalidQuery),
+            _ => return Err(guard_error("allowed_recipients", "must be a list or null")),
         };
         let rate = match obj.get("send_rate") {
             None | Some(PropValue::Null) => None,
             Some(PropValue::Int(n)) if *n >= 0 => Some(*n),
-            _ => return Err(rusqlite::Error::InvalidQuery),
+            _ => {
+                return Err(guard_error(
+                    "send_rate",
+                    "must be a non-negative integer or null",
+                ));
+            }
         };
         conn.execute(
             "UPDATE accounts SET allowed_recipients=?2, send_rate=?3 WHERE email=?1",
@@ -345,6 +353,13 @@ impl SqliteTableMapping for AccountsMapping {
     }
 }
 
+fn guard_error(field: &str, reason: &str) -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        format!("{field}: {reason}"),
+    )))
+}
+
 fn read_guards(conn: &Connection, key: &str, value: &mut PropValue) -> rusqlite::Result<()> {
     let (allowed, rate): (Option<String>, Option<i64>) = conn.query_row(
         "SELECT allowed_recipients, send_rate FROM accounts WHERE email=?1",
@@ -353,8 +368,8 @@ fn read_guards(conn: &Connection, key: &str, value: &mut PropValue) -> rusqlite:
     )?;
     if let PropValue::Object(obj) = value {
         if let Some(allowed) = allowed {
-            let patterns: Vec<String> =
-                serde_json::from_str(&allowed).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let patterns: Vec<String> = serde_json::from_str(&allowed)
+                .map_err(|e| guard_error("allowed_recipients", &e.to_string()))?;
             obj.insert(
                 "allowed_recipients".into(),
                 PropValue::List(patterns.into_iter().map(PropValue::String).collect()),
@@ -510,13 +525,10 @@ pub struct AccountsHooks {
     /// - `after_delete`: cascade-delete the override row keyed by the
     ///   same email.
     overrides_runtime: Arc<Runtime>,
-    /// Runtime handle for `maild.aliases`, behind a `OnceLock` because
-    /// aliases is registered AFTER accounts (so the runtime can't be
-    /// passed at construction). Read in `before_set`'s create branch to
-    /// reject an account email that already exists as an alias key — the
-    /// reciprocal of the aliases-side "an alias key must not be a real
-    /// account" guard, keeping the account/alias-key sets disjoint.
-    aliases_runtime: Arc<OnceLock<Arc<Runtime>>>,
+    /// Store for the alias collision check. Startup fills this after
+    /// registering aliases. Holding the aliases runtime here would create
+    /// an ownership cycle because its hook holds the accounts runtime.
+    aliases_store: Arc<OnceLock<Arc<dyn PropertyStore>>>,
 }
 
 impl AccountsHooks {
@@ -524,13 +536,13 @@ impl AccountsHooks {
         db_conn: Arc<Mutex<Connection>>,
         mailstore: Arc<SqliteMailStore>,
         overrides_runtime: Arc<Runtime>,
-        aliases_runtime: Arc<OnceLock<Arc<Runtime>>>,
+        aliases_store: Arc<OnceLock<Arc<dyn PropertyStore>>>,
     ) -> Self {
         Self {
             db_conn,
             mailstore,
             overrides_runtime,
-            aliases_runtime,
+            aliases_store,
         }
     }
 
@@ -631,17 +643,17 @@ impl HookHandler for AccountsHooks {
                 // create an account whose email is already an alias key,
                 // or `maild.aliases` would shadow the new account (mail
                 // to it would resolve to the alias target). The aliases
-                // runtime is populated at startup before serving, so the
+                // store is wired at startup before serving, so the
                 // lock is always set when an operator creates an account;
                 // if it is somehow empty we skip rather than block create
                 // (the impossible startup-window case).
-                if let Some(aliases_rt) = self.aliases_runtime.get() {
+                if let Some(aliases_store) = self.aliases_store.get() {
                     for spelling in crate::smtp::envelope::mailbox_addresses(&ctx.key.key) {
                         let aliases_key = RecordKey::collection(
                             crate::props::aliases::namespace_name(),
                             spelling,
                         );
-                        match aliases_rt.store().get(&aliases_key).await {
+                        match aliases_store.get(&aliases_key).await {
                             Ok(_) => {
                                 return Err(HookError::validation(format!(
                                     "address {:?} is already a maild.aliases alias — remove the \
@@ -914,7 +926,10 @@ fn seed_default_personal_collections(conn: &Arc<Mutex<Connection>>, account_id: 
     )?;
     let ab_id = Uuid::new_v4().to_string();
     conn.execute(
-        "INSERT OR IGNORE INTO addressbooks (id, account_id, name) VALUES (?1, ?2, ?3)",
+        "INSERT OR IGNORE INTO addressbooks (id, account_id, name, is_default)
+         VALUES (?1, ?2, ?3, NOT EXISTS(
+             SELECT 1 FROM addressbooks WHERE account_id = ?2 AND is_default = 1
+         ))",
         params![ab_id, account_id, "Contacts"],
     )?;
     Ok(())
@@ -940,8 +955,8 @@ pub fn spec(hooks: Hooks) -> NamespaceSpec {
 }
 
 /// Wire the `maild.accounts` namespace into the substrate. Returns
-/// the namespace's `Arc<Runtime>` so the caller can populate the
-/// `account_overrides → accounts` cycle-breaking `OnceLock`. Idempotent
+/// the namespace's `Arc<Runtime>` so the caller can pass its store to the
+/// account overrides hook. Idempotent
 /// across multiple calls only at the [`PropsRouter`] level — the
 /// underlying [`SqliteStore::register_namespace`] is one-shot per
 /// (store, namespace) pair.
@@ -951,13 +966,13 @@ pub fn register(
     mailstore: Arc<SqliteMailStore>,
     db_conn: Arc<Mutex<Connection>>,
     overrides_runtime: Arc<Runtime>,
-    aliases_runtime: Arc<OnceLock<Arc<Runtime>>>,
+    aliases_store: Arc<OnceLock<Arc<dyn PropertyStore>>>,
 ) -> Result<Arc<Runtime>> {
     let hooks = Hooks::new(AccountsHooks::new(
         db_conn,
         mailstore,
         overrides_runtime,
-        aliases_runtime,
+        aliases_store,
     ));
     let spec = spec(hooks);
     store
@@ -975,6 +990,31 @@ pub fn register(
 mod tests {
     use super::*;
     use ::props::record::{Actor, RecordKey, Version};
+
+    #[test]
+    fn guard_validation_names_the_field_and_reason() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(crate::db::SCHEMA).unwrap();
+        for (field, value, reason) in [
+            ("send_rate", PropValue::Int(-1), "non-negative"),
+            ("allowed_recipients", PropValue::Bool(true), "list or null"),
+            (
+                "allowed_recipients",
+                PropValue::List(vec![PropValue::Int(1)]),
+                "strings",
+            ),
+        ] {
+            let mut object = std::collections::BTreeMap::new();
+            object.insert("email".into(), PropValue::String("bob@example.com".into()));
+            object.insert("password".into(), PropValue::String("hashed".into()));
+            object.insert(field.into(), value);
+            let error = AccountsMapping
+                .upsert(&conn, "bob@example.com", &PropValue::Object(object))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(field) && error.contains(reason), "{error}");
+        }
+    }
 
     #[test]
     fn namespace_name_is_accounts() {
@@ -1128,15 +1168,12 @@ mod tests {
         let mds_dir = tmp.path().join("mds");
         std::fs::create_dir_all(&mds_dir).unwrap();
 
-        // Maild's connection — runs the application schema.
-        let app_conn = Connection::open(&db_path).unwrap();
-        app_conn
-            .execute_batch(
-                "PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;",
-            )
+        let blob_dir = tmp.path().join("blobs");
+        let db = crate::db::Db::connect(db_path.to_str().unwrap(), blob_dir.to_str().unwrap())
+            .await
             .unwrap();
-        app_conn.execute_batch(crate::db::SCHEMA).unwrap();
-        let db_conn = Arc::new(Mutex::new(app_conn));
+        db.migrate().await.unwrap();
+        let db_conn = db.conn.clone();
 
         // Substrate's connection — separate handle to the same file.
         let props_conn = Connection::open(&db_path).unwrap();
@@ -1167,7 +1204,7 @@ mod tests {
         )
         .unwrap();
         accounts_lock
-            .set(runtime.clone())
+            .set(runtime.store().clone())
             .map_err(|_| ())
             .expect("accounts_lock empty");
 
@@ -1230,14 +1267,14 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(cal_count, 1, "default calendar seeded");
-            let ab_count: i64 = conn
+            let default_books: i64 = conn
                 .query_row(
-                    "SELECT COUNT(*) FROM addressbooks WHERE account_id = ?1",
+                    "SELECT COUNT(*) FROM addressbooks WHERE account_id = ?1 AND is_default = 1",
                     params![id],
                     |r| r.get(0),
                 )
                 .unwrap();
-            assert_eq!(ab_count, 1, "default addressbook seeded");
+            assert_eq!(default_books, 1, "default addressbook seeded");
             id
         };
 

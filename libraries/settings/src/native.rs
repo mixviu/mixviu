@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Optional native executor over the host's EXISTING supervised connection.
 //! It never connects, takes the incoming receiver, spawns a task or polls.
 use crate::{
@@ -79,6 +79,7 @@ pub async fn execute_until(
                     binding: work.binding().clone(),
                     view: View::Snapshot,
                     prefix: None,
+                    prefixes: None,
                     keys: None,
                 })
                 .map_err(|e| fault("invalid_request", e.to_string()))?;

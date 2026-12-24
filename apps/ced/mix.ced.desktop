@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Editor
+Comment=MixViu text editor
+Exec=/opt/mix/bin/ced %F
+Icon=mix.ced-symbolic
+Terminal=false
+Categories=Utility;TextEditor;
+StartupWMClass=mix.ced

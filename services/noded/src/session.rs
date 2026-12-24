@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Native binding state. No session method acquires the registry; callers
 //! needing both locks take the registry first. Authority transitions and route
@@ -1628,7 +1628,6 @@ pub(super) mod queue_tests {
     pub(crate) fn allocated_at(
         now: u64,
     ) -> (Sessions, HashMap<String, ServiceEntry>, BrokerPrincipal, Id) {
-        use ed25519_dalek::{Signer, SigningKey};
         let mut s = Sessions::default();
         let mut reg = HashMap::new();
         let p = BrokerPrincipal {
@@ -1649,6 +1648,17 @@ pub(super) mod queue_tests {
             Arc::new(tokio::sync::Notify::new()),
             Default::default(),
         );
+        let id = allocate(&mut s, &mut reg, &p, now);
+        (s, reg, p, id)
+    }
+
+    fn allocate(
+        s: &mut Sessions,
+        reg: &mut HashMap<String, ServiceEntry>,
+        p: &BrokerPrincipal,
+        now: u64,
+    ) -> Id {
+        use ed25519_dalek::{Signer, SigningKey};
         let key = SigningKey::from_bytes(&rand::random());
         let public_key = HexBytes(key.verifying_key().to_bytes());
         let signature = HexBytes(
@@ -1665,13 +1675,50 @@ pub(super) mod queue_tests {
             signature,
             policy: Policy::DefaultOpen,
         });
-        s.dispatch(&p, &command, &mut reg, now).unwrap();
+        s.dispatch(p, &command, reg, now).unwrap();
         let id = s.attached(p.connection_id).unwrap();
         assert_eq!(
             reg[&s.records[&id].view.name].origin,
             crate::noded::Origin::Session
         );
-        (s, reg, p, id)
+        id
+    }
+
+    #[tokio::test]
+    async fn caller_handles_keep_their_serials_across_session_registrations() {
+        let (mut sessions, entries, mut principal, first) = allocated();
+        let registry = super::super::history_projection::HistoryRegistry::with_handle_cap(
+            entries,
+            Default::default(),
+            2,
+        );
+        let first_view = &sessions.records[&first].view;
+        let first_name = first_view.name.clone();
+        let first_identity = format!("{:02x?}", first_view.instance_id.0);
+        let handle = |identity: &str| registry.caller_handle("session", "alpha", identity);
+        assert_eq!(handle(&first_identity), "session-1");
+        {
+            let mut entries = registry.write().await;
+            assert!(entries.contains_key(&first_name));
+            sessions.revoke(first, &mut entries);
+            assert!(!entries.contains_key(&first_name));
+        }
+
+        principal.connection_id = HexBytes([3; 16]);
+        let (tx, _rx) = mpsc::channel(1);
+        sessions.connect(&principal, &tx, Default::default(), Default::default());
+        let second = allocate(
+            &mut sessions,
+            &mut *registry.write().await,
+            &principal,
+            1001,
+        );
+        let second_view = &sessions.records[&second].view;
+        let second_identity = format!("{:02x?}", second_view.instance_id.0);
+        assert!(registry.read().await.contains_key(&second_view.name));
+        assert_eq!(handle(&second_identity), "session-2");
+        assert_eq!(handle(&first_identity), "session-1");
+        assert_eq!(handle("third-instance"), "session-overflow");
     }
 
     #[test]
@@ -1833,8 +1880,14 @@ pub(super) mod queue_tests {
                     info,
                 } = entry;
                 assert_eq!(*origin, old.origin);
-                let commands::Manifest { names } = commands;
+                let commands::Manifest {
+                    names,
+                    principal_versions,
+                    permissions,
+                } = commands;
                 assert_eq!(*names, old.commands.names);
+                assert_eq!(*permissions, old.commands.permissions);
+                assert_eq!(*principal_versions, old.commands.principal_versions);
                 assert!(tx.same_channel(&old.tx));
                 assert_eq!(*traffic_class, old.traffic_class);
                 assert!(Arc::ptr_eq(protected_responses, &old.protected_responses));

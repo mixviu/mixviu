@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! What the GTK and Qt exporters write, from one derived theme (clean-room
 //! daemon spec §2.2 and §2.3, as §6.3 and §6.4 apply them to MixViu desks):
 //! libadwaita's named colours, and the three qt5ct/qt6ct palette groups of

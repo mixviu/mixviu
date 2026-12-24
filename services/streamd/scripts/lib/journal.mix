@@ -1,0 +1,97 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- journal: a service's durable record of what happened, in order, and what
+-- each acting command answered. One SQLite file; every function takes the
+-- handle from open() and holds no state.
+--   events:   (scope, seq) append-only; seq is strictly increasing per scope.
+--   commands: (scope, id) receipts. A retry with an id gets the first answer
+--             and never runs again; a command cut off before it answered says
+--             COMMAND_INTERRUPTED; a refusal is dropped so it can be retried.
+-- The same shape as agentd's lib/log.mix, in the API proposed for a shared
+-- journal library, so moving there is a file move.
+
+$SCHEMA = [
+  "CREATE TABLE IF NOT EXISTS events (scope TEXT NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL, at REAL NOT NULL, body TEXT NOT NULL, PRIMARY KEY (scope, seq))",
+  "CREATE TABLE IF NOT EXISTS commands (scope TEXT NOT NULL, id TEXT NOT NULL, command TEXT NOT NULL, sender TEXT, at REAL NOT NULL, rc INTEGER, receipt TEXT, PRIMARY KEY (scope, id))",
+  "CREATE INDEX IF NOT EXISTS commands_at ON commands(at)"
+]
+
+-- WAL, synchronous NORMAL: a power cut can lose the last commits, never
+-- corrupt the file. Created 0600: it records what callers asked for.
+fn open($path)
+  if $path != ":memory:" then
+    mkdir(dirname($path), {parents: true})
+    if not is_file($path) then
+      write_file($path, "")
+      chmod($path, 0o600)
+    end
+  end
+  $h = sqlopen($path, "rwc")
+  sqlexec($h, "PRAGMA synchronous=NORMAL")
+  for each $sql in $SCHEMA
+    sqlexec($h, $sql)
+  end
+  return $h
+end
+
+fn valid_id($id)
+  return type($id) == "string" and re_match($id, "^[A-Za-z0-9._:-]{1,128}$")
+end
+
+-- Before an acting command runs. id nil: not idempotent, always runs.
+-- Returns {run: true} or {run: false, rc, receipt} (the answer to give).
+fn begin($h, $scope, $id, $command, $sender)
+  if $id == nil then return {run: true} end
+  if not valid_id($id) then return {run: false, rc: 10, receipt: {error_code: "USAGE", message: "id must be 1-128 of [A-Za-z0-9._:-]"}} end
+  $rows = sqlexec($h, "SELECT command, rc, receipt FROM commands WHERE scope = ? AND id = ?", [$scope, $id])
+  if len($rows) > 0 then
+    $r = $rows[0]
+    if $r.command != $command then return {run: false, rc: 10, receipt: {error_code: "USAGE", message: "id " .. $id .. " was used for " .. $r.command}} end
+    if $r.rc == nil then return {run: false, interrupted: true, rc: 15, receipt: {error_code: "COMMAND_INTERRUPTED", message: "command " .. $id .. " was cut off before it answered; it is not run again"}} end
+    return {run: false, rc: $r.rc, receipt: json_parse($r.receipt)}
+  end
+  sqlexec($h, "INSERT INTO commands (scope, id, command, sender, at) VALUES (?, ?, ?, ?, ?)", [$scope, $id, $command, $sender, time()])
+  return {run: true}
+end
+
+-- After it answered: an accepted answer becomes the receipt, a refusal is
+-- forgotten (the caller may fix the request and retry the same id).
+fn settle($h, $scope, $id, $rc, $receipt)
+  if $id == nil then return nil end
+  if $rc == 0 then
+    sqlexec($h, "UPDATE commands SET rc = 0, receipt = ? WHERE scope = ? AND id = ?", [json_encode($receipt), $scope, $id])
+  else
+    sqlexec($h, "DELETE FROM commands WHERE scope = ? AND id = ? AND rc IS NULL", [$scope, $id])
+  end
+end
+
+-- Append one event to $scope and return it (with scope, seq, kind, at).
+-- Those four names belong to the journal: a caller field with one of them
+-- would be overwritten silently, so it is refused.
+$RESERVED = ["scope", "seq", "kind", "at"]
+fn event($h, $scope, $kind, $fields)
+  for each $k in keys($fields ?? {})
+    if contains($RESERVED, $k) then raise("USAGE", "event field " .. $k .. " is the journal's own; name it differently") end
+  end
+  $rows = sqlexec($h, "SELECT COALESCE(MAX(seq), 0) AS n FROM events WHERE scope = ?", [$scope])
+  $e = merge($fields ?? {}, {scope: $scope, seq: $rows[0].n + 1, kind: $kind, at: time()})
+  sqlexec($h, "INSERT INTO events (scope, seq, kind, at, body) VALUES (?, ?, ?, ?, ?)", [$scope, $e.seq, $kind, $e.at, json_encode($e)])
+  return $e
+end
+
+-- Events of $scope after $since, oldest first. more: true means read again from next.
+fn read($h, $scope, $since, $limit)
+  -- At least one row: SQLite reads a negative LIMIT as no limit at all.
+  $n = max(1, $limit ?? 500)
+  $rows = sqlexec($h, "SELECT seq, body FROM events WHERE scope = ? AND seq > ? ORDER BY seq LIMIT ?", [$scope, $since ?? 0, $n + 1])
+  $more = len($rows) > $n
+  if $more then $rows = slice($rows, 0, $n) end
+  $events = map($rows, fn($r) = json_parse($r.body))
+  return {events: $events, next: if len($rows) > 0 then $rows[len($rows) - 1].seq else ($since ?? 0) end, more: $more}
+end
+
+-- Answered receipts older than $cutoff go. An interrupted one (rc NULL)
+-- stays: forgetting it would let its id run again as a new command.
+fn expire($h, $cutoff)
+  sqlexec($h, "DELETE FROM commands WHERE at < ? AND rc IS NOT NULL", [$cutoff])
+end

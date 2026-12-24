@@ -1,4 +1,4 @@
-use crate::{Error, Result};
+use crate::{Chapter, Error, Result};
 use std::io::{Seek, SeekFrom, Write};
 
 fn size(n: u64) -> Result<[u8; 8]> {
@@ -42,7 +42,7 @@ impl Opus {
         b
     }
 }
-/// Requires an empty seekable target. Memory is O(video keyframes), never O(packets).
+/// Requires an empty seekable target. Buffers one cluster plus O(keyframes) cues.
 /// Non-seekable outputs must spool to a file; there is no silent live-file fallback.
 pub struct Writer<W> {
     out: W,
@@ -51,8 +51,10 @@ pub struct Writer<W> {
     seek: u64,
     info: u64,
     tracks: u64,
+    chapters: Option<u64>,
     duration: u64,
     cluster: Option<(u64, u64, u64)>,
+    cluster_body: Vec<u8>,
     cues: Vec<(u64, u64)>,
     end: u64,
     last: u64,
@@ -98,10 +100,10 @@ impl<W: Write + Seek> Writer<W> {
         ))?;
         out.write_all(&0x18538067u32.to_be_bytes())?;
         let segment_size = out.stream_position()?;
-        out.write_all(&size(0)?)?;
+        out.write_all(&[0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff])?;
         let segment = out.stream_position()?;
         let seek = segment;
-        out.write_all(&vec![0; 256])?;
+        out.write_all(&elem(0xec, &[0; 247]))?;
         let info = out.stream_position()?;
         let prefix = [
             u(0x2ad7b1, 1_000_000),
@@ -178,8 +180,10 @@ impl<W: Write + Seek> Writer<W> {
             seek,
             info,
             tracks,
+            chapters: None,
             duration,
             cluster: None,
+            cluster_body: Vec::new(),
             cues: Vec::new(),
             end: 0,
             last: 0,
@@ -189,6 +193,52 @@ impl<W: Write + Seek> Writer<W> {
             duration_ms: None,
             failed: false,
         })
+    }
+    /// Write optional chapters once, after Tracks and before the first packet.
+    /// An empty slice writes nothing. Starts must increase and titles be nonblank.
+    pub fn set_chapters(&mut self, chapters: &[Chapter]) -> Result<()> {
+        if self.failed || self.cluster.is_some() || self.chapters.is_some() {
+            return Err(Error::Invalid(
+                "chapters must precede packets and be set once",
+            ));
+        }
+        if chapters.iter().any(|c| c.title.trim().is_empty())
+            || chapters.windows(2).any(|c| c[0].start_ns >= c[1].start_ns)
+        {
+            return Err(Error::Invalid(
+                "invalid chapters: starts must increase and titles be nonblank",
+            ));
+        }
+        if chapters.is_empty() {
+            return Ok(());
+        }
+        let atoms: Vec<_> = chapters
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                master(
+                    0xb6,
+                    &[
+                        u(0x73c4, i as u64 + 1),
+                        u(0x91, c.start_ns),
+                        master(
+                            0x80,
+                            &[elem(0x85, c.title.as_bytes()), elem(0x437c, b"eng")],
+                        ),
+                    ],
+                )
+            })
+            .collect();
+        let at = self.out.stream_position()?;
+        if let Err(e) = self
+            .out
+            .write_all(&master(0x1043a770, &[master(0x45b9, &atoms)]))
+        {
+            self.failed = true;
+            return Err(e.into());
+        }
+        self.chapters = Some(at);
+        Ok(())
     }
     /// Audio packet with terminal padding in 48 kHz samples per channel.
     pub fn opus_packet(
@@ -204,11 +254,12 @@ impl<W: Write + Seek> Writer<W> {
         self.duration_ms = Some(samples as f64 / 48.0);
     }
     fn close_cluster(&mut self) -> Result<()> {
-        if let Some((at, body, _)) = self.cluster.take() {
-            let end = self.out.stream_position()?;
-            self.out.seek(SeekFrom::Start(at + 4))?;
-            self.out.write_all(&size(end - body)?)?;
-            self.out.seek(SeekFrom::Start(end))?;
+        if self.cluster.take().is_some() {
+            // Assemble the size and body before touching the target. No cluster
+            // on disk needs a later seek to become readable.
+            self.out.write_all(&elem(0x1f43b675, &self.cluster_body))?;
+            self.out.flush()?;
+            self.cluster_body.clear();
         }
         Ok(())
     }
@@ -244,11 +295,8 @@ impl<W: Write + Seek> Writer<W> {
         if self.cluster.is_none_or(|(_, _, base)| t - base >= 5000) || track == 1 && key {
             self.close_cluster()?;
             let at = self.out.stream_position()?;
-            self.out.write_all(&0x1f43b675u32.to_be_bytes())?;
-            self.out.write_all(&size(0)?)?;
-            let body = self.out.stream_position()?;
-            self.out.write_all(&u(0xe7, t))?;
-            self.cluster = Some((at, body, t));
+            self.cluster_body.extend_from_slice(&u(0xe7, t));
+            self.cluster = Some((at, at + 12, t));
         }
         let (at, _, base) = self.cluster.ok_or(Error::Invalid("missing cluster"))?;
         if track == 1 && key || !self.video && base == t {
@@ -274,15 +322,17 @@ impl<W: Write + Seek> Writer<W> {
             if self.discard_ns != 0 {
                 items.push(elem(0x75a2, &(self.discard_ns as i64).to_be_bytes()));
             }
-            self.out.write_all(&master(0xa0, &items))?;
+            self.cluster_body.extend_from_slice(&master(0xa0, &items));
             self.discard_ns = 0;
         } else {
-            self.out.write_all(&[0xa3])?;
-            self.out.write_all(&size(data.len() as u64 + 4)?)?;
-            self.out.write_all(&[0x80 | track])?;
-            self.out.write_all(&((t - base) as i16).to_be_bytes())?;
-            self.out.write_all(&[if key { 0x80 } else { 0 }])?;
-            self.out.write_all(data)?;
+            self.cluster_body.push(0xa3);
+            self.cluster_body
+                .extend_from_slice(&size(data.len() as u64 + 4)?);
+            self.cluster_body.push(0x80 | track);
+            self.cluster_body
+                .extend_from_slice(&((t - base) as i16).to_be_bytes());
+            self.cluster_body.push(if key { 0x80 } else { 0 });
+            self.cluster_body.extend_from_slice(data);
         }
         self.last = t;
         self.end = self.end.max(end);
@@ -320,20 +370,26 @@ impl<W: Write + Seek> Writer<W> {
         self.out.seek(SeekFrom::Start(self.duration))?;
         self.out
             .write_all(&self.duration_ms.unwrap_or(self.end as f64).to_be_bytes())?;
-        let entries = [
+        let mut positions = vec![
             (0x1549a966, self.info),
             (0x1654ae6b, self.tracks),
             (0x1c53bb6b, cues),
-        ]
-        .map(|(id, pos)| {
-            master(
-                0x4dbb,
-                &[
-                    elem(0x53ab, &(id as u32).to_be_bytes()),
-                    u(0x53ac, pos - self.segment),
-                ],
-            )
-        });
+        ];
+        if let Some(at) = self.chapters {
+            positions.push((0x1043a770, at));
+        }
+        let entries: Vec<_> = positions
+            .into_iter()
+            .map(|(id, pos)| {
+                master(
+                    0x4dbb,
+                    &[
+                        elem(0x53ab, &(id as u32).to_be_bytes()),
+                        u(0x53ac, pos - self.segment),
+                    ],
+                )
+            })
+            .collect();
         let head = master(0x114d9b74, &entries);
         self.out.seek(SeekFrom::Start(self.seek))?;
         self.out.write_all(&head)?;

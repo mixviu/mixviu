@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
-//! The `comp.*` catalogue: 54 commands in three families and 14 topics.
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
+//! The `comp.*` catalogue: 65 commands in three families and 14 base topics.
 
 pub use crate::observation::{
     CORNER_CLICKED_TOPIC_SUFFIX, CORNER_CLICKED_V2_TOPIC_SUFFIX, CORNER_ENTERED_TOPIC_SUFFIX,
@@ -33,7 +33,7 @@ pub const READ_COMMANDS: &[&str] = &[
     "comp.workspaces.list",
 ];
 
-/// Audit classes only. Step 1 makes no admission decision from these values.
+/// Caller audit classes. Capture also requires verified same-uid admission.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CommandClass {
     Read,
@@ -59,11 +59,13 @@ impl CommandClass {
 pub fn command_class(command: &str) -> Option<CommandClass> {
     use CommandClass::*;
     Some(match command {
-        "comp.info"
+        "comp.actions"
+        | "comp.info"
         | "comp.session.get"
         | "comp.props.get"
         | "comp.props.list"
         | "comp.props.describe"
+        | "comp.windows.remembered"
         | "comp.windows.list"
         | "comp.workspaces.list"
         | "comp.tiles.get"
@@ -81,6 +83,7 @@ pub fn command_class(command: &str) -> Option<CommandClass> {
         }
         "comp.debug.set" => Debug,
         "comp.input.sequence"
+        | "comp.input.pointer.off"
         | "comp.input.pointer.move"
         | "comp.input.pointer.button"
         | "comp.input.pointer.scroll"
@@ -90,8 +93,12 @@ pub fn command_class(command: &str) -> Option<CommandClass> {
         | "comp.display.blank"
         | "comp.region.select"
         | "comp.motion.run"
+        | "comp.panel.focus"
         | "comp.panel.hold"
         | "comp.panel.mode"
+        | "comp.windows.snapshot"
+        | "comp.windows.forget"
+        | "comp.window.expect"
         | "comp.window.place_as"
         | "comp.window.tile_key"
         | "comp.window.maximize"
@@ -103,6 +110,10 @@ pub fn command_class(command: &str) -> Option<CommandClass> {
         | "comp.window.restore"
         | "comp.window.focus"
         | "comp.window.raise"
+        | "comp.window.lower"
+        | "comp.window.placement_menu"
+        | "comp.window.keep_above"
+        | "comp.window.all_workspaces"
         | "comp.window.close"
         | "comp.window.menu"
         | "comp.window.action"
@@ -119,7 +130,8 @@ pub fn command_class(command: &str) -> Option<CommandClass> {
 /// Registry queries, including commands that wait, capture or observe rather
 /// than reading the current snapshot. This is discovery metadata, not routing.
 pub fn read_only(command: &str) -> bool {
-    command == "comp.record.status"
+    command == "comp.actions"
+        || command == "comp.record.status"
         || command == "comp.callers"
         || READ_COMMANDS.contains(&command)
         || matches!(
@@ -136,9 +148,10 @@ pub fn read_only(command: &str) -> bool {
         )
 }
 
-/// The 26 commands the port answers directly (not a window or input
+/// The 28 commands the port answers directly (not a window or input
 /// family member).
 pub const DIRECT_COMMANDS: &[&str] = &[
+    "comp.actions",
     "comp.callers",
     "comp.tiles.get",
     "comp.debug",
@@ -156,6 +169,7 @@ pub const DIRECT_COMMANDS: &[&str] = &[
     "comp.region.select",
     "comp.input.sequence",
     "comp.motion.run",
+    "comp.panel.focus",
     "comp.panel.hold",
     "comp.panel.mode",
     "comp.info",
@@ -171,6 +185,10 @@ pub const DIRECT_COMMANDS: &[&str] = &[
 /// workspace switch, count and rename).
 pub const WINDOW_COMMANDS: &[&str] = &[
     "comp.display.blank",
+    "comp.windows.snapshot",
+    "comp.windows.remembered",
+    "comp.windows.forget",
+    "comp.window.expect",
     "comp.window.place_as",
     "comp.window.tile_key",
     "comp.window.maximize",
@@ -182,6 +200,10 @@ pub const WINDOW_COMMANDS: &[&str] = &[
     "comp.window.restore",
     "comp.window.focus",
     "comp.window.raise",
+    "comp.window.lower",
+    "comp.window.placement_menu",
+    "comp.window.keep_above",
+    "comp.window.all_workspaces",
     "comp.window.close",
     "comp.window.menu",
     "comp.window.action",
@@ -195,15 +217,43 @@ pub const WINDOW_COMMANDS: &[&str] = &[
     "comp.workspace.rename",
 ];
 
-/// The 5 single-step input commands (also the only commands a sequence step may
+/// The 6 single-step input commands (also the only commands a sequence step may
 /// name).
 pub const INPUT_COMMANDS: &[&str] = &[
+    "comp.input.pointer.off",
     "comp.input.pointer.move",
     "comp.input.pointer.button",
     "comp.input.pointer.scroll",
     "comp.input.key",
     "comp.input.release_all",
 ];
+
+/// Native discovery derived from the command catalogue. Older commands retain
+/// their pending schema; pointer.off has a closed, agent-only argument object.
+pub fn actions() -> serde_json::Value {
+    use serde_json::json;
+    json!({"actions": all_commands().map(|name| json!({
+        "id": name,
+        "label": name,
+        "enabled": true,
+        "class": if read_only(name) { "query" } else if command_class(name) == Some(CommandClass::Input) { "input" } else { "intent" },
+        "schema": if name == "comp.input.pointer.off" {
+            serde_json::to_value(schemars::schema_for!(crate::request::PointerOffArgs)).expect("JSON schema")
+        } else if matches!(name, "comp.window.keep_above" | "comp.window.all_workspaces") {
+            json!({"type":"object","additionalProperties":false,"required":["id"],
+                "properties":{"id":{"type":"integer","minimum":1},"on":{"type":"boolean"}},
+                "description": if name == "comp.window.keep_above" {
+                    "Keep this window above ordinary windows; omit on to toggle. Returns both placement flags."
+                } else {
+                    "Show this window on all workspaces of its output; omit on to toggle. A workspace move clears it. Returns both placement flags."
+                }})
+        } else if name == "comp.window.placement_menu" {
+            json!({"type":"object","additionalProperties":false,"required":["id"],
+                "properties":{"id":{"type":"integer","minimum":1}},
+                "description":"Request the Mix window menu through window.menu.changed."})
+        } else { serde_json::Value::Null }
+    })).collect::<Vec<_>>()})
+}
 
 /// Which family a command belongs to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -247,13 +297,12 @@ mod tests {
                 command_class(command).unwrap_or_else(|| panic!("missing class: {command}"));
             *counts.entry(class.as_str()).or_insert(0) += 1;
         }
-        // Original 47 plus the read-only audit command itself.
         assert_eq!(
             counts,
             std::collections::BTreeMap::from([
-                ("read", 17),
-                ("window", 26),
-                ("input", 6),
+                ("read", 19),
+                ("window", 34),
+                ("input", 7),
                 ("capture", 4),
                 ("debug", 1)
             ])
@@ -262,12 +311,12 @@ mod tests {
     }
 
     #[test]
-    fn the_surface_is_54_commands_and_14_base_topics() {
-        assert_eq!(DIRECT_COMMANDS.len(), 26);
-        assert_eq!(WINDOW_COMMANDS.len(), 23);
-        assert_eq!(INPUT_COMMANDS.len(), 5);
+    fn the_surface_is_65_commands_and_14_base_topics() {
+        assert_eq!(DIRECT_COMMANDS.len(), 28);
+        assert_eq!(WINDOW_COMMANDS.len(), 31);
+        assert_eq!(INPUT_COMMANDS.len(), 6);
         let commands = all_commands().collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(commands.len(), 54, "no command is in two families");
+        assert_eq!(commands.len(), 65, "no command is in two families");
         assert!(commands.iter().all(|command| command.starts_with("comp.")));
         assert!(
             READ_COMMANDS

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Error prose never grants interruption status; real signals retain CLI exits.
 #![cfg(unix)]
 #[path = "support/pty.rs"]

@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Safe lab backend boundary. No pactl or live audio. Same snapshot/write shapes.
+-- Safe lab backend boundary. No PipeWire or live audio. Same snapshot/write shapes.
 $MAX_LEVEL = 150
 fn snapshot($runtime_dir)
   send "audio-fixture" "snapshot" body="{}"

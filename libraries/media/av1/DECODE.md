@@ -6,7 +6,8 @@ Its x86 build script runs
 nasm on `.asm` files and uses cc to archive those objects, with no C sources.
 The default `decode-asm` feature enables rav1d assembly; `asm` also enables the
 encoder's existing optional assembly. Build
-with `--no-default-features` to measure the pure Rust paths.
+with `--no-default-features` for pure-Rust decode, including AVIF stills.
+Add `--features encode` to include the pure-Rust encoder.
 The released 1.1.0 aborts on corrupted input during error teardown and cannot
 meet this API's error contract. The pinned upstream fixes that teardown; the
 mutation regression remains required. Both upstream bit-depth features are built;

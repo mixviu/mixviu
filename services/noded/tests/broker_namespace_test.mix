@@ -1,3 +1,4 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
 -- Native installed/candidate-artifact test in disposable user/mount/PID/network namespaces.
@@ -70,7 +71,7 @@ try
   write_new($root .. "/etc/nsswitch.conf","passwd: files\ngroup: files\nhosts: files\n",0o644)
   $s=stat($root)
   write_new($root .. "/.broker-rootfs.json",json_encode({kind:"native-broker-rootfs",dev:$s.dev,ino:$s.ino}),0o600)
-  $spec={project:"mixos",session:3,profile:"/var/lib/mix/broker-a",client:{name:"desktop",uid:2000,gid:2000},broker:{name:"noded",uid:1999,gid:1999},node:{name:"desk-a",mesh:"example.internal",ip:"192.0.2.14",port:4200,admission:"observe"}}
+  $spec={project:"mix",session:3,profile:"/var/lib/mix/broker-a",client:{name:"desktop",uid:2000,gid:2000},broker:{name:"noded",uid:1999,gid:1999},node:{name:"desk-a",mesh:"example.internal",ip:"192.0.2.14",port:4200,admission:"observe"}}
   mkdir($root .. "/var/lib/mix/desktop-a",{parents:true})
   write_new($root .. "/var/lib/mix/desktop-a/settings","preserved-desktop-state",0o600)
   chown($root .. "/var/lib/mix/desktop-a/settings",2000,2000)
@@ -107,7 +108,7 @@ try
   end
   copy_elf($root,$mix_source,"/opt/mix/bin/mix",$cache)
   check(hash_file($root .. "/opt/mix/bin/mix","sha256")==hash_file($mix_source,"sha256"),"fixture Mix artifact copy differs")
-  $candidate=env("MIX_TEST_NODED_EXE","/opt/mix/bin/noded")
+  $candidate=$test_bins.binary("noded")
   check(type($candidate)=="string" and starts_with($candidate,"/") and is_file($candidate),"explicit native noded artifact absent")
   if $pin_test then
     check(re_match($noded_expected,"^[0-9a-f]{64}$") and hash_file($candidate,"sha256")==$noded_expected,"explicit noded candidate hash differs")
@@ -125,7 +126,7 @@ try
   native(["ip","address","add","192.0.2.14/32","dev","lo"])
   mkdir($base .. "/private")
   chmod($base .. "/private",0o700)
-  $signer=["/opt/mix/bin/mesh-sign","--secrets-db",$base .. "/private/secrets.db","--mesh","example.internal"]
+  $signer=["/opt/mix/bin/mix","mesh","--secrets-db",$base .. "/private/secrets.db","--mesh","example.internal"]
   native(concat($signer,["genesis"]))
   $pub=trim(native(concat($signer,["pubkey"])))
   $inventory={unsigned:true,schema_version:1,mesh:"example.internal",subnet:"192.0.2.0/24",epoch:7,hub:["desk-a"],members:[{name:"desk-a",mesh_ip:"192.0.2.14",bus:true,status:"active",noded_port:4200}]}
@@ -142,7 +143,8 @@ try
   $daemon=spawn(["chroot","--userspec=1999:1999","--groups=1999",$root,"/opt/mix/bin/noded","serve","--no-monitor","--no-log"],{env:$plan.broker_env,clear_env:true,die_with_parent:true,stdout:{file:$base .. "/noded.log"},stderr:{file:$base .. "/noded.err"}})
   while not exists($socket,{follow_symlinks:false})
     if not process_alive($daemon) then raise("BROKER_NAMESPACE_TEST","fixture noded exited before native socket") end
-    $_batch=fs_wait($watch)
+    $_batch=fs_wait($watch,{timeout:30})
+    if $_batch.timed_out then raise("BROKER_NAMESPACE_TEST","native socket watch timed out after 30 seconds") end
   end
   $client_env={PATH:"/opt/mix/bin:/usr/bin:/bin",MIX_NODE_CONFIG:$spec.profile .. "/etc/client.conf.mix",MIX_BROKER_ACCOUNT:"noded",MIX_NODED_URL:"",MIX_RUN:"/run/mix/session/3"}
   $query_source='send noded noded.info timeout=10

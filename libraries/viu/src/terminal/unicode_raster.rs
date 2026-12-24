@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Shaping and colour glyphs, deliberately separate from the ASCII mask loop.
 use std::{
     collections::HashMap,
@@ -545,7 +545,7 @@ fn glyph_layers(
 }
 
 fn premultiply(data: &mut [u8]) {
-    for pixel in data.chunks_exact_mut(4) {
+    for pixel in data.as_chunks_mut::<4>().0 {
         for c in 0..3 {
             pixel[c] = (u32::from(pixel[c]) * u32::from(pixel[3]) / 255) as u8;
         }
@@ -874,7 +874,7 @@ mod tests {
             eprintln!("SKIP SF coverage probe: fontdb cannot find SF Mono");
             return;
         }
-        // An activated MixOS asset set puts its own sans/serif first in the
+        // An activated Mix asset set puts its own sans/serif first in the
         // coverage chain; this probe is about the system fallbacks alone.
         if ["sans", "serif"].iter().any(|role| {
             matches!(
@@ -978,14 +978,21 @@ mod tests {
             };
             for c in 0..4 {
                 let mean = |pixels: &[u8]| {
-                    pixels.chunks_exact(4).map(|p| f64::from(p[c])).sum::<f64>()
+                    pixels
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|p| f64::from(p[c]))
+                        .sum::<f64>()
                         / (pixels.len() / 4) as f64
                 };
                 assert!((mean(&source) - mean(&result)).abs() <= 0.51, "channel {c}");
             }
             assert!(
                 result
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .all(|p| p[..3].iter().all(|c| *c <= p[3]))
             );
         }

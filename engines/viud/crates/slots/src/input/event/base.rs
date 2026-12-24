@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 /// What a receiver does with an input event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputFlow {

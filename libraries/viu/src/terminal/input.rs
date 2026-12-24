@@ -29,10 +29,9 @@ impl ClipboardInput {
             pressed: false,
             ..
         } = event
+            && self.held == Some(*key)
         {
-            if self.held == Some(*key) {
-                self.held = None;
-            }
+            self.held = None;
         }
         let (letter, key) = match event {
             egui::Event::Copy => ('c', Key::C),

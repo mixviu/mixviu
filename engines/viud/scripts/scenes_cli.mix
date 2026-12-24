@@ -4,13 +4,13 @@
 -- usage: mix scenes-cli.mix [--target SERVICE] COMMAND
 --   list [--json] | templates [--json] | editor [--safe] [--view V] [--scene NAME]
 --   install TEMPLATE [--as NAME] [--enable]
---   enable|disable|reload|reset|remove|fork|promote NAME | move NAME EDGE
+--   enable|disable|reload|upgrade|reset|remove|fork|promote NAME | move NAME EDGE
 -- --target defaults to scenes; use scenes.<node>.bus for another node.
 -- Anonymous sends are refused, so the command re-runs this script as a
 -- registered one-shot `mix --serve` worker named scenes-cli-<6 hex>.
 -- Exit 0 on rc 0; otherwise the refusal {error_code,message} and exit 1.
 
-$USAGE = "usage: scenes-cli.mix [--target SERVICE] list [--json] | templates [--json] | editor [--safe] [--view V] [--scene NAME] | install TEMPLATE [--as NAME] [--enable] | enable|disable|reload|reset|remove|fork|promote NAME | move NAME EDGE"
+$USAGE = "usage: scenes-cli.mix [--target SERVICE] list [--json] | templates [--json] | editor [--safe] [--view V] [--scene NAME] | install TEMPLATE [--as NAME] [--enable] | enable|disable|reload|upgrade|reset|remove|fork|promote NAME | move NAME EDGE"
 
 fn usage($why)
   print("scenes-cli: " .. $why)
@@ -61,7 +61,7 @@ fn build_request($o)
     if $o.as != nil then $body.name = $o.as end
     return {command:"scenes.install", body:$body}
   end
-  if contains(["enable", "disable", "reload", "reset", "remove"], $cmd) and len($p) == 2 then
+  if contains(["enable", "disable", "reload", "upgrade", "reset", "remove"], $cmd) and len($p) == 2 then
     return {command:"scenes." .. $cmd, body:{name:$p[1]}}
   end
   if $cmd == "fork" and len($p) == 2 then

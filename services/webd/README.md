@@ -54,6 +54,27 @@ from `node.conf.mix`. Restart webd after changing either file; credentials
 are read once at startup. The startup log reports the vhost count and field
 names, never passwords. An email whose password was removed requires its
 replacement in the credential before restarting.
+## CalDAV and CardDAV
+
+Set `jmap_upstream` on the relevant `webd.vhost` row in `node.conf.mix`
+to the origin of maild's HTTP listener. For example, a docroot vhost with
+its normal TLS settings can include these fields.
+
+```text
+{ host: "mail.example.com", www_dir: "/srv/www/mail",
+  jmap_upstream: "https://127.0.0.1:8443" }
+```
+
+On that vhost, webd forwards JMAP and DAV to the same maild listener.
+The DAV paths `/dav`, `/dav/*`, `/.well-known/caldav` and
+`/.well-known/carddav` take precedence over static files and Mix handlers.
+DAV request bodies are capped at 10 MiB and responses stream to the client.
+
+Use `https://mail.example.com/.well-known/carddav` for contact discovery
+and `https://mail.example.com/.well-known/caldav` for calendar discovery.
+Both resolve to `/dav/` on the public vhost. Sign in with the maild account
+credentials.
+
 ## Static sites
 
 A redirect vhost needs its usual TLS or ACME settings but no document root:
@@ -86,6 +107,10 @@ The `headers` string map applies to docroot files and redirects only. Mix and
 CMS responses own their headers. Existing response headers win. Header syntax
 is validated; framing, hop-by-hop, content-encoding and content-range overrides
 are refused. Unknown vhost fields remain forward compatible.
+
+Webd serves static text as UTF-8 on every vhost. Static `text/*` responses
+carry `charset=utf-8` unless their media type already declares a charset.
+Convert legacy-encoded files to UTF-8 or declare their charset in a Mix handler.
 
 Docroot files negotiate adjacent `.br` and `.gz` representations using
 `Accept-Encoding`; no compression runs at request time. Responses vary on

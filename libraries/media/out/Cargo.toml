@@ -1,0 +1,12 @@
+[package]
+name = "media-out"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+pipewire = { version = "=0.10.1", features = ["v0_3_34"] }
+
+[lints]
+workspace = true

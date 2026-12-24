@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! JMAP core types (RFC 8620).
 
@@ -9,7 +9,6 @@ use std::collections::HashMap;
 /// Top-level JMAP request (RFC 8620 §3.3).
 #[derive(Debug, Deserialize)]
 pub struct JmapRequest {
-    #[allow(dead_code)]
     pub using: Vec<String>,
     #[serde(rename = "methodCalls")]
     pub method_calls: Vec<MethodCall>,
@@ -188,9 +187,10 @@ impl std::fmt::Display for JmapMethodError {
 
 impl std::error::Error for JmapMethodError {}
 
-/// JMAP capabilities URN constants.
+/// JMAP capability identifiers.
 pub const CAPABILITY_CORE: &str = "urn:ietf:params:jmap:core";
 pub const CAPABILITY_MAIL: &str = "urn:ietf:params:jmap:mail";
 pub const CAPABILITY_SUBMISSION: &str = "urn:ietf:params:jmap:submission";
-pub const CAPABILITY_CALENDARS: &str = "urn:ietf:params:jmap:calendars";
 pub const CAPABILITY_CONTACTS: &str = "urn:ietf:params:jmap:contacts";
+pub const CAPABILITY_PIM: &str = "https://mixviu.ai/jmap/pim";
+pub const CAPABILITY_MIME_LIMITS: &str = "https://mixviu.ai/jmap/mime-limits";

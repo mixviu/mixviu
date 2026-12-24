@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Regression tests for the evaluator/value safety fixes:
 //! deadline + interrupt coverage on the compiled For fast paths, NaN
 //! loop bounds, fixed-operand-stack depth gating, iterative deep

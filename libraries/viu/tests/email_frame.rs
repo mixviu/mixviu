@@ -110,10 +110,10 @@ end
 }
 
 #[test]
-fn desk4_accounts_file_and_maild_string_sender_mount_before_and_after_connect() {
+fn desk_accounts_file_and_maild_string_sender_mount_before_and_after_connect() {
     let root = tempfile::tempdir().unwrap();
     let account_path = root.path().join("accounts.json");
-    std::fs::write(&account_path, json!({"accounts":[{"id":"local","label":"Desk4 local mail","password_file":root.path().join("password"),"submit_service":"maild","url":"http://127.0.0.1:4310","user":"mixos@example.test"}]}).to_string()).unwrap();
+    std::fs::write(&account_path, json!({"accounts":[{"id":"local","label":"Desk local mail","password_file":root.path().join("password"),"submit_service":"maild","url":"http://127.0.0.1:4310","user":"mix@example.test"}]}).to_string()).unwrap();
     let bundle = Bundle::load(
         &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email"),
         &[account_path.to_str().unwrap().into()],
@@ -121,7 +121,7 @@ fn desk4_accounts_file_and_maild_string_sender_mount_before_and_after_connect() 
     .unwrap();
     let mut program = bundle.program;
     program.source.push_str(r#"
-on test.desk4
+on test.desk
   $p=require($event.args.protocol)
   $mail_emails=$p.emails($event.args.messages)
   $active="local";$wire_views.local={state:"ready",unread:1};$connected=true
@@ -136,21 +136,21 @@ end
     let initial = complete(&runtime, &rx).model.unwrap();
     assert_eq!(
         initial["navigation"]["initial"]["rows"][0]["cells"],
-        json!(["Desk4 local mail"])
+        json!(["Desk local mail"])
     );
     viu::tree_table::validate(&initial["navigation"]["initial"]).unwrap();
     viu::gold_frame::mount(&bundle.scene, initial).unwrap();
     let mut messages = vec![
-        json!({"id":"inbox-1","from":"mixos@example.test","keywords":{},"receivedAt":"2026-11-06T14:26:33.705Z","subject":"Welcome to MixViu on desk4"}),
-        json!({"id":"sent-1","from":"mixos@example.test","keywords":{},"receivedAt":"2026-11-06T14:26:33.705Z","subject":"Welcome to MixViu on desk4"}),
+        json!({"id":"inbox-1","from":"mix@example.test","keywords":{},"receivedAt":"2026-11-06T14:26:33.705Z","subject":"Welcome to MixViu"}),
+        json!({"id":"sent-1","from":"mix@example.test","keywords":{},"receivedAt":"2026-11-06T14:26:33.705Z","subject":"Welcome to MixViu"}),
     ];
     for oversized in [false, true] {
         if oversized {
             messages[0]["subject"] = json!("😀".repeat(5000));
-            messages[0]["from"] = json!([{"name":"λ".repeat(5000),"email":"mixos@example.test"}]);
+            messages[0]["from"] = json!([{"name":"λ".repeat(5000),"email":"mix@example.test"}]);
         }
         runtime
-            .event("test.desk4".into(), json!({"messages":messages,"protocol":PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email/protocol.mix")}))
+            .event("test.desk".into(), json!({"messages":messages,"protocol":PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email/protocol.mix")}))
             .unwrap();
         let done = complete(&runtime, &rx);
         let model = done.model.unwrap();
@@ -160,8 +160,8 @@ end
         let cells = &model["native_table"]["initial"]["rows"][0]["cells"];
         assert_eq!(cells.as_array().unwrap().len(), 3);
         if !oversized {
-            assert_eq!(cells[0], "Welcome to MixViu on desk4");
-            assert_eq!(cells[1], "mixos@example.test");
+            assert_eq!(cells[0], "Welcome to MixViu");
+            assert_eq!(cells[1], "mix@example.test");
         } else {
             assert!(cells[0].as_str().unwrap().ends_with('…'));
             assert!(cells[0].as_str().unwrap().len() <= 4096);
@@ -262,7 +262,7 @@ fn suggest_timer_keeps_the_core_module_for_later_publishes() {
     // Handler bodies share app.mix's module scope: the suggest branch of
     // `on viu.timer` once bound its composer to $c, replacing
     // $c=require("core.mix"), and every later publish faulted with
-    // "undefined function 'model'" (seen on desk4, gold 42f15fc6).
+    // "undefined function 'model'" (seen on a desk, gold 42f15fc6).
     let bundle = Bundle::load(
         &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email"),
         &[],
@@ -397,6 +397,7 @@ end
     runtime.event("test.ready".into(), json!({})).unwrap();
     let model = complete(&runtime, &rx).model.unwrap();
     assert_eq!(model["native_table"]["initial"]["rows"][0]["strong"], true);
+    let compact_model = model.clone();
     let mut view = viu::gold_frame::mount(&bundle.scene, model).unwrap();
     let ctx = egui::Context::default();
     viu::appearance::install(&ctx);
@@ -415,6 +416,78 @@ end
         )
         .drop_without_applying_deltas();
     }
+    // The lines between the panes stop where the panes do, above the status line.
+    let output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1040.0, 680.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            view.show(ui);
+        },
+    );
+    let status = view.geometry["gold-status-text"].top();
+    let lines = output
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::LineSegment { points, .. }
+                if points[0].x == points[1].x && (points[1].y - points[0].y).abs() > 300.0 =>
+            {
+                Some((
+                    points[0].x,
+                    points[0].y.max(points[1].y).min(clipped.clip_rect.bottom()),
+                ))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    output.drop_without_applying_deltas();
+    assert!(
+        lines.len() >= 2 && lines.iter().any(|(x, _)| *x < 300.0),
+        "the line beside the sidebar is missing: {lines:?}"
+    );
+    assert!(
+        lines.iter().all(|(_, end)| *end <= status + 1.0),
+        "the status line starts at {status}, lines end at {lines:?}"
+    );
+    // The gap below each pane's panel does not make the pane taller.
+    let panes = view.geometry["workspace"].bottom();
+    assert!(
+        panes <= status + 1.0,
+        "the panes end at {panes}, the status line starts at {status}"
+    );
+    // Nor in the compact layout, which shows one pane at a time.
+    let mut compact = viu::gold_frame::mount(&bundle.scene, compact_model).unwrap();
+    for _ in 0..3 {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 680.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                compact.show(ui);
+            },
+        )
+        .drop_without_applying_deltas();
+    }
+    assert!(
+        !compact.geometry.contains_key("places-pane"),
+        "not compact: {:?}",
+        compact.geometry
+    );
+    let panes = compact.geometry["workspace"].bottom();
+    let status = compact.geometry["gold-status-text"].top();
+    assert!(
+        panes <= status + 1.0,
+        "the compact pane ends at {panes}, the status line starts at {status}"
+    );
     assert!(view.geometry["places-pane"].width() > 150.0);
     assert!(view.geometry["message-list"].width() > 400.0);
     assert!(view.geometry["reader-pane"].width() > 300.0);

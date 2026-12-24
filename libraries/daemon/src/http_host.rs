@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Strict `Host` header parser shared by every MixViu daemon that
 //! serves HTTP and needs to dispatch by Host or to redirect to a
@@ -16,7 +16,7 @@
 //! itself does not encode the response policy because different
 //! callers want different shapes.
 //!
-//! Lifted from `mixos-webd/src/main.rs`'s inline parser inside
+//! Lifted from `mix-webd/src/main.rs`'s inline parser inside
 //! `redirect_to_https` (the strictest of the two pre-existing webd
 //! parsers) in webd-vhosts Phase 1 commit 1 so webd's two parsers
 //! and the new `host_router` middleware route Hosts by exactly the

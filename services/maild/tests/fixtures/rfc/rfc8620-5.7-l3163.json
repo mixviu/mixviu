@@ -1,0 +1,29 @@
+[
+  [
+    "Todo/copy",
+    {
+      "accountId": "y",
+      "created": {
+        "k5122": {
+          "id": "DAf97"
+        }
+      },
+      "fromAccountId": "x",
+      "newState": "33844835152b",
+      "oldState": "c1d64ecb038c"
+    },
+    "0"
+  ],
+  [
+    "Todo/set",
+    {
+      "accountId": "x",
+      "destroyed": [
+        "a"
+      ],
+      "newState": "871909",
+      "oldState": "871903"
+    },
+    "0"
+  ]
+]

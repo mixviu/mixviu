@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The HDR composite: the scene drawn into an FP16 blending-space texture
 //! (colour-managed surfaces decoded on the way in), then that texture encoded
 //! to BT.2020 PQ in one pass onto the 10-bit scanout buffer.

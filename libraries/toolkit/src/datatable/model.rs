@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The data table's engine: the column model, the serialisable
 //! [`TableState`], the [`TableEvent`]s the widget reports, and every rule
 //! that turns a click or a key into one (sort cycling, page arithmetic,

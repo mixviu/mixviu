@@ -1,0 +1,34 @@
+-- version: 0.1.0
+-- Pure projection of settings.get's filled values, never another store.
+$names = ["ocean", "crimson", "stone", "forest", "sunset", "mono"]
+fn snapshot($read)
+  $v = $read.values
+  $sizes = {}
+  for $edge in ["top", "bottom", "left", "right"]
+    $key = "shell.panels." .. $edge .. if contains(["left", "right"], $edge) then ".width_pct" else ".thickness" end
+    $sizes[$edge] = $v[$key]
+  end
+  return {scheme: $v["appearance.scheme"], schemes: map($names, fn($n) = {name: $n, accent: "panel.accent." .. $n}), sizes: $sizes, units: {left: " %", right: " %"}}
+end
+fn changes($read, $node)
+  if type($node) != "string" then return {} end
+  for $name in $names
+    if $node == "scheme_" .. $name then return {"appearance.scheme": $name} end
+  end
+  for $edge in ["top", "bottom", "left", "right"]
+    for $direction in ["minus", "plus"]
+      if $node != "size_" .. $edge .. "_" .. $direction then continue end
+      $side = contains(["left", "right"], $edge)
+      $key = "shell.panels." .. $edge .. ($side ? ".width_pct" : ".thickness")
+      $old = $read.values[$key]
+      $delta = $direction == "plus" ? 1 : -1
+      $next = if $side then clamp($old + $delta, 5, 50) else
+        $steps = [32, 40, 56, 64, 80]
+        $steps[clamp(index_of($steps, $old) + $delta, 0, 4)]
+      end
+      $changes = {}; $changes[$key] = $next
+      return $changes
+    end
+  end
+  return {}
+end

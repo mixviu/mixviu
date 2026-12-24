@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[Unit]
+Description=MixViu seat %i
+PartOf=session@%i.target
+
+[Service]
+EnvironmentFile=-/opt/mix/etc/session/%i.env
+# Seatd listens at /run/seatd.sock in its own mount namespace.
+# Desks without a private seat directory use the regular /run.
+BindPaths=-/opt/mix/run/seat/%i:/run
+ExecStart=/usr/bin/seatd -g seat
+Restart=on-failure

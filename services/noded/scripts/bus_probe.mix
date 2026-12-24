@@ -1,0 +1,38 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 1.0.0
+-- bus-metadata: 2
+-- Run with mix --serve bus_probe.mix --name probe
+
+global $pokes, $notices, $solicited
+$pokes = 0
+$notices = 0
+$solicited = 0
+subscribe("probe.solicited")
+
+on probe.whoami kind "query" desc "Describe the verified caller metadata"
+  reply(0, $event.caller)
+end
+
+on probe.count kind "query" desc "Read the canary counters"
+  $counters = {pokes:$pokes, notices:$notices, solicited:$solicited}
+  if $event.caller != nil then $counters.kind = $event.caller.kind end
+  reply(0, $counters)
+end
+
+on probe.poke desc "Increment the canary counter"
+  $pokes = $pokes + 1
+  reply(0, {pokes:$pokes, caller:$event.caller})
+end
+
+on probe.notice desc "Count a directed notification"
+  if $event.headers.type == "event" then $notices = $notices + 1 end
+end
+
+on probe.solicited
+  if $event.headers.topic == "probe.solicited" then $solicited = $solicited + 1 end
+end
+
+on probe.publish desc "Publish a canary notification locally"
+  $status = publish("probe.solicited", json_encode({received:true}), {retain:false})
+  reply($status, {})
+end

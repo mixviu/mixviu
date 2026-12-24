@@ -1,0 +1,25 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+fn definitions()
+  $path = {type: "string", description: "Absolute file path"}
+  return [
+    {name: "read_file", description: "Read a text file", schema: {type: "object", properties: {path: $path}, required: ["path"]}},
+    {name: "write_file", description: "Write a text file", schema: {type: "object", properties: {path: $path, content: {type: "string"}}, required: ["path", "content"]}},
+    {name: "edit_file", description: "Replace one unique exact match", schema: {type: "object", properties: {path: $path, old: {type: "string"}, new: {type: "string"}}, required: ["path", "old", "new"]}},
+    {name: "glob", description: "List matching paths using Mix in an ACP terminal (requires execution permission)", schema: {type: "object", properties: {pattern: {type: "string"}}, required: ["pattern"]}},
+    {name: "run", description: "Run a command argv via ACP terminal", schema: {type: "object", properties: {command: {type: "string"}, args: {type: "array", items: {type: "string"}}}, required: ["command", "args"]}}
+  ]
+end
+fn bounded($value, $limit)
+  $key = env("PROVIDER_API_KEY")
+  $text = to_string($value)
+  if $key != "" then $text = replace($text, $key, "[redacted]") end
+  $bytes = string_to_bytes($text)
+  if bytes_len($bytes) > $limit then
+    $marker = if $limit < 12 then slice("...", 0, $limit) else "\n[truncated]" end
+    $end = max(0, $limit - len($marker))
+    loop
+      try return bytes_to_string(slice($bytes, 0, $end)) .. $marker catch $message $end = max(0, $end - 1) end
+    end
+  end
+  return $text
+end

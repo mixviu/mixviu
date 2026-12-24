@@ -141,7 +141,24 @@ root: {widget: text, text: '= $model.label'}
 Source begins with literal `---\n`; headers are unindented `key: value`
 lines ending at `\n---\n`. A header starting with `[` or `{` must be JSON,
 not Mix map syntax. Required headers are `scene: 1`, `name`, `citizen`;
-`window`, `subscribe`, `targets`, `model` are JSON-valued optional headers.
+`window`, `subscribe`, `targets`, `model`, `key_focus` are JSON-valued optional headers.
+
+`key_focus: "host"` is the default and keeps native widget focus traversal
+and activation. `key_focus: "app"` gives the Mix app its content focus:
+Tab, Shift+Tab, Space and Enter (also with Shift) arrive as `viu.key`, without
+host traversal, widget activation or a host focus ring in the content.
+The declaration enables reserved key delivery without requiring `keyboard_events` in
+the model. Real keyboard input and drive `ui.key` use the same input route.
+Other keys, pointer input and opt-in `viu.text` retain their existing behaviour.
+CSD controls and Alt+Space's native window menu retain their own behaviour
+while a native menu is open. A parked header focus cannot steal app keys.
+Ownership is fixed when each input batch enters the host; a scene change
+accepted during that batch applies to the next batch.
+A reserved press in a batch whose frame never reaches app dispatch (for example,
+while an error surface is up) reaches neither the app nor a widget and is not replayed.
+Values other than `"host"` and `"app"` are scene errors (`enum-value`).
+App mode with host text fields and app focus exposure through drive or
+accessibility are outside this contract.
 Exactly one `mix` fence supplies a map of node IDs to node maps. Each node
 needs a string `widget`; every other key is a port. `@` is reserved for
 generated instance IDs. (`libraries/scene/src/envelope.rs:28`,
@@ -179,6 +196,11 @@ Window metadata has `kind: edge|dialog|toast` (header defaults to edge),
 header key handled by the core and the loader, not a `window` node port.
 Dialog requires w/h in 240..2048 and forbids edge/panel;
 toast also forbids edge/panel. Window nodes and headers must agree on the authored kind/edge/title/w/h/chrome values (before defaults).
+For toasts, `w` is the width and `h` is the maximum height, not a fixed size.
+The shipped toast caps at 240 logical pixels (`share/scenes/toast/scene.mix`);
+the host also caps it to the output height minus two 16-pixel margins.
+Each `shell.toast.show` supplies the content height, and reloads preserve it
+within the authored cap. Text gives up space before the header and action row.
 Managed pages and edges must be static. The loader reserves dialog/toast for
 the editor and shipped system scenes, and reserves page `scene-editor`.
 (`libraries/scene/src/lib.rs:232`, `libraries/scene/src/lib.rs:249`,
@@ -187,11 +209,44 @@ the editor and shipped system scenes, and reserves page `scene-editor`.
 
 ## Widget ports
 
+`dialog-form` controls keep their text inside the widget. `initial.field`
+seeds a string field when `initial.instance` changes; re-rendering the same
+instance preserves edits. Opening focuses the field and selects its text for
+replacement. Keyboard focus belongs to the application window.
+
+Focus is taken once per instance: the first enabled field, otherwise an
+enabled non-destructive default choice, otherwise the first safe control.
+Clearing focus does not reopen that focus scope. Closing or removing the
+dialog restores the control that had focus before it opened. Every field
+has an accessible name (`field_label`, then the widget label or prompt).
+
+The optional boolean property `required:true` disables the default choice
+for empty or whitespace-only text, including Enter. The optional `max_len`
+property limits Unicode characters. Both may also be supplied in `initial`
+or on individual `fields` rows. An app's `initial.field_error` (or a row's
+`field_error`) is shown under the field and blocks the default choice until
+the app clears it. Disabled defaults explain the refusal in their tooltip
+and accessible description; `ok_reason` explains an app-disabled default.
+Choices may declare `destructive:true`: Enter never activates them, even
+when focused; pointer activation remains available. `on_intent` receives
+`action:"answer"` with `{choice, instance, value, field}` on a non-cancel
+choice: `value` is the text and `field` is its compatibility alias. Multi-field
+forms return a `fields` map keyed by field id. Cancel, Escape and close omit
+all text. Change `instance` when opening a fresh dialog or changing the
+record edited by a multi-field form.
+
+Typing, cursor movement and selection emit no application events. The
+optional boolean `live:true` property (or dynamic `initial.live:true`) opts
+into in-process `edit` intents for search while typing. Dopus command search
+and the shared macro catalogue use this opt-in; ordinary forms do not.
+App-hosted intents dispatch directly to the embedded Mix runtime. Scene-hosted
+intents use the Bus, so live editing belongs in app-hosted behaviours.
+
 Notation: `!` required; `?` optional with no default; `=v` default. Types:
 `s` string, `n` number, `b` bool, `l` list, `o` object. Numeric ports below
 are nonnegative unless noted; `row_height` is strictly positive. These are
 schema ports, including families used by ordinary app scenes. All nineteen
-families are selected at `libraries/scene/src/schema.rs:279`.
+families are selected at `libraries/scene/src/schema.rs:284`.
 
 The shell furniture renderer currently builds row, column, list, text, button,
 field, toggle, image and spacer. Window is metadata and draws nothing; other
@@ -210,24 +265,31 @@ widgets today. The ordinary app renderer has a separate implementation.
 | content | children:l!, settings:o={}, scroll:b=true, surface:s=panel (panel/editor), keyboard_scroll:o? | `libraries/scene/src/schema.rs:131` |
 | panes | children:l!, left_fraction:n=0.18, right_fraction:n=0.42, right_visible:b=true, clip:b=true, focus:s=center (left/center/right), on_change:s?, compact_below:n?, narrow_below:n?, narrow_left_range:l?, narrow_right_range:l?, keyboard:b=false, focus_targets:o?, pane_labels:o? | `libraries/scene/src/schema.rs:138` |
 | sides | children:l!, wrap:b=false | `libraries/scene/src/schema.rs:154` |
-| text | line_height:n? (0.1..4096), letter_spacing:n? (-100..4096), spans:l?, number:o?, text:s!, size:n=13, bold:b=false, mono:b=false, font:s?, mono_font:s?, weight:n?, color:s?, elide:b=false, wrap:b=false, max_lines:n=3 (integer 1..1024), width:n?, fill:b=false, hidden:b=false, align:s=left (left/center/right) | `libraries/scene/src/schema.rs:180` |
-| field | value:s!, placeholder:s?, width:n?, password:b=false, on_change:s?, on_submit:s? | `libraries/scene/src/schema.rs:194` |
-| button | label:s!, tone:s=normal (normal/danger/primary), width:n?, on_click:s?, on_context:s? | `libraries/scene/src/schema.rs:202` |
-| toggle | value:b!, label:s!, on_change:s? | `libraries/scene/src/schema.rs:217` |
-| list | rows:l!, row:s!, row_height:n!, gap:n=0, max_rows:n? (>=1), fill:b=false, hidden_if_empty:b=false, on_click:s?, on_context:s?, flow:s? (vertical/horizontal), align:s? | `libraries/scene/src/schema.rs:222` |
-| image | src:s!, w:n?, h:n?, color:s? | `libraries/scene/src/schema.rs:238` |
+| text | line_height:n? (0.1..4096), letter_spacing:n? (-100..4096), spans:l?, number:o?, text:s!, size:n=13, bold:b=false, mono:b=false, font:s?, mono_font:s?, weight:n?, color:s?, elide:b=false, wrap:b=false, max_lines:n=3 (integer 1..1024), width:n?, fill:b=false, hidden:b=false, align:s=left (left/center/right) | `libraries/scene/src/schema.rs:183` |
+| field | value:s!, placeholder:s?, width:n?, fill:b=false, password:b=false, on_change:s?, on_submit:s? | `libraries/scene/src/schema.rs:198` |
+| button | label:s!, tone:s=normal (normal/danger/primary), button_size:s=md (sm/md/lg), button_style:s=standard (standard/panel), enabled:b?, icon:s?, icon_with_label:b?, icon_size:n?, width:n?, on_click:s?, on_context:s? | `libraries/scene/src/schema.rs:207` |
+| toggle | value:b!, label:s!, on_change:s? | `libraries/scene/src/schema.rs:225` |
+| list | rows:l!, row:s!, row_height:n!, row_fit:b=false, scroll:b=true, gap:n=0, max_rows:n? (>=1), fill:b=false, hidden_if_empty:b=false, on_click:s?, on_context:s?, flow:s? (vertical/horizontal), align:s?, viewport:b?, stick_to_bottom:b?, scroll_to:o? | `libraries/scene/src/schema.rs:230` |
+| image | src:s!, w:n?, h:n?, color:s? | `libraries/scene/src/schema.rs:251` |
+| spacer | size:n? | `libraries/scene/src/schema.rs:257` |
+| control | definition:o!, on_intent:s? | `libraries/scene/src/schema.rs:258` |
+| grid | children:l!, columns:n! (integer 1..16), identity:s?, column_gap:n=12, row_gap:n=3, min_column_width:n=0, content_columns:b? (size columns by content), row_rule:s? (colour of a rule after every row) | `libraries/scene/src/schema.rs:262` |
+| dock | children:l!, placements:o!, clip:b?, on_change:s?, outline:s?, outline_width:n?, passthrough_single:b=false, focus_target:s? | `libraries/scene/src/schema.rs:277` |
+| band | children:l!, groups:o! | `libraries/scene/src/schema.rs:287` |
+| split | children:l!, ratio:n=0.5, axis:s=horizontal (horizontal/vertical), divider:n=6 (>=1), minimum:n=0.1, maximum:n=0.9, on_change:s?; ratio/minimum/maximum <=1 | `libraries/scene/src/schema.rs:291` |
 
-| spacer | size:n? | `libraries/scene/src/schema.rs:243` |
-| control | definition:o!, on_intent:s? | `libraries/scene/src/schema.rs:244` |
-| grid | children:l!, columns:n! (integer 1..16), identity:s?, column_gap:n=12, row_gap:n=3, min_column_width:n=0, content_columns:b? (size columns by content), row_rule:s? (colour of a rule after every row) | `libraries/scene/src/schema.rs:248` |
-| dock | children:l!, placements:o!, clip:b?, on_change:s?, outline:s?, outline_width:n?, passthrough_single:b=false, focus_target:s? | `libraries/scene/src/schema.rs:256` |
-| band | children:l!, groups:o! | `libraries/scene/src/schema.rs:266` |
-| split | children:l!, ratio:n=0.5, axis:s=horizontal (horizontal/vertical), divider:n=6 (>=1), minimum:n=0.1, maximum:n=0.9, on_change:s?; ratio/minimum/maximum <=1 | `libraries/scene/src/schema.rs:270`, `libraries/scene/src/schema.rs:431` |
+For a vertical list with `scroll: false`, `row_fit: true` measures each row
+at its available width and uses `row_height` as a minimum. Wrapped text's
+`max_lines` caps its measured height and elides the last line with `…`.
+Hidden templates take no space; gaps separate the remaining rows. The list
+expands to its content (ignoring `max_rows`) and an enclosing scrolling column
+owns scrolling. Scrolling and horizontal lists retain their existing row
+sizing even when `row_fit` is true. Omit the key to retain fixed-height rows.
 
 The application SceneView accepts known `icon:` names, the bundled
 `brand:cyclops` SVG, and retained `raster:` handles supplied by its native
 raster store. Display dimensions are 1..16384 logical pixels. File paths are
-admitted by the owning app before painting: Deck confines PNG/JPEG files to
+admitted by the owning app before painting: Deck confines PNG/JPEG/AVIF files to
 the deck directory, decodes them under the existing raster budgets at open,
 and replaces paths with scoped handles. SceneView never opens authored paths
 on the render thread. `scene.validate {source, model?}` now performs the same
@@ -246,10 +308,15 @@ Additional ports (no defaults unless shown):
 
 | Applies to | Ports | Evidence |
 |---|---|---|
-| Every non-window | window_slot:s, slot_only:s, hidden:b (text already defaults false), clip:b, enabled:b, clip_below:n, align_self:s (auto/start/center/end/stretch), grow:n, shrink:n, basis:n, min_width:n, max_width:n, min_height:n, max_height:n, reserve_height:n | `libraries/scene/src/schema.rs:332` |
-| row | cross_align:s (start/center/end; cross-axis only, optional in both painters), packing:s (normal/toolbar), end:s, fit:l, flex:s | `libraries/scene/src/schema.rs:302` |
-| row/column/button | tooltip:o; intended shape title, optional subtitle/lines | `libraries/scene/src/schema.rs:360` |
-| row/column | background_inset:l? (four finite lengths in top/right/bottom/left order; background only), scroll:b, justify:s (start/center/end/between/around/evenly), bar:s, padding_x:length, padding_y:length, native_spacing:b, native_frame:b, group_frame:b, group_title:s, group_key:s, scroll_key:s, scroll_ready:b, reserve_panel_after:b, row_gap:n, column_gap:n, padding_top:n, padding_right:n, padding_bottom:n, padding_left:n | `libraries/scene/src/schema.rs:366` |
+| Every non-window | window_slot:s, slot_only:s, hidden:b (text already defaults false), clip:b, enabled:b, clip_below:n, align_self:s (auto/start/center/end/stretch), grow:n, shrink:n, basis:n, min_width:n, max_width:n, min_height:n, max_height:n, reserve_height:n | `libraries/scene/src/schema.rs:393` |
+| row | cross_align:s (start/center/end; cross-axis only, optional in both painters), packing:s (normal/toolbar), end:s, fit:l, flex:s | `libraries/scene/src/schema.rs:352`, `libraries/scene/src/schema.rs:367` |
+| row/column/button | tooltip:o; intended shape title, optional subtitle/lines | `libraries/scene/src/schema.rs:433` |
+| row/column | background_inset:l? (four finite lengths in top/right/bottom/left order; background only), scroll:b, justify:s (start/center/end/between/around/evenly), bar:s, padding_x:length, padding_y:length, native_spacing:b, native_frame:b, group_frame:b, group_title:s, group_key:s, scroll_key:s, scroll_ready:b, reserve_panel_after:b, row_gap:n, column_gap:n, padding_top:n, padding_right:n, padding_bottom:n, padding_left:n | `libraries/scene/src/schema.rs:436` |
+
+SceneView rows with visible descendants outside the measurable families (text,
+image, drawing, spacer, field, button, control, row, column and grid) use native
+layout fallback: the row's `cross_align` and its children's `shrink` and `basis`
+are ignored.
 
 `equal_height: true` on a SceneView row or grid opts into natural row-height
 stretch. Each grid row is independent; row children are top aligned. Put
@@ -291,8 +358,8 @@ nonnegative finite numbers or `design.bar_inset`, `design.bar_padding_y`,
 `design.tool_margin`. The schema appends duplicate scroll/clip declarations;
 do not interpret duplicates as separate ports. `describe` returns path, type,
 mutable, sensitive, description, enum/default/min/max; field.value is sensitive.
-(`libraries/scene/src/schema.rs:90`, `libraries/scene/src/schema.rs:317`,
-`libraries/scene/src/schema.rs:397`, `libraries/scene/src/schema.rs:505`.)
+(`libraries/scene/src/schema.rs:90`, `libraries/scene/src/schema.rs:322`,
+`libraries/scene/src/schema.rs:402`, `libraries/scene/src/schema.rs:510`.)
 
 Two current inconsistencies: bound length ports fail binding-type because
 the binding coercer does not handle length; a family-less host describe lists
@@ -301,22 +368,35 @@ only ten families, although an explicit family query reaches the full schema.
 `engines/viu/src/store.rs:530`.)
 
 Explicit grow/shrink/basis conflicts with authored fill (even false), spacer
-size, or fixed row height. Min width/height cannot exceed max; list max_rows
+size, or fixed row height. A field with `fill: true` grows along the parent's
+main axis (width in a row, height in a column); a stretching parent also
+stretches its cross axis. This is the same flex sizing used by non-wrapping
+text and lists. Wrapping text in a column instead keeps its measured line
+height and stretches horizontally. Without fill or width a field keeps its
+160 px width and natural line height (a stretching row may stretch its height).
+Authored field fill (even false) cannot coexist with an explicit width,
+including a bound width. Text retains width plus fill for v0 document
+compatibility (see `libraries/scene/tests/fixtures/conformance.scene.mix:11`);
+its width is the same flex width, not a separate wrapping width. Field fill
+is newly admitted and requires one sizing intent, without changing that text
+contract. Min width/height cannot exceed max; list max_rows
 cannot coexist with max_height. Rows are objects containing unique nonempty
 string id and string-list cells (additional fields can be read through item).
-(`libraries/scene/src/lib.rs:329`, `libraries/scene/src/schema.rs:525`.)
+(`libraries/scene/src/lib.rs:329`, `libraries/scene/src/schema.rs:530`.)
 
 ## Pure bindings and model patches
 
 A string port beginning with `=` followed by whitespace is compiled as one
 expression; `=` alone is an empty expression error. `=foo` and a leading
-space before `=` are literals. `== text` escapes the literal `= text`.
-(`libraries/scene/src/bindings.rs:151`.)
+space before `=` are literals. A bare `=` is also a literal (for an equals
+key label); `= ` still refuses as an empty expression.
+`== text` escapes the literal `= text`.
+(`libraries/scene/src/bindings.rs`.)
 `children`, `row`, `widget` cannot bind. Only `$model` and template-only
 `$item` roots are allowed. There is no `$src`, `$instance`, sources declaration
 or structural `repeat`. The nineteen-family schema has no repeater.
 (`libraries/scene/src/bindings.rs:155`, `libraries/scene/src/bindings.rs:199`,
-`libraries/scene/src/bindings.rs:222`, `libraries/scene/src/schema.rs:279`.)
+`libraries/scene/src/bindings.rs:222`, `libraries/scene/src/schema.rs:284`.)
 
 Allowed: numbers, strings, booleans, nil, list/map literals, variables,
 field/index access, interpolation, unary minus/not/!, arithmetic, comparison,
@@ -382,7 +462,7 @@ submit. No bound handler means no event. (`engines/viu/src/view.rs:63`,
 Diagnostics are `{severity: Error|Warning, code:string, line:number,
 message:string}`. Core catalogue below comes from
 `libraries/scene/src/lib.rs:43`; **port-max** is also emitted by
-`libraries/scene/src/schema.rs:431` but is missing from that catalogue.
+`libraries/scene/src/schema.rs:436` but is missing from that catalogue.
 
 | Area | Codes |
 |---|---|
@@ -441,7 +521,12 @@ The host stages its store and seats and commits only when every load succeeds.
 Any preflight or batch refusal leaves every dependent on last-good; restarting
 behaviours happens after that commit. Runtime behaviour faults are separate
 from revision acceptance and still use the existing crash/restart path.
-The furniture host consumes `scenes.changed` and draws a marked error strip
+The loader publishes non-retained `scenes.changed` deltas. Each event has
+`instance`, `revision` and `delta: true`. Entries in `scenes` carry a name
+and the changed inventory fields. `removed` contains scene names that left
+the inventory. A render revision alone does not change the inventory.
+`scenes.list {names?, fields?}` returns a scoped snapshot for initialisation
+and recovery. The furniture host consumes the diagnostic changes and draws a marked error strip
 over last-good content. Clicking opens `scenes.editor.open {scene}`. Successful
 reload clears it. The strip does not change the accepted scene layout.
 (`engines/viud/scripts/lib/scenes_io.mix:81`,
@@ -460,6 +545,20 @@ documents are committed, and the diagnostics describe the runtime failure.
 Caller authority is deferred to the later comp-identity work; this change
 adds no new caller-authorisation policy.
 The existing `scenes.reload {name}` remains available.
+
+`scenes.upgrade {name:"topbar"}` applies the boot upgrade rules to that
+installation and reloads only that scene. It carries user settings forward,
+retains a recovery copy when it replaces files, and preserves edited scene
+code for Reset or Keep. A refused template leaves the last-good scene in
+use. Success returns `{name,accepted:true,revision}` and includes `recovery`
+when it replaces files. Named upgrades apply the same recovery retention
+policy as the boot pass. Refusals return rc 10 with
+`{error_code,message,context,recovery?}` and appear in `scenes.list` when
+they concern the template. An unknown or missing installation returns
+`SCENES_NOT_FOUND`, a non-string name returns `SCENES_ARGUMENT`, a fork
+returns `SCENES_NO_ORIGIN`, and a scene blocked by a failed shared library
+reload returns `SCENES_LIBRARY`. Use `scenes upgrade NAME` from the terminal
+or `quoin.reload {scope:"lib"}` for shared library changes.
 
 `viu --preview DIR [--model FILE]` opens a passive plain window with one
 scene. It checks files, metadata and behaviour using the same Mix loader
@@ -485,7 +584,7 @@ compositor outputs at one-second ticks. (`engines/viu/src/runtime.rs`,
 functions `worker_connected` and `topic`.)
 
 Current host limits matter to consumers: scene.layout returns
-SCENE_NOT_RENDERED; dialog, menu and panel.order paths fall through to
+SCENE_NOT_RENDERED; dialog and menu paths fall through to
 NOT_IMPLEMENTED.
 Registration does not imply those operations work.
 (`engines/viu/src/runtime.rs`, `dispatch_inner`;
@@ -497,6 +596,146 @@ not use those selectors. `shell.ui.stats` has separate validation: a non-string
 `output` returns `ARGUMENT`, and `edge` is ignored.
 
 ## Shell panel snapshots
+
+The compositor's `comp.panel.focus {output, edge, surface, generation?, acquire}`
+is a one-shot keyboard request (`acquire: true`) or release (`false`). It does
+not change the panel mode, reserved area or OnDemand interactivity. Only the
+edge's registered reporter may request it, with the matching report generation
+and reported namespace on that output. The namespace must resolve to the edge's
+live mapped layer, owned by the same Wayland client. Unknown identities, dead
+or foreign layers, stale reporters and unavailable keyboards are refused without
+moving focus. Session lock and grabs retain authority.
+
+The compositor keeps ownership and recency rules. A grant requires deliberate
+input delivered to the current layer incarnation: pointer enter, button, key,
+touch down/up, or operator `comp.input.*`. Physical pointer motion, touch motion and
+scroll over a panel never create authority. Its
+input serial must be strictly newer than input elsewhere and the
+latest primary keyboard focus change, whatever the activation origin. A grant
+consumes that authority even when focus was already in the layer; a restore
+also requires fresh input before another grant. This gates pinned-transition
+grants too; interactivity stays OnDemand. Geometry repair and stationary mapping
+do not create input authority. All native focus-moving paths use the shared
+dispatcher focus hook and the actual focus serial.
+
+Authority and saved returns are revoked on layer unmap or role teardown. A new
+role on the same `wl_surface` cannot inherit them. During concurrent destruction,
+only the incarnation that held keyboard focus leaves a pending displaced-window
+return; other saved returns are dropped. Lock, latch and keyboard grabs defer
+restoration without discarding that pending return.
+
+Every real user input not delivered to the panel revokes its old authority,
+including input consumed by the compositor: pointer motion, button, continuous
+and discrete axis/scroll, keys, touch down/motion/up, touchpad swipe/pinch/hold
+begin/update/end, tablet tool proximity/tip/button/axis and tablet-pad
+button/ring/strip/dial. Routing records the serial before blanking, gestures,
+grabs or bindings can consume the event. Delivery confirmation reuses that
+serial; nested pointer/key emulation retains its physical origin and cannot
+promote scroll, touch motion, gestures or tablet motion into authority.
+Native `wl_touch` down/up can grant after confirmed ungrabbed delivery;
+touch motion only confirms delivery. Geometry repair, warps, cursor restores
+and grab end record nothing. Input and authority serials advance with Smithay's
+wrap-aware ordering and never rewind. A non-granting delivery cannot resurrect
+authority invalidated by earlier input elsewhere.
+Operator `comp.input.*` commands deliberately create input authority, so those
+commands must remain operator-only.
+
+Panel returns retain the provenance of a lock, latch or grab departure even
+when that guard ends before the service pass. Once the mechanism itself restores
+a live window, an ended panel's deferred return is discarded to preserve that
+settled focus; a return to the panel retains its original displaced window for
+release.
+A deliberate departure clears its saved return even if a lock or grab starts
+before service handles the queued focus change. Only restoration consults live
+guards. Popup guarding reads the live popup stack, including Escape and client
+dismissal, without waiting for another button.
+
+Input entry points below are relative to `engines/viud/crates/`. Every routed
+input revokes authority elsewhere; “both” additionally grants only after the
+listed deliberate delivery to the panel. The common native and nested funnels
+run before any consumer. A short-lived routing scope shares one serial and
+physical origin through synchronous emulation; it is gone when routing returns.
+
+| Input entry | Rule |
+| --- | --- |
+| `native/src/wire/input.rs:211` — libinput callback, before paused/dark gates and tablet-pad dispatch | Revoke all real events; grant class retained for later delivery |
+| `scenegraph/src/state/lifecycle.rs:40`, `seat/src/delegate/main/delegate_main.rs:8` — nested input and shared delegate, before blanking, selection and gesture policy | Same rule; nested routing reuses the entry serial |
+| `seat/src/pointer/input/motion.rs:12`, `:275` — absolute/relative; `seat/src/pointer/input/native_motion/dispatch.rs:15` — delivery | Revoke motion elsewhere; grant only a real pointer enter |
+| `seat/src/pointer/input/button.rs:42` | Both; before corners, popup grabs, chrome and world consumers |
+| `seat/src/pointer/input/axis.rs:7` — continuous amounts and discrete/v120; `seat/src/pointer/input/native_axis/axis.rs:12` — delivery | Revoke only, including consumed scroll |
+| `seat/src/keyboard/input/keyboard.rs:211`, `:385` — native and injected keys | Native deliberate delivery grants; inject_key is revoke-only unless an outer operator scope authorises it. Both revoke before capture, bindings and grabs. |
+| `seat/src/pointer/input/touch/session.rs:52`, `:177`, `:219`, `:282` — down, motion, up, cancel | Revoke all; only delivered down/up grant |
+| `world/src/comp/panels/input.rs:52` and the native/delegate funnels — swipe begin/update/end, pinch begin/update/end, hold begin/end | Revoke only, recorded in the common funnel before gesture consumption |
+| `seat/src/pointer/input/tablet/proximity.rs:16`, `tip.rs:94`, `button.rs:35`, `axis.rs:23` | Revoke before tool policy, bindings and emulation; no tablet-origin grant |
+| `native/src/wire/input.rs:48`, `seat/src/pointer/input/tablet/pad.rs:14` — pad button/ring/strip/dial and mode changes | Revoke before blanking, capture, bindings and native forwarding |
+| `seat/src/pointer/input/tablet/inject.rs:42`, `:72` — bound combo/wheel emulation | Revoke only; cannot promote its physical origin |
+| `seat/src/inject.rs:204`, `:219`, `:227`, `:247`, `:255` — operator move/by/button/scroll/key | Both by design; operator-only |
+| `seat/src/delegate/main/delegate_main.rs:67` — lid switch | Revoke; device lifecycle and touch frame delimiters create no input authority |
+| `seat/src/pointer/input/tablet/revoke.rs:3`, touch gesture takeover/cancellation in `seat/src/pointer/input/touch/session.rs:52`, `:282` | Synthetic release cleanup: neither revoke nor grant; the real consuming event was already recorded |
+
+| Protocol / input path | Implementation and authority rule (paths relative to engines/viud/crates) |
+| --- | --- |
+| `zwp_virtual_keyboard_v1` | Implemented and advertised by `dispatcher/src/wayland/text/input/factory.rs:64`. `dispatcher/src/protocol_input.rs:38` intercepts Key and Modifiers before Smithay's direct delivery (`vendor/smithay/src/wayland/virtual_keyboard/virtual_keyboard_handle.rs:92`, repository-relative). Revoke-only; never grants. |
+| `zwlr_virtual_pointer_v1` | Not implemented or advertised by viud. WLCS expectation names are not an implementation. Operator pointer commands use the separate, explicitly authoritative `seat/src/inject.rs` entries. |
+| Input method v2 / text input v3 | Advertised by `dispatcher/src/wayland/text/input/factory.rs:57`, `:61`. IME commit-string, preedit, delete and commit requests are intercepted before forwarding by `dispatcher/src/protocol_input.rs:38`: revoke-only. Text-input client metadata/enable/commit requests do not create panel authority. Physical keys swallowed by IME enter `seat/src/keyboard/input/keyboard.rs` before grabs; forwarding checks both keyboard and IME grabs. |
+| Pointer constraints / relative pointer | Implemented (`dispatcher/src/state.rs:1901`, `dispatcher/src/state/bounds.rs`). Real relative/absolute motion enters `seat/src/pointer/input/motion.rs` before constraints and reaches native dispatch; revokes elsewhere, grants only actual real pointer enter. Constraint destruction, warps and cursor restore use stationary retarget with no user serial (`seat/src/pointer/input.rs:50`): neither revoke nor grant. Relative-pointer subscription creates no input authority. |
+| Keyboard shortcuts inhibit | No shortcuts-inhibit manager is implemented/advertised by viud. Compositor shortcut handling still starts at the instrumented keyboard entry, including consumed keys. |
+| Data-device DnD | Implemented by `dispatcher/src/state.rs:2757`, `:2805`. Drag setup/end requests do not themselves create input authority. Actual drag motion and drop buttons enter the ordinary motion/button routes before the grab. Genuine pointer enter and delivered button may grant under the deliberate-input rule (`seat/src/pointer/input/native_motion/dispatch.rs`, `seat/src/pointer/input/native_press/press.rs:106`); other motion only confirms delivery or revokes elsewhere. Synthetic grab-end repair creates nothing. |
+| XWayland input | Native Wayland seat delivery to XWayland uses the same instrumented motion/button/key entries; X11 focus changes use the shared dispatcher hook (`dispatcher/src/state.rs:3113`). XTEST injection internal to the X server is not a Wayland request and viud implements no input entry for it; it cannot mint compositor panel authority. |
+
+Every valid reporter release consumes authority and its owed request immediately, including under lock/latch/grabs/IME. Only restoration waits. A pending release belongs to the same live layer incarnation and is removed on teardown. After guards end, restoration preserves an already settled window or hands off to a focused successor under the existing visibility rules. Every unguarded departure clears that panel's saved return in queue order even when focus returns to it before the service pass.
+
+World-system input scopes have returned before their delivery events are flushed, but the physical entry's outer scope can still be live. Queued `InputDelivered` therefore confirms delivery only and never grants. Protocol injection is recorded as revoke-only independently of any scope, and panel RPC arbitration flushes preceding protocol events first.
+
+
+The current `xdg_activation_v1.activate` handler records launch-correlation tokens
+without moving keyboard focus. Accepted foreign/window activation follows the
+native activation lifecycle instead. Adding xdg-activation focus grants needs an
+explicit activation policy; token recording alone is not a focus grant.
+Any future focus-moving activation path must use the shared recency hook.
+
+viud remembers the focus displaced by a grant (including the existing pinned
+transition). Transfers between reporters' edges preserve the original
+window, so opening a popup from a panel button returns to the application.
+Delayed enters preserve an already saved return, and an out-of-order release
+hands its saved target to the focused panel. Release or unmapping restores that
+window if mapped and visible on its current workspace and output; otherwise the
+normal highest-visible-window fallback applies. A deliberate focus
+move to another window cancels the saved return; later panel closure cannot steal
+focus from that window. LayerPresentation can carry one-shot requests to
+the host's authenticated Bus bridge without changing keyboard interactivity.
+
+Panel focus arbitration applies queued surface events and then queued focus changes in order before any RPC grant/release or owed pinned grant. Ending a layer incarnation rewrites only its endpoint in queued focus observations to None, preserving the other endpoint and queue order. This prevents old-role credit without losing a surviving panel's departure or enter. The viu runtime on this base still sets `keyboard_request` to `None`; forwarding shared `FocusDirective` requests into presentation remains separate runtime wiring. This contract specifies the native carrier, not a claim that viu already forwards it.
+
+Page order is stored in `shell.panels.<panel>.pages` in settingsd. Each list
+contains at most 32 scene page identifiers (ASCII letters, digits, `.`, `_`,
+`-`, 1-256 bytes). A page can be declared on only one panel. Unknown
+identifiers remain stored but do not render; newly installed pages become
+available without rewriting the declaration. The default `[]` preserves the
+host's current admission order: declared live pages first, then unlisted live
+pages in admission order. Arrange saves the fenced order for managed endpoints
+before moving the scene. With one managed edge it writes only that owner's
+page key; with neither managed it moves without an order write. If the move
+fails after saving order, the destination skips the absent page and the source
+shows it as unlisted; retry Arrange to finish. Repeating `scenes.move` to the
+same edge is harmless: it writes only a changed document, then reconciles it
+(`engines/viud/scripts/lib/scenes.mix:2714`).
+
+`shell.panel.order {edges:{bottom:["scene-panel"]}}` resolves each named
+edge's `settings_owner` and writes exactly those records' page keys in one
+`settings.apply`. An unmanaged edge returns `PANEL_NOT_MANAGED`. The fence is
+on the destination record, not caller identity. Existing broker locality
+checks remain in force. Top's new `pages` key is active; its retired control
+keys stay retired. Order is global; per-output routing remains separate.
+
+The reply contains the applied settings `revision`. Each panel snapshot also
+offers `settings_revision` (a decimal string, null before settings bootstrap).
+Arrange submits this as optional `expected_revision`; other callers default
+to the host's current settings snapshot. A stale write returns rc 10 with
+`status` and `error_code` both `conflict`; refresh and retry explicitly.
+The legacy editor and standalone editor adapter share this Arrange path; the
+standalone editor UI is absent from this tree. Changes publish
+`shell.panel.changed`, and settingsd restores the order after a host restart.
 
 The field and semantic reference is
 [`share/scenes/panel-snapshot.mix`](../share/scenes/panel-snapshot.mix).
@@ -597,3 +836,20 @@ clicks omit it. Topbar Mix behaviour records each button visit before hover
 RPCs and clears it on leave. Hover-origin presses explicitly open; click-origin
 repeated presses and keyboard activation toggle. Ordinary handlers serialize
 visit updates across RPCs; guarded hover-open cannot close a pressed popup.
+
+# Output context
+
+The furniture host stamps each panel, popup and toast event with the surface's
+stable output key. Furniture commands accept an optional `output`; unavailable
+outputs are refused with `OUTPUT_NOT_READY` and a `hint` that names the outputs
+there are, or says to try again before any is ready. Content remains on the
+default output: second-output panels and popups arrive with theatre-owned stages
+(P3), as decided on 2026-11-09. This context plumbing does not change scene
+mounting, the compositor's workspace policy or popup recovery keys.
+
+The topbar reads desk identity from `$MIX_ETC/desk.env`, written by
+the CT desk installer (`DESK=<name>` and `VT=<number>`).
+`DESK_IDENTITY` can override the path. Without a configured identity,
+the power buttons are disabled and send no hostd request. A hostd
+`in_container` refusal displays that power actions are not available on
+this desk yet for 30 seconds.

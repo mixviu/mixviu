@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Mix Scenes laid out as flexbox with taffy, the engine Quoin lays its
 //! scenes out with. Every drawn node gets one rectangle here; the painter
 //! draws and hit-tests at exactly that rectangle and `shell.scene.layout`
@@ -13,6 +13,9 @@
 //!   `padding` and `padding_*` pad; `justify` is justify-content
 //!   (`between`/`around`/`evenly`, with their `space_*` spellings); `align` is
 //!   align-items and defaults to `start`, not CSS's `stretch`.
+//!   A row with `wrap: true` wraps at its available width, with `row_gap`
+//!   (or `gap`) between lines. A grid uses equal fractional tracks, either
+//!   a numeric `columns` count or auto-fill at `min_column_width`.
 //! - `fill`, `grow: n` and an unsized `spacer` grow along the parent's main
 //!   axis from a zero basis (`grow` is the share). A `width`/`height` of
 //!   `"fill"` grows on the main axis and stretches on the cross axis.
@@ -33,22 +36,26 @@
 //!   gives up its width), each down to its instance's floor: an explicit
 //!   `min_width` or a fixed width keeps its width. Each cell holds one
 //!   instance of the row template.
+//!   With `row_fit: true`, vertical `scroll: false` lists instead measure
+//!   their cells at the available width, with `row_height` as a minimum.
 //! - Hidden nodes and their subtrees are left out (reported hidden, zero
 //!   size). The panel's recovered glyphs are the one exception (see
 //!   `crate::images::panel_fallback`).
 
 use std::collections::BTreeMap;
 
+use design::family::button as button_tokens;
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
 // taffy's prelude also names a Rect; ours is egui's.
 use scene::Node;
 use taffy::prelude::{
-    AlignItems, AlignSelf, Dimension, Display, FlexDirection, JustifyContent, LengthPercentageAuto,
-    NodeId, Size, Style, TaffyTree, length, zero,
+    AlignContent, AlignItems, AlignSelf, Dimension, Display, FlexDirection, FlexWrap,
+    JustifyContent, LengthPercentageAuto, NodeId, RepetitionCount, Size, Style, TaffyTree, fr,
+    length, minmax, repeat, zero,
 };
 use taffy::{AvailableSpace, LayoutInput, LayoutOutput, Overflow};
 
-use super::{Content, Nodes, TITLEBAR, flag, number};
+use super::{Content, Nodes, TITLEBAR, field_rows, flag, number};
 use crate::templates::{children, rows, text as port_text};
 
 /// Text metrics a layout is measured with: the scene's ui and mono styles.
@@ -67,6 +74,13 @@ pub(crate) struct TextStyle {
 }
 
 impl TextStyle {
+    pub fn node_size(&self, node: &Node) -> f32 {
+        if flag(node, "__design_size") {
+            number(node, "size").unwrap_or(self.size)
+        } else {
+            self.size(number(node, "size"))
+        }
+    }
     pub fn size(&self, authored: Option<f32>) -> f32 {
         authored.map_or(self.size, |size| size * self.scale)
     }
@@ -103,15 +117,52 @@ pub(crate) struct Placed {
     pub rect: Rect,
     /// Set for the cell wrapping one list row (the row's click target).
     pub cell: bool,
-    /// The list this node is drawn inside, for its scroll offset.
-    pub in_list: Option<String>,
+    /// Scroll containers enclosing this node, outermost first.
+    pub scroll_ancestors: Vec<String>,
 }
 
-/// A scrolling vertical list: its box and the height of what it holds.
+impl Placed {
+    /// Document ids retain the list scroll keys; instances need a unique key.
+    pub fn scroll_id(&self) -> &str {
+        if self.source == Source::Tree {
+            &self.id
+        } else {
+            &self.key
+        }
+    }
+
+    /// Apply every enclosing offset and intersect their viewport clips.
+    pub fn scrolled(
+        &self,
+        layout: &SceneLayout,
+        offsets: &BTreeMap<String, f32>,
+        mut clip: Rect,
+    ) -> (Rect, Rect) {
+        let mut shift = Vec2::ZERO;
+        for id in &self.scroll_ancestors {
+            if let Some(area) = layout.lists.get(id) {
+                clip = clip.intersect(area.viewport.translate(shift));
+                shift.y -= offsets.get(id).copied().unwrap_or(0.0);
+            }
+        }
+        (self.rect.translate(shift), clip)
+    }
+}
+
+/// A vertical scroll container: its box and the height of what it holds.
 #[derive(Clone, Debug)]
 pub(crate) struct ListBox {
     pub rect: Rect,
+    pub(super) viewport: Rect,
     pub content_height: f32,
+}
+
+impl ListBox {
+    /// Sub-pixel measurement noise is fitting content, for input and paint.
+    pub fn max_scroll(&self) -> f32 {
+        let overflow = self.content_height - self.rect.height();
+        if overflow >= 1.0 { overflow } else { 0.0 }
+    }
 }
 
 /// A scene laid out on a surface.
@@ -123,7 +174,7 @@ pub(crate) struct SceneLayout {
     pub nodes: BTreeMap<String, Rect>,
     /// List row cells: list id -> item id -> cell.
     pub instances: BTreeMap<String, BTreeMap<String, Rect>>,
-    /// Vertical lists that scroll.
+    /// Vertical scroll areas (lists and explicitly scrolling columns).
     pub lists: BTreeMap<String, ListBox>,
     /// The dialog frame's close button, when framed.
     pub close: Option<Rect>,
@@ -155,8 +206,13 @@ enum Leaf {
     },
     Button {
         label: String,
+        geometry: button_tokens::ButtonGeometry,
+        panel: bool,
+        icon: Option<f32>,
     },
-    Field,
+    Field {
+        rows: Option<usize>,
+    },
     Toggle {
         label: String,
     },
@@ -169,20 +225,19 @@ struct Meta {
     id: String,
     source: Source,
     cell: bool,
-    list_inner: Option<String>,
     leaf: Option<Leaf>,
 }
 
 struct Origin<'a> {
     source: &'a Source,
     key: &'a str,
-    list: Option<&'a str>,
 }
 
 struct Builder<'a> {
     content: &'a Content,
     styles: TextStyles,
     images: &'a crate::images::Prepared,
+    scroll_gutter: f32,
     tree: TaffyTree<Meta>,
 }
 
@@ -263,18 +318,27 @@ impl<'a> Builder<'a> {
                 let style = self.text_style(flag(node, "mono"));
                 number(node, "line_height")
                     .map(|v| v.clamp(0.1, 4096.))
-                    .unwrap_or_else(|| style.line(style.size(number(node, "size"))))
+                    .unwrap_or_else(|| style.line(style.node_size(node)))
             }
             "image" => number(node, "h").unwrap_or(16.0),
-            "row" => children(node)
-                .filter_map(|id| self.intrinsic_height(nodes, id, depth + 1))
-                .fold(0.0_f32, f32::max),
+            "row" => {
+                children(node)
+                    .filter_map(|id| self.intrinsic_height(nodes, id, depth + 1))
+                    .fold(0.0_f32, f32::max)
+                    + viu::view::scene_padding(node, "padding_top")
+                    + viu::view::scene_padding(node, "padding_bottom")
+            }
             "column" => {
                 let heights: Vec<_> = children(node)
                     .filter_map(|id| self.intrinsic_height(nodes, id, depth + 1))
                     .collect();
                 heights.iter().sum::<f32>()
-                    + heights.len().saturating_sub(1) as f32 * number(node, "gap").unwrap_or(0.0)
+                    + heights.len().saturating_sub(1) as f32
+                        * number(node, "row_gap")
+                            .or(number(node, "gap"))
+                            .unwrap_or(0.0)
+                    + viu::view::scene_padding(node, "padding_top")
+                    + viu::view::scene_padding(node, "padding_bottom")
             }
             _ => 0.0,
         })
@@ -426,6 +490,15 @@ impl<'a> Builder<'a> {
             Axis::Horizontal => FlexDirection::Row,
             Axis::Vertical => FlexDirection::Column,
         };
+        if main == Axis::Horizontal && flag(node, "wrap") {
+            style.flex_wrap = FlexWrap::Wrap;
+            style.align_content = AlignContent::FLEX_START;
+        }
+        if main == Axis::Vertical && flag(node, "scroll") {
+            style.overflow.y = Overflow::Scroll;
+            // Keep the content width stable even when the bar is hidden.
+            style.scrollbar_width = self.scroll_gutter;
+        }
         let gap = number(node, "gap").unwrap_or(0.0);
         style.gap = match main {
             Axis::Vertical => Size {
@@ -434,12 +507,11 @@ impl<'a> Builder<'a> {
             },
             Axis::Horizontal => Size {
                 width: length(number(node, "column_gap").unwrap_or(gap)),
-                height: zero(),
+                height: length(number(node, "row_gap").unwrap_or(gap)),
             },
         };
-        let all = number(node, "padding").unwrap_or(0.0);
-        let mut top = number(node, "padding_top").unwrap_or(all);
-        let mut bottom = number(node, "padding_bottom").unwrap_or(all);
+        let mut top = viu::view::scene_padding(node, "padding_top");
+        let mut bottom = viu::view::scene_padding(node, "padding_bottom");
         // A fixed height keeps its children's intrinsic height; the
         // vertical padding gives way.
         if let Some(height) = number(node, "height") {
@@ -455,32 +527,31 @@ impl<'a> Builder<'a> {
             }
         }
         style.padding = taffy::Rect {
-            left: length(number(node, "padding_left").unwrap_or(all)),
-            right: length(number(node, "padding_right").unwrap_or(all)),
+            left: length(viu::view::scene_padding(node, "padding_left")),
+            right: length(viu::view::scene_padding(node, "padding_right")),
             top: length(top),
             bottom: length(bottom),
         };
-        style.align_items = Some(
-            match if node.family == "row" && node.ports.contains_key("cross_align") {
-                port_text(node, "cross_align")
-            } else {
-                port_text(node, "align")
-            } {
-                "baseline" => AlignItems::BASELINE,
-                "center" => AlignItems::CENTER,
-                "end" => AlignItems::FLEX_END,
-                "stretch" => AlignItems::STRETCH,
-                _ => AlignItems::FLEX_START,
-            },
-        );
-        style.justify_content = Some(match port_text(node, "justify") {
+        style.align_items = match if node.family == "row" && node.ports.contains_key("cross_align")
+        {
+            port_text(node, "cross_align")
+        } else {
+            port_text(node, "align")
+        } {
+            "baseline" => AlignItems::BASELINE,
+            "center" => AlignItems::CENTER,
+            "end" => AlignItems::FLEX_END,
+            "stretch" => AlignItems::STRETCH,
+            _ => AlignItems::FLEX_START,
+        };
+        style.justify_content = match port_text(node, "justify") {
             "center" => JustifyContent::CENTER,
             "end" => JustifyContent::FLEX_END,
             "between" | "space_between" => JustifyContent::SPACE_BETWEEN,
             "around" | "space_around" => JustifyContent::SPACE_AROUND,
             "evenly" | "space_evenly" => JustifyContent::SPACE_EVENLY,
             _ => JustifyContent::FLEX_START,
-        });
+        };
         style
     }
 
@@ -505,7 +576,7 @@ impl<'a> Builder<'a> {
         origin: Origin<'_>,
         depth: usize,
     ) -> Option<NodeId> {
-        let Origin { source, key, list } = origin;
+        let Origin { source, key } = origin;
         if depth > 64 {
             return None;
         }
@@ -529,41 +600,60 @@ impl<'a> Builder<'a> {
             id: id.to_owned(),
             source: source.clone(),
             cell: false,
-            list_inner: list.map(str::to_owned),
             leaf,
         };
         let created = match node.family.as_str() {
-            "column" | "row" => {
+            "column" | "row" | "grid" => {
                 let main = if node.family == "row" {
                     Axis::Horizontal
                 } else {
                     Axis::Vertical
                 };
-                let style = self.container_style(nodes, node, style, main);
+                let mut style = self.container_style(nodes, node, style, main);
+                if node.family == "grid" {
+                    style.display = Display::Grid;
+                    let auto = port_text(node, "columns") == "auto";
+                    let columns = if auto {
+                        RepetitionCount::AutoFill
+                    } else {
+                        RepetitionCount::Count(
+                            number(node, "columns").unwrap_or(2.0).clamp(1.0, 16.0) as u16,
+                        )
+                    };
+                    // A zero auto-repeat minimum still needs a finite track
+                    // count, matching the scene-app renderer's pixel floor.
+                    let minimum = number(node, "min_column_width").unwrap_or(0.0);
+                    style.grid_template_columns = vec![repeat(
+                        columns,
+                        vec![minmax(
+                            length(if auto { minimum.max(1.0) } else { minimum }),
+                            fr(1.0),
+                        )],
+                    )];
+                    style.gap = Size {
+                        width: length(number(node, "column_gap").unwrap_or(12.0)),
+                        height: length(number(node, "row_gap").unwrap_or(3.0)),
+                    };
+                    style.align_content = AlignContent::START;
+                    style.align_items = AlignItems::START;
+                    // Track minima, rather than child min-content widths,
+                    // decide the responsive grid's width.
+                    style.min_size.width = lpa(number(node, "min_width").unwrap_or(0.0));
+                }
                 let inner = Parent { main };
                 let kids: Vec<NodeId> = children(node)
                     .filter_map(|child| {
-                        self.element(
-                            nodes,
-                            child,
-                            inner,
-                            Origin {
-                                source,
-                                key: &key,
-                                list,
-                            },
-                            depth + 1,
-                        )
+                        self.element(nodes, child, inner, Origin { source, key: &key }, depth + 1)
                     })
                     .collect();
                 let created = self.tree.new_with_children(style, &kids).ok()?;
                 self.tree.set_node_context(created, Some(meta(None))).ok()?;
                 created
             }
-            "list" => return self.list(id, node, style, &key, list, depth),
+            "list" => return self.list(id, node, style, &key, depth),
             "text" => {
                 let mono = flag(node, "mono");
-                let size = self.text_style(mono).size(number(node, "size"));
+                let size = self.text_style(mono).node_size(node);
                 let leaf = Leaf::Text {
                     text: port_text(node, "text").to_owned(),
                     size,
@@ -579,8 +669,22 @@ impl<'a> Builder<'a> {
                     .ok()?
             }
             "button" => {
+                let geometry = button_tokens::ButtonGeometry::for_size(
+                    super::button_key(node, design::InteractionState::Resting).size,
+                );
+                let icon = toolkit::Icon::from_name(port_text(node, "icon"));
+                let label = super::button_label(node, icon).to_owned();
                 let leaf = Leaf::Button {
-                    label: port_text(node, "label").to_owned(),
+                    icon: icon.map(|_| {
+                        number(node, "icon_size").unwrap_or(if label.is_empty() {
+                            geometry.glyph
+                        } else {
+                            geometry.icon
+                        })
+                    }),
+                    label,
+                    geometry,
+                    panel: port_text(node, "button_style") == "panel",
                 };
                 self.tree
                     .new_leaf_with_context(style, meta(Some(leaf)))
@@ -588,7 +692,12 @@ impl<'a> Builder<'a> {
             }
             "field" => self
                 .tree
-                .new_leaf_with_context(style, meta(Some(Leaf::Field)))
+                .new_leaf_with_context(
+                    style,
+                    meta(Some(Leaf::Field {
+                        rows: field_rows(node),
+                    })),
+                )
                 .ok()?,
             "toggle" => {
                 let leaf = Leaf::Toggle {
@@ -614,7 +723,6 @@ impl<'a> Builder<'a> {
         node: &Node,
         mut style: Style,
         key: &str,
-        _outer: Option<&str>,
         depth: usize,
     ) -> Option<NodeId> {
         let items = rows(node);
@@ -622,7 +730,9 @@ impl<'a> Builder<'a> {
             return None;
         }
         let data = self.content.lists.get(id)?;
-        let horizontal = port_text(node, "flow") == "horizontal";
+        let wrap = port_text(node, "flow") == "wrap";
+        let horizontal = wrap || port_text(node, "flow") == "horizontal";
+        let row_fit = flag(node, "row_fit") && !horizontal && !super::list_scrolls(node);
         let template = port_text(node, "row").to_owned();
         let row_height = number(node, "row_height").unwrap_or(24.0);
         let gap = number(node, "gap").unwrap_or(0.0);
@@ -653,7 +763,6 @@ impl<'a> Builder<'a> {
                 Origin {
                     source: &source,
                     key: &row_key,
-                    list: Some(id),
                 },
                 depth + 1,
             ) else {
@@ -668,7 +777,7 @@ impl<'a> Builder<'a> {
                 } else {
                     FlexDirection::Column
                 },
-                align_items: Some(AlignItems::STRETCH),
+                align_items: AlignItems::STRETCH,
                 flex_shrink: 0.0,
                 ..Style::default()
             };
@@ -680,10 +789,18 @@ impl<'a> Builder<'a> {
                 // keeps it.
                 let floor = instance.get(&template).map_or(0.0, width_floor);
                 floors += floor;
-                cell_style.flex_shrink = 1.0;
+                cell_style.flex_shrink = if wrap { 0.0 } else { 1.0 };
                 cell_style.min_size.width = lpa(floor);
                 let mut inner_style = self.tree.style(content).ok()?.clone();
                 inner_style.min_size.width = lpa(floor);
+                self.tree.set_style(content, inner_style).ok()?;
+            } else if row_fit {
+                cell_style.min_size.height = lpa(row_height);
+                // The template owns its height even when authored with fill.
+                let mut inner_style = self.tree.style(content).ok()?.clone();
+                inner_style.flex_grow = 0.0;
+                inner_style.flex_shrink = 0.0;
+                inner_style.flex_basis = Dimension::auto();
                 self.tree.set_style(content, inner_style).ok()?;
             } else {
                 cell_style.size.height = len(row_height);
@@ -697,7 +814,6 @@ impl<'a> Builder<'a> {
                         id: id.to_owned(),
                         source,
                         cell: true,
-                        list_inner: Some(id.to_owned()),
                         leaf: None,
                     }),
                 )
@@ -707,11 +823,15 @@ impl<'a> Builder<'a> {
         style.display = Display::Flex;
         if horizontal {
             style.flex_direction = FlexDirection::Row;
+            if wrap {
+                style.flex_wrap = FlexWrap::Wrap;
+                style.align_content = AlignContent::FLEX_START;
+            }
             style.gap = Size {
                 width: length(gap),
-                height: zero(),
+                height: if wrap { length(gap) } else { zero() },
             };
-            style.align_items = Some(
+            style.align_items =
                 match if node.family == "row" && node.ports.contains_key("cross_align") {
                     port_text(node, "cross_align")
                 } else {
@@ -721,9 +841,8 @@ impl<'a> Builder<'a> {
                     "center" => AlignItems::CENTER,
                     "end" => AlignItems::FLEX_END,
                     _ => AlignItems::FLEX_START,
-                },
-            );
-            if !node.ports.contains_key("min_width") {
+                };
+            if !wrap && !node.ports.contains_key("min_width") {
                 let gaps = gap * cells.len().saturating_sub(1) as f32;
                 style.min_size.width = lpa(floors + gaps);
             }
@@ -733,13 +852,25 @@ impl<'a> Builder<'a> {
                 width: zero(),
                 height: length(gap),
             };
-            style.align_items = Some(AlignItems::STRETCH);
-            style.overflow = taffy::Point {
-                x: Overflow::Visible,
-                y: Overflow::Scroll,
-            };
-            style.scrollbar_width = 0.0;
-            if style.size.height == Dimension::auto() && style.flex_grow == 0.0 {
+            style.align_items = AlignItems::STRETCH;
+            if super::list_scrolls(node) {
+                style.overflow.y = Overflow::Scroll;
+                style.scrollbar_width = self.scroll_gutter;
+            } else {
+                // An expanded list belongs to its ancestor's scroll area.
+                // Neither max_rows nor flex shrinking may cut off its rows.
+                style.flex_grow = 0.0;
+                style.flex_shrink = 0.0;
+                style.flex_basis = Dimension::auto();
+                style.min_size.height = if row_fit {
+                    lpa(0.0)
+                } else {
+                    lpa(super::list_height(node))
+                };
+                style.max_size.height = LengthPercentageAuto::auto();
+                style.size.height = Dimension::auto();
+            }
+            if !row_fit && style.size.height == Dimension::auto() && style.flex_grow == 0.0 {
                 style.size.height = len(super::list_height(node));
             }
         }
@@ -752,7 +883,6 @@ impl<'a> Builder<'a> {
                     id: id.to_owned(),
                     source: Source::Tree,
                     cell: false,
-                    list_inner: None,
                     leaf: None,
                 }),
             )
@@ -812,16 +942,42 @@ fn leaf_size(
                 height: line_height.unwrap_or_else(|| line(*mono, *size)),
             }
         }
-        Leaf::Button { label } => {
+        Leaf::Button {
+            label, panel: true, ..
+        } => {
             let w = measure(label, styles.ui.size, false, false).x;
             Size {
-                width: (w + 20.0).ceil(),
-                height: line(false, styles.ui.size) + 8.0,
+                width: (w + button_tokens::PANEL_PADDING_X).ceil(),
+                height: line(false, styles.ui.size) + button_tokens::PANEL_PADDING_Y,
             }
         }
-        Leaf::Field => Size {
+        Leaf::Button {
+            label,
+            geometry,
+            icon,
+            ..
+        } => {
+            if let Some(icon) = icon.filter(|_| label.is_empty()) {
+                let side = geometry.height.max(icon);
+                Size {
+                    width: side,
+                    height: side,
+                }
+            } else {
+                let text = measure(label, button_tokens::LABEL_SIZE, false, false);
+                let icon_room = icon.map_or(0.0, |side| side + button_tokens::ICON_GAP);
+                Size {
+                    width: (text.x + icon_room + 2.0 * geometry.padding()).ceil(),
+                    height: geometry.height.max(text.y),
+                }
+            }
+        }
+        Leaf::Field { rows } => Size {
             width: 160.0,
-            height: line(false, styles.ui.size) + 8.0,
+            height: rows.map_or_else(
+                || line(false, styles.ui.size) + 8.0,
+                |rows| toolkit::field::text_height(styles.ui.size, rows),
+            ),
         },
         Leaf::Toggle { label } => {
             let h = line(false, styles.ui.size);
@@ -920,12 +1076,13 @@ pub(super) fn wrap_text(
     lines
 }
 
-/// Lay `content` out on a surface of `size` points.
+/// Lay the scene out in the UI's content rectangle, including its origin.
 pub(crate) fn layout(
     content: &Content,
-    size: Vec2,
+    bounds: Rect,
     styles: TextStyles,
     images: &crate::images::Prepared,
+    scroll_gutter: f32,
     measure: Measurer<'_>,
 ) -> SceneLayout {
     let top = if content.frame.is_some() {
@@ -933,15 +1090,22 @@ pub(crate) fn layout(
     } else {
         0.0
     };
-    let body = Rect::from_min_size(pos2(0.0, top), vec2(size.x, (size.y - top).max(0.0)));
+    let body = Rect::from_min_max(
+        pos2(bounds.left(), (bounds.top() + top).min(bounds.bottom())),
+        bounds.max,
+    );
     // The close button: 28 x 24, 11 in from the right of the title bar.
     let close = content.frame.is_some().then(|| {
-        Rect::from_center_size(pos2(size.x - 11.0 - 14.0, TITLEBAR / 2.0), vec2(28.0, 24.0))
+        Rect::from_center_size(
+            pos2(bounds.right() - 11.0 - 14.0, bounds.top() + TITLEBAR / 2.0),
+            vec2(28.0, 24.0),
+        )
     });
     let mut builder = Builder {
         content,
         styles,
         images,
+        scroll_gutter,
         tree: TaffyTree::new(),
     };
     let tree = &content.tree;
@@ -966,19 +1130,20 @@ pub(crate) fn layout(
             Origin {
                 source: &Source::Tree,
                 key: "",
-                list: None,
             },
             0,
         )
     });
     // The page: a column filling the body, stretching the root across it.
+    // An unbounded height lets an overlay fit to its contents at a known width.
+    let height = body.height().is_finite().then(|| body.height());
     let page_style = Style {
         display: Display::Flex,
         flex_direction: FlexDirection::Column,
-        align_items: Some(AlignItems::STRETCH),
+        align_items: AlignItems::STRETCH,
         size: Size {
             width: len(body.width()),
-            height: len(body.height()),
+            height: height.map_or(Dimension::auto(), len),
         },
         ..Style::default()
     };
@@ -994,7 +1159,7 @@ pub(crate) fn layout(
         page,
         Size {
             width: AvailableSpace::Definite(body.width()),
-            height: AvailableSpace::Definite(body.height()),
+            height: height.map_or(AvailableSpace::MaxContent, AvailableSpace::Definite),
         },
         |inputs: LayoutInput, _id, context: Option<&mut Meta>, style: &Style| -> LayoutOutput {
             let leaf = context.and_then(|meta| meta.leaf.clone());
@@ -1013,7 +1178,7 @@ pub(crate) fn layout(
         close,
         ..SceneLayout::default()
     };
-    collect(&tree, page, body.min, None, &mut out);
+    collect(&tree, page, body.min, None, &[], &mut out);
     out
 }
 
@@ -1023,6 +1188,7 @@ fn collect(
     node: NodeId,
     origin: Pos2,
     parent: Option<&str>,
+    ancestors: &[String],
     out: &mut SceneLayout,
 ) {
     let Ok(layout) = tree.layout(node) else {
@@ -1032,6 +1198,7 @@ fn collect(
         origin + vec2(layout.location.x, layout.location.y),
         vec2(layout.size.width, layout.size.height),
     );
+    let mut descendants = ancestors.to_vec();
     if let Some(meta) = tree.get_node_context(node) {
         if meta.cell {
             if let Source::Row { list, item } = &meta.source {
@@ -1050,24 +1217,37 @@ fn collect(
             source: meta.source.clone(),
             rect,
             cell: meta.cell,
-            in_list: meta.list_inner.clone(),
+            scroll_ancestors: ancestors.to_vec(),
         });
-        // A scrolling list: its children overflow; remember how far.
+        // Scroll areas contain their own overflow, including nested lists.
         if meta.leaf.is_none()
             && !meta.cell
-            && meta.source == Source::Tree
-            && tree
-                .style(node)
-                .is_ok_and(|style| style.overflow.y == Overflow::Scroll)
+            && let Ok(style) = tree.style(node)
+            && style.overflow.y == Overflow::Scroll
         {
+            let viewport = Rect::from_min_max(
+                rect.min,
+                pos2(
+                    (rect.right() - style.scrollbar_width).max(rect.left()),
+                    rect.bottom(),
+                ),
+            );
             let content_height = layout
                 .scrollable_overflow_rect
                 .bottom
                 .max(layout.size.height);
+            let id = out
+                .placed
+                .last()
+                .expect("just placed")
+                .scroll_id()
+                .to_owned();
+            descendants.push(id.clone());
             out.lists.insert(
-                meta.id.clone(),
+                id,
                 ListBox {
                     rect,
+                    viewport,
                     content_height,
                 },
             );
@@ -1079,7 +1259,7 @@ fn collect(
                 .get_node_context(node)
                 .map(|m| m.key.as_str())
                 .or(parent);
-            collect(tree, child, rect.min, parent, out);
+            collect(tree, child, rect.min, parent, &descendants, out);
         }
     }
 }

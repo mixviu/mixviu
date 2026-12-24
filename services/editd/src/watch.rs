@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! External-change detection (plan §4.7). Event-driven; no polling.
 //!
 //! One `notify::RecommendedWatcher` (inotify) watches each open file's PARENT

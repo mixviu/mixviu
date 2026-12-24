@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `mix man gotchas` is executable, not prose.
 //!
 //! The gotchas page exists because Mix has almost no training-data
@@ -46,7 +46,7 @@ struct Row {
 }
 
 fn page_path() -> PathBuf {
-    // The manual lives in docs/mix, the same files mixos.dev/mix serves.
+    // The manual lives in docs/mix, the same files mixviu.ai/mix serves.
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../docs/mix/gotchas.md")
         .canonicalize()

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The Bus command registry (`docs/docs/spec/bus/commands.conf.mix`, AGENTS.md §5)
 //! lists exactly the `comp.*` commands the compositor serves: the catalogue in
 //! `comp_model::catalogue`, which is also what the port dispatches on.
@@ -43,6 +43,8 @@ fn every_served_command_is_registered_and_nothing_else() {
     assert_eq!(registered(), served);
     assert!(served.contains("comp.window.menu"));
     assert_eq!(class_of("comp.window.menu"), Some("intent"));
+    assert!(served.contains("comp.window.lower"));
+    assert_eq!(class_of("comp.window.lower"), Some("intent"));
     assert!(
         served
             .iter()

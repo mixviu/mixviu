@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Geometry after the compile: the roundness and density axes laid over a
 //! resolved style (the theming ADR's R5 step 2a). One function, [`apply`],
 //! shared by the toolkit and viud's decor, so both draw the same lengths.
@@ -21,6 +21,22 @@
 
 pub use crate::cosmic_tables::{Density, Roundness};
 use crate::family::style::ResolvedStyle;
+
+/// Menu text relative to the standard 14.667 pt UI face.
+pub const MENU_TEXT_SCALE: f32 = 12.0 / 14.667;
+
+// Adapted from craft-libs crates/ui-widgets/src/controls/disclosure.rs @60f7753d93f0093503759d4dd3900073106fa601
+// Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
+/// Submenu triangle width and height as shares of the menu text size.
+pub const MENU_ARROW: (f32, f32) = (0.35, 0.55);
+
+/// Height of each scroll strip on an overflowing menu.
+pub const MENU_SCROLL_STRIP: f32 = 20.0;
+
+// Adapted from craft-libs crates/ui-contract/src/primitives/scroll_bar.rs @60f7753d93f0093503759d4dd3900073106fa601
+// Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
+/// Scroll triangle width and height as shares of the strip height.
+pub const MENU_SCROLL_ARROW: (f32, f32) = (0.75, 0.28125);
 
 /// The two geometry axes. The default is `round`, `comfortable`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -107,8 +123,8 @@ pub fn apply(style: ResolvedStyle, geometry: &Geometry) -> ResolvedStyle {
 /// The roundness overlay alone. The legacy radii take the COSMIC token of
 /// the widgets they draw (spec 2 §5.2): `radius_sm` ← `radius_xs`,
 /// `radius` ← `radius_s`, `radius_lg` ← `radius_m` (cards), `field_radius`
-/// and `menu_highlight_radius` ← `radius_s` (text input, menu items), and
-/// `radius_pill` ← `radius_xl` (pill buttons).
+/// ← `radius_s` (text input), and `radius_pill` ← `radius_xl` (pill buttons).
+/// The form owns the menu frame and highlight radii.
 pub fn round(mut style: ResolvedStyle, roundness: Roundness) -> ResolvedStyle {
     let [r0, xs, s, m, l, xl] = roundness.radii();
     style.radius_0 = r0;
@@ -121,7 +137,6 @@ pub fn round(mut style: ResolvedStyle, roundness: Roundness) -> ResolvedStyle {
     style.radius = s;
     style.radius_lg = m;
     style.field_radius = s;
-    style.menu_highlight_radius = s;
     style.radius_pill = xl;
     style
 }
@@ -374,11 +389,12 @@ mod tests {
                         rounded.radius,
                         rounded.radius_lg,
                         rounded.field_radius,
-                        rounded.menu_highlight_radius,
                         rounded.radius_pill
                     ),
-                    (xs, s, m, s, s, xl)
+                    (xs, s, m, s, xl)
                 );
+                assert_eq!(rounded.menu_radius, style.menu_radius);
+                assert_eq!(rounded.menu_highlight_radius, style.menu_highlight_radius);
                 assert_eq!(rounded.square_radius, style.square_radius);
                 assert_eq!(rounded.toggle_box_radius, style.toggle_box_radius);
                 assert_eq!(rounded.widgets, style.widgets);
@@ -388,15 +404,9 @@ mod tests {
 
     #[test]
     fn each_style_authors_its_nearest_preset() {
-        // F2: studio, adwaita round; breeze, pro slightly round; classic,
-        // plain square. Applying the style's own preset changes no radius
-        // token of the new scale.
+        // Retired names alias the house form, whose radius scale is round.
         for (style, resolved) in styles() {
-            let preset = match style {
-                Style::Studio | Style::Adwaita => R::Round,
-                Style::Breeze | Style::Pro => R::SlightlyRound,
-                Style::Classic | Style::Plain => R::Square,
-            };
+            let preset = R::Round;
             let rounded = round(resolved, preset);
             assert_eq!(
                 (
@@ -469,7 +479,6 @@ mod tests {
         expected.radius = 8;
         expected.radius_lg = 16;
         expected.field_radius = 8;
-        expected.menu_highlight_radius = 8;
         assert_eq!(applied, expected);
     }
 

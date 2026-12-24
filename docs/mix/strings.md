@@ -114,7 +114,7 @@ print("[${x ?? upper("hi")}]")    -- …or any expression
 ```
 ```text
 [none]
-[/home/you]
+[/home/user]
 [HI]
 ```
 
@@ -140,6 +140,25 @@ print("answer is " .. $x .. "!")
 ```text
 answer is 42!
 ```
+
+`+` is **not** a string join. It adds whenever both sides parse as decimal
+numbers (leading zeros, a sign, a decimal point, an exponent and surrounding
+spaces all count), so digit strings turn into arithmetic without any error:
+
+```mix
+$num = ""
+for $ch in chars("45")
+  $num = $num + $ch               -- "" + "4" joins, then "4" + "5" ADDS
+end
+print($num)
+print("4" .. "5")
+```
+```text
+9
+45
+```
+
+The full coercion rule is under [operators](operators.md#-has-a-scalar-string-fallback--prefer--for-text).
 
 `..` is the most robust way to build strings — it sidesteps the bare-`$name`
 interpolation trap entirely:
@@ -239,7 +258,7 @@ user's home expands.
 
 **Trap — tilde strings as *text*, not paths.** The expansion is lexical, so it
 fires on any double-quoted literal, including one you meant as a search needle.
-`replace($s, "~/example/x", "~/new/x")` looks for the literal `/home/you/example/x` and
+`replace($s, "~/example/x", "~/new/x")` looks for the literal `/home/user/example/x` and
 silently matches nothing against file text that says `~/example/x` — no error, no
 change. The same applies to `contains`, `starts_with`, `split`, `index`, and to
 `"~" .. "/x"` (the bare `"~"` already expanded). For literal-tilde text use single
@@ -247,7 +266,7 @@ quotes, and `grep_lines` the result after a rewrite:
 
 ```mix
 $s = "see ~/example/x"
-print(replace($s, "~/example/x", "Z"))     -- needle became /home/you/example/x: no match
+print(replace($s, "~/example/x", "Z"))     -- needle became /home/user/example/x: no match
 print(replace($s, '~/example/x', "Z"))     -- single quotes: literal needle
 ```
 ```text

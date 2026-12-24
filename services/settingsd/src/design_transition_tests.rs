@@ -140,7 +140,18 @@ fn design_transition_open_keeps_exact_bytes_reports_every_context_and_rebuilds_m
         assert_eq!(next.interpretation_revision, 2);
         assert_eq!(next.revision.0, record.revision.0 + 1);
         assert_eq!(next.design_revision.0, record.design_revision.0 + 1);
-        assert_eq!(next.values, record.values);
+        let mut expected_values = record.values.clone();
+        let size = expected_values.remove("terminal.font.size").unwrap();
+        expected_values.insert("appearance.mono_size".into(), size);
+        expected_values.remove("appearance.style");
+        if expected_values
+            .get("appearance.scheme")
+            .and_then(Value::as_str)
+            .is_some_and(|name| settings::registry::theming::scheme(name) == "mono")
+        {
+            expected_values.remove("appearance.scheme");
+        }
+        assert_eq!(next.values, expected_values);
         assert_eq!(next.embedded_source, record.embedded_source);
         assert_eq!(next.effective_map, next.effective().unwrap());
         let kept = "desktop.format6.registry3.design1-2.conf.mix";
@@ -161,7 +172,10 @@ fn design_transition_open_keeps_exact_bytes_reports_every_context_and_rebuilds_m
         }
         assert_eq!(
             serde_json::to_vec(&stripped).unwrap(),
-            serde_json::to_vec(&record.effective_map).unwrap()
+            serde_json::to_vec(
+                &settings::resolve::values::resolve(&next.values, &next.embedded_source,).unwrap()
+            )
+            .unwrap()
         );
         let mirror_root = tempfile::tempdir().unwrap();
         // Old mirror is discarded and fetched, never transformed in place.
@@ -282,6 +296,14 @@ fn design_transition_tampering_precedes_migration_and_keeps_primary() {
 }
 #[test]
 fn design_transition_mixed_registry_custom_source_and_backup_recovery() {
+    let current = registry::REGISTRY_VERSION;
+    // Current backups isolate the design guard; older ones exercise both steps.
+    for backup_registry in [current, current.checked_sub(1).unwrap()] {
+        mixed_registry_backup_recovery(backup_registry);
+    }
+}
+
+fn mixed_registry_backup_recovery(backup_registry: u32) {
     let mut record = old();
     record.registry_version = 2;
     record.values.remove("window.decorations");
@@ -293,7 +315,12 @@ fn design_transition_mixed_registry_custom_source_and_backup_recovery() {
     record.effective_digest = digest(&record.effective_map).unwrap();
     record.seal().unwrap();
     let mut backup_record = record.clone();
-    backup_record.registry_version = 3;
+    let table = settings::registry::transitions::declared();
+    let steps =
+        settings::registry::transitions::chain(record.registry_version, backup_registry, &table)
+            .unwrap();
+    settings::registry::transitions::apply(&mut backup_record.values, &steps);
+    backup_record.registry_version = backup_registry;
     backup_record.effective_map = backup_record.resolve().unwrap().0;
     backup_record.effective_digest = digest(&backup_record.effective_map).unwrap();
     backup_record.seal().unwrap();
@@ -303,7 +330,7 @@ fn design_transition_mixed_registry_custom_source_and_backup_recovery() {
         let (_, next) = Store::open(root.path(), &record.binding).unwrap();
         assert_eq!(
             (next.registry_version, next.interpretation_revision),
-            (3, 2)
+            (registry::REGISTRY_VERSION, 2)
         );
         assert_eq!(
             next.values["appearance.source"],
@@ -335,7 +362,7 @@ fn design_transition_mixed_registry_custom_source_and_backup_recovery() {
         assert_eq!(
             bytes(
                 &root,
-                "desktop.previous.format6.registry3.design1-2.conf.mix"
+                &format!("desktop.previous.format6.registry{backup_registry}.design1-2.conf.mix")
             ),
             backup_text.as_bytes()
         );

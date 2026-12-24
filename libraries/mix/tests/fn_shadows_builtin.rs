@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! A `fn` named after a builtin is refused at its definition (mix 0.118.0,
 //! FN_SHADOWS_BUILTIN). The builtin wins at every call site, so such a
 //! function could never be called by name; before the refusal a script ran

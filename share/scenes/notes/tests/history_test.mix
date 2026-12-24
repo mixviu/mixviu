@@ -1,0 +1,88 @@
+-- host: viu
+-- Exercise the Notes page against notifyd's store using the real handlers.
+$dir = dirname(realpath($0)) .. "/.."
+$source = read_file($dir .. "/behaviour.mix")
+$nodes = data_parse(before(after(read_file($dir .. "/scene.mix"), "```mix\n"), "\n```"))
+fn check($name, $ok)
+  if not $ok then raise("NOTES_TEST", $name) end
+  print("PASS " .. $name)
+end
+check("one list and a pager at the end of the scrolling column",
+  $nodes.root.scroll and deep_eq($nodes.root.children, ["nh", "n_empty", "n_list", "n_pager"]) and
+  $nodes.n_list.scroll == false and $nodes.n_list.rows == "= $model.rows" and
+  $nodes.n_pager.hidden == "= not ($model.newer or $model.older)")
+
+$functions = before(after($source, "fn snapshot("), "\non refresh async")
+$input = before(after($source, "fn disarm("), "\nfn close_note")
+$clear = before(after($source, "on notes_clear async\n"), "\nend")
+$fixture = '$m = require(' .. data_encode(realpath($dir .. "/../lib/models.mix")) .. ')
+$n = require(' .. data_encode(realpath($dir .. "/../../../services/notifyd/scripts/lib/notify.mix")) .. ')
+$NOTIFY = "notify"
+$ctx = {host: "shell"}
+$state = {ready: true, sequence: 0, offset: 0, settle_until: 0, arm_token: 0}
+$db = {store: $n.new_state()}
+$calls = []
+$r = {
+  ensure_ready: fn($ctx, $ready) = true,
+  publish_model: fn($ctx, $model) = {ok: true},
+  failure: fn($code, $message) = {ok: false, code: $code},
+  respond: fn($out) = nil,
+  call: fn($target, $verb, $args) = bus($verb, $args)
+}
+fn bus($verb, $args)
+  push($calls, {verb: $verb, args: $args})
+  if $verb == "shell.panel.state" then return {ok: true, value: {visible: true, page: "scene-notes"}} end
+  if $verb == "notify.list" then return {ok: true, value: $n.list($db.store, $args)} end
+  if $verb == "notify.action" then $db.store = $n.settle($db.store, $args.id, "action", $args.action, "now").state end
+  if $verb == "notify.read" then $db.store = $n.mark_read($db.store, $args.id).state end
+  return {ok: true, value: {}}
+end
+fn schedule()
+  $state.sequence = $state.sequence + 1
+end
+fn check($name, $ok)
+  if not $ok then raise("NOTES_TEST", $name) end
+  print("PASS " .. $name)
+end
+fn ids()
+  return map($state.model.rows, fn($row) = $row.id)
+end
+fn clear_panel()
+' .. $clear .. '
+end
+fn snapshot(' .. $functions .. '
+fn disarm(' .. $input .. '
+check("empty panel has no pager", refresh().ok and $state.model.empty and not $state.model.older and not $state.model.newer)
+for $i = 1 to 105
+  $actions = $i == 104 ? [{id: "other", label: "Other"}, {id: "default", label: "Open"}] : []
+  $db.store = $n.add($db.store, {summary: "Notice " .. to_string($i), actions: $actions}, $i, "now").state
+  if $i % 2 == 0 and $i < 104 then $db.store = $n.settle($db.store, $i, "closed", nil, "now").state end
+  if $i == 50 then
+    check("50 notices fit without a pager", refresh().ok and len(ids()) == 50 and not $state.model.older and not $state.model.newer)
+  end
+end
+check("page combines open and settled records newest first", refresh().ok and
+  len(ids()) == 50 and ids()[0] == "105" and ids()[49] == "56" and
+  ends_with($state.model.rows[2].cells[0], " · New") and ends_with($state.model.rows[3].cells[0], " · closed"))
+check("query requests one lookahead record", deep_eq($calls[len($calls) - 1].args, {all: true, offset: 0, limit: 51}))
+check("only Older on the first page", $state.model.older and not $state.model.newer)
+$first = ids()
+check("card activates its default action", read_note("104", time() + 2).ok and
+  $calls[len($calls) - 1].verb == "notify.action" and $calls[len($calls) - 1].args.action == "default")
+check("action marks the notice read in place", refresh().ok and deep_eq(ids(), $first) and
+  $n.find($db.store, 104).read and ends_with($state.model.rows[1].cells[0], " · Open"))
+check("clicking the settled card cannot repeat the action", read_note("104", time() + 2).ok and $calls[len($calls) - 1].verb == "notify.list")
+check("card without a default is marked read in place", read_note("105", time() + 2).ok and
+  $calls[len($calls) - 1].verb == "notify.read" and refresh().ok and deep_eq(ids(), $first) and
+  $n.find($db.store, 105).read and $n.find($db.store, 105).outcome == nil)
+check("Older pages by 50", change_page(1).ok and refresh().ok and
+  $state.offset == 50 and len(ids()) == 50 and ids()[0] == "55" and ids()[49] == "6" and $state.model.older and $state.model.newer)
+check("last page offers only Newer", change_page(1).ok and refresh().ok and
+  len(ids()) == 5 and ids()[0] == "5" and ids()[4] == "1" and not $state.model.older and $state.model.newer)
+check("Newer returns to the preceding page", change_page(-1).ok and refresh().ok and ids()[0] == "55")
+clear_panel()
+check("Clear all closes and forgets through one call", $calls[len($calls) - 1].verb == "notify.close_all" and $calls[len($calls) - 1].args.forget)
+'
+$out = run_argv([realpath("/proc/self/exe"), "-c", $fixture], {timeout: 10})
+print($out.stdout)
+if not $out.ok then raise("NOTES_TEST", $out.stderr) end

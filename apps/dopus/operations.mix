@@ -4,6 +4,42 @@
 -- version: 0.1.0
 -- Mix owns operation preflight, ordering, failure accounting and filesystem work.
 $dp=require("core.mix")
+$dp_file_actions=["file.copy-other-pane","file.move-other-pane","file.delete","file.rename","file.new-folder"]
+fn dp_operation_result($request)
+  $result={op:$request.kind,sources:$request.sources ?? if $request.source!=nil then [$request.source] else [] end,items:[]}
+  if $request.destination!=nil then $result.destination=$request.destination end
+  return $result
+end
+fn dp_operation_item($path,$target,$error=nil)
+  $item={path:$path,ok:$error==nil}
+  if $target!=nil then $item.to=$target end
+  if $error!=nil then $item.error=$error end
+  return $item
+end
+fn dp_operation_error($code,$message,$step=nil)
+  $step=$step ?? if $code=="CONFLICT" then "Choose a different name or destination, or resolve the conflicting entries before retrying."
+    elif $code=="NOT_FOUND" then "Refresh the affected pane and check that the source and destination still exist."
+    elif $code=="BUSY" then "Wait for the current file operation to finish, then retry."
+    elif $code=="JOB_START_FAILED" then "Check that the local Viu job service is available and can accept jobs, then retry."
+    elif $code=="INVALID_ARGUMENT" then "Check the action parameters in dopus.actions and retry."
+    else "Check the affected paths and permissions before retrying." end
+  return {error_code:$code,message:$dp.dp_display($message),hint:{reason:$step}}
+end
+-- Keep both lists below the Bus envelope cap, including escaped paths and
+-- per-item errors. The same offsets page through the retained receipt.
+fn dp_operation_page($receipt,$offset)
+  $end=$offset+8
+  $items=len($receipt.result.items)
+  $sources=len($receipt.result.sources)
+  if $offset==0 and max($items,$sources)<=$end then return $receipt end
+  $receipt.result.items=slice($receipt.result.items,min($items,$offset),min($items,$end))
+  $receipt.result.sources=slice($receipt.result.sources,min($sources,$offset),min($sources,$end))
+  $receipt.result.item_count=$items
+  $receipt.result.source_count=$sources
+  $receipt.result.truncated=true
+  if $end<max($items,$sources) then $receipt.result.next_offset=$end end
+  return $receipt
+end
 fn dp_inside($path,$parent)
   return $dp.dp_contains_path($path,$parent)
 end
@@ -27,7 +63,7 @@ fn dp_preflight($kind,$sources,$destination)
   $prepared=[];$targets=[];$roots=[]
   $target_root=nil
   if $kind!="delete" then
-    if not $dp.dp_is_dir($destination) then raise("NOT_FOUND","Destination is not a directory") end
+    if not $dp.dp_is_dir($destination) then raise("NOT_FOUND","Destination is not a directory: "..$dp.dp_display($destination)) end
     $target_root=$dp.dp_realpath($destination)
   end
   for $source in $sources
@@ -92,32 +128,49 @@ fn dp_transfer_one($kind,$source,$target)
 end
 fn dp_batch($kind,$sources,$destination)
   $prepared=dp_preflight($kind,$sources,$destination)
-  $completed=[]
+  $result=dp_operation_result({kind:$kind,sources:$sources,destination:$destination})
   for $i=0 to len($prepared)-1
     $entry=$prepared[$i]
     try
       dp_transfer_one($kind,$entry.source,$entry.target)
-      push($completed,$entry.source)
+      $result.items=push($result.items,dp_operation_item($entry.source,$entry.target))
     catch $message,$error
-      return {ok:false,kind:$kind,error_code:$error.code,message:$dp.dp_display($message),completed:$completed,failed:$entry.source,unattempted:map(slice($prepared,$i+1),fn($e)=$e.source)}
+      $failure=dp_operation_error($error.code,$message)
+      $result.items=push($result.items,dp_operation_item($entry.source,$entry.target,$failure))
+      for $remaining in slice($prepared,$i+1)
+        $skipped=dp_operation_error("NOT_ATTEMPTED","An earlier item failed","Resolve the reported failure, then retry the remaining items.")
+        $result.items=push($result.items,dp_operation_item($remaining.source,$remaining.target,$skipped))
+      end
+      return merge({ok:false,result:$result},$failure)
     end
   end
-  return {ok:true,kind:$kind,completed:$completed,failed:nil,unattempted:[],destination:$destination}
+  return {ok:true,result:$result}
 end
 fn dp_execute_operation($request)
   $kind=$request.kind
   if contains(["copy","move","delete"],$kind) then return dp_batch($kind,$request.sources,$request.destination ?? nil)
-  elif $kind=="mkdir" then
-    $target=$dp.dp_join($request.destination,$dp.dp_filename($request.name))
-    if $dp.dp_present($target) then raise("CONFLICT","Destination already exists") end
-    dp_make_dir($target)
-    return {ok:true,kind:$kind,path:$target,message:"Created "..$dp.dp_display($target)}
-  elif $kind=="rename" then
-    $target=$dp.dp_join($dp.dp_parent($request.source),$dp.dp_filename($request.name))
-    if $dp.dp_present($target) then raise("CONFLICT","Destination already exists") end
-    if $dp.dp_lstat($request.source)==nil then raise("NOT_FOUND","Source is missing") end
-    dp_rename_path($request.source,$target)
-    return {ok:true,kind:$kind,path:$target,message:"Renamed "..$dp.dp_display($request.source).." to "..$dp.dp_display($target)}
   end
-  raise("INVALID_ARGUMENT","Unknown operation")
+  if not contains(["mkdir","rename"],$kind) then raise("INVALID_ARGUMENT","Unknown operation") end
+  $parent=if $kind=="mkdir" then $request.destination else $dp.dp_parent($request.source) end
+  $target=$dp.dp_join($parent,$dp.dp_filename($request.name))
+  $result=dp_operation_result(merge($request,{destination:$target}))
+  $path=$request.source ?? $target
+  try
+    if $kind=="rename" and $dp.dp_lstat($path)==nil then raise("NOT_FOUND","Source is missing: "..$dp.dp_display($path)) end
+    if $dp.dp_present($target) then raise("CONFLICT","Destination already exists: "..$dp.dp_display($target)) end
+    if $kind=="mkdir" then dp_make_dir($target)
+    else dp_rename_path($path,$target) end
+    $result.items=[dp_operation_item($path,if $kind=="rename" then $target else nil end)]
+    return {ok:true,result:$result}
+  catch $message,$error
+    $failure=dp_operation_error($error.code,$message)
+    $result.items=[dp_operation_item($path,if $kind=="rename" then $target else nil end,$failure)]
+    return merge({ok:false,result:$result},$failure)
+  end
+end
+fn dp_run_operation($request)
+  try return dp_execute_operation($request)
+  catch $message,$error
+    return merge({ok:false,result:dp_operation_result($request)},dp_operation_error($error.code,$message))
+  end
 end

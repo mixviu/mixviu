@@ -75,8 +75,8 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), Box<dyn std::
     let mut to = None;
     let mut format = "bgra";
     let mut fps = None;
-    let mut opts = args[2..].chunks_exact(2);
-    for pair in &mut opts {
+    let (opts, remainder) = args[2..].as_chunks::<2>();
+    for pair in opts {
         let value = pair[1].to_str().ok_or_else(usage)?;
         match pair[0].to_str() {
             Some("--from") => from = value.parse().map_err(|_| Usage)?,
@@ -86,7 +86,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), Box<dyn std::
             _ => return Err(Usage.into()),
         }
     }
-    if !opts.remainder().is_empty()
+    if !remainder.is_empty()
         || !["bgra", "y4m"].contains(&format)
         || to.is_some_and(|n| n < from)
         || fps.is_some_and(|n| !(1..=60).contains(&n))

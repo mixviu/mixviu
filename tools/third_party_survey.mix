@@ -1,0 +1,12 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$g = require("third_party_graph.mix")
+$root = dirname(dirname(realpath($0)))
+$ps = $g.closure($root)
+print("CLOSURE " .. to_string(len($ps)))
+for $p in $ps
+  $texts = $g.texts($p)
+  if len($texts) == 0 then print({missing:$p.name, version:$p.version, license:$p.license, authors:$p.authors, repository:$p.repository, root:dirname($p.manifest_path)}) end
+  if contains(["libsqlite3-sys", "ring", "libmimalloc-sys", "sqlite-vec", "onig_sys", "simdutf", "libspa", "libspa-sys", "rav1e", "rav1d", "wayland-backend"], $p.name) then
+    print({foreign:$p.name, files:run_argv_must(["find", dirname($p.manifest_path), "-type", "f", "-iname", "*licen*"])})
+  end
+end

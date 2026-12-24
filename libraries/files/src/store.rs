@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The rusqlite-backed corpus index (feature `sqlite`).
 //!
 //! One `index.db` per corpus, a 100%-rebuildable PROJECTION of the markdown files
@@ -7,7 +7,7 @@
 //! synced tree, so `rm index.db && rebuild` is always safe. This module owns:
 //!
 //! - migration: `application_id` magic + `PRAGMA user_version`, applying
-//!   [`crate::schema::INDEX_SCHEMA_V1`] (the mixos-mds discipline);
+//!   [`crate::schema::INDEX_SCHEMA_V1`] (the mix-mds discipline);
 //! - the monotonic per-corpus **modseq allocator** (`corpus_state` + `RETURNING`,
 //!   the single point of truth, invariant #9);
 //! - the **change stream** (`corpus_change`, queried `changes_since`);
@@ -617,7 +617,7 @@ impl Store {
 }
 
 /// The single-point-of-truth modseq allocator: bump and return inside the caller's
-/// transaction (copy of the mixos-mds `set_state` pattern).
+/// transaction (copy of the mix-mds `set_state` pattern).
 fn alloc_modseq(tx: &rusqlite::Transaction, corpus_id: &str) -> Result<i64> {
     tx.execute(
         "INSERT OR IGNORE INTO corpus_state(corpus_id, modseq) VALUES (?1, 0)",

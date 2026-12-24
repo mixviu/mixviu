@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The drive layer driven the way an app's shell drives it: each request is
 //! made inside a frame and answered then or from a later frame, against the
 //! fixture's real title bar and menus, a text field and a scrolled list.
@@ -101,7 +101,8 @@ fn window_with(builder: egui_kittest::HarnessBuilder<App>) -> Harness<'static, A
                 }
                 ui.add(
                     toolkit::slider::Slider::new(&mut app.level, 0.0..=200.0)
-                        .reset_to(150.0)
+                        .snap(5.0)
+                        .reset_to(149.0)
                         .wheel(1.0)
                         .label("Level"),
                 );
@@ -1147,7 +1148,7 @@ fn on_mix(operation: impl FnOnce()) {
         std::sync::Arc::new(design::decorations::Resolver::new(
             || design::decorations::SessionFacts {
                 wayland: true,
-                desktops: "MixOS".into(),
+                desktops: "Mix".into(),
                 decoration_global: Some(true),
             },
             || None,

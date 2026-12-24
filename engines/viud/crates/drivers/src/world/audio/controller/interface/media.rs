@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Call-site-agnostic control of **media playback transport** (play / pause /
 //! next / …) for whatever application is currently playing — Spotify, a
 //! browser, mpv, a music player, etc. — via the freedesktop **MPRIS2** D-Bus
@@ -85,7 +85,7 @@ enum MediaCommand {
 /// Controls the currently-active MPRIS media player.
 ///
 /// Construct once (e.g. store it on your compositor state next to the
-/// `AudioController`) and call the transport methods from your keyboard handler.
+/// the sound Bus citizen) and call the transport methods from your keyboard handler.
 /// Cheap to construct: it does not block or touch D-Bus on the calling thread —
 /// the connection is established lazily inside the worker.
 ///

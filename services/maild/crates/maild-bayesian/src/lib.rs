@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! `maild-bayesian` — the async, per-account wrapper around the
-//! [spamlite](https://github.com/markc/spamlite) engine used by the third stage
+//! [spamlite](https://github.com/mixviu/spamlite) engine used by the third stage
 //! of `maild`'s inbound DATA filter pipeline.
 //!
 //! ## Engine provenance

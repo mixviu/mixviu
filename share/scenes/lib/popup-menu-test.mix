@@ -9,7 +9,11 @@ fn check($ok)
 end
 fn visit_rpc($t,$c,$a)
  $live=json_parse(read_file($path))
- if $c=="scenes.list" then return {ok:true,value:{scenes:[{name:$live.open,open:true}]}} end
+ if $c=="scenes.list" then
+  -- Honour the scoped selector like the loader: a read that omits the open sibling cannot see it.
+  if $a.names==nil or not deep_eq($a.fields,["open"]) then raise("POPUP_TEST","popup reads must be scoped to names and open") end
+  return {ok:true,value:{scenes:filter([{name:$live.open,open:true}],fn($s)=contains($a.names,$s.name))}}
+ end
  if $c=="scenes.open" then
   if $live.early then $live.pending=$a; $live.early=false
   elif $a.expected_open==nil or $a.expected_open==$live.open then $live.open=$a.name end
@@ -52,6 +56,26 @@ for $open in [nil,"calendar","launcher"]
  check(json_parse(read_file($path)).open==($open==nil ? nil : "launcher"))
 end
 print("PASS hover/press both orderings, click-repeat, leave and keyboard toggle")
+$model={apps:{},clock:{}}
+-- A configured popup name is the inventory key, not its logical alias.
+$POPUPS.launcher="custom-launcher"
+for $pair in [{key:"apps",name:"custom-launcher"},{key:"clock",name:"calendar"}]
+ check(apply_popup_inventory({scenes:[{name:$pair.name,open:true},{name:"unrelated",open:true}]}))
+ $paint=popup_selection($model)
+ for $key in keys($model)
+  check($paint[$key].background==($key==$pair.key ? "panel.selected" : nil))
+  if $key==$pair.key then check($paint[$key].color=="panel.selected-foreground") end
+ end
+ check(not apply_popup_inventory({scenes:nil}))
+ check(popup_selection($model)[$pair.key].background=="panel.selected")
+ check(apply_popup_inventory({scenes:[{name:$pair.name,open:false}]}))
+ $paint=popup_selection($model)
+ for $key in keys($model)
+  check($paint[$key].background==nil)
+  check($paint[$key].color=="panel.foreground")
+ end
+end
+print("PASS popup selection follows inventory, configured names, external closes and paired ink")
 '
 try
  $source=read_file($root.."/share/scenes/topbar/behaviour.mix")

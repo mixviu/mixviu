@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! `EXPUNGE` / `UID EXPUNGE` — RFC 9051 §6.4.3 / RFC 4315 §2.1.
 //!

@@ -12,6 +12,13 @@ $n=fn($op,$handle,$a)=native($op,$handle,$a)
 $s={layout:$m.open_tab($m.initial(),{handle:"vt-1",pid:42},nil),identity:{instance:7,pid:40},replies:[],look:{values:{}},closed:false,event_revision:0}
 $out=$b.dispatch($s,"term.type",{text:"wrong",request_id:"retry"},$n)
 check($out.rc==10 and len($out.state.replies)==0,"validation never consumes replay ID")
+for $args in [{text:"x"},{pane:1,text:"x",instance:8}]
+  $refused=$b.dispatch($s,"term.type",merge($args,{request_id:"no-target"}),$n)
+  $body=json_parse($refused.body)
+  check($refused.rc==10 and $body.error_code=="INVALID_ARGUMENT" and $body.hint.command=="term.tabs" and $body.hint.reason!="" and len($refused.state.replies)==0,"a target refusal says how to find one and stays retryable: "..json_encode($args))
+  check($b.dispatch($s,$body.hint.command,{},$n).rc==0,"the hinted command works")
+  check($args.instance==nil or contains($body.message,"is not this term process"),"mix-mcp recognises a restarted Term by these words")
+end
 $out=$b.dispatch($out.state,"term.type",{pane:1,text:"x",request_id:"retry"},$n);$s=$out.state
 check($out.rc==0 and contains($out.body,"tab=1 pane=1 revision=1"),"type resolves explicit pane")
 $conflict=$b.dispatch($s,"term.type",{text:"mistyped retry",request_id:"retry"},$n)
@@ -24,6 +31,7 @@ $out=$b.dispatch($s,"term.snapshot",{pane:1},$n)
 check(starts_with($out.body,"tab=1 pane=1 revision=2 ") and $out.state.layout.active==1,"read selector preserves focus")
 $out=$b.dispatch($s,"term.type",{pane:1,tab:2,text:"x",request_id:"fixed"},$n)
 check($out.rc==10 and len($out.state.replies)==2,"membership validation remains retryable")
+check(json_parse($out.body).hint.command=="term.tabs","a pane outside the named tab gets the same hint")
 $out=$b.dispatch($s,"term.panes",{tab:1},$n)
 check($out.rc==0 and contains($out.body,"x=0 y=0 w=100 h=80 tab=1 revision=2 instance=7 pid=40"),"native geometry and process identity reported")
 for $args in [{contents:1},{scrollback_lines:10001},{pane:nil}]
@@ -89,3 +97,57 @@ $profile.startup=$seeded.startup
 $out=$b.dispatch($profile,"term.tab.new",{},$profile_native)
 check($out.rc==0,"live profile takes precedence over startup defaults")
 print("term dispatch: live targets, replay, native metadata and validation checks passed")
+
+fn pending_native($op,$handle,$a)
+  if $op=="create" then return {handle:"vt-pending",native_id:2,binding:"pending"} end
+  if $op=="state" then return {pid:nil,binding:"pending",title:"",cols:80,rows:24,exited:false,geometry:{x:0,y:0,w:100,h:80}} end
+  return {}
+end
+$pending_call=fn($op,$handle,$a)=pending_native($op,$handle,$a)
+$pending=$b.dispatch($s,"term.tab.new",{},$pending_call)
+check($pending.rc==0 and contains($pending.body,"binding=pending"),"create accepts pending without a pid")
+$listed=$b.dispatch($pending.state,"term.panes",{},$pending_call)
+check($listed.rc==0 and contains($listed.body,"child_pid=pending") and contains($listed.body,"binding=pending"),"Bus lists pending panes without inventing a pid")
+fn failed_native($op,$handle,$a)
+  if $op=="state" then return {pid:nil,binding:"failed",title:"",cols:80,rows:24,exited:true,geometry:{x:0,y:0,w:100,h:80}} end
+  return {}
+end
+for $command in ["term.tabs","term.panes"]
+  $listed=$b.dispatch($pending.state,$command,{},fn($op,$handle,$a)=failed_native($op,$handle,$a))
+  check($listed.rc==0 and contains($listed.body,"child_pid=none") and contains($listed.body,"binding=failed") and not contains($listed.body,"child_pid=pending"),"failed launch is final in both lists")
+end
+fn held_native($op,$handle,$a,$held)
+  if $op=="type" and $held then raise("FAILED","pending: Bus session launch unresolved") end
+  return native($op,$handle,$a)
+end
+$type={pane:1,text:"x",request_id:"held"}
+$out=$b.dispatch($s,"term.type",$type,fn($op,$handle,$a)=held_native($op,$handle,$a,true));$body=json_parse($out.body)
+check($out.rc==10 and $body.error_code=="PENDING" and contains($body.message,"pane 1 ") and $body.hint.command=="term.tab.new" and $body.hint.reason!="","a pane with no shell yet says how to get one")
+check(contains($body.hint.reason,"a number for this pane's child_pid"),"pending and none are not a shell to wait for")
+$opened=$b.dispatch($s,$body.hint.command,{},$n)
+check($opened.rc==0 and contains($opened.body," pane="),"the hinted command names the new pane")
+$new_pane=to_number(re_find($opened.body,'\bpane=(\d+)')[0].groups[0])
+check($new_pane!=1 and $b.dispatch($opened.state,"term.type",{pane:$new_pane,text:"x"},$n).rc==0,"the hinted command returns a pane that takes typing")
+check(len($out.state.replies)==len($s.replies),"a held pane keeps the request ID free")
+$out=$b.dispatch($out.state,"term.type",$type,$n)
+check($out.rc==0 and contains($out.body,"pane=1"),"the same request ID types once the shell is up")
+$again=$b.dispatch($out.state,"term.type",$type,fn($op,$handle,$a)=raise("TEST","a replay reached the terminal"))
+check($again.rc==0 and $again.body==$out.body and deep_eq($again.state,$out.state),"and that success is replayed, not typed twice")
+for $text in ["terminal closing","pending input queue full (64 KiB)"]
+  $out=$b.dispatch($s,"term.type",merge($type,{request_id:$text}),fn($op,$handle,$a)=raise("FAILED",$text))
+  check($out.rc==10 and $out.body==$text and len($out.state.replies)==len($s.replies)+1,"other failures are kept: "..$text)
+  $again=$b.dispatch($out.state,"term.type",merge($type,{request_id:$text}),$n)
+  check($again.rc==10 and $again.body==$text,"and replayed: "..$text)
+end
+$two=$b.dispatch($s,"term.pane.split",{dir:"v"},$n).state;$id=$two.layout.tabs[$two.layout.active].active_pane
+$body=json_parse($b.dispatch($two,"term.type",{pane:$id,text:"x"},fn($op,$handle,$a)=held_native($op,$handle,$a,true)).body)
+check($id!=1 and contains($body.message,"pane "..to_string($id).." "),"a held split is named as itself")
+
+-- A failed second read must leave the first pane's new title unacknowledged.
+fn partial_native($op,$handle,$a)
+  if $op=="state" and $handle=="vt-9" then raise("FAILED","second pane failed") end
+  if $op=="ack" or $a.track==true then raise("TEST","acknowledged a partial refresh") end
+  return merge(native($op,$handle,$a),{title:"unpublished"})
+end
+$partial=$b.dispatch($two,"term.tabs",{},fn($op,$handle,$a)=partial_native($op,$handle,$a))
+check($partial.rc==10 and $partial.body=="second pane failed" and deep_eq($partial.state.layout,$two.layout),"partial refresh: "..$partial.body)

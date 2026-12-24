@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! `mail_auth` — fires when `maild-auth`'s `VerifyResult`
 //! matches the configured outcome predicates. Each `Option<…>` field
@@ -102,9 +102,7 @@ fn dkim_eq(want: DkimMatch, got: DkimOutcome) -> bool {
 
 fn dmarc_eq(want: DmarcMatch, got: &DmarcOutcome) -> bool {
     matches!(
-        (want, got),
-        (DmarcMatch::Pass, DmarcOutcome::Pass)
-            | (DmarcMatch::Fail, DmarcOutcome::Fail { .. })
-            | (DmarcMatch::None, DmarcOutcome::None)
+        (want, got.verdict()),
+        (DmarcMatch::Pass, "pass") | (DmarcMatch::Fail, "fail") | (DmarcMatch::None, "none")
     )
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! `blobd` — the node blob store.
 //!
@@ -21,6 +21,7 @@ pub mod props;
 pub mod refusal;
 
 mod daemon;
+mod shutdown;
 pub use daemon::main;
 
 /// Component version, listed by the mixd engine's `--personalities`.

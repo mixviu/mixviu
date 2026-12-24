@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
@@ -83,6 +83,8 @@ pub enum PairOverrideDisposition<'a> {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ResolvedDictionary {
+    /// Absent at the defaults so historical dictionaries remain exact.
+    pub role_tint: Option<crate::role_tint::Recipe>,
     /// Compatibility-filled names and the immutable version that supplied them.
     pub defaulted: BTreeMap<String, String>,
     pub terminal: Option<crate::compat::Terminal>,

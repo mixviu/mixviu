@@ -1,0 +1,40 @@
+[
+  [
+    "Email/set",
+    {
+      "accountId": "ue150411c",
+      "create": {
+        "k192": {
+          "bodyStructure": {
+            "header:Content-Language": "en",
+            "partId": "bd48",
+            "type": "text/plain"
+          },
+          "bodyValues": {
+            "bd48": {
+              "isTruncated": false,
+              "value": "I have the most brilliant plan.  Let me tell you all about it.  What we do is, we"
+            }
+          },
+          "from": [
+            {
+              "email": "joe@example.com",
+              "name": "Joe Bloggs"
+            }
+          ],
+          "keywords": {
+            "$draft": true,
+            "$seen": true
+          },
+          "mailboxIds": {
+            "2ea1ca41b38e": true
+          },
+          "receivedAt": "2018-07-10T01:03:11Z",
+          "sentAt": "2018-07-10T11:03:11+10:00",
+          "subject": "World domination"
+        }
+      }
+    },
+    "0"
+  ]
+]

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! A CPU-side captured frame.
 
 /// RGBA-sized pixel buffer in **BGRA8** order (the imported dmabuf format is

@@ -5,7 +5,16 @@ $renderer = require("render.mix")
 -- Host-only units retain their service-specific templates for explicit host
 -- installation, but never enter the flat unit catalogue consumed by desks.
 fn desk_unit($text)
-  return not contains(lines($text), "# mixviu-install: host-only")
+  $host_only = false
+  for $line in lines($text)
+    $line = trim($line)
+    if $line == "# mixviu-install: host-only" then
+      $host_only = true
+    elif contains($line, "mixviu-install") then
+      raise("LAYOUT_MARKER", "invalid install marker: " .. $line .. "; expected # mixviu-install: host-only")
+    end
+  end
+  return not $host_only
 end
 
 fn entries($here)
@@ -22,10 +31,11 @@ end
 
 -- Preserve the template closure in apps.tar. Repository-relative sources do
 -- not exist on an installed host; the bundled manifest names its own copies.
-fn bundle($here, $dest)
+fn bundle($here, $dest, $include = fn($entry) = true)
   mkdir($dest .. "/sources", {parents: true})
   $files = []
   for $entry in entries($here)
+    if not $include($entry) then continue end
     $source = $here .. "/" .. $entry.source
     if not is_file($source) then raise("LAYOUT_SOURCE", "missing template " .. $source) end
     $name = "sources/" .. hash_sha256($entry.source) .. "-" .. basename($source)

@@ -1,0 +1,23 @@
+$q = require("quarantine.mix")
+$test_name = "authenticated_non_operator_cannot_list_or_grant_allows"
+
+fn discovery($r)
+  if $r.timed_out or $r.stdout_truncated then return {status: "fail"} end
+  if not $r.ok then
+    if $r.exit_code == 101 and re_match($r.stdout, '(?m)^error: no test target named `mesh_processes`') then
+      return {status: "fail", reason: "Cargo test target noded/mesh_processes is absent"}
+    end
+    return {status: "fail"}
+  end
+  if contains(lines($r.stdout), $test_name .. ": test") then return {status: "present"} end
+  if re_match($r.stdout, '(?m)^\d+ tests?, \d+ benchmarks?\r?$') then
+    return {status: "fail", reason: $test_name .. " is absent from the ignored tests in noded/mesh_processes"}
+  end
+  return {status: "fail"}
+end
+
+fn proven($r)
+  return $q.classification($r) == "pass" and contains($r.stdout, "operator refusal proven with a second kernel UID in both postures")
+end
+
+{test_name: $test_name, discovery: discovery, proven: proven}

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Making one thumbnail: cache first, else the file's thumbnailer, run as a
 //! plain argv in its own process group under a timeout, its output checked
 //! and stored in the shared cache. A failure the file itself caused is
@@ -84,7 +84,7 @@ struct Slot(Arc<AtomicUsize>);
 impl Slot {
     fn take(probes: &Arc<AtomicUsize>) -> Option<Slot> {
         probes
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 (n < MAX_PROBES).then_some(n + 1)
             })
             .ok()

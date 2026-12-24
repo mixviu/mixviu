@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Immutable source pixels and bounded editable objects. Undo snapshots
 //! hold geometry, never raster copies; the original is shared, never
 //! written.
@@ -268,7 +268,7 @@ impl Document {
     pub fn open(path: &Path) -> Result<Self, String> {
         use std::io::{BufReader, Seek};
         use std::os::unix::fs::OpenOptionsExt;
-        let mut file = std::fs::OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(path)
@@ -276,15 +276,18 @@ impl Document {
         if !file.metadata().map_err(|e| e.to_string())?.is_file() {
             return Err("image input must be a regular file".into());
         }
-        let probe = file.try_clone().map_err(|e| e.to_string())?;
-        let (w, h) = image::ImageReader::new(BufReader::new(probe))
+        let mut file = BufReader::new(file);
+        if let Some(rgba) = crate::raster_decode::read_avif(&mut file, path, MAX_PIXELS)? {
+            return Self::new(rgba);
+        }
+        let (w, h) = image::ImageReader::new(&mut file)
             .with_guessed_format()
             .map_err(|e| e.to_string())?
             .into_dimensions()
             .map_err(|e| e.to_string())?;
         check_size(w, h)?;
         file.rewind().map_err(|e| e.to_string())?;
-        let mut reader = image::ImageReader::new(BufReader::new(file))
+        let mut reader = image::ImageReader::new(file)
             .with_guessed_format()
             .map_err(|e| e.to_string())?;
         let mut limits = image::Limits::default();
@@ -373,6 +376,21 @@ impl Document {
     /// Add `shape`; its new id.
     pub fn add(&mut self, shape: Shape) -> Result<u64, String> {
         shape.validate()?;
+        let shape = if shape.kind == Kind::Text {
+            let face = super::paint::Face::new(::fonts::inter_face(400).1)?;
+            let fitted = super::paint::fit_text(shape, &face)?;
+            let (left, top, right, bottom) = fitted.bounds();
+            if left < 0.0
+                || top < 0.0
+                || right > self.original.width() as f32
+                || bottom > self.original.height() as f32
+            {
+                return Err("fitted text box exceeds image bounds; move or resize it".into());
+            }
+            fitted
+        } else {
+            shape
+        };
         if self.history.current().objects.len() >= MAX_OBJECTS {
             return Err("annotation limit reached".into());
         }

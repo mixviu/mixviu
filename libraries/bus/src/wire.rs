@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! The Bus wire format: frontmatter-framed headers with an optional body.
 //!
@@ -198,6 +198,17 @@ impl BusMessage {
     /// The `type` header (`request`, `response`, `event` or `stream`).
     pub fn message_type(&self) -> Option<&str> {
         self.get("type")
+    }
+
+    /// A reply-shaped envelope without a usable correlation ID. Legacy
+    /// replies could carry only the return-code header.
+    pub fn is_uncorrelated_reply(&self) -> bool {
+        self.get("id").is_none_or(str::is_empty)
+            && match self.message_type() {
+                Some("response" | "reply") => true,
+                None => self.get("rc").is_some(),
+                _ => false,
+            }
     }
 
     /// The `rc` header as a number; `None` when absent or not an integer.
@@ -745,7 +756,7 @@ mod tests {
 }
 
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 #[cfg(feature = "native")]
 mod transport {

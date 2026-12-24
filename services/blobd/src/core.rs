@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Pure store core: reference wire shape, config, mime hints, and the
 //! store itself (mds CAS + blobd-owned `blobd.sqlite` + root `flock`).
 //!

@@ -10,14 +10,17 @@ $app_mode=require("../../libraries/viu/mix/app-mode.mix")
   $ced_mail=require("mail.mix")
   $ced_ui=require("ui.mix")
   $ced_dialogs=require("dialogs.mix")
+  $chooser=require("chooser.mix")
 $ctx=viu_context();$frame=require("../../libraries/viu/mix/gold-frame.mix")
-$state={tabs:[],active:0,busy:false,serial:0,next_tab:0,queue:[],running:{},timers:{},outcomes:{},last_op:nil,status:"Open a UTF-8 document",path:"",wrap:false,line_numbers:true,window_close:false,open_dialog:false,event_seq:nil,look:{appearance:{scheme:"studio",mode:"dark"},values:{},revision:nil}}
+$state={tabs:[],active:0,busy:false,serial:0,next_tab:0,queue:[],running:{},timers:{},outcomes:{},last_op:nil,status:"Open a UTF-8 document",path:"",wrap:false,line_numbers:true,window_close:false,open_dialog:false,event_seq:nil,look:{appearance:{scheme:"mono",mode:"dark"},values:{},revision:nil}}
 $state.reattach_wait={};$state.recent=[];$state.session_path=nil;$state.session_loaded=false;$state.session_dirty=false;$state.session_seen=nil;$state.restore={};$state.restore_active=nil;$state.exit_after_save=false;$state.edit={epoch:nil,version:nil,volatile:nil}
 $state.classified={};$state.notices={};$state.header_dialog=nil;$state.pastes={};$state.waits={};$state.open_errors={};$state.actions=json_parse(read_file(path_join(dirname(script_path()),"actions.json")));$state.commands=json_parse(read_file(path_join(dirname(script_path()),"contract.json"))).commands;$state.keys={};$state.mail={};$state.zoom=0;$state.save_dialog=false;$state.goto_dialog=false;$state.find={open:false,replace:false,pattern:"",replacement:"",regex:false,case:false,expand:false};$state.whitespace=false;$state.remote_carets=true;$state.problems=false;$state.output=false;$state.previews={};$state.preview_requested={};$state.lex_requested={};$state.caret_wanted={};$state.caret_published={};$state.caret_at={};$state.help=nil;$state.diagnostics={};$state.diag_paths=[]
 $state.macro_panel={epoch:0,serial:0,page:"closed",id:nil,filter:"",form:{open:false,title:"",body:"",field:nil,choices:[]}}
 $state.local_theme={mode:$app_mode.load("ced")};$state.info_commands=json_parse(read_file(path_join(dirname(script_path()),"contract.json"))).info_commands
+$state.tab_modes={}
+$state.startup_done=false;$state.placeholder=nil
 $state.recovered=[];$state.recovery_open=false;$state.recovery_checked=false;$state.dialog_call=nil;$state.locations={};$state.save_prompts={};$state.notice_at={}
-try $state.launch=$app_launch catch $why $state.launch={app_id:"mixviu.ced",comp:env("MIX_COMP_SERVICE","comp")} end
+try $state.launch=$app_launch catch $why $state.launch={app_id:"mix.ced",comp:env("MIX_COMP_SERVICE","comp")} end
 $ced_core.publish_ced($state)
 on ced.ping
   reply(0,json_encode({pong:true,service:"ced",schema:"ced.v1",pid:pid(),headless:false}))
@@ -39,93 +42,128 @@ on ced.draft
 end
 on ced.intent
   $a=$event.args
-  if $a.id=="editor" then $state=$ced_core.pump($state)
+  if $a.id=="editor" then
+    if $a.action=="context" and contains(["edit.cut","edit.copy","edit.paste","edit.select_all"],$a.value.command) then
+      $target=$ced_bus.tab_index($state,{tab:to_number($a.value.document)})
+      if $target>=0 then $state=$ced_actions.do_action($state,$a.value.command,{},nil,$target,nil,"menu").state end
+    else $state=$ced_core.pump($state) end
   elif contains(["problems-list","close-dialog","disk-dialog","find-bar","save-dialog","goto-dialog","help-dialog","macros-dialog","mail-fields","notice-actions","recovered-dialog"],$a.id) then $state=$ced_ui.ced_ui_intent($state,$a)
   elif $a.id=="tabs" then
-    $i=to_number($a.value)
-    if $i<0 or floor($i)!=$i or $i>=len($state.tabs) then raise("TAB","Unknown tab") end
-    $state.active=$i
-    if $a.action=="close" then $state=$ced_actions.do_action($state,"file.close",{}).state end
+    if $a.action=="command" then
+      if len($state.tabs)>0 then $state=$ced_core.select_tab($state,$state.active) end
+      $state=$ced_actions.do_action($state,$a.value,{}).state
+    else
+      $i=to_number($a.value)
+      if $i<0 or floor($i)!=$i or $i>=len($state.tabs) then raise("TAB","Unknown tab") end
+      if $a.action=="close" then
+        $state.active=$i;$state=$ced_actions.ui_action($state,"file.close","ui")
+      else $state=$ced_core.select_tab($state,$i) end
+    end
   elif $a.id=="open-dialog" then
-    $state.path=if $a.action=="edit" then $a.value else $a.value.field end
-    if $a.action=="answer" then
-      $state=$ced_dialogs.ced_ui_intent_open($state,$a.value.choice,$state.path)
+    if $state.open_dialog then
+      $state.path=if $a.action=="edit" then $a.value else $a.value.field end
+      if $a.action=="answer" then
+        $state=$ced_dialogs.ced_ui_intent_open($state,$a.value.choice,$state.path)
+      end
     end
   else $state=$ced_core.operation($state,$a.id,$a) end
   $state=$ced_session.session_changed($state);$ced_core.publish_ced($state);reply(0,"{}")
 end
 on viu.frame.intent
   $op=$event.args.value.command
-  if $op=="open" then $state.open_dialog=true
+  if $op=="open" then $state=$ced_actions.ui_action($state,"file.open","ui")
   elif contains(["wrap","line_numbers"],$op) then $state[$op]=not $state[$op]
   elif contains(["save","undo","redo","refresh","close"],$op) then $state=$ced_core.operation($state,$op,{})
-  else $state=$ced_actions.do_action($state,$op,{},nil,nil,nil,if $event.args.id=="gold-menu" then "menu" else "ui" end).state end
+  else $state=$ced_actions.ui_action($state,$op,if $event.args.id=="gold-menu" then "menu" else "ui" end) end
   $ced_core.publish_ced($state);reply(0,"{}")
 end
 on viu.frame.close
   $state=$ced_core.refresh_tabs($state)
   if any($state.tabs,fn($t)=$state.mail[$t.document]!=nil and ($t.dirty or $state.mail[$t.document].saving or $state.mail[$t.document].sending)) then raise("DRAFT","Save or confirm discard of mail changes before quitting") end
-  $state.exit_after_save=true;$state=$ced_core.pump($ced_session.save_session($ced_session.session_changed($state)))
-  if not any(concat($state.queue,values($state.running)),fn($j)=contains(["session-save","action-publish"],$j.kind)) then $state.window_close=true end
+  $state=$ced_core.pump($ced_core.begin_exit($state))
   $ced_core.publish_ced($state);reply(0,"{}")
 end
 on viu.job.completed
-  $job=$event.args.tag.owner
+  $completion=$event.args
+  $job=$completion.tag.owner
   if $state.running[$job.id]!=nil then
     $state.running=delete($state.running,$job.id)
-    $state=$ced_mail.mail_completed($state,$job,$event.args)
-    if contains(["show","diagnostics"],$job.kind) and $job.payload.call!=nil then $state=$ced_bus.finish_call($state,$job.payload.call,$event.args.rc,$event.args.body) end
-    if $job.kind=="macro-panel" and $event.args.rc==0 then $state.macro_panel=$event.args.body end
-    if $job.kind=="macro" then $state=$ced_bus.finish_call($state,$job.payload.call,if $event.args.rc==0 then $event.args.body.rc else 10 end,if $event.args.rc==0 then $event.args.body.body else $event.args.body end) end
-    if $event.args.rc==0 then
-      if $state.status_failure==$job.kind then $state.status="";$state.status_failure=nil end
-      if $state.status_failure==nil and $job.kind=="notify" and $event.args.body.fallback then $state.status=$event.args.body.text;$state.status_until=monotonic()+6 end
-      if $job.kind=="io" and $event.args.body.deadline_after_ms!=nil then
-        viu_timer($job.payload.document..":deadline:"..$job.payload.request.op_id,$event.args.body.deadline_after_ms,{document:$job.payload.document,kind:"deadline",op_id:$job.payload.request.op_id})
+    $state=$ced_mail.mail_completed($state,$job,$completion)
+    if contains(["show","diagnostics"],$job.kind) and $job.payload.call!=nil then $state=$ced_bus.finish_call($state,$job.payload.call,$completion.rc,$completion.body) end
+    if $job.kind=="macro-panel" and $completion.rc==0 then $state.macro_panel=$completion.body end
+    if $job.kind=="macro" then $state=$ced_bus.finish_call($state,$job.payload.call,if $completion.rc==0 then $completion.body.rc else 10 end,if $completion.rc==0 then $completion.body.body else $completion.body end) end
+    if $job.kind=="notify" and $completion.rc==0 then
+      if type($completion.body)!="map" then
+        $completion.rc=10
+      elif $completion.body.fallback==true and type($completion.body.text)!="string" then
+        $completion.rc=10
       end
-      if $job.kind=="session-load" then $state=$ced_session.restore_session($state,$event.args.body)
-      elif $job.kind=="recovered-list" then $state.recovered=$ced_session.recovered_rows($state,$event.args.body);$state.recovery_open=len($state.recovered)>0;$state.recovery_checked=true
+    end
+    if contains(["choose","choose-result"],$job.kind) then
+      $state=$chooser.completed($state,$job,$completion)
+    elif $completion.rc==0 then
+      if $state.status_failure==$job.kind then $state.status="";$state.status_failure=nil end
+      if $state.status_failure==nil and $job.kind=="notify" and $completion.body.fallback then $state.status=$completion.body.text;$state.status_until=monotonic()+6 end
+      if $job.kind=="io" and $completion.body.deadline_after_ms!=nil then
+        viu_timer($job.payload.document..":deadline:"..$job.payload.request.op_id,$completion.body.deadline_after_ms,{document:$job.payload.document,kind:"deadline",op_id:$job.payload.request.op_id})
+      end
+      if $job.kind=="session-load" then $state=$ced_session.restore_session($state,$completion.body)
+      elif $job.kind=="recovered-list" then $state.recovered=$ced_session.recovered_rows($state,$completion.body);$state.recovery_open=len($state.recovered)>0;$state.recovery_checked=true
       elif $job.kind=="probe" then
         $state.reattach_wait={}
-        $state.edit=$event.args.body
+        $state.edit=$completion.body
         for $t in $state.tabs
           if $t.epoch!=$state.edit.epoch then $v=viu_document("epoch",$t.document,{}) end
         end
       elif $job.kind=="open" then
-        if $event.args.body.mail_missing then $state.mail=delete($state.mail,$job.payload.document);$state.classified=delete($state.classified,$job.payload.document) end
+        if $completion.body.mail_missing then $state.mail=delete($state.mail,$job.payload.document);$state.classified=delete($state.classified,$job.payload.document) end
         $t=viu_document("state",$job.payload.document,{})
-        $state.tabs=push($state.tabs,$t);$state.active=len($state.tabs)-1
-        $state.tabs=sort_by($state.tabs,fn($t)=to_number($t.document))
+        $state=$ced_core.opened_tab($state,$t)
+        if $state.placeholder!=nil then
+          if $job.payload.args.path!=nil or $job.payload.args.recovery_id!=nil then $state.replace_placeholder=true end
+          if $state.replace_placeholder or ($job.payload.placeholder and $state.exit_after_save) then $state=$ced_core.close_placeholder($state) end
+        end
         if $t.path!=nil and $state.diagnostics[$t.path]!=nil then
           for $source in keys($state.diagnostics[$t.path]) $state=$ced_core.queue_job($state,"diagnostics",{request:$state.diagnostics[$t.path][$source],documents:[$t.document]}) end
         end
         if $t.path!=nil then $state.recent=slice(concat([$t.path],filter($state.recent,fn($p)=$p!=$t.path)),0,20) end
       elif $job.kind=="close" then
+        if $job.payload.placeholder then $state=$ced_core.reopen_late_text($state,$job.payload.document) end
         $v=viu_document("close",$job.payload.document,{})
-        $state.tabs=filter($state.tabs,fn($t)=$t.document!=$job.payload.document);$state.active=0
+        $state=$ced_core.closed_tab($state,$job.payload.document,$job.payload.placeholder ?? false)
         $state.mail=delete($state.mail,$job.payload.document);$state.classified=delete($state.classified,$job.payload.document)
       end
     else
+      $state.last_job_error={kind:$job.kind,rc:$completion.rc,body:$completion.body}
       if $job.kind!="close" then
-        $state.last_job_error={kind:$job.kind,rc:$event.args.rc,body:$event.args.body}
-        $message=if type($event.args.body)=="map" then $event.args.body?.message else nil end
+        $message=if type($completion.body)=="map" then $completion.body?.message else nil end
         $state.status="Failed: "..if type($message)=="string" then $message else "The operation failed." end;$state.status_failure=$job.kind
       end
       if $job.kind=="preview" then $state.preview_requested=delete($state.preview_requested,$job.payload.document) end
-      if $job.kind=="open" then $state.restore=delete($state.restore,$job.payload.document);$state.open_errors[$job.payload.document]=$event.args.body end
+      if $job.kind=="open" then
+        if $job.payload.placeholder then $state.placeholder=nil end
+        $state.restore=delete($state.restore,$job.payload.document);$state.open_errors[$job.payload.document]=$completion.body
+        if $state.launch_focus==$job.payload.document then $state.launch_focus=nil end
+        if $state.restore_selection!=nil then $state.restore_selection=delete($state.restore_selection,$job.payload.document) end
+      end
       if $job.kind=="close" then
-        $dirty=$event.args.body.reason=="dirty"
+        $body=if type($completion.body)=="map" then $completion.body else {} end
+        $dirty=$body.reason=="dirty"
         if $dirty and ($job.payload.prompt ?? false) then $state.close_dialog=$job.payload.document end
         for $token in keys($state.waits)
           $w=$state.waits[$token]
-          if $w.kind=="close" and $w.tab==to_number($job.payload.document) then $state=$ced_bus.finish_call($state,$token,10,{error_code:"CONFLICT",message:$event.args.body.message ?? "Close refused",reason:if $dirty then "dirty" else "refused" end}) end
+          if $w.kind=="close" and $w.tab==to_number($job.payload.document) then $state=$ced_bus.finish_call($state,$token,10,{error_code:"CONFLICT",message:$body.message ?? "Close refused",reason:if $dirty then "dirty" else "refused" end}) end
         end
       end
       if $job.kind=="reattach" then $state.reattach_wait[$job.payload.document]=true;viu_timer($job.payload.document..":reattach",30000,{kind:"reattach",document:$job.payload.document}) end
-      if $job.kind=="session-save" then $state.session_dirty=true;$state.exit_after_save=false end
     end
-    $state=$ced_core.pump($state);$ced_core.publish_ced($state)
-    if $state.exit_after_save and not any(concat($state.queue,values($state.running)),fn($j)=contains(["session-save","action-publish"],$j.kind)) then $state.window_close=true;$ced_core.publish_ced($state) end
+    $state=$ced_core.pump($ced_core.startup_placeholder($state));$ced_core.publish_ced($state)
+  end
+end
+on files.chosen
+  if $chooser.matches_outcome($state,$event.args) then
+    $state=$chooser.chosen($state,$event.args)
+    $ced_core.publish_ced($state)
   end
 end
 on edit.changed
@@ -141,6 +179,7 @@ on bus.connected
   if not $state.recovery_checked then viu_timer("recovery-survey",500,{kind:"recovery-survey"}) end
   if not $state.session_loaded and not any(concat($state.queue,values($state.running)),fn($j)=$j.kind=="session-load") then $state=$ced_core.queue_job($state,"session-load",{}) end
   subscribe("edit.changed")
+  subscribe("files.chosen")
   subscribe("noded.props.changed")
   $state=$ced_session.request_probe($state)
   for $t in $state.tabs $v=viu_document("suspect",$t.document,{}) end
@@ -153,14 +192,16 @@ end
 on viu.timer
   $t=$event.args.value
   if $t.kind=="recovery-survey" then
-    if not $state.session_loaded or len(keys($state.restore))>0 or any(concat($state.queue,values($state.running)),fn($j)=contains(["session-load","open"],$j.kind)) then viu_timer("recovery-survey",250,{kind:"recovery-survey"})
+    if not $ced_core.startup_drained($state) then viu_timer("recovery-survey",250,{kind:"recovery-survey"})
     elif not $state.recovery_checked then $state=$ced_core.queue_job($state,"recovered-list",{}) end
-  elif $t.kind=="call" then
-    if $state.waits[$t.token]!=nil then
-      $w=$state.waits[$t.token];$left=$w.timeout_ms-(monotonic()-$w.started)*1000
-      if $left>1 then viu_timer("call:"..$t.token,min(90000,$left),{kind:"call",token:$t.token})
-      else $state=$ced_bus.finish_call($state,$t.token,10,{error_code:"CONFLICT",message:"Command timed out",reason:"timeout"}) end
+  elif $t.kind=="placeholder-exit" then $state.placeholder_exit_wait=false
+  elif contains(["file-chooser","file-chooser-deadline"],$t.kind) then
+    if $state.chooser!=nil and $state.chooser.body.correlation==$t.correlation then
+      if $t.kind=="file-chooser-deadline" or monotonic()>=$state.chooser.deadline then $state=$chooser.expire($state)
+      else $state=$ced_core.queue_job($state,"choose-result",{correlation:$t.correlation,request:$state.chooser.id}) end
     end
+  elif $t.kind=="call" then
+    $state=$ced_bus.call_timer($state,$t.token)
   elif $t.kind=="caret" then
     if any($state.tabs,fn($tab)=$tab.document==$t.document) then
       $tab=viu_document("state",$t.document,{})
@@ -173,7 +214,6 @@ on viu.timer
       end
     end
   elif $t.kind=="lex" then $state=$ced_core.queue_job($state,"lex",{document:$t.document})
-  elif $t.kind=="session-save" then $state=$ced_session.save_session($state)
   elif $t.kind=="reattach" then
     $state.reattach_wait=delete($state.reattach_wait,$t.document)
     for $tab in $state.tabs if $tab.document==$t.document then $state=$ced_session.request_reattach($state,$tab) end end
@@ -194,10 +234,21 @@ on viu.session
 end
 
 on viu.call.cancelled
-  $state.waits=delete($state.waits,$event.args.token)
+  $token=$event.args.token
+  if $state.waits[$token]!=nil then
+    if $state.chooser?.call==$token then $state=$chooser.clear_failure($chooser.clear($state)) end
+    $state=$ced_bus.close_call_dialog($state,$token)
+    viu_timer("call:"..$token,nil,{})
+    $state.waits=delete($state.waits,$token)
+    $ced_core.publish_ced($state)
+  end
 end
 on bus.disconnected
+  if $state.chooser!=nil then $state=$chooser.clear($state) end
+  $state=$chooser.clear_failure($state)
+  $state=$ced_bus.close_call_dialog($state,$state.dialog_call?.token)
   for $token in keys($state.waits) $state=$ced_bus.finish_call($state,$token,10,{error_code:"CONFLICT",message:"Bus disconnected",reason:"cancelled"}) end
+  $ced_core.publish_ced($state)
 end
 on ced.open
   $state=$ced_bus.bus_command($state,$event);$ced_core.publish_ced($state)
@@ -276,7 +327,7 @@ on app.quit
 end
 
 on ced.key
-  $out=$ced_actions.do_action($state,$event.args.id,{},nil,nil,nil,"shortcut");$state=$out.state;$ced_core.publish_ced($state)
+  $state=$ced_actions.ui_action($state,$event.args.id,"shortcut");$ced_core.publish_ced($state)
 end
 
 on viu.platform.completed

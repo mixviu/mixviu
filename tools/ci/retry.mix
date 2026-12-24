@@ -1,0 +1,37 @@
+-- Shared retry scope, successful-retry budget and hub-compatible JSONL evidence.
+$scope = require("retry_scope.mix")
+fn policy($metadata, $report, $paths_file, $hosted, $entries = nil)
+  $strict = {on: false, why: "strict (TEST_POOL_RETRY_REPORT unset)", pkgs: {}}
+  if $report == "" then return $strict end
+  if $hosted == "true" then
+    $strict.why = "strict: GITHUB_ACTIONS is set (hosted runs never retry)"
+  elif $paths_file == "" or not is_file($paths_file) then
+    $strict.why = "strict: TEST_POOL_CHANGED_PATHS_FILE is missing"
+  else
+    if $entries == nil then $entries = load_data("tools/ci/outside-consumers.conf.mix").entries end
+    $paths = filter(map(lines(read_file($paths_file)), fn($l) = trim($l)), fn($l) = $l != "")
+    $cp = $scope.changed_packages($metadata, $paths, $entries)
+    if len($paths) == 0 then
+      $strict.why = "strict: the changed-paths file is empty"
+    elif $cp.outside != nil then
+      $strict.why = "strict: " .. $cp.outside .. " is outside every package"
+    else
+      $touched = sort(keys($cp.pkgs))
+      return {on: true, why: (if len($touched) == 0 then "one retry (the change touches no package)" else "one retry, not for " .. join($touched, ", ") end), pkgs: $cp.pkgs}
+    end
+  end
+  return $strict
+end
+
+fn available($retry, $report, $pkg, $failures, $other_failed)
+  if not $retry.on or $other_failed or $failures != 1 or has_key($retry.pkgs, $pkg) then return false end
+  return not is_file($report) or len(filter(lines(read_file($report)), fn($l) = trim($l) != "")) == 0
+end
+
+fn record($report, $key, $label, $first, $cargo_args)
+  $out = $first.stdout ?? ""
+  append_file($report, json_encode({key: $key, label: $label, first_rc: $first.exit_code, first_timed_out: $first.timed_out,
+    cargo_args: $cargo_args, first_tail: substr($out, max(0, len($out) - 4000), 4000)}) .. "\n")
+end
+
+{policy: policy, available: available, record: record}

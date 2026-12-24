@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! §2.14 `accessibility.*`. `reduced_motion` and `text_scale` moved here
 //! from `ui.*`.
 use super::{DefaultValue as D, Domain, Domain::*, KeyDef as K, Kind, Kind::*};
@@ -54,7 +54,8 @@ pub(super) const KEYS: &[K] = &[
         },
         D::Number(1.0),
         &[Text, Layout],
-    ),
+    )
+    .tier("main"),
     magnifier("accessibility.magnifier.enabled", Bool, D::Bool(false)),
     magnifier("accessibility.magnifier.mouse_zoom", Bool, D::Bool(true)),
     magnifier("accessibility.magnifier.overlay", Bool, D::Bool(true)),

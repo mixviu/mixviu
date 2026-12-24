@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Recipient admission extracted from gold control dispatch. This is the
 //! recipient freshness check, not pane/layout admission or a mutation permit.
 use super::protocol::{self, Reply, Request};
@@ -60,7 +60,8 @@ impl Admission {
             label: protocol::caller_label(event),
             digest: protocol::request_digest(&command.command, &command.body),
             grantless: event
-                .trusted_context()
+                .caller()
+                .local()
                 .is_none_or(|actor| actor.session.is_none()),
         })
     }
@@ -116,10 +117,10 @@ mod tests {
                 match Admission::check(connection, &parent, own, event) {
                     Err(reply) => reply,
                     Ok(mut admitted) => {
-                        if event.command().command == "term.type" {
-                            if let Err(reply) = admitted.mutation_epoch() {
-                                return reply;
-                            }
+                        if event.command().command == "term.type"
+                            && let Err(reply) = admitted.mutation_epoch()
+                        {
+                            return reply;
                         }
                         Reply::ok(
                             json!({"operation":admitted.operation,"epoch":admitted.epoch,"identity":admitted.identity,"label":admitted.label}),

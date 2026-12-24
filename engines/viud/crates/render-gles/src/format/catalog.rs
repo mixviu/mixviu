@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The ONE fourcc vocabulary. Which formats this compositor is willing to use,
 //! and how each is named in the other APIs it has to speak.
 //!

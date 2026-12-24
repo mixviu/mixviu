@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 /// Return the longest prefix within `max_bytes`, ending on a UTF-8 character boundary.
 pub(crate) fn truncate_bytes(text: &str, max_bytes: usize) -> &str {

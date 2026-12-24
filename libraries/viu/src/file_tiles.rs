@@ -4,6 +4,7 @@
 use crate::widgets::Intent;
 use egui::{RichText, Sense, Ui};
 use serde_json::Value;
+use toolkit::tooltip::TooltipResponse;
 use toolkit::{Icon, button::IconButton};
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -51,6 +52,7 @@ fn emit(events: &mut Vec<Intent>, id: &str, action: &str, key: Value) {
     });
 }
 pub(crate) fn menu(
+    ui: &mut Ui,
     response: &egui::Response,
     p: &Value,
     v: &Value,
@@ -69,28 +71,21 @@ pub(crate) fn menu(
             p["key"].clone(),
         );
     }
-    response.context_menu(|ui| {
-        let open = ui.add_enabled(
-            p["enabled"] == true && p["save_only"] != true,
-            egui::Button::new(text(v, "open")),
-        );
-        let open = if p["save_only"] == true {
-            open.on_disabled_hover_text(text(v, "save_only"))
-        } else {
-            open
-        };
-        if open.clicked() {
-            emit(events, id, "open", p["key"].clone());
-            ui.close();
-        }
-        if ui
-            .add_enabled(p["enabled"] == true, egui::Button::new(text(v, "save")))
-            .clicked()
-        {
-            emit(events, id, "save", p["key"].clone());
-            ui.close();
-        }
-    });
+    use toolkit::menu::{self, Entry, Row};
+    // A row is grey exactly when there is a reason, and the reason is its tip.
+    let save = (p["enabled"] != true).then_some("undecodable");
+    let open = save.or((p["save_only"] == true).then_some("save_only"));
+    let entries = [
+        Entry::Row(Row::command("open", text(v, "open"), None, open.is_none())),
+        Entry::Row(Row::command("save", text(v, "save"), None, save.is_none())),
+    ];
+    let reasons: Vec<_> = [("open", open), ("save", save)]
+        .into_iter()
+        .filter_map(|(row, reason)| Some((row, text(v, reason?).to_owned())))
+        .collect();
+    if let Some(action) = menu::context_with_tooltips(ui, response, &entries, &reasons) {
+        emit(events, id, &action, p["key"].clone());
+    }
 }
 fn intrinsic_height(ui: &Ui) -> f32 {
     let vp = ui.ctx().viewport_id();
@@ -148,7 +143,7 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                     {
                         emit(events, id, "save-all", Value::Null);
                     }
-                    egui::Popup::menu(&more).show(|ui| {
+                    toolkit::menu::button_popup(ui, &more).show(|ui| {
                         if ui
                             .add_enabled(any, egui::Button::new(text(v, "save_all")))
                             .clicked()
@@ -250,7 +245,7 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                                     .inner;
                                 let response = ui
                                     .interact(shown.rect, shown.id.with("open"), Sense::click())
-                                    .on_hover_text(text(p, "name"));
+                                    .with_tooltip(text(p, "name"));
                                 response.widget_info(|| {
                                     egui::WidgetInfo::labeled(
                                         egui::Role::Button,
@@ -258,7 +253,7 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                                         text(p, "label"),
                                     )
                                 });
-                                menu(&response, p, v, id, events);
+                                menu(ui, &response, p, v, id, events);
                             }
                         },
                     );
@@ -293,6 +288,90 @@ mod tests {
 
     thread_local! {
         static CONTEND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    fn painted(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| painted(s, out)),
+            _ => {}
+        }
+    }
+
+    /// Right-click one attachment, rest the pointer on `row` of its menu and
+    /// return the text on screen.
+    fn hovering(item: serde_json::Value, row: &str) -> Vec<String> {
+        use egui::{Event, PointerButton, Rect, pos2, vec2};
+        let ctx = egui::Context::default();
+        toolkit::install(&ctx, &toolkit::Theme::embedded());
+        let words = serde_json::json!({"open":"Open","save":"Save",
+            "save_only":"Never opened from mail","undecodable":"Could not be decoded"});
+        let mut time = 0.0;
+        let mut frame = |events: Vec<Event>, step: f64| {
+            time += step;
+            let mut owner = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let tile = ui.interact(
+                        Rect::from_min_size(pos2(10.0, 10.0), vec2(80.0, 40.0)),
+                        egui::Id::unique("tile"),
+                        egui::Sense::click(),
+                    );
+                    owner = Some(tile.id);
+                    super::menu(ui, &tile, &item, &words, "files", &mut Vec::new());
+                },
+            );
+            let mut text = Vec::new();
+            for clipped in std::mem::take(&mut output.shapes) {
+                painted(&clipped.shape, &mut text);
+            }
+            output.drop_without_applying_deltas();
+            (owner.unwrap(), text)
+        };
+        let at = pos2(40.0, 30.0);
+        frame(vec![Event::PointerMoved(at)], 0.1);
+        for pressed in [true, false] {
+            let button = PointerButton::Secondary;
+            let modifiers = egui::Modifiers::NONE;
+            frame(
+                vec![Event::PointerButton {
+                    pos: at,
+                    button,
+                    pressed,
+                    modifiers,
+                }],
+                0.1,
+            );
+        }
+        let (owner, _) = frame(Vec::new(), 0.1);
+        let rows = toolkit::menu::context_rows(&ctx, owner);
+        let (_, rect) = rows.iter().find(|(id, _)| id == row).unwrap();
+        frame(vec![Event::PointerMoved(rect.center())], 0.1);
+        frame(Vec::new(), 1.0);
+        frame(Vec::new(), 0.1).1
+    }
+
+    #[test]
+    fn a_grey_attachment_row_says_why() {
+        let shows = |item: serde_json::Value, row: &str, reason: &str| {
+            let text = hovering(item, row);
+            assert!(text.iter().any(|t| t == "Open"), "no menu: {text:?}");
+            text.iter().any(|t| t == reason)
+        };
+        let item = |enabled: bool, save_only: bool| serde_json::json!({"key":"1","enabled":enabled,"save_only":save_only});
+        let program = "Never opened from mail";
+        assert!(shows(item(true, true), "open", program));
+        assert!(!shows(item(true, true), "save", program));
+        assert!(!shows(item(true, false), "open", program));
+        for row in ["open", "save"] {
+            assert!(shows(item(false, false), row, "Could not be decoded"));
+        }
     }
 
     // Called with the outer read held. A barrier starts the writer, then

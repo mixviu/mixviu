@@ -1,0 +1,38 @@
+-- host: viu
+-- version: 0.1.0
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$core=require("core.mix")
+fn request($service,$command,$body)
+  send $service $command body=$body timeout=8
+  if $rc!=0 then raise("CAPTURE",$command..": "..json_encode($reply)) end
+  return $reply
+end
+on job.run
+  $a=$event.args;$paths=[];$frames=[];$receipt=nil
+  try
+    for $index=0 to 35
+      if viu_cancelled() then raise("CANCELLED","capture cancelled") end
+      $tile=request($a.service,"theming-gallery.select",{index:$index})
+      request($a.service,"viu.ui.hover",{id:"list.1"})
+      $focused=request($a.service,"viu.ui.focus",{id:"field"})
+      -- Capture arms on the next painted pass after these native UI replies.
+      $shot=request($a.service,"viu.capture",{})
+      push($paths,$shot.path)
+      if $shot.painted.theme.scheme!=$tile.scheme or $shot.painted.theme.mode!=$tile.mode or $shot.painted.scene_revision<$focused.revision then
+        raise("STALE_FRAME","readback did not carry the selected theme and input revision")
+      end
+      push($frames,{tile:$tile,painted:$shot.painted})
+    end
+    $receipt=viu_image("contact_sheet",json_encode($paths),$a.path)
+    $receipt.frames=$frames
+  catch $message
+    $receipt={error:$message}
+  finally
+    try request($a.service,"theming-gallery.select",{index:$a.restore}) catch $message $receipt={error:"restore failed: "..$message} end
+    -- Only files created by this job are removed, after assembly or failure.
+    for $path in $paths
+      if is_file($path) then remove($path) end
+    end
+  end
+  reply(if $receipt.error==nil then 0 else 10 end,json_encode($receipt))
+end

@@ -40,6 +40,7 @@ pub struct Services {
     pub platform: Option<crate::platform::Platform>,
     pub ui_state: Option<crate::ui_state::UiState>,
     pub calls: Option<crate::calls::Calls>,
+    pub http_streams: Option<crate::http_stream::Streams>,
     pub timers: Option<crate::timers::Timers>,
     pub documents: Option<crate::documents::Documents>,
     pub rasters: Option<crate::raster::Rasters>,
@@ -147,6 +148,8 @@ pub struct Completion {
     pub model_revision: Option<u64>,
     pub(crate) model_patch: Option<crate::model_patch::Patch>,
     pub error: Option<String>,
+    /// `error` only repeats why the behaviour had already stopped.
+    pub refused: bool,
     pub elapsed: Duration,
     pub stdout: String,
     pub stderr: String,
@@ -162,15 +165,40 @@ pub struct Completion {
     pub answers: Vec<(u64, Reply)>,
 }
 
+/// An error as repeated in refusals. A script can raise a message of any
+/// length, so keep the start and mark the cut.
+pub(crate) fn brief(error: &str) -> String {
+    let mut chars = error.chars();
+    let mut brief: String = chars.by_ref().take(1000).collect();
+    if chars.next().is_some() {
+        brief.push('…');
+    }
+    brief
+}
+
 enum RunFailure {
     Evaluation(String),
+    /// No behaviour is loaded; holds the cause of the failure that ended it.
+    Unavailable(String),
     Deadline,
     OwnerDropped,
 }
 impl RunFailure {
+    /// Why the behaviour stopped, kept for every later refusal.
+    fn cause(&self) -> String {
+        match self {
+            Self::Evaluation(message) => brief(message),
+            Self::Unavailable(cause) => cause.clone(),
+            Self::Deadline => "behaviour deadline exceeded".into(),
+            Self::OwnerDropped => "owner dropped".into(),
+        }
+    }
     fn message(self) -> String {
         match self {
             Self::Evaluation(message) => message,
+            Self::Unavailable(cause) => {
+                format!("behaviour_unavailable: {cause}; reload required")
+            }
             Self::Deadline => "behaviour deadline exceeded; reload required".into(),
             Self::OwnerDropped => "owner dropped".into(),
         }
@@ -186,6 +214,7 @@ enum Request {
         String,
         bool,
         BTreeMap<String, String>,
+        Option<Json>,
         Option<NativeContext>,
     ),
     Forget(u64, u64),
@@ -245,10 +274,15 @@ impl Runtime {
         let worker_cancel = cancel.clone();
         let worker_interrupt = interrupt.clone();
         let worker_stop = stop.clone();
+        // An over-long string used to stop rustfmt here. Format this closure in a
+        // change of its own; it would bury a behaviour change.
+        #[rustfmt::skip]
         let thread = std::thread::Builder::new().name("viu-mix".into()).stack_size(EVALUATOR_STACK).spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             let backend = backend.map(|make| make());
             let mut current: Option<(u64, Evaluator, Rc<Local>, SharedBuf, SharedBuf)> = None;
+            // Why `current` is empty: the first failure, not the refusals after it.
+            let mut unavailable = String::from("no behaviour loaded");
             while let Ok(request) = commands.recv() {
                 worker_queued.fetch_sub(1, Ordering::AcqRel);
                 worker_interrupt.store(false, Ordering::Release);
@@ -285,6 +319,7 @@ impl Runtime {
                         eval.register("viu_markdown_detect",crate::native_primitives::markdown_detect());
                         eval.register("viu_markdown_html",crate::native_primitives::markdown_html());
                         eval.register("viu_palette",crate::native_primitives::palette());
+                        eval.register("viu_icons",crate::native_primitives::icon_names());
                         eval.register("viu_instants",crate::native_primitives::instants());
                         #[cfg(feature = "test-support")]
                         if services.test_cpu_probe {
@@ -304,6 +339,7 @@ impl Runtime {
                         eval.register("viu_image",crate::native_primitives::image_file());
                         eval.register("viu_preview",crate::media_preview::binding());
                         eval.register("viu_http",crate::http::binding());
+                        if let Some(streams)=&services.http_streams { let (open,close)=streams.bindings(generation); eval.register("viu_http_stream",open); eval.register("viu_http_stream_close",close); }
                         let raster=services.annotations.clone().binding();
                         let text=services.documents.clone().map(|d|d.binding()).unwrap_or_else(||mix::sync_ext(|_|Err(failure("text document facility unavailable"))));
                         eval.register("viu_document",Rc::new(move|args| if args.len()==2 {raster(args)}else{text(args)}));
@@ -344,16 +380,17 @@ impl Runtime {
                         current = Some((generation, eval, local, stdout, stderr));
                         (generation, 0, outcome.map(|_| ()))
                     }
-                    Request::Event(generation, sequence, command, body, is_request, mut headers, native) => {
+                    Request::Event(generation, sequence, command, body, is_request, mut headers, caller, native) => {
                         let _native_scope = native.map(|enter| enter());
                         let outcome = match current.as_mut() {
                             Some((active, eval, local, ..)) if *active == generation => {
                                 local.is_request.set(is_request);
-                                let caller=headers.get("viu-request-caller").or_else(||headers.get("from")).cloned().unwrap_or_else(||"viu-client".into());
-                                *local.active.borrow_mut()=is_request.then(||(sequence,caller));
+                                let sender=headers.get("viu-request-caller").or_else(||headers.get("from")).cloned().unwrap_or_else(||"viu-client".into());
+                                *local.active.borrow_mut()=is_request.then_some((sequence,sender));
                                 headers.insert("type".into(),if is_request{"request"}else{"event"}.into());
                                 headers.insert("id".into(),sequence.to_string());
-                                let event = IncomingEvent { generation, command, headers, body };
+                                let caller = caller.map(from_json).transpose().unwrap_or_default();
+                                let event = IncomingEvent { caller, generation, command, headers, body };
                                 let tasks = tokio::task::LocalSet::new();
                                 rt.block_on(bounded(&worker_stop, deadline, async {
                                     tasks.run_until(eval.dispatch_event(event)).await?;
@@ -362,14 +399,13 @@ impl Runtime {
                                 }))
                             }
                             Some(_) => Err(RunFailure::Evaluation("stale_generation: superseded behaviour".into())),
-                            None => Err(RunFailure::Evaluation("behaviour_unavailable: load failed or callback deadline expired; reload required".into())),
+                            None => Err(RunFailure::Unavailable(unavailable.clone())),
                         };
                         (generation, sequence, outcome)
                     }
                     Request::Forget(generation,sequence) => {
-                        if let Some((active,_,local,..))=&current {
-                            if *active==generation { local.requests.borrow_mut().retain(|_,request| request.0!=sequence); }
-                        }
+                        if let Some((active,_,local,..))=&current
+                            && *active==generation { local.requests.borrow_mut().retain(|_,request| request.0!=sequence); }
                         continue;
                     }
                 };
@@ -385,8 +421,11 @@ impl Runtime {
                 if result.is_err() { model = None; model_patch=None; reply=None; }
                 #[cfg(feature = "test-support")]
                 let publications=current.as_ref().map(|(_,_,local,..)|local.publications.borrow_mut().drain(..).collect()).unwrap_or_default();
-                if (sequence == 0 && result.is_err()) || matches!(&result, Err(RunFailure::Deadline)) {
-                    if let Some((_, mut old, ..)) = current.take() { old.close_native_events(); }
+                if let Err(stopped) = &result
+                    && (sequence == 0 || matches!(stopped, RunFailure::Deadline))
+                    && let Some((_, mut old, ..)) = current.take() {
+                    old.close_native_events();
+                    unavailable = stopped.cause();
                 }
                 let (mut deferred,mut answers)=current.as_ref().map(|(_,_,local,..)| {
                     *local.active.borrow_mut()=None;
@@ -401,13 +440,14 @@ impl Runtime {
                 }
                 let (mut deferred_token,mut deferred_answers)=current.as_ref().map(|(_,_,local,..)|(local.prefs_deferred.borrow_mut().take(),std::mem::take(&mut *local.prefs_answers.borrow_mut()))).unwrap_or_default();
                 if result.is_err(){deferred_token=None;deferred_answers.clear();}
+                let refused = matches!(&result, Err(RunFailure::Unavailable(_)));
                 let completion = Completion {
                     #[cfg(feature = "test-support")]
                     publications,
                     command: probe_command,
                     #[cfg(feature = "test-support")]
                     cpu_elapsed: crate::app_host::test_support::thread_cpu().saturating_sub(cpu_start),
-                    generation, sequence, model, model_revision, model_patch, error: result.err().map(RunFailure::message), elapsed: start.elapsed(), stdout, stderr, behaviour_available: current.is_some(),reply,deferred,answers,deferred_token,deferred_answers };
+                    generation, sequence, model, model_revision, model_patch, error: result.err().map(RunFailure::message), refused, elapsed: start.elapsed(), stdout, stderr, behaviour_available: current.is_some(),reply,deferred,answers,deferred_token,deferred_answers };
                 if results.send(completion).is_err() { break; }
                 wake();
             }
@@ -468,7 +508,17 @@ impl Runtime {
         body: String,
         headers: BTreeMap<String, String>,
     ) -> Result<u64, Refusal> {
-        self.submit_body(command, body, true, headers, None)
+        self.event_with_metadata(command, body, headers, None)
+    }
+
+    pub(crate) fn event_with_metadata(
+        &mut self,
+        command: String,
+        body: String,
+        headers: BTreeMap<String, String>,
+        caller: Option<Json>,
+    ) -> Result<u64, Refusal> {
+        self.submit_body(command, body, true, headers, (caller, None))
     }
 
     /// Native Bus topic delivery has no reply obligation. It uses the same
@@ -493,7 +543,13 @@ impl Runtime {
         headers: BTreeMap<String, String>,
         native: Option<NativeContext>,
     ) -> Result<u64, Refusal> {
-        self.submit_body(command, args.to_string(), is_request, headers, native)
+        self.submit_body(
+            command,
+            args.to_string(),
+            is_request,
+            headers,
+            (None, native),
+        )
     }
 
     fn submit_body(
@@ -502,7 +558,7 @@ impl Runtime {
         body: String,
         is_request: bool,
         headers: BTreeMap<String, String>,
-        native: Option<NativeContext>,
+        (caller, native): (Option<Json>, Option<NativeContext>),
     ) -> Result<u64, Refusal> {
         let sequence = self.sequence.checked_add(1).expect("sequence overflow");
         self.enqueue(Request::Event(
@@ -512,6 +568,7 @@ impl Runtime {
             body,
             is_request,
             headers,
+            caller,
             native,
         ))?;
         self.sequence = sequence;
@@ -981,5 +1038,51 @@ impl BusHandler for Local {
             *self.reply.borrow_mut() = Some(Reply { rc, body });
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deadline_is_the_cause_in_later_refusals() {
+        let (tx, wakes) = mpsc::channel();
+        let mut runtime = Runtime::with_deadline(
+            2,
+            Arc::new(move || {
+                let _ = tx.send(());
+            }),
+            None,
+            Services::default(),
+            Duration::from_millis(200),
+        );
+        let next = |runtime: &Runtime| {
+            wakes
+                .recv_timeout(Duration::from_secs(5))
+                .expect("completion wakes the host");
+            runtime.try_completion().expect("completion after wake")
+        };
+        runtime
+            .load(Program {
+                path: PathBuf::from("/tmp/viu-test.mix"),
+                source: "on wait async; sleep(60); end".into(),
+                scene: "test".into(),
+                citizen: "scene-test".into(),
+            })
+            .unwrap();
+        assert!(next(&runtime).error.is_none());
+        runtime.event("wait".into(), json!({})).unwrap();
+        let stopped = next(&runtime);
+        assert!(!stopped.behaviour_available, "{:?}", stopped.error);
+        assert_eq!(
+            stopped.error.as_deref(),
+            Some("behaviour deadline exceeded; reload required")
+        );
+        runtime.event("wait".into(), json!({})).unwrap();
+        assert_eq!(
+            next(&runtime).error.as_deref(),
+            Some("behaviour_unavailable: behaviour deadline exceeded; reload required")
+        );
     }
 }

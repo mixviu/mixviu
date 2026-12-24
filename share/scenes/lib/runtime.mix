@@ -38,6 +38,44 @@ fn call($target, $command, $args)
   return {ok: true, rc: 0, value: $body}
 end
 
+-- The "24-hour time" and "First day of the week" settings, as {h24, first_day}.
+-- nil when settingsd did not answer: the caller keeps what it shows. Read at start, on CLOCK_TOPIC and when arrived().
+$CLOCK_TOPIC = "settingsd.desktop.keys.default.time"
+fn clock_format()
+  $want = {binding: {instance: env("MIX_INSTANCE", "desktop"), profile: "default"}, view: "values", keys: ["time.format.24h", "time.format.first_day"]}
+  try
+    $out = call("settingsd", "settings.get", $want)
+    $context = type($out.value) == "map" ? ($out.value.context ?? {}) : {}
+    $answer = $context.reply
+    if not $out.ok and type($answer) == "map" and $answer.status == "wrong_target" and type($answer.binding) == "map" and $answer.binding.profile == "default" then
+      $want.binding = $answer.binding
+      $out = call("settingsd", "settings.get", $want)
+    end
+    if not $out.ok or type($out.value) != "map" then return nil end
+    $values = $out.value.values ?? {}
+    return {h24: $values["time.format.24h"] == true, first_day: $values["time.format.first_day"] ?? "monday"}
+  catch $message
+    eprint("clock setting: " .. to_string($message))
+    return nil
+  end
+end
+
+-- A scene's clock format, read again: {h24, first_day, owed, changed}. An
+-- unanswered read keeps both and is owed: the clock asks again ($again) at the next three
+-- minutes, for a settingsd that is still starting, and then stops.
+$CLOCK = {h24: false, first_day: "monday", owed: 0, changed: false}
+fn read_clock($clock, $again = false)
+  $new = clock_format()
+  if $new == nil then return merge($clock, {owed: $again ? $clock.owed - 1 : 3, changed: false}) end
+  return merge($new, {owed: 0, changed: $new.h24 != $clock.h24 or $new.first_day != $clock.first_day})
+end
+
+-- Whether a props.changed delivery says that $name has just registered.
+fn arrived($a, $name)
+  if $a.path != "services.registered" or type($a.new) != "list" then return false end
+  return contains($a.new, $name) and not contains(type($a.old) == "list" ? $a.old : [], $name)
+end
+
 fn respond($outcome)
   reply($outcome.rc, json_encode($outcome.value))
 end
@@ -55,10 +93,21 @@ fn ready($ctx)
   -- Disconnects can raise as well as return a non-zero rc. Leave the scene
   -- alive so the next registration event can retry the handshake.
   try
-    return ready_once($ctx)
+    $outcome = ready_once($ctx)
   catch $message
     return failure("scene_not_ready", to_string($message))
   end
+  if $outcome.ok then
+    -- Proof that this child received a successful reply. One-way: a failed
+    -- confirmation delivery must never turn that success back into failure.
+    -- Idle toast/rename scenes legitimately have no initial model to publish.
+    try
+      emit $ctx.loader scenes.confirm body=json_encode({name:$ctx.name, generation:$ctx.generation})
+    catch $ignored
+      -- A later model also confirms; otherwise the loader deadline applies.
+    end
+  end
+  return $outcome
 end
 
 -- One handshake per event/request, never a standing timer or retry loop.
@@ -93,6 +142,38 @@ end
 
 fn publish_model($ctx, $model)
   return call($ctx.loader, "scenes.model", {name: $ctx.name, generation: $ctx.generation, value: $model})
+end
+
+fn scenes_topic($ctx)
+  return $ctx.loader == "scenes" ? "scenes.changed" : $ctx.loader .. ".scenes.changed"
+end
+
+-- Nil in a delta means this popup was untouched. An absent row in a
+-- snapshot, or an explicitly removed scene, is closed.
+fn popup_open($inventory, $name)
+  if type($inventory) != "map" then return nil end
+  if contains($inventory.removed ?? [], $name) then return false end
+  for $row in $inventory.scenes ?? []
+    if type($row) == "map" and $row.name == $name and has_key($row,"open") then return $row.open == true end
+  end
+  if $inventory.delta == true or type($inventory.scenes) != "list" then return nil end
+  return false
+end
+
+-- One scoped read after subscribing, replaying subscriptions or recovering a gap.
+fn popup_inventory($ctx, $names, $request = nil)
+  $args = {names: $names, fields: ["open"]}
+  $snapshot = $request == nil ? call($ctx.loader, "scenes.list", $args) : $request($ctx.loader, "scenes.list", $args)
+  return $snapshot.ok ? $snapshot.value : nil
+end
+
+fn popup_snapshot($ctx)
+  return popup_open(popup_inventory($ctx, [$ctx.name]), $ctx.name)
+end
+
+fn popup_event($ctx, $event)
+  if $event.headers.gap == "true" then return popup_snapshot($ctx) end
+  return popup_open(event_args($event),$ctx.name)
 end
 
 fn popup($ctx, $command)

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Phase 8b — `SqliteCasMds::with_set_tx` + `SqliteSetTx<'a>` as
 //! the cross-layer atomicity primitive.
 //!

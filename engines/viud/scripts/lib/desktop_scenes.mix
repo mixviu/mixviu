@@ -1,0 +1,33 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The factory layout for a fresh desktop profile. All changes go through
+-- the loader so it validates templates and owns the installed scene state.
+fn needs_seed($root)
+  return exists($root .. "/.desktop-seed-pending",{follow_symlinks:false}) or (not exists($root .. "/state.conf.mix",{follow_symlinks:false}) and len(glob($root .. "/*/scene.mix")) == 0)
+end
+
+fn seed($root,$rpc,$finish)
+  if not needs_seed($root) then return false end
+  $inventory = $rpc("scenes","scenes.list",{})
+  if $inventory.state_ok != true or type($inventory.scenes) != "list" then
+    raise("SCENES_DESKTOP","Factory scene seeding needs a readable loader state")
+  end
+  $pending = $root .. "/.desktop-seed-pending"
+  write_atomic($pending,"v1\n",{mode:0o600,durability:"full"})
+  for $name in ["panel","topbar","launcher","calendar","notes","network","volume","toast"]
+    $matches = filter($inventory.scenes,fn($row)=$row.name == $name and $row.installed == true)
+    if len($matches) == 0 then
+      $rpc("scenes","scenes.install",{template:$name,name:$name,enable:true})
+    else
+      $row = $matches[0]
+      if $row.template != $name then raise("SCENES_DESKTOP","An installed scene differs from its factory template: " .. $name) end
+      if not $row.enabled then $rpc("scenes","scenes.enable",{name:$name}) end
+    end
+  end
+  $finish()
+  remove($pending)
+  return true
+end
+
+fn topbar_ready($inventory)
+  return any($inventory.scenes ?? [],fn($row)=$row.name == "topbar" and $row.enabled == true and $row.mounted == true and $row.ready == true and $row.edge == "top")
+end

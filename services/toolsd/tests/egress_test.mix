@@ -1,6 +1,7 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $e = require("../scripts/lib/egress.mix")
-$mix = env("MIX_TEST_MIX_EXE", mix_path("prefix") .. "/bin/mix")
+$mix = $test_bins.binary("mix")
 $tmp = "/tmp/toolsd-egress-test-" .. uuid()
 fn check($ok, $label)
   if not $ok then raise("TEST", $label) end

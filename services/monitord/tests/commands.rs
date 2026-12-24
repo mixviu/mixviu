@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Every command's reply shape, against a fixture `/proc` and `/sys` tree, so
 //! the public contract is pinned without a broker or a real host.
 use monitord::engine::{Config, Engine};

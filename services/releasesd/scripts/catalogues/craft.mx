@@ -1,0 +1,35 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Craft apps: the official ArtCraft apps and the approved community apps from
+-- ArtCraft's signed launcher catalogue that publish a Linux release tarball.
+-- Independent projects, not affiliated with MixViu; installed per user from
+-- their own GitHub releases, never redistributed. `signer` pins the release
+-- key's primary fingerprint: those apps install only with a valid OpenPGP
+-- signature by it. Apps without one are checked against the release's
+-- SHA256SUMS and GitHub's asset digest only.
+-- Generated 2026-12-08 from the catalogue of 2026-12-08T02:20:17.060Z.
+{
+  schema: 1,
+  categories: {creative: "Craft apps"},
+  apps: [
+    {name: "photocraft", title: "PhotoCraft", repo: "storytold/photocraft", category: "creative", signer: "2B76741B414AAD6CD33E631213A005C0B9D7C3ED"},
+    {name: "vectorcraft", title: "VectorCraft", repo: "storytold/vectorcraft", category: "creative", signer: "2B76741B414AAD6CD33E631213A005C0B9D7C3ED"},
+    {name: "filmcraft", title: "FilmCraft", repo: "storytold/filmcraft", category: "creative", signer: "2B76741B414AAD6CD33E631213A005C0B9D7C3ED"},
+    {name: "lightcraft", title: "LightCraft", repo: "storytold/lightcraft", category: "creative", signer: "2B76741B414AAD6CD33E631213A005C0B9D7C3ED"},
+    {name: "pdfcraft", title: "PdfCraft", repo: "storytold/pdfcraft", category: "creative", signer: "2B76741B414AAD6CD33E631213A005C0B9D7C3ED"},
+    {name: "effectcraft", title: "EffectCraft", repo: "storytold/effectcraft", category: "creative", signer: "2B76741B414AAD6CD33E631213A005C0B9D7C3ED"},
+    {name: "anicraft", title: "AniCraft", repo: "storytold/anicraft", category: "creative", signer: "2B76741B414AAD6CD33E631213A005C0B9D7C3ED"},
+    {name: "designcraft", title: "DesignCraft", repo: "storytold/designcraft", category: "creative", signer: "2B76741B414AAD6CD33E631213A005C0B9D7C3ED"},
+    {name: "figcraft", title: "FigCraft", repo: "storytold/figcraft", category: "creative", asset: "^figcraft-[0-9][0-9.]*-linux-x86_64\\.tar\\.gz$", signer: "2B76741B414AAD6CD33E631213A005C0B9D7C3ED"},
+    {name: "wordcraft", title: "WordCraft", repo: "storytold/wordcraft", category: "creative", signer: "2B76741B414AAD6CD33E631213A005C0B9D7C3ED"},
+    {name: "soundcraft", title: "SoundCraft", repo: "storytold/soundcraft", category: "creative", signer: "2B76741B414AAD6CD33E631213A005C0B9D7C3ED"},
+    {name: "deckcraft", title: "DeckCraft", repo: "storytold/deckcraft", category: "creative", signer: "2B76741B414AAD6CD33E631213A005C0B9D7C3ED"},
+    {name: "cadcraft", title: "CADCraft", repo: "storytold/cadcraft", category: "creative", signer: "2B76741B414AAD6CD33E631213A005C0B9D7C3ED"},
+    {name: "gridcraft", title: "GridCraft", repo: "storytold/gridcraft", category: "creative", signer: "2B76741B414AAD6CD33E631213A005C0B9D7C3ED"},
+    {name: "texturecraft", title: "TextureCraft", repo: "storytold/texturecraft", category: "creative", signer: "2B76741B414AAD6CD33E631213A005C0B9D7C3ED"},
+    {name: "materialcraft", title: "MaterialCraft", repo: "storytold/materialcraft", category: "creative", signer: "2B76741B414AAD6CD33E631213A005C0B9D7C3ED"},
+    {name: "craft-anything", title: "Craft Anything", repo: "storytold/craft-anything", category: "creative", signer: "2B76741B414AAD6CD33E631213A005C0B9D7C3ED"},
+    {name: "solidcraft", title: "SolidCraft", repo: "tangency-labs/solidcraft", category: "creative"},
+    {name: "mailcraft", title: "MailCraft", repo: "UCSLabs/mailcraft", category: "creative"},
+    {name: "notecraft", title: "NoteCraft", repo: "AlienTechSoftware/notecraft", category: "creative", signer: "CEE2C9C3A41B1C0649C6371FF708026F6CB89A46", signing_key: "notecraft-linux-signing.public.asc"}
+  ]
+}

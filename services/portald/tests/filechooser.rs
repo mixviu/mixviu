@@ -319,7 +319,7 @@ async fn portal_native_stack_mapping_lifecycle_and_loss() {
     let feed = tokio::spawn(portald::service::run(
         binding.clone(),
         native.clone(),
-        portald::filechooser::Source { incoming, outcomes },
+        bridge.source(incoming, outcomes),
         projections,
         status.clone(),
     ));
@@ -329,6 +329,7 @@ async fn portal_native_stack_mapping_lifecycle_and_loss() {
             state_dir: None,
             binding,
             screencast: None,
+            notifications: None,
             filechooser: Some((bridge, outcome_rx)),
         },
         received,

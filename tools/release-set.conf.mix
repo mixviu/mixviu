@@ -1,5 +1,5 @@
 -- Every independently shipped binary. Personalities remain in mixd.
-{binaries: [
+{targets: ["x86_64-unknown-linux-gnu"], binaries: [
   {package: "mix", name: "mix"},
   {package: "mixd", name: "mixd"},
   {package: "viu", name: "viu"},
@@ -7,5 +7,6 @@
   {package: "av", name: "av"},
   {package: "inputd", name: "inputd"},
   {package: "portald", name: "portald"},
-  {package: "mix-mcp", name: "mix-mcp"}
+  {package: "mix-mcp", name: "mix-mcp"},
+  {package: "indexd", name: "indexd", profile: "indexd"}
 ]}

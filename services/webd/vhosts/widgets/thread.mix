@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- thread.mix — SHARED threaded-reply substrate: forum discussion AND blog comments.
 -- ONE table (cms_threads, created in cms_init), ONE renderer (rd_thread), ONE composer
 -- (thread_reply_form), ONE insert (thread_add). A reply hangs off a ROOT cms_posts row:
@@ -12,7 +12,7 @@
 -- CONVENTIONS (mirror treeview.mix / forms.mix): escape-once at emission (esc() every VALUE;
 -- render_body() output is trusted markdown, NOT re-escaped); nil-guard every value before
 -- concat ("" .. nil is the text "nil"); NO mix-0.20 syntax (?? / ?:) — webd embeds its own
--- mixos-lib-mix; Mix maps are BY-VALUE so the recursion threads `visited` through the return.
+-- mix-lib-mix; Mix maps are BY-VALUE so the recursion threads `visited` through the return.
 -- Included by a handler AFTER lib.mix (esc/render_body/blog_date resolve at call-time).
 
 -- nil-coalesce: $def when $v is nil (the tv_or / fm_or shape).

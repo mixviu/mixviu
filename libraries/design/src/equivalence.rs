@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The design spec §1.4's frozen v0↔v1 equivalence relation.
 
 use std::collections::BTreeSet;
@@ -107,6 +107,7 @@ pub(crate) fn validate_crosswalk_shape(
             app: None,
             accent: crate::AccentChoice::Auto,
             tints: crate::Tints::default(),
+            role_tints: crate::role_tint::Controls::ZERO,
         }),
         _ if document.legacy.scheme.is_some() && document.legacy.mode.is_some() => {
             diagnostics.push(DesignDiagnostic::error(
@@ -499,6 +500,7 @@ mod tests {
 
     fn modifier(axis: ModifierAxis, value: &str, colour: OklchSource) -> ModifierBlockSource {
         ModifierBlockSource {
+            palette_generated: false,
             when: [(axis, value.to_owned())].into_iter().collect(),
             primitives: PrimitiveSource {
                 colors: [("status.success".to_owned(), colour)]
@@ -860,7 +862,7 @@ mod tests {
 
     #[test]
     fn app_overlay_that_would_change_a_compared_field_is_excluded_from_the_gate() {
-        const FIXTURE_APP: &str = "dev.mixos.equivalence-fixture";
+        const FIXTURE_APP: &str = "dev.mix.equivalence-fixture";
         let mut document = document("equivalence:app-pin");
         document.v1.resolution_order.push(ModifierAxis::App);
         document
@@ -886,7 +888,7 @@ mod tests {
 
     #[test]
     fn total_composition_checks_an_authored_app_not_requested_by_the_caller() {
-        const FIXTURE_APP: &str = "dev.mixos.unrequested-fixture";
+        const FIXTURE_APP: &str = "dev.mix.unrequested-fixture";
         let mut document = document("equivalence:app-total-composition");
         document.v1.resolution_order.push(ModifierAxis::App);
         let mut app = modifier(ModifierAxis::App, FIXTURE_APP, neutral(0.503));
@@ -907,9 +909,7 @@ mod tests {
         assert!(matches!(result, DesignCompileResult::Fatal(_)));
         assert!(diagnostics(&result).iter().any(|diagnostic| {
             diagnostic.code == "text-contrast"
-                && diagnostic
-                    .path
-                    .contains("app=dev.mixos.unrequested-fixture")
+                && diagnostic.path.contains("app=dev.mix.unrequested-fixture")
         }));
     }
 
@@ -919,13 +919,13 @@ mod tests {
         document.v1.resolution_order.push(ModifierAxis::App);
         document.v1.modifiers.push(modifier(
             ModifierAxis::App,
-            "dev.mixos.other-app",
+            "dev.mix.other-app",
             neutral(0.503),
         ));
         let result = compile_design(
             &document,
             DesignContext {
-                app: Some("dev.mixos.requested-app".to_owned()),
+                app: Some("dev.mix.requested-app".to_owned()),
                 ..DesignContext::revision_one()
             },
         );

@@ -6,6 +6,7 @@ $dp=require("core.mix")
 $view=require("presentation.mix")
 $ops=require("operations.mix")
 $configuration=require("config.mix")
+$names=require("lib/name.mix")
 fn dp_selection_notice($before,$after)
   $old=$before.panes[$before.active];$new=$after.panes[$after.active]
   if not $after.busy and ($before.active!=$after.active or $old.path!=$new.path or $old.selected!=$new.selected or not deep_eq($old.selected_paths,$new.selected_paths)) then
@@ -34,17 +35,29 @@ fn dp_initialise($a)
   $config_path=path_join($a.profile,"config.conf.mix")
   $loaded=$configuration.dp_load_config($config_path)
   $config=$loaded.value;$save=$loaded.save_allowed;$warning=$loaded.warning
+  $missing=["",""]
+  for $i=0 to 1
+    $side=if $i==0 then "left" else "right" end
+    $restored=$dp.dp_restore_folder($config[$side].path)
+    $config[$side].path=$restored.path
+    if $i>=len($a.paths ?? []) then $missing[$i]=$restored.missing end
+  end
+  $gone=map(unique(filter($missing,fn($path)=$path!="")),fn($path)=$dp.dp_display($path))
+  if len($gone)!=0 and $warning=="" then $warning=join($gone," and ").." could not be found, so Home is shown instead" end
   $original_paths=[$config.left.path,$config.right.path]
   for $i=0 to min(1,len($a.paths ?? [])-1)
     $path=$dp.dp_path($a.paths[$i])
     $config[if $i==0 then "left" else "right" end].path=if $dp.dp_is_file($path) then $dp.dp_parent($path) else $path end
   end
   $panes=[$dp.dp_pane($config.left),$dp.dp_pane($config.right)]
+  -- Kept until the pane moves, so a folder on an unplugged drive is saved again.
+  -- Choosing Home while already there is not a move.
+  for $i=0 to 1 $panes[$i].missing=$missing[$i] end
   for $i=0 to min(1,len($a.paths ?? [])-1)
     if $panes[$i].path!=$dp.dp_path($original_paths[$i]) then $panes[$i].back=[$dp.dp_path($original_paths[$i])] end
   end
   $places=$configuration.dp_places($config)
-  return {panes:$panes,locations:[$panes[0].path,$panes[1].path],active:if $config.active_pane=="right" then 1 else 0 end,split:clamp($config.split_ratio ?? 0.5,0.2,0.8),places_open:$config.places.open ?? true,properties_open:$config.properties.open ?? true,places_width:clamp($config.places.width ?? 0.15,0.1,0.3),properties_width:clamp($config.properties.width ?? 0.22,0.1,0.3),places:$places,bookmarks:$config.bookmarks ?? [],remote_previews:$config.remote_previews ?? false,appearance:{mode:"dark",scheme:"studio",style:"default"},window_choice:{},appearance_choice:{},appearance_session:{mode:"dark",scheme:"studio",style:"default"},busy:false,job:nil,effect_jobs:{},form_queue:[],form:dp_closed_form(),reservation:nil,next_token:0,serial:0,info:if $warning!="" then $warning else $dp.dp_idle_info end,focus:nil,config_path:$config_path,save_allowed:$save,app_dir:$a.app_dir,reply:{ok:true}}
+  return {panes:$panes,locations:[$panes[0].path,$panes[1].path],active:if $config.active_pane=="right" then 1 else 0 end,split:clamp($config.split_ratio ?? 0.5,0.2,0.8),places_open:$config.places.open ?? true,properties_open:$config.properties.open ?? true,places_width:clamp($config.places.width ?? 0.15,0.1,0.3),properties_width:clamp($config.properties.width ?? 0.22,0.1,0.3),places:$places,bookmarks:$config.bookmarks ?? [],remote_previews:$config.remote_previews ?? false,appearance:{mode:"dark",scheme:"mono",style:"default"},window_choice:{},appearance_choice:{},appearance_session:{mode:"dark",scheme:"mono",style:"default"},busy:false,job:nil,effect_jobs:{},form_queue:[],form:dp_closed_form(),reservation:nil,next_token:0,serial:0,info:if $warning!="" then $warning else $dp.dp_idle_info end,focus:nil,config_path:$config_path,save_allowed:$save,app_dir:$a.app_dir,reply:{ok:true}}
 end
 fn dp_update_previews($s)
   if $s.preview_slots==nil then $s.preview_slots=[{key:nil,job:nil,value:{phase:"none"}},{key:nil,job:nil,value:{phase:"none"}}] end
@@ -69,7 +82,7 @@ fn dp_update_previews($s)
 end
 fn dp_config($s)
   $panes=[]
-  for $p in $s.panes push($panes,{path:$p.path,show_hidden:$p.show_hidden,sort:$p.sort,ascending:$p.ascending,previews:$p.previews}) end
+  for $p in $s.panes push($panes,{path:if ($p.missing ?? "")!="" then $p.missing else $p.path end,show_hidden:$p.show_hidden,sort:$p.sort,ascending:$p.ascending,previews:$p.previews}) end
   return {schema_version:2,left:$panes[0],right:$panes[1],active_pane:if $s.active==0 then "left" else "right" end,split_ratio:$s.split,places:{open:$s.places_open,width:$s.places_width},properties:{open:$s.properties_open,width:$s.properties_width},bookmarks:$s.bookmarks,remote_previews:$s.remote_previews}
 end
 fn dp_persist($s)
@@ -86,12 +99,31 @@ fn dp_go($s,$index,$path,$activate=true)
 end
 fn dp_start_operation($s,$operation)
   if $s.busy then raise("BUSY","Another file operation is still running") end
-  $s.next_token=$s.next_token+1
-  $id="file-"..to_string($s.next_token)
+  $id="file-"..uuid()
   $path=$s.app_dir.."/operation-job.mix"
   send "viu-local" "jobs.start" id=$id owner=$s.owner path=$path source=read_file($path) command="job.run" args=$operation
-  if $rc!=0 then raise("BUSY",to_string($result)) end
-  $s.busy=true;$s.job=$id;$s.info="Working…";$s.reply={accepted:true,id:$id}
+  if $rc!=0 then raise("JOB_START_FAILED","Could not start the file operation: "..to_string($result)) end
+  $s.busy=true;$s.job=$id;$s.job_request=$operation;$s.info="Working…"
+  $s.reply={accepted:true,id:$id,result:{job:$id,queued:true}}
+  return $s
+end
+fn dp_relist_operation($s,$info)
+  $s.info=$info
+  $panes=$s.panes
+  try
+    for $i=0 to 1 $panes[$i]=$dp.dp_relist($panes[$i]) end
+    $s.panes=$panes
+  catch $message $s.info=$message end
+  return $s
+end
+fn dp_run_named_operation($s,$operation)
+  try $operation.name=$dp.dp_filename($operation.name)
+  catch $message,$error
+    $s.reply=$ops.dp_operation_error($error.code,$message,"Supply one non-empty name without slashes or backslashes, other than . or ..")
+    return $s
+  end
+  $s.reply=$ops.dp_run_operation($operation)
+  if $s.reply.ok then $s=dp_relist_operation($s,$dp.dp_idle_info) end
   return $s
 end
 fn dp_start_effect($s,$effect)
@@ -113,6 +145,8 @@ fn dp_form($s,$kind,$title,$body,$field,$operation)
   if contains(["mkdir","rename"],$kind) and (($s.reservation!=nil and contains(["mkdir","rename"],$s.reservation.kind)) or any($s.form_queue,fn($q)=contains(["mkdir","rename"],$q.reservation.kind))) then raise("BUSY","A name edit is already pending") end
   $s.next_token=$s.next_token+1
   $form={open:true,title:$title,body:$body,field:$field,instance:$s.next_token,error:"",choices:[{id:"ok",label:if $kind=="delete" then "Yes" elif $kind=="message" then "Done" else "OK" end,enabled:true,default:true}]}
+  if $kind=="rename" then $form.field_selection=[0,$names.stem_len($field,[])] end
+  if $kind=="delete" then $form.choices[0].destructive=true end
   if $kind!="message" then $form.choices=push($form.choices,{id:"cancel",label:if $kind=="delete" then "No" else "Cancel" end,enabled:true,cancel:true}) end
   $reservation={kind:$kind,operation:$operation}
   if $s.form.open then $s.form_queue=push($s.form_queue,{form:$form,reservation:$reservation})
@@ -140,8 +174,15 @@ fn dp_answer($s,$choice)
   if $choice!="ok" then raise("INVALID_ARGUMENT","Unknown dialog choice") end
   $op=$s.reservation.operation
   if $s.reservation.kind=="mkdir" or $s.reservation.kind=="rename" then
+    if $s.reservation.kind=="rename" and $s.form.field==$dp.dp_leaf_text($op.source) then return dp_next_form($s) end
     try $op.name=$dp.dp_filename($s.form.field)
     catch $message $s.form.error=$message;$s.reply={error_code:"INVALID_ARGUMENT",message:$message};return $s end
+    -- Refuse a taken name here, where it can still be edited. The job checks again.
+    $target=$dp.dp_join(if $s.reservation.kind=="mkdir" then $op.destination else $dp.dp_parent($op.source) end,$op.name)
+    if $dp.dp_present($target) then
+      $s.form.error="That name is already in use here. Choose another."
+      $s.reply={error_code:"CONFLICT",message:"Destination already exists: "..$dp.dp_display($target)};return $s
+    end
   end
   if $s.reservation.kind=="message" then return dp_next_form($s) end
   if $s.busy then
@@ -195,22 +236,31 @@ fn dp_legacy_dialog($s,$contract,$a)
       if $choice!="done" then raise("ARGUMENT","expected {}, {open: kind or null}, or {answer: button id, name?: string}") end
       $choice="ok"
     elif not any($s.form.choices,fn($c)=$c.id==$choice and $c.enabled) then raise("ARGUMENT","expected {}, {open: kind or null}, or {answer: button id, name?: string}") end
+    $before=$s
     if has_key($a,"name") then
       if type($a.name)!="string" or not contains(["mkdir","rename"],$s.reservation.kind) then raise("ARGUMENT","expected {}, {open: kind or null}, or {answer: button id, name?: string}") end
       $s.form.field=$a.name
     end
     if $choice=="ok" and contains(["mkdir","rename"],$s.reservation.kind) then
       try $dp.dp_filename($s.form.field)
-      catch $message $s.reply={error_code:"ARGUMENT",message:$message};return $s end
+      catch $message
+        $before.reply={error_code:"ARGUMENT",message:$message}
+        if not has_key($a,"name") then $before.form.error=$message end
+        return $before
+      end
     end
-    return dp_handle_answer($s,$contract,$choice)
+    $s=dp_handle_answer($s,$contract,$choice)
+    -- A name refused over the Bus is the caller's to correct. The dialog keeps
+    -- the text a person may be typing in it.
+    if has_key($a,"name") and $s.form.open and $s.reply.error_code!=nil then $before.reply=$s.reply;return $before end
+    return $s
   end
   return $s
 end
-fn dp_action($s,$contract,$id,$params)
+fn dp_action($s,$contract,$id,$params,$selection=nil)
   if type($params)!="map" then raise("INVALID_ARGUMENT","Action params must be a map") end
   for $key in keys($params)
-    if not contains(["pane","ctrl","shift","path"],$key) or ($key=="path" and $id!="place.open") then raise("INVALID_ARGUMENT","Unknown action parameter") end
+    if not (contains(["pane","ctrl","shift"],$key) or ($key=="path" and contains(["place.open","nav.go"],$id)) or ($key=="name" and contains(["file.new-folder","file.rename"],$id)) or ($key=="from" and $id=="file.rename") or ($key=="confirm" and $id=="file.delete")) then raise("INVALID_ARGUMENT","Unknown action parameter: "..$key) end
   end
   for $key in ["ctrl","shift"] if $params[$key]!=nil and type($params[$key])!="bool" then raise("INVALID_ARGUMENT","Selection modifier must be bool") end end
   $i=$s.active
@@ -225,12 +275,15 @@ fn dp_action($s,$contract,$id,$params)
   if $s.dialog_status!=nil and (starts_with($id,"nav.") or starts_with($id,"selection.") or contains(["view.refresh","view.toggle-hidden"],$id)) then $s.dialog_status=nil;$s.info=$dp.dp_idle_info end
   $p=$s.panes[$i]
   $n=len($p.selected_paths)
+  $named=has_key($params,"name")
+  $explicit_source=has_key($params,"from")
+  if has_key($params,"confirm") and type($params.confirm)!="bool" then raise("INVALID_ARGUMENT","Delete confirmation must be true or false") end
+  if contains($ops.dp_file_actions,$id) and $s.busy then raise("BUSY","A file operation is still running") end
   if $id=="file.mail" then
     if $n==0 or not all(filter($p.entries,fn($r)=contains($p.selected_paths,$r.path)),fn($r)=$r.file) then raise("UNAVAILABLE","Select one or more regular files to mail") end
-  elif contains(["file.open","file.rename","file.copy-other-pane","file.move-other-pane","file.delete"],$id) and $n==0 then raise("UNAVAILABLE","Nothing is selected")
+  elif $n==0 and not $explicit_source and contains(["file.open","file.rename","file.copy-other-pane","file.move-other-pane","file.delete"],$id) then raise("UNAVAILABLE","Nothing is selected")
   end
-  if $id=="file.rename" and $n!=1 then raise("UNAVAILABLE","Select one item to rename") end
-  if contains(["file.new-folder","file.rename","file.copy-other-pane","file.move-other-pane","file.delete"],$id) and $s.busy then raise("UNAVAILABLE","A file operation is still running") end
+  if $id=="file.rename" and not $explicit_source and $n!=1 then raise("UNAVAILABLE","Select one item to rename") end
   if contains(["file.new-folder","file.rename"],$id) and $s.form.open and contains(["mkdir","rename"],$s.reservation.kind) then raise("UNAVAILABLE","A name edit is already pending") end
   if contains(["view.toggle-places","view.toggle-properties","location.focus"],$id) and (($s.headless ?? false) or $s.form.open) then
     raise(if $s.headless ?? false then "HEADLESS" else "WINDOW_BUSY" end,if $id=="location.focus" then "location focus needs an available window editor" else "sidebar toggles need an available window" end)
@@ -242,6 +295,12 @@ fn dp_action($s,$contract,$id,$params)
   elif $id=="nav.back" or $id=="nav.forward" then $s.panes[$i]=$dp.dp_history($p,$id=="nav.back");$s.locations[$i]=$s.panes[$i].path
   elif $id=="nav.parent" then return dp_go($s,$i,$dp.dp_parent($p.path),false)
   elif $id=="nav.home" then return dp_go($s,$i,env("HOME","/"),false)
+  elif $id=="nav.go" then
+    if type($params.path)!="string" or $params.path=="" then raise("INVALID_ARGUMENT","nav.go needs path: an absolute folder path, ~/folder or a file:// URI, for example {id: \"nav.go\", params: {path: \"/home/user/Pictures\"}}") end
+    if not (starts_with($params.path,"/") or starts_with($params.path,"~") or starts_with($params.path,"file://")) then raise("INVALID_ARGUMENT","nav.go path must be absolute, ~/folder or a file:// URI, not "..json_encode($params.path)) end
+    $target=$dp.dp_path($params.path)
+    if $dp.dp_lstat($target)==nil then raise("NOT_FOUND","No such folder: "..$dp.dp_display($target)..". Check the path, or use nav.home for the home folder.") end
+    return dp_go($s,$i,$target,false)
   elif $id=="location.focus" then $s.focus={id:if $i==0 then "left-location" else "right-location" end,selection:[0,len($s.locations[$i])]}
   elif $id=="view.toggle-places" then $s.places_open=not $s.places_open
   elif $id=="view.toggle-properties" then $s.properties_open=not $s.properties_open
@@ -251,12 +310,38 @@ fn dp_action($s,$contract,$id,$params)
   elif starts_with($id,"view.sort-") then
     $key=slice($id,len("view.sort-"));$p.ascending=if $p.sort==$key then not $p.ascending else true end;$p.sort=$key;$s.panes[$i]=$dp.dp_refresh($p)
   elif starts_with($id,"selection.") then
-    $keys={next:"ArrowDown",previous:"ArrowUp",first:"Home",last:"End"}
-    $s.panes[$i]=$dp.dp_select_key($p,$keys[slice($id,10)],$params.ctrl ?? false,$params.shift ?? false)
-  elif $id=="file.new-folder" then return dp_form($s,"mkdir","New Folder","", "New Folder",{kind:"mkdir",destination:$p.path})
-  elif $id=="file.rename" then return dp_form($s,"rename","Rename","",$dp.dp_leaf_text($p.selected),{kind:"rename",source:$p.selected})
+    if $selection!=nil then return dp_select($s,$i,$selection) end
+    if $id=="selection.all" then
+      if len($p.entries)==0 then return $s end
+      $p.selected_paths=map($p.entries,fn($r)=$r.path)
+      if not contains($p.selected_paths,$p.selected) then $p.selected=$p.selected_paths[0] end
+      if not contains($p.selected_paths,$p.anchor) then $p.anchor=$p.selected_paths[0] end
+      $s.panes[$i]=$p
+    else
+      $extend=starts_with($id,"selection.extend-")
+      $prefix=if $extend then "selection.extend-" else "selection." end
+      $keys={next:"ArrowDown",previous:"ArrowUp",first:"Home",last:"End"}
+      $s.panes[$i]=$dp.dp_select_key($p,$keys[slice($id,len($prefix))],$params.ctrl ?? false,$extend or ($params.shift ?? false))
+    end
+  elif $id=="file.new-folder" then
+    if $named then return dp_run_named_operation($s,{kind:"mkdir",destination:$p.path,name:$params.name}) end
+    return dp_form($s,"mkdir","New Folder","", "New Folder",{kind:"mkdir",destination:$p.path})
+  elif $id=="file.rename" then
+    $source=$p.selected
+    if $explicit_source then
+      if type($params.from)!="string" or $params.from=="" then raise("INVALID_ARGUMENT","Rename from must be a non-empty path") end
+      if starts_with($params.from,"/") or starts_with($params.from,"file://") then $source=$dp.dp_path($params.from)
+      else
+        if contains([".",".."],$params.from) or contains($params.from,"/") or contains($params.from,"\u0000") then raise("INVALID_ARGUMENT","Rename from must be an absolute path or a name in the selected pane") end
+        $source=$dp.dp_join($p.path,$params.from)
+      end
+    end
+    if $named then return dp_run_named_operation($s,{kind:"rename",source:$source,name:$params.name}) end
+    if $dp.dp_lstat($source)==nil then raise("NOT_FOUND","Source is missing: "..$dp.dp_display($source)) end
+    return dp_form($s,"rename","Rename","",$dp.dp_leaf_text($source),{kind:"rename",source:$source})
   elif $id=="file.delete" then
     $sources=$dp.dp_sources($p)
+    if $params.confirm==true then return dp_start_operation($s,{kind:"delete",sources:$sources}) end
     return dp_form($s,"delete","Confirm","Permanently delete "..if len($sources)==1 then "this item" else "these "..to_string(len($sources)).." items" end.."?\n\n"..join(map($sources,fn($path)=$dp.dp_display($path)),"\n").."\n\nThis cannot be undone.",nil,{kind:"delete",sources:$sources})
   elif $id=="file.copy-other-pane" or $id=="file.move-other-pane" then return dp_start_operation($s,{kind:if $id=="file.copy-other-pane" then "copy" else "move" end,sources:$dp.dp_sources($p),destination:$s.panes[1-$i].path})
   elif $id=="file.open" then
@@ -282,20 +367,43 @@ fn dp_action($s,$contract,$id,$params)
   elif $id=="view.search" then
     if $s.form.open then raise("BUSY","Answer the current dialog first") end
     $s=dp_form($s,"search","Search commands","","",{})
-    $s.form.choice_layout="list";$s.form.choices=dp_search_choices($s,$contract)
+    $s.form.live=true;$s.form.choice_layout="list";$s.form.choices=dp_search_choices($s,$contract)
   elif $id=="app.quit" then $s=dp_persist($s)
   else raise("UNKNOWN_ACTION",$id) end
   return $s
 end
+fn dp_select($s,$i,$selection)
+  $p=$s.panes[$i]
+  $result=$dp.dp_select($p,$selection.names,$selection.glob,$selection.extend)
+  if $result.missing!=nil then
+    $message=if $selection.glob!=nil then "No listed name matches " else "Rows missing from the listing: " end
+    $message=$message..join(map($result.missing,fn($n)=json_encode($n)),", ")
+    $hint={command:"dopus.state",body:{},reason:"Check the target pane's folder, then use a displayed name or an absolute path to an expanded row."}
+    if not $p.show_hidden and any($result.missing,fn($name)=starts_with($name,".")) then
+      $message=$message..". Hidden files are off."
+      $hint={command:"dopus.execute",body:{id:"view.toggle-hidden",params:{pane:$i}},reason:"Show hidden files in the target pane, then retry. Toggling hidden files clears that pane's selection and collapses its expanded folders."}
+    end
+    $s.reply={error_code:"NOT_FOUND",message:$message,hint:$hint}
+    return $s
+  end
+  $s.panes[$i]=$result.pane
+  $paths=$result.pane.selected_paths
+  $s.reply={pane:$i,count:len($paths),selected:$paths}
+  return $s
+end
 fn dp_intent($s,$contract,$a)
   $id=$a.id;$value=$a.value;$action=$a.action
-  if $id=="menu" or $id=="toolbar" then return dp_action($s,$contract,$value.command,{})
+  if $id=="open-viewer" then return dp_action($s,$contract,"file.open",{})
+  elif $id=="menu" or $id=="toolbar" then return dp_action($s,$contract,$value.command,{})
+  elif ($contract.pane_toggles ?? {})[$id]!=nil then return dp_action($s,$contract,$contract.pane_toggles[$id].id,{})
   elif $id=="form" then
     if $action=="edit" then
       $s.form.field=$value
       if $s.reservation.kind=="search" then $s.form.choices=dp_search_choices($s,$contract) end
       return $s
-    elif $action=="answer" then return dp_handle_answer($s,$contract,if $value.choice=="close" then "cancel" else $value.choice end) end
+    elif $action=="answer" then
+      if $value.field!=nil then $s.form.field=$value.field end
+      return dp_handle_answer($s,$contract,if $value.choice=="close" then "cancel" else $value.choice end) end
   elif $id=="panes" then $s.split=clamp($value,0.2,0.8);return $s
   elif $id=="root" then
     if $value.child=="places-pane" then $s.places_width=clamp($value.fraction,0.1,0.3)

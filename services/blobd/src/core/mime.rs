@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Mime sniffing by file extension.
 //!
 //! The `infer` crate is not in `src/Cargo.lock`, so this is the

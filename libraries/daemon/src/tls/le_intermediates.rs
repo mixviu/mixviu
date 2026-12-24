@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Vendored Let's Encrypt intermediate-cert allowlist. Each entry
 //! pins an LE intermediate by SHA-256 of its SubjectPublicKeyInfo

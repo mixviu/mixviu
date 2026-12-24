@@ -1,0 +1,54 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$paths = require("third_party_files.mix")
+$release = require("release_set.mix")
+fn targets($table) = $release.targets($table)
+fn closure($root)
+  $packages = {}
+  $table = load_data($root .. "/tools/release-set.conf.mix")
+  for $target in targets($table)
+    $meta = json_parse(run_argv_must(["cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", $target, "--manifest-path", $root .. "/Cargo.toml"], {timeout:900, max_output:268435456}))
+    $by_id = {}
+    $nodes = {}
+    for $p in $meta.packages $by_id[$p.id] = $p end
+    for $n in $meta.resolve.nodes $nodes[$n.id] = $n end
+    $todo = []
+    for $b in $table.binaries
+      $found = filter($meta.packages, fn($p) = $p.name == $b.package and contains($meta.workspace_members, $p.id))
+      if len($found) != 1 then raise("RELEASE_ROOT", $b.package) end
+      push($todo, $found[0].id)
+    end
+    $seen = {}
+    while len($todo) > 0
+      $id = pop($todo)
+      if $seen[$id] == true then continue end
+      $seen[$id] = true
+      $p = $by_id[$id]
+      if not (contains($meta.workspace_members, $id) and starts_with($p.manifest_path, $root .. "/") and not contains($p.manifest_path, "/vendor/") and contains(["MIT", "MIT OR Apache-2.0"], $p.license)) then
+        $packages[$id] = $p
+      end
+      for $d in $nodes[$id].deps
+        if any($d.dep_kinds, fn($k) = $k.kind == nil or $k.kind == "build") then push($todo, $d.pkg) end
+      end
+    end
+  end
+  return map(sort(keys($packages)), fn($id) = $packages[$id])
+end
+
+fn texts($p)
+  $base = realpath(dirname($p.manifest_path)) ?? raise("LICENSE_SOURCE",$p.name .. ": missing crate root")
+  $files = []
+  for $pattern in ["LICENSE*", "LICENCE*", "COPYING*", "NOTICE*", "UNLICENSE*", "LICENSES/*"]
+    for $f in glob($base .. "/" .. $pattern)
+      if is_file($f) then
+        $checked = $paths.contained($f,$base,$p.name)
+        if is_file($checked) then push($files,$f) end
+      end
+    end
+  end
+  if $p.license_file != nil then
+    $f = $base .. "/" .. $p.license_file
+    $checked = $paths.contained($f,$base,$p.name)
+    push($files, $checked)
+  end
+  return sort(unique($files))
+end

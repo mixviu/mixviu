@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Local aliases in `maild.aliases`. Targets are real accounts, so resolution
 //! is single-hop and cannot forward off-site. Legacy `target` stores the first
@@ -281,8 +281,8 @@ impl HookHandler for AliasesHooks {
 }
 
 /// Wire the `maild.aliases` namespace into the substrate. Returns the
-/// runtime; the caller populates the passed `OnceLock` with it after
-/// registration so `before_set`'s self-list can resolve.
+/// runtime so the caller can wire its store into the accounts hook's
+/// reciprocal alias collision check.
 pub fn register(
     router: &mut PropsRouter,
     store: &Arc<SqliteStore>,

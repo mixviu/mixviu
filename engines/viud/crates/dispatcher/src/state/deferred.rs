@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! One ordered queue for the deferred effects a protocol handler records.
 //!
 //! Every smithay handler in `dispatch.state` runs WORLD-FREE — it can see the surface
@@ -92,6 +92,7 @@ pub enum Deferred {
     /// A pointer-constraint restoration token: warp the pointer back to `at` once the
     /// constraint it belongs to is no longer holding it.
     PointerRestore {
+        seat: surfaces::SeatKind,
         surface: WlSurface,
         at: Point<f64, Logical>,
     },

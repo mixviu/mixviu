@@ -49,8 +49,8 @@ tokio-sleep = []
 # under `default-features = false`, because cargo's cycle check is
 # feature-blind across optional-dep edges). `maild-auth::keygen`
 # keeps the in-process Rust API for daemons that already link it;
-# this builtin re-walks the same ~30-line mail-auth flow on its own.
-dkim = ["dep:mail-auth"]
+# this builtin generates the same private key formats on its own.
+dkim = ["dep:mail-auth", "dep:zeroize"]
 # `ds_*` builtins — Datastar SSE event construction/serialization
 # (`ds_patch_elements` / `ds_patch_signals` / `ds_sse`), the pure half of
 # the Datastar SDK that belongs in the language (CapabilityClass::Pure).
@@ -97,6 +97,8 @@ ws = ["dep:tungstenite", "dep:rustls", "dep:webpki-roots", "dep:socket2", "tokio
 # (<= decoder 128 MiB ceiling, no dictionaries, single frame) is documented
 # in `mix man tar`.
 archive = ["dep:tar", "dep:structured-zstd", "dep:flate2"]
+# Compressed offline manual for the CLI and MCP adapter.
+manual = ["dep:structured-zstd"]
 # `dns_query()` (0.117.0): one question to a chosen server, the whole answer
 # back (rcode, aa/ra/tc, every section with TTLs). hickory-proto encodes and
 # parses the wire format; the transport is std UDP/TCP. The version is the
@@ -110,6 +112,7 @@ jaq-core = { version = "3", optional = true }
 jaq-std = { version = "3", optional = true }
 jaq-json = { version = "2", optional = true }
 libc = "0.2"
+libm = { version = "=0.2.16", default-features = false }
 rand = "0.9"
 signal-hook = "0.3"
 tracing = "0.1"
@@ -179,22 +182,26 @@ reqwest = { workspace = true, optional = true, features = ["gzip"] }
 # http `ca_file`/`ca_pem` (0.29.0): private-CA trust ADDED to the default
 # webpki roots. Version lines match ureq 2's own transitive deps so cargo
 # unifies them (no second rustls/root-store in the tree).
-webpki-roots = { version = "0.26", optional = true }
+webpki-roots = { version = "1.0", optional = true }
 rustls-pki-types = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true, features = ["backup"] }
 # `archive` feature only — see the feature comment above.
-tar = { version = "0.4.46", optional = true }
-structured-zstd = { version = "0.0.58", optional = true }
+tar = { version = "0.4.47", optional = true }
+# `archive` and `manual` use the same pure-Rust codec.
+structured-zstd = { version = "0.4.1", optional = true }
 flate2 = { version = "1.1", default-features = true, optional = true }
 url = { version = "2", optional = true }
 uuid = { version = "1", features = ["v4"], optional = true }
-# `dkim` feature only — keygen path. Pinned to the same 0.11 line as
-# maild-auth so the workspace builds one mail-auth version.
-mail-auth = { version = "=0.11.0", optional = true, default-features = false, features = ["ring", "generate", "arc"] }
+# `dkim` feature only — keygen path, using the same dependency as maild-auth.
+mail-auth = { workspace = true, optional = true }
+zeroize = { workspace = true, optional = true }
 quick-xml = { version = "0.41.0", optional = true }
 mimedb = { workspace = true, optional = true }
 # `dns` feature only — see the feature comment above.
 hickory-proto = { version = "0.26.1", optional = true, default-features = false, features = ["std"] }
+
+[build-dependencies]
+structured-zstd = { version = "0.4.1", optional = true }
 
 [dev-dependencies]
 socket2 = "0.6"
@@ -207,7 +214,7 @@ serde_json.workspace = true
 tokio = { version = "1", features = ["rt", "macros", "sync", "time", "test-util", "net", "io-util"] }
 mix = { path = ".", package = "lib-mix", features = ["json", "regex", "toml", "datetime", "url", "crypto", "http", "sqlite", "tokio-sleep", "datastar", "xml", "yaml", "ws", "mime", "archive", "dns"] }
 # Property-based testing for the lexer/parser (P1 of the mix tokenizer
-# fuzz/property corpus — _doc/planned/mix-tokenizer-fuzz-corpus.md in the mixos
+# fuzz/property corpus — _doc/planned/mix-tokenizer-fuzz-corpus.md in the mix
 # hub). Test-only; never linked into the shipped library.
 proptest = "1"
 

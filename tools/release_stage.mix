@@ -1,0 +1,147 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version-flag: script
+-- Run at the verified release commit, from the repository root.
+$g = getopt(args(), {version:{arg:true}, bin:{arg:true}, apps:{arg:true}, out:{arg:true}, "sign-cmd":{arg:true}, "lab-allowed-signers":{arg:true}})
+if len($g.errors) != 0 or len($g.rest) != 0 or $g.opts.version == nil or $g.opts.bin == nil or $g.opts.apps == nil or $g.opts.out == nil then
+  raise("USAGE", "release_stage.mix --version V --bin DIR --apps TARBALL --out DIR [--sign-cmd EXECUTABLE [--lab-allowed-signers FILE]]")
+end
+if $g.opts["lab-allowed-signers"] != nil and $g.opts["sign-cmd"] == nil then raise("SIGNATURE","Lab trust requires --sign-cmd EXECUTABLE") end
+$allowed = $g.opts["lab-allowed-signers"] ?? "etc/release/allowed_signers"
+$v = $g.opts.version
+if not re_match($v, '^[0-9][A-Za-z0-9.+-]*$') then raise("VERSION", "invalid version") end
+mkdir($g.opts.out, {parents:true})
+$out = realpath($g.opts.out)
+if len(glob($out .. "/*")) != 0 then raise("OUTPUT", "output directory must be empty") end
+$bin = realpath($g.opts.bin)
+if not is_file($bin .. "/mixit") then
+  raise("RELEASE_STATIC", "Supply mixit in --bin DIR from tools/release_static.mix built on CBC at the release commit")
+end
+$deps = require("release_deps.mix")
+$unit_bundle = require("bundle_units.mix")
+$layout_rows = require("layout_rows.mix")
+$deps.check($bin, load_data("etc/release/deps.conf.mix"))
+$sha = trim(run_argv_must(["git", "rev-parse", "HEAD"]))
+$work = trim(run_argv_must(["mktemp", "-d"]))
+fn place($root, $src, $dst)
+  mkdir(dirname($root .. "/" .. $dst), {parents:true})
+  copy($src, $root .. "/" .. $dst)
+end
+-- Units share one directory, so a second file of the same name is an error.
+fn place_unit($root, $src)
+  $dst = "share/mixviu/units/" .. $unit_bundle.unit_name($src)
+  if exists($root .. "/" .. $dst) then raise("UNIT_NAME", $src .. ": another service already ships " .. $dst) end
+  place($root, $src, $dst)
+end
+try
+  tar_unpack($g.opts.apps, $work .. "/apps", {codec:"none", numeric_owner:false})
+  $server = $work .. "/server"
+  $desktop = $work .. "/desktop"
+  $indexd = $work .. "/indexd"
+  mkdir($server, {parents:true})
+  rename($work .. "/apps", $desktop)
+  $personalities = []
+  for $line in lines(trim(run_argv_must([$bin .. "/mixd", "--personalities"])))
+    $name = split($line, " ")[0]
+    if not re_match($name, '^[a-z][a-z0-9-]*$') then raise("PERSONALITY", "invalid mixd personality") end
+    if $name == "indexd" then raise("PERSONALITY", "release mixd must be built with default features, without indexd") end
+    if $name != "mixd" then push($personalities, $name) end
+  end
+  for $b in load_data("tools/release-set.conf.mix").binaries
+    $root = $work .. "/" .. $deps.profile($b)
+    place($root, $bin .. "/" .. $b.name, "bin/" .. $b.name)
+    chmod($root .. "/bin/" .. $b.name, 0o755)
+  end
+  for $p in $personalities symlink("mixd", $server .. "/bin/" .. $p) end
+  -- Headless runtime closure and raw unit templates; the desktop overlay
+  -- retains the full apps bundle. Templates are not enabled by installation.
+  for $f in lines(trim(run_argv_must(["git", "ls-files", "etc", "libraries", "services", "engines"])))
+    if starts_with($f, "services/indexd/") then
+      if starts_with($f, "services/indexd/units/") then place_unit($indexd, $f) end
+      continue
+    end
+    if starts_with($f, "etc/") then place($server, $f, $f) end
+    if ends_with($f, ".mix") and contains($f, "/mix/") and not contains($f, "/tests/") and not starts_with($f, "libraries/viu/") then
+      place($server, $f, "share/mixviu/" .. $f)
+    end
+    $owner = split($f, "/")[1] ?? ""
+    if contains($personalities, $owner) or $owner == "mixd" then
+      if contains($f, "/units/") then place_unit($server, $f) end
+      if contains($f, "/scripts/") and ends_with($f, ".mix") then
+        place($server, $f, "lib/" .. $owner .. "/" .. split($f, "/scripts/")[1])
+      end
+    end
+  end
+  -- The per-host units take their state directories from this one file. The
+  -- server gets the rows of root and of the accounts its units create.
+  $accounts = concat(["root"], map(glob($server .. "/share/mixviu/units/*.sysusers.conf"), fn($c) = split(basename($c), ".")[0]))
+  mkdir($server .. "/share/layout", {parents:true})
+  write_file($server .. "/share/layout/host.tmpfiles.conf", $layout_rows.rows(read_file("share/layout/host.tmpfiles.conf"), $accounts))
+  place($indexd, "services/indexd/examples/config.conf.mix", "share/indexd/examples/config.conf.mix")
+  for $f in ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE"] place($server, $f, "share/mixviu/" .. $f) end
+  $env_mx = require("env_mx.mix")
+  $env_mx.write($server .. "/env.mx", "etc/env.conf.mix", $sha)
+  $notices = "share/mixviu/THIRD-PARTY-NOTICES"
+  if not is_file($desktop .. "/" .. $notices) then raise("LICENCES", "TODO: apps bundle must contain generated THIRD-PARTY-NOTICES (PR #404)") end
+  place($server, $desktop .. "/" .. $notices, $notices)
+  run_argv_must(["cp", "-a", $desktop .. "/share/mixviu/licenses", $server .. "/share/mixviu/licenses"])
+  -- Keep the complete notice set in both release profiles.
+  print(run_argv_must([realpath("/proc/self/exe"), "libraries/toolkit/scripts/install_licenses.mix", "--verify", "--root", $desktop .. "/share"]))
+  mkdir($server .. "/share/licenses", {parents:true})
+  run_argv_must(["cp", "-a", $desktop .. "/share/licenses/toolkit", $server .. "/share/licenses/toolkit"])
+  place($out, $desktop .. "/" .. $notices, "THIRD-PARTY-LICENSES")
+  if is_file("share/wallpapers/ATTRIBUTION.md") then place($out, "share/wallpapers/ATTRIBUTION.md", "ATTRIBUTION.md") end
+  place($out, "tools/install.mix", "install.mix")
+  place($out, $allowed, "allowed_signers")
+  place($out, "etc/release/revoked_signers", "revoked_signers")
+  place($out, $bin .. "/mix", "mix-" .. $v .. "-x86_64-linux")
+  chmod($out .. "/mix-" .. $v .. "-x86_64-linux", 0o755)
+  -- Standalone host bootstrap; never put musl binaries in the Arch profiles.
+  place($out, $bin .. "/mixit", "mixit-" .. $v .. "-x86_64-linux")
+  chmod($out .. "/mixit-" .. $v .. "-x86_64-linux", 0o755)
+  -- The aarch64 mixit comes from the mixviu/mixit GitHub release, when supplied.
+  if is_file($bin .. "/mixit-aarch64") then
+    place($out, $bin .. "/mixit-aarch64", "mixit-" .. $v .. "-aarch64-linux")
+    chmod($out .. "/mixit-" .. $v .. "-aarch64-linux", 0o755)
+  end
+  place($out, "share/quickstart/try-mixviu.mix", "try-mixviu.mix")
+  $rows = []
+  for $profile in ["server", "desktop", "indexd"]
+    $root = $work .. "/" .. $profile
+    if $profile != "indexd" then
+      place($root, "tools/install.mix", "install.mix")
+      for $name in ["allowed_signers", "revoked_signers"]
+        $trust = if $name == "allowed_signers" then $allowed else "etc/release/" .. $name end
+        place($root, $trust, $name)
+        place($root, $trust, "etc/release/" .. $name)
+      end
+      place($root, "etc/release/deps.conf.mix", "etc/release/deps.conf.mix")
+    end
+    $asset = "mixviu-" .. $profile .. "-" .. $v .. "-x86_64.tar.zst"
+    for $f in sort(walk($root))
+      $rel = substr($f, len($root) + 1)
+      $st = stat($f, {follow_symlinks:false})
+      if $st.is_symlink then
+        push($rows, {path:$rel, archive:$asset, size:len(read_link($f)), sha256:hash_sha256(read_link($f)), link:read_link($f)})
+      else
+        push($rows, {path:$rel, archive:$asset, size:$st.size, sha256:hash_file($f, "sha256")})
+      end
+    end
+    run_argv_must(["tar", "--sort=name", "--mtime=@0", "--owner=0", "--group=0", "--numeric-owner", "--zstd", "-C", $root, "-cf", $out .. "/" .. $asset, "."], {timeout:600})
+  end
+  for $f in sort(glob($out .. "/*"))
+    push($rows, {path:basename($f), archive:nil, size:stat($f).size, sha256:hash_file($f,"sha256")})
+  end
+  write_file($out .. "/MANIFEST.conf.mix", data_encode({schema:1, version:$v, commit:$sha, personalities:sort($personalities), members:$rows}, true) .. "\n")
+  $sums = []
+  for $f in sort(glob($out .. "/*")) push($sums, hash_file($f,"sha256") .. "  " .. basename($f)) end
+  write_file($out .. "/SHA256SUMS", join($sums,"\n") .. "\n")
+  if $g.opts["sign-cmd"] != nil then
+    run_argv_must([$g.opts["sign-cmd"], $out .. "/SHA256SUMS"], {timeout:120})
+    if not is_file($out .. "/SHA256SUMS.sig") then raise("SIGNATURE", "sign command must write SHA256SUMS.sig") end
+  end
+  for $f in sort(glob($out .. "/*")) print({asset:basename($f), bytes:stat($f).size}) end
+catch $message, $error
+  remove_dir($work)
+  raise($error.code, $message)
+end
+remove_dir($work)

@@ -1,0 +1,99 @@
+-- Real pool/child recovery without Rust: a touched failure is a normal run.
+$e = require("evidence.mix")
+$mix = realpath("/proc/self/exe")
+$dir = dirname(realpath(script_path()))
+fn check($ok, $why)
+  if not $ok then raise("TEST", $why) end
+end
+$tmp = trim(run_argv_must(["mktemp", "-d", "/var/tmp/resume-test-XXXXXX"]))
+try
+  $repo = $tmp .. "/repo"
+  mkdir($repo .. "/tools/ci", {parents: true})
+  mkdir($repo .. "/bin")
+  mkdir($repo .. "/target")
+  for $name in ["cargo", "rustc"]
+    $source = read_file($dir .. "/quarantine_cargo_fixture.mix")
+    $begin = index_of($source, "  $r = run_argv(concat($runner")
+    $source = substr($source, 0, $begin) .. '  for $name in ["fixture", "kept", "unreached"]' .. "\n" ..
+      '    $r = run_argv(concat($runner, [$root .. "/target/" .. $name]), {env: {CARGO_PKG_NAME: "fixture"}})' .. "\n" ..
+      '    if not $r.ok then exit(1) end' .. "\n" ..
+      '    eprint("     Running " .. $name .. " (" .. $root .. "/target/" .. $name .. ")")' .. "\n" ..
+      '    if env("FIXTURE_PARTIAL") == "1" and $name == "kept" then exit(101) end' .. "\n  end\nend\n"
+    write_file($repo .. "/bin/" .. $name, "#!" .. $mix .. "\n" .. $source)
+    chmod($repo .. "/bin/" .. $name, 0o700)
+  end
+  write_file($repo .. "/tools/ci/quarantine.conf.mix", data_encode({entries: []}))
+  write_file($repo .. "/tools/ci/serial-tests.conf.mix", data_encode({serial_tests: []}))
+  $fixture = $repo .. "/target/fixture"
+  write_file($fixture, "#!" .. $mix .. "\n" .. 'append_file(env("FIXTURE_CALLS"), "run\n")' .. "\n" ..
+    '$mode = read_file(env("FIXTURE_MODE"))' .. "\n" ..
+    'if $mode == "fail" then exit(1) end' .. "\n" ..
+    'if $mode == "retry" and not exists(env("FIXTURE_MODE") .. ".retried") then write_file(env("FIXTURE_MODE") .. ".retried", "1"); exit(1) end' .. "\n" ..
+    'print("test result: ok. 1 passed; 0 failed; 0 ignored;")' .. "\n")
+  chmod($fixture, 0o700)
+  write_file($repo .. "/target/kept", "#!" .. $mix .. "\n" .. 'append_file(env("FIXTURE_CALLS"), "kept\n")' .. "\nprint(\"test result: ok. 1 passed; 0 failed; 0 ignored;\")\n")
+  chmod($repo .. "/target/kept", 0o700)
+  write_file($repo .. "/target/unreached", replace(read_file($repo .. "/target/kept"), "kept", "unreached"))
+  chmod($repo .. "/target/unreached", 0o700)
+  write_file($tmp .. "/mode", "fail")
+  write_file($tmp .. "/calls", "")
+  $manifest = $tmp .. "/first.json"
+  $pins = {candidate: "x", tree: "x", tools: "x", toolchain: "x", fixtures: "x", features: "x", environment: "x", worker: "x", recipe: [{name: "pool", argv: ["fixture-pool"]}]}
+  $m = $e.fresh($pins, ["pool"], {id: "one"})
+  $e.save($manifest, $m)
+  $environment = {PATH: $repo .. "/bin:" .. env("PATH"), CI_EVIDENCE_OUT: $manifest,
+    CI_EVIDENCE_STEP: "pool", CI_EVIDENCE_POOL: "1", CI_EVIDENCE_RUN: "one", CI_RECOVERY: "",
+    TEST_POOL_RETRY_REPORT: "", FIXTURE_PARTIAL: "1", FIXTURE_CALLS: $tmp .. "/calls", FIXTURE_MODE: $tmp .. "/mode"}
+  $argv = [$mix, $dir .. "/test_pool.mix", "--jobs", "1", "--quarantine-out", $tmp .. "/quarantine.jsonl", "--", "--lib"]
+  $r = run_argv($argv, {cwd: $repo, env: $environment, timeout: 2, stderr: "stdout"})
+  check(not $r.ok, "fixture failure passed: " .. $r.stdout)
+  $m = json_parse(read_file($manifest))
+  check(has_key($m.pools, "pool"), "pool missing: " .. $r.stdout)
+  check(len($m.pools.pool.entries) == 2 and $e.passed($m.pools.pool.entries, "fixture/kept"), "completed binaries missing: " .. $r.stdout)
+  $kept = filter($m.pools.pool.entries, fn($v) = $v.name == "fixture/kept")[0]
+  check(not $m.pools.pool.selection_complete, "partial record phase claimed complete inventory")
+  $m = $e.resume($m, $pins, ["pool"], {id: "two", recovery: true})
+  $manifest = $tmp .. "/second.json"
+  $e.save($manifest, $m)
+  $environment.CI_EVIDENCE_OUT = $manifest
+  $environment.CI_EVIDENCE_RUN = "two"
+  $environment.CI_RECOVERY = "1"
+  $environment.FIXTURE_PARTIAL = ""
+  write_file($tmp .. "/mode", "pass")
+  write_file($tmp .. "/selection.json", json_encode(["fixture/fixture"]))
+  $selected = concat(slice($argv, 0, 6), concat(["--binaries", $tmp .. "/selection.json"], slice($argv, 6)))
+  $r = run_argv($selected, {cwd: $repo, env: $environment, timeout: 2, stderr: "stdout"})
+  check($r.ok, "recovery failed: " .. $r.stdout)
+  $m = json_parse(read_file($manifest))
+  $recovered = filter($m.pools.pool.entries, fn($v) = $v.name == "fixture/fixture")[0]
+  check($recovered.run == "two" and $recovered.recovery, "recovery not visible")
+  check($recovered.previous.result == "failed", "original failure lost")
+  check($m.pools.pool.selection_complete and $e.passed($m.pools.pool.entries, "fixture/unreached"), "newly reached binary did not run")
+  check(deep_eq(filter($m.pools.pool.entries, fn($v) = $v.name == "fixture/kept")[0], $kept), "passed binary evidence changed")
+  $calls = sort(lines(trim(read_file($tmp .. "/calls"))))
+  check(deep_eq($calls, ["kept", "run", "run", "unreached"]), "wrong run count")
+  write_file($tmp .. "/selection.json", "[]")
+  $r = run_argv($selected, {cwd: $repo, env: $environment, timeout: 2, stderr: "stdout"})
+  check($r.ok and deep_eq(sort(lines(trim(read_file($tmp .. "/calls")))), $calls), "passed binary re-proved: " .. $r.stdout)
+  -- An allowed internal retry must commit its budget before publishing pass.
+  $manifest = $tmp .. "/retry.json"
+  $e.save($manifest, $e.fresh($pins, ["pool"], {id: "one"}))
+  write_file($tmp .. "/changed", "README.md\n")
+  write_file($tmp .. "/report", "")
+  write_file($tmp .. "/mode", "retry")
+  $environment.CI_EVIDENCE_OUT = $manifest
+  $environment.CI_EVIDENCE_RUN = "one"
+  $environment.CI_RECOVERY = ""
+  $environment.TEST_POOL_RETRY_REPORT = $tmp .. "/report"
+  $environment.TEST_POOL_CHANGED_PATHS_FILE = $tmp .. "/changed"
+  $environment.GITHUB_ACTIONS = "false"
+  $r = run_argv($argv, {cwd: $repo, env: $environment, timeout: 2, stderr: "stdout"})
+  check($r.ok and contains($r.stdout, "::warning::FLAKY:"), "allowed retry failed: " .. $r.stdout)
+  $m = json_parse(read_file($manifest))
+  $entry = filter($m.pools.pool.entries, fn($v) = $v.name == "fixture/fixture")[0]
+  check($entry.flaky and $entry.previous.result == "failed", "FLAKY history lost")
+  check($m.pins.retry_budget == $e.file_identity($tmp .. "/report"), "retry budget not pinned with pass")
+  print("pool recovery: PASS")
+finally
+  remove_dir($tmp)
+end

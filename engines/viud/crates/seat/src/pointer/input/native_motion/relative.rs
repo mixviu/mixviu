@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::pointer::input::native_motion::dispatch;
 use smithay::backend::input::{Event, InputBackend};
-use smithay::utils::{Logical, Point, SERIAL_COUNTER};
+use smithay::utils::{Logical, Point};
 use world::state::Loop;
 
 pub fn input_received_normalized<I: InputBackend>(
@@ -13,16 +13,19 @@ pub fn input_received_normalized<I: InputBackend>(
     delta: (Point<f64, Logical>, Point<f64, Logical>),
     was_constrain_locked: bool,
 ) {
-    let serial = SERIAL_COUNTER.next_serial();
+    let serial = world::comp::panels::input::serial();
     let pointer = _loop.state.seat.seat.get_pointer().unwrap();
 
     dispatch::dispatch(
         _loop,
         event.time_msec(),
-        serial,
+        Some(serial),
         pointer,
         position_normalized,
         Some(delta),
         was_constrain_locked,
     );
+    if !was_constrain_locked {
+        crate::pointer::input::hover::motion(_loop);
+    }
 }

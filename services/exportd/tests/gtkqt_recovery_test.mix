@@ -1,9 +1,10 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
 -- Recovery and destination-policy regressions, on a private broker and temp trees.
 $here = dirname(realpath($0))
 $pb = require("../../../tests/lib/private_bus.mix")
-$mix = env("MIX_TEST_MIX_EXE", mix_path("prefix") .. "/bin/mix")
+$mix = $test_bins.binary("mix")
 $tmp = "/var/tmp/gtkqt-recovery-" .. uuid()
 $bus = nil
 $pids = []
@@ -11,8 +12,8 @@ fn check($name, $ok)
   if not $ok then raise("TEST", $name) end
   print("PASS " .. $name)
 end
-fn call($name, $command)
-  send $name $command body="{}" timeout=10
+fn call($name, $command, $body = "{}")
+  send $name $command body=$body timeout=10
   return {rc: $rc, v: if type($result) == "string" then json_parse($result) else $result end}
 end
 fn eventually($f)
@@ -48,7 +49,7 @@ try
   $bus = $pb.start({dir: $tmp .. "/bus", name: "gtkqt-recovery"})
   push($pids, spawn([$mix, "--serve", $here .. "/fixtures/gtkqt_settingsd.mix", "--name", "settingsd"],
     {detach: true, env: $pb.client_env($bus), stdout: {file: $tmp .. "/settingsd.log"}, stderr: "stdout"}))
-  check("authority ready", eventually(fn() = call("settingsd", "settings.get").rc == 0))
+  check("authority ready", eventually(fn() = call("settingsd", "settings.get", {keys: []}).rc == 0))
 
   for $kind in ["root", "parent", "gtk-4.0", "qt6ct"]
     $dir = $tmp .. "/link-" .. $kind

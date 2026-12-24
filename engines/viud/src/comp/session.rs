@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -118,10 +118,15 @@ mod tests {
                         } else {
                             None
                         },
-                        vt_watcher_running: if cfg!(feature = "backend-native") {
-                            Some(crate::background::watcher_running())
-                        } else {
-                            None
+                        vt_watcher_running: {
+                            #[cfg(feature = "backend-native")]
+                            {
+                                Some(crate::background::watcher_running())
+                            }
+                            #[cfg(not(feature = "backend-native"))]
+                            {
+                                None
+                            }
                         },
                         ..SessionSnapshot::default()
                     }

@@ -1,0 +1,21 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- Regression for #359: app_mix runs this through the embedded Runtime.
+-- First native dispatch must occur with helper frames still live.
+$lines = []
+$done = false
+on proc.line push($lines, $event.args.line) end
+on proc.watch_exited $done = true end
+fn wait_for_exit()
+  $local = {sentinel: 42}
+  $deadline = monotonic() + 2
+  while not $done and monotonic() < $deadline sleep(0.01) end
+  if not $done or $local.sentinel != 42 then raise("TEST", "exit or caller frame lost") end
+end
+$watch = process_watch(["printf", "promotion-line\n"])
+wait_for_exit()
+if not deep_eq($lines, ["promotion-line"]) then raise("TEST", json_encode($lines)) end
+print("PASS embedded process_watch helper sleep")
+
+-- Embedded hosts own the process lifetime; only the standalone test exits.
+if env("MIX_TEST_VIU_APP_SCRIPT", "") == "" then exit(0) end

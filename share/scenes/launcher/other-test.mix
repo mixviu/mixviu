@@ -1,0 +1,66 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$p = require("../lib/data.mix")
+fn check($ok, $name)
+  if not $ok then raise("TEST", $name) end
+  print("PASS " .. $name)
+end
+$rows = [{app:"firefox",title:"Firefox",category:"other",desktop_ids:["firefox.desktop"],system:false,status:"unchecked"},
+  {app:"thunderbird",title:"Thunderbird",category:"other",desktop_ids:["org.mozilla.Thunderbird.desktop"],system:true,installed:"system",status:"installed · system"}]
+$apps = [{id:"org.mozilla.Thunderbird",name:"Thunderbird",exec:"/opt/thunderbird/thunderbird"}]
+$entries = $p.application_entries($apps,$rows,"/opt/mix")
+check(len($entries)==2,"Other has no duplicate system row")
+check(all($entries,fn($e)=$p.application_matches($e,"other","")),"catalogue rows are under Other")
+$ff = filter($entries,fn($e)=$e.app=="firefox")[0]
+check(not $ff.installed and $ff.badge=="download","catalogue row installs in place")
+$tb = filter($entries,fn($e)=$e.app=="thunderbird")[0]
+check($tb.installed and $tb.system and $tb.badge=="" and $tb.launch_id=="org.mozilla.Thunderbird","system row launches without a badge")
+$probe = require("tests/probe.mix")
+$root = dirname(dirname(dirname(dirname(realpath(script_path())))))
+$probe.run_case($root, '
+$registry = filter($registry,fn($a)=$a.name!="Firefox")
+$catalogue = [{app:"firefox",title:"Firefox",category:"other",desktop_ids:["firefox.desktop"]}, {app:"thunderbird",title:"Thunderbird",category:"other",desktop_ids:["org.mozilla.Thunderbird.desktop"],system:true,installed:"system"}]
+$state.entries = collect().value.entries
+set_tab("other")
+for $v in ["A","B","C"]
+  ui_launcher_style({args:{variant:$v}})
+  $ff = filter(model().rows,fn($r)=$r.id=="other:firefox")[0]
+  $tb = filter(model().rows,fn($r)=$r.id=="other:thunderbird")[0]
+  check($ff.cells[3]=="download" and $tb.cells[3]=="","Other badges in " .. $v)
+end
+$calls.rows=[]
+ui_row_action({args:{item:{id:"other:firefox"}}})
+check(any($calls.rows,fn($c)=$c.command=="releases.install" and $c.args.app=="firefox"),"Other click installs in place")
+check(any($calls.rows,fn($c)=$c.command=="apps.launch" and $c.args.id=="firefox"),"Other install opens Firefox")
+check($calls.rows[len($calls.rows)-1].command=="scenes.close","Other install and launch closes the panel last")
+$calls.rows=[]
+ui_launcher_launch({args:{id:"firefox"}})
+check($calls.rows[0].command=="releases.install" and any($calls.rows,fn($c)=$c.command=="apps.launch"),"missing pin installs then launches")
+check($calls.rows[len($calls.rows)-1].command=="scenes.close","launcher.launch closes the panel after an install")
+$calls.rows=[]
+$calls.launch_fail=true
+ui_launcher_launch({args:{id:"firefox"}})
+check(not $calls.last.ok and not any($calls.rows,fn($c)=$c.command=="scenes.close"),"an app that cannot start leaves the panel open")
+check(contains(model().status,"could not start: fixture launch failure"),"the open panel says why the app did not start")
+$calls.launch_fail=false
+$calls.rows=[]
+$calls.reload_fail=true
+ui_launcher_launch({args:{id:"firefox"}})
+check(not $calls.last.ok and not any($calls.rows,fn($c)=$c.command=="apps.launch" or $c.command=="scenes.close"),"an app list that cannot reload launches nothing and leaves the panel open")
+check(contains(model().status,"could not start: fixture reload failure"),"the open panel says why the new app was not started")
+$calls.reload_fail=false
+$calls.rows=[]
+$calls.release_rc=1
+ui_launcher_launch({args:{id:"firefox"}})
+check(not any($calls.rows,fn($c)=$c.command=="apps.launch" or $c.command=="scenes.close"),"failed install never launches or closes the panel")
+$calls.release_rc=0
+$calls.rows=[]
+ui_details({args:{item:{id:"other:thunderbird"}}})
+$tb = filter(model().rows,fn($r)=$r.id=="other:thunderbird")[0]
+check($tb.open and not $tb.remove,"selected system app offers Open only")
+check($tb.tip != nil,"catalogue Other rows retain their selection tooltip")
+ui_remove({args:{item:{id:"other:thunderbird"}}})
+check(not $calls.last.ok and len($calls.rows)==0,"system app cannot be removed")
+ui_primary({args:{item:{id:"other:thunderbird"}}})
+check(any($calls.rows,fn($c)=$c.command=="apps.launch" and $c.args.id=="foreign-t"),"system Other Open icon launches")
+print("PASS Other cards, A/B/C badges, in-place install and system launch")
+')

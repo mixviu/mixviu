@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Broker discovery delegates to libs/bus and its shared node-config loader.
 //! The resident captures environment inputs on the main thread, then resolves
 //! URL, socket candidates and account together on its worker.

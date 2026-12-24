@@ -1,0 +1,78 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+fn scrub($text)
+  $key = env("PROVIDER_API_KEY")
+  return if $key == "" then $text else replace($text, $key, "[redacted]") end
+end
+fn hook($name, $record)
+  if env($name) == "" then return true end
+  $wire = json_encode($record)
+  if scrub($wire) != $wire then return false end
+  try
+    $argv = json_parse(env($name))
+    if scrub(json_encode($argv)) != json_encode($argv) then return false end
+    $r = run_argv($argv, {stdin: $wire, timeout: 5, max_output: 1024})
+    return $r.ok
+  catch $message
+    return false
+  end
+end
+fn retry_delay($value, $fallback)
+  if type($value) != "string" then return $fallback end
+  try return min(2, max(0, to_number($value))) catch $message end
+  try
+    $p = split($value, " ")
+    $months = {Jan: "01", Feb: "02", Mar: "03", Apr: "04", May: "05", Jun: "06", Jul: "07", Aug: "08", Sep: "09", Oct: "10", Nov: "11", Dec: "12"}
+    $stamp = date_parse($p[3] .. "-" .. $months[$p[2]] .. "-" .. $p[1] .. "T" .. $p[4] .. "Z")
+    return min(2, max(0, $stamp - time()))
+  catch $message
+    return $fallback
+  end
+end
+fn call_model($q)
+  $usage = {provider: $q.provider, model: $q.model, input_tokens: 0, output_tokens: 0, duration_ms: 0, status: "budget"}
+  if not hook("PROVIDER_BUDGET_HOOK", {provider: $q.provider, model: $q.model}) then return {usage: $usage, stop: "budget"} end
+  $api = require("provider_" .. $q.provider .. ".mix")
+  $req = $api.request($q.model, $q.history, $q.tools, $q.effort, $q.cap)
+  $headers = {"Content-Type": "application/json"}
+  $key = env("PROVIDER_API_KEY")
+  if $key != "" then
+    if $q.provider == "anthropic" then $headers["x-api-key"] = $key
+    elif $q.provider == "gemini" then $headers["x-goog-api-key"] = $key
+    else $headers.Authorization = "Bearer " .. $key end
+  end
+  if $q.provider == "anthropic" then $headers["anthropic-version"] = "2023-06-01" end
+  $started = monotonic()
+  $r = nil
+  for $attempt = 0 to 2
+    $r = http_post(env("PROVIDER_BASE_URL") .. $req.path, json_encode($req.body), $headers,
+      {timeout: $q.timeout, idle_timeout: $q.timeout, max_redirects: 0})
+    -- Never replay an ambiguous transport failure, or any received 5xx body.
+    $quota = contains(lower($r.body ?? ""), "quota") or contains(lower($r.body ?? ""), "insufficient")
+    $retry = ($r.status == 429 and not $quota) or ($r.status >= 500 and $r.status <= 599 and ($r.body ?? "") == "") or ($r.status == 0 and $r["os_errno"] == 111)
+    if not $retry or $attempt == 2 then break end
+    $delay = 0.1 * ($attempt + 1)
+    try $delay = retry_delay($r.headers["retry-after"][0], $delay) catch $msg end
+    sleep($delay)
+  end
+  $usage.duration_ms = (monotonic() - $started) * 1000
+  $stop = nil
+  $answer = nil
+  if $r.status == 429 then
+    $stop = if contains(lower($r.body ?? ""), "quota") or contains(lower($r.body ?? ""), "insufficient") then "quota" else "rate_limited" end
+  elif $r.status == 0 then $stop = $r.error_code ?? "transport_failure"
+  elif $r.status < 200 or $r.status >= 300 then $stop = "http_" .. to_string($r.status)
+  elif bytes_len(string_to_bytes($r.body ?? "")) > 4194304 then $stop = "response_limit"
+  else
+    try
+      $answer = $api.response(json_parse($r.body))
+      if len($answer.calls) > 32 then $stop = "tool_call_limit" end
+      $usage.input_tokens = $answer.input_tokens
+      $usage.output_tokens = $answer.output_tokens
+      $usage.cached_tokens = $answer.cached_tokens
+    catch $message
+      $stop = "invalid_response"
+    end
+  end
+  $usage.status = $stop ?? "ok"
+  return {usage: $usage, answer: $answer, stop: $stop}
+end

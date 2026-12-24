@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Sliders (chrome specification §3.18).
 //!
-//! A slider is an 18 pt row, the full width it is given (at least 60). Its
-//! track is inset 7 pt each side: 3 pt high in `field_border` at radius 2
+//! A slider is a 24 pt row, the full width it is given (at least 60). Its
+//! track is inset 6 pt each side: 3 pt high in `field_border` at radius 2
 //! with the part left of the knob in `text_dim` (Classic: `accent`), or
 //! 5 pt high for a gradient track. The knob is a 6 pt `#ECECEC` disc with
-//! a 1 pt `#282828` ring in Pro, a 7 pt white disc in Studio, and a 10 x 16
+//! a 1 pt `#282828` ring in Pro, a 6 pt white disc in Studio, and a 10 x 16
 //! raised `card` block in Classic; round knobs cast a black shadow (90/255,
 //! half a point larger, 1 pt down). Hovered or dragged, a 2 pt `accent_soft`
 //! halo of radius 9.5 rings the knob.
@@ -43,6 +43,9 @@ pub struct Slider<'a> {
     reset: Option<f64>,
     wheel_step: Option<f64>,
     step: Option<f64>,
+    snap: bool,
+    width: Option<f32>,
+    vertical_arrows: bool,
     unmodified_arrows: bool,
     label: String,
 }
@@ -56,6 +59,9 @@ impl<'a> Slider<'a> {
             reset: None,
             wheel_step: None,
             step: None,
+            snap: false,
+            width: None,
+            vertical_arrows: false,
             unmodified_arrows: false,
             label: String::new(),
         }
@@ -65,6 +71,25 @@ impl<'a> Slider<'a> {
     /// (default a hundredth of the range).
     pub fn step(mut self, step: f64) -> Self {
         self.step = Some(step);
+        self
+    }
+
+    /// Snap pointer and accessibility values to steps from the lower bound.
+    pub fn snap(mut self, step: f64) -> Self {
+        self.step = Some(step);
+        self.snap = step.is_finite() && step > 0.0;
+        self
+    }
+
+    /// Set the allocated width instead of filling the available space.
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    /// Also accept Up and Down in a horizontal form row.
+    pub fn vertical_arrows(mut self) -> Self {
+        self.vertical_arrows = true;
         self
     }
 
@@ -86,7 +111,8 @@ impl<'a> Slider<'a> {
         self
     }
 
-    /// Each wheel notch moves the value by `step` (x10 with Shift).
+    /// While focused, each wheel notch moves the value by `step` (x10 with
+    /// Shift), unless the gesture began in the surrounding scroll area.
     pub fn wheel(mut self, step: f64) -> Self {
         self.wheel_step = Some(step);
         self
@@ -158,6 +184,61 @@ pub struct Gesture {
     last_click: Option<(f64, Pos2)>,
 }
 
+const WHEEL_GESTURE_GAP: f64 = 0.3;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum WheelOwner {
+    #[default]
+    ScrollArea,
+    AwaitingDirection,
+    Slider,
+}
+
+/// Each slider observes wheel events even outside its bounds. A gesture
+/// beginning in the surrounding scroll area cannot be taken over on hover.
+#[derive(Clone, Copy, Default)]
+struct WheelLatch {
+    last: Option<f64>,
+    owner: WheelOwner,
+    active: bool,
+}
+
+impl WheelLatch {
+    fn feed(&mut self, time: f64, phase: egui::TouchPhase, delta: Vec2, eligible: bool) -> bool {
+        let directional_owner = if delta.y != 0.0 {
+            WheelOwner::Slider
+        } else {
+            WheelOwner::ScrollArea
+        };
+        if phase == egui::TouchPhase::Start
+            || (!self.active && self.last.is_none_or(|last| time - last > WHEEL_GESTURE_GAP))
+        {
+            self.owner = if !eligible {
+                WheelOwner::ScrollArea
+            } else if phase == egui::TouchPhase::Start && delta == Vec2::ZERO {
+                // A trackpad can begin with a phase marker before reporting motion.
+                WheelOwner::AwaitingDirection
+            } else {
+                directional_owner
+            };
+        } else if self.owner == WheelOwner::AwaitingDirection && delta != Vec2::ZERO {
+            self.owner = directional_owner;
+        }
+        match phase {
+            egui::TouchPhase::Start => self.active = true,
+            egui::TouchPhase::End | egui::TouchPhase::Cancel => {
+                self.active = false;
+                if self.owner == WheelOwner::AwaitingDirection {
+                    self.owner = WheelOwner::ScrollArea;
+                }
+            }
+            egui::TouchPhase::Move => {}
+        }
+        self.last = Some(time);
+        self.owner == WheelOwner::Slider
+    }
+}
+
 impl Gesture {
     /// Feed `input`, arriving at `time`; push what it does to `out`.
     pub fn feed(&mut self, time: f64, input: Input, out: &mut Vec<Effect>) {
@@ -226,11 +307,14 @@ impl Widget for Slider<'_> {
             reset,
             wheel_step,
             step,
+            snap,
+            width,
+            vertical_arrows,
             unmodified_arrows,
             label,
         } = self;
-        let width = ui
-            .available_width()
+        let width = width
+            .unwrap_or_else(|| ui.available_width())
             .max(crate::chrome::Chrome::of(ui.ctx()).style.slider_min_width as f32);
         let (rect, mut response) = ui.allocate_exact_size(
             vec2(
@@ -252,12 +336,20 @@ impl Widget for Slider<'_> {
                     .style
                     .slider_key_step_share
         });
+        let value_on_step = |v: f64| {
+            if snap && v > *range.start() && v < *range.end() {
+                clamp(*range.start() + ((v - range.start()) / step).round() * step)
+            } else {
+                v
+            }
+        };
         let id = response.id;
         let enabled = ui.is_enabled();
         let focused = enabled && response.has_focus();
         if focused {
             let lock = EventFilter {
                 horizontal_arrows: true,
+                vertical_arrows,
                 ..EventFilter::default()
             };
             ui.memory_mut(|m| m.set_focus_lock_filter(id, lock));
@@ -289,6 +381,11 @@ impl Widget for Slider<'_> {
         let over_us = |pos: Pos2| {
             owned && visible.contains(pos) && ctx.layer_id_at(pos).is_none_or(|l| l == layer)
         };
+        let wheel_id = id.with("wheel-latch");
+        let mut latch: WheelLatch = ui.data(|d| d.get_temp(wheel_id)).unwrap_or_default();
+        if !enabled || wheel.is_none() {
+            latch = WheelLatch::default();
+        }
         let mut stepped_wheel = false;
         let (time, events, shift) = ui.input(|i| (i.time, i.events.clone(), i.modifiers.shift));
         let mut effects = Vec::new();
@@ -304,7 +401,7 @@ impl Widget for Slider<'_> {
                         effects,
                         &Chrome::of(ui.ctx()).style,
                     );
-                    *value = clamp(*value + amount);
+                    *value = value_on_step(clamp(*value + amount));
                 };
             match event {
                 Event::PointerMoved(to) => gesture.feed_with_tokens(
@@ -339,7 +436,21 @@ impl Widget for Slider<'_> {
                         &Chrome::of(ui.ctx()).style,
                     );
                 }
-                Event::MouseWheel { delta, .. } if hovered && delta.y != 0.0 => {
+                Event::MouseWheel { delta, phase, .. } => {
+                    // Even an unused wheel turn separates two clicks. Keep
+                    // that reset-gesture rule without taking the scroll.
+                    if hovered && delta.y != 0.0 {
+                        gesture.feed_with_tokens(
+                            time,
+                            Input::Interrupt,
+                            &mut effects,
+                            &Chrome::of(ui.ctx()).style,
+                        );
+                    }
+                    let eligible = hovered && focused && wheel.is_some();
+                    if !latch.feed(time, *phase, *delta, eligible) || !focused || delta.y == 0.0 {
+                        continue;
+                    }
                     let notch = f64::from(delta.y.signum()) * if shift { 10.0 } else { 1.0 };
                     stepped_wheel |= wheel.is_some();
                     adjust(
@@ -350,17 +461,24 @@ impl Widget for Slider<'_> {
                     );
                 }
                 Event::Key {
-                    key: key @ (Key::ArrowLeft | Key::ArrowRight),
+                    key: key @ (Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown),
                     pressed: true,
                     modifiers,
                     ..
-                } if focused && (!unmodified_arrows || modifiers.is_none()) => {
+                } if focused
+                    && (vertical_arrows || matches!(key, Key::ArrowLeft | Key::ArrowRight))
+                    && (!unmodified_arrows || modifiers.is_none()) =>
+                {
                     let size = if modifiers.shift {
                         crate::chrome::Chrome::of(ui.ctx()).style.slider_big_step
                     } else {
                         1.0
                     };
-                    let sign = if *key == Key::ArrowRight { 1.0 } else { -1.0 };
+                    let sign = if matches!(key, Key::ArrowRight | Key::ArrowUp) {
+                        1.0
+                    } else {
+                        -1.0
+                    };
                     adjust(sign * size * step, &mut effects, &mut gesture, value);
                 }
                 Event::AccessKitActionRequest(request)
@@ -379,7 +497,7 @@ impl Widget for Slider<'_> {
                                     &mut effects,
                                     &Chrome::of(ui.ctx()).style,
                                 );
-                                *value = clamp(target);
+                                *value = value_on_step(clamp(target));
                             }
                         }
                         _ => {}
@@ -390,21 +508,36 @@ impl Widget for Slider<'_> {
             // This event's effects, now, before the next event's.
             for effect in effects.drain(..) {
                 match effect {
-                    Effect::Follow(x) => *value = value_at(span, x, &range),
+                    Effect::Follow(x) => *value = value_on_step(value_at(span, x, &range)),
                     Effect::Reset => {
                         if let Some(reset) = reset {
-                            *value = clamp(reset);
+                            *value = value_on_step(clamp(reset));
                         }
                     }
                 }
             }
         }
         ui.data_mut(|d| d.insert_temp(id, gesture));
-        if stepped_wheel {
+        ui.data_mut(|d| d.insert_temp(wheel_id, latch));
+        // Keep the vertical tail of egui's smoothed scroll with its owner.
+        if stepped_wheel
+            || (latch.owner == WheelOwner::Slider
+                && focused
+                && latch
+                    .last
+                    .is_some_and(|last| time - last <= WHEEL_GESTURE_GAP))
+        {
             // The slider took the wheel: the area around it does not scroll.
             ui.input_mut(|i| {
-                i.events.retain(|e| !matches!(e, Event::MouseWheel { .. }));
-                i.smooth_scroll_delta = Vec2::ZERO;
+                for event in &mut i.events {
+                    if let Event::MouseWheel { delta, .. } = event {
+                        delta.y = 0.0;
+                    }
+                }
+                i.events.retain(
+                    |e| !matches!(e, Event::MouseWheel { delta, .. } if *delta == egui::Vec2::ZERO),
+                );
+                i.smooth_scroll_delta.y = 0.0;
             });
         }
         if *value != before {
@@ -486,6 +619,14 @@ impl Widget for Slider<'_> {
                 }
             }
             let centre = pos2(knob_x, cy);
+            if focused {
+                crate::chrome::control_focus_ring(
+                    ui,
+                    rect,
+                    chrome.style.field_radius as f32,
+                    &chrome,
+                );
+            }
             if chrome.style.knob == Knob::Block {
                 let knob = Rect::from_center_size(
                     centre,
@@ -625,6 +766,182 @@ pub fn height_of(ctx: &egui::Context) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_in_a_prefs_style_scrolling_list_requires_focus_and_keeps_its_owner() {
+        use egui::MouseWheelSource::{Trackpad, Wheel};
+        use egui::TouchPhase::{Move, Start};
+
+        let ctx = egui::Context::default();
+        let mut value = 50.0;
+        let mut rect = Rect::NOTHING;
+        let mut frame = |time: f64, pointer: Pos2, wheel, focus, enabled| {
+            let mut offset = 0.0;
+            let mut horizontal_passed = false;
+            let mut events = vec![Event::PointerMoved(pointer)];
+            if let Some((source, phase, delta)) = wheel {
+                events.push(Event::MouseWheel {
+                    source,
+                    phase,
+                    unit: egui::MouseWheelUnit::Point,
+                    delta,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let shown = egui::ScrollArea::vertical().show(ui, |ui| {
+                        ui.label("Preferences");
+                        let response =
+                            ui.add_enabled(enabled, Slider::new(&mut value, 0.0..=100.0).wheel(1.0));
+                        rect = response.rect;
+                        if focus {
+                            response.request_focus();
+                        }
+                        horizontal_passed = ui.input(|input| {
+                            input.smooth_scroll_delta.x < 0.0
+                                && input.events.iter().any(|event| {
+                                    matches!(event, Event::MouseWheel { delta, .. } if *delta == vec2(-12.0, 0.0))
+                                })
+                        });
+                        ui.add_space(800.0);
+                    });
+                    offset = shown.state.clamped_offset().y;
+                },
+            )
+            .drop_without_applying_deltas();
+            (value, rect, offset, horizontal_passed)
+        };
+        let vertical = vec2(0.0, -12.0);
+        let horizontal = vec2(-12.0, 0.0);
+        let trackpad = |phase, delta| Some((Trackpad, phase, delta));
+        let mouse_wheel = Some((Wheel, Move, vertical));
+        let (_, slider, _, _) = frame(0.0, Pos2::ZERO, None, false, true);
+        frame(0.01, slider.center(), None, false, true);
+        let (value, _, offset, _) = frame(0.02, slider.center(), mouse_wheel, false, true);
+        assert_eq!(value, 50.0);
+        assert!(offset > 0.0, "unfocused slider lets the list scroll");
+        let (_, slider, _, _) = frame(1.0, slider.center(), None, true, true);
+        let (_, _, before_wheel, _) = frame(1.01, slider.center(), None, true, true);
+        let (value, _, wheel_offset, _) = frame(1.02, slider.center(), mouse_wheel, true, true);
+        assert_eq!(
+            value, 49.0,
+            "a focused slider takes a phaseless mouse wheel"
+        );
+        assert_eq!(wheel_offset, before_wheel);
+
+        let (value, _, offset_before, _) = frame(
+            1.03,
+            slider.center(),
+            trackpad(Start, Vec2::ZERO),
+            true,
+            true,
+        );
+        assert_eq!(value, 49.0, "a phase marker does not adjust the slider");
+        let (value, _, trackpad_offset, _) =
+            frame(1.04, slider.center(), trackpad(Move, vertical), true, true);
+        assert_eq!(
+            value, 48.0,
+            "the first vertical motion latches the trackpad"
+        );
+        assert_eq!(trackpad_offset, offset_before);
+        let (value, _, _, horizontal_passed) = frame(
+            1.05,
+            slider.center(),
+            trackpad(Move, horizontal),
+            true,
+            true,
+        );
+        assert_eq!(value, 48.0);
+        assert!(
+            horizontal_passed,
+            "a slider-owned gesture passes horizontal input through"
+        );
+        let (value, _, offset_after, _) = frame(
+            1.06,
+            pos2(200.0, 150.0),
+            trackpad(Move, vertical),
+            true,
+            true,
+        );
+        assert_eq!(
+            value, 47.0,
+            "the wheel stays with the slider outside its bounds"
+        );
+        assert_eq!(offset_before, offset_after);
+
+        frame(
+            1.07,
+            slider.center(),
+            trackpad(Start, Vec2::ZERO),
+            false,
+            false,
+        );
+        let (value, _, disabled_offset, _) = frame(
+            1.08,
+            slider.center(),
+            trackpad(Move, vertical),
+            false,
+            false,
+        );
+        assert_eq!(value, 47.0, "a disabled slider leaves the value alone");
+        assert!(
+            disabled_offset > offset_after,
+            "a disabled slider lets the list scroll"
+        );
+
+        let (_, slider, _, _) = frame(2.0, slider.center(), None, true, true);
+        frame(2.01, slider.center(), None, true, true);
+        frame(
+            2.02,
+            slider.center(),
+            trackpad(Start, Vec2::ZERO),
+            true,
+            true,
+        );
+        let (value, _, before_vertical, _) = frame(
+            2.03,
+            slider.center(),
+            trackpad(Move, horizontal),
+            true,
+            true,
+        );
+        let (value_after_vertical, _, after_vertical, _) =
+            frame(2.04, slider.center(), trackpad(Move, vertical), true, true);
+        assert_eq!(
+            value_after_vertical, value,
+            "a trackpad gesture that first moves horizontally cannot latch"
+        );
+        assert!(
+            after_vertical > before_vertical,
+            "vertical input stays with the list"
+        );
+
+        let mut latch = WheelLatch::default();
+        assert!(!latch.feed(1.0, Move, vertical, false));
+        assert!(
+            !latch.feed(1.1, Move, vertical, true),
+            "focus acquired mid-scroll cannot steal it"
+        );
+        assert!(latch.feed(1.5, Start, vertical, true));
+        assert!(
+            latch.feed(2.6, Move, vertical, false),
+            "device phases survive a pause"
+        );
+        assert!(latch.feed(2.7, egui::TouchPhase::End, Vec2::ZERO, false));
+        assert!(!latch.feed(3.1, Move, vertical, false));
+        assert!(!latch.feed(3.2, Start, horizontal, true));
+        assert!(!latch.feed(3.3, Move, vertical, true));
+        assert!(!latch.feed(4.0, Start, Vec2::ZERO, true));
+        assert!(!latch.feed(4.1, egui::TouchPhase::End, Vec2::ZERO, true));
+        assert!(!latch.feed(4.2, Move, vertical, true));
+    }
 
     #[test]
     fn the_pointer_maps_onto_the_range_and_back() {

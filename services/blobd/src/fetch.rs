@@ -720,19 +720,22 @@ impl Fetcher {
     /// Spawn the dispatcher (once, inside the runtime): one task per
     /// admitted fetch, each holding a concurrency slot for its whole
     /// download.
-    pub async fn spawn_dispatcher(&self) {
-        let Some(mut jobs_rx) = self.0.jobs_rx.lock().await.take() else {
-            return;
-        };
+    pub async fn spawn_dispatcher(&self) -> Option<tokio::task::JoinHandle<()>> {
+        let mut jobs_rx = self.0.jobs_rx.lock().await.take()?;
         let inner = Arc::clone(&self.0);
-        tokio::spawn(async move {
-            while let Some(hash) = jobs_rx.recv().await {
-                let inner = Arc::clone(&inner);
-                tokio::spawn(async move {
-                    inner.run_fetch(hash).await;
-                });
+        Some(tokio::spawn(async move {
+            let mut tasks = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    hash = jobs_rx.recv() => {
+                        let Some(hash) = hash else { break };
+                        let inner = Arc::clone(&inner);
+                        tasks.spawn(async move { inner.run_fetch(hash).await; });
+                    }
+                    _ = tasks.join_next(), if !tasks.is_empty() => {}
+                }
             }
-        });
+        }))
     }
 
     /// The current broker connection for the production resolver, peer
@@ -1018,7 +1021,8 @@ impl Inner {
 
         let (tx, rx) = mpsc::channel::<Frame>(PUMP_FRAMES);
         let deadline = tokio::time::Instant::now() + self.config.deadline;
-        let pump = tokio::spawn(pump_response(response, tx, cap, deadline));
+        let mut pump =
+            crate::shutdown::AbortTask(tokio::spawn(pump_response(response, tx, cap, deadline)));
         let reader_store = Arc::clone(&self.store);
         let expected = *hash;
         // The reservation rides inside the write task (its release
@@ -1033,7 +1037,7 @@ impl Inner {
             (landed, reservation)
         })
         .await;
-        let _ = pump.await;
+        let _ = (&mut pump.0).await;
 
         match landed {
             // put_reader_expect compared before committing, so a

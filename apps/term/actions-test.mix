@@ -10,7 +10,7 @@ fn native($op,$handle,$args)
 end
 $n=fn($op,$handle,$args)=native($op,$handle,$args)
 $s={layout:$m.open_tab($m.initial(),{handle:"vt-1",pid:11},nil),closed:false,look:{values:{},appearance:{mode:"dark"}},choice:{},bindings:{},effective:{},zoom:0,replies:[]}
-check(len($a.registry($s))==61,"complete pinned registry")
+check(len($a.registry($s))==47,"complete pinned registry")
 check(not any($a.terminal_shortcuts($s),fn($key)=$key.key=="Tab" and not $key.ctrl and not $key.alt),"single-pane Tab stays with the shell")
 check(any($a.terminal_shortcuts($s),fn($key)=$key.command=="tab.new" and $key.ctrl and $key.shift and $key.key=="T"),"terminal widget receives default command chords")
 check(deep_eq(map($a.menus($s),fn($v)=$v.label),["File","Edit","View","Pane","Tabs","Help"]),"gold menu order")
@@ -92,7 +92,7 @@ check($controls.dialog($out.state,{open:"about"}).body.error_code=="DIALOG_OPEN"
 $out=$controls.dialog($out.state,{answer:"done"});check($out.state.dialog==nil,"dialog answer closes")
 check($controls.dialog($out.state,{answer:"done"}).body.error_code=="NO_DIALOG","closed dialog refuses late answer")
 $about=$s;$about.build_line="viu 0.1.2 (example-sha, built example-time)";$about.settings_connected=true
-check($controls.about_text($about,"fallback")=="Terminal\nviu 0.1.2 (example-sha, built example-time)\nThe MixOS terminal.\nMIT OR Apache-2.0\nSettings source: settingsd connected","About preserves own build provenance and gold line order")
+check($controls.about_text($about,"fallback")=="Terminal\nviu 0.1.2 (example-sha, built example-time)\nThe MixViu terminal.\nMIT OR Apache-2.0\nSettings source: settingsd connected","About preserves own build provenance and gold line order")
 $about.settings_connected=false
 check(ends_with($controls.about_text($about,"fallback"),"settingsd not connected"),"About follows settings source loss")
 print("term actions: catalogue, menus, targets, directional focus, theme and zoom checked")

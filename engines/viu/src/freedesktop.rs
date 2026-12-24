@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! freedesktop icon-theme lookup (the Icon Theme and Desktop Entry
 //! specifications), std only.
 //!
@@ -33,7 +33,9 @@ pub const DEFAULT_THEME: &str = "Adwaita";
 /// Icon names tried when nothing else resolves, in order.
 pub const PLACEHOLDER_ICONS: [&str; 2] = ["application-x-executable", "application-default-icon"];
 
-const IMAGE_EXTENSIONS: [&str; 8] = ["svg", "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico"];
+const IMAGE_EXTENSIONS: [&str; 9] = [
+    "svg", "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif",
+];
 
 /// Whether the path has an `.svg` extension (any case).
 pub fn is_svg(path: &Path) -> bool {
@@ -166,6 +168,12 @@ impl Lookup {
     /// `/` to `-` in their ID). An entry without `Icon=` but with an
     /// `AudioVideo` category gives `applications-multimedia`.
     pub fn application_icon(&self, id: &str) -> Option<String> {
+        config::app_id::candidates(id)
+            .iter()
+            .find_map(|id| self.application_icon_exact(id))
+    }
+
+    fn application_icon_exact(&self, id: &str) -> Option<String> {
         if id.is_empty() || id.contains(['/', '\\']) || id == "." || id == ".." {
             return None;
         }
@@ -203,6 +211,18 @@ impl Lookup {
     /// (optionally `file://`) is returned as is; a name with a path
     /// separator never leaves the icon directories.
     pub fn find(&self, name: &str, size: u32) -> Option<PathBuf> {
+        let candidates = config::app_id::candidates(normalise(name));
+        candidates
+            .iter()
+            .find_map(|name| self.find_exact(name, size))
+            .or_else(|| {
+                candidates
+                    .iter()
+                    .find_map(|name| self.find_alternate(name, size))
+            })
+    }
+
+    fn find_exact(&self, name: &str, size: u32) -> Option<PathBuf> {
         let name = normalise(name);
         let path = Path::new(name);
         if path.is_absolute() && is_image_file(path) {
@@ -219,6 +239,13 @@ impl Lookup {
                 return Some(path);
             }
         }
+        None
+    }
+
+    fn find_alternate(&self, name: &str, size: u32) -> Option<PathBuf> {
+        if name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
+            return None;
+        }
         // Some themes install shell glyphs only as `*-symbolic`; others only
         // plain. Try the other spelling once, never bouncing back.
         let stem = name
@@ -226,10 +253,10 @@ impl Lookup {
             .or_else(|| name.strip_suffix(".png"))
             .unwrap_or(name);
         if let Some(plain) = stem.strip_suffix("-symbolic") {
-            if let Some(path) = self.themed(plain, size) {
+            if let Some(path) = self.find_exact(plain, size) {
                 return Some(path);
             }
-        } else if let Some(path) = self.find(&format!("{stem}-symbolic"), size) {
+        } else if let Some(path) = self.find_exact(&format!("{stem}-symbolic"), size) {
             return Some(path);
         }
         // Equivalent shell glyph names across the common themes.
@@ -436,14 +463,14 @@ fn icon_in(dir: &Path, name: &str) -> Option<PathBuf> {
     let stem = Path::new(name)
         .extension()
         .filter(|ext| {
-            ["svg", "png"]
+            ["svg", "png", "avif"]
                 .iter()
                 .any(|kind| ext.eq_ignore_ascii_case(kind))
         })
         .and_then(|_| Path::new(name).file_stem())
         .and_then(|stem| stem.to_str())
         .unwrap_or(name);
-    ["png", "svg"]
+    ["png", "svg", "avif"]
         .into_iter()
         .map(|ext| dir.join(format!("{stem}.{ext}")))
         .find(|path| is_image_file(path))
@@ -694,11 +721,11 @@ mod tests {
         let scratch = Scratch::new();
         let outside = Scratch::new();
         for i in 0..5000 {
-            std::fs::create_dir_all(outside.0.join(format!("large/{i}/nested"))).unwrap();
+            std::fs::create_dir_all(outside.path().join(format!("large/{i}/nested"))).unwrap();
         }
         scratch.write("icons/Fixture/32x32/apps/icon.svg", "svg");
-        let link = scratch.0.join("icons/external");
-        std::os::unix::fs::symlink(&outside.0, &link).unwrap();
+        let link = scratch.path().join("icons/external");
+        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
         let resolver = Resolver::new(scratch.lookup("Fixture"));
         let inventory = resolver.stamps.lock().unwrap();
         assert!(!inventory.complete, "external trees use timed freshness");
@@ -718,7 +745,7 @@ mod tests {
     fn inventory_limit_retains_caches_until_the_one_second_refresh() {
         let scratch = Scratch::new();
         for i in 0..INVENTORY_LIMIT + 1 {
-            std::fs::create_dir_all(scratch.0.join(format!("icons/{i}"))).unwrap();
+            std::fs::create_dir_all(scratch.path().join(format!("icons/{i}"))).unwrap();
         }
         let resolver = Resolver::new(scratch.lookup("Fixture"));
         let inventory = resolver.stamps.lock().unwrap();
@@ -751,7 +778,7 @@ mod tests {
         for i in 0..1000 {
             scratch.write(&format!("icons/Fixture/32x32/apps/unused-{i}.svg"), "svg");
         }
-        let root = scratch.0.join("icons");
+        let root = scratch.path().join("icons");
         let mut stamps = Stamps::new();
         let mut visited = BTreeSet::new();
         let mut work = 0;
@@ -775,7 +802,7 @@ mod tests {
         let scratch = Scratch::new();
         scratch.write("icons/Fixture/32x32/apps/named.svg", "svg");
         let resolver = Resolver::new(scratch.lookup("Fixture"));
-        let path = scratch.0.join("icons/Fixture/32x32/apps/named.svg");
+        let path = scratch.path().join("icons/Fixture/32x32/apps/named.svg");
         assert_eq!(
             resolver.resolve_in_generation("  named  ", 32, 1, None),
             Some(path.clone())
@@ -814,8 +841,8 @@ mod tests {
     fn a_broken_icon_symlink_is_invalidated_when_its_target_appears() {
         let scratch = Scratch::new();
         scratch.write("icons/Fixture/32x32/apps/existing.svg", "svg");
-        let target = scratch.0.join("external.svg");
-        let link = scratch.0.join("icons/Fixture/32x32/apps/linked.svg");
+        let target = scratch.path().join("external.svg");
+        let link = scratch.path().join("icons/Fixture/32x32/apps/linked.svg");
         std::os::unix::fs::symlink(&target, &link).unwrap();
         let resolver = Resolver::new(scratch.lookup("Fixture"));
         assert!(resolver.resolve("linked", 32, None).is_none());
@@ -839,7 +866,7 @@ mod tests {
         assert!(resolver.generation() > generation);
         assert_eq!(
             resolver.resolve("later", 20, None),
-            Some(scratch.0.join("icons/Fixture/32x32/status/later.svg"))
+            Some(scratch.path().join("icons/Fixture/32x32/status/later.svg"))
         );
         for i in 0..crate::cache::CAPACITY + 5 {
             resolver.resolve_in_generation(&format!("missing-{i}"), 20, 1, None);
@@ -853,36 +880,141 @@ mod tests {
         assert!(cache.contains_key(&("missing".into(), 24, 1, "Fixture".into(), None)));
     }
 
-    /// A fresh directory under the system temporary directory, removed on
-    /// drop.
-    struct Scratch(PathBuf);
+    #[test]
+    fn legacy_app_and_icon_references_resolve_both_ways_with_canonical_priority() {
+        let cases: Vec<serde_json::Value> = strict_fixture();
+        for case in cases {
+            let old = case["old"].as_str().unwrap();
+            let scratch = Scratch::new();
+            let new = case["current"].as_str().unwrap().to_owned();
+            let old_icon = format!("icons/hicolor/scalable/apps/{old}-symbolic.svg");
+            let new_icon = format!("icons/hicolor/scalable/apps/{new}-symbolic.svg");
+            scratch.write(&old_icon, "svg");
+            scratch.write(
+                &format!("applications/{old}.desktop"),
+                "[Desktop Entry]\nIcon=legacy-icon\n",
+            );
+            let lookup = scratch.lookup("hicolor");
+            assert_eq!(
+                lookup.find(&format!("{new}-symbolic"), 24),
+                Some(scratch.path().join(&old_icon))
+            );
+            assert_eq!(
+                lookup.application_icon(&new).as_deref(),
+                Some("legacy-icon")
+            );
+            scratch.write(&new_icon, "svg");
+            scratch.write(
+                &format!("applications/{new}.desktop"),
+                "[Desktop Entry]\nIcon=current-icon\n",
+            );
+            for reference in [old, new.as_str()] {
+                assert_eq!(
+                    lookup.find(&format!("{reference}-symbolic"), 24),
+                    Some(scratch.path().join(&new_icon))
+                );
+                assert_eq!(
+                    lookup.application_icon(reference).as_deref(),
+                    Some("current-icon")
+                );
+                assert_eq!(
+                    lookup
+                        .application_icon(&format!("{reference}.desktop"))
+                        .as_deref(),
+                    Some("current-icon")
+                );
+            }
+            std::fs::remove_file(scratch.path().join(old_icon)).unwrap();
+            std::fs::remove_file(scratch.path().join(format!("applications/{old}.desktop")))
+                .unwrap();
+            assert_eq!(
+                lookup.find(&format!("{old}-symbolic"), 24),
+                Some(scratch.path().join(new_icon))
+            );
+            assert_eq!(
+                lookup.application_icon(old).as_deref(),
+                Some("current-icon")
+            );
+        }
+    }
+
+    fn strict_fixture() -> Vec<serde_json::Value> {
+        config::from_conf_mix_str(include_str!(
+            "../../viud/tests/fixtures/apps/legacy-ids.conf.mix"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn exact_legacy_plain_icon_precedes_all_symbolic_alternates() {
+        let scratch = Scratch::new();
+        scratch.write("icons/hicolor/scalable/apps/dev.mixos.prefs.svg", "plain");
+        scratch.write(
+            "icons/hicolor/scalable/apps/dev.mixos.prefs-symbolic.svg",
+            "symbolic",
+        );
+        let lookup = scratch.lookup("hicolor");
+        for id in [
+            "dev.mixos.prefs",
+            "dev.mix.prefs",
+            "mixviu.prefs-mix",
+            "mix.prefs",
+        ] {
+            assert_eq!(
+                lookup.find(id, 24),
+                Some(
+                    scratch
+                        .path()
+                        .join("icons/hicolor/scalable/apps/dev.mixos.prefs.svg")
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn similar_names_and_reference_gallery_are_not_identity_aliases() {
+        let scratch = Scratch::new();
+        for id in [
+            "dev.mixos.ced-extra",
+            "mixviu.terminal",
+            "mixviu.term-mixer",
+            "mixviu.gallery.native",
+        ] {
+            scratch.write(
+                &format!("applications/{id}.desktop"),
+                &format!("[Desktop Entry]\nIcon={id}\n"),
+            );
+            scratch.write(&format!("icons/hicolor/scalable/apps/{id}.svg"), "svg");
+        }
+        let lookup = scratch.lookup("hicolor");
+        for id in ["mix.ced", "mix.term", "mix.gallery.native"] {
+            assert!(lookup.application_icon(id).is_none());
+            assert!(lookup.find(id, 24).is_none());
+        }
+        assert!(lookup.application_icon("mixviu.gallery.native").is_some());
+        assert!(lookup.find("mixviu.gallery.native", 24).is_some());
+    }
+
+    /// A fresh directory under the system temporary directory, removed on drop.
+    struct Scratch(tempfile::TempDir);
 
     impl Scratch {
         fn new() -> Self {
-            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            let root = std::env::temp_dir().join(format!(
-                "toolkit-icons-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            ));
-            std::fs::create_dir_all(&root).unwrap();
-            Self(root)
+            Self(tempfile::TempDir::new().expect("create temporary test directory"))
+        }
+
+        fn path(&self) -> &Path {
+            self.0.path()
         }
 
         fn write(&self, path: &str, data: &str) {
-            let path = self.0.join(path);
+            let path = self.path().join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, data).unwrap();
         }
 
         fn lookup(&self, theme: &str) -> Lookup {
-            Lookup::in_data_dirs(theme, [self.0.clone()])
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            std::fs::remove_dir_all(&self.0).unwrap();
+            Lookup::in_data_dirs(theme, [self.path().to_path_buf()])
         }
     }
 
@@ -911,7 +1043,7 @@ mod tests {
         ] {
             assert_eq!(
                 lookup.find(name, 20),
-                Some(scratch.0.join(format!(
+                Some(scratch.path().join(format!(
                     "icons/Adwaita/symbolic/status/{expected}-symbolic.svg"
                 ))),
                 "{name}"
@@ -919,7 +1051,7 @@ mod tests {
         }
         assert_eq!(
             lookup.find("plain-symbolic", 20),
-            Some(scratch.0.join("icons/Adwaita/scalable/apps/plain.svg"))
+            Some(scratch.path().join("icons/Adwaita/scalable/apps/plain.svg"))
         );
         assert!(is_svg(Path::new("icon.SVG")));
         assert!(!is_svg(Path::new("icon.png")));
@@ -928,7 +1060,7 @@ mod tests {
     #[test]
     fn themed_lookup_inherits_and_chooses_scalable_or_nearest_sized_icons() {
         let scratch = Scratch::new();
-        let root = &scratch.0;
+        let root = scratch.path();
         scratch.write(
             "icons/Custom/index.theme",
             "[Icon Theme]\nInherits=hicolor\nDirectories=32x32/apps,64x64/apps\n[32x32/apps]\nSize=32\nType=Fixed\n[64x64/apps]\nSize=64\nType=Fixed\n",
@@ -963,7 +1095,7 @@ mod tests {
     #[test]
     fn launcher_recovers_missing_desktop_icons_across_theme_layouts() {
         let scratch = Scratch::new();
-        let root = &scratch.0;
+        let root = scratch.path();
         // Selected theme missing; a real index can omit package-added sizes.
         scratch.write(
             "icons/hicolor/index.theme",
@@ -1046,7 +1178,7 @@ mod tests {
     #[test]
     fn pixmaps_absolute_paths_and_nested_desktop_ids_are_recovered() {
         let scratch = Scratch::new();
-        let root = std::fs::canonicalize(&scratch.0).unwrap();
+        let root = std::fs::canonicalize(scratch.path()).unwrap();
         scratch.write("pixmaps/pixmap-app.png", "png");
         scratch.write("private/absolute.svg", "svg");
         scratch.write(
@@ -1110,7 +1242,7 @@ mod tests {
         );
         let lookup = scratch.lookup("Adwaita");
         let expected = scratch
-            .0
+            .path()
             .join("icons/Adwaita/symbolic/categories/applications-multimedia-symbolic.svg");
         assert_eq!(
             lookup.resolve("", 32, Some("org.example.player.desktop")),
@@ -1122,7 +1254,7 @@ mod tests {
             lookup.resolve("", 32, Some("org.example.player.desktop")),
             Some(
                 scratch
-                    .0
+                    .path()
                     .join("icons/hicolor/scalable/apps/org.example.player.svg")
             )
         );
@@ -1135,7 +1267,7 @@ mod tests {
             lookup.resolve("nothing", 32, None),
             Some(
                 scratch
-                    .0
+                    .path()
                     .join("icons/hicolor/scalable/apps/application-x-executable.svg")
             )
         );

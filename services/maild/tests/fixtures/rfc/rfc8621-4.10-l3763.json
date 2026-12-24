@@ -1,0 +1,33 @@
+[
+  [
+    "Email/copy",
+    {
+      "accountId": "u6c6c41ac",
+      "created": {
+        "k45": {
+          "blobId": "G6b9fb047cba722c48c611e79233d057c6b0b74e8",
+          "id": "M138f9954a5cd2423daeafa55",
+          "size": 11721,
+          "threadId": "T2f242ea424a4079a"
+        }
+      },
+      "fromAccountId": "ue150411c",
+      "newState": "5a0d2447ed26",
+      "notCreated": null,
+      "oldState": "7ee7e9263a6d"
+    },
+    "0"
+  ],
+  [
+    "Email/set",
+    {
+      "accountId": "ue150411c",
+      "destroyed": [
+        "Md45b47b4877521042cec0938"
+      ],
+      "newState": "780871",
+      "oldState": "780842"
+    },
+    "0"
+  ]
+]

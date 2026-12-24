@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Opt-in, read-only publication of verified installed asset sets.
 //!
 //! A startup snapshot keeps request work bounded: each set is verified once,
@@ -266,7 +266,7 @@ mod tests {
         std::fs::write(root.join("fonts/Test.ttf"), FONT).unwrap();
         std::fs::write(root.join("fonts.css"), CSS).unwrap();
         let manifest = serde_json::json!({
-            "schema": "mixos.static-assets.v1",
+            "schema": "mix.static-assets.v1",
             "set_id": SET,
             "fonts": {"sans": "fonts/Test.ttf"},
             "files": [{
@@ -290,8 +290,9 @@ mod tests {
     }
 
     fn app(root: Option<&Path>) -> Router {
-        let router =
-            Router::new().route("/_mixos/assets/{set_id}/{*path}", axum::routing::get(serve));
+        let router = Router::new()
+            .route("/_mix/assets/{set_id}/{*path}", axum::routing::get(serve))
+            .route("/_mixos/assets/{set_id}/{*path}", axum::routing::get(serve));
         match root {
             Some(root) => router.layer(Extension(Arc::new(
                 Registry::load_optional(Some(root)).unwrap(),
@@ -314,6 +315,7 @@ mod tests {
             .unwrap()
             .with_cross_origin(true);
         let router = Router::new()
+            .route("/_mix/assets/{set_id}/{*path}", axum::routing::get(serve))
             .route("/_mixos/assets/{set_id}/{*path}", axum::routing::get(serve))
             .layer(Extension(Arc::new(registry)));
         let mut req = request(&format!("/_mixos/assets/{SET}/fonts/Test.ttf"));
@@ -329,6 +331,20 @@ mod tests {
                 .headers()
                 .contains_key(header::ACCESS_CONTROL_ALLOW_CREDENTIALS)
         );
+    }
+
+    #[tokio::test]
+    async fn old_and_new_asset_urls_read_the_same_bytes() {
+        let temp = fixture();
+        for namespace in ["_mix", "_mixos"] {
+            let response = app(Some(temp.path()))
+                .oneshot(request(&format!(
+                    "/{namespace}/assets/{SET}/fonts/Test.ttf"
+                )))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+        }
     }
 
     #[tokio::test]

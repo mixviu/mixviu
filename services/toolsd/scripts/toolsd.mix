@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- toolsd.mix — the toolsd ABP WAKE citizen.
 --
 -- Runs as `mix --serve toolsd.mix --name toolsd` under the LOW-privilege
@@ -47,8 +47,8 @@ on toolsd.wake
     $state = run_argv(["/usr/bin/systemctl", "--no-ask-password", "show", "--property=LoadState", "--property=ActiveState", $DRAIN_UNIT], { timeout: 3, max_output: 4096 })
     $status = trim($state.stdout)
     if $status == "" then
-      $status = "LoadState=unknown ActiveState=unknown; state query: " .. trim($state.stderr) .. trim("" .. $state.error)
+      $status = "LoadState=unknown ActiveState=unknown; state query: " .. join(filter([trim($state.stderr), trim("" .. $state.error)], fn($part)=$part!=""), "; ")
     end
-    reply(10, json_encode({ accepted: false, error_code: "DRAIN_UNAVAILABLE", message: $DRAIN_UNIT .. " activation failed; " .. $status .. "; " .. trim($r.stderr) .. trim("" .. $r.error) }))
+    reply(10, { accepted: false, error_code: "DRAIN_UNAVAILABLE", message: $DRAIN_UNIT .. " activation failed; " .. $status .. "; " .. join(filter([trim($r.stderr), trim("" .. $r.error)], fn($part)=$part!=""), "; ") })
   end
 end

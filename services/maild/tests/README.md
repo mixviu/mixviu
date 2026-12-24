@@ -68,8 +68,18 @@ without maild's MIME preflight. It must pass all three cases on a 2 MiB stack,
 including parse and drop of 100,000 nested messages. Do not remove the patch or
 these tests when updating dependencies.
 
-After building maild on the worker, run
-`<prefix>/bin/mix services/maild/tests/package_test.mix target/debug/maild`.
-This builds throwaway package archives, extracts the server archive, executes
-the packaged `maild` binary and checks its identity, service/socket units and parser licences.
-Other binary entries are fixtures; the gate makes no desktop-package claim.
+On CBC, build `mixd` first, then build `mix` separately. From the repository
+root run `target/debug/mix services/maild/tests/package_test.mix target/debug/mixd`.
+The bounded check invokes the actual mixd through a maild symlink, checks JSON
+component and workspace version, and stages raw units through the same copy
+helper as `apps.tar`. It checks every unit/snippet's installed bytes and every
+daemon service's argv[0] dispatch. Sockets and sysusers have no ExecStart;
+`maild-prepare@.service` explicitly invokes `/usr/bin/install`.
+An optional second argument names an already staged `share/mixviu/units`
+directory, useful for checking an extracted bundle and deliberate byte damage.
+Rendered system units substitute root placeholders and are not byte-identical
+to these raw templates. Existing `service_units.rs` owns socket routing and
+capability checks; mixd's Rust tests own dispatch precedence; the cutover gate
+owns release-set builds and checksums.
+
+Licence coverage lives in the third-party notices check (`tools/third_party_notices.mix`).

@@ -4,12 +4,43 @@
 use super::*;
 use crate::layer::{LayerOptions, LayerPresentation, LayerProgram, SurfaceInfo};
 
+#[derive(Clone, Copy, Debug)]
+struct Colours {
+    fill: egui::Color32,
+    ink: egui::Color32,
+    attention: egui::Color32,
+    on_attention: egui::Color32,
+    scrim: egui::Color32,
+}
+impl Colours {
+    fn resolve(theme: &toolkit::Theme) -> Self {
+        let fill = crate::appearance::scene_colour(theme, "panel.background").unwrap();
+        let ink = crate::appearance::scene_colour(theme, "panel.foreground").unwrap();
+        Self {
+            fill,
+            ink,
+            // Main has no attention/on-accent roles yet. Use its shared ink
+            // pair, rather than importing the unmerged S2 role solver.
+            attention: ink,
+            on_attention: fill,
+            scrim: egui::Color32::from_black_alpha(if theme.mode() == design::Mode::Dark {
+                144
+            } else {
+                80
+            }),
+        }
+    }
+}
+
 struct Item {
     epoch: u64,
     origin: Instant,
     initial_elapsed: f64,
     scene: Value,
     view: SceneView,
+    /// The backing as last painted, before motion, from the top left of the
+    /// item's box. It is all of the item that takes the pointer.
+    plate: Option<egui::Rect>,
 }
 
 struct Program {
@@ -20,6 +51,7 @@ struct Program {
     items: BTreeMap<(String, String), Item>,
     presets: BTreeMap<String, motion::Preset>,
     scene_source: String,
+    painted_layout: Option<serde_json::Map<String, Value>>,
 }
 
 fn output_matches(name: &str, target: &str) -> bool {
@@ -49,6 +81,118 @@ fn pointer_region(rect: egui::Rect) -> (i32, i32, i32, i32) {
     )
 }
 
+fn wants_output(filter: &Option<String>, output: Option<&str>) -> bool {
+    filter
+        .as_deref()
+        .is_none_or(|target| output.is_some_and(|name| output_matches(name, target)))
+}
+
+fn reply_layout(
+    host: &mut Host,
+    info: Option<&SurfaceInfo>,
+    items: serde_json::Map<String, Value>,
+) {
+    // An unmapped layer can have a provisional configure. Its extent is not
+    // the size of a submitted surface.
+    let surface = info.filter(|_| !items.is_empty()).map(|s| {
+        crate::scene_layout::rect_json(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(s.width as f32, s.height as f32),
+        ))
+    });
+    let reply = json!({
+        "output": info.and_then(|s| s.output.as_deref()),
+        "scale": info.map(|s| s.scale),
+        "surface": surface,
+        "items": if items.is_empty() { json!([]) } else { Value::Object(items) },
+    });
+    for query in host.osd_layout_queries.extract_if(.., |query| {
+        wants_output(&query.filter, info.and_then(|s| s.output.as_deref()))
+    }) {
+        query.answer(reply.clone());
+    }
+}
+
+/// Measure the same transformed shapes sent to the GPU. Separate the scrim
+/// and text so callers can locate the highlight border and the text ink.
+fn paint_bounds(
+    ctx: &egui::Context,
+    layer: egui::LayerId,
+    scrim_count: usize,
+) -> (egui::Rect, egui::Rect, egui::Rect) {
+    let (mut scrim, mut foreground, mut text) = (Vec::new(), Vec::new(), Vec::new());
+    ctx.graphics(|graphics| {
+        if let Some(list) = graphics.get(layer) {
+            for (i, paint) in list.all_entries().enumerate() {
+                if i < scrim_count {
+                    scrim.push(paint.clone());
+                } else if matches!(paint.shape, egui::Shape::Text(_)) {
+                    text.push(paint.clone());
+                } else {
+                    foreground.push(paint.clone());
+                }
+            }
+        }
+    });
+    let viewport = ctx.viewport_rect();
+    let pixels_per_point = ctx.pixels_per_point();
+    let bounds = |shapes| {
+        ctx.tessellate(shapes, pixels_per_point)
+            .into_iter()
+            .filter_map(|paint| match paint.primitive {
+                egui::epaint::Primitive::Mesh(mesh) => Some(mesh_pixel_bounds(
+                    &mesh,
+                    paint.clip_rect.intersect(viewport),
+                    pixels_per_point,
+                )),
+                egui::epaint::Primitive::Callback(_) => None,
+            })
+            .filter(|rect| rect.is_positive())
+            .fold(egui::Rect::NOTHING, egui::Rect::union)
+    };
+    let text = bounds(text);
+    (bounds(foreground).union(text), text, bounds(scrim))
+}
+
+fn mesh_pixel_bounds(mesh: &egui::Mesh, clip: egui::Rect, pixels_per_point: f32) -> egui::Rect {
+    let to_pixels = |point: egui::Pos2| egui::Pos2::ZERO + point.to_vec2() * pixels_per_point;
+    let clip = egui::Rect::from_min_max(to_pixels(clip.min).round(), to_pixels(clip.max).round());
+    let mut result = egui::Rect::NOTHING;
+    for triangle in mesh.indices.as_chunks::<3>().0 {
+        let vertex = |i: usize| to_pixels(mesh.vertices[triangle[i] as usize].pos);
+        let [a, b, c] = [vertex(0), vertex(1), vertex(2)];
+        let bounds = egui::Rect::from_points(&[a, b, c]).intersect(clip);
+        if !bounds.is_positive() {
+            continue;
+        }
+        // Sample the same pixel centres as the renderer. A subpixel tip or
+        // a clipped diagonal can extend well past its last covered pixel.
+        let start = (bounds.top() - 0.5).ceil() as i32;
+        let end = (bounds.bottom() - 0.5).ceil() as i32;
+        for row in start..end {
+            let y = row as f32 + 0.5;
+            let mut left = f32::INFINITY;
+            let mut right = f32::NEG_INFINITY;
+            for (p, q) in [(a, b), (b, c), (c, a)] {
+                if (p.y <= y) != (q.y <= y) {
+                    let x = p.x + (q.x - p.x) * ((y - p.y) / (q.y - p.y));
+                    left = left.min(x);
+                    right = right.max(x);
+                }
+            }
+            let left = (left.max(clip.left()) - 0.5).ceil();
+            let right = (right.min(clip.right()) - 0.5).ceil();
+            if right > left {
+                result = result.union(egui::Rect::from_min_max(
+                    egui::pos2(left, row as f32),
+                    egui::pos2(right, row as f32 + 1.),
+                ));
+            }
+        }
+    }
+    egui::emath::TSTransform::from_scaling(pixels_per_point.recip()).mul_rect(result)
+}
+
 /// Resolve against the same projected window observations the Bus reports.
 fn geometry(item: &Value, model: &Value, info: &SurfaceInfo) -> Option<egui::Rect> {
     let number = |value: &Value, default: f32| value.as_f64().map(|v| v as f32).unwrap_or(default);
@@ -57,6 +201,7 @@ fn geometry(item: &Value, model: &Value, info: &SurfaceInfo) -> Option<egui::Rec
     let height = number(&scene["height"], 80.);
     let anchor = &item["anchor"];
     let output = info.output.as_deref().unwrap_or_default();
+    let shape = matches!(scene["kind"].as_str(), Some("highlight" | "arrow"));
     let (x, y) = if let Some(id) = anchor["window"]["id"].as_u64() {
         let window = &model["windows"][id.to_string()];
         if window["generation"] != anchor["window"]["generation"]
@@ -73,6 +218,9 @@ fn geometry(item: &Value, model: &Value, info: &SurfaceInfo) -> Option<egui::Rec
     } else {
         if !output_matches(output, anchor["output"].as_str()?) {
             return None;
+        }
+        if shape {
+            return shape_geometry(scene, egui::Pos2::ZERO);
         }
         let edge = anchor["edge"].as_str()?;
         let margin = &anchor["margin"];
@@ -92,10 +240,105 @@ fn geometry(item: &Value, model: &Value, info: &SurfaceInfo) -> Option<egui::Rec
         };
         (x, y)
     };
+    if shape {
+        return shape_geometry(scene, egui::pos2(x, y));
+    }
     Some(egui::Rect::from_min_size(
         egui::pos2(x, y),
         egui::vec2(width, height),
     ))
+}
+
+fn point(value: &Value) -> egui::Vec2 {
+    egui::vec2(
+        value["x"].as_f64().unwrap_or(0.) as f32,
+        value["y"].as_f64().unwrap_or(0.) as f32,
+    )
+}
+
+fn shape_geometry(scene: &Value, origin: egui::Pos2) -> Option<egui::Rect> {
+    Some(if scene["kind"] == "highlight" {
+        egui::Rect::from_min_size(
+            origin + point(&scene["rect"]),
+            egui::vec2(
+                scene["rect"]["w"].as_f64()? as f32,
+                scene["rect"]["h"].as_f64()? as f32,
+            ),
+        )
+    } else {
+        egui::Rect::from_two_pos(origin + point(&scene["from"]), origin + point(&scene["to"]))
+    })
+}
+
+/// Paint a text item and return its backing, if it has one.
+fn show_text_item(
+    ui: &mut egui::Ui,
+    view: &mut SceneView,
+    bounds: egui::Rect,
+    backing: Option<egui::Color32>,
+) -> Option<egui::Rect> {
+    const PADDING: f32 = 12.;
+    // Reserve the backing's place in the paint list before laying out the text.
+    let background = backing.map(|fill| (ui.painter().add(egui::Shape::Noop), fill));
+    let content = bounds.shrink(PADDING).intersect(bounds);
+    let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content));
+    content_ui.set_clip_rect(content);
+    let _ = view.show(&mut content_ui);
+
+    background.map(|(index, fill)| {
+        let text_rect = ui.ctx().graphics_mut(|graphics| {
+            let list = graphics.entry(ui.layer_id());
+            let start = index.0 + 1;
+            let ink = list
+                .all_entries()
+                .skip(start)
+                .filter(|paint| {
+                    matches!(&paint.shape, egui::Shape::Text(text) if text.galley.mesh_bounds.is_positive())
+                })
+                .fold(egui::Rect::NOTHING, |rect, paint| {
+                    rect.union(paint.shape.visual_bounding_rect())
+                });
+            // Fit the full glyphs vertically before applying the scene limit.
+            // The empty heading in a caption can put its sole line too low.
+            let mut shift = egui::Vec2::ZERO;
+            if ink.is_positive() && ink.height() <= content.height() {
+                shift.y = (content.bottom() - ink.bottom())
+                    .min(0.)
+                    .max(content.top() - ink.top());
+                if shift.y != 0. {
+                    for i in start..list.next_idx().0 {
+                        list.mutate_shape(egui::layers::ShapeIdx(i), |paint| {
+                            if matches!(paint.shape, egui::Shape::Text(_)) {
+                                paint.shape.translate(shift);
+                            }
+                        });
+                    }
+                }
+            }
+            ink.translate(shift).intersect(content)
+        });
+        let rect = if text_rect.is_positive() {
+            text_rect.expand(PADDING)
+        } else {
+            bounds
+        };
+        ui.painter()
+            .set(index, egui::Shape::rect_filled(rect, 8., fill));
+        rect
+    })
+}
+
+/// How an item's motion moves what it paints: about the centre of its box.
+fn moved(rect: egui::Rect, values: &motion::Values) -> egui::emath::TSTransform {
+    let scaling = values.get(motion::Property::Scale) as f32;
+    egui::emath::TSTransform {
+        scaling,
+        translation: rect.center().to_vec2() * (1. - scaling)
+            + egui::vec2(
+                values.get(motion::Property::Tx) as f32,
+                values.get(motion::Property::Ty) as f32,
+            ),
+    }
 }
 
 impl Program {
@@ -130,6 +373,8 @@ impl LayerProgram for Program {
             // every surface is detached. egui coalesces repaint requests
             // until its next pass, which an empty OSD never draws.
             let mut host = create(bundle, wake);
+            crate::appearance::install_theme(&self.logic, &host.file_theme)
+                .expect("OSD file theme");
             // Per-item views present the model, not Host's root view.
             host.headless = true;
             self.host = Some(host);
@@ -137,15 +382,38 @@ impl LayerProgram for Program {
     }
 
     fn wake_deadline(&self) -> Option<Instant> {
-        self.host.as_ref().and_then(|host| host.timers.deadline())
+        let host = self.host.as_ref()?;
+        [
+            host.timers.deadline(),
+            host.session
+                .as_ref()
+                .and_then(crate::session::Session::deadline),
+            host.osd_layout_queries
+                .iter()
+                .map(layout::Query::deadline)
+                .min(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     fn service(&mut self) {
         if let Some(host) = &mut self.host {
             let before = host.model.clone();
+            let theme_before = crate::appearance::session_theme(&self.logic);
             host.pump(&self.logic);
-            if host.model != before {
+            layout::Query::expire(&mut host.osd_layout_queries);
+            if !host.osd_layout_queries.is_empty()
+                && self.surfaces.is_empty()
+                && host.model["items"].as_array().is_some_and(Vec::is_empty)
+            {
+                reply_layout(host, None, Default::default());
+            }
+            let theme = crate::appearance::session_theme(&self.logic);
+            if host.model != before || theme != theme_before {
                 for ctx in &self.surfaces {
+                    crate::appearance::install_theme(ctx, &theme).expect("accepted OSD theme");
                     ctx.request_repaint();
                 }
             }
@@ -155,10 +423,11 @@ impl LayerProgram for Program {
     fn setup(&mut self, ctx: &egui::Context) {
         self.surfaces.push(ctx.clone());
         crate::icons::install(ctx);
-        toolkit::install(ctx, &toolkit::Theme::embedded());
+        crate::appearance::install_theme(ctx, &crate::appearance::session_theme(&self.logic))
+            .expect("OSD output theme");
     }
 
-    fn presentation(&mut self, _ctx: &egui::Context, info: &SurfaceInfo) -> LayerPresentation {
+    fn presentation(&mut self, ctx: &egui::Context, info: &SurfaceInfo) -> LayerPresentation {
         let Some(host) = &self.host else {
             return LayerPresentation {
                 visible: false,
@@ -167,30 +436,43 @@ impl LayerProgram for Program {
         };
         let mut visible = false;
         let mut regions = Vec::new();
-        for item in self.snapshots() {
-            if let Some(rect) = geometry(&item, &host.model, info) {
+        let snapshots = self.snapshots();
+        for item in &snapshots {
+            if let Some(rect) = geometry(item, &host.model, info) {
                 visible = true;
                 if item["backing"] != "none" {
                     let key = (
                         info.output.clone().unwrap_or_default(),
                         item["id"].as_str().unwrap_or_default().to_owned(),
                     );
-                    let elapsed = self
-                        .items
-                        .get(&key)
+                    let entry = self.items.get(&key);
+                    // A new phase starts its own clock, which `show` has not read yet.
+                    let elapsed = entry
+                        .filter(|entry| entry.epoch == item["epoch"].as_u64().unwrap_or(0))
                         .map(|entry| entry.initial_elapsed + entry.origin.elapsed().as_secs_f64())
                         .unwrap_or_else(|| item["elapsed_ms"].as_f64().unwrap_or(0.) / 1000.);
-                    let (values, _) = self.motion(&item, elapsed);
-                    let rect = egui::Rect::from_center_size(
-                        rect.center()
-                            + egui::vec2(
-                                values.get(motion::Property::Tx) as f32,
-                                values.get(motion::Property::Ty) as f32,
-                            ),
-                        rect.size() * values.get(motion::Property::Scale) as f32,
-                    );
-                    regions.push(pointer_region(rect));
+                    let (values, _) = self.motion(item, elapsed);
+                    // Not painted yet: the whole box, for one frame.
+                    let plate = entry
+                        .and_then(|entry| entry.plate)
+                        .map_or(rect, |plate| plate.translate(rect.min.to_vec2()));
+                    // Points to logical pixels, as `osd.list` reports what is painted.
+                    let drawn = moved(rect, &values).mul_rect(plate) * ctx.zoom_factor();
+                    regions.push(pointer_region(drawn));
                 }
+            }
+        }
+        if let Some(host) = &mut self.host
+            && host
+                .osd_layout_queries
+                .iter()
+                .any(|query| wants_output(&query.filter, info.output.as_deref()))
+        {
+            if visible {
+                ctx.request_repaint();
+            } else if snapshots.is_empty() {
+                // An empty overlay is detached and has no frame to submit.
+                reply_layout(host, Some(info), Default::default());
             }
         }
         LayerPresentation {
@@ -206,6 +488,13 @@ impl LayerProgram for Program {
     }
 
     fn show(&mut self, ui: &mut egui::Ui, info: &SurfaceInfo) {
+        self.painted_layout = self.host.as_ref().and_then(|host| {
+            host.osd_layout_queries
+                .iter()
+                .any(|query| wants_output(&query.filter, info.output.as_deref()))
+                .then(serde_json::Map::new)
+        });
+        let colours = Colours::resolve(&crate::appearance::session_theme(ui.ctx()));
         let presses = ui.input(|i| {
             i.events
                 .iter()
@@ -252,6 +541,7 @@ impl LayerProgram for Program {
                         initial_elapsed: snapshot["elapsed_ms"].as_f64().unwrap_or(0.) / 1000.,
                         scene: Value::Null,
                         view,
+                        plate: None,
                     },
                 );
             }
@@ -270,42 +560,148 @@ impl LayerProgram for Program {
                     .expect("validated literal scene model");
             }
             let (values, moving) = self.motion(&snapshot, elapsed);
-            let translate = egui::vec2(
-                values.get(motion::Property::Tx) as f32,
-                values.get(motion::Property::Ty) as f32,
-            );
             let scale = values.get(motion::Property::Scale) as f32;
+            let opacity = values.get(motion::Property::Opacity) as f32;
             let draw_rect = rect;
             let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(("osd", &id)));
             let mut child =
                 ui.new_child(egui::UiBuilder::new().max_rect(draw_rect).layer_id(layer));
-            child.set_clip_rect(draw_rect);
-            child.set_opacity(values.get(motion::Property::Opacity) as f32);
-            child.visuals_mut().override_text_color = Some(egui::Color32::WHITE);
-            if snapshot["backing"] != "none" {
-                child.painter().rect_filled(
-                    draw_rect,
+            let kind = snapshot["scene"]["kind"].as_str().unwrap_or_default();
+            let shape = matches!(kind, "highlight" | "arrow");
+            child.set_clip_rect(if shape {
+                ui.clip_rect()
+            } else if kind == "step" {
+                draw_rect.expand(2.)
+            } else {
+                draw_rect
+            });
+            child.set_opacity(opacity);
+            child.visuals_mut().override_text_color = Some(colours.ink);
+            let dim = kind == "highlight" && snapshot["scene"]["dim"] == true;
+            let mut plate = None;
+            if kind == "highlight" {
+                let painter = child.painter();
+                if dim {
+                    let screen = ui.clip_rect();
+                    let hole = rect.intersect(screen);
+                    for r in [
+                        egui::Rect::from_min_max(screen.min, egui::pos2(screen.max.x, hole.min.y)),
+                        egui::Rect::from_min_max(egui::pos2(screen.min.x, hole.max.y), screen.max),
+                        egui::Rect::from_min_max(
+                            egui::pos2(screen.min.x, hole.min.y),
+                            egui::pos2(hole.min.x, hole.max.y),
+                        ),
+                        egui::Rect::from_min_max(
+                            egui::pos2(hole.max.x, hole.min.y),
+                            egui::pos2(screen.max.x, hole.max.y),
+                        ),
+                    ] {
+                        painter.rect_filled(r, 0., colours.scrim);
+                    }
+                }
+                painter.rect_stroke(
+                    rect.expand(2.),
+                    10.,
+                    egui::Stroke::new(8., colours.fill),
+                    egui::StrokeKind::Inside,
+                );
+                painter.rect_stroke(
+                    rect,
                     8.,
-                    egui::Color32::from_rgba_unmultiplied(20, 24, 32, 240),
+                    egui::Stroke::new(4., colours.attention),
+                    egui::StrokeKind::Inside,
+                );
+            } else if kind == "arrow" {
+                let scene = &snapshot["scene"];
+                let from = point(&scene["from"]);
+                let to = point(&scene["to"]);
+                let origin = rect.min - from.min(to);
+                child.painter().arrow(
+                    origin + from,
+                    to - from,
+                    egui::Stroke::new(8., colours.fill),
+                );
+                child.painter().arrow(
+                    origin + from,
+                    to - from,
+                    egui::Stroke::new(4., colours.attention),
+                );
+                child.painter().text(
+                    origin + from + egui::vec2(0., -12.),
+                    egui::Align2::LEFT_BOTTOM,
+                    scene["text"].as_str().unwrap_or_default(),
+                    egui::FontId::proportional(22.),
+                    colours.ink,
+                );
+            } else if kind == "step" {
+                child
+                    .painter()
+                    .circle_filled(rect.center(), 34., colours.fill);
+                child
+                    .painter()
+                    .circle_filled(rect.center(), 32., colours.attention);
+                child.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    snapshot["scene"]["text"].as_str().unwrap_or_default(),
+                    egui::FontId::proportional(28.),
+                    colours.on_attention,
+                );
+            } else {
+                let entry = self.items.get_mut(&key).unwrap();
+                let backing = (snapshot["backing"] != "none").then_some(colours.fill);
+                plate = show_text_item(&mut child, &mut entry.view, draw_rect, backing)
+                    .map(|plate| plate.translate(-rect.min.to_vec2()));
+            }
+            let entry = self.items.get_mut(&key).unwrap();
+            if entry.plate != plate {
+                entry.plate = plate;
+                // The click region was set before this frame was laid out.
+                ui.ctx().request_repaint();
+            }
+            let transform = moved(rect, &values);
+            #[allow(deprecated)]
+            ui.ctx().transform_layer_shapes(layer, transform);
+            if let Some(items) = &mut self.painted_layout {
+                let (foreground, text, scrim) =
+                    paint_bounds(ui.ctx(), layer, if dim { 4 } else { 0 });
+                let zoom = egui::emath::TSTransform::from_scaling(ui.ctx().zoom_factor());
+                let rect_json =
+                    |rect: egui::Rect| crate::scene_layout::rect_json(zoom.mul_rect(rect));
+                let bounds = |rect: egui::Rect| rect.is_positive().then(|| rect_json(rect));
+                let anchor = &snapshot["anchor"];
+                let anchor = if let Some(id) = anchor["window"]["id"].as_u64() {
+                    let window = &model["windows"][id.to_string()];
+                    json!({"window":{"id":id,"generation":window["generation"],
+                        "x":point(window).x,"y":point(window).y}, "offset":anchor["offset"]})
+                } else {
+                    json!({"output":info.output,"edge":anchor["edge"],"margin":anchor["margin"]})
+                };
+                items.insert(
+                    id,
+                    json!({
+                        "kind":kind, "rect":rect_json(transform.mul_rect(rect)),
+                        "drawn_bounds":bounds(foreground.union(scrim)),
+                        "foreground_bounds":bounds(foreground),
+                        "text_rect":bounds(text), "dim_bounds":bounds(scrim),
+                        "opacity":opacity, "scale":scale, "anchor":anchor,
+                    }),
                 );
             }
-            let content = draw_rect.shrink(12.).intersect(draw_rect);
-            let mut content_ui = child.new_child(egui::UiBuilder::new().max_rect(content));
-            content_ui.set_clip_rect(content);
-            let entry = self.items.get_mut(&key).unwrap();
-            let _ = entry.view.show(&mut content_ui);
-            #[allow(deprecated)]
-            ui.ctx().transform_layer_shapes(
-                layer,
-                egui::emath::TSTransform {
-                    scaling: scale,
-                    translation: rect.center().to_vec2() * (1. - scale) + translate,
-                },
-            );
             if moving {
                 ui.ctx().request_repaint_after(Duration::from_millis(16));
             }
         }
+    }
+
+    fn presented(&mut self, info: &SurfaceInfo) {
+        if let (Some(host), Some(items)) = (&mut self.host, self.painted_layout.take()) {
+            reply_layout(host, Some(info), items);
+        }
+    }
+
+    fn paint_skipped(&mut self, _info: &SurfaceInfo) {
+        self.painted_layout = None;
     }
 
     fn should_close(&self) -> bool {
@@ -346,6 +742,7 @@ pub(super) fn run(bundle: Bundle) {
             .map(|p| (p.name.clone(), p))
             .collect(),
         scene_source,
+        painted_layout: None,
     };
     if let Err(error) = crate::layer::run(options, program) {
         eprintln!("viu OSD: {error}");
@@ -358,11 +755,115 @@ mod tests {
     use super::*;
 
     #[test]
-    fn behaviour_and_expiry_work_without_any_output_or_egui_pass() {
+    fn mesh_bounds_trim_a_clipped_subpixel_tip() {
+        let mut mesh = egui::Mesh::default();
+        for pos in [egui::pos2(0., 0.), egui::pos2(0., 1.), egui::pos2(8., 0.1)] {
+            mesh.colored_vertex(pos, egui::Color32::WHITE);
+        }
+        mesh.add_triangle(0, 1, 2);
+        let clip = egui::Rect::from_min_max(egui::pos2(1., 0.), egui::pos2(10., 2.));
+        assert_eq!(
+            mesh_pixel_bounds(&mesh, clip, 1.),
+            egui::Rect::from_min_max(egui::pos2(1., 0.), egui::pos2(4., 1.))
+        );
+    }
+
+    fn contrast(a: egui::Color32, b: egui::Color32) -> f64 {
+        let luminance = |c: egui::Color32| {
+            let c = c.to_srgba_unmultiplied();
+            let linear = |v: u8| {
+                let v = f64::from(v) / 255.;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(c[0]) + 0.7152 * linear(c[1]) + 0.0722 * linear(c[2])
+        };
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn osd_colours_follow_mode_and_meet_quantised_contrast() {
+        let ctx = egui::Context::default();
+        for scheme in design::Scheme::ALL {
+            let mut fills = Vec::new();
+            for mode in [design::Mode::Dark, design::Mode::Light] {
+                let theme = toolkit::Theme::for_context(design::DesignContext {
+                    scheme,
+                    mode,
+                    ..Default::default()
+                });
+                let c = Colours::resolve(&theme);
+                crate::appearance::install_theme(&ctx, &theme).unwrap();
+                assert_eq!(
+                    crate::appearance::colour(&ctx, "panel.foreground"),
+                    Some(c.ink)
+                );
+                assert_eq!(
+                    crate::appearance::colour(&ctx, "panel.background"),
+                    Some(c.fill)
+                );
+                assert_eq!(
+                    Some(c.fill),
+                    crate::appearance::scene_colour(&theme, "panel.background")
+                );
+                assert_eq!(
+                    Some(c.ink),
+                    crate::appearance::scene_colour(&theme, "panel.foreground")
+                );
+                assert!(contrast(c.fill, c.ink) >= 4.5);
+                assert!(contrast(c.attention, c.fill) >= 3.);
+                assert!(contrast(c.attention, c.on_attention) >= 4.5);
+                let extreme = if mode == design::Mode::Dark {
+                    egui::Color32::BLACK
+                } else {
+                    egui::Color32::WHITE
+                };
+                assert!(contrast(c.attention, extreme) >= 3.);
+                let rgba = c.fill.to_srgba_unmultiplied();
+                let alpha = c.scrim.a();
+                let dim = |v: u8| ((u32::from(v) * u32::from(255 - alpha) + 127) / 255) as u8;
+                let dimmed = egui::Color32::from_rgb(dim(rgba[0]), dim(rgba[1]), dim(rgba[2]));
+                assert!(
+                    contrast(c.attention, dimmed) >= 3.,
+                    "{} {}",
+                    scheme.name(),
+                    mode.name()
+                );
+                assert_eq!(
+                    c.scrim.to_srgba_unmultiplied(),
+                    [0, 0, 0, if mode == design::Mode::Dark { 144 } else { 80 }]
+                );
+                println!(
+                    "OSD_COLOURS {} {} fill={:?} ink={:?} attention={:?} digits={:?} scrim={:?} text={:.3} attention_surface={:.3} digits_badge={:.3} attention_dim={:.3}",
+                    scheme.name(),
+                    mode.name(),
+                    c.fill.to_srgba_unmultiplied(),
+                    c.ink.to_srgba_unmultiplied(),
+                    c.attention.to_srgba_unmultiplied(),
+                    c.on_attention.to_srgba_unmultiplied(),
+                    c.scrim.to_srgba_unmultiplied(),
+                    contrast(c.fill, c.ink),
+                    contrast(c.attention, c.fill),
+                    contrast(c.attention, c.on_attention),
+                    contrast(c.attention, dimmed)
+                );
+                fills.push(c.fill);
+            }
+            assert_ne!(fills[0], fills[1]);
+        }
+    }
+
+    /// The shipped application with no Bus, started.
+    fn started() -> Program {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/osd");
         let mut bundle = Bundle::load(&root, &[]).unwrap();
         bundle.manifest.bus = false;
         bundle.manifest.require_bus = false;
+        bundle.manifest.follow_settings = false;
         let mut program = Program {
             scene_source: bundle.scene.clone(),
             bundle: Some(bundle),
@@ -371,6 +872,7 @@ mod tests {
             surfaces: Vec::new(),
             items: BTreeMap::new(),
             presets: BTreeMap::new(),
+            painted_layout: None,
         };
         program.set_waker(Arc::new(|| {}));
         let until = Instant::now() + Duration::from_secs(10);
@@ -379,26 +881,141 @@ mod tests {
             assert!(Instant::now() < until, "OSD logic startup timed out");
             std::thread::sleep(Duration::from_millis(1));
         }
+        program
+    }
+
+    fn accepted(program: &mut Program, command: &str, args: Value) {
         let (tx, mut rx) = tokio::sync::oneshot::channel();
         program.host.as_mut().unwrap().dispatch(
-            "osd.show".into(),
-            json!({"id":"no-output","scene":{"kind":"caption","text":"Expires without a surface"},
-                "anchor":{"output":"absent-output","edge":"bottom"},"duration_ms":1000}),
+            command.into(),
+            args,
             BTreeMap::from([
                 ("broker_origin".into(), "local".into()),
                 ("from".into(), "test".into()),
             ]),
             Some(tx),
         );
+        let until = Instant::now() + Duration::from_secs(10);
         loop {
             program.service();
             if let Ok((rc, body)) = rx.try_recv() {
                 assert_eq!(rc, 0, "{body}");
                 break;
             }
-            assert!(Instant::now() < until, "OSD show timed out");
+            assert!(Instant::now() < until, "{command} timed out");
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn only_the_painted_backing_takes_the_pointer() {
+        let mut program = started();
+        program.presets = motion::presets()
+            .into_iter()
+            .map(|preset| (preset.name.clone(), preset))
+            .collect();
+        let info = SurfaceInfo {
+            output: Some("HEADLESS-1".into()),
+            width: 1536,
+            height: 864,
+            scale: 1.,
+        };
+        let ctx = egui::Context::default();
+        program.setup(&ctx);
+        let fill = Colours::resolve(&crate::appearance::session_theme(&ctx)).fill;
+        let regions =
+            |program: &mut Program| program.presentation(&ctx, &info).input_regions.unwrap();
+        // The painted backing, and whether another frame was asked for at once.
+        let draw = |program: &mut Program| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(info.width as f32, info.height as f32),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| program.show(ui, &info));
+            let zoom = ctx.zoom_factor();
+            let backing = output.shapes.iter().find_map(|paint| match &paint.shape {
+                egui::Shape::Rect(rect) if rect.fill == fill => {
+                    Some(pointer_region(rect.rect * zoom))
+                }
+                _ => None,
+            });
+            let again = output.viewport_output[&egui::ViewportId::ROOT]
+                .repaint_delay
+                .is_zero();
+            output.drop_without_applying_deltas();
+            (backing, again)
+        };
+        let scene = |text| json!({"kind":"caption","text":text,"width":600,"height":80});
+        accepted(
+            &mut program,
+            "osd.show",
+            json!({"id":"plate","scene":scene("Short"),"exit":"up",
+                "anchor":{"output":"HEADLESS-1","edge":"bottom","margin":72}}),
+        );
+        // Nothing is painted yet, so the whole box takes the pointer.
+        assert_eq!(regions(&mut program), [(468, 712, 600, 80)]);
+        let (short, _) = draw(&mut program);
+        let short = short.expect("a painted backing");
+        assert!(short.2 < 200, "a short line has a short backing: {short:?}");
+        assert_eq!(regions(&mut program), [short]);
+        // At rest it asks for no more frames.
+        assert!((0..8).any(|_| !draw(&mut program).1), "it never settles");
+        assert_eq!(regions(&mut program), [short]);
+        // A backing that changed since the last frame asks for one more by itself.
+        for item in program.items.values_mut() {
+            item.plate = None;
+        }
+        assert!(draw(&mut program).1, "the new region needs another frame");
+        assert_eq!(regions(&mut program), [short]);
+        // The region follows a new text, one frame later.
+        accepted(
+            &mut program,
+            "osd.update",
+            json!({"id":"plate","scene":scene("A line that is a good deal longer")}),
+        );
+        let long = draw(&mut program).0.expect("a painted backing");
+        assert!(long.2 > short.2 + 100, "{short:?} {long:?}");
+        assert_eq!(regions(&mut program), [long]);
+        // Regions are logical pixels, whatever the zoom.
+        ctx.set_zoom_factor(0.5);
+        draw(&mut program);
+        let zoomed = draw(&mut program).0.expect("a painted backing");
+        assert!(zoomed.2 < long.2 * 3 / 4, "{long:?} {zoomed:?}");
+        assert_eq!(regions(&mut program), [zoomed]);
+        ctx.set_zoom_factor(1.);
+        draw(&mut program);
+        // A step has no text backing: its box takes the pointer again.
+        accepted(
+            &mut program,
+            "osd.update",
+            json!({"id":"plate","scene":{"kind":"step","text":"2"}}),
+        );
+        draw(&mut program);
+        assert_eq!(regions(&mut program), [(736, 728, 64, 64)]);
+        // Hidden after a long time at rest, it leaves from where it is painted.
+        for item in program.items.values_mut() {
+            item.initial_elapsed += 60.;
+        }
+        accepted(&mut program, "osd.hide", json!({"id":"plate"}));
+        let item = &mut program.host.as_mut().unwrap().model["items"][0];
+        assert_eq!(item["phase"], "exit");
+        item["elapsed_ms"] = json!(0);
+        assert_eq!(regions(&mut program), [(736, 728, 64, 64)]);
+    }
+
+    #[test]
+    fn behaviour_and_expiry_work_without_any_output_or_egui_pass() {
+        let mut program = started();
+        let until = Instant::now() + Duration::from_secs(10);
+        accepted(
+            &mut program,
+            "osd.show",
+            json!({"id":"no-output","scene":{"kind":"caption","text":"Expires without a surface"},
+                "anchor":{"output":"absent-output","edge":"bottom"},"duration_ms":1000}),
+        );
         assert!(
             program.wake_deadline().is_some(),
             "model={}, error={}",
@@ -473,11 +1090,11 @@ mod tests {
         ] {
             let mut view = SceneView::with_model(
                 &bundle.scene,
-                json!({"kind":kind,"title":title,"text":"Literal OSD text","text_size":size}),
+                json!({"kind":kind,"title":title,"text":"Literal OSD text","text_size":size,"title_size":24}),
             )
             .expect("shipped scene accepts item model");
             let context = egui::Context::default();
-            toolkit::install(&context, &toolkit::Theme::embedded());
+            crate::appearance::install_theme(&context, &toolkit::Theme::embedded()).unwrap();
             let output = context.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -493,6 +1110,140 @@ mod tests {
             assert!(!output.shapes.is_empty(), "{kind} scene draws content");
             output.drop_without_applying_deltas();
         }
+    }
+
+    fn paint_text_item(
+        scene: &Value,
+        info: &SurfaceInfo,
+        bounds: egui::Rect,
+        fill: egui::Color32,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let mut view = SceneView::with_model(
+            include_str!("../../../../apps/osd/scene.mix"),
+            scene.clone(),
+        )
+        .unwrap();
+        let ctx = egui::Context::default();
+        crate::appearance::install_theme(&ctx, &toolkit::Theme::embedded()).unwrap();
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(info.width as f32, info.height as f32),
+            )),
+            ..Default::default()
+        };
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(info.scale);
+        let mut output = ctx.run_ui(input, |ui| {
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bounds));
+            child.set_clip_rect(bounds);
+            show_text_item(&mut child, &mut view, bounds, Some(fill));
+        });
+        let shapes = std::mem::take(&mut output.shapes);
+        output.drop_without_applying_deltas();
+        shapes
+    }
+
+    #[test]
+    fn backing_wraps_text_at_bottom_and_window_anchors() {
+        let info = SurfaceInfo {
+            output: Some("HEADLESS-1".into()),
+            width: 1536,
+            height: 864,
+            scale: 2.5,
+        };
+        let model = json!({"windows":{"1":{"generation":7,"visible":true,"output":"HEADLESS-1","x":100,"y":200}}});
+        for (item, origin, lines) in [
+            (
+                json!({
+                    "scene":{"kind":"caption","title":"","text":"Bottom caption","text_size":22,"width":600,"height":80},
+                    "anchor":{"output":"HEADLESS-1","edge":"bottom","margin":{"bottom":72}}
+                }),
+                egui::pos2(468., 712.),
+                1,
+            ),
+            (
+                json!({
+                    "scene":{"kind":"card","title":"Card title","title_size":24,"text":"Beside the window","text_size":22,"width":400,"height":160},
+                    "anchor":{"window":{"id":1,"generation":7},"offset":{"x":520,"y":24}}
+                }),
+                egui::pos2(620., 224.),
+                2,
+            ),
+        ] {
+            let bounds = geometry(&item, &model, &info).unwrap();
+            assert_eq!(bounds.min, origin);
+            let fill = Colours::resolve(&toolkit::Theme::embedded()).fill;
+            let shapes = paint_text_item(&item["scene"], &info, bounds, fill);
+            let mut backing = None;
+            let mut text_rect = egui::Rect::NOTHING;
+            let mut text_count = 0;
+            for paint in shapes {
+                match &paint.shape {
+                    egui::Shape::Rect(rect) if rect.fill == fill => backing = Some(rect.rect),
+                    egui::Shape::Text(text) if text.galley.mesh_bounds.is_positive() => {
+                        let rect = paint
+                            .shape
+                            .visual_bounding_rect()
+                            .intersect(paint.clip_rect);
+                        if !rect.is_positive() {
+                            continue;
+                        }
+                        assert!(
+                            backing.unwrap().contains_rect(rect),
+                            "{rect:?} in {backing:?}"
+                        );
+                        text_rect = text_rect.union(rect);
+                        text_count += 1;
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(text_count, lines, "{}", item["scene"]["kind"]);
+            assert_eq!(backing.unwrap(), text_rect.expand(12.));
+        }
+    }
+
+    #[test]
+    fn bottom_caption_keeps_descenders_inside_clip_and_backing() {
+        let caption = "Bottom caption · 72 px margin";
+        let item = json!({
+            "scene":{"kind":"caption","title":"","title_size":24,"text":caption,"text_size":22,"width":600,"height":80},
+            "anchor":{"output":"HEADLESS-1","edge":"bottom","margin":{"bottom":72}}
+        });
+        let info = SurfaceInfo {
+            output: Some("HEADLESS-1".into()),
+            width: 1536,
+            height: 864,
+            scale: 2.5,
+        };
+        let bounds = geometry(&item, &Value::Null, &info).unwrap();
+        let fill = Colours::resolve(&toolkit::Theme::embedded()).fill;
+        let shapes = paint_text_item(&item["scene"], &info, bounds, fill);
+        let (backing, backing_clip) = shapes
+            .iter()
+            .find_map(|paint| match &paint.shape {
+                egui::Shape::Rect(rect) if rect.fill == fill => Some((rect.rect, paint.clip_rect)),
+                _ => None,
+            })
+            .expect("caption backing");
+        let paint = shapes
+            .iter()
+            .find(|paint| matches!(&paint.shape, egui::Shape::Text(text) if text.galley.job.text == caption))
+            .expect("caption text");
+        let glyphs = paint.shape.visual_bounding_rect();
+        assert!(glyphs.is_positive());
+        assert!(
+            paint.clip_rect.contains_rect(glyphs),
+            "full glyph bounds {glyphs:?} must fit inside {:?}",
+            paint.clip_rect
+        );
+        assert!(backing.contains_rect(glyphs));
+        assert_eq!(backing, glyphs.expand(12.));
+        assert!(backing_clip.contains_rect(backing));
     }
 
     #[test]

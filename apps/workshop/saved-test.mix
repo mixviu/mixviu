@@ -17,4 +17,8 @@ $s.expanded=push($s.expanded,"node:alpha");$s=$saved.reconcile($s);check(contain
 $state.app.value=false;$s=$saved.load($m.initial(),{state:$state,app_loaded:true});check($s.saved_preserve_app and not has_key($saved.project($s),"saved_app"),"unreadable app section retained")
 $s.body="secret unsaved text";$s.dialog="about";$a=$saved.capture($s)
 check(not has_key($a,"body") and not has_key($a,"dialog") and not has_key($a,"reply"),"only passive arrangement fields persist")
+$state.window.theme.mode="dark";$s=$saved.load($m.initial(),{state:$state,app_loaded:false})
+check($s.theme_choice.mode==nil,"legacy saved mode never pins the app")
+$s.theme_choice.mode="light";$s=$saved.load($s,{state:$state,app_loaded:false})
+check($s.theme_choice.mode=="light","saved notice preserves a running app choice")
 print("Workshop saved arrangement contracts PASS")

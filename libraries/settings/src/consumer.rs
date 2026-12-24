@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Shared bounded consumer engine. Hosts execute returned work on their existing
 //! worker, feed deliveries/lifecycle/loss, and acknowledge stages on their UI
 //! event loop. This engine owns neither a connection nor a renderer runtime.
@@ -171,7 +171,7 @@ impl Consumer {
         }
         Ok(Self {
             owner: NEXT_CONSUMER
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
                 .expect("settings consumer identities exhausted"),
             reducer: Reducer::new(binding.clone()),
             binding,

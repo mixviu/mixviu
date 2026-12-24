@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `inputd`, the input broker: keys become Bus commands.
 //!
 //! It registers the `inputd` Bus service and answers the `input.*` commands
 //! over the shared [`Resolver`], with key and pointer injection through a
 //! uinput device of its own; neither needs a physical keyboard. `--observe`
 //! reads a keyboard without grabbing it and logs what each key would do.
-//! `--grab` and `--grab-name` are the interception path: the keyboard is
+//! `--grab-keyboards`, `--grab` and `--grab-name` enable interception: a keyboard is
 //! grabbed, the person's bindings fire, the user keys they left unbound are
 //! swallowed, and everything else is re-emitted on `inputd virtual
 //! keyboard`. `--vt` limits the grab to the listed VTs.
 
 mod devices;
+mod discovery;
 mod grab;
 mod inject;
 mod keymap_file;
@@ -27,30 +28,36 @@ use clap::Parser;
 use inputd_core::Resolver;
 use inputd_schema::{InputKeymap, KEYMAP_SCHEMA_VERSION, SERVICE};
 
+use discovery::Selection;
 use service::Shared;
 
 #[derive(Parser, Debug)]
 #[command(
     name = "inputd",
     about = "Input broker: keys become Bus commands. Serves the inputd service; --observe \
-             reads a keyboard safely; --grab or --grab-name intercepts it, optionally \
-             only on the VTs given with --vt."
+             reads a keyboard safely; --grab-keyboards intercepts physical keyboards, \
+             including hot-plugged ones. Use --grab-keyboards --vt N for a desktop VT."
 )]
 struct Args {
     /// Read this keyboard event node without grabbing it: nothing is
     /// re-emitted and nothing fires. Needs root, and reads keystrokes.
-    #[arg(long, value_name = "DEVICE", conflicts_with_all = ["grab", "grab_name"])]
+    #[arg(long, value_name = "DEVICE", conflicts_with_all = ["grab", "grab_name", "grab_keyboards"])]
     observe: Option<String>,
 
-    /// Grab this keyboard event node: bound strokes fire their commands,
-    /// unbound user keys are swallowed, the rest is re-emitted. Killing the
-    /// process releases the grab.
+    /// Grab physical keyboards and their key interfaces as they appear.
+    /// Use --grab-name for a virtual keyboard.
+    #[arg(long, conflicts_with_all = ["grab", "grab_name"])]
+    grab_keyboards: bool,
+
+    /// Grab this event node when available, including a virtual keyboard.
+    /// Keys and non-key input reports are re-emitted on separate devices.
+    /// Killing the process releases the grab.
     #[arg(long, value_name = "DEVICE")]
     grab: Option<String>,
 
-    /// Like --grab, but find the node by its name in /proc/bus/input/devices
-    /// (for example "keyd virtual keyboard"); the eventN shifts across
-    /// restarts, so a unit should use this.
+    /// Grab the first available keyboard-capable node with this exact name
+    /// in /proc/bus/input/devices (for example "keyd virtual keyboard").
+    /// Use this in a unit when eventN can change across restarts.
     #[arg(long, value_name = "NAME", conflicts_with = "grab")]
     grab_name: Option<String>,
 
@@ -77,9 +84,14 @@ fn main() -> anyhow::Result<()> {
     init_logging();
     let args = Args::parse();
 
-    let grabbing = args.grab.is_some() || args.grab_name.is_some();
-    if args.vt.is_some() && !grabbing {
-        anyhow::bail!("--vt applies to the grab: give --grab or --grab-name too");
+    let selection = match (args.grab_keyboards, args.grab, args.grab_name) {
+        (true, _, _) => Some(Selection::Keyboards),
+        (_, Some(path), _) => Some(Selection::Path(path)),
+        (_, _, Some(name)) => Some(Selection::Name(name)),
+        _ => None,
+    };
+    if args.vt.is_some() && selection.is_none() {
+        anyhow::bail!("--vt requires --grab-keyboards, --grab or --grab-name");
     }
     let vts = args
         .vt
@@ -95,21 +107,10 @@ fn main() -> anyhow::Result<()> {
     // sender lives as long as the process, so the receiver never closes.
     let (fire_tx, fire_rx) = tokio::sync::mpsc::unbounded_channel::<reader::FiredCommand>();
 
-    let grab_device = match (&args.grab, &args.grab_name) {
-        (Some(path), _) => Some(path.clone()),
-        (None, Some(name)) => {
-            let devices = std::fs::read_to_string("/proc/bus/input/devices")?;
-            let path = devices::device_by_name(&devices, name).ok_or_else(|| {
-                anyhow::anyhow!("no input device named {name:?} in /proc/bus/input/devices")
-            })?;
-            tracing::info!(%name, %path, "grab device found by name");
-            Some(path)
-        }
-        (None, None) => None,
-    };
-    if let Some(device) = grab_device {
+    if let Some(selection) = selection {
+        let status = Arc::clone(&store.devices);
         let options = reader::GrabOptions {
-            device,
+            selection,
             vts,
             timeout: args.grab_timeout.map(Duration::from_secs),
         };
@@ -119,7 +120,9 @@ fn main() -> anyhow::Result<()> {
             // the grab with the fd; exit so systemd starts a fresh broker
             // rather than leaving one with no keyboard. A panic exits too:
             // a broker whose reader died must not stay up looking healthy.
-            if let Err((status, error)) = reader_outcome(|| reader::run_grab(options, shared, tx)) {
+            if let Err((status, error)) =
+                reader_outcome(|| reader::run_grab(options, shared, tx, status))
+            {
                 tracing::error!(%error, "grab reader stopped");
                 std::process::exit(status);
             }
@@ -231,18 +234,20 @@ async fn serve(
         build.build_time,
         buildinfo::now_rfc3339(),
     );
-    let client =
+    let client = Arc::new(
         SupervisedClient::connect_options(SERVICE, &bus::client_helpers::resolve_noded_url())
             .fatal_on_registration_rejection(true)
             .with_commands(service::command_manifest())
             .with_provenance(provenance)
-            .start();
+            .start(),
+    );
     let mut incoming = client
         .incoming()
         .ok_or_else(|| anyhow::anyhow!("incoming stream already taken"))?;
     let mut state = client.subscribe_state();
     // The injector outlives broker reconnects.
     let mut injector = inject::Injector::default();
+    let mut fire_queues = FireQueues::new();
     loop {
         tokio::select! {
             changed = state.changed() => {
@@ -267,7 +272,7 @@ async fn serve(
             }
             fired = fire_rx.recv() => {
                 let Some(fired) = fired else { break };
-                fire_command(&client, &fired).await;
+                fire_command(&mut fire_queues, &client, &fired);
             }
         }
     }
@@ -285,12 +290,93 @@ fn fire_target(fired: &reader::FiredCommand) -> Option<(&str, &str)> {
     (!service.is_empty()).then_some((service, fired.command.as_str()))
 }
 
-/// Send a fired command, fire-and-forget, with its args as the body. A command
-/// nobody answers simply does not route.
-async fn fire_command(client: &SupervisedClient, fired: &reader::FiredCommand) {
+/// How long one fired command may wait for its answer before the next queued
+/// key for the same service goes. A fired key is a user action, so a target
+/// that cannot answer in this time is reported, not waited on for the Bus's
+/// default 60 s. A late answer only logs; the key was still delivered.
+const FIRE_ANSWER_LIMIT: Duration = Duration::from_secs(2);
+/// Keys queued per target service. Auto-repeat into a hung app fills this and
+/// further presses are dropped instead of piling up requests.
+const FIRE_QUEUE_DEPTH: usize = 16;
+/// A queued key older than this is skipped rather than sent: once a hung app
+/// recovers it must not receive a burst of presses released long ago.
+const FIRE_STALE_AFTER: Duration = Duration::from_millis(1500);
+
+type FireItem = (String, serde_json::Value, std::time::Instant);
+
+/// One service's ordered queue, plus how many presses were dropped since it
+/// last accepted one (so a held key into a hung app warns once, not 30/s).
+struct FireQueue {
+    tx: tokio::sync::mpsc::Sender<FireItem>,
+    dropped: u64,
+}
+
+/// One ordered queue per target service: `tab.next` then `tab.prev` reach the
+/// app in the order they were pressed, and a hung app only holds its own keys.
+type FireQueues = std::collections::HashMap<String, FireQueue>;
+
+/// Whether a key queued at `queued` is too old to send at `now`.
+fn fire_is_stale(queued: std::time::Instant, now: std::time::Instant) -> bool {
+    now.saturating_duration_since(queued) > FIRE_STALE_AFTER
+}
+
+/// Count a dropped press. True only for the first drop since the queue last
+/// accepted a key, which is the one worth a warning.
+fn fire_note_drop(queue: &mut FireQueue) -> bool {
+    queue.dropped += 1;
+    queue.dropped == 1
+}
+
+/// The worker for one service: send each queued command as a request and wait
+/// for its answer (bounded by [`FIRE_ANSWER_LIMIT`]) before the next, so the
+/// order of presses is kept. Keys older than [`FIRE_STALE_AFTER`] are skipped.
+fn fire_worker(client: Arc<SupervisedClient>, service: String) -> FireQueue {
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<FireItem>(FIRE_QUEUE_DEPTH);
+    tokio::spawn(async move {
+        let headers = std::collections::BTreeMap::new();
+        while let Some((command, body, queued)) = rx.recv().await {
+            if fire_is_stale(queued, std::time::Instant::now()) {
+                tracing::debug!(command, service, "stale fired command skipped");
+                continue;
+            }
+            match client
+                .call_with_headers_raw_within(
+                    &service,
+                    &command,
+                    &headers,
+                    &body.to_string(),
+                    FIRE_ANSWER_LIMIT,
+                )
+                .await
+            {
+                Ok((0, _, _)) => {}
+                Ok((rc, _, error)) => {
+                    let error = error.unwrap_or_default();
+                    tracing::warn!(rc, error, command, service, "fired command refused");
+                }
+                Err(error) => {
+                    tracing::warn!(%error, command, service, "fired command not delivered or not answered");
+                }
+            }
+        }
+    });
+    FireQueue { tx, dropped: 0 }
+}
+
+/// Queue a fired command as a request, with its args as the body, on its
+/// service's ordered worker: the key loop never waits. A request (not a bare
+/// send) because app handlers answer with `reply()`, which faults on a
+/// delivery with no caller, so a bound key silently did nothing (Right
+/// Shift+arrows in Term, 2026-12-19).
+fn fire_command(
+    queues: &mut FireQueues,
+    client: &Arc<SupervisedClient>,
+    fired: &reader::FiredCommand,
+) {
     let Some((service, command)) = fire_target(fired) else {
         return;
     };
+    let (service, command) = (service.to_owned(), command.to_owned());
     // Whatever admitted the row, a non-map never reaches the wire.
     let body = match fired.args.clone() {
         Some(args) if args.is_object() => args,
@@ -300,8 +386,71 @@ async fn fire_command(client: &SupervisedClient, fired: &reader::FiredCommand) {
         }
         None => serde_json::json!({}),
     };
-    if let Err(error) = client.send(service, command, body).await {
-        tracing::warn!(%error, command, service, "fire failed");
+    use tokio::sync::mpsc::error::TrySendError;
+    let item = (command, body, std::time::Instant::now());
+    let queue = queues
+        .entry(service.clone())
+        .or_insert_with(|| fire_worker(Arc::clone(client), service.clone()));
+    match queue.tx.try_send(item) {
+        Ok(()) => {
+            if queue.dropped > 0 {
+                tracing::warn!(
+                    dropped = queue.dropped,
+                    service,
+                    "fired commands were dropped while the service was not answering"
+                );
+                queue.dropped = 0;
+            }
+        }
+        Err(TrySendError::Full((command, _, _))) => {
+            if fire_note_drop(queue) {
+                tracing::warn!(
+                    command,
+                    service,
+                    "fired command dropped: {FIRE_QUEUE_DEPTH} keys already waiting for this service; further drops are counted"
+                );
+            } else {
+                tracing::debug!(command, service, "fired command dropped");
+            }
+        }
+        Err(TrySendError::Closed(item)) => {
+            // A worker only ends if its task died; start a fresh one.
+            let fresh = fire_worker(Arc::clone(client), service.clone());
+            if let Err(error) = fresh.tx.try_send(item) {
+                tracing::warn!(%error, service, "fired command dropped: fresh worker refused it");
+            }
+            queues.insert(service, fresh);
+        }
+    }
+}
+
+#[cfg(test)]
+mod fire_queue_tests {
+    use super::*;
+
+    #[test]
+    fn a_held_key_warns_once_per_stall() {
+        let (tx, _rx) = tokio::sync::mpsc::channel::<FireItem>(1);
+        let mut queue = FireQueue { tx, dropped: 0 };
+        assert!(fire_note_drop(&mut queue));
+        assert!(!fire_note_drop(&mut queue));
+        assert!(!fire_note_drop(&mut queue));
+        assert_eq!(queue.dropped, 3);
+        queue.dropped = 0;
+        assert!(fire_note_drop(&mut queue), "a new stall warns again");
+    }
+
+    #[test]
+    fn keys_older_than_the_limit_are_stale() {
+        let now = std::time::Instant::now();
+        let fresh = now - Duration::from_millis(200);
+        let old = now - Duration::from_secs(3);
+        assert!(!fire_is_stale(fresh, now));
+        assert!(fire_is_stale(old, now));
+        assert!(
+            !fire_is_stale(now, fresh),
+            "a clock step backwards is not stale"
+        );
     }
 }
 
@@ -468,6 +617,11 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(args.vt, Some(vec![1, 4]));
+        let all = Args::try_parse_from(["inputd", "--grab-keyboards", "--vt", "4"]).unwrap();
+        assert!(all.grab_keyboards);
+        for flag in ["--observe", "--grab", "--grab-name"] {
+            assert!(Args::try_parse_from(["inputd", "--grab-keyboards", flag, "test"]).is_err());
+        }
         assert!(
             Args::try_parse_from(["inputd", "--grab", "/dev/input/event1", "--grab-name", "x"])
                 .is_err()

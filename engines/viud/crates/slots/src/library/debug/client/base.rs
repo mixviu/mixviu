@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 // Every spawn goes through the hygiene wrapper — see `process.child`.
 use crate::library::process::child::hygiene;
 use crate::library::process::child::spawn as child_spawn;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Cross-key constraints (key space v2 §2.0), checked on every write. C1, C2
-//! and C4 refuse nothing: they record when a key takes effect, so Prefs can
+//! and C4 refuse nothing: they record when a key takes effect, so prefs can
 //! disable rows coherently, and their keys carry `used_when`. C7 is the
 //! kind of `shell.panels.<panel>.output`. The rest are checked here over the
 //! whole map, with defaults filled.
@@ -23,9 +23,15 @@ pub struct Constraint {
 
 pub const CONSTRAINTS: &[Constraint] = &[
     Constraint {
-        id: "C1",
-        text: "appearance.frosted.* flags are meaningful only with appearance.frosted.thickness",
+        id: "panel_width_pct",
+        text: "side width is an integer percentage of output logical width, 5 through 50 in steps of 1 (enforced by kind)",
         check: None,
+        write_only: false,
+    },
+    Constraint {
+        id: "panel_pages",
+        text: "a page is declared on at most one panel; unknown pages are retained and skipped by the host",
+        check: Some(panel_pages),
         write_only: false,
     },
     Constraint {
@@ -36,7 +42,7 @@ pub const CONSTRAINTS: &[Constraint] = &[
     },
     Constraint {
         id: "C3",
-        text: "wallpaper.slideshow.enabled requires wallpaper.slideshow.folder",
+        text: "wallpaper.slideshow.enabled requires the selected wallpaper.slideshow.source to be non-empty",
         check: Some(slideshow),
         write_only: false,
     },
@@ -84,6 +90,23 @@ pub const CONSTRAINTS: &[Constraint] = &[
     },
 ];
 
+fn panel_pages(values: &Values) -> Vec<Diagnostic> {
+    let mut seen = BTreeSet::new();
+    let mut errors = Vec::new();
+    for id in super::PANELS {
+        let path = format!("shell.panels.{id}.pages");
+        for page in effective(values, &path)
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default()
+        {
+            if !seen.insert(page.as_str().unwrap_or_default().to_owned()) {
+                errors.push(refuse("panel_pages", &path, "page already declared"));
+            }
+        }
+    }
+    errors
+}
+
 fn refuse(id: &str, path: &str, message: impl Into<String>) -> Diagnostic {
     Diagnostic::new(
         "constraint_failed",
@@ -120,11 +143,24 @@ fn slideshow(values: &Values) -> Vec<Diagnostic> {
     let folder = values
         .get("wallpaper.slideshow.folder")
         .is_some_and(|v| !v.is_null());
-    if flag(values, "wallpaper.slideshow.enabled") && !folder {
+    let images = values
+        .get("wallpaper.slideshow.images")
+        .and_then(Value::as_array)
+        .is_some_and(|items| !items.is_empty());
+    let uses_items = values
+        .get("wallpaper.slideshow.source")
+        .and_then(Value::as_str)
+        == Some("items");
+    let ready = if uses_items { images } else { folder };
+    if flag(values, "wallpaper.slideshow.enabled") && !ready {
         vec![refuse(
             "C3",
             "wallpaper.slideshow.enabled",
-            "a slideshow needs wallpaper.slideshow.folder",
+            if uses_items {
+                "item slideshow needs a non-empty wallpaper.slideshow.images list"
+            } else {
+                "folder slideshow needs wallpaper.slideshow.folder"
+            },
         )]
     } else {
         Vec::new()

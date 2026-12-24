@@ -22,7 +22,7 @@ Gold Term remains until a separately accepted replacement exists.
   throughput, large scrollback and representative latency tests.
 
 Mix must own tabs/panes, process-launch choices, profiles, actions, settings,
-close prompts and session lifetime policy. Prefs already exposes terminal
+close prompts and session lifetime policy. prefs already exposes terminal
 family/size/weight/padding, scrollback/speed, cursor, copy-on-select, TERM and
 pane/focus appearance settings; the future primitive must make those usable
 without importing Term application policy. Interpreter unification is P2 work.
@@ -57,7 +57,7 @@ neither a timer nor returning to the old pane may redirect text. Clipboard and
 primary selection similarly need ownership and bounded asynchronous reads.
 
 Acceptance before replacing gold: parser/Unicode/raster tests retained, real
-PTY resize/input/output/exit and leak tests headlessly on CBC, native-session
+PTY resize/input/output/exit and leak tests headlessly on CI, native-session
 reconnect/stale-generation/descriptor tests, IME pane-switch tests, selection
 and clipboard checks, GPU grid comparison, and measured latency/throughput
 with large scrollback. No desktop trial or installation follows this inventory.

@@ -1,38 +1,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Process-boundary coverage for the shell/Mix tight-hyphen classifier rule.
 
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(label: &str) -> Self {
-        let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "mix-hyphenated-{label}-{}-{serial}",
-            std::process::id()
-        ));
-        fs::create_dir(&path).expect("create temporary test directory");
-        Self(path)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+fn temp_dir(label: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("mix-hyphenated-{label}-"))
+        .tempdir()
+        .expect("create temporary test directory")
 }
 
 fn install_command(dir: &Path, name: &str) {
@@ -62,13 +41,13 @@ fn run_c(path: &Path, line: &str) -> Output {
 
 #[test]
 fn hyphenated_path_commands_run_as_whole_tokens() {
-    let dir = TempDir::new("path");
-    for name in ["mixos-comp", "systemd-nspawn", "weston-simple-dmabuf-egl"] {
+    let dir = temp_dir("path");
+    for name in ["mix-comp", "systemd-nspawn", "weston-simple-dmabuf-egl"] {
         install_command(dir.path(), name);
     }
 
     for (line, expected) in [
-        ("mixos-comp --nested", "ran mixos-comp --nested\n"),
+        ("mix-comp --nested", "ran mix-comp --nested\n"),
         ("systemd-nspawn", "ran systemd-nspawn \n"),
         (
             "weston-simple-dmabuf-egl",
@@ -88,7 +67,7 @@ fn hyphenated_path_commands_run_as_whole_tokens() {
 
 #[test]
 fn missing_hyphenated_command_names_the_whole_head() {
-    let dir = TempDir::new("missing");
+    let dir = temp_dir("missing");
     let out = run_c(dir.path(), "alpha-no-such-command --flag");
     let stderr = String::from_utf8_lossy(&out.stderr);
 
@@ -104,8 +83,33 @@ fn missing_hyphenated_command_names_the_whole_head() {
 }
 
 #[test]
+fn a_pipe_names_the_program_that_is_missing() {
+    let dir = temp_dir("pipe");
+    install_command(dir.path(), "alpha");
+    for (line, missing) in [
+        ("alpha | no-such-program", "no-such-program"),
+        ("alpha | alpha | no-such-program", "no-such-program"),
+        ("alpha | no-such-program | alpha", "no-such-program"),
+        ("no-such-program | alpha", "no-such-program"),
+        ("alpha; alpha | no-such-program", "no-such-program"),
+    ] {
+        let out = run_c(dir.path(), line);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(127), "line: {line}");
+        assert!(
+            stderr.contains(&format!("mix: {missing}: No such file or directory")),
+            "line: {line}\nstderr:\n{stderr}"
+        );
+        assert!(
+            !stderr.contains("alpha: No such file"),
+            "line: {line}\nstderr:\n{stderr}"
+        );
+    }
+}
+
+#[test]
 fn live_left_variable_does_not_change_command_dispatch() {
-    let dir = TempDir::new("variable");
+    let dir = temp_dir("variable");
     let home = dir.path().join("home");
     fs::create_dir(&home).expect("create isolated HOME");
     // Bare `alpha` is a string literal, not a reference to `$alpha`. A live

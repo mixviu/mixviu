@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Format 4 to the current format: the store's half of the migration whose
 //! table is [`settings::migrate`]. On open, after the seal verifies, the
 //! format-4 primary is kept byte for byte as [`KEPT`], `migration.mx`
@@ -57,6 +57,7 @@ pub struct Planned {
 /// by one and a [`RECEIPT`] receipt records the step.
 pub fn plan(record: Record, text: &str) -> anyhow::Result<Planned> {
     store::legacy_fence(record.format)?;
+    crate::registry_migration::require_house_form(settings::EMBEDDED_DEFAULT_SOURCE)?;
     let from_format = record.format;
     let (record, _) = record.upgrade()?;
     record.effective()?;

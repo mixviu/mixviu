@@ -47,6 +47,11 @@ $refused=false
 try $p.inspect_bindings({bindings:{"ctrl+left":"back"}},"fixture.json") catch $message $refused=true end
 if not $refused then raise("TEST","binding map keys escaped") end
 $p.inspect_bindings({key:"F12",modifiers:["ctrl"]},"injection.json")
+-- Chorded F-keys belong to apps; only bare F1-F12 are reserved (Mark, 2026-12-03).
+for $text in ["Ctrl+F1","Shift+F5","Alt+F12","Ctrl+Shift+F3"]
+  $p.inspect_bindings({id:"command",shortcut:$text},"chorded.json")
+end
+$p.inspect_bindings({id:"command",key:"F1",modifiers:["ctrl"]},"chorded.json")
 $p.inspect_bindings({key:"ArrowLeft",ctrl:true},"injection.json")
 for $text in ["Meta+F1","Ctrl+Foo+F1","Ctrl+","Ctrl+Ctrl+A"]
   $refused=false

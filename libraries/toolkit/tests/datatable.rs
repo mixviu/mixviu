@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The data table driven through kittest: a header click sorts, a row
 //! click selects and hands the table the keyboard, the arrows move the
 //! selection and Enter activates, the pager pages, and the rows are
@@ -197,10 +197,13 @@ fn harness(sample: Sample, scheme: Scheme, mode: Mode) -> Harness<'static, Sampl
                 let rows = s.rows();
                 let label = |n: usize| format!("{n} messages");
                 let mut picked = None;
-                let mut menu = |ui: &mut egui::Ui, row: usize| {
-                    if ui.button("Archive").clicked() {
-                        picked = Some(row);
-                    }
+                let menu = toolkit::datatable::ContextMenu {
+                    entries: &|_| {
+                        vec![toolkit::menu::Entry::Row(toolkit::menu::Row::command(
+                            "archive", "Archive", None, true,
+                        ))]
+                    },
+                    picked: &mut |row, _| picked = Some(row),
                 };
                 let events = DataTable::new("messages", &s.columns, &s.state)
                     .total(Total::Known(MESSAGES.len() as u64))
@@ -208,7 +211,7 @@ fn harness(sample: Sample, scheme: Scheme, mode: Mode) -> Harness<'static, Sampl
                     .page_sizes(&[5, 10, 25])
                     .pager(s.pages)
                     .empty_text("Nothing here")
-                    .context_menu(&mut menu)
+                    .context_menu(menu)
                     .draggable(&label)
                     .show(ui, &rows);
                 if let Some(row) = picked {
@@ -229,7 +232,7 @@ fn harness(sample: Sample, scheme: Scheme, mode: Mode) -> Harness<'static, Sampl
 }
 
 fn light(sample: Sample) -> Harness<'static, Sample> {
-    harness(sample, Scheme::Pro, Mode::Light)
+    harness(sample, Scheme::Ocean, Mode::Light)
 }
 
 /// The rows' labels, top to bottom.
@@ -458,8 +461,8 @@ fn snapshot_sample() -> Sample {
 fn a_sample_table_in_a_light_and_a_dark_theme() {
     let mut results = egui_kittest::SnapshotResults::new();
     for (id, scheme, mode) in [
-        ("pro_light", Scheme::Pro, Mode::Light),
-        ("studio_dark", Scheme::Studio, Mode::Dark),
+        ("ocean_light", Scheme::Ocean, Mode::Light),
+        ("forest_dark", Scheme::Forest, Mode::Dark),
     ] {
         let mut h = harness(snapshot_sample(), scheme, mode);
         h.run();

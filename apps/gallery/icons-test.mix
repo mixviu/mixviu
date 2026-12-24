@@ -1,0 +1,34 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$icons=require("icons.mix")
+$pages=require("pages.mix")
+fn check($ok,$message)
+  if not $ok then raise("ICONS_TEST",$message) end
+end
+$started=monotonic()
+$state={values:{},icons:$icons.catalogue()}
+$state=$pages.show($state,"icons.page.show")
+check($state.values["motion-pages"]=="Icons","Icons action opens the page")
+$catalogue=viu_icons()
+check($state.icons.count==len($catalogue) and len($state.icons.rows)==len($catalogue),"count matches the live shared catalogue")
+check($state.icons.heading=="Icons · "..to_string(len($catalogue)).." in the shared catalogue","computed heading")
+$previous=""
+for $tile in $state.icons.rows
+  check($tile.name!="" and $tile.tooltip==$tile.name and $tile.id==$tile.name,"exact non-empty catalogue tooltip on every tile")
+  check(contains($catalogue,$tile.name),"tile is a catalogue name")
+  check($previous=="" or $previous<$tile.name,"unique, sorted names")
+  $previous=$tile.name
+end
+$root=dirname(script_path())
+$nodes=data_parse(split(split(read_file($root.."/scene.mix"),"```mix\n")[1],"```")[0])
+check(deep_eq($nodes["motion-pages"].definition.properties.choices,["Widgets","Motion","Colours","Icons"]),"fourth tab")
+check($nodes["icons-grid"].rows=='= $model.icons.rows' and $nodes["icons-grid"].flow=="wrap","runtime rows wrap")
+check($nodes["icons-grid"].gap=="design.space_md" and $nodes["icons-grid"].row_height=="design.icon_button","design metrics")
+-- The native icon style uses label for both its tooltip and accessible name.
+check(contains($nodes["icons-button"].definition,"label: $item.tooltip"),"rendered IconButton tooltip is the catalogue name")
+$contract=json_parse(read_file($root.."/contract.json"))
+for $action in $pages.actions()
+  check(contains($contract.actions,$action.id),"page action declared in contract")
+end
+check(monotonic()-$started<5,"standalone budget")
+print("PASS Icons: "..to_string($state.icons.count).." live catalogue names, sorted tiles, exact tooltips and page action")

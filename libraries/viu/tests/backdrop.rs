@@ -356,7 +356,10 @@ fn views_follow_private_broker_inventory_and_refuse_without_changing_selection()
         .unwrap();
     let (_, list) = app.call("backdrop.view.list", json!({}));
     assert_eq!(list["views"][0]["available"], true);
-    assert_eq!(list["views"][1]["available"], false);
+    // PR #493 offers available views only, without changing selection.
+    assert_eq!(list["views"].as_array().unwrap().len(), 1);
+    assert_eq!(list["views"][0]["name"], "wallpaper");
+    assert_eq!(list["selected"], "wallpaper");
     let (rc, refusal) = app.call("backdrop.view.set", json!({"view":"train"}));
     assert_eq!(rc, 10);
     assert_eq!(
@@ -372,6 +375,24 @@ fn views_follow_private_broker_inventory_and_refuse_without_changing_selection()
     let buildd = connect();
     rt.block_on(train.client().register_as("train")).unwrap();
     rt.block_on(buildd.client().register_as("buildd")).unwrap();
+    // Availability follows real registry events; querying the cached list
+    // must not become a second service-discovery path.
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        while let Ok((command, args)) = incoming.try_recv() {
+            if command == "props.changed" {
+                app.runtime.notify(command, args).unwrap();
+            }
+        }
+        app.pump();
+        if app.call("backdrop.view.list", json!({})).1["views"]
+            .as_array()
+            .is_some_and(|views| views.len() == 2)
+        {
+            break;
+        }
+        assert!(Instant::now() < end, "registry arrival did not offer Train");
+    }
     assert_eq!(
         app.call("backdrop.view.list", json!({})).1["views"][1]["available"],
         true
@@ -525,10 +546,8 @@ fn slideshow_next_skips_failed_entries_and_keeps_source_document() {
     let rx = app.request("backdrop.set", doc);
     assert_eq!(app.wait(rx).0, 0);
     let saved = std::fs::read(app.directory.path().join("backdrop.mx")).unwrap();
-    let rx = app.request("backdrop.next", json!({}));
-    let (rc, body) = app.wait(rx);
-    assert_eq!(rc, 10);
-    assert_eq!(body["error_code"], "IMAGE");
+    // One `next` skips the broken slide and lands on the next good one
+    // (personal-wallpapers: skip a bad slide and advance, never stall on it).
     let rx = app.request("backdrop.next", json!({}));
     let (rc, body) = app.wait(rx);
     assert_eq!(rc, 0, "{body}");

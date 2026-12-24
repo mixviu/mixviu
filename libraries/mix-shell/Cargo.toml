@@ -28,7 +28,7 @@ paths = { path = "../../libraries/paths" }
 # Shell profile (the `mix` engine). The service profile adds the rest through
 # this package's `service-builtins` feature, which only `mixd` turns on. Build
 # each engine with `-p`: Cargo unifies features within one build.
-mix = { workspace = true, features = ["json", "regex", "toml", "datetime", "url", "crypto", "http", "sqlite", "tokio-sleep", "ws", "archive"] }
+mix = { workspace = true, features = ["json", "regex", "toml", "datetime", "url", "crypto", "http", "sqlite", "tokio-sleep", "ws", "archive", "manual"] }
 # Explicit Rust dependency names, shared by the legacy Bus runtime and native
 # bootstrap. Both packages are siblings in this workspace (bus <- mix).
 bus = { workspace = true, features = ["native"] }
@@ -50,7 +50,9 @@ logging.workspace = true
 # (`src/mix_paths.rs`, `src/main.rs`, `src/node_config.rs`)
 # rather than depending on cos-side `config` /
 # `daemon` — mix has no cos dependency.
-rustyline = "15"
+# Preserve unread typeahead when each readline's raw reader is dropped.
+# Rustyline disables buffer-redux's defaults: pure Rust + existing memchr only.
+rustyline = { version = "15", features = ["buffer-redux"] }
 unicode-segmentation = "1"
 unicode-width = "0.2"
 dirs = "6"
@@ -63,7 +65,7 @@ serde_json.workspace = true
 glob = "0.3"
 indexmap = "2"
 tracing = "0.1"
-# `mix man` resolves the canonical manual from mixos.dev. This matches
+# `mix man` resolves the canonical manual from mixviu.ai. This matches
 # mix's existing ureq 2 dependency, so Cargo unifies the HTTP/TLS
 # stack rather than adding another client.
 ureq = "2"
@@ -72,16 +74,14 @@ ureq = "2"
 datetime.workspace = true
 rusqlite.workspace = true
 blake3 = "1"
-ed25519-dalek = { version = "2", features = ["zeroize"] }
+ed25519-dalek = { version = "3", features = ["zeroize"] }
 zeroize = "1"
 sha2 = "0.10"
-# `mix man` reads the manual built into the binary (src/manual.rs): docs/mix
-# packed into one zstd frame by build.rs. The same pure-Rust codec and pin as
-# mix's archive feature, so no second zstd enters the binary.
-structured-zstd = "0.0.58"
 
 [features]
 default = []
+# The static bootstrap carries the Try MixViu script and release key.
+quickstart = []
 # Fault injection for process tests only; build.rs refuses non-debug profiles.
 test-hooks = []
 # The service profile: builtins only `mixd` carries (engine-split decision).
@@ -96,7 +96,7 @@ tracing-log = "0.2"
 tracing-subscriber.workspace = true
 # Property-based testing for the shell-dispatch tokenizer (P0 of the mix
 # tokenizer fuzz/property corpus — see _doc/planned/mix-tokenizer-fuzz-corpus.md
-# in the mixos hub). Test-only; never linked into the shipped binary.
+# in the mix hub). Test-only; never linked into the shipped binary.
 proptest = "1"
 tempfile = "3"
 test-broker = { path = "../../libraries/test-broker" }
@@ -107,8 +107,6 @@ tungstenite = "0.29"
 [build-dependencies]
 # Captures mix HEAD sha + build time for serve-citizen provenance.
 buildinfo.workspace = true
-# Compresses docs/mix into the embedded manual (src/manual.rs).
-structured-zstd = "0.0.58"
 
 [package.metadata.mixviu]
 component = "mix-shell"

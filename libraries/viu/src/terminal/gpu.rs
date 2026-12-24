@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Term's grid on the GPU.
 //!
 //! The CPU raster in `term-core` stays the authority on what a glyph looks
@@ -39,7 +39,6 @@ use std::sync::{Arc, Mutex};
 const UNIFORM_SIZE: u64 = 32;
 const GLYPH_STRIDE: u64 = 20;
 const RECT_STRIDE: u64 = 20;
-const UNDERLINE: [u8; 4] = [220, 220, 220, 255];
 
 /// Shared GPU objects, kept in egui-wgpu's callback resources.
 pub struct GridRenderer {
@@ -633,7 +632,12 @@ impl PaneState {
             };
             let colour = match shape {
                 Cursor::Block => [255; 4],
-                Cursor::Underline | Cursor::Bar => UNDERLINE,
+                Cursor::Underline | Cursor::Bar => [
+                    screen.cursor_colour[0],
+                    screen.cursor_colour[1],
+                    screen.cursor_colour[2],
+                    255,
+                ],
             };
             queue.write_buffer(
                 &gpu.cursor,
@@ -710,10 +714,10 @@ impl egui_wgpu::CallbackTrait for PaneCallback {
         _encoder: &mut wgpu::CommandEncoder,
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        if resources.get::<GridRenderer>().is_none() {
-            if let Some(format) = resources.get::<wgpu::TextureFormat>().copied() {
-                resources.insert(GridRenderer::new(device, format));
-            }
+        if resources.get::<GridRenderer>().is_none()
+            && let Some(format) = resources.get::<wgpu::TextureFormat>().copied()
+        {
+            resources.insert(GridRenderer::new(device, format));
         }
         let Some(renderer) = resources.get_mut::<GridRenderer>() else {
             return Vec::new();

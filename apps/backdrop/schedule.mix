@@ -33,11 +33,11 @@ end
 fn current($state)
   return $state.files[$state.index]
 end
-fn advance($state,$now)
+fn advance($state,$now,$reshuffle=true)
   $state.position=$state.position+1
   if $state.position==len($state.order) then
     $state.position=0
-    if $state.shuffle then $state=permute($state,$state.index) end
+    if $state.shuffle and $reshuffle then $state=permute($state,$state.index) end
   end
   $state.index=$state.order[$state.position]
   return defer($state,$now)

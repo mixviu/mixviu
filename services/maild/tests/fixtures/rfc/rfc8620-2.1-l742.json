@@ -1,0 +1,58 @@
+{
+  "accounts": {
+    "A13824": {
+      "accountCapabilities": {
+        "urn:ietf:params:jmap:contacts": {},
+        "urn:ietf:params:jmap:mail": {
+          "maxMailboxDepth": 10,
+          "maxMailboxesPerEmail": null
+        }
+      },
+      "isPersonal": true,
+      "isReadOnly": false,
+      "name": "john@example.com"
+    },
+    "A97813": {
+      "accountCapabilities": {
+        "urn:ietf:params:jmap:mail": {
+          "maxMailboxDepth": 10,
+          "maxMailboxesPerEmail": 1
+        }
+      },
+      "isPersonal": false,
+      "isReadOnly": true,
+      "name": "jane@example.com"
+    }
+  },
+  "apiUrl": "https://jmap.example.com/api/",
+  "capabilities": {
+    "https://example.com/apis/foobar": {
+      "maxFoosFinangled": 42
+    },
+    "urn:ietf:params:jmap:contacts": {},
+    "urn:ietf:params:jmap:core": {
+      "collationAlgorithms": [
+        "i;ascii-numeric",
+        "i;ascii-casemap",
+        "i;unicode-casemap"
+      ],
+      "maxCallsInRequest": 32,
+      "maxConcurrentRequest": 8,
+      "maxConcurrentUpload": 8,
+      "maxObjectsInGet": 256,
+      "maxObjectsInSet": 128,
+      "maxSizeRequest": 10000000,
+      "maxSizeUpload": 50000000
+    },
+    "urn:ietf:params:jmap:mail": {}
+  },
+  "downloadUrl": "https://jmap.example.com/download/{accountId}/{blobId}/{name}?accept={type}",
+  "eventSourceUrl": "https://jmap.example.com/eventsource/?types={types}&closeafter={closeafter}&ping={ping}",
+  "primaryAccounts": {
+    "urn:ietf:params:jmap:contacts": "A13824",
+    "urn:ietf:params:jmap:mail": "A13824"
+  },
+  "state": "75128aab4b1b",
+  "uploadUrl": "https://jmap.example.com/upload/{accountId}/",
+  "username": "john@example.com"
+}

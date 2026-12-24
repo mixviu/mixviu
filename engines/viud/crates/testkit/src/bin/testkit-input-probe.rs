@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! testkit-input-probe: a minimal SHM toplevel that echoes the seat input it
 //! receives.
 //!
@@ -218,7 +218,7 @@ fn parse_options(mut arguments: impl Iterator<Item = String>) -> Result<Options,
         seats: false,
         idle_timeout_ms: None,
         title: NAME.into(),
-        app_id: "dev.mixos.InputProbe".into(),
+        app_id: "dev.mix.InputProbe".into(),
         width: 320,
         height: 240,
         duration: Duration::from_secs(30),
@@ -766,6 +766,7 @@ impl Dispatch<wl_pointer::WlPointer, u32> for Probe {
                 format!("motion {surface_x} {surface_y}")
             }
             wl_pointer::Event::Leave { .. } => "leave".into(),
+            wl_pointer::Event::Axis { axis, value, .. } => format!("axis {axis:?} {value}"),
             wl_pointer::Event::Button {
                 button,
                 state: pressed,
@@ -1080,7 +1081,7 @@ mod tests {
         assert!(!options.seats);
         assert_eq!(options.idle_timeout_ms, None);
         assert_eq!(options.duration, Duration::from_secs(30));
-        assert_eq!(options.app_id, "dev.mixos.InputProbe");
+        assert_eq!(options.app_id, "dev.mix.InputProbe");
     }
 
     #[test]

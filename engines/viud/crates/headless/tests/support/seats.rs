@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use std::{collections::BTreeMap, os::unix::net::UnixStream, path::Path};
 use wayland_client::{
     Connection, Dispatch, QueueHandle, WEnum,

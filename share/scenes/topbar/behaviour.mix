@@ -1,7 +1,7 @@
 -- version: 0.3.0
 -- The top bar's behaviour: launches and popup toggles in, one complete model
--- out through the loader (scenes.model). Icons come from the apps citizen; a
--- missing icon shows its label. Power is two clicks: the first arms the
+-- out through the loader (scenes.model). Only the optional launcher mark
+-- needs the apps icon service. Power is two clicks: the first arms the
 -- action for five seconds and the second sends it to hostd.
 $LIB = env("SCENES_LIB", env("XDG_DATA_HOME", env("HOME") .. "/.local/share") .. "/mix/scenes/lib")
 $r = require($LIB .. "/runtime.mix")
@@ -11,15 +11,37 @@ $h = require($LIB .. "/hostd.mix")
 $menus = require($LIB .. "/popup-menu.mix")
 $ctx = $r.scene_context("topbar")
 $APPS = env("APPS_SERVICE", "apps")
+$NODED = env("MIX_NODED_SERVICE", "noded")
 $ICON_THEME = env("TOPBAR_ICON_THEME", "")
 -- Popup table: node, logical key and configured loader scene.
 $BUTTONS = {apps_btn:{key:"launcher", name:env("TOPBAR_LAUNCHER_SCENE","launcher")},
-  clock:{key:"calendar", name:env("TOPBAR_CALENDAR_SCENE","calendar")},
-  st_notes:{key:"notes", name:env("TOPBAR_NOTES_SCENE","notes")},
-  st_net:{key:"network", name:env("TOPBAR_NETWORK_SCENE","network")}}
+  clock:{key:"calendar", name:env("TOPBAR_CALENDAR_SCENE","calendar")}}
 $POPUPS = {}
 for $row in values($BUTTONS) $POPUPS[$row.key] = $row.name end
 $VISITS = {}
+$OPEN = {}
+-- Selection follows the loader's inventory, including closes from elsewhere.
+fn apply_popup_inventory($inventory)
+  global $OPEN
+  if type($inventory) != "map" or ($inventory.delta != true and type($inventory.scenes) != "list") then return false end
+  for $name in values($POPUPS)
+    $open = $r.popup_open($inventory, $name)
+    if $open == true then $OPEN[$name] = true end
+    if $open == false then $OPEN = delete($OPEN,$name) end
+  end
+  return true
+end
+fn sync_popup_inventory()
+  apply_popup_inventory($r.popup_inventory($ctx, values($POPUPS)))
+end
+fn popup_selection($model)
+  for $key, $popup in {apps:"launcher", clock:"calendar"}
+    $selected = $OPEN[$POPUPS[$popup]] == true
+    $model[$key].background = $selected ? "panel.selected" : nil
+    $model[$key].color = $selected ? "panel.selected-foreground" : "panel.foreground"
+  end
+  return $model
+end
 fn leave_popup($node)
   $VISITS[$node] = nil
   return {ok:true,rc:0,value:{left:true}}
@@ -43,17 +65,18 @@ fn hover_popup($node,$call)
   $row=$BUTTONS[$node]
   if $row==nil then return $r.failure("popup_button","Unknown popup button") end
   $VISITS[$node]="hover" -- Record BEFORE inventory or open can yield.
-  $inventory=$call($ctx.loader,"scenes.list",{})
+  $inventory=$call($ctx.loader,"scenes.list",{names:values($POPUPS),fields:["open"]})
   if not $inventory.ok then return $inventory end
   if any($inventory.value.scenes,fn($r)=$r.name==$row.name and $r.open==true) then $VISITS[$node]="click"
   elif not any($inventory.value.scenes,fn($r)=$r.open==true and contains(values($POPUPS),$r.name)) then $VISITS[$node]="closed" end
   return $menus.hover($call,$ctx.loader,values($POPUPS),$row.name,$inventory)
 end
 -- Launch buttons: the desktop entry to start and the icon to show.
-$LAUNCH = {term: {app: "mixviu.term", icon: "dev.mixos.term-symbolic", label: "Terminal"},
-  files: {app: "dev.mixos.dopus", icon: "dev.mixos.dopus-symbolic", label: "Files"},
-  shot: {app: "dev.mixos.screenshot", icon: "dev.mixos.screenshot-symbolic", label: "Screenshot"},
-  settings: {app: "dev.mixos.prefs", icon: "dev.mixos.prefs-symbolic", label: "Settings"}}
+$LAUNCH = {term: {app: "mix.term", icon: "icon:file-terminal", label: "Terminal"},
+  files: {app: "mix.dopus", icon: "icon:folder-open", label: "Files"},
+  shot: {app: "mix.screenshot", icon: "icon:camera", label: "Screenshot"},
+  settings: {app: "mix.prefs", icon: "icon:settings", label: "Settings"},
+  bustap: {app: "mix.bustap"}}
 -- Desk power actions. Each names a hostd command and passes this desk's name:
 -- restart and stop this machine only, never the host. Writes go only through
 -- hostd.
@@ -62,21 +85,52 @@ $CONFIRM_S = 5
 -- How long a refusal, or a sent action, stays on the bar.
 $NOTICE_S = 30
 
-$state = {ready: false, clock_armed: false, ticking: false, icons: {}, themed: {}, armed: nil, armed_at: 0,
-  notice: {}}
+$state = {ready: false, clock_armed: false, ticking: false, themed: {}, hosts: {}, armed: nil, armed_at: 0,
+  notice: {}, bus_activity: {}, clock: $r.CLOCK}
 
--- This desk's identity, written into its root by desk_identity.mix: DESK=name,
--- VT=number. Read here, never inferred from the hostname or the foreground VT.
+-- Topbar lifetime: application policy, not a settingsd top-record revival.
+-- Restore once per output/host incarnation, only after our page is seated.
+-- Later user hides/docks in the same host lifetime are left alone.
+fn restore_default($snapshot, $call)
+  if type($snapshot) != "map" or type($snapshot.panels) != "map" or type($snapshot.panels.top) != "map" then return end
+  $output = $snapshot.output
+  $generation = $snapshot.generation
+  $top = $snapshot.panels.top
+  if type($output) != "string" or type($generation) != "string" or $generation == "" then return end
+  if $state.hosts[$output] == $generation or $top.page != "scene-" .. $ctx.name then return end
+  if $top.mode == "hidden" then
+    $out = $call($ctx.host, "shell.panel.pin", {edge:"top", output:$output})
+    if not $out.ok then
+      eprint("topbar default visibility refused: " .. json_encode($out.value))
+      return
+    end
+  end
+  $state.hosts[$output] = $generation
+end
+
+fn restore_initial()
+  $out = $r.call($ctx.host, "shell.panel.state", {edge:"top"})
+  if $out.ok then restore_default($out.value, fn($t,$c,$a)=$r.call($t,$c,$a)) end
+end
+
+-- This desk's identity: $MIX_ETC/desk.env, written by the desk installer with
+-- DESK=name and VT=number. Never infer it from hostname or foreground VT.
 fn identity()
   $out = {desk: "unknown", vt: "?"}
+  $path = env("DESK_IDENTITY", mix_path("etc", "desk.env", {tier: "system"}))
+  if not is_file($path) then
+    eprint("topbar identity: not configured (" .. $path .. ")")
+    return $out
+  end
   try
-    for $line in read_lines(env("DESK_IDENTITY", mix_path("etc", "desk.env", {tier: "system"})))
+    for $line in read_lines($path)
       $kv = split_once($line, "=")
       if $kv != nil and $kv[0] == "DESK" then $out.desk = $kv[1] end
       if $kv != nil and $kv[0] == "VT" then $out.vt = $kv[1] end
     end
   catch $message
-    eprint("topbar identity: " .. to_string($message))
+    eprint("topbar identity: unavailable (" .. $path .. ")")
+    return {desk: "unknown", vt: "?"}
   end
   return $out
 end
@@ -92,33 +146,24 @@ fn apps_icon($name, $size)
   return ""
 end
 
-fn icon_path($name)
-  if not has_key($state.icons, $name) then $state.icons[$name] = apps_icon($name, 24) end
-  return $state.icons[$name]
-end
-
--- The launcher mark, by the panel's lookup (models.mix LAUNCHER_ICONS).
+-- The launcher mark, as the panel resolves it (panel/behaviour.mix
+-- resolve_icons): the optional system-theme start-here-kde, else the embedded
+-- Ailien brand. The theme's dev.mix entry is not consulted, so the top
+-- bar shows the same mark as the bottom panel's launcher (Mark, 2026-12-18).
 fn launcher_themed()
-  for each $l in $models.LAUNCHER_ICONS
-    if not has_key($state.themed, $l.key) then
-      $path = ""
-      for each $name in $l.names
-        if $path == "" then $path = apps_icon($name, $models.LAUNCHER_ICON_SIZE) end
-      end
-      $state.themed[$l.key] = $path
-    end
+  if not has_key($state.themed, "start-here") then
+    $state.themed["start-here"] = "brand:cyclops"
+    $state.themed["start-here-kde"] = apps_icon("start-here-kde", $models.LAUNCHER_ICON_SIZE)
   end
   return $state.themed
 end
 
 fn forget_icons()
-  $state.icons = {}
   $state.themed = {}
 end
 
 fn button($label, $icon, $tip)
-  $path = icon_path($icon)
-  return {label: $label, icon: $path, has_icon: $path != "", background: nil, tip: {title: $tip}}
+  return {label: $label, icon: $icon, has_icon: $icon != "", background: nil, tip: {title: $tip}}
 end
 
 -- Whole seconds left to confirm $key; 0 when it is not armed.
@@ -137,25 +182,27 @@ end
 
 fn power_model($key, $label, $icon)
   $n = notice($key)
-  return $models.topbar_power({label: $label, icon: icon_path($icon), desk: $IDENTITY.desk, vt: $IDENTITY.vt,
+  return $models.topbar_power({label: $label, icon: $icon, desk: $IDENTITY.desk, vt: $IDENTITY.vt,
     left: armed_left($key), sent: $n.sent, notice: $n.text})
 end
 
 fn build_model()
   $now = time()
   $m = {}
-  $m.clock = {time: $p.clock_text($now),
+  $m.clock = {time: $p.clock_text($now, $state.clock.h24),
     tip: {title: date_format($now, "%A %-d %B %Y")}}
   $m.apps = $models.topbar_apps(launcher_themed())
+  $m.bus_activity = $models.topbar_bus_activity($state.bus_activity)
+  $m.bus_activity_down = $models.topbar_bus_activity({level: "down"})
   for each $key in ["term", "files", "shot", "settings"]
     $a = $LAUNCH[$key]
     $m[$key] = button($a.label, $a.icon, $a.label)
   end
-  $m.notes = button("Notes", "notifications-symbolic", "Notifications")
-  $m.network = button("Network", "network-wired-activated-symbolic", "Network")
-  $m.restart = power_model("restart", "Restart", "dev.mixos.restart-symbolic")
-  $m.poweroff = power_model("poweroff", "Shutdown","dev.mixos.shutdown-symbolic")
-  return $m
+  -- The shipped aliases also work on hosts with the older embedded catalogue.
+  $actions = env("MIX_PREFIX", "/opt/mix") .. "/share/icons/mix/scalable/actions/"
+  $m.restart = power_model("restart", "Restart", $actions .. "dev.mix.restart-symbolic.svg")
+  $m.poweroff = power_model("poweroff", "Shutdown", $actions .. "dev.mix.shutdown-symbolic.svg")
+  return popup_selection($m)
 end
 
 fn push_model()
@@ -167,6 +214,11 @@ end
 
 fn launch($key)
   return $r.call($APPS, "apps.launch", {id: $LAUNCH[$key].app})
+end
+
+fn read_bus_activity()
+  $out = $r.call($NODED, "noded.props.get", {path: "bus.activity"})
+  $state.bus_activity = if $out.ok and type($out.value) == "map" then $out.value else {} end
 end
 
 -- The countdown and the notices change with time, not events: one
@@ -188,6 +240,9 @@ fn power_live()
 end
 
 fn power($key)
+  if not $models.topbar_power_enabled($IDENTITY.desk) then
+    return $r.failure("identity_unconfigured", "Desk identity isn't configured ($MIX_ETC/desk.env)")
+  end
   $now = monotonic()
   if armed_left($key) == 0 then
     $state.armed = $key
@@ -247,26 +302,60 @@ end
 on settings async
   $r.respond(launch("settings"))
 end
+on bustap async
+  $r.respond(launch("bustap"))
+end
 
 on apps.changed
   forget_icons()
   push_model()
 end
 
+on scenes.changed
+  $before = $OPEN
+  if $event.headers.gap == "true" or not apply_popup_inventory($r.event_args($event)) then sync_popup_inventory() end
+  if not deep_eq($before, $OPEN) then push_model() end
+end
+
+on "shell.panel.changed"
+  if $event.headers.topic != $ctx.host .. ".panel.changed" then return end
+  restore_default($event.args ?? {}, fn($t,$c,$a)=$r.call($t,$c,$a))
+end
+
 on props.changed
+  if $event.headers.topic != $NODED .. ".props.changed" then return end
   $a = $r.event_args($event)
-  if $event.headers.topic == env("MIX_NODED_SERVICE", "noded") .. ".props.changed" and $a.path == "services.registered" and not $state.ready then
+  if $a.path == "bus.activity" and type($a.new) == "map" then
+    $state.bus_activity = $a.new
     push_model()
+  elif $a.path == "services.registered" then
+    $back = $r.arrived($a, "settingsd")
+    if $back then $state.clock = $r.read_clock($state.clock) end
+    if not $state.ready then
+      sync_popup_inventory()
+      push_model()
+    elif $back and $state.clock.changed then
+      push_model()
+    end
   end
 end
 
 on bus.connected
   if len(keys($event.headers)) != 0 then return end
   forget_icons()
+  read_bus_activity()
+  $state.clock = $r.read_clock($state.clock)
   $state.ready = false
   $ready = $r.ready($ctx)
   $state.ready = $ready.ok
+  sync_popup_inventory()
   push_model()
+  restore_initial()
+end
+
+on "settingsd.desktop.keys.default.time"
+  $state.clock = $r.read_clock($state.clock)
+  if $state.clock.changed then push_model() end
 end
 
 on restart async
@@ -307,6 +396,7 @@ on clock.deadline async
     while true
       sleep($p.seconds_to_next_minute(time()))
       try
+        if $state.clock.owed > 0 then $state.clock = $r.read_clock($state.clock, true) end
         push_model()
       catch $message
         eprint("topbar clock: " .. to_string($message))
@@ -318,9 +408,18 @@ on clock.deadline async
 end
 
 subscribe($APPS .. ".changed")
-subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
+subscribe($r.scenes_topic($ctx))
+subscribe($NODED .. ".props.changed")
+subscribe($ctx.host .. ".panel.changed")
+subscribe($r.CLOCK_TOPIC)
+read_bus_activity()
+$state.clock = $r.read_clock($state.clock)
 $ready = $r.ready($ctx)
-if not $ready.ok then raise("SCENE_READY", json_encode($ready.value)) end
-$state.ready = true
-push_model()
+-- A failed startup handshake waits for the next registration/connection event.
+$state.ready = $ready.ok
+if $state.ready then
+  sync_popup_inventory()
+  push_model()
+  restore_initial()
+end
 start_clock()

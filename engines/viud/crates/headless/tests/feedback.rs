@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Read default DMA-BUF feedback over the real headless Wayland socket.
 #[path = "support/process.rs"]
 mod process;
+#[path = "../../../../../tests/lib/binaries.rs"]
+mod test_binaries;
 
 use std::{
     fs::{self, File},
@@ -93,8 +95,11 @@ impl Dispatch<ZwpLinuxDmabufFeedbackV1, ()> for Feedback {
                 assert_eq!(indices.len() % 2, 0);
                 state.tranche.extend(
                     indices
-                        .chunks_exact(2)
-                        .map(|index| u16::from_ne_bytes([index[0], index[1]])),
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .copied()
+                        .map(u16::from_ne_bytes),
                 );
             }
             Event::TrancheDone => state.tranches.push(std::mem::take(&mut state.tranche)),

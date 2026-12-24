@@ -3,6 +3,7 @@
 mod notifications;
 use crate::menu::{self, Entry as MenuEntry, Menu, Row};
 use crate::strings::{own, own_with};
+use crate::tooltip::TooltipResponse;
 #[cfg(test)]
 use ::macros::Runner;
 use ::macros::{Catalogue, Entry, Roots, Status, Tier};
@@ -594,7 +595,7 @@ impl State {
                                 .constrain(false)
                                 .fade_in(false)
                                 .show(ctx, |ui| {
-                                    egui::Frame::menu(ui.style()).show(ui, |ui| {
+                                    menu::frame(ui).show(ui, |ui| {
                                         ui.set_width(width);
                                         // Areas cache their last size. Grow the content
                                         // before allocating a newly wrapped error strip.
@@ -831,7 +832,7 @@ impl State {
                     if self.engine.runner_status() != Status::Running
                         && let Some(last) = &self.retained
                     {
-                        ui.label(&last.status).on_hover_text(&last.title);
+                        ui.label(&last.status).with_tooltip(&last.title);
                     }
                     if self.engine.status()["origin"].as_str()
                         == Some(format!("gui:{}", self.window).as_str())
@@ -1858,7 +1859,7 @@ mod tests {
                     },
                     state,
                 );
-            crate::install(&h.ctx, &crate::Theme::embedded());
+            crate::install(&h.ctx, &crate::historical_snapshot_theme());
             h.run_steps(5);
             let editor = h
                 .get_by_role(egui::accesskit::Role::MultilineTextInput)
@@ -1897,7 +1898,7 @@ mod tests {
                 },
                 state,
             );
-        crate::install(&h.ctx, &crate::Theme::embedded());
+        crate::install(&h.ctx, &crate::historical_snapshot_theme());
         h.run_steps(40);
         h.snapshot("macros_editor");
     }
@@ -1920,7 +1921,7 @@ mod tests {
                 },
                 state,
             );
-        crate::install(&h.ctx, &crate::Theme::embedded());
+        crate::install(&h.ctx, &crate::historical_snapshot_theme());
         h.run_steps(4);
         h.snapshot("minimum_window_macro_editor");
     }
@@ -1990,7 +1991,7 @@ mod tests {
         let mut h = crate::test_harness::configure(egui_kittest::Harness::builder())
             .with_size(egui::vec2(1275.0, 700.0))
             .build_ui_state(|ui, state: &mut State| state.show(ui.ctx()), state);
-        crate::install(&h.ctx, &crate::Theme::embedded());
+        crate::install(&h.ctx, &crate::historical_snapshot_theme());
         h.run_steps(5);
         h
     }
@@ -2391,7 +2392,7 @@ mod tests {
             },
             AppMenu::default(),
         );
-        crate::install(&h.ctx, &crate::Theme::embedded());
+        crate::install(&h.ctx, &crate::historical_snapshot_theme());
         h.run_steps(5);
         h
     }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `files` — the pure core of the files-as-truth markdown corpus manager,
 //! and dopus's live-filesystem layer.
 //!

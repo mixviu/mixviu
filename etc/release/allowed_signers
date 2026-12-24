@@ -1,0 +1,8 @@
+# Pinned release trust root: the keys that may sign MixViu releases.
+# Every key line must carry namespaces="mixviu-release". Changes need the code
+# owner's review (.github/CODEOWNERS). Check the fingerprint independently of
+# GitHub at https://mixviu.ai/release-key/ before trusting this file:
+#   SHA256:tUxpB9HCtW8K7kQTEfhS1iutkxk5u8X3drw8igQd5gs release@mixviu (ED25519)
+# Rotation adds a new line with valid-after and gives the old one valid-before,
+# so releases it signed keep verifying.
+release@mixviu namespaces="mixviu-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILJOImGZXMSmf40d24h0m6P1V8bKxT57ma/O9EqUVFRs

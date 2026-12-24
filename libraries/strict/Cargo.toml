@@ -19,12 +19,12 @@ mod_module_files = "deny"
 
 [dependencies]
 # Maps keep insertion order: a config file reads back in the order it was written.
-indexmap = "=2.14.2"
+indexmap = "=2.15.0"
 # The runtime traits only; consumers bring their own `derive`.
-serde = "=1.0.229"
+serde = "=1.0.230"
 # `to_json` / `from_json` for consumers that work on JSON trees. Never enable
 # `preserve_order` here: the workspace relies on serde_json's sorted keys.
 serde_json.workspace = true
 
 [dev-dependencies]
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
