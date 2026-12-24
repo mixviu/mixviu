@@ -44,8 +44,8 @@ mirrors. Revision notices must come from the configured authority's settingsd.
 A v2 mirror attached to a v1 authority reports `authority_requires_upgrade`
 in `settings.status` and catches up on contact from the upgraded authority,
 a forwarded write or its own reconnect. The mirror relays the authority's
-receipts and refusals. It reports `authority_unreachable` on a failed route
-and serves its cache stale. Requests exceeding 65,536 bytes including headers
+receipts and refusals. A failed route or a broker delivery refusal marks the
+cache stale. Requests exceeding 65,536 bytes including headers
 receive the Bus supervisor's `BUSY` refusal. Protected commands require a
 verified local caller or a resolved remote account. Settings values are
 declared private for remote access.

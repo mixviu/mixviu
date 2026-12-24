@@ -509,10 +509,12 @@ impl Ctx {
                 )
                 .await;
             let (rc, answer, error, reached) = match reply {
-                // An answered request may be refused by the authority or its
-                // receive supervisor. Preserve the rc and body in either case.
+                // Keep the reply even when the broker cannot confirm delivery.
+                // Enforce mode can refuse a call to an absent service without
+                // disclosing that it is absent.
                 Ok((rc, answer, error)) if !route_failed(rc, error.as_deref()) => {
-                    (rc, answer, error, true)
+                    let reached = error.as_deref() != Some("remote_not_allowed");
+                    (rc, answer, error, reached)
                 }
                 other => {
                     tracing::warn!(node, reply=?other, "write not forwarded; authority unreachable");

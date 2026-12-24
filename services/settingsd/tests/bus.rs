@@ -1394,8 +1394,8 @@ fn a_mirror_on_a_second_broker_republishes_forwards_serves_stale_and_catches_up(
             b.latest[&keys("accessibility")]
         );
 
-        // The authority stops: the mirror serves its cache stale and refuses
-        // writes with authority_unreachable.
+        // The mirror serves its stale cache and relays the enforced broker's
+        // refusal while the authority is stopped.
         authority.terminate();
         status_until(&b.client, "settingsd", "alpha", "stale", |s| {
             s["stale"] == true
@@ -1417,8 +1417,7 @@ fn a_mirror_on_a_second_broker_republishes_forwards_serves_stale_and_catches_up(
         refused["expected_revision"] = third.clone();
         let (rc, body) = raw(&b.client, "settingsd", "settings.apply", &refused).await;
         assert!(rc >= 10, "{rc} {body}");
-        assert_eq!(body["status"], "authority_unreachable", "{body}");
-        assert_eq!(body["node"], "alpha");
+        assert_eq!(body["error"], "remote_not_allowed", "{body}");
 
         // The authority comes back: it pushes to the mirror it had attached.
         let mut authority = fixture.brokers[0].settingsd(&authority_args, &authority_log);
@@ -1437,7 +1436,7 @@ fn a_mirror_on_a_second_broker_republishes_forwards_serves_stale_and_catches_up(
         refused["operation_id"] = json!("after-the-crash");
         let (rc, body) = raw(&b.client, "settingsd", "settings.apply", &refused).await;
         assert!(rc >= 10, "{rc} {body}");
-        assert_eq!(body["status"], "authority_unreachable", "{body}");
+        assert_eq!(body["error"], "remote_not_allowed", "{body}");
         status_until(
             &b.client,
             "settingsd",
