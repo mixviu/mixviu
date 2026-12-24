@@ -124,10 +124,7 @@ fn process_task(task: Task, file: &mut Option<(PathBuf, Option<String>)>) -> Opt
 
 /// The next task, or a timeout when there is a file to look at again. With no
 /// file, the worker sleeps until it is given a source.
-fn next_task(
-    tasks: &mpsc::Receiver<Task>,
-    has_file: bool,
-) -> Result<Task, mpsc::RecvTimeoutError> {
+fn next_task(tasks: &mpsc::Receiver<Task>, has_file: bool) -> Result<Task, mpsc::RecvTimeoutError> {
     if has_file {
         tasks.recv_timeout(std::time::Duration::from_millis(500))
     } else {
