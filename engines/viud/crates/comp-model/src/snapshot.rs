@@ -302,6 +302,52 @@ pub struct LayerSnapshot {
     pub interactivity: &'static str,
     pub exclusive_zone: i32,
     pub binding: &'static str,
+    pub visibility: Option<LayerVisibility>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct LayerVisibility {
+    pub visible: bool,
+    pub reason: LayerVisibilityReason,
+}
+
+impl LayerVisibility {
+    pub fn new(reason: LayerVisibilityReason) -> Self {
+        Self {
+            visible: reason == LayerVisibilityReason::Exposed,
+            reason,
+        }
+    }
+}
+
+/// Declaration order is the cross-output merge priority. The greatest reason
+/// wins, so exposure on any output keeps the client visible.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LayerVisibilityReason {
+    Unmapped,
+    Concealed,
+    Parked,
+    OutputOff,
+    Blanked,
+    Locked,
+    Covered,
+    Exposed,
+}
+
+impl LayerVisibilityReason {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Unmapped => "unmapped",
+            Self::Concealed => "concealed",
+            Self::Parked => "parked",
+            Self::OutputOff => "output_off",
+            Self::Blanked => "blanked",
+            Self::Locked => "locked",
+            Self::Covered => "covered",
+            Self::Exposed => "exposed",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -951,13 +997,34 @@ flat_snapshot!(
     broker,
 );
 flat_snapshot!(RectSnapshot, x, y, width, height);
-flat_snapshot!(
-    LayerSnapshot,
-    stratum,
-    interactivity,
-    exclusive_zone,
-    binding,
-);
+flat_snapshot!(LayerVisibility, visible, reason);
+
+impl LayerSnapshot {
+    fn select(&self, path: &[&str]) -> Option<Value> {
+        match path {
+            [] => serialise_selected(self),
+            ["stratum"] => serialise_selected(&self.stratum),
+            ["interactivity"] => serialise_selected(&self.interactivity),
+            ["exclusive_zone"] => serialise_selected(&self.exclusive_zone),
+            ["binding"] => serialise_selected(&self.binding),
+            ["visibility"] => serialise_selected(&self.visibility),
+            ["visibility", tail @ ..] => self.visibility.as_ref()?.select(tail),
+            _ => None,
+        }
+    }
+
+    fn node_kind(&self, path: &[&str]) -> Option<SnapshotNodeKind> {
+        match path {
+            [] => Some(SnapshotNodeKind::Object),
+            ["stratum" | "interactivity" | "exclusive_zone" | "binding"] => {
+                Some(SnapshotNodeKind::Leaf)
+            }
+            ["visibility"] if self.visibility.is_none() => Some(SnapshotNodeKind::Leaf),
+            ["visibility", tail @ ..] => self.visibility.as_ref()?.node_kind(tail),
+            _ => None,
+        }
+    }
+}
 
 impl OutputSnapshot {
     fn select(&self, path: &[&str]) -> Option<Value> {
@@ -1767,6 +1834,17 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         format = "logical_px"
     ),
     descriptor!(&[L("surfaces"), S, L("layer"), L("binding")], String, "Layer output binding", enum = &["explicit", "default"]),
+    descriptor!(
+        &[L("surfaces"), S, L("layer"), L("visibility")],
+        Object,
+        "Background layer visibility or null"
+    ),
+    descriptor!(
+        &[L("surfaces"), S, L("layer"), L("visibility"), L("visible")],
+        Bool,
+        "Whether a background layer can contribute visible pixels"
+    ),
+    descriptor!(&[L("surfaces"), S, L("layer"), L("visibility"), L("reason")], String, "Background layer visibility reason", enum = &["exposed", "covered", "output_off", "blanked", "parked", "locked", "unmapped", "concealed"]),
     descriptor!(
         &[L("surfaces"), S, L("foreign_id")],
         String,
