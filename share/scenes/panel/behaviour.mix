@@ -89,7 +89,8 @@ $state = {ready: false, windows: [], ws_count: 1, ws_current: 1, ws_names: [], t
   tray_rejected: false,
   tray_dirty: false, tray_retrying: false, tray_delay: 0.25,
   notes_dirty: false, notes_retrying: false, notes_delay: 0.25, windows_dirty: true,
-  windows_watch_dirty: true, windows_retrying: false, windows_delay: 0.25}
+  windows_watch_dirty: true, windows_retrying: false, windows_delay: 0.25,
+  comp: $t.comp_state([], {}), comp_reads: 0, comp_log: []}
 $first = read_settings()
 $state.tasks_scope = $first.scope ?? "all"
 if $first.scope == nil then eprint("panel: " .. $SETTINGS .. ": " .. $first.why .. "; using \"all\"") end
@@ -203,7 +204,8 @@ fn status_model($model, $net, $vol)
   return $model
 end
 
--- ── service state (events are hints; these reads are the truth) ─────────
+-- ── service state (a start, a gap or a click reads; compositor changes
+-- are applied as they come, and the other events are hints to read) ──────
 fn fetch_windows()
   $state.windows_dirty = true
   try
@@ -233,13 +235,42 @@ fn read_windows()
     if not $watch.ok then return false end
     $state.windows_watch_dirty = false
   end
-  $out = $r.call($COMP, "comp.windows.list", {})
-  if not $out.ok or type($out.value) != "map" or type($out.value.windows) != "list" then return false end
-  $ws = read_workspaces()
-  if $ws == nil then return false end
-  $state.windows = $t.normal_windows($out.value.windows)
-  apply_workspaces($ws)
-  return true
+  -- A change can arrive while the lists are on their way and be newer than
+  -- they are. Those changes are logged and applied again on top; one that is
+  -- older than the lists is put right by its own later record.
+  $from = len($state.comp_log)
+  $state.comp_reads = $state.comp_reads + 1
+  try
+    $out = $r.call($COMP, "comp.windows.list", {})
+    if not $out.ok or type($out.value) != "map" or type($out.value.windows) != "list" then return false end
+    $ws = read_workspaces()
+    if $ws == nil then return false end
+    $comp = $t.comp_state($out.value.windows, $ws)
+    for each $change in slice($state.comp_log, $from)
+      $comp = $t.comp_changed($comp, $change.path, $change.new).state
+    end
+    $state.comp = $comp
+    show_comp()
+    return true
+  finally
+    $state.comp_reads = $state.comp_reads - 1
+    if $state.comp_reads == 0 then $state.comp_log = [] end
+  end
+end
+
+fn show_comp()
+  $state.windows = $t.normal_windows(values($state.comp.rows))
+  apply_workspaces($state.comp.workspaces)
+end
+
+-- One comp.props.changed record. True when the panel has something to redraw.
+fn comp_change($a)
+  if $state.comp_reads > 0 then $state.comp_log = push($state.comp_log, {path: $a.path, new: $a.new}) end
+  $did = $t.comp_changed($state.comp, $a.path, $a.new)
+  $state.comp = $did.state
+  if $did.draw then show_comp() end
+  if $did.read then $state.windows_dirty = true end
+  return $did.draw or $did.read
 end
 
 on windows.retry async
@@ -999,20 +1030,24 @@ on props.changed
     return
   end
   if gap($event) then
+    if $event.headers.topic == $COMP .. ".props.changed" then $state.windows_dirty = true end
     resync()
   else
-    if $event.headers.topic == $COMP .. ".props.changed" then $state.windows_dirty = true end
+    if $event.headers.topic == $COMP .. ".props.changed" and not comp_change($a) then return end
     if $event.headers.topic == $TRAY .. ".props.changed" then service_seen($TRAY); fetch_tray() end
     if $event.headers.topic == $NOTIFY .. ".props.changed" then service_seen($NOTIFY); fetch_notes() end
     schedule()
   end
 end
 
--- comp.workspace.changed: count, current or a name moved. The rebuild
--- re-reads comp.workspaces.list, so the event is only the hint.
+-- comp.workspace.changed: count, current or a name moved. The same change
+-- comes as comp.props.changed records, which the panel applies, so only a
+-- gap needs work here.
 on workspace.changed
-  $state.windows_dirty = true
-  if gap($event) then resync() else schedule() end
+  if gap($event) then
+    $state.windows_dirty = true
+    resync()
+  end
 end
 
 on tray.item.added

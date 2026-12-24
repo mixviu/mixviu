@@ -11,6 +11,51 @@ fn normal_windows($windows)
   return sort_by($out, function ($w) = $w.id)
 end
 
+-- The compositor state the panel draws, kept from comp.props.changed:
+-- rows is every window by its props key ("s<id>"), workspaces the count,
+-- current and list of comp.workspaces.list.
+fn comp_state($windows, $workspaces)
+  $rows = {}
+  for each $w in $windows ?? []
+    if type($w) == "map" and type($w.id) == "number" then $rows["s" .. to_string($w.id)] = $w end
+  end
+  return {rows: $rows, workspaces: type($workspaces) == "map" ? $workspaces : {}}
+end
+
+-- The window leaves a task button or its tip shows. The rest are kept too
+-- (a row stays whole) but change nothing on screen.
+$DRAWN = ["id", "generation", "band", "title", "app_id", "focused", "minimized", "fullscreen", "workspace", "width", "height"]
+
+-- Applies one comp.props.changed record. A new window arrives as its whole
+-- row, a closed one as nil, and anything else as one leaf with its new value,
+-- so applying a record again does no harm. Returns {state, draw, read}: draw
+-- when the panel shows it, read when only a fresh list can tell.
+fn comp_changed($state, $path, $new)
+  if type($path) != "string" then return {state: $state, draw: false, read: true} end
+  $at = split($path, ".")
+  if $at[0] == "workspaces" then
+    if len($at) != 2 or not contains(["count", "current", "list"], $at[1]) then return {state: $state, draw: false, read: len($at) == 1} end
+    $state.workspaces[$at[1]] = $new
+    return {state: $state, draw: true, read: false}
+  end
+  if $at[0] != "windows" then return {state: $state, draw: false, read: false} end
+  if len($at) < 2 or len($at) > 3 then return {state: $state, draw: false, read: true} end
+  $key = $at[1]
+  if len($at) == 2 then
+    if $new == nil then
+      $state.rows = delete($state.rows, $key)
+    elif type($new) == "map" and type($new.id) == "number" then
+      $state.rows[$key] = $new
+    else
+      return {state: $state, draw: false, read: true}
+    end
+    return {state: $state, draw: true, read: false}
+  end
+  if not has_key($state.rows, $key) then return {state: $state, draw: false, read: true} end
+  $state.rows[$key][$at[2]] = $new
+  return {state: $state, draw: contains($DRAWN, $at[2]), read: false}
+end
+
 -- The current workspace's windows, bounded. A window without a workspace
 -- (or comp's 0 before its first map) belongs to the current one.
 fn current_tasks($windows, $ws_current, $limit)
