@@ -637,9 +637,11 @@ pub fn draw(
                     ui.weak(status);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Close").clicked()
-                        || ui.input(|i| i.key_pressed(egui::Key::Escape))
-                    {
+                    let close = ui.small_button("Close");
+                    if close.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        // The bar goes away: a button pressed by key must
+                        // not hold the keyboard until it has.
+                        close.surrender_focus();
                         emit(events, "close", Value::Null);
                     }
                 });

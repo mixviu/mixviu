@@ -24,6 +24,17 @@ impl Keyboard {
         self.events(controls, events)
     }
 
+    fn key(&mut self, controls: &[Widget], key: egui::Key) -> Vec<Intent> {
+        let event = |pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        self.events(controls, vec![event(true), event(false)])
+    }
+
     fn events(&mut self, controls: &[Widget], events: Vec<egui::Event>) -> Vec<Intent> {
         self.widgets.set_documents(self.docs.clone());
         let mut intents = Vec::new();
@@ -44,7 +55,7 @@ impl Keyboard {
                     let split = controls.iter().filter(|w| w.kind == "editor").count() > 1;
                     let mut top = 120.0;
                     for widget in controls {
-                        let draw = |ui: &mut egui::Ui| self.widgets.widget(ui, widget, &json!({}));
+                        let mut draw = |ui: &mut egui::Ui| self.widgets.widget(ui, widget, &json!({}));
                         intents.extend(if split && widget.kind == "editor" {
                             let half = egui::Rect::from_min_size(
                                 egui::pos2(0.0, top),
@@ -173,19 +184,29 @@ fn closing_find_gives_the_keyboard_back_to_the_document() {
     h.frame(&searching, "");
     h.frame(&searching, "needle");
     assert_eq!(h.text("two"), "x", "the field has the keyboard");
-    let events = h.events(
-        &searching,
-        vec![egui::Event::Key {
-            key: egui::Key::Escape,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        }],
-    );
-    assert!(events.iter().any(|e| e.id == "find" && e.action == "close"));
+    let closed =
+        |events: &[Intent]| events.iter().any(|e| e.id == "find" && e.action == "close");
+    let events = h.key(&searching, egui::Key::Escape);
+    assert!(closed(&events));
     h.frame(&panes, "back");
     assert_eq!(h.text("two"), "xback");
+    assert_eq!(h.text("one"), "");
+
+    // The Close button, reached and pressed by key.
+    let [_, first, second] = searching;
+    let mut again = find();
+    again.initial["instance"] = json!(2);
+    let searching = [again, first, second];
+    h.frame(&searching, "");
+    h.frame(&searching, "needle");
+    assert_eq!(h.text("two"), "xback", "the field has the keyboard");
+    let pressed = (0..8).any(|_| {
+        h.key(&searching, egui::Key::Tab);
+        closed(&h.key(&searching, egui::Key::Enter))
+    });
+    assert!(pressed, "Tab reaches Close");
+    h.frame(&panes, "again");
+    assert_eq!(h.text("two"), "xbackagain");
     assert_eq!(h.text("one"), "");
 }
 
