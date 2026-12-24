@@ -122,13 +122,16 @@ on "settingsd.desktop.keys.default.time"
 end
 on props.changed
   $a = $r.event_args($event)
-  -- A gap can hide any registration, whatever path it came with.
-  $gap = $event.headers.gap == "true" or $a.gap == true
-  if $gap or $r.arrived($a, "settingsd") then
+  if $r.arrived($a, "settingsd") then
     $state.clock = $r.read_clock($state.clock)
     if $state.clock.changed and $state.ready then refresh() end
+  elif $event.headers.gap == "true" or $a.gap == true then
+    -- A gap can hide that arrival, whatever path it came with. The minute task
+    -- reads the setting once, however many gaps there were; a call here could
+    -- hold up the next events and make another gap.
+    $state.clock.owed = max($state.clock.owed, 1)
   end
-  if not $state.ready and ($gap or $a.path == "services.registered") then
+  if not $state.ready and $a.path == "services.registered" then
     $ready = $r.ready($ctx)
     $state.ready = $ready.ok
     if $state.ready then
