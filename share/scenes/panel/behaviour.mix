@@ -1035,13 +1035,14 @@ end
 
 -- noded numbers a topic before it delivers, and drops a record for a client
 -- that is too far behind. Nothing says so: the next number is just too high.
--- A lower number is a new broker, and bus.connected reads everything.
+-- The first number, or a lower one from a new broker, cannot tell what was
+-- dropped before it, so anything but the next number counts as a hole.
 fn comp_hole($event)
   $seq = to_number($event.headers.topic_seq)
   if $seq == nil then return false end
   $last = $state.comp_seq
   $state.comp_seq = $seq
-  return $last != nil and $seq > $last + 1
+  return $last == nil or $seq != $last + 1
 end
 
 -- Compositor (windows, workspaces), tray and notification diffs all arrive
