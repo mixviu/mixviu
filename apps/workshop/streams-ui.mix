@@ -9,8 +9,9 @@ fn build_problem($line,$err)
   $at=$err.details.offset;$c=substr($line,$at,1);$n=to_string($at+1)
   if $c=="=" then return "A build command cannot set a variable first (character "..$n..")" end
   if contains($err.message,"NUL") then return "Remove the invisible character at "..$n..": no argument can hold it" end
-  if contains($err.message,"inside double quotes") then return "The build command runs without a shell. Put the argument with the "..$c.." at character "..$n.." in single quotes to pass it as text" end
-  if contains($err.message,"never closed") then return "The "..$c.." at character "..$n.." is never closed" end
+  if contains($err.message,"never closed") then return "The "..$c.." at character "..$n.." is never closed. Close it, or write \\"..$c.." for the character itself" end
+  -- Double quotes do not make these two text; a backslash does, in or out of them.
+  if $c=="$" or $c=="`" then return "The build command runs without a shell. Put a \\ before the "..$c.." at character "..$n.." to pass it as text" end
   if $at==len($line)-1 and $c=="\\" then return "The \\ at the end has nothing after it" end
   return "The build command runs without a shell. Quote the "..$c.." at character "..$n.." to pass it as text, or build one command at a time"
 end
