@@ -35,6 +35,7 @@ fn host(path: &Path, broker: &test_broker::Broker) -> Harness {
         &["--headless".into()],
     )
     .unwrap();
+    bundle.broker_options = Some(broker.options());
     bundle.manifest.bus_url = Some(broker.url.clone());
     bundle.launch = json!({"headless":true});
     bundle.manifest.saved_version = None;
@@ -139,10 +140,11 @@ fn startup_fallback_surfaces_in_app_info_and_painted_notice() {
     pump_until(&mut host, |h| {
         h.ready() && h.state()["session"]["state"]["lost"] == true
     });
-    assert_eq!(host.active_context()["scheme"], "studio");
-    assert_eq!(host.active_context()["mode"], "dark");
-    assert_eq!(host.design_info()["file_context"]["scheme"], "studio");
-    assert_eq!(host.design_info()["file_context"]["mode"], "dark");
+    let fallback = toolkit::Theme::embedded();
+    for context in [&host.active_context(), &host.design_info()["file_context"]] {
+        assert_eq!(context["scheme"], fallback.scheme().name());
+        assert_eq!(context["mode"], fallback.mode().name());
+    }
     let answer = info(&mut host, &rt, &broker.url);
     assert!(
         answer["design_validation"]["errors"][design::source_digest(&bad_requested())]
