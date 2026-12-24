@@ -657,11 +657,11 @@ end
 
 fn start($s, $name)
   -- The old tree can be mounted while the boot pass is pending. Every
-  -- automatic launch route obeys the hold. A user command takes ownership
-  -- of the scene it starts, even if another edit forces a fresh boot plan.
+  -- automatic launch route obeys the hold. An explicit start releases
+  -- only the launch, never the obligation to compare the template.
   if ($s.boot_held ?? {})[$name] == true then
     if $s.command_start != true then return $s end
-    $s.boot_held[$name] = false
+    $s.boot_held = delete($s.boot_held, $name)
   end
   -- A rescan validates every scene before starting any children. Otherwise
   -- the first child waits on scenes.ready behind all remaining lint/host RPCs
@@ -3055,28 +3055,25 @@ fn boot_unchanged($s, $name, $origin, $proof)
 end
 
 fn plan_boot($s)
-  -- Keep outstanding launches if the plan is refreshed mid-boot.
-  $s.boot_held = $s.boot_held ?? {}
+  -- Plan launches once. Changes before the writer returns can invalidate
+  -- proofs but cannot add holds to children already started by a command.
+  $s.boot_held = {}
   $s.boot_proofs = {}
   $s.boot_context = boot_context($s)
   $s.boot_state_digest = $s.state_digest
   $proofs = {}
   $path = $s.root .. "/.boot-validation"
   try
-    if regular($path) then
-      $saved = json_parse(bounded_read($path, 65536))
-      if type($saved) == "map" then $proofs = $saved end
-    end
+    if $s.boot_context != nil then $proofs = $s.io.boot_validation($path) end
   catch $ignored
     -- Missing or unreadable hints simply cost one full pass.
   end
   $retired = retired_list($s).entries
   for $name, $origin in $s.desired.origins
-    if $s.boot_held[$name] == false then continue end
     if ($s.desired.forks ?? {})[$name] != nil then continue end
     if $retired[$origin] == nil and boot_unchanged($s, $name, $origin, $proofs[$name]) then
       $s.boot_proofs[$name] = $proofs[$name]
-    else
+    elif ($s.scenes[$name] ?? {}).pid == nil then
       $s.boot_held[$name] = true
     end
   end
@@ -3087,8 +3084,8 @@ fn release_boot($s)
   $held = $s.boot_held ?? {}
   $s.boot_held = nil
   $s.boot_proofs = nil
-  for $name, $waiting in $held
-    if not $waiting or $s.scenes[$name] == nil then continue end
+  for $name in keys($held)
+    if $s.scenes[$name] == nil then continue end
     $s = reconcile_safe($s, $name, false)
   end
   return $s
@@ -3098,10 +3095,7 @@ fn save_boot_proofs($s)
   $path = $s.root .. "/.boot-validation"
   try
     $text = json_encode($s.boot_proofs)
-    if exists($path, {follow_symlinks:false}) then
-      if not regular($path) then return end
-      if stat($path).size <= 65536 and bounded_read($path, 65536) == $text then return end
-    end
+    if exists($path, {follow_symlinks:false}) and not regular($path) then return end
     write_atomic($path, $text, {mode:0o600, max_bytes:65536})
   catch $message
     eprint("scenes boot validation cache: " .. $message)
@@ -3335,10 +3329,16 @@ fn upgrade_inner($s, $retry, $only)
   $s = load_state($s)
   require_state($s)
   $s = prune_upgrades($s)
-  -- The writer was released for the first handshakes. Never use a plan
-  -- against a different origin or library snapshot.
-  if $boot and ($s.state_digest != $s.boot_state_digest or boot_context($s) != $s.boot_context) then
-    $s = plan_boot($s)
+  -- Recheck the context only if a proof would skip admission. A cold
+  -- pass needs just the plan and save checks. A warm pass with no new
+  -- proofs needs just the plan and reuse checks.
+  $new_proofs = false
+  if $boot and len($s.boot_proofs) != 0 then
+    $context = boot_context($s)
+    if $context != $s.boot_context then
+      $s.boot_proofs = {}
+      $s.boot_context = $context
+    end
   end
   $pending = upgrade_pending($s)
   $retired = {}
@@ -3366,7 +3366,6 @@ fn upgrade_inner($s, $retry, $only)
   end
   $names = $only == nil ? keys($s.desired.origins) : [$only]
   for $name in $names
-    if $boot and $s.boot_held[$name] == false then continue end
     if $retry and not contains($pending, $name) then continue end
     $s.upgrades = delete($s.upgrades ?? {}, $name)
     if ($s.desired.forks ?? {})[$name] != nil then continue end
@@ -3377,7 +3376,10 @@ fn upgrade_inner($s, $retry, $only)
       continue
     end
     if not is_dir($dir) then continue end
-    if $boot and $s.boot_proofs[$name] != nil then continue end
+    if $boot and $s.boot_proofs[$name] != nil then
+      if $s.state_digest == $s.boot_state_digest or boot_unchanged($s, $name, $origin, $s.boot_proofs[$name]) then continue end
+      $s.boot_proofs = delete($s.boot_proofs, $name)
+    end
     $tmp = nil
     try
       require_review_capacity($s, $name)
@@ -3403,6 +3405,10 @@ fn upgrade_inner($s, $retry, $only)
         $s.upgrades[$name].old = $old
         $s.upgrades[$name].local = $local
         $s.upgrades[$name].new = $new
+      elif $boot and ($s.scenes[$name] ?? {}).pid != nil and not deep_eq($old, $new) then
+        -- A command already started these bytes. Keep the live child,
+        -- but make the pending update visible and explicitly actionable.
+        $s = upgrade_failure($s, $name, "template updated while running: upgrade to apply", "SCENES_UPDATE_AVAILABLE", {})
       elif not deep_eq($old, $new) then
         -- Synchronous loader handler owns the writer lock through reset.
         $s.upgrade_expected = $local
@@ -3416,6 +3422,7 @@ fn upgrade_inner($s, $retry, $only)
       end
       if $boot and $s.boot_context != nil and $s.upgrades[$name] == nil and deep_eq(($s.desired.templates ?? {})[$name], $new) then
         $s.boot_proofs[$name] = boot_proof($s.boot_context, $name, $new)
+        $new_proofs = true
       end
     catch $message, $error
       if $tmp != nil and is_dir($tmp) then remove_dir($tmp) end
@@ -3427,11 +3434,11 @@ fn upgrade_inner($s, $retry, $only)
       $s = upgrade_failure($s, $name, $message, $error.code, $error.details)
       -- A placed reset must finish (or roll back) before the next scene.
       $s = recover_records($s, $name)
-      if ($only == nil or $resetting) and $s.scenes[$name] != nil then $s = reconcile_safe($s, $name, true) end
+      if ($only == nil or $resetting) and $s.scenes[$name] != nil and not ($boot and $s.scenes[$name].pid != nil) then $s = reconcile_safe($s, $name, true) end
     end
   end
   if $boot then
-    if $s.boot_context != nil and $s.boot_context == boot_context($s) then save_boot_proofs($s) end
+    if $new_proofs and $s.boot_context == boot_context($s) then save_boot_proofs($s) end
     $s = release_boot($s)
   end
   $s = cap_recovery($s, nil)

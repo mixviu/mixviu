@@ -422,6 +422,8 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
     launch:fn($a,$b,$c,$d,$e) = launch($a,$b,$c,$d,$e),
     stop:fn($a,$b) = stop($a,$b), notify:fn($a) = notify($a), upgrade_guard:fn($a) = upgrade_guard($a),
     upgrade_swapped:fn($a) = upgrade_swapped($a), upgrade_verified:fn($a) = upgrade_verified($a)}
+  $native_io = require("../scripts/lib/scenes_io.mix")
+  $io.boot_validation = $native_io.boot_validation
   -- Recreate the loader across boots, retaining only its on-disk records.
   $catalogue = $tmp .. "/boot-templates"
   mkdir($catalogue)
@@ -460,7 +462,9 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
     $boot = $l.upgrade($boot)
     $starts = map(since($mark, "launch"), fn($r) = $r.body.name)
     $staged = map(since($mark, "shell.scene.validate"), fn($r) = $l.document($r.body.source).name)
-    if $round == 2 then
+    if $round == 1 then
+      check(len(since($mark, "noded.list")) == 2, "cold pass checks context only at plan and save")
+    elif $round == 2 then
       check(deep_eq($early, ["steady"]), "only unchanged behaviour starts before upgrade " .. json_encode($early))
       check(not contains($staged, "steady"), "unchanged scene bypasses staging")
       check(deep_eq(sort($starts), ["broken","changed","edited","steady"]) and len(since($mark,"stop")) == 0, "one launch per settled scene")
@@ -479,6 +483,30 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
       check(contains($staged, "steady"), "a library edit after the plan invalidates validation")
     end
   end
+  -- A warm, unmodified boot does not write or recheck the cache a third
+  -- time. A valid proof reached through a link is still a cache miss.
+  $cache = se_fresh("proof-count", $catalogue)
+  $cache = $l.request($cache, "install", {template:"steady", enable:true})
+  $hint = $cache.root .. "/.boot-validation"
+  for $mode in ["cold","warm","link","dirty"]
+    if $mode == "link" then
+      rename($hint, $tmp .. "/saved-proof")
+      symlink($tmp .. "/saved-proof", $hint)
+    elif $mode == "dirty" then
+      $host_state.nil_command = "noded.list"
+    end
+    $cache = $l.initial($cache.root, $catalogue, "test-shell", "test-scenes", $io)
+    $cache.first_run_enabled = false
+    $cache.upgrade_boot = true
+    $mark = log_mark()
+    $cache = $l.services($cache, ["test-shell"], false)
+    check(($cache.boot_proofs.steady != nil) == ($mode == "warm"), "proof match for " .. $mode)
+    $cache.upgrade_boot = false
+    $cache = $l.upgrade($cache)
+    check(len(since($mark,"noded.list")) == ($mode == "dirty" ? 1 : 2), "context checks for " .. $mode)
+    if $mode == "link" then check(stat($hint,{follow_symlinks:false}).is_symlink, "cache link left untouched") end
+  end
+  $host_state.nil_command = nil
   -- A command starts its replacement now. Retiring the boot plan later
   -- must neither reapply the template nor launch a second child.
   install_fixture($catalogue, "claimed", true)
@@ -519,6 +547,8 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   $window.upgrade_boot = true
   $window = $l.services($window, ["test-shell"], false)
   check($window.boot_held.early == true, "changed template held before manual start")
+  $window = $l.request_inner($window, "quoin.reload", {scope:"lib"})
+  check($window.rc == 0 and $window.boot_held.early == true and $window.scenes.early.pid == nil, "internal library recovery respects the hold")
   $window = $l.request($window, "reload", {name:"early"})
   $window = $l.request($window, "install", {template:"late", enable:true})
   check($window.rc == 0 and $window.scenes.early.pid != nil and $window.scenes.late.pid != nil, "manual start and mid-boot install")
@@ -529,6 +559,11 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   $compared = contains(read_file($window.root .. "/early/scene.mix"), "updated") or $window.upgrades.early != nil
   $intact = $window.scenes.late.pid == $late_pid and $window.boot_held == nil
   check($compared and $intact, "boot window " .. json_encode({released_compared:$compared, live_install_preserved:$intact}))
+  for $row in $l.inventory($window).scenes
+    check($row.stale and $row.upgrade.error_code == "SCENES_UPDATE_AVAILABLE", "visible update for " .. $row.name)
+  end
+  $window = $l.request($window, "upgrade", {name:"early"})
+  check(contains(read_file($window.root .. "/early/scene.mix"), "updated") and $window.upgrades.early == nil, "explicit upgrade applies the pending update")
   write_file($log, "")
   -- All shipped templates use the desk loader's admission. The host RPC is
   -- injected above; the Rust store tests independently exercise its real port.

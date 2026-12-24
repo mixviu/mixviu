@@ -7,6 +7,7 @@
 -- Scene Editor v1: the reserved `editor` entry (summoned, never enabled),
 -- scenes.templates/editor.open/editor.close/fork/promote/move, first run
 -- (SCENES_FIRST_RUN=0 disables it) and the unreadable-state write guard.
+$boot_deadline = monotonic() + 2
 $loader = require("lib/scenes.mix")
 $io = require("lib/scenes_io.mix")
 $io.panel_contract_spec = $io.panel_contract()
@@ -167,12 +168,21 @@ end
 -- failed availability requests, at 1, 2, 4 .. 64 seconds, then retain a flag.
 -- No idle task remains once the work succeeds or the budget is exhausted.
 fn boot_waiting($s)
-  if not $s.upgrade_boot then return false end
+  if not $s.upgrade_boot or monotonic() >= $boot_deadline then return false end
   for $name in keys($s.scenes)
     $e = $s.scenes[$name]
     if $e.pid != nil and $e.converged != true then return true end
   end
   return false
+end
+
+-- Only a backstop for the initial handshakes. A normal confirmation can
+-- run the pass earlier. No child exit or subsequent Bus traffic is needed.
+on timer.tick
+  if $event.args.tag == "boot-upgrade" and $event.args.id == $state.boot_timer then
+    $state.boot_timer = nil
+    if $state.upgrade_boot then $state = schedule_upgrade($state) end
+  end
 end
 
 fn upgrade_aborted($s, $message, $error)
@@ -188,7 +198,16 @@ fn schedule_upgrade($s, $immediate = false)
   -- Boot staging runs interpreter check/lint and host validation too. Its
   -- task completion holds the serial writer. Let newly launched children
   -- confirm their handshakes first; the final confirmation/model re-arms it.
-  if boot_waiting($s) then return $s end
+  if boot_waiting($s) then
+    if $s.boot_timer != nil then return $s end
+    try
+      $s.boot_timer = timer_once(max(0.001, $boot_deadline - monotonic()), "boot-upgrade")
+      return $s
+    catch $message
+      -- A refused deadline must not strand the plan.
+      eprint("scenes boot deadline: " .. $message)
+    end
+  end
   $s = $loader.prune_upgrades($s)
   $pending = $loader.upgrade_pending($s)
   if (len($pending) == 0 and not $s.upgrade_boot) or $s.upgrade_armed then return $s end
@@ -236,9 +255,7 @@ on scenes.upgrade.retry
   if len(keys($event.headers)) != 0 or $event.args.seq != $state.upgrade_seq or not $state.upgrade_armed then return end
   if $upgrade_flight.active then $upgrade_flight.rerun = true; return end
   $state.upgrade_armed = false
-  -- A backoff restart can launch a child after this task was armed.
-  -- Recheck at completion; confirmation/model/exit will re-arm the work.
-  if boot_waiting($state) then return end
+  -- Once admitted, finish even if a new child appeared behind the task.
   if not $state.host_live then return end
   $upgrade_flight.active = true
   $seq = $state.upgrade_seq
@@ -295,7 +312,8 @@ end
 on scenes.library.retry
   if len(keys($event.headers)) != 0 then return end
   $state.library_retry_armed = false
-  $state = $loader.request($state, "quoin.reload", {scope:"lib"})
+  -- Internal recovery, never an explicit request to start held children.
+  $state = $loader.request_inner($state, "quoin.reload", {scope:"lib"})
   $state = schedule_library_retry($loader.changed($state))
 end
 
