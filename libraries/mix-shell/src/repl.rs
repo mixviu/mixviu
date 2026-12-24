@@ -798,13 +798,18 @@ pub fn run_repl() -> i32 {
                         // pipeline (same output; live stats flushed first so
                         // `stats` reads current data), state-bound ones are
                         // refused loudly in the second `"mix"` arm below.
-                        let meta_plumbed = first == "mix" && pipeline_has_plumbing(&pipeline);
+                        // A leading flag (`mix -c …`, `mix --help`) is the
+                        // command line of a fresh Mix, not a meta-command, so
+                        // it takes the same external route.
+                        let mix_external = first == "mix"
+                            && (pipeline_has_plumbing(&pipeline)
+                                || starts_with_cli_flag(&pipeline));
                         // Trace-suppress only the in-process meta path: a
                         // plumbed `mix …` line (a `mix ./job.mix | cat`
                         // script pipeline, a falling-through `mix stats |
                         // wc`, even a refusal) is real shell dispatch and
                         // traces like any other command.
-                        if trace_shell && (first != "mix" || meta_plumbed) {
+                        if trace_shell && (first != "mix" || mix_external) {
                             eprintln!("trace <repl> shell: {}", command.trim());
                         }
                         if let Some(code) = exec::builtin_exec(&pipeline, &eval, || {
@@ -928,7 +933,7 @@ pub fn run_repl() -> i32 {
                                 job_table.bg(id);
                                 continue;
                             }
-                            "mix" if !meta_plumbed => {
+                            "mix" if !mix_external => {
                                 let meta_args: Vec<&str> = pipeline.segments[0]
                                     .args
                                     .iter()
@@ -1002,18 +1007,18 @@ pub fn run_repl() -> i32 {
                                             println!("Usage: mix diagnose on|off");
                                         }
                                     },
-                                    Some("stats") => match eval.stats_mut() {
-                                        Some(mut stats) => {
-                                            let _ = stats_io::cmd_stats_dispatch(
+                                    Some("stats") => {
+                                        let rc = match eval.stats_mut() {
+                                            Some(mut stats) => stats_io::cmd_stats_dispatch(
                                                 &meta_args[1..],
                                                 Some(&mut *stats),
-                                            );
-                                        }
-                                        None => {
-                                            let _ =
-                                                stats_io::cmd_stats_dispatch(&meta_args[1..], None);
-                                        }
-                                    },
+                                            ),
+                                            None => {
+                                                stats_io::cmd_stats_dispatch(&meta_args[1..], None)
+                                            }
+                                        };
+                                        eval.set_global("status", Value::Number(f64::from(rc)));
+                                    }
                                     name => {
                                         // These own an exit code, so like the
                                         // one-shot CLI they cannot ride
@@ -1042,18 +1047,21 @@ pub fn run_repl() -> i32 {
                                             // Job ownership has closed; do not
                                             // resume a prompt with a closed controller.
                                             return 1;
+                                        } else if let Some(rc) = meta::take_script_status() {
+                                            eval.set_global("status", Value::Number(f64::from(rc)));
                                         }
                                     }
                                 }
                                 continue;
                             }
                             // Plumbed `mix …` line (pipe/redirect/&/env
-                            // prefix): the in-process meta path can't honor
-                            // it. Refuse subcommands bound to this shell's
-                            // live state — an external child would silently
-                            // answer from different state — and let every
-                            // other subcommand fall out of this match to run
-                            // as a normal external pipeline below.
+                            // prefix) or a leading flag: the in-process meta
+                            // path can't honor it. Refuse subcommands bound to
+                            // this shell's live state — an external child would
+                            // silently answer from different state — and let
+                            // every other subcommand, and a flag, fall out of
+                            // this match to run as a normal external pipeline
+                            // below.
                             "mix" => {
                                 let sub = pipeline.segments[0]
                                     .args
@@ -1494,6 +1502,16 @@ fn pipeline_has_plumbing(pipeline: &exec::Pipeline) -> bool {
         || pipeline.background
         || !pipeline.segments[0].redirects.is_empty()
         || !pipeline.segments[0].env_vars.is_empty()
+}
+
+/// True when a `mix …` line opens with a flag of the `mix` command line
+/// (`-c`, `--no-lint`, `--help`, …). Those need a fresh process, never this
+/// shell's state.
+fn starts_with_cli_flag(pipeline: &exec::Pipeline) -> bool {
+    pipeline.segments[0]
+        .args
+        .first()
+        .is_some_and(|arg| arg.starts_with('-'))
 }
 
 /// Meta-subcommands whose answer comes from live state of THIS shell
