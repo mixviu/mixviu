@@ -30,6 +30,6 @@ on job.run
       reply(0,json_encode(merge({kind:"resolve",key:$job.key},$decode.resolve($s,$now,$load,$a.images,$a.attempts))))
     end
   catch $message,$err
-    reply(10,json_encode({error_code:if $err.code=="POSTER" then "POSTER" else "IMAGE" end,message:$message,path:$path}))
+    reply(10,json_encode({error_code:if contains(["POSTER","VIDEO_CODEC"],$err.code) then $err.code else "IMAGE" end,message:$message,path:$path}))
   end
 end

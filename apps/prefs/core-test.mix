@@ -164,7 +164,8 @@ try
   write_file($welcome,"welcome")
   if $wall_media.welcome($bundle)!=$welcome then raise("DEFAULT","Still fallback missing") end
   $welcome=path_join($bundle,"mixart/welcome-ailien.webm")
-  write_file($welcome,"film")
+  $fixture=read_file_bytes(path_join(dirname(script_path()),"../../libraries/media/webm/tests/fixtures/rav1e.webm"))
+  write_file($welcome,$fixture)
   $first=path_join($wall_tmp,"A.jpg")
   mkdir(path_join($wall_tmp,"other"))
   $clash=path_join($wall_tmp,"other/A.jpg")
@@ -226,6 +227,16 @@ try
   catch $message $rejected=contains($message,"clip.avif") end
   if not $rejected then raise("POSTER","Picker must explain how to create a missing poster") end
   if $wall_gallery.action($wall_state,"pick_image",$welcome).changes["wallpaper.image"]!=$welcome then raise("POSTER","Picker must select the film with its bundled poster") end
+  $wrong=path_join($wall_tmp,"wrong.WEBM")
+  write_file(path_join($wall_tmp,"wrong.png"),"poster")
+  $vp9=buffer($fixture)
+  $offset=bytes_find($fixture,"V_AV1")
+  for $i,$byte in [86,80,57] buffer_set($vp9,$offset+2+$i,$byte) end
+  write_file($wrong,$vp9)
+  $rejected=false
+  try $wall_gallery.action($wall_state,"pick_image",$wrong)
+  catch $message $rejected=contains($message,"V_AV1") and contains($message,"V_VP9") and contains($message,"ffmpeg") end
+  if not $rejected then raise("VIDEO","Reject VP9 before committing a wallpaper change") end
   $plan=$wall_gallery.action($wall_state,"slide",{path:$webm,checked:true})
   if not deep_eq($plan.changes["wallpaper.slideshow.images"],[$webm]) or not $wall_media.supported($webm) then raise("SLIDES","Expected a selectable WebM") end
   $wall_state.nav.page="wallpaper"

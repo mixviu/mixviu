@@ -15,6 +15,45 @@ fn picture(ms: i64, pixel: u8) -> Frame {
 }
 
 #[test]
+fn colour_defaults_and_refusals() {
+    let mut frame = picture(0, 16);
+    frame.matrix = 2;
+    frame.height = 719;
+    assert_eq!(gpu::coefficients(&frame), Ok((0.299, 0.114)));
+    frame.height = 720;
+    assert_eq!(gpu::coefficients(&frame), Ok((0.2126, 0.0722)));
+    frame.matrix = 10;
+    assert_eq!(gpu::coefficients(&frame), Ok((0.2627, 0.0593)));
+    for (matrix, transfer, property) in [(8, 1, "YCgCo"), (1, 16, "PQ"), (1, 18, "HLG")] {
+        frame.matrix = matrix;
+        frame.transfer = transfer;
+        assert!(gpu::coefficients(&frame).unwrap_err().contains(property));
+    }
+}
+
+#[test]
+fn texture_refusal_stops_decoder_and_preserves_reason() {
+    let ctx = egui::Context::default();
+    let player = Player {
+        path: "test.webm".into(),
+        source: Arc::default(),
+        ctx: ctx.clone(),
+    };
+    let stream = &player.source.stream;
+    let mut frame = picture(0, 16);
+    frame.width = usize::MAX;
+    stream.state.lock().unwrap().current = Some(Arc::new(frame));
+    let _ = ctx.run_ui(Default::default(), |ui| {
+        let error = player.paint(ui, ui.max_rect(), Fit::Tile, 1.0).unwrap_err();
+        assert!(error.contains("texture size"));
+    });
+    assert!(stream.ready(Duration::ZERO).is_err());
+    stream.fail("stopped".into());
+    let s = stream.state.lock().unwrap();
+    assert!(s.current.is_none() && s.error.as_ref().unwrap().contains("texture size"));
+}
+
+#[test]
 fn stall_resets_clock_at_newest_due_picture() {
     let stream = Stream::default();
     let mut time = Timeline::default();

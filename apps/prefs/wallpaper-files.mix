@@ -44,6 +44,7 @@ fn check_image($path)
     $hint=$media.poster_hint($path)
     raise("WALLPAPER_MEDIA",$hint.reason.." Try "..$hint.command,{hint:$hint})
   end
+  if $media.video($path) then $media.check_video($path) end
 end
 fn check_setting($key,$value)
   if $value==nil then return end

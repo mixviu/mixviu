@@ -173,6 +173,16 @@ impl Decoder {
         self.closed = true;
         self.drain(&mut |p| emit(video_frame(p)?)).map(|_| ())
     }
+    /// Drain a complete pass before resubmitting the same sequence from its
+    /// opening keyframe. Keep rav1d's workers and the cumulative frame limit.
+    pub fn finish_loop(
+        &mut self,
+        emit: impl FnMut(DecodedFrame) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.finish(emit)?;
+        self.closed = false;
+        Ok(())
+    }
     fn drain(
         &mut self,
         emit: &mut impl FnMut(&Dav1dPicture) -> Result<(), Error>,
@@ -407,6 +417,10 @@ fn validate_obus(bytes: &[u8], still_side: Option<u32>) -> Result<(), Error> {
         if !valid {
             let message = if still_side.is_some() {
                 "UNSUPPORTED_AV1_SEQUENCE: exceeds still image limits"
+            } else if seq.trc as u16 == 16 {
+                "UNSUPPORTED_AV1_SEQUENCE: PQ transfer (16) outside 8-bit I420 limits"
+            } else if seq.trc as u16 == 18 {
+                "UNSUPPORTED_AV1_SEQUENCE: HLG transfer (18) outside 8-bit I420 limits"
             } else {
                 "UNSUPPORTED_AV1_SEQUENCE: exceeds 8192x4320 8-bit I420 limits"
             };

@@ -1,39 +1,68 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Keep native resolution planes per device. Placement, range and opacity
 //! belong to the draw, so outputs with different fits share every upload.
-use super::{Arc, Fit, Frame, Mutex, Weak};
-use wgpu::util::DeviceExt;
+use super::{Arc, Fit, Frame, Mutex, Source, Weak};
 
 #[derive(Default)]
-pub(super) struct Cache(Arc<Mutex<Vec<Planes>>>);
+pub(super) struct Cache(Mutex<Vec<Planes>>);
 
 struct Planes {
     device: wgpu::Device,
     textures: [wgpu::Texture; 3],
+    views: [wgpu::TextureView; 3],
+    samplers: [wgpu::Sampler; 2],
+    bindings: Vec<Arc<Binding>>,
     uploaded: Weak<Frame>,
     pipeline: wgpu::RenderPipeline,
     format: wgpu::TextureFormat,
 }
 
+struct Binding {
+    tile: bool,
+    params: wgpu::Buffer,
+    group: wgpu::BindGroup,
+}
+
 struct Draw {
-    cache: Arc<Mutex<Vec<Planes>>>,
+    source: Weak<Source>,
+    ctx: egui::Context,
     frame: Arc<Frame>,
     params: [f32; 8],
     tile: bool,
-    prepared: Mutex<Option<(wgpu::RenderPipeline, wgpu::BindGroup)>>,
+    prepared: Mutex<Option<(wgpu::RenderPipeline, Arc<Binding>)>>,
 }
 
-impl Cache {
-    pub fn contains(&self, frame: &Arc<Frame>) -> bool {
-        let id = Arc::downgrade(frame);
-        self.0
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|p| p.uploaded.ptr_eq(&id))
+pub(super) fn coefficients(frame: &Frame) -> Result<(f32, f32), &'static str> {
+    match frame.transfer {
+        16 => return Err("Unsupported PQ transfer (16)"),
+        18 => return Err("Unsupported HLG transfer (18)"),
+        _ => {}
     }
+    Ok(match frame.matrix {
+        // Unspecified SD uses BT.601. Use BT.709 from 720 lines up.
+        2 if frame.height < 720 => (0.299, 0.114),
+        4 => (0.30, 0.11),
+        5 | 6 => (0.299, 0.114),
+        7 => (0.212, 0.087),
+        8 => return Err("Unsupported YCgCo matrix (8)"),
+        // Approximate BT.2020 constant luminance (10) with non-constant (9).
+        9 | 10 => (0.2627, 0.0593),
+        12 if frame.primaries == 9 => (0.2627, 0.0593),
+        12 if frame.primaries == 12 => (0.22897, 0.07929),
+        _ => (0.2126, 0.0722),
+    })
+}
 
-    pub fn paint(&self, ui: &egui::Ui, rect: egui::Rect, fit: Fit, alpha: f32, frame: Arc<Frame>) {
+impl Source {
+    pub(super) fn paint(
+        self: &Arc<Self>,
+        ui: &egui::Ui,
+        rect: egui::Rect,
+        fit: Fit,
+        alpha: f32,
+        frame: Arc<Frame>,
+        (kr, kb): (f32, f32),
+    ) {
         let p = crate::raster_fit::placement(
             [frame.width as u32, frame.height as u32],
             [rect.width(), rect.height()],
@@ -44,20 +73,12 @@ impl Cache {
             rect.min + egui::Vec2::from(p.min),
             rect.min + egui::Vec2::from(p.max),
         );
-        let (kr, kb) = match frame.matrix {
-            4 => (0.30, 0.11),
-            5 | 6 => (0.299, 0.114),
-            7 => (0.212, 0.087),
-            9 => (0.2627, 0.0593),
-            12 if frame.primaries == 9 => (0.2627, 0.0593),
-            12 if frame.primaries == 12 => (0.22897, 0.07929),
-            _ => (0.2126, 0.0722),
-        };
         let limited = if frame.full_range { 0. } else { 1. };
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(
             dest,
             Draw {
-                cache: self.0.clone(),
+                source: Arc::downgrade(self),
+                ctx: ui.ctx().clone(),
                 frame,
                 params: [
                     p.uv.min[0],
@@ -123,7 +144,20 @@ impl Planes {
                 view_formats: &[],
             })
         });
+        let views = textures.each_ref().map(|t| t.create_view(&Default::default()));
+        let samplers = [wgpu::AddressMode::ClampToEdge, wgpu::AddressMode::Repeat].map(|mode| {
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                address_mode_u: mode,
+                address_mode_v: mode,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            })
+        });
         Self {
+            views,
+            samplers,
+            bindings: Vec::new(),
             device: device.clone(),
             textures,
             uploaded: Weak::new(),
@@ -150,56 +184,24 @@ impl Planes {
         }
         self.uploaded = id;
     }
-}
 
-impl egui_wgpu::CallbackTrait for Draw {
-    fn prepare(
-        &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        _: &egui_wgpu::ScreenDescriptor,
-        _: &mut wgpu::CommandEncoder,
-        resources: &mut egui_wgpu::CallbackResources,
-    ) -> Vec<wgpu::CommandBuffer> {
-        let Some(&format) = resources.get::<wgpu::TextureFormat>() else {
-            return vec![];
-        };
-        let size = [self.frame.width as u32, self.frame.height as u32];
-        let mut cache = self.cache.lock().unwrap();
-        let planes = if let Some(p) = cache.iter_mut().find(|p| p.device == *device) {
-            if [p.textures[0].width(), p.textures[0].height()] != size || p.format != format {
-                *p = Planes::new(device, format, size);
-            }
-            p
-        } else {
-            cache.push(Planes::new(device, format, size));
-            cache.last_mut().unwrap()
-        };
-        planes.upload(queue, &self.frame);
-        let views = planes
-            .textures
-            .each_ref()
-            .map(|t| t.create_view(&Default::default()));
-        let mode = if self.tile {
-            wgpu::AddressMode::Repeat
-        } else {
-            wgpu::AddressMode::ClampToEdge
-        };
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            address_mode_u: mode,
-            address_mode_v: mode,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+    fn binding(&mut self, tile: bool) -> Arc<Binding> {
+        // Concurrent draws can have different placement or opacity. A uniform
+        // is reusable only when no prepared callback still references it.
+        if let Some(b) = self.bindings.iter().find(|b| b.tile == tile && Arc::strong_count(b) == 1) {
+            return b.clone();
+        }
+        let views = &self.views;
+        let sampler = &self.samplers[usize::from(tile)];
+        let params = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("video placement"),
-            contents: &self.params.map(f32::to_ne_bytes).concat(),
-            usage: wgpu::BufferUsages::UNIFORM,
+            size: 32,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("video planes"),
-            layout: &planes.pipeline.get_bind_group_layout(0),
+            layout: &self.pipeline.get_bind_group_layout(0),
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -215,7 +217,7 @@ impl egui_wgpu::CallbackTrait for Draw {
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
+                    resource: wgpu::BindingResource::Sampler(sampler),
                 },
                 wgpu::BindGroupEntry {
                     binding: 4,
@@ -223,7 +225,51 @@ impl egui_wgpu::CallbackTrait for Draw {
                 },
             ],
         });
-        *self.prepared.lock().unwrap() = Some((planes.pipeline.clone(), group));
+        let binding = Arc::new(Binding { tile, params, group });
+        self.bindings.push(binding.clone());
+        binding
+    }
+}
+
+impl egui_wgpu::CallbackTrait for Draw {
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        _: &egui_wgpu::ScreenDescriptor,
+        _: &mut wgpu::CommandEncoder,
+        resources: &mut egui_wgpu::CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        let Some(source) = self.source.upgrade() else {
+            return vec![];
+        };
+        let Some(&format) = resources.get::<wgpu::TextureFormat>() else {
+            source.stream.fail("Missing video surface format. Showing poster".into());
+            return vec![];
+        };
+        let s = source.stream.state.lock().unwrap();
+        let visible = s.outputs.iter().any(|(ctx, v)| ctx == &self.ctx && *v);
+        drop(s);
+        let size = [self.frame.width as u32, self.frame.height as u32];
+        let mut cache = source.textures.0.lock().unwrap();
+        let entry = cache.iter_mut().find(|p| p.device == *device && p.format == format);
+        // Only here do we know which device will actually paint this output.
+        if !visible && !entry.as_ref().is_some_and(|p| p.uploaded.ptr_eq(&Arc::downgrade(&self.frame))) {
+            return vec![];
+        }
+        let planes = if let Some(p) = entry {
+            if [p.textures[0].width(), p.textures[0].height()] != size {
+                *p = Planes::new(device, format, size);
+            }
+            p
+        } else {
+            cache.push(Planes::new(device, format, size));
+            cache.last_mut().unwrap()
+        };
+        planes.upload(queue, &self.frame);
+        let binding = planes.binding(self.tile);
+        queue.write_buffer(&binding.params, 0, self.params.map(f32::to_ne_bytes).as_flattened());
+        *self.prepared.lock().unwrap() = Some((planes.pipeline.clone(), binding));
         vec![]
     }
     fn paint(
@@ -234,7 +280,7 @@ impl egui_wgpu::CallbackTrait for Draw {
     ) {
         if let Some((pipeline, group)) = &*self.prepared.lock().unwrap() {
             pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, group, &[]);
+            pass.set_bind_group(0, &group.group, &[]);
             pass.draw(0..3, 0..1);
         }
     }

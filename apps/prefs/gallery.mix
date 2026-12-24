@@ -108,6 +108,7 @@ fn action($s,$action,$value)
   elif $action=="slide" then
     $files.check_media($value.path)
     if type($value.checked)!="bool" then raise("ARGUMENT","checked must be true or false") end
+    if $value.checked and $media.video($value.path) and is_file($value.path) then $media.check_video($value.path) end
     $old=value_of($s,"wallpaper.slideshow.images") ?? []
     $items=filter($old,fn($path)=$path!=$value.path)
     if $value.checked and not contains($old,$value.path) then push($items,$value.path)

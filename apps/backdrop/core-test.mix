@@ -74,7 +74,8 @@ try
     end
   end
 
-  $video=path_join($tmp,"clip.webm")
+  $video=path_join($tmp,"clip.WeBM")
+  if not $media.video($video) then raise("VIDEO","Mixed-case WebM bypassed poster checks") end
   $poster=path_join($tmp,"clip.avif")
   write_file($video,"fixture")
   if $media.still($video)!=nil then raise("POSTER","Posterless video resolved to an image") end
@@ -96,6 +97,7 @@ try
   $decoded=$decode.resolve($order,0,$load)
   if $decoded.path!=$welcome or $decoded.image.handle!=$welcome then raise("POSTER","Slideshow must skip a posterless video and decode the next usable still") end
   $order=$schedule.schedule([$video,$broken],600,false,0)
+  if $decode.resolve($order,0,fn($p)=nil).tried[$broken]!="posterless" then raise("SLIDE","Remember nil still results") end
   if $decode.resolve($order,0,$load).image!=nil then raise("POSTER","Use the fallback when no slide decodes") end
   $show={schema:1,default:{slideshow:{images:[$welcome,$video,$broken]},fallback:"#123456"}}
   $s=$engine.stage($engine.fresh(),$show,{op:"settings"});$s.pending.jobs=[]
@@ -107,7 +109,7 @@ try
   write_file($poster,"fixture")
   if $media.still($video)!=$poster then raise("POSTER","Video sidecar not found") end
   $s=$engine.stage($prior,$doc,{op:"set"});$s.pending.jobs=[]
-  $s=$engine.received($s,$s.pending.revision,{kind:"load",path:$video,image:$decode.load_item($video,$load)})
+  $s=$engine.received($s,$s.pending.revision,{kind:"load",path:$video,image:$decode.load_item($video,$load,fn($p)=true)})
   $root=$project.model($engine.apply($s,0),0).values.root
   if $root.video!=$video or $root.handle!=$poster then raise("POSTER","Retain the poster and project the video path") end
   $webp=path_join($tmp,"clip.webp")
@@ -116,7 +118,7 @@ try
     if $path==$poster then raise("IMAGE","Unreadable AVIF") end
     return {handle:$path}
   end
-  if $decode.load_item($video,$try_next).handle!=$webp then raise("POSTER","Try other sidecars after an unreadable poster") end
+  if $decode.load_item($video,$try_next,fn($p)=true).handle!=$webp then raise("POSTER","Try other sidecars after an unreadable poster") end
 
   $items=[$video,$welcome,$poster]
   $values={"wallpaper.slideshow.enabled":true,"wallpaper.slideshow.images":$items,"wallpaper.slideshow.folder":$tmp}

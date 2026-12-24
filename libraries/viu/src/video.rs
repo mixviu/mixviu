@@ -26,7 +26,7 @@ struct State {
     outputs: Vec<(egui::Context, bool)>,
     epoch: Option<Instant>,
     paused: Option<Instant>,
-    queue: VecDeque<(Duration, Arc<Frame>)>,
+    queue: VecDeque<(Duration, Duration, Arc<Frame>)>,
     current: Option<Arc<Frame>>,
     error: Option<String>,
     cancelled: bool,
@@ -54,12 +54,23 @@ impl State {
     }
 
     fn advance(&mut self, now: Duration) -> bool {
-        let mut changed = false;
-        while self.queue.front().is_some_and(|(at, _)| *at <= now) {
-            self.current = self.queue.pop_front().map(|(_, frame)| frame);
-            changed = true;
+        let mut newest = None;
+        while self.queue.front().is_some_and(|(at, ..)| *at <= now) {
+            newest = self.queue.pop_front();
         }
-        changed
+        let Some((at, interval, frame)) = newest else {
+            return false;
+        };
+        // Coalesce first. A short scheduling delay shouldn't slow the film,
+        // but a decoder stall mustn't turn into a burst of catch-up frames.
+        let late = now - at;
+        if late > interval * 2
+            && let Some(epoch) = &mut self.epoch
+        {
+            *epoch += late;
+        }
+        self.current = Some(frame);
+        true
     }
 }
 
@@ -81,13 +92,21 @@ impl Stream {
         file: &str,
         decode: impl FnOnce(&str, &Stream) -> Result<(), Box<dyn std::error::Error>>,
     ) {
-        if let Err(e) = decode(file, self) {
-            self.fail(format!("{file}: {e}. Showing poster"));
-        }
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(file, self)));
+        let reason = match result {
+            Ok(Ok(())) => return,
+            Ok(Err(e)) => e.to_string(),
+            Err(_) => "video decoder panicked".into(),
+        };
+        self.fail(format!("{file}: {reason}. Showing poster"));
     }
 
     fn fail(&self, message: String) {
         let mut s = self.state.lock().unwrap();
+        // Keep the original refusal when ready() subsequently reports "stopped".
+        if s.error.is_some() || s.cancelled {
+            return;
+        }
         s.error = Some(message);
         s.current = None;
         s.queue.clear();
@@ -172,7 +191,10 @@ impl Timeline {
         frame: Option<Arc<Frame>>,
     ) -> Result<(), media_av1::Error> {
         let first = *self.first.get_or_insert(timestamp_ns);
-        let pts = Duration::from_nanos(timestamp_ns.saturating_sub(first).max(0) as u64);
+        if timestamp_ns < first {
+            return Err(media_av1::Error("backwards presentation time".into()));
+        }
+        let pts = Duration::from_nanos(timestamp_ns.abs_diff(first));
         if pts < self.last {
             return Err(media_av1::Error("backwards presentation time".into()));
         }
@@ -183,8 +205,18 @@ impl Timeline {
         let at = self.base + pts;
         stream.ready(at)?;
         let Some(frame) = frame else { return Ok(()) };
+        let mut s = stream.state.lock().unwrap();
+        if s.cancelled || s.error.is_some() {
+            return Err(media_av1::Error("stopped".into()));
+        }
         self.adjacent = Some(frame.clone());
-        stream.state.lock().unwrap().queue.push_back((at, frame));
+        let interval = if self.interval.is_zero() {
+            Duration::from_millis(33)
+        } else {
+            self.interval
+        };
+        s.queue.push_back((at, interval, frame));
+        drop(s);
         stream.event.notify_all();
         Ok(())
     }
@@ -208,13 +240,14 @@ impl Timeline {
         });
         self.base += self.last + tail.max(Duration::from_millis(1));
         self.last = Duration::ZERO;
-        self.interval = Duration::ZERO;
+        self.interval = tail;
         Ok(())
     }
 }
 
-fn decode(path: &str, stream: &Stream) -> Result<(), Box<dyn std::error::Error>> {
-    stream.ready(Duration::ZERO)?;
+type Reader = media_webm::Reader<BufReader<std::fs::File>>;
+
+pub(crate) fn open_webm(path: &str) -> Result<Reader, Box<dyn std::error::Error>> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -222,7 +255,12 @@ fn decode(path: &str, stream: &Stream) -> Result<(), Box<dyn std::error::Error>>
     if !file.metadata()?.is_file() {
         return Err("expected a regular file".into());
     }
-    let mut reader = media_webm::Reader::open(BufReader::new(file))?;
+    Ok(media_webm::Reader::open(BufReader::new(file))?)
+}
+
+fn decode(path: &str, stream: &Stream) -> Result<(), Box<dyn std::error::Error>> {
+    stream.ready(Duration::ZERO)?;
+    let mut reader = open_webm(path)?;
     let meta = reader.metadata()?;
     let track = meta
         .tracks
@@ -233,10 +271,13 @@ fn decode(path: &str, stream: &Stream) -> Result<(), Box<dyn std::error::Error>>
     let scale = i64::try_from(meta.scale_ns)?;
     let default = Duration::from_nanos(track.default_duration_ns);
     let header = track.codec_private.get(4..).unwrap_or_default().to_vec();
-    let mut time = Timeline::default();
+    let mut time = Timeline {
+        interval: default,
+        ..Default::default()
+    };
+    let mut decoder = Decoder::new(4, u64::MAX)?;
     loop {
         stream.ready(time.base)?;
-        let mut decoder = Decoder::new(4, u64::MAX)?;
         let mut first = true;
         let mut duration = None;
         loop {
@@ -269,7 +310,7 @@ fn decode(path: &str, stream: &Stream) -> Result<(), Box<dyn std::error::Error>>
                 time.changed(stream, ts, frame)
             })?;
         }
-        decoder.finish(&mut |f| time.picture(stream, f))?;
+        decoder.finish_loop(|f| time.picture(stream, f))?;
         time.rewind(duration, default)?;
         reader.rewind();
     }
@@ -310,13 +351,19 @@ pub(super) fn visibility(ctx: &egui::Context, visible: bool) {
     });
     for stream in streams.iter().filter_map(Weak::upgrade) {
         let mut s = stream.state.lock().unwrap();
+        let mut resumed = false;
         for (output, active) in &mut s.outputs {
             if output == ctx {
+                resumed |= visible && !*active;
                 *active = visible;
             }
         }
         s.update_visibility(Instant::now());
+        drop(s);
         stream.event.notify_all();
+        if resumed {
+            wake(vec![ctx.clone()]);
+        }
     }
 }
 
@@ -369,7 +416,7 @@ impl Player {
                         .spawn(move || worker.run_decoder(&file, decode))
                 })
             {
-                stream.fail(e.to_string());
+                stream.fail(format!("{path}: {e}. Showing poster"));
             }
         }
         Self {
@@ -393,18 +440,19 @@ impl Player {
         let Some(frame) = s.current.clone() else {
             return Ok(false);
         };
-        let visible = s.outputs.iter().any(|(ctx, v)| ctx == ui.ctx() && *v);
         drop(s);
-        // An unrelated host wake while hidden may redraw the retained
-        // picture. Never initiate a fresh upload for a hidden consumer.
-        if !visible && !self.source.textures.contains(&frame) {
-            return Ok(false);
-        }
         let max = ui.input(|i| i.max_texture_side);
         if frame.width.max(frame.height) > max {
-            return Err("Video exceeds texture size limit. Showing poster".into());
+            let error = "Video exceeds texture size limit. Showing poster".to_owned();
+            self.source.stream.fail(error.clone());
+            return Err(error);
         }
-        self.source.textures.paint(ui, rect, fit, alpha, frame);
+        let colour = gpu::coefficients(&frame).map_err(|reason| {
+            let error = format!("{reason}. Showing poster");
+            self.source.stream.fail(error.clone());
+            error
+        })?;
+        self.source.paint(ui, rect, fit, alpha, frame, colour);
         Ok(true)
     }
 }
