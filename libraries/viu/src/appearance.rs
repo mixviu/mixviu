@@ -281,8 +281,8 @@ pub fn session_base(
     } else {
         &snapshot["state"]["values"]
     };
-    // Settings have not arrived yet (or there is no Bus): the theme file is
-    // the whole base, and a local choice still applies over it.
+    // The first snapshot, before the session worker has published anything:
+    // the theme file is the whole base, and a local choice applies over it.
     if !raw.is_object() {
         return Ok((file.clone(), last_ui.clone()));
     }

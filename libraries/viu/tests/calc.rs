@@ -208,6 +208,13 @@ mod native_bus {
         host.withhold_session();
         settle(&mut host, |h| h.ready());
         host.windowed();
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("theme.conf.mix");
+        std::fs::write(&path, "scheme: \"forest\"\n").unwrap();
+        let file = toolkit::Theme::load_from(&path);
+        assert!(file.load_error().is_none(), "{:?}", file.load_error());
+        assert_ne!(file.scheme(), toolkit::Theme::embedded().scheme());
+        host.reload_theme_file(&path);
         // `settle` also fails on any error the window would show.
         for _ in 0..2 {
             let before = host.state()["model"]["local_mode"].clone();
@@ -217,6 +224,8 @@ mod native_bus {
             });
             let mode = host.state()["model"]["local_mode"].clone();
             settle(&mut host, |h| h.dark_visuals() == (mode == "dark"));
+            let shown = viu::appearance::session_theme(&host.ctx);
+            assert_eq!(shown.scheme(), file.scheme(), "the theme file is the base");
         }
         assert_eq!(host.state()["session"], json!({}), "no settings came");
         assert!(!host.session_told(), "an empty session is not announced");
