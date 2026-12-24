@@ -1340,6 +1340,19 @@ fn filesystem($s, $batch)
   return $s
 end
 
+-- Both recursive watches report atomic state saves. Compare the actual
+-- file, never a temporary name or a time window. A later external save
+-- must win even when its notification coalesces with our own.
+fn state_is_current($s)
+  if not $s.state_ok or $s.state_digest == "" then return false end
+  try
+    $path = state_file($s)
+    return regular($path) and hash_sha256(bounded_read($path, 65536)) == $s.state_digest
+  catch $ignored
+    return false
+  end
+end
+
 fn filesystem_scenes($s, $batch)
   if $batch.overflow then return rescan($s, false) end
   $names = []
@@ -1347,7 +1360,11 @@ fn filesystem_scenes($s, $batch)
   for each $change in $batch.changes
     for each $path in [$change.path, $change.old_path]
       if $path == nil then continue end
-      if $path == $s.root or $path == state_file($s) then return rescan($s, false) end
+      if $path == $s.root then return rescan($s, false) end
+      if $path == state_file($s) then
+        if not state_is_current($s) then return rescan($s, false) end
+        continue
+      end
       if not starts_with($path, $s.root .. "/") then continue end
       $parts = split(substr($path, len($s.root) + 1), "/")
       if $parts[0] == "editor" then
