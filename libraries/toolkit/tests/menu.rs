@@ -376,6 +376,21 @@ fn an_outside_press_closes_the_bar_and_reaches_the_underlying_control() {
     assert_eq!(*h.state(), 1);
 }
 
+/// A click at `pos`, with frames between the press and the release.
+fn click<S>(h: &mut Harness<'_, S>, pos: Pos2) {
+    for pressed in [true, false] {
+        h.event(Event::PointerMoved(pos));
+        h.event(Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        h.run_steps(2);
+    }
+    h.run_steps(3);
+}
+
 /// A window with File, Help (which has the search field) and two text fields.
 fn fields() -> Harness<'static, [String; 2]> {
     let h = test_harness::configure(Harness::builder())
@@ -405,19 +420,6 @@ fn fields() -> Harness<'static, [String; 2]> {
 
 #[test]
 fn closed_menus_give_the_keyboard_back() {
-    let click = |h: &mut Harness<'_, [String; 2]>, pos: Pos2| {
-        for pressed in [true, false] {
-            h.event(Event::PointerMoved(pos));
-            h.event(Event::PointerButton {
-                pos,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            });
-            h.run_steps(2);
-        }
-        h.run_steps(3);
-    };
     for title in ["File", "Help"] {
         for way in [
             "escape",
@@ -519,19 +521,6 @@ fn a_dialog_opened_by_a_row_leaves_the_keyboard_to_return() {
             );
         toolkit::install(&h.ctx, &toolkit::Theme::embedded());
         h.run_steps(5);
-        let click = |h: &mut Harness<'_, Window>, pos: Pos2| {
-            for pressed in [true, false] {
-                h.event(Event::PointerMoved(pos));
-                h.event(Event::PointerButton {
-                    pos,
-                    button: PointerButton::Primary,
-                    pressed,
-                    modifiers: Modifiers::NONE,
-                });
-                h.run_steps(2);
-            }
-            h.run_steps(3);
-        };
         let field = h.get_by_role(Role::TextInput).rect().center();
         click(&mut h, field);
         let title = h.get_by_label("Help").rect().center();
@@ -556,6 +545,90 @@ fn a_dialog_opened_by_a_row_leaves_the_keyboard_to_return() {
         h.event(Event::Text("a".into()));
         h.run_steps(2);
         assert_eq!(h.state().text, "a", "by key {by_key}");
+    }
+}
+
+#[test]
+fn a_field_that_went_away_or_is_disabled_does_not_get_the_keyboard() {
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    enum Field {
+        #[default]
+        Usable,
+        Gone,
+        Disabled,
+    }
+    #[derive(Default)]
+    struct Window {
+        text: String,
+        field: Field,
+    }
+    for after in [Field::Gone, Field::Disabled] {
+        for by_row in [false, true] {
+            let mut h = test_harness::configure(Harness::builder())
+                .with_size(egui::vec2(800.0, 600.0))
+                .build_ui_state(
+                    move |ui, state: &mut Window| {
+                        let menus = [Menu {
+                            title: "Help".into(),
+                            entries: vec![Entry::Row(Row::command("hide", "Hide", None, true))],
+                        }];
+                        let fired = ui
+                            .horizontal(|ui| {
+                                menu::bar_with(ui, &menus, Some(&menu::Search::new(1)))
+                            })
+                            .inner;
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            ui.add_space(250.0);
+                            if state.field != Field::Gone {
+                                ui.add_enabled(
+                                    state.field == Field::Usable,
+                                    egui::TextEdit::singleline(&mut state.text),
+                                );
+                            }
+                        });
+                        // After the field was drawn: the frame in which the
+                        // keyboard goes back still finds it in the last one.
+                        if fired.is_some() {
+                            state.field = after;
+                        }
+                    },
+                    Window::default(),
+                );
+            toolkit::install(&h.ctx, &toolkit::Theme::embedded());
+            h.run_steps(5);
+            let field = h.get_by_role(Role::TextInput).rect().center();
+            click(&mut h, field);
+            h.event(Event::Text("a".into()));
+            h.run_steps(2);
+            assert_eq!(h.state().text, "a", "{after:?}, by row {by_row}");
+            let title = h.get_by_label("Help").rect().center();
+            click(&mut h, title);
+            assert!(menu::is_open(&h.ctx), "{after:?}, by row {by_row}");
+            if by_row {
+                for key in [Key::ArrowDown, Key::Enter] {
+                    h.key_press(key);
+                    h.run_steps(2);
+                }
+            } else {
+                h.state_mut().field = after;
+                h.run_steps(2);
+                h.key_press(Key::Escape);
+            }
+            h.run_steps(5);
+            assert_eq!(h.state().field, after, "by row {by_row}");
+            assert!(!menu::is_open(&h.ctx), "{after:?}, by row {by_row}");
+            assert_eq!(
+                h.ctx.memory(|m| m.focused()),
+                None,
+                "{after:?}, by row {by_row}"
+            );
+            // Nor does it have the keyboard when it is usable again.
+            h.state_mut().field = Field::Usable;
+            h.run_steps(3);
+            h.event(Event::Text("b".into()));
+            h.run_steps(2);
+            assert_eq!(h.state().text, "a", "{after:?}, by row {by_row}");
+        }
     }
 }
 
