@@ -304,6 +304,7 @@ print("PASS legacy app-call and scene runtime absence on the real Bus")
   $burst = replace(read_file($loader_script), 'require("lib/', 'require("' .. dirname($loader_script) .. '/lib/')
   $burst = replace($burst, "on fs.changed", "on fixture.unused")
   $burst = replace($burst, "fn panel_progress($s)\n", "fn panel_progress($s)\n  if $s.fixture_refused == true then raise(\"FIXTURE\", \"timer refused\") end\n")
+  $burst = replace($burst, "timer_once(0.1, \"scene-rescan\")", "timer_once($state.fixture_delay ?? 0.1, \"scene-rescan\")")
   write_file($tmp .. "/burst.mix", $burst .. '
 fn fixture_scene($name)
   mkdir($ROOT .. "/" .. $name)
@@ -320,6 +321,13 @@ on fixture.burst
   $seen = $state.scenes[$event.args.early] != nil
   fixture_scene($event.args.late)
   reply(0,json_encode({timers:unique($ids),seen:$seen}))
+end
+on fixture.pending
+  -- A minute away: only the next command can run this scan.
+  fixture_scene("named")
+  $state.fixture_delay = 60
+  filesystem_notice({overflow:true,changes:[]})
+  reply(0,json_encode({seen:$state.scenes.named != nil}))
 end
 on fixture.refused
   fixture_scene("kept")
@@ -345,10 +353,13 @@ end
     while monotonic() < $deadline and rows()["late-" .. $n] == nil sleep(0.02) end
     check(rows()["late-" .. $n].installed and rows()["early-" .. $n].installed, "overflow rescan includes change after last notification")
   end
+  check(not call("scenes","fixture.pending").value.seen, "scan is pending")
+  $named = call("scenes","scenes.disable",{name:"named"})
+  check($named.rc == 0, "a command finds a scene the pending scan has not read: " .. json_encode($named))
   $refused = call("scenes","fixture.refused").value
   check($refused.raised and $refused.kept, "a refused follow-up keeps the finished scan")
   stop($children.loader)
-  for $n in ["early-one", "late-one", "early-two", "late-two", "kept"] remove_dir($tmp .. "/scenes/" .. $n) end
+  for $n in ["early-one", "late-one", "early-two", "late-two", "named", "kept"] remove_dir($tmp .. "/scenes/" .. $n) end
   print("PASS overflow burst and late edit")
   $children.loader = start("scenes", $loader_script)
   wait_service("scenes")
