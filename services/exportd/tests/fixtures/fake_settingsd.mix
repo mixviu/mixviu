@@ -1,17 +1,35 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- version: 0.2.0
+-- version: 0.3.0
 -- A stand-in settings authority for the exporter tests: answers
 -- settings.get and settings.palette from JSON files the test writes (in the
--- live answers' shapes), counts the calls, and publishes a retained keys
--- topic on request, as settingsd does on a revision.
+-- live answers' shapes), counts the calls and their body bytes, and publishes a
+-- retained keys topic on request, as settingsd does on a revision. A get that
+-- names `keys` or `prefixes` is answered with those alone, as settingsd does.
 $dir = env("FAKE_SETTINGS_DIR", "")
 if $dir == "" then raise("FIXTURE", "FAKE_SETTINGS_DIR is required") end
-$calls = {get: 0, palette: 0}
+$calls = {get: 0, palette: 0, bytes: 0, last_get: nil}
 $skew = {count: 0}
+
+fn selected($values, $keys, $prefixes)
+  $out = {}
+  for $k in keys($values)
+    if contains($keys, $k) or len(filter($prefixes, fn($p) = $k == $p or starts_with($k, $p .. "."))) > 0 then
+      $out[$k] = $values[$k]
+    end
+  end
+  return $out
+end
 
 on settings.get
   $calls.get = $calls.get + 1
-  reply(read_file($dir .. "/get.json"))
+  $calls.last_get = $event.args
+  $answer = json_parse(read_file($dir .. "/get.json"))
+  if $event.args.keys != nil or $event.args.prefixes != nil then
+    $answer.values = selected($answer.values, $event.args.keys ?? [], $event.args.prefixes ?? [])
+  end
+  $wire = json_encode($answer)
+  $calls.bytes = $calls.bytes + byte_length(json_encode($event.args)) + byte_length($wire)
+  reply($wire)
 end
 
 on settings.palette
@@ -22,7 +40,9 @@ on settings.palette
     if $skew.incarnation != nil then $answer.incarnation = $skew.incarnation end
     $skew.count = $skew.count - 1
   end
-  reply(json_encode($answer))
+  $wire = json_encode($answer)
+  $calls.bytes = $calls.bytes + byte_length(json_encode($event.args)) + byte_length($wire)
+  reply($wire)
 end
 
 on fake.skew
@@ -39,8 +59,13 @@ end
 on fake.publish
   $prefix = if type($event.args) == "map" then $event.args.prefix ?? "appearance" else "appearance" end
   $got = json_parse(read_file($dir .. "/get.json"))
+  -- A topic carries its own prefix's keys and, for appearance, the resolved
+  -- choices under their registry names.
   $body = {schema: 3, binding: $got.binding, incarnation: $got.incarnation, revision: $got.revision,
-    changed_at: $got.revision, values: $got.values, resolved: $got.resolved}
+    changed_at: $got.revision, values: selected($got.values, [], [$prefix])}
+  if $prefix == "appearance" then
+    $body.resolved = {"appearance.mode": $got.resolved.mode, "appearance.accent": $got.resolved.accent}
+  end
   $payload = json_encode($body)
   if $event.args.encoding == "string" then $payload = json_encode($payload) end
   $published = publish("settingsd.desktop.keys.default." .. $prefix, $payload, {retain: true})
