@@ -38,21 +38,24 @@ impl Keyboard {
     }
 
     fn click(&mut self, controls: &[Widget], id: &str) {
-        let pos = self.widgets.geometry[id].center();
-        for pressed in [true, false] {
-            self.events(
-                controls,
-                vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-            );
+        self.click_at(controls, self.widgets.geometry[id].center(), false);
+    }
+
+    /// The press and the release come in one frame, or in one each.
+    fn click_at(&mut self, controls: &[Widget], pos: egui::Pos2, at_once: bool) -> Vec<Intent> {
+        let event = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let moved = egui::Event::PointerMoved(pos);
+        if at_once {
+            return self.events(controls, vec![moved, event(true), event(false)]);
         }
+        let mut intents = self.events(controls, vec![moved, event(true)]);
+        intents.extend(self.events(controls, vec![event(false)]));
+        intents
     }
 
     fn events(&mut self, controls: &[Widget], events: Vec<egui::Event>) -> Vec<Intent> {
@@ -245,6 +248,51 @@ fn closing_find_from_a_field_outside_it_leaves_the_document_alone() {
     assert!(events.iter().any(|e| e.id == "find" && e.action == "close"));
     h.frame(&[form(), document("one")], "lost");
     assert_eq!(h.text("one"), before);
+}
+
+/// A click on Close takes the keyboard out of the field it was in.
+#[test]
+fn closing_find_with_the_mouse_gives_the_keyboard_back() {
+    let form = Widget::new(
+        "form",
+        "form-fields",
+        "",
+        json!([{"id":"name","label":"Name","value":""}]),
+    );
+    let searching = [find(), form.clone(), document("one")];
+    let closed = |events: &[Intent]| events.iter().any(|e| e.id == "find" && e.action == "close");
+    let start = || {
+        let mut h = Keyboard::default();
+        seed(&h.docs, "one", "/tmp/one.txt", "");
+        h.frame(&searching, "");
+        h.frame(&searching, "");
+        h
+    };
+    let mut h = start();
+    let bar = h.widgets.geometry["find"];
+    let close = (0..200)
+        .map(|n| egui::pos2(bar.right() - 5.0 * n as f32, bar.center().y))
+        .take_while(|pos| pos.x > bar.left())
+        .find(|pos| closed(&h.click_at(&searching, *pos, false)))
+        .expect("the bar has a Close button");
+    for at_once in [false, true] {
+        let mut h = start();
+        let reached = (0..10).any(|_| {
+            h.key(&searching, egui::Key::Tab);
+            h.frame(&searching, "n").iter().any(|e| e.id == "form")
+        });
+        assert!(reached, "Tab reaches the form");
+        let before = h.text("one");
+        assert!(closed(&h.click_at(&searching, close, at_once)));
+        let left = [form.clone(), document("one")];
+        h.frame(&left, "");
+        h.frame(&left, "back");
+        assert_eq!(
+            h.text("one"),
+            format!("{}back", before.as_str().unwrap()),
+            "press and release at once: {at_once}"
+        );
+    }
 }
 
 #[test]

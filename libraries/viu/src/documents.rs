@@ -196,14 +196,19 @@ impl Focus {
         }
         // Close pressed by key, and Escape with a modifier, leave the
         // keyboard in a bar that is about to go.
-        if let Some(held) = keyboard(ctx)
-            && inside(&held, &bar)
-        {
+        let held = keyboard(ctx).filter(|held| inside(held, &bar));
+        if let Some(held) = &held {
             ctx.memory_mut(|m| m.surrender_focus(held.id));
         }
+        // `elsewhere` is from the last frame. A press on Close can take the
+        // keyboard out of a field and into the bar in this one.
         // A dialog that closes next can hand the keyboard to the field of the
         // bar, which has gone by then. egui drops that after a frame or two.
-        self.search_closed = if self.elsewhere { 0 } else { 4 };
+        self.search_closed = if self.elsewhere && held.is_none() {
+            0
+        } else {
+            4
+        };
     }
 }
 
