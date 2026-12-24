@@ -346,7 +346,7 @@ builtin_table! {
     ("gid", CapabilityClass::Env,             "system",  "Effective group id of this process (getegid) — the companion to uid(), for comparing against a stat() map's `gid`; same fsgid caveat, and it answers only whether a file's group is the EFFECTIVE one, so use groups() to decide which permission class applies (v0.41.0)", contract!(() -> number)),
     ("groups", CapabilityClass::Env,          "system",  "Every group id this process is in — the getgroups(2) supplementary set plus the effective gid, sorted. This is what decides whether the kernel applies a file's GROUP or OTHER permission bits: gid() alone cannot answer it for a file grouped under one of your other groups (v0.42.0)", contract!(() -> list(number))),
     ("args", CapabilityClass::Pure,            "system",  "Return list of script arguments", contract!(() -> list(string))),
-    ("getopt", CapabilityClass::Pure,          "system",  "Parse args against a spec map: getopt(args(), {all:{short:\"a\"}, out:{short:\"o\", arg:true}}) -> {opts, rest, errors}. opts has every declared option (flag->bool, value->string|nil); rest=positionals (incl. post `--`); errors=collected unknown-option/missing-value strings ([]=clean). Forms: --long, -s, --k=v, --k v, -s v, -- terminator. Minimal: no bundling/abbrev (v0.12.0)", contract!((args: list, spec: map) -> map("getopt_result", {opts: map, rest: list, errors: list}))),
+    ("getopt", CapabilityClass::Pure,          "system",  "Parse args against a spec map: getopt(args(), {all:{short:\"a\"}, out:{short:\"o\", arg:true}}) -> {opts, rest, errors}. opts has every declared option (flag->bool, value->string|nil, the last one if repeated; with arg:true, multi:true -> a list of every value, [] if absent); rest=positionals (incl. post `--`); errors=collected unknown-option/missing-value strings ([]=clean). Forms: --long, -s, --k=v, --k v, -s v, -- terminator. Minimal: no bundling/abbrev (v0.12.0)", contract!((args: list, spec: map) -> map("getopt_result", {opts: map, rest: list, errors: list}))),
     ("exit", CapabilityClass::Process,            "system",  "Exit with optional status code", contract!((code?: number) -> nil; effects[terminates]; failure[terminates])),
     ("sleep", CapabilityClass::Pure,           "system",  "Sleep for N seconds (async)", contract!((n: number) -> nil; effects[blocking]; failure[raises])),
     ("task_start", CapabilityClass::Process, "system", "Start an in-process handler task; command must have an async handler. No Bus traffic. Requires the runner's LocalSet; drained on shutdown", contract!((command: string, body: string) -> nil; failure[raises])),
@@ -4013,6 +4013,7 @@ fn builtin_getopt(args: Vec<Value>) -> MixResult<Option<Value>> {
     struct OptSpec {
         long: String,
         takes_arg: bool,
+        multi: bool,
     }
 
     // Build the option table + short->long index. Spec errors die (script bug).
@@ -4061,17 +4062,23 @@ fn builtin_getopt(args: Vec<Value>) -> MixResult<Option<Value>> {
                 )));
             }
         };
-        let takes_arg = match def_map.get("arg") {
-            None | Some(Value::Nil) => false,
-            Some(Value::Bool(b)) => *b,
-            Some(other) => {
-                return Err(err(format!(
-                    "getopt() spec '{}': arg must be a bool, got {}",
-                    long,
-                    other.type_name()
-                )));
-            }
+        let switch = |key: &str| match def_map.get(key) {
+            None | Some(Value::Nil) => Ok(false),
+            Some(Value::Bool(b)) => Ok(*b),
+            Some(other) => Err(err(format!(
+                "getopt() spec '{}': {} must be a bool, got {}",
+                long,
+                key,
+                other.type_name()
+            ))),
         };
+        let takes_arg = switch("arg")?;
+        let multi = switch("multi")?;
+        if multi && !takes_arg {
+            return Err(err(format!(
+                "getopt() spec '{long}': multi keeps every value of an option, so it needs arg: true as well"
+            )));
+        }
         if let Some(s) = &short
             && let Some(prev) = short_to_long.insert(s.clone(), long.clone())
         {
@@ -4085,6 +4092,7 @@ fn builtin_getopt(args: Vec<Value>) -> MixResult<Option<Value>> {
         specs.push(OptSpec {
             long: long.clone(),
             takes_arg,
+            multi,
         });
     }
 
@@ -4100,6 +4108,12 @@ fn builtin_getopt(args: Vec<Value>) -> MixResult<Option<Value>> {
             },
         );
     }
+    // The values of `multi` options, in the order given.
+    let mut lists: indexmap::IndexMap<String, Vec<Value>> = specs
+        .iter()
+        .filter(|sp| sp.multi)
+        .map(|sp| (sp.long.clone(), Vec::new()))
+        .collect();
     let mut rest: Vec<Value> = Vec::new();
     let mut errors: Vec<Value> = Vec::new();
 
@@ -4143,9 +4157,12 @@ fn builtin_getopt(args: Vec<Value>) -> MixResult<Option<Value>> {
                             None
                         };
                         match val {
-                            Some(v) => {
-                                opts.insert(sp.long.clone(), Value::String(v));
-                            }
+                            Some(v) => match lists.get_mut(&sp.long) {
+                                Some(list) => list.push(Value::String(v)),
+                                None => {
+                                    opts.insert(sp.long.clone(), Value::String(v));
+                                }
+                            },
                             None => errors
                                 .push(Value::String(format!("option --{} requires a value", name))),
                         }
@@ -4178,7 +4195,12 @@ fn builtin_getopt(args: Vec<Value>) -> MixResult<Option<Value>> {
                     if i < argv.len() {
                         let v = argv[i].clone();
                         i += 1;
-                        opts.insert(sp.long.clone(), Value::String(v));
+                        match lists.get_mut(&sp.long) {
+                            Some(list) => list.push(Value::String(v)),
+                            None => {
+                                opts.insert(sp.long.clone(), Value::String(v));
+                            }
+                        }
                     } else {
                         errors.push(Value::String(format!("option -{} requires a value", body)));
                     }
@@ -4187,6 +4209,10 @@ fn builtin_getopt(args: Vec<Value>) -> MixResult<Option<Value>> {
                 }
             }
         }
+    }
+
+    for (long, list) in lists {
+        opts.insert(long, Value::list(list));
     }
 
     let mut result: indexmap::IndexMap<String, Value> = indexmap::IndexMap::new();
@@ -40554,6 +40580,77 @@ mod getopt_tests {
         assert_eq!(o["verbose"], Value::Bool(true));
         assert!(rest(&m).is_empty());
         assert!(errors(&m).is_empty());
+    }
+
+    /// `--region`/`-r` with multi, beside `--output`/`-o` without.
+    fn parse_multi(argv: &[&str]) -> IndexMap<String, Value> {
+        let mut region = IndexMap::new();
+        region.insert("short".into(), s("r"));
+        region.insert("arg".into(), Value::Bool(true));
+        region.insert("multi".into(), Value::Bool(true));
+        let mut sp = IndexMap::new();
+        sp.insert("region".into(), Value::map(region));
+        sp.insert("output".into(), valopt("o"));
+        let mut res = call_builtin("getopt", vec![list(argv), Value::map(sp)]).expect("getopt ok");
+        match res.as_mut() {
+            Some(Value::Map(m)) => std::rc::Rc::unwrap_or_clone(std::mem::take(m)),
+            other => panic!("getopt returned {other:?}, expected a map"),
+        }
+    }
+    fn regions(m: &IndexMap<String, Value>) -> Vec<String> {
+        match &opts(m)["region"] {
+            Value::List(l) => l.iter().map(|v| v.to_mix_string()).collect(),
+            other => panic!("region is {other:?}, expected a list"),
+        }
+    }
+
+    #[test]
+    fn multi_keeps_every_value_in_order() {
+        let m = parse_multi(&[
+            "--region",
+            "a",
+            "-o",
+            "one",
+            "--region=b=c",
+            "pos",
+            "-r",
+            "--x",
+            "-o",
+            "two",
+            "--",
+            "-r",
+            "d",
+        ]);
+        assert_eq!(regions(&m), ["a", "b=c", "--x"]);
+        // Without multi the last value still wins.
+        assert_eq!(opts(&m)["output"], s("two"));
+        assert_eq!(rest(&m), ["pos", "-r", "d"]);
+        assert!(errors(&m).is_empty());
+        // Always a list, so a caller can loop without a nil check.
+        assert_eq!(regions(&parse_multi(&["--region", "a"])), ["a"]);
+        assert!(regions(&parse_multi(&[])).is_empty());
+        let m = parse_multi(&["-r", "a", "-r"]);
+        assert_eq!(regions(&m), ["a"]);
+        assert_eq!(errors(&m), ["option -r requires a value"]);
+    }
+
+    #[test]
+    fn multi_needs_a_bool_and_a_value_option() {
+        let refused = |multi: Value, arg: bool| {
+            let mut def = IndexMap::new();
+            def.insert("arg".into(), Value::Bool(arg));
+            def.insert("multi".into(), multi);
+            let mut sp = IndexMap::new();
+            sp.insert("region".into(), Value::map(def));
+            call_builtin("getopt", vec![list(&[]), Value::map(sp)])
+                .err()
+                .map(|e| e.to_string())
+        };
+        let text = refused(Value::Bool(true), false).expect("multi on a flag");
+        assert!(text.contains("it needs arg: true as well"), "{text}");
+        let text = refused(s("yes"), true).expect("multi that is not a bool");
+        assert!(text.contains("multi must be a bool, got string"), "{text}");
+        assert_eq!(refused(Value::Bool(false), false), None);
     }
 
     #[test]
