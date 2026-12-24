@@ -40,7 +40,7 @@ fn wallpaper_coverage_uses_the_whole_area_below_a_reserved_panel() {
     let (mut h, root, layer) = wallpaper();
     let panel = h.client.create_surface();
     let bar = h.client.layer(&panel, "panel");
-    bar.set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT);
+    bar.set_anchor(Anchor::Top | Anchor::Left | Anchor::Right);
     bar.set_size(0, 30);
     bar.set_exclusive_zone(30);
     panel.commit();
@@ -76,7 +76,7 @@ fn wallpaper_coverage_uses_the_whole_area_below_a_reserved_panel() {
     assert!(!covered(&[gap]));
     assert!(!covered(&[]));
 
-    layer.set_anchor(Anchor::TOP | Anchor::LEFT);
+    layer.set_anchor(Anchor::Top | Anchor::Left);
     layer.set_size(1, 1);
     h.client.attach(&root, 1, 1);
     h.roundtrip();
