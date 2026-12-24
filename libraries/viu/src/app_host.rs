@@ -4210,6 +4210,107 @@ mod tests {
         }
     }
 
+    fn keyboard_scene() -> HostedApp {
+        let fixture = tempfile::tempdir().unwrap();
+        std::fs::write(
+            fixture.path().join("scene.mix"),
+            r#"---
+scene: 1
+name: keyboard
+citizen: keyboard
+---
+```mix
+{root:{widget:"button",label:"Press",on_click:"keyboard.press"}}
+```
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            fixture.path().join("app.mix"),
+            r#"$ctx = viu_context()
+fn report($action)
+  send "viu-local" "scenes.model" body={generation:$ctx.generation,value:{keyboard_events:true,last:$action}}
+end
+report("")
+on keyboard.press
+  report("button")
+end
+on viu.key
+  report($event.args.key)
+end
+"#,
+        )
+        .unwrap();
+        HostedApp::new(super::Bundle::load(fixture.path(), &[]).unwrap(), fixture)
+    }
+
+    #[test]
+    fn host_key_enter_activates_only_the_button() {
+        let mut app = keyboard_scene();
+        app.key(egui::Key::Tab, egui::Modifiers::NONE);
+        assert_eq!(app.key(egui::Key::Enter, egui::Modifiers::NONE), 1);
+        assert_eq!(app.host.model["last"], "button");
+    }
+
+    #[test]
+    fn host_key_space_activates_only_the_button() {
+        let mut app = keyboard_scene();
+        app.key(egui::Key::Tab, egui::Modifiers::NONE);
+        assert_eq!(app.key(egui::Key::Space, egui::Modifiers::NONE), 1);
+        assert_eq!(app.host.model["last"], "button");
+    }
+
+    #[test]
+    fn host_key_without_focus_reaches_the_app_once() {
+        let mut app = keyboard_scene();
+        for key in [egui::Key::Enter, egui::Key::Space] {
+            assert!(app.ctx.memory(|m| m.focused()).is_none());
+            assert_eq!(app.key(key, egui::Modifiers::NONE), 1);
+            assert_eq!(app.host.model["last"], key.name());
+        }
+    }
+
+    #[test]
+    fn host_key_viewer_toolbar_and_picture_each_act_once() {
+        use egui::{Key, Modifiers};
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("picture.png");
+        image::RgbaImage::new(32, 32).save(&path).unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/dopus/viewer");
+        let args = [serde_json::json!({"path":path}).to_string()];
+        let mut app = HostedApp::new(super::Bundle::load(&root, &args).unwrap(), fixture);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.host.model["viewer_state"]["busy"] == true {
+            assert!(std::time::Instant::now() < deadline);
+            app.frame(vec![]);
+        }
+        assert_eq!(app.host.model["values"]["picture"]["phase"], "ready");
+        app.frame(vec![]);
+        let actual = app.host.view.geometry["gold-toolbar.command.actual"];
+        for _ in 0..24 {
+            app.key(Key::Tab, Modifiers::NONE);
+            if app.ctx.memory(|m| m.focused()).and_then(|id| app.ctx.read_response(id))
+                .is_some_and(|r| r.rect == actual)
+            {
+                break;
+            }
+        }
+        let focused = app.ctx.memory(|m| m.focused()).unwrap();
+        assert_eq!(app.ctx.read_response(focused).unwrap().rect, actual);
+        assert_eq!(app.key(Key::Enter, Modifiers::NONE), 1);
+        assert_eq!(app.host.model["viewer_state"]["actual"], true);
+        assert_eq!(app.host.model["fullscreen"], false);
+
+        app.host.view.request_focus("picture").unwrap();
+        app.frame(vec![]);
+        let focused = app.ctx.memory(|m| m.focused()).unwrap();
+        let picture = app.ctx.read_response(focused).unwrap();
+        assert_eq!(picture.rect, app.host.view.geometry["picture"]);
+        assert!(picture.sense.senses_click() && picture.sense.senses_drag());
+        assert_eq!(app.key(Key::Enter, Modifiers::NONE), 1);
+        assert_eq!(app.host.model["fullscreen"], true);
+    }
+
     #[test]
     fn dopus_arrow_down_selects_next_after_click() {
         let mut app = HostedApp::dopus();
