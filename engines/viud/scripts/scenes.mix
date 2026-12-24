@@ -56,10 +56,7 @@ end
 on timer.tick
   if len(keys($event.headers)) != 0 then return end
   if $event.args.tag == "scene-rescan" and $state.rescan_timer != nil and $event.args.id == $state.rescan_timer then
-    $state.rescan_timer = nil
-    -- Overflow means that paths may be missing. Read the library and all
-    -- scenes from disk, including edits made after the first notification.
-    apply_filesystem({overflow:true, changes:[]})
+    pending_rescan()
     return
   end
   if $event.args.tag != "panel-read" or $event.args.id != $state.panel_retry_timer then return end
@@ -325,9 +322,15 @@ end
 -- A command names a scene its caller may have just written. Run a pending
 -- scan first, so the command is not refused for a scene already on disk.
 fn settle_rescan()
-  global $state
   if $state.rescan_timer == nil then return end
   cancel_timer($state.rescan_timer)
+  pending_rescan()
+end
+
+-- Overflow means that paths may be missing. Read the library and all
+-- scenes from disk, including edits made after the first notification.
+fn pending_rescan()
+  global $state
   $state.rescan_timer = nil
   try
     apply_filesystem({overflow:true, changes:[]})
@@ -656,6 +659,7 @@ on scenes.editor.snapshot desc "Native Scene Editor snapshot {selection?}; schem
 end
 
 on scenes.editor.action desc "Native Scene Editor action {action,state_token,selection?,confirmed?,edge?,mode?,direction?}"
+  settle_rescan()
   $state = $state.editor_frontend.request($state, "action", $event.args ?? {}, $loader)
   reply($state.rc, json_encode($state.response))
   $state = panel_progress($state)

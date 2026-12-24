@@ -302,6 +302,8 @@ print("PASS legacy app-call and scene runtime absence on the real Bus")
   -- Suppress native delivery for this fixture only. Deliver the burst in
   -- one handler so no machine speed can let the timer run halfway through.
   $burst = replace(read_file($loader_script), 'require("lib/', 'require("' .. dirname($loader_script) .. '/lib/')
+  $anchors = ["on fs.changed", "fn panel_progress($s)\n", "timer_once(0.1, \"scene-rescan\")"]
+  for each $anchor in $anchors check(len(split($burst, $anchor)) == 2, "fixture anchor: " .. $anchor) end
   $burst = replace($burst, "on fs.changed", "on fixture.unused")
   $burst = replace($burst, "fn panel_progress($s)\n", "fn panel_progress($s)\n  if $s.fixture_refused == true then raise(\"FIXTURE\", \"timer refused\") end\n")
   $burst = replace($burst, "timer_once(0.1, \"scene-rescan\")", "timer_once($state.fixture_delay ?? 0.1, \"scene-rescan\")")
@@ -328,6 +330,14 @@ on fixture.pending
   $state.fixture_delay = 60
   filesystem_notice({overflow:true,changes:[]})
   reply(0,json_encode({seen:$state.scenes.named != nil}))
+end
+on fixture.arm
+  $state.fixture_delay = 60
+  filesystem_notice({overflow:true,changes:[]})
+  reply(0,json_encode({armed:$state.rescan_timer != nil}))
+end
+on fixture.armed
+  reply(0,json_encode({armed:$state.rescan_timer != nil}))
 end
 on fixture.refused
   fixture_scene("kept")
@@ -356,6 +366,16 @@ end
   check(not call("scenes","fixture.pending").value.seen, "scan is pending")
   $named = call("scenes","scenes.disable",{name:"named"})
   check($named.rc == 0, "a command finds a scene the pending scan has not read: " .. json_encode($named))
+  -- Refused or not, every command that acts on a scene settles the scan.
+  for each $command in ["scenes.install", "scenes.remove", "scenes.enable", "scenes.disable", "scenes.reload", "quoin.reload", "scenes.reset",
+      "scenes.upgrade", "scenes.open", "scenes.close", "scenes.toggle", "scenes.editor.open", "scenes.editor.action", "scenes.fork", "scenes.promote", "scenes.move"]
+    check(call("scenes","fixture.arm").value.armed, "scan is pending before " .. $command)
+    client("scenes",$command,{name:"nowhere",scope:"scene",view:7},15)
+    check(not call("scenes","fixture.armed").value.armed, $command .. " settles the pending scan")
+  end
+  check(call("scenes","fixture.arm").value.armed, "scan is pending before a read")
+  call("scenes","scenes.list")
+  check(call("scenes","fixture.armed").value.armed, "scenes.list leaves the scan pending")
   $refused = call("scenes","fixture.refused").value
   check($refused.raised and $refused.kept, "a refused follow-up keeps the finished scan")
   stop($children.loader)
