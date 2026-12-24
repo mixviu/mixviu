@@ -325,16 +325,22 @@ end
 on props.changed
   if $event.headers.topic != $NODED .. ".props.changed" then return end
   $a = $r.event_args($event)
+  -- A successful loader handshake says nothing about the icon service.
+  -- Drop cached misses on its arrival, including a missed registration.
+  $gap = $event.headers.gap == "true" or $a.gap == true
+  $registered = $a.path == "services.registered"
+  $arrived = $registered and contains($a.new ?? [], $APPS) and not contains($a.old ?? [], $APPS)
+  if $gap or $arrived then forget_icons() end
   if $a.path == "bus.activity" and type($a.new) == "map" then
     $state.bus_activity = $a.new
     push_model()
-  elif $a.path == "services.registered" then
+  elif $registered or $gap then
     $back = $r.arrived($a, "settingsd")
     if $back then $state.clock = $r.read_clock($state.clock) end
     if not $state.ready then
       sync_popup_inventory()
       push_model()
-    elif $back and $state.clock.changed then
+    elif $gap or $arrived or ($back and $state.clock.changed) then
       push_model()
     end
   end

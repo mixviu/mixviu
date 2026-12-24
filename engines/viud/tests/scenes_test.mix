@@ -1288,6 +1288,27 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   check($s.rc == 0 and read_file($s.root .. "/editor/scene.mix") == $fresh_install and len(loads_of($m, "editor")) >= 1 and $s.scenes.editor.copy == "user" and is_dir($s.response.recovery) and $s.desired.resetting == nil, "E15: reset restores the user copy and reloads it: " .. json_encode($s.response))
 
   -- FR1-FR5: first run.
+  -- An ordinary enabled scene mounts before apps registers. A new profile
+  -- instead owes the first-run editor, once, when the registry arrives.
+  $late = se_fresh("late-apps", $tpl)
+  $late = $l.request($late, "install", {template:"alpha"})
+  $late = $l.request($late, "enable", {name:"alpha"})
+  $late = $l.initial($late.root, $tpl, "test-shell", "test-scenes", $io)
+  $late.editor_app = true
+  $late = $l.services($late, ["test-shell"], false)
+  check($late.scenes.alpha.mounted and $late.scenes.alpha.pid != nil, "mount and launch without apps")
+  $m = log_mark()
+  $late = $l.services($late, ["test-shell","apps"], false)
+  check(len(since($m,"launch")) == 0 and $late.scenes.alpha.mounted, "registration preserves mounted scene")
+  $late = se_fresh("late-gallery", $tpl)
+  $late.first_run_enabled = true
+  $late.editor_app = true
+  $late.editor_frontend = {open:fn($s,$a) = merge($s,{editor_first_run_pending:$a.first_run, opens:($s.opens ?? 0) + 1})}
+  $late = $l.services($late, ["test-shell"], false)
+  check($late.opens == nil, "editor waits for apps")
+  $late = $l.services($late, ["test-shell","apps"], false)
+  $late = $l.services($late, ["test-shell","apps","other"], false)
+  check($late.opens == 1, "apps registration repays first run once")
   $root = $tmp .. "/se-fr1"
   mkdir($root)
   $x = $l.initial($root, $tpl, "test-shell", "test-scenes", $io)
