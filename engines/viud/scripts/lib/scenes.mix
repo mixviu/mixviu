@@ -393,6 +393,7 @@ fn inventory($s)
     $shown = $e.shown ?? {}
     $fork = ($s.desired.forks ?? {})[$name]
     push($rows, {name:$name, installed:$e.installed, enabled:$e.enabled, mounted:$e.mounted,
+      boot_held:($s.boot_held ?? {})[$name] == true,
       revision:$e.revision, generation:$e.generation, behaviour:$e.status, ready:$e.ready, converged:$e.converged == true,
       template:$s.desired.origins[$name], stale:upgrade_notice($s, $name) != nil,
       template_retired:has_key($s.retired_templates ?? {}, $s.desired.origins[$name] ?? ""),
@@ -656,8 +657,12 @@ end
 
 fn start($s, $name)
   -- The old tree can be mounted while the boot pass is pending. Every
-  -- launch route (including a watch event or a handover) obeys this hold.
-  if ($s.boot_held ?? {})[$name] == true then return $s end
+  -- automatic launch route obeys the hold. A user command takes ownership
+  -- of the scene it starts, even if another edit forces a fresh boot plan.
+  if ($s.boot_held ?? {})[$name] == true then
+    if $s.command_start != true then return $s end
+    $s.boot_held[$name] = false
+  end
   -- A rescan validates every scene before starting any children. Otherwise
   -- the first child waits on scenes.ready behind all remaining lint/host RPCs
   -- while the serial loader handler still owns the writer permit.
@@ -3014,8 +3019,16 @@ fn boot_context($s)
     -- Reading the entire debug executable can take several seconds.
     $exe = stat("/proc/self/exe")
     if not $exe.is_file or $exe.nlink == 0 then return nil end
-    return hash_sha256(json_encode(["v2", mix_version(), $exe.dev, $exe.ino,
-      $exe.size, $exe.ctime, $exe.ctime_nsec, library_signature($s)]))
+    -- The host owns write validation. Ignore per-registration identifiers,
+    -- but never reuse a proof across dirty or unidentified host builds.
+    for $host in $s.io.rpc("noded", "noded.list", {})
+      if $host.name != $s.host then continue end
+      if $host.git_dirty != false or not re_match($host.git_sha ?? "", "^[0-9a-f]{7,64}$") or len($host.build_time ?? "") == 0 then return nil end
+      return hash_sha256(json_encode(["v3", mix_version(), $exe.dev, $exe.ino,
+        $exe.size, $exe.ctime, $exe.ctime_nsec, library_signature($s),
+        $host.name, $host.binary, $host.version, $host.git_sha, $host.build_time]))
+    end
+    return nil
   catch $ignored
     return nil
   end
@@ -3046,7 +3059,6 @@ fn plan_boot($s)
   $s.boot_proofs = {}
   $s.boot_context = boot_context($s)
   $s.boot_state_digest = $s.state_digest
-  $s.boot_library = $s.library_seen
   $proofs = {}
   $path = $s.root .. "/.boot-validation"
   try
@@ -3059,6 +3071,7 @@ fn plan_boot($s)
   end
   $retired = retired_list($s).entries
   for $name, $origin in $s.desired.origins
+    if $s.boot_held[$name] == false then continue end
     if ($s.desired.forks ?? {})[$name] != nil then continue end
     if $retired[$origin] == nil and boot_unchanged($s, $name, $origin, $proofs[$name]) then
       $s.boot_proofs[$name] = $proofs[$name]
@@ -3070,11 +3083,11 @@ fn plan_boot($s)
 end
 
 fn release_boot($s)
-  $held = keys($s.boot_held ?? {})
+  $held = $s.boot_held ?? {}
   $s.boot_held = nil
   $s.boot_proofs = nil
-  for $name in $held
-    if $s.scenes[$name] == nil then continue end
+  for $name, $waiting in $held
+    if not $waiting or $s.scenes[$name] == nil then continue end
     $s = reconcile_safe($s, $name, false)
   end
   return $s
@@ -3323,7 +3336,7 @@ fn upgrade_inner($s, $retry, $only)
   $s = prune_upgrades($s)
   -- The writer was released for the first handshakes. Never use a plan
   -- against a different origin or library snapshot.
-  if $boot and ($s.state_digest != $s.boot_state_digest or $s.library_seen != $s.boot_library) then
+  if $boot and ($s.state_digest != $s.boot_state_digest or boot_context($s) != $s.boot_context) then
     $s = plan_boot($s)
   end
   $pending = upgrade_pending($s)
@@ -3352,6 +3365,7 @@ fn upgrade_inner($s, $retry, $only)
   end
   $names = $only == nil ? keys($s.desired.origins) : [$only]
   for $name in $names
+    if $boot and $s.boot_held[$name] == false then continue end
     if $retry and not contains($pending, $name) then continue end
     $s.upgrades = delete($s.upgrades ?? {}, $name)
     if ($s.desired.forks ?? {})[$name] != nil then continue end
@@ -3373,9 +3387,6 @@ fn upgrade_inner($s, $retry, $only)
       if $staged.error != nil then raise($staged.error.code, $staged.error.message, $staged.error.details) end
       $tmp = $staged.dir
       $new = template_record($tmp, $origin)
-      if $boot and $s.boot_context != nil then
-        $s.boot_proofs[$name] = boot_proof($s.boot_context, $name, $new)
-      end
       remove_dir($tmp)
       $tmp = nil
       $local = template_record($dir, $origin)
@@ -3402,6 +3413,9 @@ fn upgrade_inner($s, $retry, $only)
           $s = upgrade_failure($s, $name, $d.message, $d.error_code, $d.context)
         end
       end
+      if $boot and $s.boot_context != nil and $s.upgrades[$name] == nil and deep_eq(($s.desired.templates ?? {})[$name], $new) then
+        $s.boot_proofs[$name] = boot_proof($s.boot_context, $name, $new)
+      end
     catch $message, $error
       if $tmp != nil and is_dir($tmp) then remove_dir($tmp) end
       $resetting = $s.upgrade_expected != nil
@@ -3416,7 +3430,7 @@ fn upgrade_inner($s, $retry, $only)
     end
   end
   if $boot then
-    save_boot_proofs($s)
+    if $s.boot_context != nil and $s.boot_context == boot_context($s) then save_boot_proofs($s) end
     $s = release_boot($s)
   end
   $s = cap_recovery($s, nil)
@@ -3532,6 +3546,25 @@ fn reset_scene_locked($s, $name, $e)
 end
 
 fn request($s, $command, $args)
+  if $s.boot_held == nil then return request_inner($s, $command, $args) end
+  -- A full manual pass settles the whole plan, including unchanged scenes.
+  -- Its successful completion already invalidates the queued task sequence.
+  if $command == "upgrade" and type($args) == "map" and not has_key($args, "name") then
+    $s = request_inner($s, $command, $args)
+    if $s.rc == 0 then
+      $s.upgrade_boot = false
+      $s = release_boot($s)
+      $s.response = inventory($s)
+    end
+    return $s
+  end
+  $s.command_start = contains(["enable", "reload", "reset", "install", "upgrade", "editor.open", "quoin.reload"], $command)
+  $s = request_inner($s, $command, $args)
+  $s.command_start = false
+  return $s
+end
+
+fn request_inner($s, $command, $args)
   $previous_desired = $s.desired
   $s.rc = 0
   $s.response = {}

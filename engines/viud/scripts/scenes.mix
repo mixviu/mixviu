@@ -172,6 +172,15 @@ fn boot_waiting($s)
   return false
 end
 
+fn upgrade_aborted($s, $message, $error)
+  $s.upgrade_armed = false
+  $s.upgrade_boot = false
+  $s = $loader.release_boot($s)
+  $s.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
+  eprint("scenes upgrade aborted: " .. json_encode($s.diagnostic))
+  return $s
+end
+
 fn schedule_upgrade($s, $immediate = false)
   -- Boot staging runs interpreter check/lint and host validation too. Its
   -- task completion holds the serial writer. Let newly launched children
@@ -204,9 +213,13 @@ fn schedule_upgrade($s, $immediate = false)
   if $rung < 0 or $rung >= len($s.upgrade_delays) then
     raise("SCENES_CONFIG", "upgrade retry rung is outside configured delays")
   end
-  $s.upgrade_armed = true
   $s.upgrade_seq = $s.upgrade_seq + 1
-  task_start("scenes.upgrade.retry", json_encode({delay:($immediate or $s.upgrade_boot) ? 0 : $s.upgrade_delays[$rung], seq:$s.upgrade_seq}))
+  try
+    task_start("scenes.upgrade.retry", json_encode({delay:($immediate or $s.upgrade_boot) ? 0 : $s.upgrade_delays[$rung], seq:$s.upgrade_seq}))
+    $s.upgrade_armed = true
+  catch $message, $error
+    return upgrade_aborted($s, $message, $error)
+  end
   if not $immediate and not $s.upgrade_boot then $s.upgrade_delay = $s.upgrade_delay * 2 end
   return $s
 end
@@ -244,9 +257,7 @@ on scenes.upgrade.retry
     -- was discarded. A later command must not persist stale desired state
     -- over the file this retry could not read.
     $state = $loader.load_state($state)
-    if $boot then $state = $loader.release_boot($state) end
-    $state.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
-    eprint("scenes upgrade retry failed: " .. json_encode($state.diagnostic))
+    $state = upgrade_aborted($state, $message, $error)
     -- The failed function's state copy did not commit. Keep the diagnostic
     -- and stop pending work explicitly, rather than leaving retryable flags
     -- with no task behind them. A manual upgrade can retry after repair.
@@ -427,7 +438,7 @@ on lifecycle.commit
     -- failures after this full pass; successful work is not upgraded twice.
     $state = refresh_services($state, true)
   catch $message, $error
-    $state.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
+    $state = upgrade_aborted($state, $message, $error)
   end
   $state = panel_progress($state)
 end
