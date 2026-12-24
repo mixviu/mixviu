@@ -122,11 +122,13 @@ on "settingsd.desktop.keys.default.time"
 end
 on props.changed
   $a = $r.event_args($event)
-  if $r.arrived($a, "settingsd") then
+  -- A gap can hide any registration, whatever path it came with.
+  $gap = $event.headers.gap == "true" or $a.gap == true
+  if $gap or $r.arrived($a, "settingsd") then
     $state.clock = $r.read_clock($state.clock)
     if $state.clock.changed and $state.ready then refresh() end
   end
-  if not $state.ready and $a.path == "services.registered" then
+  if not $state.ready and ($gap or $a.path == "services.registered") then
     $ready = $r.ready($ctx)
     $state.ready = $ready.ok
     if $state.ready then
