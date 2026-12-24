@@ -449,7 +449,7 @@ end
 
 -- One wording for a missing path and one outside, so it does not say which.
 fn _outside($what, $path, $agent, $roots)
-  raise("OUTSIDE_ROOTS", $what .. " " .. $path .. " is not an existing path under the roots of agent " .. $agent .. ": " .. join($roots, ", "))
+  raise("OUTSIDE_ROOTS", $what .. " " .. $path .. " is not an existing path under the roots of agent " .. $agent .. ": " .. json_encode($roots))
 end
 
 -- Validate agent.session.new arguments against the conf. Returns
