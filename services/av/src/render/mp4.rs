@@ -1,6 +1,6 @@
 use super::{
-    CHUNK_BYTES_LIMIT, Chunk, Input, Result, ScaleStats, SpoolPacket, Timeline, VideoResult,
-    compose, fade_end, frame, programme_gain, programme_picture, read_packet, refuse,
+    CHUNK_BYTES_LIMIT, Chunk, Input, Result, SpoolPacket, Timeline, VideoResult, frame,
+    read_packet, refuse, visit_pictures,
 };
 use craft_audio::aac;
 use craft_media::isobmff::{
@@ -106,6 +106,15 @@ impl Mp4Options {
         Ok(options)
     }
 
+    pub(super) fn for_timeline(mut self, t: &Timeline) -> Self {
+        // A held reference decoded ahead of B-frames would advance DTS by
+        // the whole hold before those earlier pictures could be displayed.
+        if t.encode.hold_identical {
+            self.bframes = 0;
+        }
+        self
+    }
+
     pub(super) fn gop_frames(self, fps: u32) -> u32 {
         ((self.keyint_s * f64::from(fps)).round() as u32).max(1)
     }
@@ -155,10 +164,6 @@ pub(super) fn chunk(
     cfg.threads = t.encode.threads;
     let mut encoder = Encoder::new(cfg)?;
     let config = encoder.avcc();
-    let mut scaling = ScaleStats::default();
-    let mut fade_index = v.crossfades.partition_point(|f| fade_end(f) <= start);
-    let mut sources: Vec<_> = (0..v.segments.len()).map(|_| None).collect();
-    let mut picture = None;
     let mut packets = Vec::new();
     let mut bytes = 0;
     let mut collect = |output: Vec<craft_video::h264::Packet>| -> Result<()> {
@@ -176,20 +181,10 @@ pub(super) fn chunk(
         }
         Ok(())
     };
-    let total = frame(t.duration_s);
-    for k in start..end {
-        let (bgra, repeat) = compose(
-            v,
-            directories,
-            &mut sources,
-            &mut fade_index,
-            k,
-            &mut scaling,
-        )?;
-        if picture.is_none() || !repeat || programme_gain(v, k, total).is_some() {
-            picture = Some(programme_picture(v, &bgra, k, total));
-        }
-        let yuv = picture.as_ref().ok_or("missing_h264_picture")?;
+    // craft-video requires a uniform input clock for B-frames. Keep its
+    // presentation indices dense, then restore slot times after reordering.
+    let mut slots = Vec::new();
+    let scaling = visit_pictures(t, directories, start, end, progress, |k, yuv, _| {
         let input = YuvFrame {
             y: &yuv.y,
             u: &yuv.u,
@@ -197,13 +192,19 @@ pub(super) fn chunk(
             y_stride: v.width,
             uv_stride: v.width / 2,
         };
-        collect(encoder.encode(&input, i64::try_from(k)?)?)?;
-        progress.frames(1, 0);
-    }
+        let index = start + slots.len() as u64;
+        slots.push(k);
+        collect(encoder.encode(&input, i64::try_from(index)?)?)?;
+        Ok(())
+    })?;
     collect(encoder.flush())?;
     let encoded = packets.len();
-    if encoded as u64 != end - start {
+    if encoded != slots.len() {
         return refuse("encoder_packet_count");
+    }
+    for packet in &mut packets {
+        let index = packet.pts.checked_sub(start).ok_or("invalid_h264_pts")?;
+        packet.pts = *slots.get(index as usize).ok_or("invalid_h264_pts")?;
     }
     Ok(Chunk {
         packets,
@@ -368,13 +369,18 @@ pub(super) fn mux(
     let mut writer = Mp4Writer::new(file, opts)?;
     let v = &t.video;
     let avc = AvcConfig::parse(&video.config)?;
+    let timescale = v.fps * video.ticks_per_slot;
     let mut track = TrackConfig::new(
         SampleEntry::avc(avc, v.width as u16, v.height as u16),
-        v.fps,
+        timescale,
     );
     if video.composition_shift != 0 {
         track.edits.push(Edit {
-            segment_duration: video.packets * u64::from(AUDIO_RATE) / u64::from(v.fps),
+            segment_duration: if video.ticks_per_slot == 1 {
+                frame(t.duration_s) * u64::from(AUDIO_RATE) / u64::from(v.fps)
+            } else {
+                (t.duration_s * f64::from(AUDIO_RATE)).round() as u64
+            },
             media_time: i64::try_from(video.composition_shift)?,
             media_rate: 0x0001_0000,
         });
@@ -390,8 +396,9 @@ pub(super) fn mux(
         .enumerate()
         .peekable();
     let mut keyframes = 0;
-    for dts in 0..video.packets {
-        let max_audio_dts = dts * u64::from(AUDIO_RATE) / u64::from(v.fps)
+    let mut dts = 0;
+    for _ in 0..video.packets {
+        let max_audio_dts = dts * u64::from(AUDIO_RATE) / u64::from(timescale)
             + u64::from(audio.as_ref().map_or(0, |audio| audio.priming));
         while audio_packets
             .peek()
@@ -401,20 +408,23 @@ pub(super) fn mux(
             writer.write_sample(aid.ok_or("missing AAC track")?, aac_sample(data.as_slice()))?;
         }
         let packet = read_packet(spool)?;
+        let duration = video.duration(packet.pts);
+        let pts = packet.pts * u64::from(video.ticks_per_slot);
         // Shift composition times uniformly so older readers get ctts v0.
         // The video edit removes the same shift from the presentation timeline.
         writer.write_sample(
             vid,
             WriteSample {
                 data: &packet.data,
-                duration: 1,
+                duration,
                 composition_offset: i32::try_from(
-                    i64::try_from(packet.pts + video.composition_shift)? - i64::try_from(dts)?,
+                    i64::try_from(pts + video.composition_shift)? - i64::try_from(dts)?,
                 )?,
                 is_sync: packet.key_frame,
             },
         )?;
         keyframes += usize::from(packet.key_frame);
+        dts += u64::from(duration);
     }
     for (_, data) in audio_packets {
         writer.write_sample(aid.ok_or("missing AAC track")?, aac_sample(data.as_slice()))?;
