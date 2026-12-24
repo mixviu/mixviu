@@ -124,15 +124,18 @@ fn activation_press(event: &egui::Event) -> bool {
 // egui synthesises a primary click for every focused click target, even a
 // canvas that only handles double clicks and drags. Require a reported widget
 // click as well. Capture runs before widgets, so it sees no such output.
-fn keyboard_click(ctx: &egui::Context) -> bool {
+// A control may hand its focus on as it acts, so `before`, the focus at the
+// end of the last pass, counts as much as the focus now.
+fn keyboard_click(ctx: &egui::Context, before: Option<egui::Id>) -> bool {
     ctx.output(|o| {
         o.events
             .iter()
             .any(|e| matches!(e, egui::output::OutputEvent::Clicked(_)))
-    }) && ctx
-        .memory(|m| m.focused())
-        .and_then(|id| ctx.read_response(id))
-        .is_some_and(|r| r.clicked() && !r.clicked_by(egui::PointerButton::Primary))
+    }) && [before, ctx.memory(|m| m.focused())]
+        .into_iter()
+        .flatten()
+        .filter_map(|id| ctx.read_response(id))
+        .any(|r| r.clicked() && !r.clicked_by(egui::PointerButton::Primary))
 }
 
 /// Use the same batch ownership as the raw hook, including capture-mode
@@ -145,6 +148,13 @@ pub(crate) fn scene_events(
     typing: bool,
 ) -> Vec<(&'static str, Value)> {
     let owner = focus_owner(ctx);
+    let last = focus_id(ctx, "last");
+    let focused = ctx.memory(|m| m.focused());
+    let before = ctx.data_mut(|d| {
+        let before = d.get_temp::<Option<egui::Id>>(last).flatten();
+        d.insert_temp(last, focused);
+        before
+    });
     let mut events = focus_events(ctx).unwrap_or_else(|| ctx.input(|i| i.events.clone()));
     if owner.app && owner.menu {
         events.retain(|event| !app_key(event));
@@ -153,7 +163,7 @@ pub(crate) fn scene_events(
         && keyboard
         && !typing
         && events.iter().any(activation_press)
-        && keyboard_click(ctx)
+        && keyboard_click(ctx, before)
     {
         events.retain(|event| !activation_press(event));
     }
@@ -584,6 +594,50 @@ mod tests {
             pressed,
             repeat: false,
             modifiers,
+        }
+    }
+
+    #[test]
+    fn a_control_that_hands_its_focus_on_still_keeps_its_key() {
+        let ctx = egui::Context::default();
+        let pass = |events: Vec<egui::Event>, focus: bool| {
+            let (mut clicks, mut sent) = (0, Vec::new());
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let opener = ui.button("Open");
+                    // Like the picture canvas: a click target that reports no click.
+                    let canvas = ui.interact(
+                        egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(50.0, 50.0)),
+                        egui::Id::unique("canvas"),
+                        egui::Sense::click(),
+                    );
+                    if focus {
+                        opener.request_focus();
+                    }
+                    if opener.clicked() {
+                        clicks += 1;
+                        canvas.request_focus();
+                    }
+                    sent.extend(scene_events(ui.ctx(), true, false, false));
+                },
+            )
+            .drop_without_applying_deltas();
+            (clicks, sent)
+        };
+        let press = |key| vec![key_event(key, true, egui::Modifiers::NONE)];
+        for key in [egui::Key::Enter, egui::Key::Space] {
+            pass(vec![], true);
+            pass(vec![], false);
+            let (clicks, sent) = pass(press(key), false);
+            assert_eq!(clicks, 1);
+            assert!(sent.is_empty(), "the opener used {key:?}: {sent:?}");
+            let (clicks, sent) = pass(press(key), false);
+            assert_eq!(clicks, 0);
+            assert_eq!(sent.len(), 1, "the canvas leaves {key:?} to the app");
         }
     }
 
