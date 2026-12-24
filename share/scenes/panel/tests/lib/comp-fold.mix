@@ -91,10 +91,14 @@ fn fold_cases($props, $fetch, $read)
   $seen.during = fn() = lose_once()
   check($fetch() and deep_eq(titles(), ["One", "Two", "Seven"]) and not $state.windows_dirty, "a gap during a read lists again")
   check(len(filter($seen.calls, fn($c) = $c == "comp.windows.list")) == 2, "one gap costs one more list")
+  $seen.calls = []
+  $seen.losses = 2
+  $seen.during = fn() = lose_some()
+  check($fetch() and len(filter($seen.calls, fn($c) = $c == "comp.windows.list")) == 3, "a gap that counts twice does not fail the read")
   $seen.listed = slice($seen.listed, 0, 3)
   $seen.during = fn() = lose()
   $state.windows_retrying = true -- one is waiting already, so none is started here
-  check(not $fetch() and $state.windows_dirty, "gaps in both passes leave it to the retry")
+  check(not $fetch() and $state.windows_dirty, "gaps in every pass leave it to the retry")
   $state.windows_retrying = false
   $seen.during = fn() = raise("LOST", "connection closed")
   try
@@ -119,6 +123,11 @@ end
 fn lose()
   changed("windows.s1.x", 41, {gap: "true"})
   return nil
+end
+fn lose_some()
+  if $seen.losses == 0 then return nil end
+  $seen.losses = $seen.losses - 1
+  return lose()
 end
 fn lose_once()
   $seen.during = nil
