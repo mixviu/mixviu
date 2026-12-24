@@ -109,7 +109,11 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
             .ok_or("unknown design contrast")?,
         ..Default::default()
     };
-    if let Some(style) = value["style"].as_str().filter(|s| *s != "default") {
+    // "own" is how `native_theme::describe` names a theme without a style.
+    if let Some(style) = value["style"]
+        .as_str()
+        .filter(|s| !matches!(*s, "default" | "own"))
+    {
         context.style = Some(design::Style::from_name(style).ok_or("unknown design style")?);
     }
     if let Some(accent) = value["accent"].as_str() {
