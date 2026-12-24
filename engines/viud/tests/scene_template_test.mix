@@ -185,7 +185,7 @@ try
 $real = require(' .. json_encode($root .. "/share/scenes/lib/runtime.mix") .. ')
 $seen = []
 $answers = {clock: true, ready: true}
-$fresh = {ready: true, gap: false, event_reads: 0, clock: {owed: 0, day: "monday", changed: false}}
+$fresh = {ready: true, gap: false, event_reads: 0, reading: 0, clock: {owed: 0, day: "monday", changed: false}}
 $state = $fresh
 $during = nil
 -- As runtime.mix does: an unanswered read is owed three more, or one fewer when asked
@@ -292,6 +292,30 @@ end
 $during = fn() = refused()
 minute()
 expect("a failed arrival during a good read", ["read", "read", "draw"], {owed: 3, day: "monday"})
+-- The minute comes while an event read is out: it asks nothing, and the gap waits.
+$state = $fresh
+$answers.clock = true
+fn gap_and_minute()
+  gap()
+  minute()
+end
+$during = fn() = gap_and_minute()
+arrives()
+expect("a minute during an arrival", ["read", "draw", "draw"], $sunday)
+minute()
+expect("the minute after both", ["read", "draw"], $sunday)
+$state = merge($fresh, {clock: {owed: 2, day: "monday", changed: false}})
+$answers.clock = false
+$during = fn() = minute()
+arrives()
+expect("a minute during a failed arrival", ["read", "draw"], {owed: 3, day: "monday"})
+-- An event read answers for the gaps before it.
+$state = $fresh
+$answers.clock = true
+gap()
+arrives()
+minute()
+expect("an arrival after a gap", ["read", "draw", "draw"], $sunday)
 $state = merge($fresh, {ready: false})
 gap()
 expect("gap before the handshake", [])

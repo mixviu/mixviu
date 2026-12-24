@@ -5,7 +5,7 @@ $m = require($LIB .. "/models.mix")
 $p = require($LIB .. "/data.mix")
 $ctx = $r.scene_context("calendar")
 $APPS = env("APPS_SERVICE", "apps")
-$state = {offset: 0, clock_armed: false, ready: false, marker_size: 38, clock: $r.CLOCK, gap: false, event_reads: 0, model: $m.calendar(time(), 0)}
+$state = {offset: 0, clock_armed: false, ready: false, marker_size: 38, clock: $r.CLOCK, gap: false, event_reads: 0, reading: 0, model: $m.calendar(time(), 0)}
 
 fn marker_size($width)
   -- Leave room around the circle and cap it at the fixed week-row height.
@@ -35,11 +35,18 @@ fn refresh()
   return $r.publish_model($ctx, $state.model)
 end
 
--- The clock setting, read for an event. The count tells the minute task that its
--- own answer, still on its way, is the older one.
+-- The clock setting, read for an event. It settles any gap before it. The minute
+-- task does not read while this read is out, and drops its own answer when this
+-- one started later, so an older answer never replaces a newer one.
 fn read_setting()
+  $state.gap = false
   $state.event_reads = $state.event_reads + 1
-  $state.clock = $r.read_clock($state.clock)
+  $state.reading = $state.reading + 1
+  try
+    $state.clock = $r.read_clock($state.clock)
+  finally
+    $state.reading = $state.reading - 1
+  end
 end
 
 fn start_clock()
@@ -60,11 +67,11 @@ on clock.deadline async
     while true
       sleep($p.seconds_to_next_minute(time()))
       try
-        if $state.gap then
+        if $state.gap and $state.reading == 0 then
           $state.gap = false
           $state.clock.owed = max($state.clock.owed, 1)
         end
-        if $state.clock.owed > 0 then
+        if $state.clock.owed > 0 and $state.reading == 0 then
           $before = $state.event_reads
           $clock = $r.read_clock($state.clock, true)
           if $state.event_reads == $before then $state.clock = $clock end
