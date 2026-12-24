@@ -529,9 +529,16 @@ pub(crate) fn render_prepared(
     Ok(receipt)
 }
 
-/// Decode only packets produced by our own encoder, never untrusted input.
-fn encode_checked(audio: &Audio) -> Result<(OpusHead, Vec<Packet>, Loudness)> {
-    let mut enc = OpusEncoder::new(Channels::Stereo, 128000)?;
+/// Bits per second of every Opus stream written here.
+pub const OPUS_BITRATE: u32 = 128_000;
+
+/// Encode 48 kHz stereo to 20 ms packets. Dropping the pre-skip and each
+/// packet's discard padding leaves exactly the input length.
+pub fn encode_opus(audio: &Audio) -> Result<(OpusHead, Vec<Packet>)> {
+    if (audio.rate(), audio.channels()) != (48_000, 2) {
+        return Err(refusal("Opus: 48 kHz stereo input"));
+    }
+    let mut enc = OpusEncoder::new(Channels::Stereo, OPUS_BITRATE)?;
     let head = enc.head().clone();
     let count = audio.frames();
     let blocks = count.div_ceil(960);
@@ -567,6 +574,13 @@ fn encode_checked(audio: &Audio) -> Result<(OpusHead, Vec<Packet>, Loudness)> {
         p.discard_padding += padding as u16;
         packets.push(p);
     }
+    Ok((head, packets))
+}
+
+/// Decode only packets produced by our own encoder, never untrusted input.
+fn encode_checked(audio: &Audio) -> Result<(OpusHead, Vec<Packet>, Loudness)> {
+    let (head, packets) = encode_opus(audio)?;
+    let count = audio.frames();
     let mut decoder = OpusDecoder::new(Channels::Stereo)?;
     let mut decoded = Vec::new();
     decoded
