@@ -167,11 +167,11 @@ impl Focus {
         if !dialog_open {
             // `focused` is false while the window itself has no focus, so ask
             // whether the control is one of the panes.
-            self.elsewhere = ctx.as_ref().and_then(keyboard).is_some_and(|held| {
-                !shown.values().any(|(pane, _)| *pane == held.id)
-                    && !bars.iter().any(|bar| inside(&held, bar))
-            });
-            if focused || granted || self.elsewhere {
+            let held = ctx.as_ref().and_then(keyboard);
+            let document = held.is_some_and(|h| shown.values().any(|(pane, _)| *pane == h.id));
+            let in_bar = held.is_some_and(|h| bars.iter().any(|bar| inside(&h, bar)));
+            self.elsewhere = held.is_some() && !document && !in_bar;
+            if document || granted || self.elsewhere {
                 self.search_closed = 0;
             } else if self.search_closed > 0
                 && let Some(ctx) = ctx
@@ -200,10 +200,12 @@ impl Focus {
         if let Some(held) = &held {
             ctx.memory_mut(|m| m.surrender_focus(held.id));
         }
-        // `elsewhere` is from the last frame. A click takes the keyboard out
-        // of every field it is not on, but a field drawn after the bar loses
-        // it only when it is drawn. The end of the frame has the answer.
-        let clicked = ctx.input(|i| i.pointer.any_click());
+        // `elsewhere` is from the last frame. A click in the bar takes the
+        // keyboard out of a field outside it, but a field drawn after the bar
+        // loses it only when it is drawn. The end of the frame has the answer.
+        let clicked = ctx.input(|i| {
+            i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|p| bar.1.contains(p))
+        });
         // A dialog that closes next can hand the keyboard to the field of the
         // bar, which has gone by then. egui drops that after a frame or two.
         self.search_closed = if self.elsewhere && held.is_none() && !clicked {

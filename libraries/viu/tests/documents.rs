@@ -248,6 +248,36 @@ fn closing_find_from_a_field_outside_it_leaves_the_document_alone() {
     assert!(events.iter().any(|e| e.id == "find" && e.action == "close"));
     h.frame(&[form(), document("one")], "lost");
     assert_eq!(h.text("one"), before);
+
+    // A click on nothing in the same frame does not change that.
+    h.frame(&controls, "");
+    let reached = (0..10).any(|_| {
+        h.key(&controls, egui::Key::Tab);
+        h.frame(&controls, "n").iter().any(|e| e.id == "form")
+    });
+    assert!(reached, "Tab reaches the form again");
+    let before = h.text("one");
+    let pos = egui::pos2(-50.0, -50.0);
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let escape = egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let moved = egui::Event::PointerMoved(pos);
+    let input = vec![escape, moved, button(true), button(false)];
+    let events = h.events(&controls, input);
+    assert!(events.iter().any(|e| e.id == "find" && e.action == "close"));
+    h.frame(&[form(), document("one")], "");
+    h.frame(&[form(), document("one")], "lost");
+    assert_eq!(h.text("one"), before);
 }
 
 /// A click on Close takes the keyboard out of the field it was in.
