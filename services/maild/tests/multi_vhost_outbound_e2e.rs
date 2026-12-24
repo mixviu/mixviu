@@ -577,6 +577,7 @@ fn make_outbound_config(root: &std::path::Path, dkim_domains: Vec<DkimDomainConf
         sieve_external_domains: Vec::new(),
         sieve_vacation_external: true,
         smtp_outbound_bind: Vec::new(),
+        remote_delivery: true,
         max_message_size: None,
         delivery_retention_days: None,
         dkim_selector: None,
