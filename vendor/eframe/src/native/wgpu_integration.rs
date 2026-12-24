@@ -1273,6 +1273,7 @@ fn render_pass(
     wants_paint: bool,
 ) -> (bool, bool) {
     ctx.data(|data| {
+        #[expect(clippy::iter_over_hash_type, reason = "independent per-viewport hints")]
         for (&id, info) in &mut input.viewports {
             if data.get_temp::<bool>(compositor_hidden::key(id)) == Some(true) {
                 info.occluded = Some(true);

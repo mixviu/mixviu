@@ -161,6 +161,7 @@ struct Host {
     dispatching_ui: bool,
     input: Input,
     input_reply: Option<Reply>,
+    input_awaiting_ui: bool,
     capture: crate::capture::Capture,
     capture_reply: Option<Reply>,
     ready: bool,
@@ -878,11 +879,7 @@ impl eframe::App for Host {
                 true
             });
         }
-        if !self.input.now.is_empty() {
-            raw.events.append(&mut self.input.now);
-        } else if let Some(mut events) = self.input.later.pop_front() {
-            raw.events.append(&mut events);
-        }
+        self.input_awaiting_ui |= self.input.inject(raw);
         let keys = raw
             .events
             .iter()
@@ -1978,6 +1975,17 @@ impl Host {
             }
         }
         self.settle(ctx);
+        // Toolkit steps are injected by an egui plugin inside run_ui, after
+        // eframe chooses the pass. Hidden windows also need to cross the
+        // geometry barrier before admitting a queued input request.
+        if (!self.held_requests.is_empty() || toolkit::drive::pending(ctx)
+            || (!self.view.current_revision_drawn()
+                && (self.input_reply.is_some() || !self.drive_answers.is_empty())))
+            && ctx.input(|i| i.viewport().visible() == Some(false))
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+            ctx.request_repaint();
+        }
     }
     fn settle(&mut self, ctx: &egui::Context) {
         if let Some(error) = self.view.take_focus_error() {
@@ -1989,7 +1997,8 @@ impl Host {
         {
             self.facilities.settle_answers();
         }
-        if self.input.now.is_empty()
+        if !self.input_awaiting_ui
+            && self.input.now.is_empty()
             && self.input.later.is_empty()
             && self.inflight.is_empty()
             && self.view.current_revision_drawn()
@@ -2393,6 +2402,7 @@ impl Host {
         if self.queued_click() && !self.drive_geometry_stable {
             ui.ctx().request_repaint();
         }
+        self.input_awaiting_ui = false;
         self.settle(ui.ctx());
         if !self.ready && self.framed && !self.error.is_empty() {
             ui.painter()
@@ -2907,6 +2917,7 @@ fn create_with_theme(
         dispatching_ui: false,
         input: Input::default(),
         input_reply: None,
+        input_awaiting_ui: false,
         capture: crate::capture::Capture::new(capture_root, wake),
         capture_reply: None,
         ready: false,

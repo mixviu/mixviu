@@ -1327,6 +1327,7 @@ mod pointer_order_tests {
     }
 
     struct FocusFixture {
+        intents: Vec<Intent>,
         ctx: egui::Context,
         views: Views,
         sessions: Sessions,
@@ -1350,6 +1351,7 @@ mod pointer_order_tests {
             let mut widget = Widget::new("vt", "terminal", "Terminal", json!("vt-1"));
             widget.properties = json!({"focus_serial":1,"focused_handle":"vt-1"});
             Self {
+                intents: Vec::new(),
                 ctx,
                 views: Views::default(),
                 sessions,
@@ -1389,7 +1391,7 @@ mod pointer_order_tests {
                             &self.widget,
                             &json!("vt-1"),
                             &self.sessions,
-                            &mut Vec::new(),
+                            &mut self.intents,
                         );
                     },
                 )
@@ -1424,6 +1426,37 @@ mod pointer_order_tests {
         term.frame(true, vec![egui::Event::Text("a".into())]);
 
         assert_eq!(read(&term.receiver), b"a");
+    }
+
+    #[test]
+    fn background_paste_reaches_the_active_pane_once() {
+        let mut term = FocusFixture::new();
+        term.frame(true, vec![]);
+        let mut view = crate::view::SceneView::new(
+            "---\nscene: 1\nname: input\ncitizen: input\n---\n```mix\n{root:{widget:\"text\",text:\"Input\"}}\n```\n",
+        )
+        .unwrap();
+        let mut input = crate::input::Input::default();
+        input.queue(
+            "clipboard",
+            &json!({"kind":"paste","text":"中","ctrl":true,"shift":true}),
+            &mut view,
+        ).unwrap();
+        let mut native = egui::RawInput {
+            focused: false,
+            events: vec![egui::Event::WindowFocused(false)],
+            ..Default::default()
+        };
+        assert!(!input.inject(&mut native));
+        term.frame(native.focused, native.events);
+        for _ in 0..2 {
+            let mut raw = egui::RawInput { focused: false, ..Default::default() };
+            assert!(input.inject(&mut raw));
+            term.frame(raw.focused, raw.events);
+        }
+        let pastes: Vec<_> = term.intents.iter().filter(|i| i.action == "clipboard").collect();
+        assert_eq!(pastes.len(), 1);
+        assert_eq!(pastes[0].value, json!({"kind":"paste","handle":"vt-1","text":"中"}));
     }
 
     #[test]
