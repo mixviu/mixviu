@@ -2016,6 +2016,71 @@ mod baseline_tests {
     }
 
     #[test]
+    fn an_output_refusal_names_the_outputs_there_are() {
+        let mut state = State::new();
+        let call = |state: &mut State, args: Value| {
+            let command = bus::IncomingCommand {
+                generation: 0,
+                from: "local".into(),
+                command: "shell.props.get".into(),
+                id: Some("1".into()),
+                args: args.clone(),
+                body: args.to_string(),
+                headers: BTreeMap::new(),
+            };
+            dispatch_inner(state, "shell", &command, &args)
+        };
+        // Before the compositor has named an output, waiting is the answer.
+        for outputs in [Value::Null, json!({"o_a":{"default":true}})] {
+            state.outputs = outputs;
+            for args in [json!({}), json!({"output":"o_a"})] {
+                let (rc, reply) = call(&mut state, args);
+                assert_eq!(rc, 10);
+                assert_eq!(reply["error_code"], "OUTPUT_NOT_READY");
+                assert_eq!(reply["message"], "No output is ready yet");
+                assert_eq!(reply["hint"], "Send the same command again in a moment");
+            }
+        }
+        state.outputs = json!({"o_a":{"name":"DP-1","default":true},"o_b":{"name":"DP-2"}});
+        let (rc, reply) = call(&mut state, json!({"output":"HDMI-A-1"}));
+        assert_eq!(rc, 10);
+        assert_eq!(reply["error_code"], "OUTPUT_NOT_READY");
+        assert_eq!(reply["message"], "There is no output \"HDMI-A-1\"");
+        assert_eq!(
+            reply["hint"],
+            "Use \"DP-1\" or \"DP-2\", or leave output out for the default"
+        );
+        // Both ways out that the hint offers work.
+        assert_eq!(call(&mut state, json!({"output":"DP-2"})).0, 0);
+        assert_eq!(call(&mut state, json!({})).0, 0);
+
+        // A default output that has no name yet cannot be offered.
+        state.outputs = json!({"o_a":{"default":true},"o_b":{"name":"DP-2"}});
+        for (args, message) in [
+            (json!({}), "The default output is not ready yet"),
+            (json!({"output":"o_a"}), "Output \"o_a\" is not ready yet"),
+            (json!({"output":"DP-9"}), "There is no output \"DP-9\""),
+        ] {
+            let (rc, reply) = call(&mut state, args);
+            assert_eq!(rc, 10);
+            assert_eq!(reply["message"], message);
+            assert_eq!(reply["hint"], "Use \"DP-2\"");
+        }
+        assert_eq!(call(&mut state, json!({"output":"DP-2"})).0, 0);
+    }
+
+    #[test]
+    fn a_settings_refusal_says_to_try_again() {
+        let state = State::new();
+        let reply = order::transaction(&state, BTreeMap::new(), None)
+            .err()
+            .unwrap();
+        assert_eq!(reply["error_code"], "SETTINGS_NOT_READY");
+        assert_eq!(reply["message"], "The settings have not arrived yet");
+        assert_eq!(reply["hint"], "Send the same command again in a moment");
+    }
+
+    #[test]
     fn layout_dispatch_fallback_refuses_without_panicking() {
         let mut state = State::new();
         let args = json!({"scene":"notes"});
@@ -2711,7 +2776,7 @@ fn dispatch_inner(
     }
     let resolved = shared.resolve_output(args["output"].as_str());
     if args.get("output").is_some_and(|value| !value.is_null()) && resolved.is_none() {
-        return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+        return (10, shared.output_refusal(args["output"].as_str()));
     }
     let output = resolved.clone().unwrap_or_default();
     // Bus callers may use the compositor's stable output key; layer clients
@@ -2755,7 +2820,7 @@ fn dispatch_inner(
             .list(&comp_model::snapshot::output_key(&output)),
         SceneCommand::PropsGet => {
             let Some(id) = resolved else {
-                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+                return (10, shared.output_refusal(args["output"].as_str()));
             };
             let mut snapshot = shared.panel_snapshot(&id);
             snapshot["corner_events"] = json!(shared.corner_events);
@@ -2770,7 +2835,7 @@ fn dispatch_inner(
         }
         SceneCommand::PanelState => {
             let Some(id) = resolved else {
-                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+                return (10, shared.output_refusal(args["output"].as_str()));
             };
             let mut snapshot = shared.panel_snapshot(&id);
             let row = snapshot["panels"][edge].as_object().unwrap().clone();
@@ -2779,7 +2844,7 @@ fn dispatch_inner(
         }
         SceneCommand::PanelHold => {
             if output.is_empty() {
-                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+                return (10, shared.output_refusal(args["output"].as_str()));
             }
             let (Some(owner), Some(held)) = (
                 args["owner"].as_str().filter(|s| !s.is_empty()),
@@ -2869,7 +2934,7 @@ fn dispatch_inner(
         }
         SceneCommand::PanelPageSet => {
             if output.is_empty() {
-                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+                return (10, shared.output_refusal(args["output"].as_str()));
             }
             let Some(id) = args["id"].as_str() else {
                 return (10, json!({"error_code":"BAD_ARGUMENT"}));
@@ -2889,7 +2954,7 @@ fn dispatch_inner(
         }
         SceneCommand::PanelResize => {
             if output.is_empty() {
-                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+                return (10, shared.output_refusal(args["output"].as_str()));
             }
             let Some(px) = args["thickness_px"].as_f64().filter(|v| v.is_finite()) else {
                 return (10, json!({"error_code":"BAD_ARGUMENT"}));
@@ -2909,7 +2974,7 @@ fn dispatch_inner(
         }
         SceneCommand::PanelMode | SceneCommand::Panel { .. } => {
             if output.is_empty() {
-                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+                return (10, shared.output_refusal(args["output"].as_str()));
             }
             let input = match kind {
                 SceneCommand::PanelMode => match args["mode"].as_str().and_then(PanelMode::parse) {
@@ -3001,7 +3066,7 @@ fn dispatch_inner(
                 None
             };
             if output.is_empty() {
-                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+                return (10, shared.output_refusal(args["output"].as_str()));
             }
             if let Err(error) = shared.store.set_toast_visible(
                 name,
@@ -3022,7 +3087,7 @@ fn dispatch_inner(
         | SceneCommand::Unload
         | SceneCommand::Watch => {
             if output.is_empty() {
-                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+                return (10, shared.output_refusal(args["output"].as_str()));
             }
             let output = comp_model::snapshot::output_key(&output);
             let mut mount = SceneMount {
