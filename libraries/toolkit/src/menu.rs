@@ -3030,14 +3030,18 @@ mod tests {
     fn search_header_leaves_no_gutter_when_the_drawn_rows_fit() {
         let ctx = Context::default();
         crate::install(&ctx, &crate::Theme::embedded());
-        ctx.global_style_mut(|style| {
+        draw_help(&ctx, false, vec2(800.0, 600.0));
+        ctx.all_styles_mut(|style| {
             style.spacing.interact_size.y = 80.0;
             style.spacing.scroll = egui::style::ScrollStyle::solid();
         });
         let full = open_help(&ctx, false);
+        let field = ctx.read_response(search_field_id()).unwrap().rect;
+        let spacing = &ctx.global_style().spacing;
+        assert!(field.height() < spacing.interact_size.y, "{field:?} {spacing:?}");
         let height = full.bottom() + Chrome::of(&ctx).metrics.edge_gap + 1.0;
         let fit = draw_help(&ctx, false, vec2(800.0, height)).unwrap();
-        assert_eq!(fit.width(), full.width(), "{fit:?} vs {full:?}");
+        assert_eq!(fit, full, "{field:?} {spacing:?}");
     }
 
     #[test]
@@ -3074,6 +3078,19 @@ mod tests {
         let menu = open_help(&ctx, false);
         let field = ctx.read_response(search_field_id()).unwrap().rect;
         assert_eq!(field.width(), 220.0, "{menu:?} {field:?}");
+        assert!(menu.right() <= 800.0 - chrome.metrics.edge_gap, "{menu:?}");
+    }
+
+    #[test]
+    fn probe_bar_after_a_wider_menu() {
+        let ctx = Context::default();
+        crate::install(&ctx, &crate::Theme::embedded());
+        open_help(&ctx, false);
+        let mut chrome = Chrome::of(&ctx);
+        chrome.metrics.menu_min_width = 160.0;
+        chrome.style.menu_search_width = 220.0;
+        crate::chrome::install(&ctx, &chrome);
+        let menu = draw_help(&ctx, false, vec2(800.0, 600.0)).unwrap();
         assert!(menu.right() <= 800.0 - chrome.metrics.edge_gap, "{menu:?}");
     }
 
