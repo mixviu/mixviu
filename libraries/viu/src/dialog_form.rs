@@ -454,7 +454,9 @@ pub(crate) fn draw(
         .quick_entrance(value["quick_entrance"] == true)
         .buttons(if list { Vec::new() } else { choices.clone() })
         .show_with_choices(ui.ctx(), |ui, footer| {
-            let max_body_height = body_height(ui);
+            // The dialog scrolls a body with more than its room: stay inside it,
+            // or a long list would have two scroll bars.
+            let max_body_height = body_height(ui).min(ui.available_height());
             let mut body_scroll = egui::ScrollArea::vertical();
             if items.is_some() {
                 // Measure item layouts against the body limit even if the

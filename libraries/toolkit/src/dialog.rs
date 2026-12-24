@@ -362,8 +362,12 @@ impl Dialog {
                     if resize.is_some() && !compact {
                         return body(ui, &mut choices);
                     }
-                    egui::ScrollArea::new([compact, true])
-                        .id_salt(id.with("scrolled-body"))
+                    let mut area = egui::ScrollArea::new([compact, true]);
+                    if !place.shown {
+                        // egui keeps the offset by id, also from the last question.
+                        area = area.scroll_offset(Vec2::ZERO);
+                    }
+                    area.id_salt(id.with("scrolled-body"))
                         .max_height(body_max.y)
                         // The dialog may have been shorter when last drawn.
                         .min_scrolled_height(if compact { 0.0 } else { body_max.y })
@@ -835,6 +839,12 @@ mod tests {
             after.clip
         );
         assert_eq!(after.dialog.buttons, before.dialog.buttons);
+
+        Dialog::reset(&ctx, Id::unique("tall-body"));
+        for _ in 0..3 {
+            after = tall_dialog(&ctx, 720.0, body, vec![]);
+        }
+        assert_eq!(after.last, before.last, "opened again, it starts at the top");
     }
 
     #[test]
