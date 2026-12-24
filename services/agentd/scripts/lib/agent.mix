@@ -447,6 +447,11 @@ fn signal_name($n)
   return $names[to_string($n)] ?? ("SIG" .. to_string($n))
 end
 
+-- One wording for a missing path and one outside, so it does not say which.
+fn _outside($what, $path, $agent, $roots)
+  raise("OUTSIDE_ROOTS", $what .. " " .. $path .. " is not an existing path under the roots of agent " .. $agent .. ": " .. join($roots, ", "))
+end
+
 -- Validate agent.session.new arguments against the conf. Returns
 -- {agent, cwd, additional_dirs, mode} or raises.
 fn check_new($conf, $args)
@@ -455,7 +460,7 @@ fn check_new($conf, $args)
   $a = $conf.agents[$args.agent]
   if $a == nil then raise("UNKNOWN_AGENT", "no agent " .. $args.agent .. " is configured") end
   if type($args.cwd) != "string" then _usage("cwd is required") end
-  if not under_roots($args.cwd, $a.roots) then raise("OUTSIDE_ROOTS", "cwd " .. $args.cwd .. " is not under the agent's roots") end
+  if not under_roots($args.cwd, $a.roots) then _outside("cwd", $args.cwd, $args.agent, $a.roots) end
   $dirs = []
   $extra = $args.additional_dirs ?? []
   if type($extra) != "list" or len($extra) > $DIRS_MAX then _usage("additional_dirs must be a list of at most " .. to_string($DIRS_MAX) .. " paths") end
@@ -463,7 +468,7 @@ fn check_new($conf, $args)
     if type($d) != "string" or len($d) > $PATH_MAX then _usage("each additional dir must be a path of at most " .. to_string($PATH_MAX) .. " bytes") end
   end
   for each $d in $extra
-    if not under_roots($d, $a.roots) then raise("OUTSIDE_ROOTS", "additional dir " .. to_string($d) .. " is not under the agent's roots") end
+    if not under_roots($d, $a.roots) then _outside("additional dir", $d, $args.agent, $a.roots) end
     push($dirs, realpath($d))
   end
   if $args.mode != nil and type($args.mode) != "string" then _usage("mode must be a string") end
