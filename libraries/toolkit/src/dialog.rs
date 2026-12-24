@@ -894,6 +894,13 @@ mod tests {
             pressed,
             modifiers: Modifiers::NONE,
         };
+        // A first tap: the content can be dragged once a touch has been seen.
+        let tap = vec![
+            touch(egui::TouchPhase::Start, at),
+            touch(egui::TouchPhase::End, at),
+        ];
+        tall_dialog(&ctx, 720.0, body, tap);
+        tall_dialog(&ctx, 720.0, body, vec![]);
         let down = vec![
             touch(egui::TouchPhase::Start, at),
             egui::Event::PointerMoved(at),
