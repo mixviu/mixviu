@@ -496,20 +496,35 @@ impl Ctx {
                     mirroring::FORWARD_TIMEOUT,
                 )
                 .await;
-            let (rc, answer, reached) = match reply {
+            let (rc, answer, error, reached) = match reply {
                 // An answered request may be refused by the authority or its
                 // receive supervisor. Preserve the rc and body in either case.
-                Ok((rc, answer, _)) if rc == 0 || (!answer.is_empty() && !answer.starts_with("Mesh bridge error:")) => (rc, answer, true),
+                Ok((rc, answer, error)) if rc == 0 || (!answer.is_empty() && !answer.starts_with("Mesh bridge error:")) => (rc, answer, error, true),
                 other => {
                     tracing::warn!(node, reply=?other, "write not forwarded; authority unreachable");
-                    (10, mirroring::unreachable(&node).to_string(), false)
+                    (10, mirroring::unreachable(&node).to_string(), None, false)
                 }
             };
-            if let Err(error) = client
-                .respond_parts(generation, &from, &name, id.as_deref(), rc, &answer)
-                .await
+            if let Some(id) = id
+                && client.connection_generation() == generation
             {
-                tracing::warn!(%error, "forwarded reply unavailable; the authority holds the receipt");
+                let result = if let Some(error) = error {
+                    // Keep the supervisor's error header as well as its body.
+                    // The broker binds this response id to the old transport
+                    // if a reconnect races the header-bearing send.
+                    let headers = BTreeMap::from([
+                        ("type".into(), "response".into()),
+                        ("id".into(), id),
+                        ("rc".into(), rc.to_string()),
+                        ("error".into(), error),
+                    ]);
+                    client.send_with_headers(&from, &name, &headers, &answer).await
+                } else {
+                    client.respond_parts(generation, &from, &name, Some(&id), rc, &answer).await
+                };
+                if let Err(error) = result {
+                    tracing::warn!(%error, "forwarded reply unavailable; the authority holds the receipt");
+                }
             }
             let _ = events.send(Event::Forwarded { reached });
         });
@@ -1170,7 +1185,9 @@ async fn handle(
 ) -> anyhow::Result<Authority> {
     let started = std::time::Instant::now();
     let command = delivery.command();
-    tracing::debug!(command = %command.command, id = ?command.id, from = %command.from, "settings request received");
+    tracing::debug!(command = %command.command, id = ?command.id, from = %command.from,
+        bytes = command.body.len() + command.headers.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>(),
+        "settings request received");
     let name = command.command.as_str();
     let caller = delivery.caller();
     if let Err(error) = admit(name, caller) {
@@ -1202,7 +1219,8 @@ async fn handle(
             // Only the configured authority's settingsd, as the broker
             // stamps it, may push or stop: anything else changes nothing,
             // not even `stale`.
-            Some(node) if !sender.is_authority(node) => {
+            Some(node) if !sender.is_authority(node)
+                || (command.header(NOTICE_REVISION).is_some() && sender.service != Some("settingsd")) => {
                 let refused = mirroring::wrong_sender(&sender, &mirroring::address(node));
                 tracing::warn!(%refused, "mirror command from the wrong sender refused");
                 Err(refused)
@@ -1568,6 +1586,50 @@ mod tests {
                 "{view}"
             );
         }
+    }
+
+    #[test]
+    fn caller_admission_and_command_kinds_keep_settings_off_free_queries() {
+        use bus::native_session::{
+            AgentMarker, AssertedAccount, DeliveryAssurance, DeliveryIdentity, DeliveryLink,
+            HexBytes, MeshTransport,
+        };
+        let mut remote = DeliveryIdentity {
+            version: 2,
+            assurance: DeliveryAssurance::PeerAdmitted,
+            node: "alpha".into(),
+            link: DeliveryLink {
+                transport: MeshTransport::WsD2,
+                epoch: 1,
+                key_fp: HexBytes([0; 32]),
+            },
+            account: AssertedAccount {
+                name: "unresolved".into(),
+                uid: 1000,
+                name_resolved: false,
+            },
+            service: None,
+            session: None,
+            agent: AgentMarker::Agent,
+            kind: None,
+            allow: None,
+            connection_id: HexBytes([0; 16]),
+            broker_epoch: HexBytes([0; 16]),
+        };
+        for name in COMMANDS {
+            assert_eq!(admit(name, Caller::Anonymous).unwrap_err()["status"], "unverified_caller");
+            assert_eq!(admit(name, Caller::Remote(&remote)).unwrap_err()["status"], "unverified_caller");
+        }
+        remote.account.name_resolved = true;
+        for name in COMMANDS {
+            assert!(admit(name, Caller::Remote(&remote)).is_ok());
+        }
+        assert!(admit("HELP", Caller::Anonymous).is_ok());
+        let free: Vec<_> = remote_manifest().into_iter().filter_map(|entry| match entry {
+            CommandManifestEntry::Kind { name, kind: RemoteKind::Query } => Some(name),
+            _ => None,
+        }).collect();
+        assert_eq!(free, ["HELP"]);
     }
 
     #[test]
