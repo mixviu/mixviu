@@ -5,11 +5,24 @@ use design::{CaptionSide, DesignContext, RequestedDecorations};
 use std::path::Path;
 pub use theme::theme::{Choice, Error, Overlay, THEME_FILE, theme_path};
 #[derive(Clone, Debug, PartialEq)]
-pub struct Theme(theme::Theme, pub(crate) crate::menu::NarrowForm);
+pub struct Theme(theme::Theme, pub(crate) crate::menu::NarrowForm, Repaired);
 impl From<theme::Theme> for Theme {
     fn from(theme: theme::Theme) -> Self {
-        Self(theme, crate::menu::NarrowForm::default())
+        Self(theme, crate::menu::NarrowForm::default(), Repaired::default())
     }
+}
+/// The floor repair of one built theme. Every method that changes the theme
+/// builds a new value, so it starts empty; it takes no part in equality.
+#[derive(Clone, Debug, Default)]
+struct Repaired(std::sync::OnceLock<Option<std::sync::Arc<design::tuned::Tuned>>>);
+impl PartialEq for Repaired {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+#[cfg(test)]
+thread_local! {
+    static REPAIRS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 impl std::ops::Deref for Theme {
     type Target = theme::Theme;
@@ -44,26 +57,63 @@ impl Theme {
         Self::from(theme::Theme::load_from(path))
     }
     pub fn with_choice(&self, choice: &Choice) -> Result<Self, Error> {
-        self.0.with_choice(choice).map(|theme| Self(theme, self.1))
+        self.0
+            .with_choice(choice)
+            .map(|theme| Self(theme, self.1, Repaired::default()))
     }
     pub fn framed(
         self,
         decorations: impl Into<RequestedDecorations>,
         captions: CaptionSide,
     ) -> Self {
-        Self(self.0.framed(decorations, captions), self.1)
+        let theme = self.0.framed(decorations, captions);
+        Self(theme, self.1, Repaired::default())
     }
     pub fn with_menus(self, style: design::MenuStyle, side: design::MenuSide) -> Self {
-        Self(self.0.with_menus(style, side), self.1)
+        Self(self.0.with_menus(style, side), self.1, Repaired::default())
     }
     pub fn with_band(self, band: design::title_band::Settings) -> Self {
-        Self(self.0.with_band(band), self.1)
+        Self(self.0.with_band(band), self.1, Repaired::default())
     }
     pub fn with_overlay(self, overlay: Overlay) -> Result<Self, Error> {
-        self.0.with_overlay(overlay).map(|t| Self(t, self.1))
+        self.0
+            .with_overlay(overlay)
+            .map(|theme| Self(theme, self.1, Repaired::default()))
     }
     pub fn with_ui(self, ui: settings::model::CommonUi) -> Self {
-        Self(self.0.with_ui(ui), self.1)
+        Self(self.0.with_ui(ui), self.1, Repaired::default())
+    }
+
+    /// The session's tunes held to the pair floors (`design::tuned`), worked
+    /// out once for this theme. `None` when nothing that bears on a floor is
+    /// tuned: the design's own colours are then drawn untouched.
+    pub(crate) fn tuned(&self) -> Option<&design::tuned::Tuned> {
+        self.2
+            .0
+            .get_or_init(|| {
+                let chrome = &self.0.overlay().chrome;
+                let untuned = self
+                    .0
+                    .clone()
+                    .with_overlay(Overlay::default())
+                    .map_or_else(|_| self.0.raw_style(), |theme| theme.raw_style());
+                let design = design::tuned::Alphas::of(&untuned);
+                let alphas = design::tuned::Alphas::of(&self.0.raw_style());
+                if chrome.is_empty() && design == alphas {
+                    return None;
+                }
+                #[cfg(test)]
+                REPAIRS.set(REPAIRS.get() + 1);
+                let repaired = design::tuned::repair(
+                    &crate::style::roles(self),
+                    self.0.context(),
+                    chrome,
+                    design,
+                    alphas,
+                );
+                Some(std::sync::Arc::new(repaired))
+            })
+            .as_deref()
     }
 }
 impl editor::palette::Theme for Theme {
@@ -82,6 +132,10 @@ impl editor::palette::Theme for Theme {
         )
     }
 }
+
+#[cfg(test)]
+#[path = "tuned_tests.rs"]
+mod tuned_tests;
 
 #[cfg(test)]
 mod tests {

@@ -406,85 +406,126 @@ pub(crate) fn repair_lightness(
     })
 }
 
+/// What one run of the floor pass covers. The compiler runs it over [`PAIRS`]
+/// with every role free to move; [`crate::tuned`] runs the same pass over the
+/// colours a follower draws, moving only the tuned ones.
+pub(crate) struct Repair<'a> {
+    pub pairs: &'a [ContrastPair],
+    pub measure: &'a dyn Fn(&ContrastPair, LinearRgba, LinearRgba) -> f64,
+    pub movable: &'a dyn Fn(&str) -> bool,
+    /// Keep a foreground move only when it meets all its floors. Without it
+    /// the closest miss is kept for the fill pass to finish.
+    pub passing_only: bool,
+}
+
 /// Complete post-walk floor pass.
 /// Group all constraints for a foreground so one fix honours every background.
 fn repair_pairs(
     values: &mut BTreeMap<&'static str, Role>,
     contrast: Contrast,
 ) -> Result<(), &'static str> {
-    let mut seen = std::collections::BTreeSet::new();
-    for pair in PAIRS {
-        if !seen.insert(pair.foreground) {
-            continue;
-        }
-        let requirements: Vec<_> = PAIRS
-            .iter()
-            .filter(|p| p.foreground == pair.foreground)
-            .collect();
-        let source = values[pair.foreground].colour;
-        let repaired = repair_lightness(source, |colour| {
-            requirements
-                .iter()
-                .map(|p| p.measure(colour, values[p.background].colour) / p.floor_at(contrast))
-                .fold(f64::INFINITY, f64::min)
-        });
-        if repaired != source {
-            values.insert(pair.foreground, fixed(repaired));
-        }
+    Repair {
+        pairs: PAIRS,
+        measure: &|pair, foreground, background| pair.measure(foreground, background),
+        movable: &|_| true,
+        passing_only: false,
     }
-    // Some fills cannot support the requested ink floor even at black/white.
-    // Move that fill only after foreground repair, checking every incoming
-    // and outgoing requirement so a later repair cannot undo a passing pair.
-    for _ in 0..PAIRS.len() {
-        let mut changed = false;
-        for pair in PAIRS {
-            if pair.measure(
-                values[pair.foreground].colour,
-                values[pair.background].colour,
-            ) >= pair.floor_at(contrast)
-            {
+    .run(values, contrast)
+}
+
+impl Repair<'_> {
+    pub(crate) fn run(
+        &self,
+        values: &mut BTreeMap<&'static str, Role>,
+        contrast: Contrast,
+    ) -> Result<(), &'static str> {
+        let Self {
+            pairs,
+            measure,
+            movable,
+            passing_only,
+        } = *self;
+        let mut seen = std::collections::BTreeSet::new();
+        for pair in pairs {
+            if !seen.insert(pair.foreground) || !movable(pair.foreground) {
                 continue;
             }
-            for name in [pair.background, pair.foreground] {
-                let source = values[name].colour;
-                let score = |colour| {
-                    PAIRS
-                        .iter()
-                        .filter(|p| p.foreground == name || p.background == name)
-                        .map(|p| {
-                            let foreground = if p.foreground == name {
-                                colour
-                            } else {
-                                values[p.foreground].colour
-                            };
-                            let background = if p.background == name {
-                                colour
-                            } else {
-                                values[p.background].colour
-                            };
-                            p.measure(foreground, background) / p.floor_at(contrast)
-                        })
-                        .fold(f64::INFINITY, f64::min)
-                };
-                let repaired = repair_lightness(source, score);
-                if score(repaired) >= 1.0 && repaired != source {
-                    values.insert(name, fixed(repaired));
-                    changed = true;
-                    break;
-                }
+            let requirements: Vec<_> = pairs
+                .iter()
+                .filter(|p| p.foreground == pair.foreground)
+                .collect();
+            let source = values[pair.foreground].colour;
+            let score = |colour| {
+                requirements
+                    .iter()
+                    .map(|p| {
+                        measure(p, colour, values[p.background].colour) / p.floor_at(contrast)
+                    })
+                    .fold(f64::INFINITY, f64::min)
+            };
+            let repaired = repair_lightness(source, score);
+            if repaired != source && (!passing_only || score(repaired) >= 1.0) {
+                values.insert(pair.foreground, fixed(repaired));
             }
         }
-        if PAIRS.iter().all(|p| {
-            p.measure(values[p.foreground].colour, values[p.background].colour)
-                >= p.floor_at(contrast)
-        }) {
-            return Ok(());
+        // Some fills cannot support the requested ink floor even at black/white.
+        // Move that fill only after foreground repair, checking every incoming
+        // and outgoing requirement so a later repair cannot undo a passing pair.
+        for _ in 0..pairs.len() {
+            let mut changed = false;
+            for pair in pairs {
+                if measure(
+                    pair,
+                    values[pair.foreground].colour,
+                    values[pair.background].colour,
+                ) >= pair.floor_at(contrast)
+                {
+                    continue;
+                }
+                for name in [pair.background, pair.foreground] {
+                    if !movable(name) {
+                        continue;
+                    }
+                    let source = values[name].colour;
+                    let score = |colour| {
+                        pairs
+                            .iter()
+                            .filter(|p| p.foreground == name || p.background == name)
+                            .map(|p| {
+                                let foreground = if p.foreground == name {
+                                    colour
+                                } else {
+                                    values[p.foreground].colour
+                                };
+                                let background = if p.background == name {
+                                    colour
+                                } else {
+                                    values[p.background].colour
+                                };
+                                measure(p, foreground, background) / p.floor_at(contrast)
+                            })
+                            .fold(f64::INFINITY, f64::min)
+                    };
+                    let repaired = repair_lightness(source, score);
+                    if score(repaired) >= 1.0 && repaired != source {
+                        values.insert(name, fixed(repaired));
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            if pairs.iter().all(|p| {
+                measure(p, values[p.foreground].colour, values[p.background].colour)
+                    >= p.floor_at(contrast)
+            }) {
+                return Ok(());
+            }
+            if !changed {
+                break;
+            }
         }
-        if !changed {
-            break;
-        }
+        Err("role pair repair cannot meet every floor")
     }
-    Err("role pair repair cannot meet every floor")
 }
 
 /// The complete S2 projection. Shipped normal-contrast panel values that

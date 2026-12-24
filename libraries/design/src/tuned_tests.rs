@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use super::*;
+use crate::{DesignCompileResult, Mode, Scheme, SourceIdentity};
+
+/// The roles and alphas a desktop follower holds for `context`.
+fn follower(context: DesignContext) -> (Roles, DesignContext, Alphas) {
+    let document = crate::parse_design_source(
+        SourceIdentity::new("tuned-test"),
+        crate::EMBEDDED_DEFAULT_SOURCE,
+    )
+    .unwrap();
+    let context = crate::desktop_tint::context(&document, context);
+    let DesignCompileResult::Success(compiled) =
+        crate::compile_desktop_context(&document, context.clone())
+    else {
+        panic!("{context:?}")
+    };
+    let dictionary = compiled.candidate.dictionary();
+    let accent = crate::resolved_accent_of(dictionary).unwrap().to_linear();
+    let roles = Roles::resolve_with_override(
+        dictionary,
+        context.mode,
+        context.contrast,
+        crate::scale::DEFAULT_STRENGTH,
+        accent,
+        Some(accent),
+    )
+    .unwrap();
+    let alphas = Alphas::of(&dictionary.style.expect("the desktop style"));
+    (roles, context, alphas)
+}
+
+fn contexts() -> impl Iterator<Item = DesignContext> {
+    Scheme::REVISION_ONE.into_iter().flat_map(|scheme| {
+        Mode::ALL.into_iter().flat_map(move |mode| {
+            [Contrast::Normal, Contrast::High]
+                .into_iter()
+                .map(move |contrast| DesignContext {
+                    scheme,
+                    mode,
+                    contrast,
+                    ..Default::default()
+                })
+        })
+    })
+}
+
+fn compiled(roles: &Roles, slot: &str) -> StyleColour {
+    StyleColour(
+        roles
+            .colour(role_of(slot).unwrap())
+            .unwrap()
+            .to_srgba8(),
+    )
+}
+
+fn tune(entries: &[(&str, StyleColour)]) -> BTreeMap<String, StyleColour> {
+    entries
+        .iter()
+        .map(|(slot, colour)| ((*slot).to_owned(), *colour))
+        .collect()
+}
+
+#[test]
+fn every_chrome_role_has_one_slot() {
+    let slots: Vec<_> = CHROME_SLOTS.iter().map(|(slot, _, _)| *slot).collect();
+    let mut sorted = slots.clone();
+    sorted.sort_unstable();
+    let mut roles = crate::family::chrome::ROLES.to_vec();
+    roles.sort_unstable();
+    assert_eq!(sorted, roles);
+    for (slot, name, _) in CHROME_SLOTS {
+        assert_eq!(*name, format!("chrome.{slot}"));
+        assert!(crate::tunables().iter().any(|t| t.name == *name), "{name}");
+    }
+}
+
+#[test]
+fn every_compiled_colour_tuned_to_itself_comes_back_byte_for_byte() {
+    for context in contexts() {
+        let (roles, context, alphas) = follower(context);
+        let tunes = CHROME_SLOTS
+            .iter()
+            .map(|(slot, _, _)| ((*slot).to_owned(), compiled(&roles, slot)))
+            .collect();
+        let tuned = repair(&roles, &context, &tunes, alphas, alphas);
+        assert_eq!(tuned.chrome, tunes, "{context:?}");
+        assert_eq!(tuned.alphas, alphas, "{context:?}");
+        assert!(tuned.held.is_empty(), "{context:?}: {:?}", tuned.held);
+    }
+}
+
+#[test]
+fn a_hidden_ink_tune_is_held_with_its_ratios() {
+    for context in contexts() {
+        let (roles, context, alphas) = follower(context);
+        let tunes = tune(&[("text", compiled(&roles, "chrome"))]);
+        let tuned = repair(&roles, &context, &tunes, alphas, alphas);
+        let held = tuned
+            .held
+            .iter()
+            .find(|h| h.foreground == "chrome.text" && h.background == "surface")
+            .unwrap_or_else(|| panic!("{context:?}: {:?}", tuned.held));
+        assert!((held.authored - 1.0).abs() < 1e-9, "{context:?} {held:?}");
+        assert!(held.served >= held.floor, "{context:?} {held:?}");
+        for row in measure(&roles, &context, &tuned.chrome, alphas, tuned.alphas) {
+            assert!(row.ratio >= row.floor, "{context:?} {row:?}");
+        }
+    }
+}
+
+#[test]
+fn a_bad_fill_gives_way_and_leaves_the_compiled_inks_alone() {
+    for context in contexts() {
+        let (roles, context, alphas) = follower(context);
+        let ink = compiled(&roles, "text");
+        let tunes = tune(&[("card", ink), ("text", ink)]);
+        let tuned = repair(&roles, &context, &tunes, alphas, alphas);
+        assert_eq!(tuned.chrome["text"], ink, "{context:?}: the good ink stays");
+        assert_ne!(tuned.chrome["card"], ink, "{context:?}");
+        for row in measure(&roles, &context, &tuned.chrome, alphas, tuned.alphas) {
+            assert!(row.ratio >= row.floor, "{context:?} {row:?}");
+        }
+    }
+}
+
+#[test]
+fn tunes_that_fight_each_other_still_meet_every_floor() {
+    for context in contexts() {
+        let (roles, context, alphas) = follower(context);
+        let surface = compiled(&roles, "chrome");
+        let ink = compiled(&roles, "text");
+        // Swapped wholesale: a light look over a dark one, or the reverse.
+        let tunes = CHROME_SLOTS
+            .iter()
+            .map(|(slot, _, role)| {
+                let colour = if *role == "surface" { ink } else { surface };
+                ((*slot).to_owned(), colour)
+            })
+            .collect();
+        let tuned = repair(&roles, &context, &tunes, alphas, alphas);
+        assert_eq!(tuned.chrome.len(), CHROME_SLOTS.len());
+        for row in measure(&roles, &context, &tuned.chrome, alphas, tuned.alphas) {
+            assert!(row.ratio >= row.floor, "{context:?} {row:?}");
+        }
+    }
+}
+
+#[test]
+fn a_translucent_ink_tune_is_measured_blended() {
+    let (roles, context, alphas) = follower(DesignContext {
+        mode: Mode::Dark,
+        ..Default::default()
+    });
+    let faint = tune(&[("text", StyleColour([255, 255, 255, 0x20]))]);
+    let surface = roles.colour("surface").unwrap();
+    let row = measure(&roles, &context, &faint, alphas, alphas)
+        .into_iter()
+        .find(|r| r.foreground == "chrome.text" && r.background == "surface")
+        .unwrap();
+    // White alone would pass; white at 0x20 over the surface does not.
+    assert!(ratio(LinearRgba::WHITE, surface) >= row.floor);
+    assert!(row.ratio < 2.0, "{row:?}");
+    let tuned = repair(&roles, &context, &faint, alphas, alphas);
+    assert_eq!(tuned.chrome["text"].0[3], 255);
+    for row in measure(&roles, &context, &tuned.chrome, alphas, tuned.alphas) {
+        assert!(row.ratio >= row.floor, "{row:?}");
+    }
+    // A translucent tune that passes blended keeps its alpha.
+    let readable = tune(&[("text", StyleColour([255, 255, 255, 0xf8]))]);
+    let tuned = repair(&roles, &context, &readable, alphas, alphas);
+    assert_eq!(tuned.chrome, readable);
+}
+
+#[test]
+fn nothing_tuned_measures_nothing() {
+    let (roles, context, alphas) = follower(DesignContext::default());
+    assert!(measure(&roles, &context, &BTreeMap::new(), alphas, alphas).is_empty());
+}

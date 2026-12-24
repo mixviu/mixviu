@@ -79,6 +79,7 @@ pub mod surface;
 pub mod test_design;
 pub mod title_band;
 pub mod tooltip;
+pub mod tuned;
 #[cfg(test)]
 mod trial;
 mod tunable;
