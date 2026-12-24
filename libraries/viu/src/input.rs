@@ -62,9 +62,9 @@ impl egui::Plugin for AppKeyFocus {
     fn input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         let app_id = viewport_focus_id(raw.viewport_id, "app");
         let app = ctx.data(|d| d.get_temp::<bool>(app_id)).unwrap_or(false);
-        // Native window/menu input retains its existing ownership, including
-        // activation after Alt+Space. A parked header focus is not an open menu.
-        let menu = (app || raw.events.iter().any(activation_press))
+        // App focus must leave native menus their keys up front. Host focus
+        // checks what remains after menu navigation and widget activation.
+        let menu = app
             && (toolkit::titlebar::window_menu_open(ctx, raw.viewport_id)
                 || toolkit::menu::is_open(ctx)
                 || raw.events.iter().any(|e| {
@@ -144,20 +144,49 @@ fn activation_press(event: &egui::Event) -> bool {
     )
 }
 
-// egui synthesises a primary click for every focused click target, even a
-// canvas that only handles double clicks and drags. Require a reported widget
-// click as well. A primary pointer click makes its source ambiguous.
-// read_response recomputes clicks using focus *now*. A control can hand
-// focus on as it acts, so check both focus IDs against this pass alone.
+// egui also reports Clicked for numeric inputs whose value only changes
+// through dragging, editing or stepping. Only action roles use the click.
+fn activates_on_click(role: egui::Role) -> bool {
+    use egui::Role;
+    matches!(
+        role,
+        Role::Button
+            | Role::DefaultButton
+            | Role::CheckBox
+            | Role::RadioButton
+            | Role::Switch
+            | Role::Link
+            | Role::ComboBox
+            | Role::MenuItem
+            | Role::MenuItemCheckBox
+            | Role::MenuItemRadio
+            | Role::Tab
+            | Role::ListBoxOption
+            | Role::Row
+    )
+}
+
 fn keyboard_click(ctx: &egui::Context, before: Option<egui::Id>) -> bool {
     let reported = ctx.output(|o| {
-        o.events
-            .iter()
-            .any(|e| matches!(e, egui::output::OutputEvent::Clicked(_)))
+        o.events.iter().any(|e| {
+            matches!(e, egui::output::OutputEvent::Clicked(info)
+                if info.enabled && activates_on_click(info.role))
+        })
     });
     if !reported || ctx.input(|i| i.pointer.primary_clicked()) {
         return false;
     }
+    // Tab can grant focus during widget creation. If the action immediately
+    // hands it on, neither focus snapshot sees the control that reported it.
+    if ctx.input(|i| {
+        i.events.iter().any(|e| {
+            matches!(e, egui::Event::Key { key: egui::Key::Tab, .. }) && filtered_key(e)
+        })
+    }) {
+        return true;
+    }
+    // read_response recomputes clicks using focus *now*. A control can hand
+    // focus on as it acts, so check both focus IDs against this pass alone.
     let now = ctx.memory(|m| m.focused());
     ctx.viewport(|v| {
         [before, now].into_iter().flatten().any(|id| {
@@ -183,7 +212,6 @@ pub(crate) fn scene_events(
     if owner.app && owner.menu {
         events.retain(|event| !app_key(event));
     } else if !owner.app
-        && !owner.menu
         && keyboard
         && !typing
         && events.iter().any(activation_press)
