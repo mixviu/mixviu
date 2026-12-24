@@ -88,29 +88,6 @@ struct FocusPane {
 }
 
 impl Focus {
-    /// A search bar was drawn. If the user closed it, the document that last
-    /// had the keyboard, or else the first one, gets it back, unless another
-    /// control has it by the end of the frame. Escape in a field outside the
-    /// bar closes it too, and that field's keys are not for the document.
-    pub(crate) fn note_search(&mut self, bar: &egui::Response, closed: bool) {
-        let ctx = &bar.ctx;
-        let bar = (bar.layer_id, bar.rect);
-        self.bars.push(bar);
-        if !closed {
-            return;
-        }
-        // Close pressed by key, and Escape with a modifier, leave the
-        // keyboard in a bar that is about to go.
-        if let Some(held) = keyboard(ctx)
-            && inside(&held, &bar)
-        {
-            ctx.memory_mut(|m| m.surrender_focus(held.id));
-        }
-        // A dialog that closes next can hand the keyboard to the field of the
-        // bar, which has gone by then. egui drops that after a frame or two.
-        self.search_closed = if self.elsewhere { 0 } else { 4 };
-    }
-
     /// A dialog can outlive the document that opened it. Resolve a document
     /// opener to the pane now shown by that control.
     pub(crate) fn dialog_opener(
@@ -204,6 +181,29 @@ impl Focus {
         }
         self.previous = shown;
         focused
+    }
+
+    /// A search bar was drawn. If the user closed it, the document that last
+    /// had the keyboard, or else the first one, gets it back, unless another
+    /// control has it by the end of the frame. Escape in a field outside the
+    /// bar closes it too, and that field's keys are not for the document.
+    pub(crate) fn note_search(&mut self, bar: &egui::Response, closed: bool) {
+        let ctx = &bar.ctx;
+        let bar = (bar.layer_id, bar.rect);
+        self.bars.push(bar);
+        if !closed {
+            return;
+        }
+        // Close pressed by key, and Escape with a modifier, leave the
+        // keyboard in a bar that is about to go.
+        if let Some(held) = keyboard(ctx)
+            && inside(&held, &bar)
+        {
+            ctx.memory_mut(|m| m.surrender_focus(held.id));
+        }
+        // A dialog that closes next can hand the keyboard to the field of the
+        // bar, which has gone by then. egui drops that after a frame or two.
+        self.search_closed = if self.elsewhere { 0 } else { 4 };
     }
 }
 
