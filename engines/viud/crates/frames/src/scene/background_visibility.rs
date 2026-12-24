@@ -52,6 +52,11 @@ pub fn native_outputs_off(outputs: impl Iterator<Item = Output>) {
     });
 }
 
+fn output_geometry(output: &Output, size: Size<i32, Physical>) -> (Rect, Scale<f64>) {
+    let bounds = Rectangle::from_size(output.current_transform().invert().transform_size(size));
+    (bounds, Scale::from(output.current_scale().fractional_scale()))
+}
+
 pub(super) fn sample<R>(
     lp: &Loop,
     renderer: &mut R,
@@ -74,8 +79,7 @@ where
     {
         return plan.lower(renderer);
     }
-    let bounds = Rectangle::from_size(output.current_transform().invert().transform_size(size));
-    let scale = Scale::from(output.current_scale().fractional_scale());
+    let (bounds, scale) = output_geometry(output, size);
     let mut opaque = None;
     let mut covered = HashSet::new();
     let result = plan.lower_observing_backgrounds(
@@ -238,9 +242,71 @@ mod tests {
     use smithay::backend::renderer::element::{Id, Kind, solid::SolidColorRenderElement};
     use smithay::backend::renderer::gles::GlesRenderer;
     use smithay::backend::renderer::utils::CommitCounter;
+    use smithay::output::{Mode, PhysicalProperties, Scale as OutputScale, Subpixel};
+    use smithay::utils::Transform;
+    use world::canvas::draw::element::Element as Canvas;
+    use world::window::draw::element::{Element as Window, RawElement, Untransformed};
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
         Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    fn window_coverage(transform: Transform, factor: f64, mode: (i32, i32)) {
+        let output = Output::new(
+            "test".into(),
+            PhysicalProperties {
+                size: (600, 340).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Example".into(),
+                model: "Panel".into(),
+                serial_number: String::new(),
+            },
+        );
+        output.change_current_state(
+            Some(Mode {
+                size: mode.into(),
+                refresh: 60000,
+            }),
+            Some(transform),
+            Some(OutputScale::Fractional(factor)),
+            None,
+        );
+        let (bounds, scale) = output_geometry(&output, mode.into());
+        let wallpaper = rect(0, 0, 300, 150);
+        assert_eq!(bounds, wallpaper);
+        assert_eq!(scale, Scale::from(factor));
+        let visible = |offset| {
+            let content = RawElement::<GlesRenderer>::SolidBox(SolidColorRenderElement::new(
+                Id::new(),
+                rect(0, 0, 200, 100),
+                CommitCounter::default(),
+                [0.0, 0.0, 0.0, 1.0],
+                Kind::Unspecified,
+            ));
+            let window = Window::transformed(
+                Untransformed::Plain(content),
+                1.5,
+                (offset, 0).into(),
+                bounds,
+            )
+            .unwrap();
+            let higher = [SceneElement::Canvas(Canvas::Window(window))];
+            let opaque = opaque_pixels(&higher, scale, bounds);
+            let covered = fully_covered([wallpaper], &opaque);
+            LayerVisibility::new(output_reason(false, false, false, false, true, false, covered))
+        };
+        assert_eq!(visible(0), LayerVisibility::new(Reason::Covered));
+        assert_eq!(visible(-1), LayerVisibility::new(Reason::Exposed));
+    }
+
+    #[test]
+    fn rotated_window_coverage() {
+        window_coverage(Transform::_90, 1.0, (150, 300));
+    }
+
+    #[test]
+    fn fractional_window_coverage() {
+        window_coverage(Transform::Normal, 1.5, (300, 150));
     }
 
     fn cover(geometry: Rect, alpha: f32) -> SceneElement<GlesRenderer> {
