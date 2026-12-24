@@ -3113,6 +3113,11 @@ mod tests {
                 style.spacing.scroll = egui::style::ScrollStyle::solid();
             });
         };
+        // The header is a difference of two places, so it carries rounding.
+        let same = |a: Rect, b: Rect| {
+            assert!((a.min - b.min).length() < 0.01, "{a:?} {b:?}");
+            assert!((a.max - b.max).length() < 0.01, "{a:?} {b:?}");
+        };
         // The style changes while the menu is open.
         let ctx = Context::default();
         crate::install(&ctx, &crate::Theme::embedded());
@@ -3124,7 +3129,7 @@ mod tests {
         let tall = draw_help(&ctx, false, fit).unwrap();
         assert!(tall.width() > full.width(), "it scrolls: {tall:?} {full:?}");
         field_height(&ctx, 32.0);
-        assert_eq!(draw_help(&ctx, false, fit).unwrap(), full);
+        same(draw_help(&ctx, false, fit).unwrap(), full);
 
         // The window leaves the drill-in form, which keeps no drawn header.
         let ctx = Context::default();
@@ -3138,8 +3143,10 @@ mod tests {
         for _ in 0..2 {
             draw_help(&ctx, true, vec2(180.0, height));
         }
-        let first = draw_help(&ctx, true, vec2(800.0, height)).unwrap();
-        assert_eq!(first, full);
+        same(
+            draw_help(&ctx, true, vec2(800.0, height)).unwrap(),
+            full,
+        );
     }
 
     #[test]
