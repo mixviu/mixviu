@@ -20,16 +20,16 @@ const REPEAT: Duration = Duration::from_secs(60);
 /// again if it comes back: better than losing a panic at a new place.
 const PLACES: usize = 32;
 
-/// Where a panic happened. Held in memory only, never written or sent.
-/// The thread's name is part of it, so a caught panic on a worker does not hide
-/// the same one ending the main thread. Its identity is not: a job that starts
-/// a new thread each time would never repeat.
-#[derive(Clone, PartialEq)]
+/// Where a panic happened and how it got there. Kept to compare with the next
+/// one, never sent. The calls are part of it, so a caught panic does not hide one at the
+/// same line that came another way and ended the app. So is the name of the
+/// thread. Its identity is not: a job that starts a new thread each time would
+/// never repeat.
+#[derive(PartialEq)]
 struct Place {
-    file: String,
-    line: u32,
-    column: u32,
+    at: Option<String>,
     thread: Option<String>,
+    trace: String,
 }
 
 /// The places recorded lately, oldest first.
@@ -45,7 +45,7 @@ impl Recent {
             .any(|(p, at)| p == place && now.saturating_duration_since(*at) < REPEAT)
     }
     /// Counts from a record that is safely on disk. Until then every panic
-    /// there is due: two threads at once may both record it, but neither is
+    /// there is due: threads that fail at once may each record it, but none is
     /// lost to a save that fails or never finishes.
     fn saved(&mut self, place: Place, now: Instant) {
         self.0.retain(|(p, _)| *p != place);
@@ -123,31 +123,21 @@ pub fn install(app: &str) {
     INSTALL.call_once(move || {
         // Do not chain the default hook: it prints the unredacted panic payload.
         std::panic::set_hook(Box::new(move |info| {
-            let place = info.location().map(|l| Place {
-                file: l.file().to_owned(),
-                line: l.line(),
-                column: l.column(),
+            let place = Place {
+                at: info.location().map(ToString::to_string),
                 thread: std::thread::current().name().map(str::to_owned),
-            });
-            let now = Instant::now();
+                trace: std::backtrace::Backtrace::force_capture().to_string(),
+            };
             let recent = || RECENT.lock().unwrap_or_else(|e| e.into_inner());
-            if place.as_ref().is_some_and(|p| !recent().due(p, now)) {
+            if !recent().due(&place, Instant::now()) {
                 return;
             }
-            let saved = dir.as_ref().is_none_or(|dir| {
+            let saved = dir.as_ref().is_some_and(|dir| {
                 let hostname = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
-                save(
-                    dir,
-                    &record(
-                        &app,
-                        &hostname,
-                        std::backtrace::Backtrace::force_capture().to_string(),
-                    ),
-                )
-                .is_ok()
+                save(dir, &record(&app, &hostname, place.trace.clone())).is_ok()
             });
-            if saved && let Some(place) = place {
-                recent().saved(place, now);
+            if saved {
+                recent().saved(place, Instant::now());
             }
             let _ = writeln!(
                 std::io::stderr().lock(),
@@ -375,11 +365,10 @@ mod tests {
 
     #[test]
     fn a_repeating_panic_is_due_once_a_minute() {
-        let place = |line, thread: Option<&str>| Place {
-            file: "handler.rs".into(),
-            line,
-            column: 1,
+        let place = |line: u32, thread: Option<&str>| Place {
+            at: Some(format!("handler.rs:{line}:1")),
             thread: thread.map(Into::into),
+            trace: "called from a timer".into(),
         };
         let start = Instant::now();
         let at = |seconds| start + Duration::from_secs(seconds);
@@ -393,6 +382,9 @@ mod tests {
         // Another place, or another thread, has its own minute.
         assert!(recent.due(&place(2, None), at(1)));
         assert!(recent.due(&place(1, Some("main")), at(1)));
+        // So has the same line reached by other calls.
+        let trace = "called from a button".to_owned();
+        assert!(recent.due(&Place { trace, ..place(1, None) }, at(1)));
         recent.saved(place(2, None), at(1));
         assert!(!recent.due(&place(1, None), at(59)));
         // The next minute counts from the new record.
@@ -414,10 +406,19 @@ mod tests {
         const PAYLOAD: &str = "private panic payload marker";
         if let Ok(app) = std::env::var(APP) {
             install(&app);
-            // The same place three times leaves one record.
-            for _ in 0..3 {
-                assert!(std::panic::catch_unwind(|| panic!("{PAYLOAD}")).is_err());
+            #[inline(never)]
+            fn fail() {
+                panic!("{PAYLOAD}")
             }
+            // The same failure three times leaves one record. Another call to
+            // the function that fails leaves its own.
+            let again = || {
+                fail();
+            };
+            for _ in 0..3 {
+                assert!(std::panic::catch_unwind(again).is_err());
+            }
+            assert!(std::panic::catch_unwind(fail).is_err());
             return;
         }
         for app in ["example", "../invalid"] {
@@ -439,7 +440,7 @@ mod tests {
             let crashes = dir.path().join("apps/example/crashes");
             if app == "example" {
                 let pending = pending_in(app, &crashes);
-                assert_eq!(pending.len(), 1);
+                assert_eq!(pending.len(), 2);
                 let value: Value =
                     serde_json::from_slice(&std::fs::read(&pending[0].0).unwrap()).unwrap();
                 assert_eq!(value["message"], "<redacted>");
