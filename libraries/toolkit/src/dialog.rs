@@ -357,9 +357,7 @@ impl Dialog {
                 // the window. The first pass only finds the size to centre by, so
                 // it is bounded too. A point of slack allows for rounding.
                 let too_tall = |height: f32| height > body_max.y + 1.0;
-                let scrolls = compact
-                    || too_tall(place.body_height)
-                    || (!place.shown && resize.is_none());
+                let scrolls = compact || !place.shown || too_tall(place.body_height);
                 let mut body_height = 0.0;
                 let body = |ui: &mut Ui| {
                     let mut font = egui::TextStyle::Body.resolve(ui.style());
