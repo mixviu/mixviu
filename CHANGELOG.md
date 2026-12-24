@@ -9,6 +9,12 @@ in `git log` and in [merged pull requests](https://github.com/mixviu/mixviu/pull
 The Solstice Alpha, MixViu's first public release, is planned for 21 December 2026.
 See the [known limits](docs/known-limits.md) before installing.
 
+### Changed
+
+- A restart keeps the [last saved window places](engines/viud/README.md#saved-window-places)
+  of closed apps. Up to 64 app IDs and their places persist without a time limit
+  until replaced, forgotten or evicted oldest closed app first.
+
 ### Added
 
 - [`mix`](engines/mix) provides a login shell, REPL and scripting language with structured values and a built-in manual.

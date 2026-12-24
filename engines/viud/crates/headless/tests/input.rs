@@ -606,6 +606,83 @@ fn agent_chord_tiles_its_window_without_human_input_or_focus_changes() {
     probe.no_human_input();
 }
 
+fn place_window(process: &process::Process, app: &str) -> pattern::Pattern {
+    let socket = process.root.join("wayland-headless-test");
+    let stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
+    let mut client = pattern::Pattern::sized(stream, app, (180, 140), false);
+    client.wait_callback(0);
+    client
+}
+
+fn save_then_close_one(label: &str) -> (Bus, process::Process, pattern::Pattern, Value) {
+    let bus = Bus::start(label);
+    let process = process::spawn(1, None, label, Some(&bus.url));
+    bus.ready(SERVICE);
+    let mut a = place_window(&process, "places-a");
+    let b = place_window(&process, "places-b");
+    bus.call(SERVICE, "comp.windows.snapshot", json!({}));
+    let before = bus.call(SERVICE, "comp.windows.remembered", json!({}));
+    assert_eq!(before["apps"]["places-a"][0]["app_id"], "places-a");
+    assert_eq!(before["apps"]["places-b"][0]["keep_above"], false);
+    a.destroy_window();
+    let row = window(&bus, SERVICE, "places-b");
+    bus.call(SERVICE, "comp.window.keep_above", target(&row));
+    (bus, process, b, before)
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud and mixd"]
+fn keep_above_keeps_the_closed_apps_places() {
+    let (bus, _process, _b, before) = save_then_close_one("places-keep");
+    let after = bus.call(SERVICE, "comp.windows.remembered", json!({}));
+    assert_eq!(after["apps"]["places-a"], before["apps"]["places-a"]);
+    assert_eq!(after["apps"]["places-b"][0]["keep_above"], true);
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud and mixd"]
+fn snapshot_does_not_restore_forgotten_places() {
+    let (bus, _process, mut b, _) = save_then_close_one("places-forget");
+    let remembered = || bus.call(SERVICE, "comp.windows.remembered", json!({}));
+    assert!(remembered()["apps"].get("places-a").is_some());
+    bus.call(SERVICE, "comp.windows.forget", json!({"app_id":"places-a"}));
+    bus.call(SERVICE, "comp.windows.snapshot", json!({}));
+    let after = remembered();
+    assert!(after["apps"].get("places-a").is_none(), "{after}");
+    assert_eq!(after["apps"]["places-b"][0]["keep_above"], true);
+    b.destroy_window();
+    bus.call(SERVICE, "comp.windows.forget", json!({}));
+    assert_eq!(remembered()["apps"], json!({}));
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud and mixd"]
+fn snapshot_reports_kept_apps_even_when_no_windows_remain() {
+    let label = "places-count";
+    let bus = Bus::start(label);
+    let prefs = json!({
+        "remembered_windows": {"old": [{"workspace": 2, "title": "private"}, {"workspace": 3}]}
+    });
+    let process = process::spawn_preferences(label, &bus.url, prefs);
+    bus.ready(SERVICE);
+    let mut client = place_window(&process, "places-open");
+    let snapshot = || bus.call(SERVICE, "comp.windows.snapshot", json!({}));
+    let written = snapshot();
+    assert_eq!(written["persisted"], true, "{written}");
+    assert_eq!(written["kept"], 1, "{written}");
+    // Check the write itself, before a subsequent read can strip the title.
+    let bytes = fs::read(process.root.join("preferences.json")).unwrap();
+    let saved: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        saved["remembered_windows"]["old"],
+        json!([{"workspace": 2}, {"workspace": 3}])
+    );
+    client.destroy_window();
+    let skipped = snapshot();
+    assert_eq!(skipped["persisted"], false, "{skipped}");
+    assert_eq!(skipped["kept"], 2, "{skipped}");
+}
+
 #[test]
 #[ignore = "needs a GPU render node and built viud, mixd and testkit-input-probe"]
 fn stop_binding_releases_agent_holds_and_preserves_human_pointer() {
