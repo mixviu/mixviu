@@ -1061,7 +1061,10 @@ mod tests {
                     let release = key_event(key, false, modifiers);
                     assert!(menu_frame(&ctx, vec![press, release], !app).is_empty());
                 }
-                assert!(!toolkit::titlebar::window_menu_open(&ctx, ctx.viewport_id()));
+                assert!(!toolkit::titlebar::window_menu_open(
+                    &ctx,
+                    ctx.viewport_id()
+                ));
             }
         }
     }
