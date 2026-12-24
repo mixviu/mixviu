@@ -4318,12 +4318,15 @@ mod tests {
                 ..Default::default()
             };
             let output = app.ctx.run_ui(input, |ui| app.host.frame(ui));
-            let line = output.shapes.iter().find_map(|clipped| match &clipped.shape {
-                egui::Shape::Text(text) if text.galley.text().starts_with("broken") => {
-                    Some((text.visual_bounding_rect(), text.galley.rows.len()))
-                }
-                _ => None,
-            });
+            let line = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text().starts_with("broken") => {
+                        Some((text.visual_bounding_rect(), text.galley.rows.len()))
+                    }
+                    _ => None,
+                });
             output.drop_without_applying_deltas();
             line
         };
@@ -4341,11 +4344,13 @@ mod tests {
             draw(&mut app);
             let (line, shown) = draw(&mut app).expect("the error is painted");
             assert_eq!(shown, rows);
-            // Flush: no overlap, and no gap but the 6 px margin.
+            // The foot of the page moves up by a strip that holds the line,
+            // with no gap but the 6 px margin.
             let page = app.host.view.geometry["root"];
             assert_eq!(page.top(), before["root"].top());
-            assert!(page.bottom() <= line.top(), "{page:?} {line:?}");
-            assert!(line.top() - page.bottom() < 12.0, "{page:?} {line:?}");
+            let strip = 640.0 - (before["root"].bottom() - page.bottom());
+            assert!(strip <= line.top(), "{page:?} {line:?}");
+            assert!(line.top() - strip < 12.0, "{page:?} {line:?}");
             assert!(line.bottom() <= 640.0 && line.right() <= 980.0, "{line:?}");
             let row = "left-tree.row.0";
             assert_eq!(app.host.view.geometry[row], before[row]);
