@@ -59,7 +59,12 @@ fn only_last_output_pauses_decode_and_clock_until_visibility_edge() {
                 .streams
                 .push(Arc::downgrade(&stream));
         });
-        stream.state.lock().unwrap().outputs.push((output.clone(), true));
+        stream
+            .state
+            .lock()
+            .unwrap()
+            .outputs
+            .push((output.clone(), true));
         visibility(output, true);
     }
     visibility(&ctx, false);
@@ -89,7 +94,10 @@ fn empty_or_truncated_webm_returns_to_poster() {
         let player = Player::new(file.path().to_str().unwrap(), &ctx);
         let stream = &player.source.stream;
         let s = stream.state.lock().unwrap();
-        let (s, _) = stream.event.wait_timeout_while(s, Duration::from_secs(2), |s| s.error.is_none()).unwrap();
+        let (s, _) = stream
+            .event
+            .wait_timeout_while(s, Duration::from_secs(2), |s| s.error.is_none())
+            .unwrap();
         assert!(s.error.as_ref().unwrap().contains("Showing poster"));
         assert!(s.current.is_none());
     }
