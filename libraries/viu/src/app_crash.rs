@@ -37,26 +37,22 @@ struct Place {
 struct Recent(Vec<(Place, Instant)>);
 
 impl Recent {
-    /// True if this panic is to be recorded, and then counts as recorded.
-    fn claim(&mut self, place: &Place, now: Instant) -> bool {
-        if self
+    /// True unless this panic was recorded within the last minute.
+    fn due(&self, place: &Place, now: Instant) -> bool {
+        !self
             .0
             .iter()
             .any(|(p, at)| p == place && now.saturating_duration_since(*at) < REPEAT)
-        {
-            return false;
-        }
-        self.0.retain(|(p, _)| p != place);
+    }
+    /// Counts from a record that is safely on disk. Until then every panic
+    /// there is due: two threads at once may both record it, but neither is
+    /// lost to a save that fails or never finishes.
+    fn saved(&mut self, place: Place, now: Instant) {
+        self.0.retain(|(p, _)| *p != place);
         if self.0.len() == PLACES {
             self.0.remove(0);
         }
-        self.0.push((place.clone(), now));
-        true
-    }
-    /// The record claimed at `at` was not saved, so the next panic there tries
-    /// again. A later claim for the same place stays.
-    fn release(&mut self, place: &Place, at: Instant) {
-        self.0.retain(|(p, t)| p != place || *t != at);
+        self.0.push((place, now));
     }
 }
 
@@ -135,7 +131,7 @@ pub fn install(app: &str) {
             });
             let now = Instant::now();
             let recent = || RECENT.lock().unwrap_or_else(|e| e.into_inner());
-            if place.as_ref().is_some_and(|p| !recent().claim(p, now)) {
+            if place.as_ref().is_some_and(|p| !recent().due(p, now)) {
                 return;
             }
             let saved = dir.as_ref().is_none_or(|dir| {
@@ -150,8 +146,8 @@ pub fn install(app: &str) {
                 )
                 .is_ok()
             });
-            if !saved && let Some(place) = &place {
-                recent().release(place, now);
+            if saved && let Some(place) = place {
+                recent().saved(place, now);
             }
             let _ = writeln!(
                 std::io::stderr().lock(),
@@ -388,26 +384,28 @@ mod tests {
         let start = Instant::now();
         let at = |seconds| start + Duration::from_secs(seconds);
         let mut recent = Recent::default();
-        assert!(recent.claim(&place(1, None), start));
-        assert!(!recent.claim(&place(1, None), start));
-        assert!(!recent.claim(&place(1, None), at(59)));
+        // Due until a record is saved, however often it is asked.
+        assert!(recent.due(&place(1, None), start));
+        assert!(recent.due(&place(1, None), start));
+        recent.saved(place(1, None), start);
+        assert!(!recent.due(&place(1, None), start));
+        assert!(!recent.due(&place(1, None), at(59)));
         // Another place, or another thread, has its own minute.
-        assert!(recent.claim(&place(2, None), at(1)));
-        assert!(recent.claim(&place(1, Some("main")), at(1)));
-        assert!(!recent.claim(&place(1, None), at(59)));
+        assert!(recent.due(&place(2, None), at(1)));
+        assert!(recent.due(&place(1, Some("main")), at(1)));
+        recent.saved(place(2, None), at(1));
+        assert!(!recent.due(&place(1, None), at(59)));
         // The next minute counts from the new record.
-        assert!(recent.claim(&place(1, None), at(61)));
-        assert!(!recent.claim(&place(1, None), at(120)));
-        // A failed save gives up its own claim only.
-        recent.release(&place(1, None), start);
-        assert!(!recent.claim(&place(1, None), at(120)));
-        recent.release(&place(1, None), at(61));
-        assert!(recent.claim(&place(1, None), at(120)));
+        assert!(recent.due(&place(1, None), at(60)));
+        recent.saved(place(1, None), at(61));
+        assert!(!recent.due(&place(1, None), at(120)));
+        assert!(recent.due(&place(1, None), at(121)));
         for line in 10..110 {
-            assert!(recent.claim(&place(line, None), at(121)));
+            recent.saved(place(line, None), at(121));
         }
         assert_eq!(recent.0.len(), PLACES);
-        assert!(!recent.claim(&place(109, None), at(122)));
+        assert!(!recent.due(&place(109, None), at(122)));
+        assert!(recent.due(&place(10, None), at(122)));
     }
 
     #[test]
