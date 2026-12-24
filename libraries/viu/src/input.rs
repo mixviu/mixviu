@@ -124,20 +124,26 @@ fn activation_press(event: &egui::Event) -> bool {
 // egui synthesises a primary click for every focused click target, even a
 // canvas that only handles double clicks and drags. Require a reported widget
 // click as well. Capture runs before widgets, so it sees no such output.
-// A control may hand its focus on as it acts, so `before`, the focus at the
-// end of the last pass, counts as much as the focus now. A control that has
-// gone keeps its last response, so it must have been drawn in this pass.
+// read_response recomputes clicks using focus *now*. A control can hand
+// focus on as it acts, so check both focus IDs against this pass alone.
 fn keyboard_click(ctx: &egui::Context, before: Option<egui::Id>) -> bool {
-    ctx.output(|o| {
+    let reported = ctx.output(|o| {
         o.events
             .iter()
             .any(|e| matches!(e, egui::output::OutputEvent::Clicked(_)))
-    }) && [before, ctx.memory(|m| m.focused())]
-        .into_iter()
-        .flatten()
-        .filter(|id| ctx.viewport(|v| v.this_pass.widgets.contains(*id)))
-        .filter_map(|id| ctx.read_response(id))
-        .any(|r| r.clicked() && !r.clicked_by(egui::PointerButton::Primary))
+    });
+    if !reported || ctx.input(|i| i.pointer.primary_clicked()) {
+        return false;
+    }
+    let now = ctx.memory(|m| m.focused());
+    ctx.viewport(|v| {
+        [before, now].into_iter().flatten().any(|id| {
+            v.this_pass
+                .widgets
+                .get(id)
+                .is_some_and(|w| w.enabled && w.sense.senses_click())
+        })
+    })
 }
 
 /// Use the same batch ownership as the raw hook, including capture-mode
@@ -617,11 +623,15 @@ mod tests {
                         let clicked = egui::output::OutputEvent::Clicked(other);
                         ui.ctx().output_mut(|o| o.events.push(clicked));
                     }
-                    // Like the picture canvas: a click target that reports no click.
+                    // Hand focus to a passive target or a clickable canvas.
                     let canvas = ui.interact(
                         egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(50.0, 50.0)),
                         egui::Id::unique("canvas"),
-                        egui::Sense::click(),
+                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            egui::Sense::focusable_noninteractive()
+                        } else {
+                            egui::Sense::click()
+                        },
                     );
                     if let Some(opener) = opener {
                         if focus {
