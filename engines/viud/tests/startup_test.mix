@@ -32,7 +32,21 @@ try
   if not deep_eq($calls[1].body,{id:"org.example.Term.desktop",place:{workspace:1,placement:"maximized"}}) or not deep_eq($calls[2].body,{id:"firefox.desktop",place:{workspace:4,placement:"maximized"}}) then raise("STARTUP_TEST","order, placement, running skip or duplicate skip") end
   $r=run_argv($argv,{env:$client,timeout:1})
   if not $r.ok or len(filter(split(read_file($tmp.."/calls"),"\n"),fn($s)=$s!=""))!=3 then raise("STARTUP_TEST","second run made Bus calls") end
-  print("PASS startup one-shot: failed read leaves the batch, ordered placement, running skip, one snapshot, exits, no replay")
+  -- A quick session restart: settingsd has gone, but the retained world.noded,
+  -- refreshed at most once a second, still lists it. The batch must wait for
+  -- the new settingsd, not give up on the old one.
+  $settings=[$mix,"--serve",$root.."/engines/viud/tests/fixtures/startup_ports.mix","--name","settingsd"]
+  $again=$tmp.."/again"
+  mkdir($again)
+  write_file($tmp.."/calls","")
+  if not kill($pids[2],15) then raise("STARTUP_TEST","cannot stop settingsd") end
+  for $i=1 to 200 if not port_exists("settingsd") then break end;sleep(0.005) end
+  if port_exists("settingsd") then raise("STARTUP_TEST","settingsd did not stop") end
+  $pids[2]=spawn([$mix,"-c","sleep(0.8); exec_argv(json_parse(env('STARTUP_TEST_NEXT')))"],{env:merge($client,{STARTUP_TEST_NEXT:json_encode($settings)}),stdout:{file:$tmp.."/settingsd-2.log"},stderr:"stdout"})
+  $r=run_argv($argv,{env:merge($client,{XDG_RUNTIME_DIR:$again}),timeout:8})
+  $calls=filter(split(read_file($tmp.."/calls"),"\n"),fn($s)=$s!="")
+  if not $r.ok or len($calls)!=3 or not is_file($again.."/apps-startup.done") then raise("STARTUP_TEST","a restart must wait for the new settingsd: "..json_encode($r)) end
+  print("PASS startup one-shot: failed read leaves the batch, ordered placement, running skip, one snapshot, exits, no replay, waits out a stale service list")
 finally
   for $pid in $pids try kill($pid,15) catch $gone end end
   $pb.stop($bus)
