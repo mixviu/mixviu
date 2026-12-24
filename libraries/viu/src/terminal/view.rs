@@ -2247,6 +2247,7 @@ impl Views {
             })
         });
         terminal.set_prompt_colour([prompt[0], prompt[1], prompt[2]]);
+let clock = std::time::Instant::now();
         let mut snapshot = super::view_search::snapshot(
             &mut surface.search,
             widget,
@@ -2260,6 +2261,7 @@ impl Views {
             .lock()
             .expect("metrics")
             .gpu_frame(surface.pane.take_prepare());
+eprintln!("ROWS model {}",clock.elapsed().as_nanos());
         let (shown, next) = surface.blink.frame(
             Instant::now(),
             response.has_focus() && ui.input(|i| i.focused),
