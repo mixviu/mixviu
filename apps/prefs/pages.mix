@@ -47,7 +47,7 @@ fn key_refusal($s,$message,$error)
     $hint=$busy_hint
   elif $unread and ($s.uncertain or len(keys($s.queue_changes ?? {}))>0) then
     -- a refresh also sends what is waiting, so name that first
-    $hint={command:"prefs.info",body:{},reason:"The settings service has not answered. The `store.waiting` field of this reply lists the changes that prefs.refresh will send once it does"}
+    $hint={command:"prefs.info",body:{},reason:"The settings service has not answered. The `store.waiting` field of the prefs.info reply lists the changes that prefs.refresh will send once it does"}
   elif $unread then
     $hint={command:"prefs.refresh",body:{},reason:"Read the settings again, then retry"}
   elif contains(["ARGUMENT","KEY"],$error.code) then
