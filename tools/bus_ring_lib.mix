@@ -181,6 +181,19 @@ fn pair($call, $source, $target, $mode, $options={})
       sleep(0.2)
     end
     demand($frames,"T11 one mesh request and reply per query")
+    -- The target logs inbound frames after it replies. Wait until it has logged
+    -- the whole batch, so a T11 re-measure cannot take fresh cursors while this
+    -- attempt's frames are still landing there (T10 would count them twice).
+    $landed = false
+    for $attempt = 1 to 25
+      $rows = $call($target,"","history",{direction:"mesh_in",origin:$source.name,after:$cursor},{}).body
+      if decisions($rows).free >= len($sample) then
+        $landed = true
+        break
+      end
+      sleep(0.2)
+    end
+    demand($landed,"T11 target logged every query")
   end
   $query = $batch.samples[0]
   $sample = sort($sample)
