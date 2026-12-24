@@ -200,11 +200,13 @@ impl Focus {
         if let Some(held) = &held {
             ctx.memory_mut(|m| m.surrender_focus(held.id));
         }
-        // `elsewhere` is from the last frame. A press on Close can take the
-        // keyboard out of a field and into the bar in this one.
+        // `elsewhere` is from the last frame. A click takes the keyboard out
+        // of every field it is not on, but a field drawn after the bar loses
+        // it only when it is drawn. The end of the frame has the answer.
+        let clicked = ctx.input(|i| i.pointer.any_click());
         // A dialog that closes next can hand the keyboard to the field of the
         // bar, which has gone by then. egui drops that after a frame or two.
-        self.search_closed = if self.elsewhere && held.is_none() {
+        self.search_closed = if self.elsewhere && held.is_none() && !clicked {
             0
         } else {
             4
