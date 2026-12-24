@@ -2177,13 +2177,23 @@ fn render_picked(
             } else {
                 level_bottom - origin.y
             };
-            let gutter = if layout.size.y + margin.sum().y > room {
+            // The search menu's field and its separator band sit above the rows.
+            let header = searching(&st).filter(|_| level == search_level);
+            // The field, the separator and their item spacing come to about
+            // one row and a separator band; the no-matches line is a row.
+            let header_height = header.map_or(0.0, |_| {
+                let empty = entries.is_empty() && !st.query.trim().is_empty();
+                metrics.menu_row_height * if empty { 2.0 } else { 1.0 }
+                    + metrics.menu_separator_height
+                    + 6.0
+            });
+            let gutter = if layout.size.y + header_height + margin.sum().y > room {
                 ui.spacing().scroll.allocated_width()
             } else {
                 0.0
             };
             let max_width = max_width.map(|width| width.min(layout.size.x + gutter));
-            let mut outer = layout.size + margin.sum() + vec2(gutter, 0.0);
+            let mut outer = layout.size + margin.sum() + vec2(gutter, header_height);
             if let Some(width) = compact_width {
                 outer.x = outer.x.min(width);
             }
@@ -2211,16 +2221,6 @@ fn render_picked(
                     .max(screen.left());
             }
             let rect = Rect::from_min_size(origin, outer);
-            // The search menu's field and its separator band sit above the rows.
-            let header = searching(&st).filter(|_| level == search_level);
-            // The field, the separator and their item spacing come to about
-            // one row and a separator band; the no-matches line is a row.
-            let header_height = header.map_or(0.0, |_| {
-                let empty = entries.is_empty() && !st.query.trim().is_empty();
-                metrics.menu_row_height * if empty { 2.0 } else { 1.0 }
-                    + metrics.menu_separator_height
-                    + 6.0
-            });
             let max_height = (level_bottom - origin.y)
                 .max(metrics.menu_row_height + margin.sum().y)
                 - margin.sum().y

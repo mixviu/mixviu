@@ -841,22 +841,21 @@ fn help_opens_with_a_focused_empty_search_that_lists_ranked_matches() {
     );
 }
 
-#[test]
-fn every_row_of_help_shows_below_its_search_field() {
+/// A window whose one menu, Help, has a search field above these rows.
+fn help_only(
+    style: design::MenuStyle,
+    height: f32,
+    entries: fn() -> Vec<Entry>,
+) -> Harness<'static, Vec<String>> {
+    let theme =
+        fixture::theme(Scheme::Ocean, Mode::Light).with_menus(style, design::MenuSide::Left);
     let mut h = test_harness::configure(Harness::builder())
-        .with_size(egui::vec2(800.0, 600.0))
+        .with_size(egui::vec2(800.0, height))
         .build_ui_state(
-            |ui, ran: &mut Vec<String>| {
-                let row = |id: &'static str| Entry::Row(Row::command(id, id, None, true));
+            move |ui, ran: &mut Vec<String>| {
                 let menus = [Menu {
                     title: "Help".into(),
-                    entries: vec![
-                        row("Macros"),
-                        Entry::Separator,
-                        row("Shortcuts"),
-                        Entry::Separator,
-                        row("About"),
-                    ],
+                    entries: entries(),
                 }];
                 ui.horizontal(|ui| {
                     let fired = menu::bar_with(ui, &menus, Some(&menu::Search::new(0)));
@@ -865,26 +864,84 @@ fn every_row_of_help_shows_below_its_search_field() {
             },
             Vec::new(),
         );
-    toolkit::install(&h.ctx, &toolkit::Theme::embedded());
+    toolkit::install(&h.ctx, &theme);
     h.run();
-    for id in ["Macros", "Shortcuts", "About"] {
-        h.get_by_label("Help").click();
-        h.run();
-        assert!(h.get_by_role(Role::TextInput).is_focused(), "{id}");
-        // A row scrolled out of view would leave this press to the window.
-        let at = h.get_by_label(id).rect().center();
-        for pressed in [true, false] {
-            h.event(Event::PointerMoved(at));
-            h.event(Event::PointerButton {
-                pos: at,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            });
+    h
+}
+
+fn help_row(id: &'static str) -> Entry {
+    Entry::Row(Row::command(id, id, None, true))
+}
+
+/// Where the menu holding the search field ends.
+fn help_bottom(h: &Harness<'_, Vec<String>>) -> f32 {
+    let mut at = h.get_by_role(Role::TextInput).rect().center();
+    let menu = h.ctx.layer_id_at(at).expect("the field is in a menu");
+    while h.ctx.layer_id_at(at) == Some(menu) {
+        at.y += 1.0;
+    }
+    at.y
+}
+
+#[test]
+fn every_row_of_help_shows_below_its_search_field() {
+    let entries = || {
+        vec![
+            help_row("Macros"),
+            Entry::Separator,
+            help_row("Shortcuts"),
+            Entry::Separator,
+            help_row("About"),
+        ]
+    };
+    for style in [design::MenuStyle::Button, design::MenuStyle::Titlebar] {
+        let mut h = help_only(style, 600.0, entries);
+        for id in ["Macros", "Shortcuts", "About"] {
+            menu::open_path(&h.ctx, &["Help".into()]).unwrap();
             h.run();
+            assert!(h.get_by_role(Role::TextInput).is_focused(), "{id}");
+            let row = h.get_by_label(id).rect();
+            assert!(row.bottom() <= help_bottom(&h), "{id}");
+            // A row scrolled out of view would leave this press to the window.
+            let at = row.center();
+            for pressed in [true, false] {
+                h.event(Event::PointerMoved(at));
+                h.event(Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+                h.run();
+            }
+            assert!(!menu::is_open(&h.ctx), "{id}");
+            assert_eq!(h.state().last().map(String::as_str), Some(id));
         }
-        assert!(!menu::is_open(&h.ctx), "{id}");
-        assert_eq!(h.state().last().map(String::as_str), Some(id));
+        // The menu follows its rows: fewer matches make it shorter.
+        menu::open_path(&h.ctx, &["Help".into()]).unwrap();
+        h.run();
+        let all = help_bottom(&h);
+        h.event(Event::Text("Abo".into()));
+        h.run();
+        assert!(help_bottom(&h) < all - 20.0);
+    }
+}
+
+#[test]
+fn a_long_help_menu_stays_inside_a_short_window() {
+    let entries = || {
+        [
+            "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten",
+        ]
+        .map(help_row)
+        .into()
+    };
+    for style in [design::MenuStyle::Button, design::MenuStyle::Titlebar] {
+        let mut h = help_only(style, 200.0, entries);
+        menu::open_path(&h.ctx, &["Help".into()]).unwrap();
+        h.run();
+        let bottom = help_bottom(&h);
+        assert!(bottom > 150.0 && bottom < 200.0, "{style:?}: {bottom}");
     }
 }
 
