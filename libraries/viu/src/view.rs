@@ -959,7 +959,9 @@ impl SceneView {
             .iter()
             .any(|p| node.ports.contains_key(*p))
         {
+            let time = std::time::Instant::now();
             self.node_contents(ui, id, nodes, route, depth, events);
+            eprintln!("ROWS node-{id} {}",time.elapsed().as_nanos());
             return;
         }
         if node.ports.get("hidden") == Some(&Value::Bool(true)) {
