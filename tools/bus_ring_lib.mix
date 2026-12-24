@@ -43,10 +43,42 @@ fn second_account($node, $read_uid)
   return nil
 end
 
--- Returns false, sending nothing, when the target trusts the second account
--- (one of $entries, the target's entries for the source node); T8 then runs at
--- another target.
-fn require_second_refusal($call, $source, $second, $destination, $entries=[])
+-- Whether a target's noded.remote.trusted entry (already for the caller's node)
+-- admits an unmarked caller of $account on a link of $transport, on the gate's
+-- terms (remote_gate.rs evaluate): exact account and transport, agent marker.
+-- The probe verbs are neither sensitive nor barred, and probe advertises v2.
+fn entry_admits($entry, $account, $transport)
+  $admits = $entry.account == $account and $transport != nil and $entry.transport == $transport and $entry.agent != "require"
+  return $admits
+end
+
+-- The ring's own probe queries from $source in history rows.
+fn own_queries($rows, $source)
+  $who = $source.account .. "@" .. $source.name
+  $own = []
+  for $r in $rows ?? []
+    $c = $r.caller
+    if type($c) == "map" and $c.kind == "query" and $c.decision == "free" and $c.account == $who then push($own, $r) end
+  end
+  return $own
+end
+
+-- T10's caller decisions: target-side counts and the origin's, which lacks the
+-- one-way event's verdict. $without is "refused" or "trusted".
+fn t10_expected($samples, $without, $check_expiry, $second_done)
+  $received = {free:$samples+2, allowed:1, refused:0, trusted:0}
+  $received[$without] = 4
+  if $check_expiry then $received[$without] = $received[$without] + 1 end
+  if $second_done then $received.refused = $received.refused + 1 end
+  $sent = $received
+  $sent[$without] = $sent[$without] - 1
+  return {received:$received, sent:$sent}
+end
+
+-- Returns false, sending nothing, when the target trusts the second account on
+-- this link ($entries: the target's entries for the source node); T8 then runs
+-- at another target.
+fn require_second_refusal($call, $source, $second, $destination, $entries=[], $transport=nil)
   $options = {as_nobody:$second.as_nobody}
   try
     $main = $call($source, "", "id -un", {}, {})
@@ -55,7 +87,8 @@ fn require_second_refusal($call, $source, $second, $destination, $entries=[])
     demand($who.rc == 0 and type($who.body) == "string" and $who.body != "" and $who.body != $main.body,
       "id -un did not identify a different account")
     if $second.as_nobody then demand($who.body == "nobody", "id -un did not identify nobody") end
-    if any($entries, fn($e) = $e.account == trim($who.body)) then return false end
+    $second_account = trim($who.body)
+    if any($entries, fn($e) = entry_admits($e, $second_account, $transport)) then return false end
     $reply = $call($second.node, $destination, "probe.poke", {}, $options)
     demand(refusal($reply), "probe.poke expected a broker refusal, got " .. json_encode($reply))
   catch $error
@@ -126,12 +159,13 @@ fn require_would_refuse($call, $source, $target, $cursor, $command, $decisions=[
     end
     if $attempt < 10 then sleep(0.2) end
   end
+  $wanted = join($decisions, " or ")
   if not $read_ok then
-    raise("RING", "Cannot read would-refuse history on " .. $target.name .. " for " ..
+    raise("RING", "Cannot read " .. $wanted .. " history on " .. $target.name .. " for " ..
       $source.name .. " -> " .. $target.name .. " (" .. $command .. "): " .. $last_error)
   end
   $detail = if $last_error == nil then "" else "; last read error: " .. $last_error end
-  raise("RING", "Missing would-refuse history on " .. $target.name .. " for " ..
+  raise("RING", "Missing " .. $wanted .. " history on " .. $target.name .. " for " ..
     $source.name .. " -> " .. $target.name .. " (" .. $command .. ")" .. $detail)
 end
 
@@ -200,10 +234,12 @@ fn pair($call, $source, $target, $mode, $options={})
     -- The target logs inbound frames after it replies. Wait until it has logged
     -- the whole batch, so a T11 re-measure cannot take fresh cursors while this
     -- attempt's frames are still landing there (T10 would count them twice).
+    -- Count only the ring's own queries (caller account and kind), so other
+    -- traffic from the node cannot end the wait early.
     $landed = false
     for $attempt = 1 to 25
       $rows = $call($target,"","history",{direction:"mesh_in",origin:$source.name,after:$cursor},{}).body
-      if decisions($rows).free >= len($sample) then
+      if len(own_queries($rows, $source)) >= len($sample) then
         $landed = true
         break
       end
@@ -216,8 +252,10 @@ fn pair($call, $source, $target, $mode, $options={})
   -- with no allow when the target holds an entry for its node, account and link
   -- transport. The ring calls unmarked, so an entry that requires agents never matches.
   $transport = if type($query.body) == "map" and type($query.body.link) == "map" then $query.body.link.transport else nil end
-  $trusted = any($options.trusted ?? [], fn($e) = $e.account == $source.account and
-    ($transport == nil or $e.transport == $transport) and $e.agent != "require")
+  $trusted = any($options.trusted ?? [], fn($e) = entry_admits($e, $source.account, $transport))
+  -- Observe queries are anonymous, so the link transport is unknown there; an
+  -- entry for the account may or may not admit, and either decision is accepted.
+  $maybe_trusted = $transport == nil and any($options.trusted ?? [], fn($e) = $e.account == $source.account and $e.agent != "require")
   $second_done = false
   $sample = sort($sample)
   $p50 = $sample[ceil(len($sample)*0.5)-1]
@@ -230,7 +268,8 @@ fn pair($call, $source, $target, $mode, $options={})
   if $mode == "observe" then
     demand($intent.rc == 0 and $intent.body.caller == nil, "observe intent delivered anonymously")
     demand($intent.body.pokes == $initial.pokes + 1, "observe intent incremented the counter")
-    require_would_refuse($call, $source, $target, $cursor, "probe.poke", if $trusted then ["trusted"] else ["would-refuse"] end)
+    require_would_refuse($call, $source, $target, $cursor, "probe.poke",
+      if $trusted then ["trusted"] elif $maybe_trusted then ["trusted","would-refuse"] else ["would-refuse"] end)
     $forged = $call($source, $destination, "probe.whoami", {}, {broker_account:$claimed})
     demand($forged.rc == 0 and $forged.body == nil, "T9 observe caller stays anonymous")
     return {outcome:"observed", p50_ms:$p50, p99_ms:$p99, checks:["observe","T9"]}
@@ -242,7 +281,10 @@ fn pair($call, $source, $target, $mode, $options={})
     -- Admitted by the entry: delivered with the caller's identity and no allow id.
     demand($intent.rc == 0 and allowed_caller($intent.body.caller, $source, "intent", nil, $options.epoch) and
       $intent.body.pokes == $initial.pokes + 1, "T3 trusted intent without allow")
-    demand(not refusal($absent), "T3 trusted unknown command reaches the service")
+    -- Delivered: the probe's own dispatcher answers an unknown verb (rc 10,
+    -- UNKNOWN_COMMAND); a queue or transport failure is not a delivery.
+    demand($absent.rc == 10 and type($absent.body) == "map" and $absent.body.error_code == "UNKNOWN_COMMAND" and
+      $absent.body.command == "probe.unknown", "T3 trusted unknown command reaches the service, got " .. json_encode($absent))
     $pokes = $pokes + 1
     $now = counter($call, $target)
     demand($now.pokes == $pokes and $now.notices == $initial.notices, "T3 trusted counters")
@@ -268,7 +310,7 @@ fn pair($call, $source, $target, $mode, $options={})
       push($checks, "T5")
     end
     if $options.second_account != nil then
-      $second_done = require_second_refusal($call, $source, $options.second_account, $destination, $options.trusted ?? [])
+      $second_done = require_second_refusal($call, $source, $options.second_account, $destination, $options.trusted ?? [], $transport)
       if $second_done then push($checks, "T8") end
     end
   finally
@@ -295,7 +337,14 @@ fn pair($call, $source, $target, $mode, $options={})
   -- The sender awaits a query on the same connection after emitting.
   $end = counter($call, $target)
   if $trusted then
-    -- Trusted entries cover directed events too.
+    -- Trusted entries cover directed events too. The origin sends the event and
+    -- the count query on separate tasks, so the query may arrive first: wait
+    -- briefly for exactly one more notice.
+    for $attempt = 1 to 10
+      if $end.notices != $initial.notices then break end
+      sleep(0.2)
+      $end = counter($call, $target)
+    end
     demand($end.notices == $initial.notices + 1 and $end.pokes == $pokes, "T13 trusted directed event delivered")
   else
     demand($end.notices == $initial.notices and $end.pokes == $pokes, "T13 unallowed directed event must be refused")
@@ -304,18 +353,15 @@ fn pair($call, $source, $target, $mode, $options={})
     -- T3 (intent and unknown command), T6 and T13 have no allow: refused, or
     -- admitted by the trusted entry. T7 joins them; T8's second account has no entry.
     $without = if $trusted then "trusted" else "refused" end
-    $expected = {free:len($sample)+2, allowed:1, refused:0, trusted:0}
-    $expected[$without] = 4
-    if $options.check_expiry then $expected[$without] = $expected[$without] + 1 end
-    if $second_done then $expected.refused = $expected.refused + 1 end
+    $want = t10_expected(len($sample), $without, $options.check_expiry == true, $second_done)
+    $expected = $want.received
     $matched = false
     $actual = {}
     for $attempt = 1 to 10
       $receive = $call($target, "", "history", {direction:"mesh_in",origin:$source.name,after:$cursor}, {}).body
       $send = $call($source, "", "history", {direction:"mesh_out",peer:$target.name,after:$outbound_cursor}, {}).body
       -- One-way dispatch has no correlated reply verdict at the sender.
-      $expected_sent = $expected
-      $expected_sent[$without] = $expected_sent[$without] - 1
+      $expected_sent = $want.sent
       $actual = {received:decisions($receive),sent:decisions($send)}
       if deep_eq($actual.received,$expected) and deep_eq($actual.sent,$expected_sent) then
         $matched = true

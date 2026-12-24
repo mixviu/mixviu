@@ -193,6 +193,7 @@ for $source in $nodes
       if contains($row.checks, "T7") then $expiry[$target.name] = true end
       -- Latch T8 only once a pair has actually run it.
       if contains($row.checks, "T8") then $second_checked[$source.name] = true end
+      if $opts.third == nil then $row.t5 = "skipped: no third origin without a trusted entry on " .. $target.name end
     catch $error
       $row = {outcome:"failed",error:to_string($error)}
       push($errors, $stem)
@@ -200,6 +201,17 @@ for $source in $nodes
     $row = merge($row,{origin:$source.name,target:$target.name})
     write_file($receipt .. "/" .. $stem .. ".json",json_encode($row))
     push($pairs, $row)
+  end
+end
+
+-- T8 runs once per source that has a second account, at the first enforce
+-- target that does not trust that account. A source that never completed it
+-- fails the run rather than finishing green without the check.
+for $source in $nodes
+  $eligible = $second_accounts[$source.name] != nil and $source.role != "none" and
+    any($nodes, fn($t) = $t.name != $source.name and $modes[$t.name] == "enforce")
+  if $eligible and not $second_checked[$source.name] then
+    push($errors, "T8 never completed for " .. $source.name .. ": every enforce target trusted its second account, or its pairs failed")
   end
 end
 

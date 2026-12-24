@@ -109,11 +109,16 @@ fn fake_call($origin,$destination,$verb,$body,$options)
     $state.pokes = $state.pokes + 1
     $caller = if $state.mode == "observe" then nil else fake_identity($origin,"intent","fixture-allow") end
     return {rc:0,body:{pokes:$state.pokes,caller:$caller}}
-  elif ($verb == "probe.poke" or $verb == "probe.unknown") and trusted_origin($origin) then
+  elif $verb == "probe.unknown" and trusted_origin($origin) then
+    -- Admitted, then answered by the probe's dispatcher (or a failed delivery).
+    if $state.unknown_reply != nil then return $state.unknown_reply end
+    return {rc:10,body:{error_code:"UNKNOWN_COMMAND",error:"unknown command",command:"probe.unknown",available:["probe.poke"]}}
+  elif $verb == "probe.poke" and trusted_origin($origin) then
     -- noded.remote.trusted: no allow matched, so the entry admits it with no allow id.
-    if $verb == "probe.poke" then $state.pokes = $state.pokes + 1 end
+    $state.pokes = $state.pokes + 1
     return {rc:0,body:{pokes:$state.pokes,caller:fake_identity($origin,"intent",nil)}}
   end
+  if $verb == "probe.poke" and $origin.account == "bob" then $state.second_pokes = ($state.second_pokes ?? 0) + 1 end
   return {rc:10,body:{error:"remote_not_allowed",kind:"intent",hint:{command:"example"}}}
 end
 
@@ -329,10 +334,34 @@ $r = trusted_case($ring,$fake,$source,$target,$opts,false,[$entry])
 $ring.demand(contains(to_string($r.error),"T3 trusted intent without allow"), "an entry the broker does not honour fails the pair: " .. to_string($r.error))
 $r = trusted_case($ring,$fake,$source,$target,$opts,true,nil)
 $ring.demand(contains(to_string($r.error),"T3 intent without allow"), "a broker admitting with no declared entry fails the pair: " .. to_string($r.error))
+$state.second_pokes = 0
 $r = trusted_case($ring,$fake,$source,$target,$opts,false,[merge($entry,{account:"bob"})])
 $ring.demand($r.error == nil and $r.trusted == false and not contains($r.checks,"T8") and contains($r.checks,"T3"),
   "a target that trusts the second account defers T8 to another target: " .. to_string($r.error))
+$ring.demand($state.second_pokes == 0, "a deferred T8 sends no poke")
+for $other in [merge($entry,{account:"bob",transport:"tls"}), merge($entry,{account:"bob",agent:"require"})]
+  $state.second_pokes = 0
+  $r = trusted_case($ring,$fake,$source,$target,$opts,false,[$other])
+  $ring.demand($r.error == nil and contains($r.checks,"T8") and $state.second_pokes == 1,
+    "an entry that cannot admit the second account on this link still runs T8: " .. json_encode($other) .. " " .. to_string($r.error))
+end
+$state.unknown_reply = {rc:20,body:{error:"recipient queue full"}}
+$r = trusted_case($ring,$fake,$source,$target,$opts,true,[$entry])
+$state.unknown_reply = nil
+$ring.demand(contains(to_string($r.error),"T3 trusted unknown command reaches the service"), "a trusted call that is not delivered fails T3: " .. to_string($r.error))
 $ring.demand($state.allow == nil, "trusted cases clean up their allows")
+
+-- T10 tallies: the origin lacks exactly the one-way event's verdict, in the event's class.
+$t = $ring.t10_expected(50, "trusted", true, true)
+$ring.demand(deep_eq($t.received, {free:52,allowed:1,refused:1,trusted:5}) and deep_eq($t.sent, {free:52,allowed:1,refused:1,trusted:4}),
+  "trusted T10 tallies: " .. json_encode($t))
+$t = $ring.t10_expected(50, "refused", false, false)
+$ring.demand(deep_eq($t.received, {free:52,allowed:1,refused:4,trusted:0}) and deep_eq($t.sent, {free:52,allowed:1,refused:3,trusted:0}),
+  "untrusted T10 tallies: " .. json_encode($t))
+-- T11's wait counts only the ring's own queries from the source account.
+$mine = {caller:{kind:"query",decision:"free",account:"alice@a"}}
+$rows = [$mine, $mine, {caller:{kind:"query",decision:"free",account:"bob@a"}}, {caller:{kind:"intent",decision:"free",account:"alice@a"}}, {seq:9}]
+$ring.demand(len($ring.own_queries($rows, $source)) == 2, "own_queries counts only the source account's free queries")
 
 $sent = {direction:"mesh_out",message_type:"request",correlation_id:"one",caller:{kind:"query"}}
 $seen = {direction:"mesh_in",peer:"a",message_type:"response",correlation_id:"one"}
