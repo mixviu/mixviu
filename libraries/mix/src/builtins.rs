@@ -405,7 +405,7 @@ builtin_table! {
     ("mix_version", CapabilityClass::Pure,    "type",    "The language runtime version as structured data: {major, minor, patch, string} — so a version gate never parses --version text (v0.78.0)", contract!(() -> map("mix_version"))),
     ("which", CapabilityClass::Env,           "system",  "Locate an EXECUTABLE in PATH: a PATH entry is returned only if it is a regular file the kernel says this process may execute (faccessat2 X_OK, so POSIX ACLs count), never merely a file that exists, and never a directory. cmd must be a string and is not coerced. Returns nil when nothing on PATH is runnable under that name (executability enforced since v0.52.0)", contract!((cmd: string) -> any_of(string, nil); failure[raises])),
     ("date_format", CapabilityClass::Pure,     "system",  "Format Unix timestamp with strftime pattern: date_format(ts[, fmt][, {utc}]). Local time by default; {utc: true} formats in UTC (%z prints +0000), the form for ISO 8601 `Z` stamps. fmt nil selects the default \"%Y-%m-%d %H:%M:%S\"", contract!((ts: number, fmt?: any_of(string, nil), opts?: any_of(map("date_format_options", {utc: bool}), nil)) -> string; failure[raises])),
-    ("date_parse", CapabilityClass::Pure,      "system",  "Parse an RFC 3339 / ISO 8601 date or date-time into a Unix timestamp. Without an offset it is read as UTC", contract!((s: string) -> number; failure[raises])),
+    ("date_parse", CapabilityClass::Pure,      "system",  "Parse RFC 3339 with an offset or Z, or YYYY-MM-DD HH:MM:SS or YYYY-MM-DD (both read as UTC), into a Unix timestamp", contract!((s: string) -> number; failure[raises])),
     ("now_iso", CapabilityClass::Pure,         "system",  "Current time as ISO 8601 string", contract!(() -> string)),
     ("duration_format", CapabilityClass::Pure, "system",  "Format seconds as human-readable duration (e.g. \"2h 15m\")", contract!((secs: number) -> string; failure[raises])),
     ("relative_time", CapabilityClass::Pure,   "system",  "Format timestamp as relative string (e.g. \"3 hours ago\")", contract!((ts: number) -> string; failure[raises])),
@@ -18017,10 +18017,13 @@ fn builtin_date_parse(args: Vec<Value>) -> MixResult<Option<Value>> {
         let dt = d.and_hms_opt(0, 0, 0).unwrap();
         return Ok(Some(Value::Number(dt.and_utc().timestamp() as f64)));
     }
-    Err(MixError::RuntimeError {
-        span: None,
-        msg: format!("date_parse: cannot parse '{s}'"),
-    })
+    // If Z is all it lacks, say so: guessing UTC would hide a local time.
+    let msg = if datetime::DateTime::parse_from_rfc3339(&format!("{s}Z")).is_ok() {
+        format!("date_parse: '{s}' has no offset: add Z for UTC, or one like +10:00")
+    } else {
+        format!("date_parse: cannot parse '{s}'")
+    };
+    Err(MixError::RuntimeError { span: None, msg })
 }
 
 #[cfg(feature = "datetime")]
@@ -41988,6 +41991,28 @@ mod loud_numeric_argument_tests {
             assert!(
                 call_builtin("date_parse", vec![Value::String(text.into())]).is_err(),
                 "input {text}"
+            );
+        }
+    }
+
+    #[cfg(feature = "datetime")]
+    #[test]
+    fn date_parse_says_when_only_the_offset_is_missing() {
+        for (text, names_the_offset) in [
+            ("2024-01-01T00:00:00", true),
+            ("2024-01-01T00:00:00.5", true),
+            ("2024-01-01T00:00", false),
+            ("2023-02-29T00:00:00", false),
+            ("not a date", false),
+            ("", false),
+        ] {
+            let error = call_builtin("date_parse", vec![Value::String(text.into())])
+                .unwrap_err()
+                .to_string();
+            assert_eq!(
+                error.contains("has no offset: add Z for UTC, or one like +10:00"),
+                names_the_offset,
+                "input {text}: {error}"
             );
         }
     }

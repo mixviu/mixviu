@@ -340,7 +340,7 @@ Since 0.29.0 every builtin carries a structured contract — per-argument names/
   script_version  The running entry script's provenance: {name, version, sha, sha256, modified, mix: {version, sha, dirty}} — `version` is the `-- version: X.Y.Z` header (nil when absent or malformed), `sha` the first 12 hex of the content SHA-256, `modified` the file mtime as RFC 3339 UTC (nil for `mix -`). Always the ENTRY script (a require()d module gets its caller's record); held per evaluator, so each --serve RELOAD generation answers for its own file. Returns nil in the REPL, under `mix -c`, and in embedders that install no record. The same facts `mix SCRIPT --version` prints, as data (v0.95.0)
   which           Locate an EXECUTABLE in PATH: a PATH entry is returned only if it is a regular file the kernel says this process may execute (faccessat2 X_OK, so POSIX ACLs count), never merely a file that exists, and never a directory. cmd must be a string and is not coerced. Returns nil when nothing on PATH is runnable under that name (executability enforced since v0.52.0)
   date_format     Format Unix timestamp with strftime pattern: date_format(ts[, fmt][, {utc}]). Local time by default; {utc: true} formats in UTC (%z prints +0000), the form for ISO 8601 `Z` stamps. fmt nil selects the default "%Y-%m-%d %H:%M:%S"
-  date_parse      Parse an RFC 3339 / ISO 8601 date or date-time into a Unix timestamp. Without an offset it is read as UTC
+  date_parse      Parse RFC 3339 with an offset or Z, or YYYY-MM-DD HH:MM:SS or YYYY-MM-DD (both read as UTC), into a Unix timestamp
   now_iso         Current time as ISO 8601 string
   duration_format Format seconds as human-readable duration (e.g. "2h 15m")
   relative_time   Format timestamp as relative string (e.g. "3 hours ago")

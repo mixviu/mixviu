@@ -186,7 +186,7 @@ Note the difference: the offset form `+10:00` lands on `1700000000`, while the b
 Two edge cases of the format list:
 
 - **Fractional seconds parse in the RFC 3339 form only**, and are truncated — `date_parse("2023-11-15T08:13:20.5+10:00")` returns `1700000000` (whole seconds; the result is always an integral number).
-- **A `T`-separated string *without* an offset does not parse.** `date_parse("2023-11-15T08:13:20")` raises — RFC 3339 requires the offset (or `Z`), and the offset-less fallback format is the *space*-separated `%Y-%m-%d %H:%M:%S` only. Swap the `T` for a space, or append an offset.
+- **A `T`-separated string *without* an offset does not parse.** `date_parse("2023-11-15T08:13:20")` raises — RFC 3339 requires the offset (or `Z`), and the offset-less fallback format is the *space*-separated `%Y-%m-%d %H:%M:%S` only. Append `Z` or an offset, as the error says, or swap the `T` for a space to have it read as UTC.
 
 Anything that matches none of the three formats raises a catchable runtime error:
 
