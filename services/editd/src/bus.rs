@@ -128,6 +128,19 @@ pub fn command_manifest() -> Vec<::bus::CommandDescriptor> {
     command_names
 }
 
+fn remote_manifest() -> Vec<::bus::CommandManifestEntry> {
+    command_manifest()
+        .into_iter()
+        .map(|command| ::bus::CommandManifestEntry::Kind {
+            kind: match command.name.as_str() {
+                "HELP" | "edit.ping" => RemoteKind::Query,
+                _ => RemoteKind::Intent,
+            },
+            name: command.name,
+        })
+        .collect()
+}
+
 /// Supervised connect registering `edit` with provenance and the manifest.
 pub async fn connect() -> Result<Arc<SupervisedClient>, String> {
     let build = buildinfo::build_info!();
@@ -150,20 +163,7 @@ pub async fn connect() -> Result<Arc<SupervisedClient>, String> {
         .await
         .map_err(|error| format!("connecting supervised Bus client: {error}"))?;
     // The Bus publisher logs manifest refusals and retains the declaration for reconnects.
-    client
-        .set_command_manifest(
-            command_manifest()
-                .into_iter()
-                .map(|command| ::bus::CommandManifestEntry::Kind {
-                    kind: match command.name.as_str() {
-                        "HELP" | "edit.ping" => RemoteKind::Query,
-                        _ => RemoteKind::Intent,
-                    },
-                    name: command.name,
-                })
-                .collect(),
-        )
-        .await;
+    client.set_command_manifest(remote_manifest()).await;
     Ok(Arc::new(client))
 }
 
@@ -307,6 +307,25 @@ pub async fn serve() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn declared_remote_kinds() {
+        let manifest = remote_manifest();
+        assert_eq!(manifest.len(), command_manifest().len());
+        let mut queries = Vec::new();
+        for entry in manifest {
+            let ::bus::CommandManifestEntry::Kind { name, kind } = entry else {
+                panic!("missing remote kind for {entry:?}");
+            };
+            if kind == RemoteKind::Query {
+                queries.push(name);
+            } else {
+                assert_eq!(kind, RemoteKind::Intent, "{name}");
+            }
+        }
+        queries.sort_unstable();
+        assert_eq!(queries, ["HELP", "edit.ping"]);
+    }
 
     #[test]
     fn manifest_covers_every_command_with_a_description() {

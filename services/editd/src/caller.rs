@@ -150,7 +150,7 @@ pub fn resolve(identity: &Identity, claim: Option<&str>) -> Result<Caller, Refus
     })
 }
 
-/// Rule 4: `human:` only for a local registered caller, `tool:` never.
+/// Only registered local callers can claim `human:`. No caller can claim `tool:`.
 pub fn downgrade(origin: Origin, local_registered: bool) -> (Origin, bool) {
     match origin.kind {
         OriginKind::Agent => (origin, false),
@@ -161,9 +161,9 @@ pub fn downgrade(origin: Origin, local_registered: bool) -> (Origin, bool) {
     }
 }
 
-/// Rule 3's derived label: `<from>` / `<service>@<peer>` / `anon`, mapped
-/// into the label grammar (never a `:`), truncated with a blake3 suffix
-/// past 64 chars so it always parses.
+/// Derive a label from the local service, remote `account@node[/service]` or
+/// `anon`. Map it into the label grammar and shorten labels over 64 characters
+/// with a blake3 suffix.
 pub fn derived_label(key: &CallerKey) -> String {
     let raw = match key {
         CallerKey::Local(label) | CallerKey::Mesh(label) => label.as_str(),

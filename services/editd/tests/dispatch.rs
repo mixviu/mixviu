@@ -607,43 +607,47 @@ async fn refusal_precedence_order() {
 // ── caller rules ─────────────────────────────────────────────────────────────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_protected_command_refuses_an_unverified_caller() {
+    let h = start();
+    let b = h.scratch().await;
+    // HELP is served by the Bus. Only ping is public in the router.
+    for &(name, _) in edit::wire::COMMANDS {
+        // Supply valid shapes so a parse error cannot stand in for caller refusal.
+        let args = match name {
+            "edit.ping" => {
+                assert_eq!(h.call_as(Who::Unstamped, name, json!({})).await.0, 0);
+                continue;
+            }
+            "edit.insert" => json!({"buffer": b, "at": 0, "text": "x"}),
+            "edit.delete" => json!({"buffer": b, "range": [0, 1]}),
+            "edit.replace" => json!({"buffer": b, "range": [0, 1], "text": "x"}),
+            "edit.apply" => json!({"buffer": b, "ops": [{"op": "insert", "at": 0, "text": "x"}]}),
+            "edit.find" => json!({"buffer": b, "pattern": "x"}),
+            "edit.select" => json!({"buffer": b, "ranges": [[0, 1]]}),
+            "edit.cursor" => json!({"buffer": b, "at": 0}),
+            "edit.anchor.set" => json!({"buffer": b, "name": "m", "at": 0}),
+            "edit.anchor.clear" => json!({"buffer": b, "name": "m"}),
+            "edit.open" | "edit.info" | "edit.list" | "edit.recovery.flush" => json!({}),
+            _ if name.starts_with("edit.props.") => json!({}),
+            _ => json!({"buffer": b}),
+        };
+        let (rc, body) = h.call_as(Who::Unstamped, name, args).await;
+        assert_eq!(rc, 10, "{name}: {body}");
+        assert_eq!(body["error_code"], "INVALID_ARGUMENT", "{name}: {body}");
+        assert_eq!(body["reason"], "unstamped", "{name}: {body}");
+        let error: edit::wire::Refusal = serde_json::from_value(body).unwrap();
+        assert!(error.context.is_empty() && error.rev.is_none(), "{name}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn caller_rules() {
     let h = start();
     let b = h.scratch().await;
-    refused(
-        &h.call_as(
-            Who::Unstamped,
-            "edit.insert",
-            json!({"buffer": b, "at": 0, "text": "x"}),
-        )
-        .await,
-        "INVALID_ARGUMENT",
-        Some("unstamped"),
-    );
-    refused(
-        &h.call_as(Who::Unstamped, "edit.get", json!({"buffer": b}))
-            .await,
-        "INVALID_ARGUMENT",
-        Some("unstamped"),
-    );
-    for name in [
-        "edit.list",
-        "edit.info",
-        "edit.props.get",
-        "edit.props.describe",
-        "edit.recovery.flush",
-    ] {
-        refused(
-            &h.call_as(Who::Unstamped, name, json!({})).await,
-            "INVALID_ARGUMENT",
-            Some("unstamped"),
-        );
-    }
     // An empty describe request reaches path validation only for a verified caller.
     let (rc, reply) = h.call("edit.props.describe", json!({})).await;
     assert_eq!(rc, 10);
     assert_eq!(reply["error"], "describe requires args.path");
-    assert_eq!(h.call_as(Who::Unstamped, "edit.ping", json!({})).await.0, 0);
 
     let r = h
         .call_as(

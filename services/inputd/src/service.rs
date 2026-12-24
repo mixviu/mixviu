@@ -514,7 +514,7 @@ mod tests {
             id: Some("pointer-test".into()),
             args: json!({}),
             body: body.to_string(),
-            headers: [("broker_origin".into(), "local".into())].into(),
+            headers: Default::default(),
         };
         TestCommand { command, origin }
     }
@@ -1535,6 +1535,24 @@ mod tests {
         assert_eq!(rc, 0);
         let (_, query) = run(&resolver, &store, commands::QUERY, json!({}));
         assert_eq!(query["recovered_from"], backup.to_str().unwrap());
+    }
+
+    #[test]
+    fn declared_remote_kinds() {
+        let manifest = remote_manifest();
+        assert_eq!(manifest.len(), command_manifest().len());
+        let mut queries = Vec::new();
+        for entry in manifest {
+            let bus::CommandManifestEntry::Kind { name, kind } = entry else {
+                panic!("missing remote kind for {entry:?}");
+            };
+            if kind == RemoteKind::Query {
+                queries.push(name);
+            } else {
+                assert_eq!(kind, RemoteKind::Intent, "{name}");
+            }
+        }
+        assert_eq!(queries, ["HELP"]);
     }
 
     #[test]
