@@ -264,8 +264,8 @@ impl Dialog {
             max: tokens.dialog_max_width as f32,
         });
         let compact = ctx.content_rect().width() < 640.0 || ctx.content_rect().height() < 480.0;
-        if compact {
-            let available = (ctx.content_rect().width() - 32.0).max(0.0);
+        let compact_width = compact.then(|| (ctx.content_rect().width() - 32.0).max(0.0));
+        if let Some(available) = compact_width {
             width.max = width.max.min(available);
             width.min = width.min.min(width.max);
         }
@@ -336,23 +336,23 @@ impl Dialog {
                 let title_height = (design::family::style::DIALOG_TITLE_HEIGHT
                     * scale.density as f32)
                     .max(line_height + f32::from(pad));
-                let (_, title_slot) = ui.allocate_space(egui::vec2(0.0, title_height));
                 let region_gap = (tokens.space_md + tokens.space_sm) as f32;
-                ui.add_space(region_gap - ui.spacing().item_spacing.y);
-                // Reserve the title, wrapped footer and modal margins before
-                // sizing the body. A small viewport must clamp both bounds:
-                // egui::Resize cannot accept a minimum above its maximum.
-                let body_max = if compact {
-                    let footer = if choices.is_empty() {
-                        0.0
-                    } else {
-                        region_gap + Footer::measure(ui, &choices).height()
-                    };
-                    let vertical = title_height + region_gap + footer + f32::from(pad);
-                    (ctx.content_rect().size() - egui::vec2(32.0, vertical + 32.0)).max(Vec2::ZERO)
+                // Reserve the title, wrapped footer and modal margins before sizing the body.
+                let footer = if choices.is_empty() {
+                    0.0
                 } else {
-                    Vec2::INFINITY
+                    region_gap + Footer::measure(ui, &choices).height()
                 };
+                let vertical = title_height + region_gap + footer + f32::from(pad);
+                let body_max =
+                    (ctx.content_rect().size() - egui::vec2(32.0, vertical + 32.0)).max(Vec2::ZERO);
+                if resize.is_none() {
+                    // The modal starts with its previous height. Offer the body's
+                    // full budget so it can grow immediately when its content changes.
+                    ui.set_max_height(vertical + body_max.y);
+                }
+                let (_, title_slot) = ui.allocate_space(egui::vec2(0.0, title_height));
+                ui.add_space(region_gap - ui.spacing().item_spacing.y);
                 let body = |ui: &mut Ui| {
                     let mut font = egui::TextStyle::Body.resolve(ui.style());
                     font.size = design::family::style::DIALOG_BODY_SIZE * scale.text_scale as f32;
@@ -360,21 +360,20 @@ impl Dialog {
                         .text_styles
                         .insert(egui::TextStyle::Body, font);
                     ui.spacing_mut().item_spacing.y = tokens.space_sm as f32;
-                    if compact {
-                        egui::ScrollArea::both()
-                            .id_salt(id.with("compact-body"))
-                            .max_height(body_max.y)
-                            .min_scrolled_height(0.0)
-                            .min_scrolled_width(0.0)
-                            .auto_shrink(resize.is_none())
-                            .show(ui, |ui| {
-                                ui.set_max_size(body_max);
-                                body(ui, &mut choices)
-                            })
-                            .inner
-                    } else {
-                        body(ui, &mut choices)
-                    }
+                    egui::ScrollArea::both()
+                        .id_salt(id.with("compact-body"))
+                        .max_width(body_max.x)
+                        .max_height(body_max.y)
+                        .min_scrolled_height(0.0)
+                        .min_scrolled_width(0.0)
+                        .auto_shrink(resize.is_none())
+                        .show(ui, |ui| {
+                            if let Some(available) = compact_width {
+                                ui.set_max_width(available);
+                            }
+                            body(ui, &mut choices)
+                        })
+                        .inner
                 };
                 let inner = match resize {
                     Some((default, min)) => {
@@ -678,6 +677,102 @@ mod tests {
                             "footer ends at {bottom} in {screen:?}"
                         );
                         assert!(dialog.rect.height() <= screen.height(), "{:?}", dialog.rect);
+                    }
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn a_tall_dialog_body_keeps_every_footer_button_in_the_window() {
+        let ctx = Context::default();
+        let screen = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 720.0));
+        for frame in 0..3 {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    let dialog = Dialog::new(Id::unique("tall-body"), "Confirm")
+                        .buttons(choices())
+                        .show(ui.ctx(), |ui| {
+                            for _ in 0..60 {
+                                ui.label("Body");
+                            }
+                        });
+                    if frame == 2 {
+                        assert_eq!(dialog.buttons.len(), 3);
+                        let content = ui.ctx().content_rect();
+                        for (index, button) in dialog.buttons {
+                            assert!(
+                                content.y_range().contains(button.bottom()),
+                                "button {index} ends at {} in {content:?}",
+                                button.bottom()
+                            );
+                        }
+                    }
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn a_short_dialog_body_keeps_its_natural_height() {
+        let ctx = Context::default();
+        let screen = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 720.0));
+        for frame in 0..3 {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    let dialog = Dialog::new(Id::unique("short-body"), "Confirm")
+                        .buttons(choices())
+                        .show(ui.ctx(), |ui| {
+                            for _ in 0..3 {
+                                ui.label("Body");
+                            }
+                        });
+                    if frame == 2 {
+                        // Measured with the same body before it had a scroll area.
+                        assert_eq!(dialog.rect.size(), egui::vec2(458.0, 144.0));
+                    }
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn a_long_body_line_wraps_at_the_dialog_width() {
+        let ctx = Context::default();
+        let screen = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 720.0));
+        let sentence = "This sentence is long enough to wrap. ".repeat(12);
+        for frame in 0..3 {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    let dialog = Dialog::new(Id::unique("long-line"), "Confirm")
+                        .buttons(choices())
+                        .show(ui.ctx(), |ui| {
+                            ui.label(sentence.as_str());
+                        });
+                    if frame == 2 {
+                        // The short body's dialog is 458 wide (dialog_max_width
+                        // plus padding); a long line wraps inside that width.
+                        assert!(
+                            dialog.rect.width() <= 458.0,
+                            "dialog is {} wide",
+                            dialog.rect.width()
+                        );
+                        assert!(dialog.rect.height() > 144.0);
                     }
                 },
             )
