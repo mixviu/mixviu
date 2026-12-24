@@ -1328,7 +1328,11 @@ fn visit_pictures(
             picture = Some(next);
         }
         if k >= start {
-            submit(k, picture.as_ref().ok_or("missing_picture")?, !hold && reuse)?;
+            submit(
+                k,
+                picture.as_ref().ok_or("missing_picture")?,
+                !hold && reuse,
+            )?;
         }
     }
     Ok(scaling)
@@ -1358,18 +1362,25 @@ fn chunk(
     let mut encoded = Vec::new();
     let mut encoded_bytes = 0usize;
     let mut positions = Vec::new();
-    let scaling = visit_pictures(t, directories, start, end, progress, |k, picture, repeat| {
-        // The displayed keyframe is not showable. Submit its first successor too.
-        let code = !repeat || k < start + 2;
-        if code {
-            let p = enc.prepare(picture)?;
-            let packets = enc.submit(&p)?;
-            progress.frames(0, packets.len() as u64);
-            collect_packets(&mut encoded, &mut encoded_bytes, packets)?;
-        }
-        positions.push((k, code));
-        Ok(())
-    })?;
+    let scaling = visit_pictures(
+        t,
+        directories,
+        start,
+        end,
+        progress,
+        |k, picture, repeat| {
+            // The displayed keyframe is not showable. Submit its first successor too.
+            let code = !repeat || k < start + 2;
+            if code {
+                let p = enc.prepare(picture)?;
+                let packets = enc.submit(&p)?;
+                progress.frames(0, packets.len() as u64);
+                collect_packets(&mut encoded, &mut encoded_bytes, packets)?;
+            }
+            positions.push((k, code));
+            Ok(())
+        },
+    )?;
     if positions.is_empty() {
         return Ok(Chunk {
             packets: Vec::new(),
