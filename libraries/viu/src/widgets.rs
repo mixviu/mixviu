@@ -1364,10 +1364,15 @@ impl Widgets {
             | "macro-menu" | "diagnostic-list" | "notice-bar" => {
                 let before = events.len();
                 let response = crate::editor_controls::draw(ui, id, &widget.kind, value, events);
-                if widget.kind == "search-bar"
-                    && events[before..].iter().any(|e| e.action == "close")
-                {
-                    self.document_focus.search_closed();
+                if widget.kind == "search-bar" {
+                    if events[before..].iter().any(|e| e.action == "close") {
+                        self.document_focus.note_search_closed();
+                    }
+                    let inside = ui
+                        .memory(|m| m.focused())
+                        .and_then(|id| ui.ctx().read_response(id))
+                        .is_some_and(|focused| response.rect.contains_rect(focused.rect));
+                    self.document_focus.note_search(inside);
                 }
                 response
             }

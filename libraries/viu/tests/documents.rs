@@ -188,6 +188,7 @@ fn closing_find_gives_the_keyboard_back_to_the_document() {
     let closed = |events: &[Intent]| events.iter().any(|e| e.id == "find" && e.action == "close");
     let events = h.key(&searching, egui::Key::Escape);
     assert!(closed(&events));
+    h.frame(&searching, "");
     h.frame(&panes, "back");
     assert_eq!(h.text("two"), "xback");
     assert_eq!(h.text("one"), "");
@@ -205,9 +206,56 @@ fn closing_find_gives_the_keyboard_back_to_the_document() {
         closed(&h.key(&searching, egui::Key::Enter))
     });
     assert!(pressed, "Tab reaches Close");
+    h.frame(&searching, "");
     h.frame(&panes, "again");
     assert_eq!(h.text("two"), "xbackagain");
     assert_eq!(h.text("one"), "");
+}
+
+#[test]
+fn closing_find_from_a_field_outside_it_leaves_the_document_alone() {
+    let mut h = Keyboard::default();
+    seed(&h.docs, "one", "/tmp/one.txt", "");
+    h.frame(&[document("one")], "x");
+    h.frame(&[document("one")], "x");
+    let before = h.text("one");
+    let form = || {
+        Widget::new(
+            "form",
+            "form-fields",
+            "",
+            json!([{"id":"name","label":"Name","value":""}]),
+        )
+    };
+    let controls = [find(), form(), document("one")];
+    h.frame(&controls, "");
+    let reached = (0..10).any(|_| {
+        h.key(&controls, egui::Key::Tab);
+        h.frame(&controls, "n").iter().any(|e| e.id == "form")
+    });
+    assert!(reached, "Tab reaches the form");
+    let events = h.key(&controls, egui::Key::Escape);
+    assert!(events.iter().any(|e| e.id == "find" && e.action == "close"));
+    h.frame(&[form(), document("one")], "lost");
+    assert_eq!(h.text("one"), before);
+}
+
+#[test]
+fn closing_find_under_a_dialog_gives_the_keyboard_back_after_it() {
+    let mut h = Keyboard::default();
+    seed(&h.docs, "one", "/tmp/one.txt", "");
+    h.frame(&[document("one")], "");
+    h.frame(&[find(), document("one")], "");
+    h.frame(&[find(), document("one")], "needle");
+    let controls = [find(), document("one"), dialog("ask")];
+    h.frame(&controls, "");
+    h.frame(&controls, "");
+    let events = h.key(&controls, egui::Key::Escape);
+    assert!(events.iter().any(|e| e.id == "find" && e.action == "close"));
+    h.frame(&[document("one")], "");
+    h.frame(&[document("one")], "");
+    h.frame(&[document("one")], "back");
+    assert_eq!(h.text("one"), "back");
 }
 
 #[test]

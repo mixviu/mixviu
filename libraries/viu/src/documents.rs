@@ -70,8 +70,12 @@ pub(crate) struct Focus {
     panes: Vec<FocusPane>,
     /// The control whose pane last had the keyboard.
     last: Option<egui::Id>,
-    /// A search bar was closed in this frame.
+    /// A search bar was closed; the document has not had its turn yet.
     search_closed: bool,
+    /// The keyboard is inside a search bar in this frame.
+    in_search: bool,
+    /// In the last frame it was in neither a document nor a search bar.
+    elsewhere: bool,
 }
 
 struct FocusPane {
@@ -82,10 +86,17 @@ struct FocusPane {
 }
 
 impl Focus {
-    /// The user closed a search bar: the document they searched gets the
-    /// keyboard, unless something else has it by the end of the frame.
-    pub(crate) fn search_closed(&mut self) {
-        self.search_closed = true;
+    /// The user closed a search bar: the document they searched, or else the
+    /// first one, gets the keyboard, unless something else has it by the end
+    /// of the frame. Escape in a field outside the bar closes it too, and
+    /// that field's keys are not for the document.
+    pub(crate) fn note_search_closed(&mut self) {
+        self.search_closed = !self.elsewhere;
+    }
+
+    /// A search bar was drawn, with the keyboard inside it or not.
+    pub(crate) fn note_search(&mut self, focused: bool) {
+        self.in_search |= focused;
     }
 
     /// A dialog can outlive the document that opened it. Resolve a document
@@ -117,9 +128,12 @@ impl Focus {
 
     pub(crate) fn finish_frame(&mut self, dialog_open: bool) -> bool {
         let mut focused = false;
+        let mut anywhere = false;
+        let in_search = std::mem::take(&mut self.in_search);
         let mut shown = HashMap::new();
         let mut back = None;
-        if std::mem::take(&mut self.search_closed) {
+        // Under a dialog the request waits until the dialog has gone.
+        if !dialog_open && std::mem::take(&mut self.search_closed) {
             let mut usable = self.panes.iter().filter(|p| p.response.enabled());
             back = usable
                 .clone()
@@ -156,8 +170,13 @@ impl Focus {
                     d.insert_temp(crate::widgets::focus_key(), pane.widget);
                 });
             }
+            anywhere = ctx.memory(|m| m.focused().is_some());
         }
         self.previous = shown;
+        // A dialog keeps the answer from before it opened.
+        if !dialog_open {
+            self.elsewhere = anywhere && !focused && !in_search;
+        }
         focused
     }
 }
