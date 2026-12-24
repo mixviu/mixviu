@@ -7,7 +7,7 @@ use super::{Arc, Fit, Frame, Mutex, Source, Weak};
 pub(super) struct Cache(Mutex<Vec<Planes>>);
 
 struct Planes {
-    device: wgpu::Device,
+    device: Arc<wgpu::Device>,
     textures: [wgpu::Texture; 3],
     views: [wgpu::TextureView; 3],
     samplers: [wgpu::Sampler; 2],
@@ -110,7 +110,7 @@ impl Source {
 }
 
 impl Planes {
-    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, size: [u32; 2]) -> Self {
+    fn new(device: &Arc<wgpu::Device>, format: wgpu::TextureFormat, size: [u32; 2]) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("I420"),
             source: wgpu::ShaderSource::Wgsl(include_str!("i420.wgsl").into()),
@@ -268,6 +268,11 @@ impl egui_wgpu::CallbackTrait for Draw {
         let Some(format) = source.surface_format(resources) else {
             return vec![];
         };
+        // Layer renderers share the device Arc. A standalone renderer owns
+        // its own callback resources, so give it a stable identity here.
+        let device = resources
+            .entry::<Arc<wgpu::Device>>()
+            .or_insert_with(|| Arc::new(device.clone()));
         let s = source.stream.state.lock().unwrap();
         let visible = s.outputs.iter().any(|(ctx, v)| ctx == &self.ctx && *v);
         drop(s);
@@ -275,7 +280,7 @@ impl egui_wgpu::CallbackTrait for Draw {
         let mut cache = source.textures.0.lock().unwrap();
         let entry = cache
             .iter_mut()
-            .find(|p| p.device == *device && p.format == format);
+            .find(|p| Arc::ptr_eq(&p.device, device) && p.format == format);
         // Only here do we know which device will actually paint this output.
         if !visible
             && !entry
@@ -325,9 +330,14 @@ fn hidden_devices_never_upload_and_formats_reuse_their_own_planes() {
     let source = Arc::new(Source::default());
     let ctx = egui::Context::default();
     let frame = Arc::new(super::tests::picture(0, 16));
-    let a = wgpu::Device::noop(&Default::default());
-    let b = wgpu::Device::noop(&Default::default());
-    let prepare = |(device, queue): &(wgpu::Device, wgpu::Queue), format: wgpu::TextureFormat| {
+    let make_device = || {
+        let (device, queue) = wgpu::Device::noop(&Default::default());
+        (Arc::new(device), queue)
+    };
+    let a = make_device();
+    let b = make_device();
+    type Target = (Arc<wgpu::Device>, wgpu::Queue);
+    let prepare = |(device, queue): &Target, format: wgpu::TextureFormat| {
         let draw = Draw {
             source: Arc::downgrade(&source),
             ctx: ctx.clone(),
@@ -338,6 +348,7 @@ fn hidden_devices_never_upload_and_formats_reuse_their_own_planes() {
         };
         let mut resources = egui_wgpu::CallbackResources::default();
         resources.insert(format);
+        resources.insert(device.clone());
         draw.prepare(
             device,
             queue,
