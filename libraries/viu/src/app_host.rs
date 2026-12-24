@@ -16,6 +16,8 @@ use std::{
 };
 mod layout;
 mod osd;
+#[cfg(test)]
+mod startup_tests;
 type Reply = tokio::sync::oneshot::Sender<(u8, Value)>;
 enum SelectionWait {
     Platform(String),
@@ -3132,7 +3134,12 @@ impl ProviderWindow {
     }
 }
 
-pub fn run(mut args: Vec<String>) -> eframe::Result {
+pub fn run(args: Vec<String>) -> eframe::Result {
+    run_from(args, Instant::now())
+}
+
+/// Run with the monotonic origin captured on entry to the executable.
+pub fn run_from(mut args: Vec<String>, started: Instant) -> eframe::Result {
     if args.first().is_some_and(|arg| arg == "--validate-design") {
         let source = match args.get(1).map(String::as_str) {
             Some("--embedded") if args.len() == 2 => Ok(design::EMBEDDED_DEFAULT_SOURCE.to_owned()),
@@ -3249,7 +3256,11 @@ pub fn run(mut args: Vec<String>) -> eframe::Result {
         );
         return Ok(());
     }
-    let mut bundle = crate::launch::load(root, &logging_args[3..]).unwrap_or_else(|e| {
+    let mut bundle_read = 0.0;
+    let mut bundle = crate::launch::load_with_bundle_read(root, &logging_args[3..], || {
+        bundle_read = elapsed_ms(started);
+    })
+    .unwrap_or_else(|e| {
         eprintln!("viu: {e}");
         std::process::exit(i32::from(preview.manifest.argument_error_exit))
     });
@@ -3448,6 +3459,7 @@ pub fn run(mut args: Vec<String>) -> eframe::Result {
             .window
             .viewport(viewport);
     }
+    let policy_ready = elapsed_ms(started);
     eframe::run_native(
         &title,
         eframe::NativeOptions {
@@ -3455,6 +3467,7 @@ pub fn run(mut args: Vec<String>) -> eframe::Result {
             ..Default::default()
         },
         Box::new(move |cc| {
+            let graphics_ready = elapsed_ms(started);
             toolkit::decorations::initialise(cc);
             toolkit::decorations::initialise_window(&cc.egui_ctx, cc.winit_window().cloned());
             crate::appearance::install(&cc.egui_ctx);
@@ -3479,7 +3492,6 @@ pub fn run(mut args: Vec<String>) -> eframe::Result {
             host.clear_context = Some(cc.egui_ctx.clone());
             crate::appearance::install_theme(&cc.egui_ctx, &host.file_theme)
                 .map_err(std::io::Error::other)?;
-            host.bus.stats_surface(String::new(), cc.egui_ctx.clone());
             use raw_window_handle::HasDisplayHandle;
             // SAFETY: eframe keeps its display alive until after Host drops,
             // matching the pinned gold window/selection-worker ownership.
@@ -3491,9 +3503,38 @@ pub fn run(mut args: Vec<String>) -> eframe::Result {
                     )
                 };
             }
+            register_window_stats(
+                &host,
+                &cc.egui_ctx,
+                started,
+                [bundle_read, policy_ready, graphics_ready],
+            );
             Ok(Box::new(host))
         }),
     )
+}
+
+fn elapsed_ms(started: Instant) -> f64 {
+    started.elapsed().as_secs_f64() * 1000.0
+}
+
+fn register_window_stats(
+    host: &Host,
+    ctx: &egui::Context,
+    started: Instant,
+    [bundle_read, policy_ready, graphics_ready]: [f64; 3],
+) {
+    toolkit::drive::record_launch(
+        ctx,
+        started,
+        [
+            bundle_read,
+            policy_ready,
+            graphics_ready,
+            elapsed_ms(started),
+        ],
+    );
+    host.bus.stats_surface(String::new(), ctx.clone());
 }
 /// Headless access to the real owner for integration tests. Never opens a
 /// native window; only available with the existing test-support feature.

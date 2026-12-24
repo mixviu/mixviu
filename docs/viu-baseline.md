@@ -71,6 +71,22 @@ uses nearest rank. These describe that ring, not the difference
 between two reads. Subtract before/after `frames_drawn` for interval counts.
 Reads preserve the ring and counts. Viewports have separate storage.
 
+The root window of a generic `viu run` app also returns a `launch` map.
+`bundle_read_ms`, `policy_ready_ms`, `graphics_ready_ms` and
+`host_created_ms` are elapsed milliseconds on the monotonic clock. The
+origin is the first statement in `main`, or entry to the library's `run`
+when called directly. The marks are taken after the initial bundle load with
+parsed app arguments, before entering eframe, at entry to the eframe app
+creator, and after the creator finishes initialising the host. Policy time
+between the first two marks includes any bundle reload ordered by that policy.
+
+`launch.frames` contains up to the first three completed root presentations
+in order. Each entry has `elapsed_ms` from the same origin and `cpu_ms`
+from the renderer's existing whole-frame measurement. Entries appear as
+frames complete and remain available after the rolling window moves on.
+The renderer supplies whole-frame CPU time. Separate UI, tessellation and
+paint durations would require additional renderer instrumentation.
+
 App windows use eframe's existing CPU-side frame measurement (elapsed host
 work minus measured present waits); layer surfaces measure layout through
 successful submission/presentation. These are CPU-side elapsed durations,
