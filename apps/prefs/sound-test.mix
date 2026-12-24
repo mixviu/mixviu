@@ -85,10 +85,11 @@ check($sound.wants_outputs($late,"sound.preferred_output","dock"),"a change duri
 $plain=plugged($plain,8,"dock")
 check(set_refusal($plain,"sound.preferred_output","dock")=="" and contains(set_refusal($plain,"sound.preferred_output","speakers"),"use dock"),"the new output can be set, the old one not")
 -- Either alone refuses: a refresh that ends after the Bus went clears stale.
-for each $gone in [{connected:false,stale:false},{connected:true,stale:true},{connected:true,stale:true,revision:nil}]
+for each $gone in [{connected:false,stale:false},{connected:true,stale:true},{connected:true,stale:true,revision:nil},{uncertain:true},{revision:nil}]
   $off=merge($plain,$gone)
   for each $v in ["dock","nowhere",nil]
     check(contains(set_refusal($off,"sound.preferred_output",$v),"nothing was changed") and set_hint($off,$v).command=="prefs.refresh","out of reach: refused, and the hint is to refresh")
+    check(set_hint(merge($off,{busy:true}),$v).command=="prefs.actions","a refresh is running: the hint is not another one")
   end
 end
 check(not $sound.wants_outputs(merge($plain,{connected:false}),"sound.preferred_output","nowhere"),"off the Bus: no read")
