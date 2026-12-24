@@ -3143,10 +3143,7 @@ mod tests {
         for _ in 0..2 {
             draw_help(&ctx, true, vec2(180.0, height));
         }
-        same(
-            draw_help(&ctx, true, vec2(800.0, height)).unwrap(),
-            full,
-        );
+        same(draw_help(&ctx, true, vec2(800.0, height)).unwrap(), full);
     }
 
     #[test]
