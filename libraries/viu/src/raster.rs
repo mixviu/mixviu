@@ -67,10 +67,14 @@ pub struct Animation {
     pub delays: Vec<std::time::Duration>,
 }
 fn animation(bytes: &[u8], size: [u32; 2]) -> Result<Option<Animation>, String> {
-    use image::{AnimationDecoder, ImageDecoder};
     if image::guess_format(bytes).ok() != Some(image::ImageFormat::Gif) {
         return Ok(None);
     }
+    raster_decode::guard_decode(|| decode_gif(bytes, size)).map(Some)
+}
+
+fn decode_gif(bytes: &[u8], size: [u32; 2]) -> Result<Animation, String> {
+    use image::{AnimationDecoder, ImageDecoder};
     let frame_bytes = u64::from(size[0]) * u64::from(size[1]) * 4;
     let mut decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes))
         .map_err(|e| e.to_string())?;
@@ -94,7 +98,7 @@ fn animation(bytes: &[u8], size: [u32; 2]) -> Result<Option<Animation>, String> 
             frames.push(frame.into_buffer());
         }
     }
-    Ok(Some(Animation { frames, delays }))
+    Ok(Animation { frames, delays })
 }
 impl Drop for Pixels {
     fn drop(&mut self) {
@@ -114,7 +118,8 @@ pub struct Rasters {
     state: Arc<Mutex<State>>,
     used: Arc<AtomicU64>,
     textures: Arc<AtomicU64>,
-    // Serialise decode transients across root and child evaluators.
+    // Serialise decode transients across root and child evaluators. The lane
+    // holds no data, so an unwinding decode leaves nothing to repair.
     lane: Arc<Mutex<()>>,
 }
 impl Rasters {
@@ -246,10 +251,7 @@ impl Rasters {
         if !path.is_absolute() {
             return Err("raster path must be absolute".into());
         }
-        let _lane = self
-            .lane
-            .lock()
-            .map_err(|_| "raster decode lane poisoned")?;
+        let _lane = self.lane.lock().unwrap_or_else(|e| e.into_inner());
         if scope.is_some_and(|scope| {
             !self
                 .state
@@ -295,10 +297,7 @@ impl Rasters {
                     if !Path::new(value).is_absolute() || !rest.is_empty() {
                         return Err(fail("load-original expects one absolute path".into()));
                     }
-                    let _lane = rasters
-                        .lane
-                        .lock()
-                        .map_err(|_| fail("decode lane poisoned".into()))?;
+                    let _lane = rasters.lane.lock().unwrap_or_else(|e| e.into_inner());
                     let bytes = raster_decode::read_bounded(Path::new(value)).map_err(fail)?;
                     let decoded = raster_decode::decode_original(&bytes, value).map_err(fail)?;
                     let svg = if crate::svg_image::looks_like(&bytes) {
@@ -336,10 +335,7 @@ impl Rasters {
                     else {
                         return Err(fail("deck image expects deck path and scope".into()));
                     };
-                    let _lane = rasters
-                        .lane
-                        .lock()
-                        .map_err(|_| fail("decode lane poisoned".into()))?;
+                    let _lane = rasters.lane.lock().unwrap_or_else(|e| e.into_inner());
                     let decoded = raster_decode::load_deck(Path::new(value), Path::new(deck))
                         .map_err(fail)?;
                     rasters.insert(decoded, Some(scope)).map_err(fail)?

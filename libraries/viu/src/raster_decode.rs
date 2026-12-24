@@ -170,14 +170,12 @@ pub(crate) fn decode_original_with_path(
     // The header first: the dimensions are checked before any pixel buffer.
     let mut header = ImageReader::with_format(Cursor::new(bytes), format);
     header.limits(limits());
-    let (width, height) = header
-        .into_dimensions()
+    let (width, height) = guard_decode(|| header.into_dimensions())
         .map_err(|e| format!("{shown}: header: {e}"))?;
     check_dimensions(width, height).map_err(|e| format!("{shown}: {e}"))?;
     let mut reader = ImageReader::with_format(BufReader::new(Cursor::new(bytes)), format);
     reader.limits(limits());
-    let image = reader
-        .into_decoder()
+    let image = guard_decode(|| reader.into_decoder())
         .and_then(decode_upright)
         .map_err(|e| format!("{shown}: decode: {e}"))?;
     let stored = image.stored_size();
@@ -303,21 +301,32 @@ pub(crate) fn decode_bounded_upright(
     max_pixels: u64,
 ) -> Result<image::DynamicImage, String> {
     reader.limits(limits.clone());
-    let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
-    let (width, height) = decoder.dimensions();
-    if u64::from(width) * u64::from(height) > max_pixels {
-        return Err(format!(
-            "{width} × {height} is over the {max_pixels}-pixel limit"
-        ));
-    }
-    // Mirror ImageReader::decode's reservation before allocating the output.
-    limits
-        .reserve(decoder.total_bytes())
-        .map_err(|e| e.to_string())?;
-    decoder.set_limits(limits).map_err(|e| e.to_string())?;
-    Ok(decode_upright(decoder)
-        .map_err(|e| e.to_string())?
-        .upright())
+    let decoder = guard_decode(|| {
+        let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
+        let (width, height) = decoder.dimensions();
+        if u64::from(width) * u64::from(height) > max_pixels {
+            return Err(format!(
+                "{width} × {height} is over the {max_pixels}-pixel limit"
+            ));
+        }
+        // Mirror ImageReader::decode's reservation before allocating the output.
+        limits
+            .reserve(decoder.total_bytes())
+            .map_err(|e| e.to_string())?;
+        decoder.set_limits(limits).map_err(|e| e.to_string())?;
+        Ok(decoder)
+    })?;
+    Ok(decode_upright(decoder)?.upright())
+}
+
+/// A codec can panic on malformed input, even while reading metadata. Only
+/// guard per-file work whose partially decoded state is discarded on unwind.
+pub(crate) fn guard_decode<T, E: std::fmt::Display>(
+    decode: impl FnOnce() -> Result<T, E>,
+) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode))
+        .map_err(|_| "could not decode this image")?
+        .map_err(|e| e.to_string())
 }
 
 /// A decoded image and the EXIF orientation it was stored with.
@@ -344,20 +353,22 @@ impl Oriented {
 /// `eXIf`, WebP), so phone photos are not shown on their side. A missing or
 /// unreadable tag means upright, as does a PNG `eXIf` after the first `IDAT`
 /// (the decoder reads only the chunks before the pixels).
-pub(crate) fn decode_upright(mut decoder: impl ImageDecoder) -> image::ImageResult<Oriented> {
-    let mut orientation = decoder
-        .orientation()
-        .unwrap_or(image::metadata::Orientation::NoTransforms);
-    // Some cameras store the tag as LONG, which image 0.25 ignores: read the
-    // EXIF block ourselves, normalised to SHORT (the first tag wins).
-    if let Ok(Some(mut exif)) = decoder.exif_metadata() {
-        crate::image_view::normalise_orientation_long(&mut exif);
-        orientation = image::metadata::Orientation::from_exif_chunk(&exif)
+pub(crate) fn decode_upright(mut decoder: impl ImageDecoder) -> Result<Oriented, String> {
+    guard_decode(|| {
+        let mut orientation = decoder
+            .orientation()
             .unwrap_or(image::metadata::Orientation::NoTransforms);
-    }
-    Ok(Oriented {
-        stored: image::DynamicImage::from_decoder(decoder)?,
-        orientation,
+        // Some cameras store the tag as LONG, which image 0.25 ignores: read the
+        // EXIF block ourselves, normalised to SHORT (the first tag wins).
+        if let Ok(Some(mut exif)) = decoder.exif_metadata() {
+            crate::image_view::normalise_orientation_long(&mut exif);
+            orientation = image::metadata::Orientation::from_exif_chunk(&exif)
+                .unwrap_or(image::metadata::Orientation::NoTransforms);
+        }
+        image::DynamicImage::from_decoder(decoder).map(|stored| Oriented {
+            stored,
+            orientation,
+        })
     })
 }
 

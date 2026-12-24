@@ -253,7 +253,12 @@ pub(crate) fn prepare(
     // must use their own cache so they cannot consume or replace its assets.
     static CACHE: OnceLock<Mutex<(u64, AssetCache)>> = OnceLock::new();
     crate::icons::with_resolver(|resolver, generation| {
-        let mut cache = CACHE.get_or_init(Mutex::default).lock().unwrap();
+        // During preparation mem::take leaves an empty map here. If a decode
+        // unwinds, the temporary assets drop and the next prepare rebuilds.
+        let mut cache = CACHE
+            .get_or_init(Mutex::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if cache.0 != generation {
             cache.0 = generation;
             cache.1.clear();
@@ -513,7 +518,8 @@ fn raster_with_cache(path: &Path, cache: &Mutex<RasterCache>) -> Option<Raster> 
     let stamp = (metadata.modified().ok(), metadata.len());
     // Keep lookup, decoding and insertion atomic: concurrent misses must not
     // create different IDs for the same unchanged file.
-    let mut cache = cache.lock().ok()?;
+    // Decoding precedes any cache mutation, so earlier handles remain valid.
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, _, handle)) = cache
         .get(path)
         .filter(|(modified, len, _)| (*modified, *len) == stamp)
