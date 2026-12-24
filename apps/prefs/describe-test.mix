@@ -24,24 +24,31 @@ $hint=$actions.execute_hint($initial,"page.open")
 if $hint.command!="prefs.execute" or $hint.body.params.page!="appearance" or not contains($hint.reason,"row") then raise("DESCRIPTOR","Page-open hint must name arguments and include an example") end
 $hint=$actions.execute_hint($initial,"view.search")
 if $hint.body.id!="view.search" or $hint.body.params!=nil or $hint.reason!="This action takes no arguments" then raise("DESCRIPTOR","No-argument hint must give the bare action request") end
--- prefs.reset and prefs.registry.select take one key, and refuse with the fix.
+-- prefs.reset and prefs.registry.select take one key. A refusal points to a
+-- lookup, never to a reset of some example key.
+$fresh=$core.initial("example")
+$read=$fresh;$read.catalog=$catalog;$read.revision="1";$read.incarnation="keys";$read.role="authority";$read.stale=false
+$busy=$fresh;$busy.busy=true
 if $pages.key_argument({key:"appearance.density"})!="appearance.density" then raise("KEY_ARGUMENT","A key must come through") end
 for $case in [{args:{path:"appearance.density"},text:"unknown field `path`, expected `key`"},{args:{},text:"missing field `key`"},{args:{key:7},text:"key must be a string"},{args:nil,text:"parameters must be an object"}]
   $refused=nil
   try $pages.key_argument($case.args)
-  catch $message, $error $refused=$pages.key_refusal("prefs.reset",$message,$error) end
+  catch $message, $error $refused=$pages.key_refusal($read,$message,$error) end
   if $refused==nil or $refused.error_code!="ARGUMENT" or $refused.message!=$case.text then raise("KEY_ARGUMENT","Wrong refusal, expected: "..$case.text) end
-  if $refused.hint.command!="prefs.reset" or not contains(keys($refused.hint.body),"key") then raise("KEY_ARGUMENT","The hint must be a working command") end
+  if $refused.hint.command!="settings.describe" then raise("KEY_ARGUMENT","A wrong argument must point to the list of keys") end
 end
-$refused=nil
-$fresh=$core.initial("example");$fresh.catalog=$catalog
-try $core.choose($fresh,"no.such.key")
-catch $message, $error $refused=$pages.key_refusal("prefs.registry.select",$message,$error) end
-if $refused==nil or $refused.error_code!="KEY" or $refused.hint.command!="prefs.registry.select" then raise("KEY_ARGUMENT","An unknown key must be refused with a hint") end
-$refused=nil
-try $core.admitted($fresh,"appearance.density",nil)
-catch $message, $error $refused=$pages.key_refusal("prefs.reset",$message,$error) end
-if $refused==nil or $refused.error_code!="NOT_WRITABLE" or $refused.hint.command!="prefs.refresh" then raise("KEY_ARGUMENT","A stale store must hint the refresh") end
+for $case in [{state:$read,key:"no.such.key",code:"KEY",hint:"settings.describe"},{state:$fresh,key:"no.such.key",code:"KEY",hint:"prefs.refresh"},{state:$busy,key:"no.such.key",code:"KEY",hint:"prefs.info"}]
+  $refused=nil
+  try $core.choose($case.state,$case.key)
+  catch $message, $error $refused=$pages.key_refusal($case.state,$message,$error) end
+  if $refused==nil or $refused.error_code!=$case.code or $refused.hint.command!=$case.hint then raise("KEY_ARGUMENT","An unknown key must hint "..$case.hint) end
+end
+for $case in [{state:$read,key:"email.accounts",code:"READ_ONLY",hint:"prefs.pages"},{state:$fresh,key:"window.gaps",code:"NOT_WRITABLE",hint:"prefs.refresh"},{state:$busy,key:"window.gaps",code:"NOT_WRITABLE",hint:"prefs.info"}]
+  $refused=nil
+  try $core.admitted($case.state,$case.key,nil)
+  catch $message, $error $refused=$pages.key_refusal($case.state,$message,$error) end
+  if $refused==nil or $refused.error_code!=$case.code or $refused.hint.command!=$case.hint then raise("KEY_ARGUMENT",$case.key.." must be refused "..$case.code.." and hint "..$case.hint) end
+end
 $surface=$actions.described_surface({catalog:$catalog},{commands:[{name:"prefs.appearance.set",args:{mode:{settings_key:"appearance.mode"}}}]})
 if not deep_eq($surface.commands[0].args.mode.registry.variants,$look.definition($catalog,"mode").variants) then raise("DESCRIPTOR","Command metadata must describe registry options") end
 -- Reusing a prior reply must not retain metadata after the catalogue disappears.

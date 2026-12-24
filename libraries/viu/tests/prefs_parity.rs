@@ -144,12 +144,12 @@ fn reset_and_registry_select_refuse_with_a_working_hint() {
     let unknown = "unknown field `path`, expected `key`";
     // No settings service answers here, so a good key meets a store that has
     // not been read.
-    for (command, args, code, message, hint) in [
-        ("prefs.reset", json!({"path":"window.gaps"}), "ARGUMENT", unknown, "prefs.reset"),
-        ("prefs.reset", json!({}), "ARGUMENT", missing, "prefs.reset"),
-        ("prefs.reset", json!({"key":"window.gaps"}), "NOT_WRITABLE", "", "prefs.refresh"),
-        ("prefs.registry.select", json!({}), "ARGUMENT", missing, "prefs.registry.select"),
-        ("prefs.registry.select", json!({"key":"no.such.key"}), "KEY", "", "prefs.registry.select"),
+    for (command, args, code, message) in [
+        ("prefs.reset", json!({"path":"window.gaps"}), "ARGUMENT", unknown),
+        ("prefs.reset", json!({}), "ARGUMENT", missing),
+        ("prefs.reset", json!({"key":"window.gaps"}), "NOT_WRITABLE", ""),
+        ("prefs.registry.select", json!({}), "ARGUMENT", missing),
+        ("prefs.registry.select", json!({"key":"no.such.key"}), "KEY", ""),
     ] {
         runtime.event(command.into(), args.clone()).unwrap();
         rx.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -161,7 +161,12 @@ fn reset_and_registry_select_refuse_with_a_working_hint() {
         if !message.is_empty() {
             assert_eq!(reply.body["message"], message);
         }
-        assert_eq!(reply.body["hint"]["command"], hint, "{command} {args}");
+        // A hint must be safe to follow as it stands.
+        let hint = reply.body["hint"]["command"].as_str().unwrap();
+        assert!(
+            ["settings.describe", "prefs.refresh", "prefs.info"].contains(&hint),
+            "{command} {args}: {hint}"
+        );
     }
 }
 

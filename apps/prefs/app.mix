@@ -531,8 +531,10 @@ on prefs.appearance.set
   $state=execute_direct($state,"appearance.set",$event.args)
 end
 on prefs.refresh
-  $state.dirty=false
-  $state=refresh_prefs($state);publish_prefs($state);reply(0,json_encode({accepted:true}))
+  try
+    $state=refresh_prefs($state);$state.dirty=false
+    publish_prefs($state);reply(0,json_encode({accepted:true}))
+  catch $message, $error reply(10,json_encode({error_code:$error.code,message:$message,hint:{command:"prefs.info",body:{},reason:"Try again when the running operation has finished"}})) end
 end
 on prefs.section
   try
@@ -570,7 +572,7 @@ on prefs.page.open
 end
 on prefs.registry.select
   try $state=$core.choose($state,$pages.key_argument($event.args));publish_prefs($state);reply(0,"{}")
-  catch $message, $error reply(10,json_encode($pages.key_refusal("prefs.registry.select",$message,$error))) end
+  catch $message, $error reply(10,json_encode($pages.key_refusal($state,$message,$error))) end
 end
 on prefs.set
   $state=execute_direct($state,"set",$event.args)
@@ -580,7 +582,7 @@ on prefs.item
 end
 on prefs.reset
   try $state=set_prefs($state,$pages.key_argument($event.args),nil);publish_prefs($state);reply(0,json_encode({accepted:true}))
-  catch $message, $error reply(10,json_encode($pages.key_refusal("prefs.reset",$message,$error))) end
+  catch $message, $error reply(10,json_encode($pages.key_refusal($state,$message,$error))) end
 end
 on viu.job.completed
   $d=$event.args
