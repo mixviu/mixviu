@@ -170,8 +170,8 @@ pub(crate) fn decode_original_with_path(
     // The header first: the dimensions are checked before any pixel buffer.
     let mut header = ImageReader::with_format(Cursor::new(bytes), format);
     header.limits(limits());
-    let (width, height) = guard_decode(|| header.into_dimensions())
-        .map_err(|e| format!("{shown}: header: {e}"))?;
+    let (width, height) =
+        guard_decode(|| header.into_dimensions()).map_err(|e| format!("{shown}: header: {e}"))?;
     check_dimensions(width, height).map_err(|e| format!("{shown}: {e}"))?;
     let mut reader = ImageReader::with_format(BufReader::new(Cursor::new(bytes)), format);
     reader.limits(limits());
