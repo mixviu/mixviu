@@ -953,6 +953,24 @@ fn a_long_help_menu_stays_inside_a_short_window() {
         open_help_only(&mut h, compact);
         let bottom = help_bottom(&h);
         assert!(bottom > 150.0 && bottom < 200.0, "{compact}: {bottom}");
+        // Its last row can be brought into view and clicked.
+        for _ in 0..10 {
+            h.key_press(Key::ArrowDown);
+            h.run();
+        }
+        let row = h.get_by_label("Ten").rect();
+        assert!(row.bottom() <= bottom, "{compact}: {row:?}");
+        for pressed in [true, false] {
+            h.event(Event::PointerMoved(row.center()));
+            h.event(Event::PointerButton {
+                pos: row.center(),
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            h.run();
+        }
+        assert_eq!(h.state().last().map(String::as_str), Some("Ten"));
     }
 }
 

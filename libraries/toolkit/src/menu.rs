@@ -2223,8 +2223,7 @@ fn render_picked(
             let rect = Rect::from_min_size(origin, outer);
             let max_height = (level_bottom - origin.y)
                 .max(metrics.menu_row_height + margin.sum().y)
-                - margin.sum().y
-                - header_height;
+                - margin.sum().y;
             let deeper = st
                 .frames
                 .get(level + 1)
@@ -2608,9 +2607,11 @@ fn show_level(
                 if let Some((search, query)) = header {
                     search_header(ui, chrome, search, query, layout.size.x, entries.is_empty());
                 }
+                // The search field, as drawn, takes its height out of the
+                // level, not out of rows that have room below it.
+                let header = ui.cursor().top() - ui.min_rect().top();
+                let max_height = (max_height - header).max(0.0);
                 if max_width.is_some() {
-                    // Below the search field, which would take its height
-                    // out of the rows otherwise.
                     ui.set_min_height(max_height.min(layout.size.y));
                 }
                 // At least the rows, up to the window: an egui area
