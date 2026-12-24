@@ -145,11 +145,26 @@ fn reset_and_registry_select_refuse_with_a_working_hint() {
     // No settings service answers here, so a good key meets a store that has
     // not been read.
     for (command, args, code, message) in [
-        ("prefs.reset", json!({"path":"window.gaps"}), "ARGUMENT", unknown),
+        (
+            "prefs.reset",
+            json!({"path":"window.gaps"}),
+            "ARGUMENT",
+            unknown,
+        ),
         ("prefs.reset", json!({}), "ARGUMENT", missing),
-        ("prefs.reset", json!({"key":"window.gaps"}), "NOT_WRITABLE", ""),
+        (
+            "prefs.reset",
+            json!({"key":"window.gaps"}),
+            "NOT_WRITABLE",
+            "",
+        ),
         ("prefs.registry.select", json!({}), "ARGUMENT", missing),
-        ("prefs.registry.select", json!({"key":"no.such.key"}), "KEY", ""),
+        (
+            "prefs.registry.select",
+            json!({"key":"no.such.key"}),
+            "KEY",
+            "",
+        ),
     ] {
         runtime.event(command.into(), args.clone()).unwrap();
         rx.recv_timeout(Duration::from_secs(10)).unwrap();
