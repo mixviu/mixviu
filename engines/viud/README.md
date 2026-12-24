@@ -58,7 +58,9 @@ Each native instance appends `handover-<socket>.jsonl` under
 `slots::persist::path::base::state_dir()`: currently `$XDG_STATE_HOME/mix/viud`,
 or `/home/user/.local/state/mix/viud` with the default environment. The socket
 separates instances sharing a home. No configuration is required. Rows use
-`write_all` and `sync_data`; rotation at 1 MiB keeps one `.jsonl.1` file.
+`write_all` and `sync_data` because a host reset can lose the page cache.
+The directory is synced on open and rotation to preserve the file names.
+Rotation at 1 MiB keeps one `.jsonl.1` file of at most 1 MiB.
 An I/O failure warns once and disables the trail for that instance.
 
 Rows contain `ts` (UTC RFC 3339 milliseconds), `boot_ns` (CLOCK_BOOTTIME),
@@ -86,10 +88,16 @@ steady page flips. `ModeChange` covers provisional changes and reverts.
 logical requests; `BlankTest`/`BlankCommit` record individual atomic work,
 including cleanup and restoration.
 `ConnectorPropsTest`/`ConnectorPropsCommit` cover connector colour-property
-transactions using `ALLOW_MODESET`. A `SubmitModeset` result uses `end` with
-`ok: true` only after successful submission; watchdog-deferred attempts use
-`phase: deferred`, `ok: false`, and an explanation. Failed attempts use `end`
-with `ok: false`. A successful submission still awaits the real vblank.
+transactions using `ALLOW_MODESET`.
+
+For `SubmitModeset`, group attempts on a pipe by `submission_ns` (the first
+start's boot time). Each queue attempt starts with `start`. A rejected
+attempt awaiting recovery records `deferred` and the error. A retry records
+whether a modeset is still pending in `commit_pending`. A `queued` row means
+the queue accepted the frame. Only a matching vblank with a submitted frame
+ends it successfully. Queue failure, missing feedback frame, completion
+error, lost flip rescued by the idle watchdog or cancellation ends it with
+`ok: false` and a reason. Ordinary flips and timer ticks produce no rows.
 
 After a crash, preserve both files before restarting repeatedly. Read `.1`
 then `.jsonl`; group by socket and PID, and compare `boot_ns` within the same

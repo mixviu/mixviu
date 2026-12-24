@@ -55,6 +55,7 @@ pub fn register(
                     crate::wire::watchdog::disarm(&state.loop_handle, &mut ctx_ref.watchdog);
                     crate::render::execute::blank::release(ctx_ref);
                     for pipe in &mut ctx_ref.outputs {
+                        pipe.submission.cancel("session paused");
                         crate::render::execute::late_latch::cancel(pipe);
                         pipe.late_latch = Default::default();
                         state.state.redraw.release(&world::state::output_key(&pipe.output));
@@ -133,7 +134,6 @@ pub fn register(
 
 /// The first attachment and every libseat resume run this same transaction.
 pub fn activate(state: &mut Loop, session_context: &Rc<RefCell<NativeRenderContext>>) {
-    handover::activated();
     crate::wire::input::resumed();
     let session_loop_handle = state.loop_handle.clone();
     let render_kick = |ctx, state: &mut Loop| {
@@ -154,6 +154,7 @@ pub fn activate(state: &mut Loop, session_context: &Rc<RefCell<NativeRenderConte
     if !transition(state, true) {
         return;
     }
+    handover::activated();
     headless::wire::arm_inactive(state);
     info!("Session activated");
     crate::render::execute::diagnostics::activated();

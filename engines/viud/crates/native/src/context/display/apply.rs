@@ -64,6 +64,7 @@ fn panel_dpms(state: &mut Loop, ctx_rc: &Rc<RefCell<NativeRenderContext>>, on: b
     // A power transition invalidates the fixed-refresh phase. In particular,
     // a quick off/on must not leave the first repaint behind an old deadline.
     for pipe in &mut ctx_ref.outputs {
+        pipe.submission.cancel("panel power transition");
         crate::render::execute::late_latch::cancel(pipe);
         pipe.late_latch = Default::default();
         state

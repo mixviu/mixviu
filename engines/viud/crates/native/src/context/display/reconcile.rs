@@ -123,6 +123,7 @@ fn bring_up(
         .redraw
         .release(&world::state::output_key(&ctx.pipe().output));
     crate::render::execute::blank::retire(ctx.pipe_mut());
+    ctx.pipe_mut().submission.cancel("output replaced");
     let row = crate::wire::handover::pipe("OutputDrop", ctx.pipe());
     let _ = crate::wire::handover::run(vec![row], || {
         ctx.pipe_mut().drm_output = None;
@@ -375,6 +376,7 @@ fn add_output(
         mode,
         output,
         drm_output: Some(built.drm_output),
+        submission: Default::default(),
         hdr_caps: built.hdr,
         hdr_active,
         hdr_pass: None,
@@ -412,6 +414,7 @@ fn go_dark_primary(state: &mut Loop, ctx: &mut NativeRenderContext) {
         .state
         .redraw
         .release(&world::state::output_key(&ctx.pipe().output));
+    ctx.outputs[0].submission.cancel("output disabled");
     let row = crate::wire::handover::pipe("OutputDrop", &ctx.outputs[0]);
     let _ = crate::wire::handover::run(vec![row], || {
         ctx.outputs[0].drm_output = None;
@@ -531,6 +534,7 @@ pub fn reconcile(state: &mut Loop, ctx_rc: &Ctx) -> Option<OutputChange> {
             graphics::bridge::publish::retire::retire_output(&world::state::output_key(
                 &removed.output,
             ));
+            removed.submission.cancel("output removed");
             let row = crate::wire::handover::pipe("OutputDrop", &removed);
             let _ = crate::wire::handover::run(vec![row], || {
                 drop(removed.drm_output.take());
@@ -590,6 +594,7 @@ pub fn reconcile(state: &mut Loop, ctx_rc: &Ctx) -> Option<OutputChange> {
                             "reconcile: evicted secondary {:?} so the primary can take it over",
                             removed.connector
                         );
+                        removed.submission.cancel("output removed");
                         let row = crate::wire::handover::pipe("OutputDrop", &removed);
                         let _ = crate::wire::handover::run(vec![row], || {
                             drop(removed.drm_output.take());

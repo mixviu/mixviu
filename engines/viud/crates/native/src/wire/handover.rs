@@ -62,6 +62,9 @@ impl Trail {
     fn append(&mut self, row: &Value) -> io::Result<()> {
         let mut bytes = serde_json::to_vec(row)?;
         bytes.push(b'\n');
+        if bytes.len() as u64 > LIMIT {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "oversize trail row"));
+        }
         if self.file.is_none() {
             std::fs::create_dir_all(self.path.parent().unwrap())?;
             self.file = Some(
@@ -195,26 +198,93 @@ pub fn run<T>(rows: Vec<Value>, work: impl FnOnce() -> Result<T, String>) -> Res
     })
 }
 
-/// Preserve the queue policy outcome while distinguishing a deferred attempt
-/// from a successful submission. A queued modeset still awaits its vblank.
-pub fn submit(
-    rows: Vec<Value>,
-    work: impl FnOnce() -> kms::scanout::flip::queue::QueueOutcome,
-) -> kms::scanout::flip::queue::QueueOutcome {
-    use kms::scanout::flip::queue::QueueOutcome;
-    transaction(rows, work, |outcome| match outcome {
-        QueueOutcome::Queued => ("end", true, String::new()),
-        QueueOutcome::DeferredToWatchdog => (
-            "deferred",
-            false,
-            "queue_frame deferred to resume watchdog (detail in journal)".into(),
-        ),
-        QueueOutcome::Failed => (
-            "end",
-            false,
-            "queue_frame failed (detail in journal)".into(),
-        ),
-    })
+/// One outstanding modeset per pipe, following its retries even if the
+/// surface no longer reports commit_pending. Ordinary flips never build rows.
+#[derive(Default)]
+pub struct Submission(Option<Attempt>);
+
+struct Attempt {
+    row: Value,
+    started: Instant,
+    queued: bool,
+}
+
+impl Attempt {
+    fn record(&self, phase: &str, error: Option<&str>) {
+        let mut r = self.row.clone();
+        let (ts, boot) = timestamp();
+        r["ts"] = json!(ts);
+        r["ts_utc"] = r["ts"].clone();
+        r["boot_ns"] = json!(boot);
+        r["phase"] = json!(phase);
+        if phase != "start" {
+            r["ok"] = json!(error.is_none());
+            r["error"] = json!(error.unwrap_or_default());
+            r["elapsed_ms"] = json!(self.started.elapsed().as_secs_f64() * 1000.0);
+        }
+        emit(r);
+    }
+}
+
+impl Submission {
+    pub fn cancel(&mut self, reason: &str) {
+        if let Some(attempt) = self.0.take() {
+            attempt.record("end", Some(reason));
+        }
+    }
+
+    pub fn submit(
+        &mut self,
+        row: Option<Value>,
+        work: impl FnOnce() -> kms::scanout::flip::queue::QueueOutcome,
+    ) -> kms::scanout::flip::queue::QueueOutcome {
+        use kms::scanout::flip::queue::QueueOutcome;
+        if self.0.as_ref().is_some_and(|a| a.queued) {
+            self.cancel("superseded before flip completion");
+        }
+        let modeset = row.is_some();
+        if self.0.is_none() {
+            let Some(mut row) = row else {
+                return work();
+            };
+            row["submission_ns"] = row["boot_ns"].clone();
+            self.0 = Some(Attempt {
+                row,
+                started: Instant::now(),
+                queued: false,
+            });
+        }
+        let attempt = self.0.as_mut().unwrap();
+        attempt.row["commit_pending"] = json!(modeset);
+        attempt.record("start", None);
+        let outcome = work();
+        match &outcome {
+            QueueOutcome::Queued => {
+                attempt.queued = true;
+                attempt.record("queued", None);
+            }
+            QueueOutcome::DeferredToWatchdog(e) => attempt.record("deferred", Some(e)),
+            QueueOutcome::Failed(e) => self.cancel(e),
+        }
+        outcome
+    }
+
+    /// Only a queued frame can complete. A stray vblank while waiting for
+    /// the watchdog to retry a rejected queue is unrelated.
+    pub fn complete<T>(&mut self, result: &Result<Option<T>, String>, rescued: bool) {
+        if !self.0.as_ref().is_some_and(|a| a.queued) {
+            return;
+        }
+        let mut attempt = self.0.take().unwrap();
+        attempt.row["completion"] = json!(if rescued { "idle_rescue" } else { "vblank" });
+        let error = match result {
+            Err(e) => Some(e.as_str()),
+            Ok(None) => Some("frame_submitted returned no frame"),
+            Ok(Some(_)) if rescued => Some("lost flip event, retired by idle watchdog"),
+            Ok(Some(_)) => None,
+        };
+        attempt.record("end", error);
+    }
 }
 
 fn transaction<T>(

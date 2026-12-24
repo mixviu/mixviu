@@ -10,17 +10,17 @@ use std::time::Duration;
 
 /// Pop the user data for the frame that just hit the screen.
 /// Outer Option: was there a submitted frame at all; inner: its user data.
-pub fn pop(output: &mut NativeDrmOutput) -> Option<Option<OutputPresentationFeedback>> {
+pub fn pop(output: &mut NativeDrmOutput) -> Result<Option<Option<OutputPresentationFeedback>>, String> {
     match output.frame_submitted() {
         Ok(Some(feedback)) => {
             // A frame reached the screen — count the vblank/page-flip.
             model::stats::registry::base::vblank();
-            Some(feedback)
+            Ok(Some(feedback))
         }
-        Ok(None) => None,
+        Ok(None) => Ok(None),
         Err(err) => {
             warn!("frame_submitted error: {:?}", err);
-            None
+            Err(format!("{err:?}"))
         }
     }
 }

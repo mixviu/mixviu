@@ -1792,33 +1792,22 @@ fn present(
     let resuming = !(*state.inner.kernel.get(&drivers::resume::base::VBLANK_SEEN));
     // Scope the drm_output borrow so the `Failed` arm can tear the pipe down.
     let (outcome, modeset) = {
-        // Select tearing before inspecting pending state: that selection can
-        // itself make a modeset necessary.
-        let modeset = ctx_ref.outputs[output_idx]
-            .drm_output
-            .as_ref()
-            .is_some_and(|o| {
-                o.with_compositor(|c| {
-                    c.set_tearing(tear);
-                    c.surface().commit_pending()
-                })
-            });
-        let trail_row = modeset
-            .then(|| crate::wire::handover::pipe("SubmitModeset", &ctx_ref.outputs[output_idx]));
-        let Some(drm_output) = ctx_ref.outputs[output_idx].drm_output.as_mut() else {
+        let pipe = &mut ctx_ref.outputs[output_idx];
+        let Some(output) = pipe.drm_output.as_ref() else {
             return false;
         };
-        // Arm the flip mode for THIS commit. `queue_frame` submits synchronously
-        // (the per-pipe `in_flight` guard keeps `pending_frame` empty), so the
-        // set-then-queue ordering is race-free.
+        // Smithay currently sets only an async flip flag. Sample the same
+        // commit_pending predicate as submit(), after selecting that flag.
+        let modeset = output.with_compositor(|c| {
+            c.set_tearing(tear);
+            c.surface().commit_pending()
+        });
+        let row = modeset.then(|| crate::wire::handover::pipe("SubmitModeset", pipe));
+        let drm_output = pipe.drm_output.as_mut().unwrap();
         let trace = ledger::frame_trace::span("kms_queue_frame", trace_output);
-        let outcome = if modeset {
-            crate::wire::handover::submit(trail_row.into_iter().collect(), || {
-                queue(drm_output, Some(feedback), resuming)
-            })
-        } else {
+        let outcome = pipe.submission.submit(row, || {
             queue(drm_output, Some(feedback), resuming)
-        };
+        });
         drop(trace);
         (outcome, modeset)
     };
@@ -1854,7 +1843,7 @@ fn present(
             // A submitted frame: the ledger attributes it to what was pending.
             state.state.redraw.frame(&key, false);
         }
-        QueueOutcome::DeferredToWatchdog => {
+        QueueOutcome::DeferredToWatchdog(_) => {
             late_latch::cancel(&mut ctx_ref.outputs[output_idx]);
             let _skip = ledger::frame_trace::span("kms_defer_watchdog", trace_output);
             // Rendered but not submitted: same invariant break as the capture
@@ -1865,7 +1854,7 @@ fn present(
             // No frame callbacks for this frame; the watchdog re-kicks.
             return false;
         }
-        QueueOutcome::Failed => {
+        QueueOutcome::Failed(_) => {
             late_latch::cancel(&mut ctx_ref.outputs[output_idx]);
             let _skip = ledger::frame_trace::span("kms_skip_queue_failed", trace_output);
             // Fail-soft: this connector's flip failed → drop its scanout target so

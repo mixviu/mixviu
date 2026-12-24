@@ -2,39 +2,71 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 use super::*;
 
+use kms::scanout::flip::queue::QueueOutcome;
+
+fn modeset(crtc: u32) -> Option<Value> {
+    Some(row("SubmitModeset", None, Some(crtc), None))
+}
+
 #[test]
-fn modeset_submission_distinguishes_queued_deferred_and_failed() {
-    use kms::scanout::flip::queue::QueueOutcome;
+fn deferred_modeset_tracks_retry_and_real_completion_on_its_own_pipe() {
     let dir = fixture();
-    for (outcome, phase, ok) in [
-        (QueueOutcome::Queued, "end", true),
-        (QueueOutcome::DeferredToWatchdog, "deferred", false),
-        (QueueOutcome::Failed, "end", false),
-    ] {
-        let before = rows_if_present(&dir);
-        let returned = submit(vec![row("SubmitModeset", None, Some(34), None)], || {
-            let r = rows(&dir);
-            assert_eq!(r.len(), before + 1);
-            assert_eq!(r.last().unwrap()["phase"], "start");
-            outcome
-        });
-        assert_eq!(returned, outcome);
-        let r = rows(&dir);
-        let end = r.last().unwrap();
-        assert_eq!(end["phase"], phase);
-        assert_eq!(end["ok"], ok);
-        assert_eq!(end["error"].as_str().unwrap().is_empty(), ok);
-        assert!(end["elapsed_ms"].is_number());
-    }
+    let mut a = Submission::default();
+    let mut b = Submission::default();
+    let outcome = a.submit(modeset(34), || {
+        assert_eq!(rows(&dir)[0]["phase"], "start");
+        QueueOutcome::DeferredToWatchdog("resume: busy".into())
+    });
+    assert_eq!(outcome, QueueOutcome::DeferredToWatchdog("resume: busy".into()));
+    a.complete(&Ok(Some(())), false);
+    b.submit(modeset(35), || QueueOutcome::Queued);
+    b.complete(&Ok(Some(())), false);
+    a.submit(None, || {
+        assert_eq!(rows(&dir)[5]["phase"], "start");
+        QueueOutcome::Queued
+    });
+    a.complete(&Err::<Option<()>, _>("late commit failure".into()), false);
+    a.submit(None, || QueueOutcome::Queued);
+    a.complete(&Ok(Some(())), false);
+    let r = rows(&dir);
+    assert_eq!(r.len(), 8);
+    assert_eq!(r[1]["phase"], "deferred");
+    assert_eq!(r[1]["ok"], false);
+    assert_eq!(r[1]["error"], "resume: busy");
+    assert_eq!(r[4]["crtc"], 35);
+    assert_eq!(r[4]["ok"], true);
+    assert_eq!(r[5]["commit_pending"], false);
+    assert_eq!(r[6]["phase"], "queued");
+    assert_eq!(r[7]["submission_ns"], r[0]["boot_ns"]);
+    assert_eq!(r[7]["crtc"], 34);
+    assert_eq!(r[7]["phase"], "end");
+    assert_eq!(r[7]["ok"], false);
+    assert_eq!(r[7]["error"], "late commit failure");
+    assert!(r[7]["elapsed_ms"].is_number());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-fn rows_if_present(dir: &std::path::Path) -> usize {
-    if path(dir).exists() {
-        rows(dir).len()
-    } else {
-        0
-    }
+#[test]
+fn retries_rescue_and_teardown_report_terminal_failures_once() {
+    let dir = fixture();
+    let mut s = Submission::default();
+    s.submit(modeset(34), || QueueOutcome::DeferredToWatchdog("busy".into()));
+    s.submit(modeset(34), || QueueOutcome::Failed("rejected".into()));
+    s.submit(modeset(34), || QueueOutcome::Queued);
+    s.complete(&Ok(Some(())), true);
+    s.submit(modeset(34), || QueueOutcome::Queued);
+    s.complete(&Ok(None::<()>), false);
+    s.submit(modeset(34), || QueueOutcome::DeferredToWatchdog("master".into()));
+    pause(|| s.cancel("session paused"));
+    s.cancel("output removed");
+    let ends: Vec<_> = rows(&dir).into_iter().filter(|r| r["phase"] == "end").collect();
+    assert_eq!(ends.len(), 4);
+    assert!(ends.iter().all(|r| r["ok"] == false));
+    assert_eq!(ends[0]["error"], "rejected");
+    assert_eq!(ends[1]["completion"], "idle_rescue");
+    assert_eq!(ends[2]["error"], "frame_submitted returned no frame");
+    assert_eq!(ends[3]["error"], "session paused");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 fn fixture() -> PathBuf {
@@ -116,10 +148,16 @@ fn rotation_keeps_one_previous_file() {
     }
     assert_eq!(rows(&dir).len(), 1);
     let previous = path(&dir).with_extension("jsonl.1");
+    assert!(std::fs::metadata(&previous).unwrap().len() <= LIMIT);
     assert_eq!(
         std::fs::read_to_string(previous).unwrap().lines().count(),
         2
     );
+    assert!(std::fs::metadata(path(&dir)).unwrap().len() <= LIMIT);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    r["data"] = json!("x".repeat(LIMIT as usize));
+    emit(r);
+    assert_eq!(rows(&dir).len(), 1);
     assert!(std::fs::metadata(path(&dir)).unwrap().len() <= LIMIT);
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
     std::fs::remove_dir_all(dir).unwrap();
