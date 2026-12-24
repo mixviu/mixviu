@@ -13,7 +13,7 @@ fn active($s) return $model.resolve($s.layout,nil,nil) end
 fn target_handle($s,$target) return $s.layout.panes[to_string($target.pane)].handle end
 fn refresh($s,$native)
   for $key in keys($s.layout.panes)
-    $p=$s.layout.panes[$key];$n=$native("state",$p.handle,{})
+    $p=$s.layout.panes[$key];$n=$native("state",$p.handle,{track:true})
     $s.layout.panes[$key]=merge($p,$n)
     if $p.binding!=$n.binding or $p.pid!=$n.pid then $s.layout=$model.changed($s.layout,"pane.changed",$model.tab_of($s.layout,$p.id),$p.id,"binding") end
     if $p.cols!=$n.cols or $p.rows!=$n.rows then $s.layout=$model.changed($s.layout,"pane.changed",$model.tab_of($s.layout,$p.id),$p.id,"resized") end

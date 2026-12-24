@@ -134,6 +134,7 @@ struct State {
     next: u64,
     sessions: BTreeMap<String, Arc<Mutex<Terminal>>>,
     placements: BTreeMap<String, Placement>,
+    tracked: BTreeMap<String, Value>,
     pane_ids: BTreeMap<String, u64>,
     metadata: super::metadata::Metadata,
     clipboard_cursor: usize,
@@ -223,6 +224,7 @@ impl Sessions {
                 next: 0,
                 sessions: BTreeMap::new(),
                 placements: BTreeMap::new(),
+                tracked: BTreeMap::new(),
                 pane_ids: BTreeMap::new(),
                 metadata: super::metadata::Metadata::default(),
                 clipboard_cursor: 0,
@@ -340,7 +342,17 @@ impl Sessions {
     }
 
     pub(crate) fn take_changes(&self) -> BTreeSet<String> {
-        std::mem::take(&mut *self.changed.lock().unwrap())
+        // Damage has already woken the renderer. Only wake Mix too if
+        // something it observes changed since its last layout refresh.
+        // Release the dirty set before touching the pane or session locks.
+        let mut handles = std::mem::take(&mut *self.changed.lock().unwrap());
+        handles.retain(|handle| {
+            let Ok(now) = self.call("state", handle, Value::Null) else {
+                return true;
+            };
+            now["exited"] == true || self.state.lock().unwrap().tracked.get(handle) != Some(&now)
+        });
+        handles
     }
     pub(crate) fn layout_bridge(&self) -> super::layout_control::Bridge {
         self.layout.clone()
@@ -789,6 +801,7 @@ impl Sessions {
                     .remove(handle)
                     .ok_or("stale terminal handle")?;
                 state.placements.remove(handle);
+                state.tracked.remove(handle);
                 state.pane_ids.remove(handle);
                 state.cleanup.reserve();
                 t
@@ -841,13 +854,18 @@ impl Sessions {
                 };
                 let g = placement.map_or([0.0; 4], |p| p.rect);
                 let w = placement.map_or([0.0; 4], |p| p.window_rect);
-                Ok(
-                    json!({"pid":if t.pid == 0 { Value::Null } else { json!(t.pid) },"binding_reason":t.launch_notice,"rebind":if t.rebind_attempted { if t.launching() { "pending" } else if t.launch_notice.is_none() { "granted" } else { "failed" } } else { "none" },"title":t.listener.title(),"cols":cols,"rows":rows,
+                let snapshot = json!({"pid":if t.pid == 0 { Value::Null } else { json!(t.pid) },"binding_reason":t.launch_notice,"rebind":if t.rebind_attempted { if t.launching() { "pending" } else if t.launch_notice.is_none() { "granted" } else { "failed" } } else { "none" },"title":t.listener.title(),"cols":cols,"rows":rows,
                     "geometry":{"x":g[0],"y":g[1],"w":g[2],"h":g[3]},
                     "window_geometry":{"x":w[0],"y":w[1],"w":w[2],"h":w[3]},
                     "cell":placement.map(|p|p.cell),"scale":placement.map(|p|p.scale),"font_px":placement.map(|p|p.font_px),
-                    "exited":t.listener.quit.load(Ordering::Acquire),"display_offset":t.display_offset(),"alternate":t.alternate_screen(),"binding":binding,"native_id":pane_id}),
-                )
+                    "exited":t.listener.quit.load(Ordering::Acquire),"display_offset":t.display_offset(),"alternate":t.alternate_screen(),"binding":binding,"native_id":pane_id});
+                if a["track"] == true {
+                    let mut state = self.state.lock().unwrap();
+                    if state.sessions.contains_key(handle) {
+                        state.tracked.insert(handle.into(), snapshot.clone());
+                    }
+                }
+                Ok(snapshot)
             }
             "snapshot" => Ok(json!(t.snapshot_with(
                 a["contents"] != false,
