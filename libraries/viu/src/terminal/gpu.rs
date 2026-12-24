@@ -557,6 +557,7 @@ impl PaneState {
             stats.rows_built += 1;
         }
         let gpu = self.gpu.as_mut().unwrap();
+let shape_ns = self.reserve_ns + started.elapsed().as_nanos() as u64;
         // Backgrounds: one texel per cell, rewritten for rebuilt rows.
         for row in (0..rows).filter(|&r| rebuild[r]) {
             let texels: Vec<u8> = screen.cells[row * cols..(row + 1) * cols]
@@ -654,10 +655,12 @@ impl PaneState {
         });
         self.current = Some(screen);
         stats.glyphs = self.glyph_count;
+let _ = shape_ns;
         stats.atlas_bytes =
             std::mem::take(&mut self.reserve_bytes) + renderer.atlas.uploaded - uploaded;
         self.write_uniform(queue, origin, screen_px, (cell_w, cell_h));
         stats.prepare_ns = self.reserve_ns + started.elapsed().as_nanos() as u64;
+eprintln!("ROWS grid {} {} {} {}",shape_ns,stats.prepare_ns-shape_ns,stats.rows_built,stats.instance_bytes);
         self.stats = stats;
     }
 

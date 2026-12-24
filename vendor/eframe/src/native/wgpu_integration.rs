@@ -806,7 +806,9 @@ impl WgpuWinitRunning<'_> {
         // A hidden parent can run solely for a visible child. Preserve that
         // child's presentation unless this pass actually paints the parent offscreen.
         shared.borrow_mut().offscreen = offscreen && is_visible;
+let clock = std::time::Instant::now();
         let full_output = integration.update(app.as_mut(), viewport_ui_cb.as_deref(), raw_input);
+let layout_ns = clock.elapsed().as_nanos();
         shared.borrow_mut().offscreen = false;
 
         // ------------------------------------------------------------
@@ -859,7 +861,9 @@ impl WgpuWinitRunning<'_> {
         let present_key = egui::Id::unique(("ui.stats.present.v1", viewport_id));
         let previous_present = egui_ctx.data(|d| d.get_temp::<u64>(present_key));
         let vsync_secs = if is_visible {
+let clock = std::time::Instant::now();
             let clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
+eprintln!("ROWS ui {} {}",layout_ns,clock.elapsed().as_nanos());
 
             let mut screenshot_commands = vec![];
             viewport.actions_requested.retain(|cmd| {

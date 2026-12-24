@@ -723,6 +723,7 @@ impl Painter {
             pixels_per_point,
         };
 
+let clock = std::time::Instant::now();
         let user_cmd_bufs = {
             let mut renderer = render_state.renderer.write();
             #[expect(clippy::iter_over_hash_type)] // Order doesn't matter here
@@ -746,6 +747,7 @@ impl Painter {
             )
         };
 
+let upload = clock.elapsed().as_nanos();
         let output_frame = if let Some(surface_state) = self.surfaces.get_mut(&viewport_id)
             && !offscreen
         {
@@ -795,6 +797,7 @@ impl Painter {
             None
         };
 
+let acquire = clock.elapsed().as_nanos();
         let mut capture_buffer = None;
         {
             let renderer = render_state.renderer.read();
@@ -941,6 +944,7 @@ impl Painter {
             encoder.finish()
         };
 
+let pass = clock.elapsed().as_nanos();
         // Submit the commands: both the main buffer and user-defined ones.
         {
             profiling::scope!("Queue::submit");
@@ -952,6 +956,7 @@ impl Painter {
             vsync_sec += start.elapsed().as_secs_f32();
         };
 
+let submit = clock.elapsed().as_nanos();
         // Ensure that the queue guard does not do unnecessary work when dropped
         render_queue_guard.commands_submitted = true;
 
@@ -999,6 +1004,7 @@ impl Painter {
             // wgpu doesn't document where vsync can happen. Maybe here?
             let start = web_time::Instant::now();
             render_state.queue.present(output_frame);
+eprintln!("ROWS gpu {} {} {} {} {}",upload,acquire-upload,pass-acquire,submit-pass,clock.elapsed().as_nanos()-submit);
             vsync_sec += start.elapsed().as_secs_f32();
             self.context.data_mut(|data| {
                 let key = egui::Id::unique(("ui.stats.present.v1", viewport_id));
