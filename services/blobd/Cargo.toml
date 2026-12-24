@@ -53,3 +53,8 @@ tokio-util = { version = "0.7", features = ["io", "rt"] }
 [dev-dependencies]
 tokio-tungstenite.workspace = true
 tempfile.workspace = true
+# The broker pair's signed inventory (tests/bus_v2.rs), as noded's own tests sign it.
+base64.workspace = true
+datetime.workspace = true
+ed25519-dalek.workspace = true
+mesh-trust.workspace = true

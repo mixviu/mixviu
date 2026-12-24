@@ -90,6 +90,10 @@ async fn async_main() -> anyhow::Result<()> {
         }
     };
 
+    // The verified Unix endpoint and broker account, before any state
+    // opens: blobd registers at Bus principal v2 or not at all.
+    let (broker_options, broker_url) = crate::citizen::broker_options()?;
+
     let store = match Store::open_with_uploads(
         &root,
         StoreOptions::from_config(&cfg, origin),
@@ -191,7 +195,8 @@ async fn async_main() -> anyhow::Result<()> {
         cfg.command_max_concurrent,
         signal,
         shutdown.clone(),
-        &bus::noded_url(),
+        &broker_url,
+        &broker_options,
     )
     .await;
     drop(sweep);
