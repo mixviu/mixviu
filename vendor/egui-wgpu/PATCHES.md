@@ -64,6 +64,12 @@ once upstream provides the same surface-independent paint path.
 
 ## Native window frame
 
+The winit painter sets the viewport-scoped temporary boolean
+`("egui-wgpu.resized", viewport_id)` on every resize notification. Toolkit's
+Wayland frame owner consumes it to restore the opaque region after a
+same-size configure. Retire it when the native owner receives resize
+events directly or winit preserves the region.
+
 `src/window_frame.rs` and `.wgsl` implement an opt-in final pass on the
 resolved target, after all egui painting and before capture/presentation.
 Toolkit sets `(radius_px, border_width_px, straight_srgba, chrome_fill_srgba)` under the

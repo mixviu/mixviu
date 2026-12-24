@@ -15,6 +15,10 @@ fn gap_choices($values,$key)
   end
   return $out
 end
+-- Whether the gap is drawn: the stored choice, or what Auto comes to.
+fn panel_gap_on($values)
+  return viu_settings("gaps",$values).panel
+end
 -- Control templates carry presentation only. The registry owns membership,
 -- tiers, options and numeric bounds; an internal or single-value enum has no UI.
 fn tier_rows($s,$rows,$tier)

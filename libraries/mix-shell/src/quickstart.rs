@@ -32,7 +32,6 @@ pub(super) fn run(entry: &str, args: &[String], no_prelude: bool) -> i32 {
         }
     };
     let provenance = super::script_meta::provenance(Some(file), script.as_bytes(), None);
-    super::warn_trailing_flag_args(args, mix::parse_script_header(script).version_flag_script);
     super::run_source(
         script,
         Some(label),

@@ -59,6 +59,7 @@ pub fn style(theme: &Theme) -> Style {
     if theme.overlay().reduced_motion || theme.ui().reduced_motion {
         style.animation_time = 0.0;
         style.scroll_animation = egui::style::ScrollAnimation::none();
+        style.visuals.text_cursor.blink = false;
     }
     apply_role_overlay(&mut style.visuals, theme);
     style
