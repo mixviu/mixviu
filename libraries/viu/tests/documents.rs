@@ -55,7 +55,8 @@ impl Keyboard {
                     let split = controls.iter().filter(|w| w.kind == "editor").count() > 1;
                     let mut top = 120.0;
                     for widget in controls {
-                        let mut draw = |ui: &mut egui::Ui| self.widgets.widget(ui, widget, &json!({}));
+                        let mut draw =
+                            |ui: &mut egui::Ui| self.widgets.widget(ui, widget, &json!({}));
                         intents.extend(if split && widget.kind == "editor" {
                             let half = egui::Rect::from_min_size(
                                 egui::pos2(0.0, top),
@@ -184,8 +185,7 @@ fn closing_find_gives_the_keyboard_back_to_the_document() {
     h.frame(&searching, "");
     h.frame(&searching, "needle");
     assert_eq!(h.text("two"), "x", "the field has the keyboard");
-    let closed =
-        |events: &[Intent]| events.iter().any(|e| e.id == "find" && e.action == "close");
+    let closed = |events: &[Intent]| events.iter().any(|e| e.id == "find" && e.action == "close");
     let events = h.key(&searching, egui::Key::Escape);
     assert!(closed(&events));
     h.frame(&panes, "back");
