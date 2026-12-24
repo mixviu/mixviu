@@ -106,6 +106,15 @@ impl Mp4Options {
         Ok(options)
     }
 
+    pub(super) fn for_timeline(mut self, t: &Timeline) -> Self {
+        // A held reference decoded ahead of B-frames would advance DTS by
+        // the whole hold before those earlier pictures could be displayed.
+        if t.encode.hold_identical {
+            self.bframes = 0;
+        }
+        self
+    }
+
     pub(super) fn gop_frames(self, fps: u32) -> u32 {
         ((self.keyint_s * f64::from(fps)).round() as u32).max(1)
     }

@@ -213,12 +213,23 @@ identical slots in WebM or fast-start MP4. The default is false. The renderer
 compares every sample of the composed YUV planes after scaling and fades.
 The first picture is a keyframe. A hold can span a segment or keyframe
 boundary, in which case the next changed picture starts the new chunk.
-WebM block times use the original 30 fps grid in milliseconds. MP4 sample
-durations count slots, switching to 48 kHz ticks for a fractional final
-slot. Both include the last hold.
+WebM block starts use the original 30 fps grid in milliseconds. The last
+block ends at the nearest millisecond and the container records the exact
+48 kHz sample duration. MP4 sample durations count slots, switching to
+48 kHz ticks for a fractional final slot even if no pictures merged.
+
+MP4 holds disable B-frames, including when requested with `--bframes`.
+The receipt reports `encode.bframes` as zero. Keeping decode and display
+order identical prevents a long hold from delaying earlier pictures or
+advancing audio past them. This can cost some compression on moving scenes.
+
+Both containers keep audio timestamps intact. During a hold, a whole
+hold's worth of Opus or AAC packets can appear together. A streaming
+reader may need to read through that audio to reach the next picture.
 
 With this option, `frames_out` counts timeline slots, `frames_encoded` counts
-coded pictures and `repeats` counts slots covered by holds. For example,
+coded pictures and `repeats` counts slots covered by holds. Only chunks
+that emit pictures count towards `chunks` and video `codec_attempts`. For example,
 30 identical slots produce one picture lasting a second. Use presentation
 timestamps when playing the result. A lossy encoder can reconstruct a
 different picture when its prediction history changes.

@@ -1197,6 +1197,7 @@ fn compose(
     sources: &mut [Option<Source>],
     fade_index: &mut usize,
     k: u64,
+    lookbehind: bool,
     stats: &mut ScaleStats,
 ) -> Result<(Arc<Bgra>, bool)> {
     let j = v.segments.partition_point(|s| frame(s.at_s) <= k) - 1;
@@ -1215,11 +1216,14 @@ fn compose(
         )?);
     }
     let current_slot = slot(s, k)?;
+    // Source::new may populate the shared still cache on any worker. Count
+    // that once, but discard per-reader scaling for the preceding slot.
+    let mut scratch = ScaleStats::default();
     let (mut b, mut repeat) = sources[j].as_mut().ok_or("missing_segment_reader")?.get(
         current_slot,
         v.width,
         v.height,
-        stats,
+        if lookbehind { &mut scratch } else { stats },
     )?;
     while v
         .crossfades
@@ -1242,7 +1246,12 @@ fn compose(
         let (a, _) = sources[j - 1]
             .as_mut()
             .ok_or("missing_segment_reader")?
-            .get(old_slot, v.width, v.height, stats)?;
+            .get(
+                old_slot,
+                v.width,
+                v.height,
+                if lookbehind { &mut scratch } else { stats },
+            )?;
         let weight = fade_weight(f, k)?;
         b = Arc::new(a.crossfade(&b, weight)?);
         repeat = false;
@@ -1274,6 +1283,7 @@ pub fn reference(path: &Path, out: impl std::io::Write) -> Result<()> {
             &mut sources,
             &mut fade_index,
             k,
+            false,
             &mut scaling,
         )?;
         if !repeat || programme_gain(v, k, frame(t.duration_s)).is_some() {
@@ -1314,6 +1324,7 @@ fn visit_pictures(
             &mut sources,
             &mut fade_index,
             k,
+            k < start,
             &mut scaling,
         )?;
         if k >= start {
@@ -1443,7 +1454,7 @@ struct VideoResult {
     durations: Vec<u32>,
     encoded: usize,
     scaling: ScaleStats,
-    /// Chunks encoded: fewer than planned when the audio stopped the video.
+    /// Chunks that emitted pictures. A hold can span entire planned chunks.
     chunks: usize,
     wall_s: f64,
 }
@@ -1453,37 +1464,28 @@ impl VideoResult {
         self.durations.get(pts as usize).copied().unwrap_or(1)
     }
 
-    // Durations belong to pictures in presentation order. MP4's decode
-    // clock advances by those same durations in encoder output order.
+    // Both encoders emit held pictures in presentation order. Walk back
+    // from the exact end so every duration reaches the next change.
     fn time_holds(&mut self, order: &[u64], t: &Timeline, format: Format) -> Result<()> {
         let slots = frame(t.duration_s);
         let samples = (t.duration_s * 48_000.0).round() as u32;
-        // Keep MP4's original timebase wherever possible, including every
-        // unchanged stream. A partial final slot needs the movie clock.
+        // A partial final slot needs the movie clock even if nothing merged.
         let mut end = slots as u32;
-        if matches!(format, Format::Mp4(_)) && self.packets < slots && samples != end * 1600 {
+        if matches!(format, Format::Mp4(_)) && samples != end * 1600 {
             self.ticks_per_slot = 1600;
             end = samples;
         }
         self.durations.resize(slots as usize, 0);
-        for &pts in order {
-            let Some(d @ 0) = self.durations.get_mut(pts as usize) else {
+        for &pts in order.iter().rev() {
+            if pts >= slots {
                 return refuse("invalid_picture_timestamp");
-            };
-            *d = 1;
-        }
-        for (i, d) in self.durations.iter_mut().enumerate().rev() {
-            if *d != 0 {
-                let start = i as u32 * self.ticks_per_slot;
-                *d = end - start;
-                end = start;
             }
-        }
-        let mut dts = 0u64;
-        for &pts in order {
-            let start = pts * u64::from(self.ticks_per_slot);
-            self.composition_shift = self.composition_shift.max(dts.saturating_sub(start));
-            dts += u64::from(self.duration(pts));
+            let start = pts as u32 * self.ticks_per_slot;
+            if start >= end {
+                return refuse("invalid_picture_timestamp");
+            }
+            self.durations[pts as usize] = end - start;
+            end = start;
         }
         Ok(())
     }
@@ -1581,12 +1583,12 @@ fn encode_video(
                 .collect::<std::result::Result<Vec<_>, String>>()
         })?;
         for chunk in batch {
-            result.chunks += 1;
             result.scaling.frames += chunk.scaling.frames;
             result.scaling.wall_s += chunk.scaling.wall_s;
             if chunk.packets.is_empty() {
                 continue;
             }
+            result.chunks += 1;
             if result.config.is_empty() {
                 result.config = chunk.config;
             } else if result.config != chunk.config {
@@ -1668,7 +1670,6 @@ fn mux_webm(
     )?;
     let mut keyframes = 0;
     let mut packets = audio_packets.iter().enumerate().peekable();
-    let held = video.packets < frame(t.duration_s);
     let samples = (t.duration_s * 48_000.0).round() as u64;
     for i in 0..video.packets {
         let packet = read_packet(spool)?;
@@ -1678,8 +1679,8 @@ fn mux_webm(
             writer.opus_packet(i as u64 * 20, &a.data, a.discard_padding)?;
         }
         keyframes += usize::from(packet.key_frame);
-        let end_ms = if held && i + 1 == video.packets {
-            samples / 48
+        let end_ms = if t.encode.hold_identical && i + 1 == video.packets {
+            (samples + 24) / 48
         } else {
             (packet.pts + u64::from(video.duration(packet.pts))) * 1000 / 30
         };
@@ -1690,7 +1691,7 @@ fn mux_webm(
     }
     if head.is_some() {
         writer.set_duration_samples(audio_samples as u64);
-    } else if held {
+    } else if t.encode.hold_identical {
         writer.set_duration_samples(samples);
     }
     writer.finish()?.flush()?;
@@ -1795,9 +1796,9 @@ fn run_inner(
         .into());
     }
     let out = out.ok_or("render: missing --out")?;
-    let format = match out.extension().and_then(|ext| ext.to_str()) {
-        Some(ext) if ext.eq_ignore_ascii_case("mp4") => Format::Mp4(options),
-        Some(ext) if ext.eq_ignore_ascii_case("webm") => Format::Webm,
+    let mp4 = match out.extension().and_then(|ext| ext.to_str()) {
+        Some(ext) if ext.eq_ignore_ascii_case("mp4") => true,
+        Some(ext) if ext.eq_ignore_ascii_case("webm") => false,
         _ => {
             let _ = media_audio::cli::diagnostic(format_args!(
                 "usage: av render TIMELINE.json --out FILE.webm|FILE.mp4\nFor audio output use av audio TIMELINE.json --out FILE.m4a"
@@ -1814,7 +1815,8 @@ fn run_inner(
         ..Default::default()
     };
     let (mut starts, directories) = t.validate_sources(&base, &mut catalog)?;
-    if let Format::Mp4(options) = format {
+    let format = if mp4 {
+        let options = options.for_timeline(&t);
         if !options.keyint_fits(t.video.fps) {
             let _ = media_audio::cli::diagnostic(format_args!(
                 "--keyint-s must span at least one frame at {} fps",
@@ -1823,7 +1825,10 @@ fn run_inner(
             return Ok(64);
         }
         starts = mp4_starts(&t, options)?;
-    }
+        Format::Mp4(options)
+    } else {
+        Format::Webm
+    };
     if t.audio.sources.is_empty() {
         // No sources: a silent programme has no loudness to master, so the
         // output carries video only instead of refusing.
@@ -1945,7 +1950,7 @@ fn run_inner(
     let encoded = video.encoded;
     let scaled_frames = video.scaling.frames;
     let scale_wall_s = video.scaling.wall_s;
-    let chunk_count = starts.len() - 1;
+    let chunk_count = video.chunks;
     use std::io::{Seek, SeekFrom};
     spool.file.seek(SeekFrom::Start(0))?;
     let mut spool_reader = io::BufReader::new(&mut spool.file);
@@ -2019,6 +2024,7 @@ fn silent(
         format,
         &AtomicBool::new(false),
     )?;
+    let chunk_count = video.chunks;
     let (encoded, scaled, scale_wall, video_wall) = (
         video.encoded,
         video.scaling.frames,
@@ -2036,9 +2042,9 @@ fn silent(
     let size = pending.file.metadata()?.len();
     progress.event("mux", "end", serde_json::json!({"bytes":size}));
     let n = frame(t.duration_s);
-    let mut receipt = serde_json::json!({"peak_rss_kib":peak_rss_kib(), "scaling": {"filter":"bicubic_catmull_rom_gamma","frames":scaled,"sum_wall_s":scale_wall,"mean_ms":scale_wall*1000.0/scaled.max(1) as f64}, "frames_out": n, "frames_encoded": encoded, "repeats": n-encoded as u64, "keyframes": keyframes, "chunks": starts.len() - 1, "parallel_chunks": t.encode.chunks, "wall_s": overall.elapsed().as_secs_f64(), "cpu_s": cpu()-total_cpu, "effective_fps": n as f64/overall.elapsed().as_secs_f64(), "bytes": size, "audio": null});
+    let mut receipt = serde_json::json!({"peak_rss_kib":peak_rss_kib(), "scaling": {"filter":"bicubic_catmull_rom_gamma","frames":scaled,"sum_wall_s":scale_wall,"mean_ms":scale_wall*1000.0/scaled.max(1) as f64}, "frames_out": n, "frames_encoded": encoded, "repeats": n-encoded as u64, "keyframes": keyframes, "chunks": chunk_count, "parallel_chunks": t.encode.chunks, "wall_s": overall.elapsed().as_secs_f64(), "cpu_s": cpu()-total_cpu, "effective_fps": n as f64/overall.elapsed().as_secs_f64(), "bytes": size, "audio": null});
     receipt["limits"] = serde_json::json!({"cpu":t.limits.cpu,"mem_bytes":t.limits.mem.unwrap_or(8 * 1024 * 1024 * 1024)});
-    receipt["stages"] = serde_json::json!({"video": {"wall_s": video_wall, "codec_passes_per_chunk": 1, "codec_attempts": starts.len() - 1}});
+    receipt["stages"] = serde_json::json!({"video": {"wall_s": video_wall, "codec_passes_per_chunk": 1, "codec_attempts": chunk_count}});
     receipt["encode_requested"] = requested;
     receipt["encode_effective"] = serde_json::json!({"chunks":t.encode.chunks,"threads":t.encode.threads,"tile_cols":t.encode.tile_cols,"tile_rows":t.encode.tile_rows});
     if let Format::Mp4(options) = format {
@@ -2055,17 +2061,16 @@ fn silent(
 /// compositing, packet spool and container writers serve both entry points.
 pub fn run_video_only(path: &Path, out: &Path, mp4: bool) -> Result<u8> {
     use std::io::{Seek, SeekFrom};
-    let format = if mp4 {
-        Format::Mp4(Mp4Options::default())
-    } else {
-        Format::Webm
-    };
     let (file, base) = opened_timeline(path)?;
     let mut t: Timeline = serde_json::from_reader(io::BufReader::new(file.take(16 * 1024 * 1024)))?;
     let (mut starts, directories) = t.validate(&base)?;
-    if let Format::Mp4(options) = format {
+    let format = if mp4 {
+        let options = Mp4Options::default().for_timeline(&t);
         starts = mp4_starts(&t, options)?;
-    }
+        Format::Mp4(options)
+    } else {
+        Format::Webm
+    };
     let progress = media_audio::progress::Progress::new(false);
     let mut pending = media_audio::pending::Pending::new(out)?;
     let mut spool = media_audio::pending::Pending::new(out)?;
