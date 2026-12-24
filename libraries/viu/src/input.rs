@@ -36,7 +36,8 @@ pub(crate) fn key_focus_for_viewport(ctx: &egui::Context, viewport: egui::Viewpo
 #[derive(Clone, Copy, Default)]
 struct FocusOwner {
     app: bool,
-    menu: bool,
+    app_menu: bool,
+    initial_focus: Option<egui::Id>,
 }
 
 fn focus_owner(ctx: &egui::Context) -> FocusOwner {
@@ -61,9 +62,9 @@ impl egui::Plugin for AppKeyFocus {
     fn input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         let app_id = viewport_focus_id(raw.viewport_id, "app");
         let app = ctx.data(|d| d.get_temp::<bool>(app_id)).unwrap_or(false);
-        // Native window/menu input retains its existing ownership, including
-        // activation after Alt+Space. A parked header focus is not an open menu.
-        let menu = app
+        // App focus must leave native menus their keys up front. Host focus
+        // checks what remains after menu navigation and widget activation.
+        let app_menu = app
             && (toolkit::titlebar::window_menu_open(ctx, raw.viewport_id)
                 || toolkit::menu::is_open(ctx)
                 || raw.events.iter().any(|e| {
@@ -77,15 +78,37 @@ impl egui::Plugin for AppKeyFocus {
             // Ownership belongs to this input batch, even if a scene or menu
             // changes while drawing it. Never replay an undelivered old batch.
             d.remove::<Vec<egui::Event>>(id);
-            d.insert_temp(owner_id, FocusOwner { app, menu });
+            d.insert_temp(
+                owner_id,
+                FocusOwner {
+                    app,
+                    app_menu,
+                    initial_focus: None,
+                },
+            );
         });
-        if !app || menu {
+        if !app || app_menu {
             return;
         }
         ctx.data_mut(|d| d.insert_temp(id, raw.events.clone()));
         // Releases must reach egui: their press may have gone to a menu in an
         // earlier batch. They cannot activate a widget or traverse focus.
         raw.events.retain(|e| !filtered_key(e));
+    }
+
+    fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
+        // egui has applied pending focus changes for this viewport. Sample
+        // before a control can activate and move focus, even on a redraw or
+        // when the previous pass skipped scene event delivery.
+        if ui.input(|i| i.events.iter().any(activation_press)) {
+            let id = focus_id(ui.ctx(), "owner");
+            ui.memory_mut(|m| {
+                let focused = m.focused();
+                m.data
+                    .get_temp_mut_or_default::<FocusOwner>(id)
+                    .initial_focus = focused;
+            });
+        }
     }
 }
 
@@ -110,9 +133,79 @@ pub(crate) fn focus_events(ctx: &egui::Context) -> Option<Vec<egui::Event>> {
     }))
 }
 
-/// Use the same batch ownership as the raw hook, including capture-mode
-/// delivery before widgets and menu dismissal during the current frame.
-/// On menu frames, capture exclusivity is lifted for all keys, not only the menu's.
+fn activation_press(event: &egui::Event) -> bool {
+    matches!(
+        event,
+        egui::Event::Key {
+            key: egui::Key::Enter | egui::Key::Space,
+            pressed: true,
+            ..
+        }
+    )
+}
+
+// egui also reports Clicked for numeric inputs whose value only changes
+// through dragging, editing or stepping. Only action roles use the click.
+fn activates_on_click(role: egui::Role) -> bool {
+    use egui::Role;
+    matches!(
+        role,
+        Role::Button
+            | Role::DefaultButton
+            | Role::CheckBox
+            | Role::RadioButton
+            | Role::Switch
+            | Role::Link
+            | Role::ComboBox
+            | Role::MenuItem
+            | Role::MenuItemCheckBox
+            | Role::MenuItemRadio
+            | Role::Tab
+            | Role::ListBoxOption
+            | Role::Row
+    )
+}
+
+fn keyboard_click(ctx: &egui::Context, before: Option<egui::Id>) -> bool {
+    let reported = ctx.output(|o| {
+        o.events.iter().any(|e| {
+            matches!(e, egui::output::OutputEvent::Clicked(info)
+                if info.enabled && activates_on_click(info.role))
+        })
+    });
+    if !reported || ctx.input(|i| i.pointer.primary_clicked()) {
+        return false;
+    }
+    // Tab can grant focus during widget creation. If the action immediately
+    // hands it on, neither focus snapshot sees the control that reported it.
+    if ctx.input(|i| {
+        i.events.iter().any(|e| {
+            matches!(
+                e,
+                egui::Event::Key {
+                    key: egui::Key::Tab,
+                    ..
+                }
+            ) && filtered_key(e)
+        })
+    }) {
+        return true;
+    }
+    // read_response recomputes clicks using focus *now*. A control can hand
+    // focus on as it acts, so check both focus IDs against this pass alone.
+    let now = ctx.memory(|m| m.focused());
+    ctx.viewport(|v| {
+        [before, now].into_iter().flatten().any(|id| {
+            v.this_pass
+                .widgets
+                .get(id)
+                .is_some_and(|w| w.enabled && w.sense.senses_click())
+        })
+    })
+}
+
+/// Keep the raw hook's app reservation even if a menu closes during drawing.
+/// In either focus mode, a native click owns the activation presses egui saw.
 pub(crate) fn scene_events(
     ctx: &egui::Context,
     keyboard: bool,
@@ -121,8 +214,17 @@ pub(crate) fn scene_events(
 ) -> Vec<(&'static str, Value)> {
     let owner = focus_owner(ctx);
     let mut events = focus_events(ctx).unwrap_or_else(|| ctx.input(|i| i.events.clone()));
-    if owner.menu {
+    if owner.app_menu {
         events.retain(|event| !app_key(event));
+    }
+    // focus_events also restored app presses that never reached the widgets.
+    let native_press = |e: &egui::Event| activation_press(e) && !(owner.app && app_key(e));
+    if keyboard
+        && !typing
+        && events.iter().any(native_press)
+        && keyboard_click(ctx, owner.initial_focus)
+    {
+        events.retain(|event| !native_press(event));
     }
     scene_owner_events(
         &events,
@@ -130,7 +232,7 @@ pub(crate) fn scene_events(
         keyboard,
         text,
         typing,
-        owner.app && !owner.menu,
+        owner.app && !owner.app_menu,
     )
 }
 
@@ -140,11 +242,19 @@ pub(crate) fn capture_scene_events(
     text: bool,
     typing: bool,
 ) -> Vec<(&'static str, Value)> {
-    let menu = focus_owner(ctx).menu;
-    let events = scene_events(ctx, keyboard, text, typing);
+    let owner = focus_owner(ctx);
+    // Host capture owns the remaining input regardless of earlier widget
+    // output. App focus still needs its reserved keys and menu handling.
+    let events = if owner.app {
+        scene_events(ctx, keyboard, text, typing)
+    } else {
+        ctx.input(|i| owner_events(&i.events, i.modifiers, keyboard, text, typing))
+    };
+    // Only app focus leaves keys for menus drawn after capture.
+    let capture_keys = keyboard && !owner.app_menu;
     ctx.input_mut(|input| {
         input.events.retain(|event| {
-            !(!menu && keyboard && matches!(event, egui::Event::Key { .. })
+            !(capture_keys && matches!(event, egui::Event::Key { .. })
                 || text && matches!(event, egui::Event::Text(_)))
         });
     });
@@ -570,6 +680,322 @@ mod tests {
         }
     }
 
+    fn button_focused_between_passes() -> (egui::Context, egui::Pos2) {
+        let ctx = egui::Context::default();
+        key_focus(&ctx, false);
+        let mut button = None;
+        ctx.run_ui(Default::default(), |ui| {
+            let r = ui.button("Open");
+            button = Some((r.id, r.rect.center()));
+            assert!(scene_events(ui.ctx(), true, false, false).is_empty());
+        })
+        .drop_without_applying_deltas();
+        let (id, pos) = button.unwrap();
+        ctx.memory_mut(|m| m.request_focus(id));
+        (ctx, pos)
+    }
+
+    #[test]
+    fn host_activation_after_focus_granted_between_passes() {
+        let (ctx, _) = button_focused_between_passes();
+        let input = egui::RawInput {
+            events: vec![key_event(egui::Key::Enter, true, egui::Modifiers::NONE)],
+            ..Default::default()
+        };
+        let mut clicks = 0;
+        let mut passes = 0;
+        ctx.run_ui(input, |ui| {
+            passes += 1;
+            let opener = ui.button("Open");
+            let passive = egui::Sense::focusable_noninteractive();
+            let next = ui.allocate_response(egui::vec2(20., 20.), passive);
+            if opener.clicked() {
+                clicks += 1;
+                next.request_focus();
+                assert!(next.has_focus());
+                ui.ctx().request_discard("redraw after focus transfer");
+            }
+            let sent = scene_events(ui.ctx(), true, false, false);
+            assert!(sent.is_empty(), "{sent:?}");
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(clicks, 1);
+        assert_eq!(passes, 2);
+    }
+
+    #[test]
+    fn host_activation_redraw_forgets_focus_even_if_delivery_was_skipped() {
+        let (ctx, _) = button_focused_between_passes();
+        let input = egui::RawInput {
+            events: vec![key_event(egui::Key::Space, true, egui::Modifiers::NONE)],
+            ..Default::default()
+        };
+        let mut redrawn = false;
+        ctx.run_ui(input, |ui| {
+            let button = ui.button("Open");
+            if ui.current_pass_index() == 0 {
+                assert!(button.clicked());
+                button.surrender_focus();
+                ui.request_discard("skip scene delivery");
+                return;
+            }
+            redrawn = true;
+            assert_ne!(focus_owner(ui.ctx()).initial_focus, Some(button.id));
+            assert!(scene_events(ui.ctx(), true, false, false).is_empty());
+        })
+        .drop_without_applying_deltas();
+        assert!(redrawn);
+    }
+
+    #[test]
+    fn host_activation_capture_keeps_enter_even_after_a_reported_click() {
+        let (ctx, _) = button_focused_between_passes();
+        let input = egui::RawInput {
+            events: vec![key_event(egui::Key::Enter, true, egui::Modifiers::NONE)],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            assert!(ui.button("Open").clicked());
+            let sent = capture_scene_events(ui.ctx(), true, false, false);
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].0, "viu.key");
+            assert_eq!(sent[0].1["key"], "Enter");
+            assert!(!ui.input(|i| i.key_pressed(egui::Key::Enter)));
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn host_activation_primary_click_in_same_batch_preserves_enter() {
+        let (ctx, pos) = button_focused_between_passes();
+        let pointer = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let input = egui::RawInput {
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                pointer(true),
+                pointer(false),
+                key_event(egui::Key::Enter, true, egui::Modifiers::NONE),
+                key_event(egui::Key::Enter, false, egui::Modifiers::NONE),
+            ],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            let button = ui.button("Open");
+            assert!(button.has_focus() && button.clicked_by(egui::PointerButton::Primary));
+            let sent = scene_events(ui.ctx(), true, false, false);
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].1["key"], "Enter");
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn host_activation_distinguishes_actions_from_numeric_controls() {
+        for key in [egui::Key::Enter, egui::Key::Space] {
+            let check = |acts: bool, draw: &mut dyn FnMut(&mut egui::Ui) -> egui::Response| {
+                let ctx = egui::Context::default();
+                toolkit::install(&ctx, &toolkit::Theme::embedded());
+                key_focus(&ctx, false);
+                ctx.run_ui(Default::default(), |ui| draw(ui).request_focus())
+                    .drop_without_applying_deltas();
+                let input = egui::RawInput {
+                    events: vec![key_event(key, true, egui::Modifiers::NONE)],
+                    ..Default::default()
+                };
+                ctx.run_ui(input, |ui| {
+                    let response = draw(ui);
+                    let sent = scene_events(ui.ctx(), true, false, false);
+                    if acts {
+                        assert!(response.clicked());
+                        assert!(sent.is_empty(), "{sent:?}");
+                    } else {
+                        assert!(!response.changed());
+                        assert_eq!(sent.len(), 1, "{key:?} on {response:?}");
+                        assert_eq!(sent[0].0, "viu.key");
+                        assert_eq!(sent[0].1["key"], key_name(key));
+                    }
+                })
+                .drop_without_applying_deltas();
+            };
+            check(true, &mut |ui| ui.button("Open"));
+            check(true, &mut |ui| ui.checkbox(&mut false, "Show"));
+            check(true, &mut |ui| ui.radio(false, "Choice"));
+            check(true, &mut |ui| ui.selectable_label(false, "Row"));
+            check(true, &mut |ui| ui.link("Details"));
+            let mut value = 50.;
+            check(false, &mut |ui| {
+                ui.add(toolkit::slider::Slider::new(&mut value, 0.0..=100.0))
+            });
+            // Tab itself opens DragValue's editor. Check before the press
+            // and on the following frame so a newly opened editor is visible.
+            let ctx = egui::Context::default();
+            key_focus(&ctx, false);
+            for press in [Some(egui::Key::Tab), Some(key), None] {
+                let input = egui::RawInput {
+                    events: press
+                        .map(|k| key_event(k, true, egui::Modifiers::NONE))
+                        .into_iter()
+                        .collect(),
+                    ..Default::default()
+                };
+                ctx.run_ui(input, |ui| {
+                    let response = ui.add(egui::DragValue::new(&mut value));
+                    assert!(!response.changed());
+                    let editing = press == Some(egui::Key::Tab) || key == egui::Key::Space;
+                    assert_eq!(response.has_focus(), editing);
+                    if editing {
+                        assert!(egui::TextEdit::load_state(ui.ctx(), response.id).is_some());
+                    }
+                    let sent = scene_events(ui.ctx(), true, false, false);
+                    if press == Some(key) {
+                        assert_eq!(sent.len(), 1);
+                        assert_eq!(sent[0].0, "viu.key");
+                        assert_eq!(sent[0].1["key"], key_name(key));
+                    }
+                })
+                .drop_without_applying_deltas();
+            }
+            assert_eq!(value, 50.);
+        }
+    }
+
+    #[test]
+    fn host_activation_tab_and_enter_can_pass_focus_on() {
+        let ctx = egui::Context::default();
+        key_focus(&ctx, false);
+        let input = egui::RawInput {
+            events: vec![
+                key_event(egui::Key::Tab, true, egui::Modifiers::NONE),
+                key_event(egui::Key::Enter, true, egui::Modifiers::NONE),
+            ],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            assert!(ui.button("Open").clicked());
+            let passive = egui::Sense::focusable_noninteractive();
+            ui.allocate_response(egui::vec2(20., 20.), passive)
+                .request_focus();
+            let sent = scene_events(ui.ctx(), true, false, false);
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert_eq!(sent[0].0, "viu.key");
+            assert_eq!(sent[0].1["key"], "Tab");
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn host_activation_includes_modified_enter() {
+        for (app, modifiers) in [
+            (false, egui::Modifiers::CTRL),
+            (false, egui::Modifiers::ALT),
+            (true, egui::Modifiers::CTRL),
+        ] {
+            let (ctx, _) = button_focused_between_passes();
+            key_focus(&ctx, app);
+            let input = egui::RawInput {
+                events: vec![key_event(egui::Key::Enter, true, modifiers)],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                assert!(ui.button("Open").clicked());
+                assert!(scene_events(ui.ctx(), true, false, false).is_empty());
+            })
+            .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn app_focus_keeps_reserved_space_when_ctrl_enter_clicks_a_button() {
+        let (ctx, _) = button_focused_between_passes();
+        key_focus(&ctx, true);
+        let input = egui::RawInput {
+            events: vec![
+                key_event(egui::Key::Space, true, egui::Modifiers::NONE),
+                key_event(egui::Key::Enter, true, egui::Modifiers::CTRL),
+            ],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            assert!(ui.button("Open").clicked());
+            let sent = scene_events(ui.ctx(), true, false, false);
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert_eq!(sent[0].0, "viu.key");
+            assert_eq!(sent[0].1["key"], "Space");
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn a_key_belongs_to_the_control_that_used_it_in_this_pass() {
+        let ctx = egui::Context::default();
+        key_focus(&ctx, false);
+        // `drawn` is false when the opener has gone and something else is clicked.
+        let pass = |events: Vec<egui::Event>, focus: bool, drawn: bool| {
+            let (mut clicks, mut sent) = (0, Vec::new());
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let opener = drawn.then(|| ui.button("Open"));
+                    if opener.is_none() {
+                        let other = egui::WidgetInfo::new(egui::Role::Button);
+                        let clicked = egui::output::OutputEvent::Clicked(other);
+                        ui.ctx().output_mut(|o| o.events.push(clicked));
+                    }
+                    // Hand focus to a passive target or a clickable canvas.
+                    let canvas = ui.interact(
+                        egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(50.0, 50.0)),
+                        egui::Id::unique("canvas"),
+                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            egui::Sense::focusable_noninteractive()
+                        } else {
+                            egui::Sense::click()
+                        },
+                    );
+                    if let Some(opener) = opener {
+                        if focus {
+                            opener.request_focus();
+                        }
+                        if opener.clicked() {
+                            clicks += 1;
+                            canvas.request_focus();
+                        }
+                    }
+                    sent.extend(scene_events(ui.ctx(), true, false, false));
+                },
+            )
+            .drop_without_applying_deltas();
+            (clicks, sent)
+        };
+        let press = |key| vec![key_event(key, true, egui::Modifiers::NONE)];
+        // Without a release, egui marks the next press as a repeat.
+        let release = |key| vec![key_event(key, false, egui::Modifiers::NONE)];
+        for key in [egui::Key::Enter, egui::Key::Space] {
+            pass(vec![], true, true);
+            pass(vec![], false, true);
+            let (clicks, sent) = pass(press(key), false, true);
+            assert_eq!(clicks, 1);
+            assert!(sent.is_empty(), "the opener used {key:?}: {sent:?}");
+            pass(release(key), false, true);
+            let (clicks, sent) = pass(press(key), false, true);
+            assert_eq!(clicks, 0);
+            assert_eq!(sent.len(), 1, "the canvas leaves {key:?} to the app");
+            pass(release(key), true, true);
+            pass(vec![], false, true);
+            let (clicks, sent) = pass(press(key), false, false);
+            assert_eq!(clicks, 0);
+            assert_eq!(sent.len(), 1, "the opener has gone: {key:?}");
+            pass(release(key), false, true);
+        }
+    }
+
     fn menu_frame(
         ctx: &egui::Context,
         events: Vec<egui::Event>,
@@ -614,6 +1040,95 @@ mod tests {
         key_focus(&ctx, true);
         menu_frame(&ctx, vec![], false);
         ctx
+    }
+
+    #[test]
+    fn host_activation_alt_space_opens_window_menu_or_clicks_button() {
+        for (app, available) in [(false, true), (false, false), (true, true), (true, false)] {
+            let ctx = if available {
+                menu_context()
+            } else {
+                egui::Context::default()
+            };
+            key_focus(&ctx, app);
+            ctx.run_ui(Default::default(), |ui| ui.button("Open").request_focus())
+                .drop_without_applying_deltas();
+            let input = egui::RawInput {
+                events: vec![key_event(egui::Key::Space, true, egui::Modifiers::ALT)],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                assert_eq!(ui.button("Open").clicked(), !available);
+                assert!(scene_events(ui.ctx(), true, false, false).is_empty());
+            })
+            .drop_without_applying_deltas();
+            assert_eq!(
+                toolkit::titlebar::window_menu_open(&ctx, ctx.viewport_id()),
+                available
+            );
+            if available {
+                // The native window menu handles input before scene capture.
+                for (key, modifiers) in [
+                    (egui::Key::Enter, egui::Modifiers::CTRL),
+                    (egui::Key::ArrowDown, egui::Modifiers::NONE),
+                    (egui::Key::Enter, egui::Modifiers::NONE),
+                ] {
+                    assert!(toolkit::titlebar::window_menu_open(&ctx, ctx.viewport_id()));
+                    let press = key_event(key, true, modifiers);
+                    let release = key_event(key, false, modifiers);
+                    assert!(menu_frame(&ctx, vec![press, release], !app).is_empty());
+                }
+                assert!(!toolkit::titlebar::window_menu_open(
+                    &ctx,
+                    ctx.viewport_id()
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn host_activation_focused_menu_row_acts_once() {
+        use toolkit::menu::{self, Entry, Menu, Row};
+        let menus = [Menu {
+            title: "File".into(),
+            entries: vec![Entry::Row(Row::command("open", "Open", None, true))],
+        }];
+        for (app, modifiers) in [
+            (false, egui::Modifiers::NONE),
+            (false, egui::Modifiers::CTRL),
+            (true, egui::Modifiers::CTRL),
+        ] {
+            let ctx = egui::Context::default();
+            toolkit::install(&ctx, &toolkit::Theme::embedded());
+            key_focus(&ctx, app);
+            let frame = |events| {
+                let mut picks = Vec::new();
+                let mut sent = Vec::new();
+                let input = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                ctx.run_ui(input, |ui| {
+                    picks.extend(menu::bar(ui, &menus));
+                    sent.extend(scene_events(ui.ctx(), true, false, false));
+                })
+                .drop_without_applying_deltas();
+                (picks, sent)
+            };
+            frame(vec![]);
+            menu::open_path(&ctx, &["File".into(), "Open".into()]).unwrap();
+            frame(vec![]);
+            // toolkit::menu::show_level and level_rows use level and row indices.
+            let row = egui::Id::unique((ctx.viewport_id(), "toolkit.menu"))
+                .with(0usize)
+                .with(0usize);
+            assert!(ctx.viewport(|v| v.prev_pass.widgets.get(row).is_some()));
+            ctx.memory_mut(|m| m.request_focus(row));
+            assert!(menu::is_open(&ctx));
+            let (picks, sent) = frame(vec![key_event(egui::Key::Enter, true, modifiers)]);
+            assert_eq!(picks, ["open"]);
+            assert!(sent.is_empty(), "{sent:?}");
+        }
     }
 
     #[test]
