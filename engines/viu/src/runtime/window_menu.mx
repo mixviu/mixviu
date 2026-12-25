@@ -5,7 +5,7 @@
   {label:"Minimise", command:"comp.window.minimize"},
   {label:($model.maximized ? "Restore" : "Maximise"), command:($model.maximized ? "comp.window.unmaximize" : "comp.window.maximize")},
   {label:($model.title_bar == "hidden" ? "Show title bar" : ($model.title_bar_reason ?? "Hide title bar")), command:($model.title_bar_reason == nil ? "comp.window.decorations" : nil), show:$model.title_bar == "hidden"},
-  {label:($model.title_bar_app_reason ?? "Always hide for this app"), command:($model.title_bar_app_reason == nil ? "comp.window.decorations" : nil), checked:($model.title_bar_app_hidden ?? false), show:($model.title_bar_app_hidden ?? false), remember:true},
+  {label:($model.title_bar_reason == nil ? ($model.title_bar_app_reason ?? "Always hide for this app") : "Always hide for this app"), command:($model.title_bar_reason == nil and $model.title_bar_app_reason == nil ? "comp.window.decorations" : nil), checked:($model.title_bar_app_hidden ?? false), show:($model.title_bar_app_hidden ?? false), remember:true},
   {label:"Lower", command:"comp.window.lower"},
   {label:"Close", command:"comp.window.close"}
 ]

@@ -460,8 +460,10 @@ mod tests {
         }
         model["title_bar"] = json!("client");
         model["title_bar_reason"] = json!("This app draws its own title bar");
+        model["title_bar_app_reason"] = model["title_bar_reason"].clone();
         let popup = Popup::from_event(&model).unwrap();
         assert!(!row(&popup, "This app draws its own title bar").enabled);
+        assert!(!row(&popup, "Always hide for this app").enabled);
     }
 
     fn label(shape: &egui::Shape, text: &str) -> Option<egui::Rect> {
