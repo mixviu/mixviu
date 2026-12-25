@@ -73,12 +73,14 @@ fn every_chrome_role_has_one_slot() {
 #[test]
 fn compiled_card_children_are_opaque() {
     let mix = Mode::ALL.into_iter().flat_map(|mode| {
-        Contrast::ALL.into_iter().map(move |contrast| DesignContext {
-            scheme: Scheme::Mix,
-            mode,
-            contrast,
-            ..Default::default()
-        })
+        Contrast::ALL
+            .into_iter()
+            .map(move |contrast| DesignContext {
+                scheme: Scheme::Mix,
+                mode,
+                contrast,
+                ..Default::default()
+            })
     });
     for context in contexts().chain(mix) {
         let (roles, context, _) = follower(context);
@@ -108,9 +110,8 @@ fn an_opaque_field_failure_does_not_block_a_card_move() {
         ContrastPair::contrast("ink", FIELD, 7.0, 7.0),
         ContrastPair::contrast("on.accent", FIELD, 7.0, 7.0),
     ];
-    let card_ratio = |values: &BTreeMap<&str, Role>| {
-        page.drawn(&pairs[0], &|name| values[name].colour)
-    };
+    let card_ratio =
+        |values: &BTreeMap<&str, Role>| page.drawn(&pairs[0], &|name| values[name].colour);
     assert!(card_ratio(&values) < 7.0);
     assert!(
         Repair {
@@ -300,7 +301,7 @@ fn a_fade_keeps_the_ink_when_either_reversion_clears_the_row() {
         ("text", StyleColour([232, 232, 232, 255])),
         ("card", StyleColour([60, 60, 60, 255])),
     ]));
-    let weak_on_card = |active| {
+    let weak_on_card = |active: &Active| {
         page.alpha_rows(active, design, design)
             .into_iter()
             .find(|row| row.foreground == WEAK && row.background == CARD)
