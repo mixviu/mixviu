@@ -1116,7 +1116,11 @@ fn two_missing_files_stay_in_the_status_until_each_recovers() {
         let path = job["payload"]["args"]["path"].as_str().unwrap();
         app.complete_job(job, 10, json!({"message":format!("{path} does not exist")}));
     }
-    assert!(app.status_line().contains(contract), "{}", app.status_line());
+    assert!(
+        app.status_line().contains(contract),
+        "{}",
+        app.status_line()
+    );
     assert!(app.status_line().contains(other), "{}", app.status_line());
 
     let retry = json!({"value":{"kind":"reattach","document":"1"}});
@@ -1139,7 +1143,11 @@ fn two_missing_files_stay_in_the_status_until_each_recovers() {
         10,
         json!({"message":"/tmp/contract.rs does not exist"}),
     );
-    assert!(app.status_line().contains(contract), "{}", app.status_line());
+    assert!(
+        app.status_line().contains(contract),
+        "{}",
+        app.status_line()
+    );
     assert!(app.status_line().contains(other), "{}", app.status_line());
 }
 
