@@ -181,6 +181,7 @@ pub fn drain_lifecycle(_loop: &mut Loop) {
             WindowLifecycleEvent::DragSettled(_surface) => {}
             WindowLifecycleEvent::Destroyed(uuid, activation, discard_placeholder) => {
                 _destroy(_loop, uuid, discard_placeholder);
+                _loop.inner.output_scales.forget(uuid);
 
                 // CHECK: Token is cleared on surface deletion. if a splash screen uses this token, it will be removed and no longer valid.
                 //

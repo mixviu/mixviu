@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
-use dispatcher::state::RedrawReason;
+use dispatcher::state::{Dispatch, RedrawReason};
 use dispatcher::wayland::{grab, layershell, sessionlock};
 use dispatcher::wire::trait_::surface_event::SurfaceHandle;
-use smithay::desktop::Window;
+use smithay::desktop::{PopupPointerGrab, PopupUngrabStrategy, Window};
 use smithay::output::{Output, Scale};
-use smithay::utils::{Logical, Point, Rectangle, Size};
+use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size};
 use uuid::Uuid;
 
 use crate::state::Loop;
@@ -112,6 +112,11 @@ impl OutputScales {
             .retain(|connector, percent| requested.get(connector) == Some(percent));
         self.requested = requested;
     }
+
+    /// A destroyed window's place is no longer kept.
+    pub fn forget(&mut self, window: Uuid) {
+        self.rescued.remove(&window);
+    }
 }
 
 pub struct ScaleConnector(pub String);
@@ -164,6 +169,7 @@ pub fn apply(lp: &mut Loop, requested: BTreeMap<String, u32>) -> (bool, Vec<(Str
         grab::interactive::finish(&mut lp.state, crate::seat::event_time_ms());
         // Popups were placed against the old bounds. Their clients open new ones.
         super::session_lock::dismiss_popups(lp);
+        end_popup_grabs(lp);
         relocate_outputs(lp, &outputs);
         settle_windows(lp, windows);
         if let Some((output, x, y)) = agent
@@ -188,6 +194,34 @@ pub fn apply(lp: &mut Loop, requested: BTreeMap<String, u32>) -> (bool, Vec<(Str
         lp.state.force_redraw(RedrawReason::Output);
     }
     (changed, lp.inner.output_scales.take_refused())
+}
+
+/// The dismissed popups' grabs end now, as at lock entry, and not when each
+/// client gets round to destroying its popup: until then a popup grab would
+/// keep the pointer and keyboard on a client that no longer has a menu open.
+/// A held button's own grab stays with the window it was pressed on.
+fn end_popup_grabs(lp: &mut Loop) {
+    for mut grab in [lp.state.popup_grab.take(), lp.state.agent_popup_grab.take()]
+        .into_iter()
+        .flatten()
+    {
+        grab.ungrab(PopupUngrabStrategy::All);
+    }
+    let serial = SERIAL_COUNTER.next_serial();
+    let time = crate::seat::event_time_ms();
+    let seats: Vec<_> = std::iter::once(lp.state.seat.seat.clone())
+        .chain(lp.state.seat.agent.clone())
+        .collect();
+    for seat in seats {
+        if let Some(pointer) = seat.get_pointer()
+            && pointer
+                .with_grab(|_, grab| grab.is::<PopupPointerGrab<Dispatch>>())
+                .unwrap_or(false)
+        {
+            // The popup pointer grab's `unset` also ends its keyboard grab.
+            pointer.unset_grab(&mut lp.state, serial, time);
+        }
+    }
 }
 
 /// Every mapped output once, with its geometry. A world made since the last
@@ -269,7 +303,7 @@ fn relocate_outputs(lp: &mut Loop, before: &[(Output, Rectangle<i32, Logical>)])
 /// new size left out of reach. Maximised and tiled windows follow the usable
 /// area in `refresh_usable`.
 fn settle_windows(lp: &mut Loop, windows: Vec<Placed>) {
-    let live: Vec<Uuid> = windows.iter().filter_map(|w| w.window.uuid()).collect();
+    let live: HashSet<Uuid> = windows.iter().filter_map(|w| w.window.uuid()).collect();
     lp.inner
         .output_scales
         .rescued
@@ -346,8 +380,7 @@ fn settle(
     let probe = Rectangle::new((0, 0).into(), (1000, 1000).into());
     let content = decor::window::content_area(window, probe);
     let chrome = Size::from((probe.size.w - content.size.w, probe.size.h - content.size.h));
-    let frame = Rectangle::new(origin + from - content.loc, size + chrome);
-    let to = reachable(frame, usable) + content.loc - origin;
+    let to = bring_back(origin, from, content.loc, size, chrome, usable);
     if to != from
         && let Some(uuid) = window.uuid()
     {
@@ -357,35 +390,111 @@ fn settle(
     to
 }
 
-/// `frame`'s position, changed only on an axis that shows too little of it in
-/// `usable` to take hold of. A frame larger than the area starts at its edge.
-fn reachable(
-    frame: Rectangle<i32, Logical>,
+/// Where content at `from` on an output at `origin` belongs now. Its frame
+/// starts `inset` before the content and spans `size` plus the `chrome`; it is
+/// moved only on an axis that shows too little of it in `usable` to take hold
+/// of. A frame larger than the area starts at its edge.
+///
+/// `size` is the client's window geometry, which can be anything up to
+/// `i32::MAX`: the sums are taken in `i64` and the answer saturates.
+fn bring_back(
+    origin: Point<i32, Logical>,
+    from: Point<i32, Logical>,
+    inset: Point<i32, Logical>,
+    size: Size<i32, Logical>,
+    chrome: Size<i32, Logical>,
     usable: Rectangle<i32, Logical>,
 ) -> Point<i32, Logical> {
-    let axis = |at: i32, extent: i32, low: i32, room: i32, reach: i32| {
-        let shown = (at + extent).min(low + room) - at.max(low);
-        if shown >= reach.min(extent) {
-            at
-        } else {
-            at.clamp(low, low + (room - extent).max(0))
-        }
+    let axis = |origin: i32, from: i32, inset: i32, extent: (i32, i32), area: (i32, i32), reach| {
+        let wide = i64::from;
+        let at = wide(origin) + wide(from) - wide(inset);
+        let extent = wide(extent.0) + wide(extent.1);
+        let to = reachable(at, extent, wide(area.0), wide(area.1), wide(reach));
+        saturate(to + wide(inset) - wide(origin))
     };
     (
         axis(
-            frame.loc.x,
-            frame.size.w,
-            usable.loc.x,
-            usable.size.w,
+            origin.x,
+            from.x,
+            inset.x,
+            (size.w, chrome.w),
+            (usable.loc.x, usable.size.w),
             REACH.0,
         ),
         axis(
-            frame.loc.y,
-            frame.size.h,
-            usable.loc.y,
-            usable.size.h,
+            origin.y,
+            from.y,
+            inset.y,
+            (size.h, chrome.h),
+            (usable.loc.y, usable.size.h),
             REACH.1,
         ),
     )
         .into()
+}
+
+/// One axis of a frame at `at`, `extent` long, in an area from `low`, `room`
+/// long: kept while `reach` of it shows, else brought inside.
+fn reachable(at: i64, extent: i64, low: i64, room: i64, reach: i64) -> i64 {
+    let shown = (at + extent).min(low + room) - at.max(low);
+    if shown >= reach.min(extent) {
+        at
+    } else {
+        at.clamp(low, low + (room - extent).max(0))
+    }
+}
+
+fn saturate(value: i64) -> i32 {
+    i32::try_from(value).unwrap_or(if value < 0 { i32::MIN } else { i32::MAX })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A second output at 250%, with a 30-high title bar above the content.
+    fn bring(from: (i32, i32), size: (i32, i32)) -> Point<i32, Logical> {
+        bring_back(
+            (1536, 0).into(),
+            from.into(),
+            (0, 30).into(),
+            size.into(),
+            (0, 30).into(),
+            Rectangle::new((1536, 0).into(), (1536, 834).into()),
+        )
+    }
+
+    #[test]
+    fn client_sized_geometry_at_the_i32_limits_neither_panics_nor_wraps() {
+        // An ordinary window past the right edge comes back inside.
+        assert_eq!(bring((3400, 100), (340, 200)), (1196, 100).into());
+        // A frame as large as i32 allows, starting inside, shows enough.
+        assert_eq!(bring((100, 100), (i32::MAX, i32::MAX)), (100, 100).into());
+        // Placed at the far ends of i32: brought back to the area's edges.
+        assert_eq!(bring((i32::MAX, i32::MIN), (340, 200)), (1196, 30).into());
+        assert_eq!(bring((i32::MIN, i32::MAX), (340, 200)), (0, 834 - 200).into());
+        for from in [(i32::MAX, i32::MAX), (i32::MIN, i32::MIN)] {
+            assert_eq!(bring(from, (i32::MAX, i32::MAX)), (0, 30).into(), "{from:?}");
+        }
+        assert_eq!(saturate(i64::from(i32::MAX) + 1), i32::MAX);
+        assert_eq!(saturate(i64::from(i32::MIN) - 1), i32::MIN);
+    }
+
+    #[test]
+    fn a_destroyed_window_leaves_no_rescue_behind() {
+        let mut scales = OutputScales::default();
+        let window = Uuid::from_u128(1);
+        scales.rescued.insert(
+            window,
+            Rescue {
+                output: "left".into(),
+                from: (3400, 100).into(),
+                to: (1196, 100).into(),
+            },
+        );
+        scales.forget(Uuid::from_u128(2));
+        assert_eq!(scales.rescued.len(), 1);
+        scales.forget(window);
+        assert!(scales.rescued.is_empty());
+    }
 }

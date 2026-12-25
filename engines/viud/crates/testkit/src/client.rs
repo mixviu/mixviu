@@ -37,6 +37,11 @@ use wayland_protocols::ext::idle_notify::v1::client::{
     ext_idle_notification_v1::{self, ExtIdleNotificationV1},
     ext_idle_notifier_v1::ExtIdleNotifierV1,
 };
+use wayland_protocols::ext::session_lock::v1::client::{
+    ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+    ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
+    ext_session_lock_v1::ExtSessionLockV1,
+};
 use wayland_protocols::wp::fractional_scale::v1::client::{
     wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
     wp_fractional_scale_v1::{self, WpFractionalScaleV1},
@@ -98,6 +103,8 @@ pub struct ClientState {
     pub xdg_configures: Vec<(u32, u32)>,
     /// `(layer_surface protocol id, serial)` in receive order.
     pub layer_configures: Vec<(u32, u32)>,
+    /// `(width, height)` of every lock surface configure, acked as it arrives.
+    pub lock_configure_sizes: Vec<(u32, u32)>,
     /// Actual toplevel configure sizes/states, associated with their object.
     pub toplevel_configures: Vec<ToplevelConfigure>,
     /// The serial of the last `wl_pointer.enter`, on any bound seat.
@@ -198,6 +205,29 @@ impl TestClient {
         let inhibitor = manager.create_inhibitor(surface, &self.qh, ());
         manager.destroy();
         inhibitor
+    }
+
+    /// Ask to lock the session (ext-session-lock-v1).
+    pub fn lock_session(&self) -> ExtSessionLockV1 {
+        let (name, _) = find_in(&self.state.globals, "ext_session_lock_manager_v1");
+        let manager: ExtSessionLockManagerV1 = self.registry.bind(name, 1, &self.qh, ());
+        let lock = manager.lock(&self.qh, ());
+        manager.destroy();
+        lock
+    }
+
+    /// `surface` becomes `lock`'s surface on the bound output.
+    pub fn lock_surface(
+        &self,
+        lock: &ExtSessionLockV1,
+        surface: &WlSurface,
+    ) -> ExtSessionLockSurfaceV1 {
+        lock.get_lock_surface(
+            surface,
+            self.output.as_ref().expect("globals bound"),
+            &self.qh,
+            (),
+        )
     }
 
     pub fn idle_notification(&self, timeout_ms: u32) -> ExtIdleNotificationV1 {
@@ -887,6 +917,28 @@ delegate_noop!(ClientState: WlSubsurface);
 delegate_noop!(ClientState: ignore ZwpIdleInhibitManagerV1);
 delegate_noop!(ClientState: ignore ZwpIdleInhibitorV1);
 delegate_noop!(ClientState: ignore ExtIdleNotifierV1);
+delegate_noop!(ClientState: ignore ExtSessionLockManagerV1);
+delegate_noop!(ClientState: ignore ExtSessionLockV1);
+impl Dispatch<ExtSessionLockSurfaceV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        surface: &ExtSessionLockSurfaceV1,
+        event: ext_session_lock_surface_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let ext_session_lock_surface_v1::Event::Configure {
+            serial,
+            width,
+            height,
+        } = event
+        {
+            surface.ack_configure(serial);
+            state.lock_configure_sizes.push((width, height));
+        }
+    }
+}
 impl Dispatch<ExtIdleNotificationV1, ()> for ClientState {
     fn event(
         state: &mut Self,

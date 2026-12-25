@@ -5,9 +5,11 @@
 //! pointers. Real clients, no renderer and no backend.
 use std::collections::BTreeMap;
 
+use dispatcher::state::Dispatch;
 use dispatcher::wire::trait_::surface_event::{InteractiveOp, SurfaceEvent, SurfaceHandle};
 use dispatcher::wire::trait_::wire_trait::WireTrait;
-use smithay::desktop::{PopupManager, Window};
+use smithay::desktop::{PopupManager, PopupPointerGrab, Window};
+use smithay::input::pointer::MotionEvent;
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::EventLoop;
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Transform};
@@ -181,6 +183,19 @@ impl Desk {
     fn pointer(&self) -> Point<f64, Logical> {
         let pointer = self.lp.state.seat.seat.get_pointer().unwrap();
         pointer.current_location()
+    }
+
+    /// The harness's window for a client surface.
+    fn harness_window(&self, handle: &SurfaceHandle) -> Window {
+        self.h
+            .wire
+            .inner
+            .space
+            .state
+            .elements()
+            .find(|window| SurfaceHandle::of_window(window).as_ref() == Some(handle))
+            .unwrap()
+            .clone()
     }
 }
 
@@ -460,4 +475,148 @@ fn a_window_move_ends_where_it_stands() {
     policy_host::control::apply_interactive(&mut desk.lp);
     assert!(desk.lp.inner.comp.interactive.is_none());
     assert_eq!(desk.at(&window), (100, 100));
+}
+
+#[test]
+fn a_dismissed_popup_lets_go_of_the_pointer_for_other_clients() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    // Client A opens a grabbing menu from a click on its window.
+    let (surface, xdg, _) = desk.h.mapped_toplevel(340, 200);
+    let serial = desk.h.press(&surface, 0x110);
+    desk.h.release(&surface, 0x110);
+    let menu = desk.h.client.create_surface();
+    let (_, popup) = desk.h.client.popup(&menu, &xdg);
+    popup.grab(desk.h.client.seat(0), serial);
+    desk.h.client.commit(&menu);
+    desk.h.roundtrip();
+    desk.h.client.attach(&menu, 20, 20);
+    desk.h.roundtrip();
+    let a = desk.harness_window(&desk.h.handle_of(&surface));
+    desk.lp
+        .inner
+        .host_space_mut()
+        .state
+        .map_element(a, (100, 100), false);
+    // Client B's window, elsewhere.
+    let other = desk.h.add_client();
+    let b = desk.h.extra_clients[other].create_surface();
+    let (_b_xdg, _b_toplevel) = desk.h.extra_clients[other].toplevel(&b);
+    desk.h.extra_clients[other].commit(&b);
+    desk.h.roundtrip_client(other);
+    desk.h.extra_clients[other].attach(&b, 300, 200);
+    desk.h.roundtrip_client(other);
+    desk.h.tick_frame();
+    let b = desk
+        .harness_window(&desk.h.handle_of_client(other, &b))
+        .wl_surface()
+        .unwrap()
+        .into_owned();
+    let pointer = desk.h.wire.state.seat.seat.get_pointer().unwrap();
+    let popup_grab = |pointer: &smithay::input::pointer::PointerHandle<Dispatch>| {
+        pointer
+            .with_grab(|_, grab| grab.is::<PopupPointerGrab<Dispatch>>())
+            .unwrap_or(false)
+    };
+    assert!(popup_grab(&pointer));
+
+    // The scale change runs on the seat and popup stack the clients use.
+    std::mem::swap(&mut desk.lp.state.seat, &mut desk.h.wire.state.seat);
+    std::mem::swap(
+        &mut desk.lp.state.popup_grab,
+        &mut desk.h.wire.state.popup_grab,
+    );
+    assert!(desk.scale(&[("left", 225)]).0);
+    std::mem::swap(&mut desk.lp.state.seat, &mut desk.h.wire.state.seat);
+    std::mem::swap(
+        &mut desk.lp.state.popup_grab,
+        &mut desk.h.wire.state.popup_grab,
+    );
+    // Client A never destroys the dismissed menu; its grab is over anyway.
+    assert!(!popup_grab(&pointer));
+    assert!(!desk.h.wire.state.in_popup_grab());
+
+    let dispatch = &mut desk.h.wire.state;
+    pointer.motion(
+        dispatch,
+        Some((b.clone(), Point::from((0.0, 0.0)))),
+        &MotionEvent {
+            location: Point::from((1.0, 1.0)),
+            serial: SERIAL_COUNTER.next_serial(),
+            time: 0,
+        },
+    );
+    pointer.frame(dispatch);
+    assert_eq!(pointer.current_focus(), Some(b));
+    desk.h.roundtrip_client(other);
+    assert!(desk.h.extra_clients[other].state.enter_serial.is_some());
+}
+
+#[test]
+fn a_locked_output_that_grows_shows_the_blank_where_its_lock_surface_does_not_reach() {
+    use smithay::backend::renderer::element::Element;
+    let mut desk = Desk::new(100, Transform::Normal);
+    // The lock client's output (the harness's own), right of `left`, at 200%.
+    let locked = desk.h.wire.inner.output.clone();
+    desk.lp
+        .inner
+        .map_output_everywhere(&locked, (3840, 0).into());
+    assert!(desk.scale(&[("testkit-0", 200)]).0);
+    assert_eq!(locked.logical_size(), Some((960, 540).into()));
+    // A window where the lock surface will not reach once the output grows.
+    let window = desk.window((3840 + 1500, 800), (200, 100));
+    assert_eq!(desk.at(&window), (3840 + 1500, 800));
+
+    let lock = desk.h.client.lock_session();
+    desk.h.roundtrip();
+    let surface = desk.h.client.create_surface();
+    let _lock_surface = desk.h.client.lock_surface(&lock, &surface);
+    desk.h.roundtrip();
+    assert_eq!(desk.h.client.state.lock_configure_sizes, vec![(960, 540)]);
+    desk.h.client.attach(&surface, 960, 540);
+    desk.h.roundtrip();
+
+    // Zoom out while locked: the output is 1920x1080 logical at once, and the
+    // lock client is asked for that size but has not drawn it.
+    std::mem::swap(
+        &mut desk.lp.state.session_lock,
+        &mut desk.h.wire.state.session_lock,
+    );
+    assert!(world::comp::session_lock::active(&desk.lp));
+    assert!(desk.scale(&[]).0);
+    assert_eq!(locked.logical_size(), Some((1920, 1080).into()));
+
+    // What the locked output draws: the lock surface over an opaque blank that
+    // covers the whole output, whatever size the lock surface is.
+    let key = world::state::output_key(&locked);
+    let frame = world::comp::session_lock::frame(&desk.lp, Some(key.as_str()), (1920, 1080).into())
+        .expect("the output is locked");
+    let whole: Rectangle<i32, smithay::utils::Physical> =
+        Rectangle::new((0, 0).into(), (1920, 1080).into());
+    assert_eq!(
+        frame.blank.geometry(smithay::utils::Scale::from(1.0)),
+        whole
+    );
+    assert_eq!(frame.blank.color().components(), [0.0, 0.0, 0.0, 1.0]);
+    let (lock_surface, at, _) = frame.surface.expect("the lock surface is drawn");
+    assert_eq!(at, Point::from((0, 0)));
+    assert_eq!(
+        SurfaceHandle::wl(&lock_surface),
+        desk.h.handle_of(&surface)
+    );
+    // Nothing else takes the pointer there either: not the window under it.
+    let uncovered = Point::from((3840.0 + 1550.0, 850.0));
+    assert!(matches!(
+        world::comp::session_lock::hit(&desk.lp, uncovered),
+        Some(None)
+    ));
+
+    std::mem::swap(
+        &mut desk.lp.state.session_lock,
+        &mut desk.h.wire.state.session_lock,
+    );
+    desk.h.roundtrip();
+    assert_eq!(
+        desk.h.client.state.lock_configure_sizes,
+        vec![(960, 540), (1920, 1080)]
+    );
 }
