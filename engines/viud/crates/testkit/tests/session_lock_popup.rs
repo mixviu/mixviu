@@ -398,8 +398,8 @@ fn desk() -> Desk {
 }
 
 /// A renderer-free policy `Loop` over the harness's output, as
-/// `tests/idle_inhibit.rs` builds one, with the surface slot the seat
-/// routing reads (as `tests/xdg_activation.rs`).
+/// `tests/idle_inhibit.rs` builds one, with the surface and output-view
+/// slots the seat routing reads (as `tests/xdg_activation.rs`).
 fn policy_loop(h: &mut Harness) -> (Loop, EventLoop<'static, Loop>) {
     use dispatcher::wire::trait_::wire_trait::WireTrait;
     let event_loop: EventLoop<'static, Loop> = EventLoop::try_new().unwrap();
@@ -435,6 +435,14 @@ fn policy_loop(h: &mut Harness) -> (Loop, EventLoop<'static, Loop>) {
         worlds,
     );
     let mut lp = Loop::new(inner, &dh, None, event_loop.handle());
+    lp.inner
+        .worlds
+        .get_mut(world::world::manager::MAIN_WORLD)
+        .storage_mut()
+        .insert(
+            &world::viewport::state::OUTPUT_VIEWS,
+            world::viewport::state::OutputViews::default(),
+        );
     lp.inner
         .host_space_mut()
         .state
