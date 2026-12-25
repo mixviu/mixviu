@@ -32,7 +32,7 @@ fn open_recovery($a)
   $missing=false
   if $a.recovery_id!=nil then
     send "edit" "edit.list" body={} timeout=30
-    if $rc!=0 then raise("OPEN",json_encode($reply ?? $result)) end
+    if $rc!=0 then return {refused:json_encode($reply ?? $result)} end
     $list=$reply
     for $b in $list.buffers
       if $b.recovery_id==$a.recovery_id then
@@ -44,7 +44,7 @@ fn open_recovery($a)
   if $a.mail!=nil then
     if $a.existing_document!=nil then
       send "edit" "edit.open" body={text:$ced_mail.document_text($a.existing_document,8388608),language:"markdown",origin:"human:ced"} timeout=30
-      if $rc!=0 then raise("OPEN",json_encode($reply ?? $result)) end
+      if $rc!=0 then return {refused:json_encode($reply ?? $result)} end
       return $reply
     end
     $missing=true
@@ -52,7 +52,7 @@ fn open_recovery($a)
   $a=delete($a,"recovery_id")
   $a=delete(delete($a,"mail"),"existing_document")
   send "edit" "edit.open" body=$a timeout=30
-  if $rc!=0 then raise("OPEN",json_encode($reply ?? $result)) end
+  if $rc!=0 then return {refused:json_encode($reply ?? $result)} end
   $reply.mail_missing=$missing;return $reply
 end
 on job.run
@@ -142,13 +142,9 @@ on job.run
     if $rc!=0 then raise("PROBE",json_encode($reply ?? $result)) end
     reply(0,json_encode({epoch:$reply.epoch,version:$reply.version,volatile:$reply.volatile}));return
   elif $job.kind=="open" or $job.kind=="reattach" then
-    $open=nil
-    try $open=open_recovery($a.args)
-    catch $why,$error
-      -- A refusal is an answer, not a fault of this job.
-      if $error.code!="OPEN" then raise($error.code,$why) end
-      reply(10,json_encode($action_io.open_refused($why)));return
-    end
+    $open=open_recovery($a.args)
+    -- A refusal is an answer, not a fault of this job.
+    if $open.refused!=nil then reply(10,json_encode($action_io.open_refused($open.refused)));return end
     $state=viu_document(if $job.kind=="open" then "open" else "reattach" end,$a.document,$open)
     if not $a.placeholder then
       send "edit" "edit.list" body={} timeout=5

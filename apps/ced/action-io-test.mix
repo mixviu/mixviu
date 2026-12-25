@@ -67,4 +67,5 @@ check($failure.error_code=="NOT_FOUND" and $failure.message=="/tmp/gone.txt does
 check($failure.hint.command=="ced.new" and contains($failure.hint.reason,"\"path\":\"/tmp/gone.txt\""),"the hint gives the whole save command")
 check($io.open_failure({error_code:"JOB_FAILED",message:"handler fault"}).error_code=="UNAVAILABLE","a fault of the job keeps the code callers know")
 check(not has_key($io.open_failure($other),"hint"),"only a missing file has a hint")
+check($io.open_failure({error_code:"BUSY",message:""}).message=="The document could not be opened","an empty message is not passed on")
 check(deep_eq($io.open_failure("fault"),{error_code:"UNAVAILABLE",message:"The document could not be opened",reason:nil,path:nil}),"an error of another shape is not passed on as text")

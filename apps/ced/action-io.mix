@@ -115,7 +115,8 @@ fn open_failure($error)
   $code=$error.error_code ?? "UNAVAILABLE"
   -- The runtime names a fault of the job itself JOB_FAILED; callers know UNAVAILABLE.
   if $code=="JOB_FAILED" then $code="UNAVAILABLE" end
-  $body={error_code:$code,message:$error.message ?? "The document could not be opened",reason:$error.reason,path:$error.path}
+  $message=if type($error.message)=="string" and $error.message!="" then $error.message else "The document could not be opened" end
+  $body={error_code:$code,message:$message,reason:$error.reason,path:$error.path}
   if $error.reason=="file_not_found" then
     $save=if $error.path==nil then "" else ", then save it there with ced.execute "..json_encode({id:"file.save_as",params:{args:{path:$error.path}}}) end
     $body.hint={command:"ced.new",body:{},reason:"Start a new document"..$save}
