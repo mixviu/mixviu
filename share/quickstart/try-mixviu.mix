@@ -53,10 +53,19 @@ fn default_release($exe="/proc/self/exe")
   return if $run.ok then release_of($run.stdout) else $published_release end
 end
 
--- A newer mixit asks for a newer release than an existing trial has.
-fn other_release($has,$wants,$command)
-  return "This trial has MixViu " .. $has .. ". To start it, run " .. $command .. " --version " .. $has .. " start. To try " .. $wants ..
-    " instead, run " .. $command .. " remove, then " .. $command .. " --version " .. $wants .. " start"
+-- remove deletes the guest home, so every message that suggests it says how to
+-- keep the files. A running trial can still write there: stop it first.
+fn remove_steps($command)
+  return "run " .. $command .. " stop, copy its files with sudo cp -a " .. paths_for("").root .. $GUEST_HOME .. ' ~/mixviu-home, check the copy, then run ' ..
+    $command .. " remove (it deletes the trial and its home folder)"
+end
+-- A newer mixit asks for a newer release than an existing trial has. $flags are
+-- the start options the user gave, so both commands work on the same host.
+fn other_release($has,$wants,$command,$flags="")
+  return "This trial has MixViu " .. $has .. ". This mixit installs " .. $wants .. " and cannot upgrade a trial in place yet. To keep using it, run " ..
+    $command .. $flags .. " --version " .. $has .. " start. To move to " .. $wants .. ", " .. remove_steps($command) .. " and " ..
+    $command .. $flags .. " --version " .. $wants .. " start." ..
+    if $flags == "" then " On a console-only host add --headless-host before start." else "" end
 end
 
 -- 1. Small pure functions keep policy readable and testable. os-release is
@@ -251,7 +260,7 @@ fn progress($p,$action)
       print("WARNING: unreadable progress.json; recovering the VT masks from the ownership markers")
       return {}
     end
-    refuse("STATE","Bad progress.json. Clean up with " .. $trial_command .. " remove, then start again")
+    refuse("STATE","Bad progress.json. To clean up, " .. remove_steps($trial_command) .. ", then start again")
   end
 end
 -- A prompt nobody can answer (no terminal, or stdin closed) must not look
@@ -260,7 +269,7 @@ end
 fn confirm_or_stop($action)
   $answer = readline("Continue? Type yes: ")
   if $answer == nil then
-    refuse("CONFIRM","No answer: there is no terminal to type yes into, so nothing was changed. To go ahead without the prompt, run " .. $trial_command .. " --yes " .. $action)
+    refuse("CONFIRM","No answer: there is no terminal to type yes into, so nothing was changed. To go ahead without the prompt, run " .. $trial_command .. " --yes " .. $action .. if $action == "remove" then " (it deletes the trial and its home folder)" else "" end)
   end
   if trim($answer) != "yes" then
     print("Cancelled: nothing was changed")
@@ -347,7 +356,8 @@ fn mask_gettys($p,$vt,$base,$ctl)
 end
 fn mask_cleanup_hint($p)
   if $p == nil or len(owned_mask_units($p)) == 0 then return "" end
-  return " Release the trial VT with " .. $trial_command .. " stop or " .. $trial_command .. " remove."
+  -- stop is enough, and keeps the files that remove deletes.
+  return " Release the trial VT with " .. $trial_command .. " stop."
 end
 fn failure_line($message,$hint)
   return re_replace(trim($message .. $hint),'[\r\n]+'," ")
@@ -771,11 +781,11 @@ fn repair_guest_release($root,$version)
   $dest = guest_path($root,"/opt/mix")
   $marker = guest_path($root,"/opt/mix/.mixviu-install")
   if dirname($dest) != $versions or not is_file($marker) then
-    refuse("RELEASE","Cannot identify the installed guest release. Run " .. $trial_command .. " remove, then start again")
+    refuse("RELEASE","Cannot identify the installed guest release. To replace it, " .. remove_steps($trial_command) .. ", then start again")
   end
   $install = load_data($marker)
   if $install.profile != "desktop" or $install.version != $version then
-    refuse("RELEASE","The installed guest release differs from the checkpoint. Run " .. $trial_command .. " remove, then start again")
+    refuse("RELEASE","The installed guest release differs from the checkpoint. To replace it, " .. remove_steps($trial_command) .. ", then start again")
   end
   -- Older installers copied private staging modes. Repair a completed guest
   -- install in place so a retry does not download or extract the release again.
@@ -894,7 +904,7 @@ end
 fn guest_unit_source($root,$name)
   $path = guest_path($root,"/opt/mix/share/mixviu/units/" .. $name)
   if not is_file($path) then
-    refuse("SESSION_RELEASE","The desktop release is missing " .. $name .. ". Run " .. $trial_command .. " remove, then start with a release that includes the desktop session target and units")
+    refuse("SESSION_RELEASE","The desktop release is missing " .. $name .. ". To replace it, " .. remove_steps($trial_command) .. ", then start with a release that includes the desktop session target and units")
   end
   return read_file($path)
 end
@@ -1551,7 +1561,7 @@ fn test_host_masks($base,$cli)
   if not deep_eq(owned_mask_units($p),[$getty]) then raise("TEST","Trial adopted an existing host runtime mask") end
   $failed = run_argv(concat($cli,["--self-test",$base,"","","mask-failure"]),{timeout:5})
   $expected = "BOOT: Machine did not boot. Inspect with sudo journalctl -u systemd-nspawn@mixviu-try.service" .. mask_cleanup_hint($p)
-  if $failed.exit_code != 1 or $failed.stdout != "" or trim($failed.stderr) != $expected or not contains($expected,$trial_command .. " stop or " .. $trial_command .. " remove") then
+  if $failed.exit_code != 1 or $failed.stdout != "" or trim($failed.stderr) != $expected or not contains($expected,$trial_command .. " stop.") or contains($expected,"remove") then
     raise("TEST","Failure after masking did not give one clean cleanup command: " .. $failed.stderr)
   end
   release_masks($p,$base)
@@ -1676,8 +1686,12 @@ try
     chmod($stamped,0o755)
     if default_release($stamped) != "1.0.0-alpha.2" or default_release($fake .. "/missing") != $published_release then raise("TEST","The default ignores the binary it asks") end
     remove($stamped)
-    if other_release("1.0.0-preview.1","1.0.0-alpha.2","sudo ./mixit try") != "This trial has MixViu 1.0.0-preview.1. To start it, run sudo ./mixit try --version 1.0.0-preview.1 start. To try 1.0.0-alpha.2 instead, run sudo ./mixit try remove, then sudo ./mixit try --version 1.0.0-alpha.2 start" then
+    if other_release("1.0.0-preview.1","1.0.0-alpha.2","sudo ./mixit try") != "This trial has MixViu 1.0.0-preview.1. This mixit installs 1.0.0-alpha.2 and cannot upgrade a trial in place yet. To keep using it, run sudo ./mixit try --version 1.0.0-preview.1 start. To move to 1.0.0-alpha.2, run sudo ./mixit try stop, copy its files with sudo cp -a /var/lib/machines/mixviu-try/home/mix " .. '~/mixviu-home' .. ", check the copy, then run sudo ./mixit try remove (it deletes the trial and its home folder) and sudo ./mixit try --version 1.0.0-alpha.2 start. On a console-only host add --headless-host before start." then
       raise("TEST","An existing trial's refusal lost a command")
+    end
+    $console = other_release("1.0.0-preview.1","1.0.0-alpha.2","sudo ./mixit try"," --headless-host")
+    for $want in ["--headless-host --version 1.0.0-preview.1 start.","--headless-host --version 1.0.0-alpha.2 start."]
+      if not contains($console,$want) then raise("TEST","The refusal dropped --headless-host: " .. $console) end
     end
     test_guest_resume($fake,args()[3])
     fn readiness_refusal($argv)
@@ -1852,7 +1866,7 @@ try
   if $action == "stop" or $action == "remove" then
     if not owned($p) then refuse("STATE", "No owned installation. Inspect with sudo systemctl status " .. $unit .. "; for a manually managed unit, run sudo systemctl stop " .. $unit) end
     print("Stop " .. $machine .. if $action == "remove" then " and remove only its machine, state, nspawn file and drop-in" else "" end)
-    if $action == "remove" then for $path in [$p.root,$p.state,$p.config,$p.drop] print("  " .. $path) end end
+    if $action == "remove" then for $path in [$p.root .. " (with its home folder, " .. $GUEST_HOME .. ")",$p.state,$p.config,$p.drop] print("  " .. $path) end end
     print("  Release this trial's runtime getty masks")
     if $g.opts["dry-run"] ?? false then exit(0) end
     if not ($g.opts.yes ?? false) then confirm_or_stop($action) end
@@ -1953,12 +1967,12 @@ try
   end
   $fingerprint = check_signer($trust,$source == nil and $embedded_key == nil,$embedded_key)
   if $saved.release_version != nil and $saved.release_version != $version and $source == nil and not ($saved.local_release ?? false) then
-    refuse("RELEASE",other_release($saved.release_version,$version,$trial_command))
+    refuse("RELEASE",other_release($saved.release_version,$version,$trial_command,if $headless then " --headless-host" else "" end))
   end
   if $saved.release_version != nil and ($saved.release_version != $version or $saved.release_key != $fingerprint or $saved.local_release != ($source != nil)) then
-    refuse("RELEASE","This trial uses different release options. Reuse the original start arguments or run " .. $trial_command .. " remove, then start this release")
+    refuse("RELEASE","This trial uses different release options. Reuse the original start arguments. To replace the trial, " .. remove_steps($trial_command) .. ", then start this release")
   end
-  if $running and $saved.vt == nil then refuse("STATE","The running unit has no saved VT. Inspect with sudo systemctl status " .. $unit .. " or use " .. $trial_command .. " remove") end
+  if $running and $saved.vt == nil then refuse("STATE","The running unit has no saved VT. Inspect with sudo systemctl status " .. $unit .. ", or run " .. $trial_command .. " stop, then start it again") end
   if $running then
     assert_guest_network($p.root)
     assert_guest_capabilities($machine)
@@ -2020,7 +2034,8 @@ try
   $return_vt = if $back == $vt then $saved.back else $back end
   print(if $return_vt == nil then "No return VT is recorded. Use the host console's function key" else "Return: Ctrl+Alt+F" .. to_string($return_vt) end)
   print("MixViu: Ctrl+Alt+F" .. to_string($vt))
-  print("From the host: " .. $trial_command .. " stop; " .. $trial_command .. " remove")
+  print("Stop it from the host: " .. $trial_command .. " stop")
+  print("Remove it, with its home folder: " .. $trial_command .. " remove")
   $local_revocations = if $source != nil then verify_local_release($source,$version) else nil end
   if $g.opts["dry-run"] ?? false then print("Dry run: no changes made"); exit(0) end
   $target = "session@" .. to_string($vt) .. ".target"
