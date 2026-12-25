@@ -109,7 +109,8 @@ fn abort_error(abort: LaneAbort) -> io::Error {
 /// else is refused by class: the lane serves the inner network only, and
 /// a lane on a globally routable address would be public exposure. An
 /// IPv4-mapped IPv6 address is not a ULA, so it is refused as
-/// non-private (fail closed; write the IPv4 form).
+/// non-private (fail closed; write the IPv4 form). `100.64/10` is shared
+/// carrier-NAT space, allowed only because the bind must equal `mesh_addr`.
 pub fn refused_class(ip: IpAddr) -> Option<&'static str> {
     match ip {
         IpAddr::V4(v4) => {
@@ -1113,8 +1114,9 @@ fn json_response(status: StatusCode, body: serde_json::Value) -> Response {
 /// In production a lane is constructed only by main, and only after
 /// `prove_mesh_bind` has proved the bind is this node's own private mesh
 /// address — fail closed, exit 2 before any socket; loopback is never a
-/// legal production bind, even when `mesh_addr` is loopback. The proof itself is a pure function with its own
-/// unit test below (the arm-6 shape).
+/// legal production bind, even when `mesh_addr` is loopback. The proof
+/// itself is a pure function with its own unit test below (the arm-6
+/// shape).
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
@@ -1896,6 +1898,10 @@ mod tests {
                 // Global IPv6 and an IPv4-mapped private address.
                 ("[2001:db8::5]:4210", "2001:db8::5"),
                 ("[::ffff:10.42.0.5]:4210", "::ffff:10.42.0.5"),
+                // Beside the ULA and link-local blocks, in neither.
+                ("[fb00::1]:4210", "fb00::1"),
+                ("[fe00::1]:4210", "fe00::1"),
+                ("[fec0::1]:4210", "fec0::1"),
             ],
         );
     }
