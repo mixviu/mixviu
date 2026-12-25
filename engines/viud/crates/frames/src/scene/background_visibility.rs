@@ -33,6 +33,7 @@ type Rect = Rectangle<i32, Physical>;
 struct Coverage {
     revision: u64,
     covered: HashSet<WlSurface>,
+    // Areas covered by each window's own elements the last time it was drawn.
     own_cover: HashMap<Window, Vec<Rect>>,
     deferred: bool,
 }
