@@ -364,9 +364,17 @@ impl<'a> Page<'a> {
             .fold(f64::INFINITY, f64::min)
     }
 
-    fn backdrop(&self, pair: &ContrastPair, name: &str) -> bool {
-        (name == WINDOW && pair.background != WINDOW && pair.background != "surface")
-            || (name == CARD && chrome_card_child(pair.background))
+    fn backdrop(&self, pair: &ContrastPair, name: &str, fill: LinearRgba) -> bool {
+        fill.alpha < 1.0
+            && match name {
+                CARD => chrome_card_child(pair.background),
+                WINDOW => {
+                    (pair.background.starts_with("chrome.") && pair.background != WINDOW)
+                        || (self.containers[0].1.alpha < 1.0
+                            && self.containers.iter().any(|(n, _)| *n == pair.background))
+                }
+                _ => false,
+            }
     }
 
     fn values(&self, active: &Active) -> BTreeMap<&'static str, Role> {
@@ -468,7 +476,7 @@ impl<'a> Page<'a> {
             let repaired = Repair {
                 pairs: &pairs,
                 measure: &|p, colour| self.drawn(p, colour),
-                backdrop: &|pair, name| self.backdrop(pair, name),
+                backdrop: &|pair, name, fill| self.backdrop(pair, name, fill),
                 movable: &|name| live.contains(name),
                 passing_only: true,
             }
@@ -492,10 +500,14 @@ impl<'a> Page<'a> {
                     .filter(|name| live.contains(name))
                     .collect();
             }
-            if give_way.is_empty() {
-                give_way.extend([CARD, WINDOW].into_iter().filter(|name| {
-                    live.contains(name) && failing.iter().any(|p| self.backdrop(p, name))
-                }));
+            // A compiled card child is opaque, so only the window can still be a backdrop.
+            if give_way.is_empty()
+                && live.contains(WINDOW)
+                && failing
+                    .iter()
+                    .any(|p| self.backdrop(p, WINDOW, values[p.background].colour))
+            {
+                give_way.insert(WINDOW);
             }
             assert!(!give_way.is_empty(), "compiled colours meet their floors");
             live.retain(|name| !give_way.contains(name));
@@ -685,7 +697,10 @@ impl<'a> Page<'a> {
             .unwrap_or_else(|| panic!("compiled alpha tokens meet their capped floors: {row:?}"));
         // The failed row was measured at the design token. Keep its
         // background in the trial even when it is the tune being replaced.
+        let ink_last = (!primary && live.contains(first)).then_some(first);
         let cleared = candidates
+            .filter(|name| Some(*name) != ink_last)
+            .chain(ink_last)
             .filter_map(slot)
             .find(|&&(_, name, role)| {
                 let mut trial = served.clone();

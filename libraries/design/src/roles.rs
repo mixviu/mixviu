@@ -447,7 +447,7 @@ pub(crate) struct Repair<'a> {
     pub pairs: &'a [ContrastPair],
     pub measure: &'a Measure<'a>,
     /// A movable backdrop can affect a pair without being one of its ends.
-    pub backdrop: &'a dyn Fn(&ContrastPair, &str) -> bool,
+    pub backdrop: &'a dyn Fn(&ContrastPair, &str, LinearRgba) -> bool,
     pub movable: &'a dyn Fn(&str) -> bool,
     /// Keep a foreground move only when it meets all its floors. Without it
     /// the closest miss is kept for the fill pass to finish.
@@ -463,7 +463,7 @@ fn repair_pairs(
     Repair {
         pairs: PAIRS,
         measure: &|pair, colour| pair.measure(colour(pair.foreground), colour(pair.background)),
-        backdrop: &|_, _| false,
+        backdrop: &|_, _, _| false,
         movable: &|_| true,
         passing_only: false,
     }
@@ -534,6 +534,23 @@ impl Repair<'_> {
                         continue;
                     }
                     let source = values[name].colour;
+                    let current = |key: &str| values[key].colour;
+                    let requirements: Vec<_> = pairs
+                        .iter()
+                        .filter_map(|p| {
+                            let floor = p.floor_at(contrast);
+                            if p.foreground == name || p.background == name {
+                                Some((p, floor))
+                            } else if backdrop(p, name, current(p.background)) {
+                                // A backdrop move must preserve passing rows and
+                                // must not worsen a child that already fails.
+                                let minimum = floor.min(measure(p, &current));
+                                (minimum > 0.0).then_some((p, minimum))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
                     let score = |colour| {
                         let candidate = |key: &str| {
                             if key == name {
@@ -542,12 +559,9 @@ impl Repair<'_> {
                                 values[key].colour
                             }
                         };
-                        pairs
+                        requirements
                             .iter()
-                            .filter(|p| {
-                                p.foreground == name || p.background == name || backdrop(p, name)
-                            })
-                            .map(|p| measure(p, &candidate) / p.floor_at(contrast))
+                            .map(|(pair, minimum)| measure(pair, &candidate) / minimum)
                             .fold(f64::INFINITY, f64::min)
                     };
                     let repaired = lightness(source, &score);

@@ -116,7 +116,7 @@ fn an_opaque_field_failure_does_not_block_a_card_move() {
         Repair {
             pairs: &pairs,
             measure: &|pair, colour| page.drawn(pair, colour),
-            backdrop: &|pair, name| page.backdrop(pair, name),
+            backdrop: &|pair, name, fill| page.backdrop(pair, name, fill),
             movable: &|name| matches!(name, CARD | FIELD),
             passing_only: true,
         }
@@ -285,6 +285,38 @@ fn a_colour_tune_gives_way_before_an_untuned_weak_alpha_moves() {
             .iter()
             .any(|row| row.foreground == WEAK && row.served >= row.floor)
     );
+}
+
+#[test]
+fn a_fade_keeps_the_ink_when_either_reversion_clears_the_row() {
+    let (roles, context, mut design) = follower(DesignContext {
+        scheme: Scheme::Mono,
+        mode: Mode::Dark,
+        ..Default::default()
+    });
+    design.weak = 0.6;
+    let page = Page::new(&roles, &context);
+    let colours = active(&tune(&[
+        ("text", StyleColour([232, 232, 232, 255])),
+        ("card", StyleColour([60, 60, 60, 255])),
+    ]));
+    let weak_on_card = |active| {
+        page.alpha_rows(active, design, design)
+            .into_iter()
+            .find(|row| row.foreground == WEAK && row.background == CARD)
+            .unwrap()
+    };
+    let failed = weak_on_card(&colours);
+    assert!(failed.ratio < failed.floor);
+    for (name, role) in [(CARD, "surface"), ("chrome.text", "ink")] {
+        let mut trial = colours.clone();
+        trial.insert(name, page.compiled(role));
+        let row = weak_on_card(&trial);
+        assert!(row.ratio >= row.floor, "{name}: {row:?}");
+    }
+    let mut live = colours.keys().copied().collect();
+    page.give_way_for_alpha(failed, &colours, design, &mut live);
+    assert_eq!(live, BTreeSet::from(["chrome.text"]));
 }
 
 #[test]
