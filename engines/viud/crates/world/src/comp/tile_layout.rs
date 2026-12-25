@@ -58,13 +58,14 @@ fn workspace(comp: &CompState, id: SurfaceId) -> u32 {
 }
 
 fn visible(comp: &CompState, space: &Space<Window>, id: SurfaceId, window: &Window) -> bool {
-    space.element_location(window).is_some()
-        && window.fullscreen().is_none()
+    window.fullscreen().is_none()
+        && !comp.hidden_id(id)
         && comp.visually_visible(id)
         && comp
             .registry
             .get(id)
             .is_some_and(|record| record.mapped() && !record.minimized())
+        && super::window_is_live(comp, space, window)
 }
 
 fn gap(comp: &CompState, window: &Window) -> i32 {
@@ -150,11 +151,17 @@ pub(super) fn outer_rect(
 
 pub(super) fn set_spec(
     comp: &mut CompState,
+    space: &Space<Window>,
     output: String,
     index: u32,
     area: Rectangle<i32, Logical>,
     spec: SplitSpec,
 ) -> Result<(), ControlReply> {
+    // Restoring the stock layout keeps the legacy size-hint behaviour.
+    if spec == SplitSpec::default() {
+        comp.tile_specs.remove(&(output, index));
+        return Ok(());
+    }
     // A retry leaves the stored rule and its geometry unchanged. Reflow
     // already fits that rule to the current area and client size hints.
     if comp.tile_spec(&output, index) == spec {
@@ -181,7 +188,11 @@ pub(super) fn set_spec(
         {
             continue;
         }
-        let outer = slot.rectangle_at(area, seam, gap(comp, window));
+        let outer = if spec.fill && can_fill(comp, space, id, &output, index, None) {
+            area
+        } else {
+            slot.rectangle_at(area, seam, gap(comp, window))
+        };
         let content = decor::window::content_area(window, outer);
         let (min, _) = geometry::size_hints(window);
         if (horizontal && content.size.w < min.0.max(1))
@@ -197,12 +208,7 @@ pub(super) fn set_spec(
             ));
         }
     }
-    let key = (output, index);
-    if spec == SplitSpec::default() {
-        comp.tile_specs.remove(&key);
-    } else {
-        comp.tile_specs.insert(key, spec);
-    }
+    comp.tile_specs.insert((output, index), spec);
     Ok(())
 }
 
@@ -226,12 +232,12 @@ pub(super) fn observe(
         let index = workspace(comp, id);
         if !comp.usable.contains_key(output)
             || !(1..=comp.workspaces.count).contains(&index)
-            || comp.hidden_id(id)
             || !visible(comp, space, id, window)
-            || !super::window_is_live(comp, space, window)
         {
             continue;
         }
+        // Placement maps the content origin after insetting the frame.
+        // Report the assigned content size while the client catches up.
         let (Some(loc), Some(size)) = (space.element_location(window), slot::decided_size(window))
         else {
             continue;

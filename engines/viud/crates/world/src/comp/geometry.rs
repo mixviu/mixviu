@@ -232,7 +232,7 @@ pub fn tiles_split(
     spec: comp_model::tiling::SplitSpec,
 ) -> Result<(), comp_model::reply::ControlReply> {
     let (output, workspace, area) = tiles_target(comp, space, output, workspace)?;
-    tile_layout::set_spec(comp, output, workspace, area, spec)
+    tile_layout::set_spec(comp, space, output, workspace, area, spec)
 }
 
 fn tiles_target(
