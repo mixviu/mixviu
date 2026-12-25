@@ -233,6 +233,10 @@ pub fn shortcut_window(dispatch: &Dispatch) -> Option<SurfaceHandle> {
 /// VT switch or its window: Cancel, so the host commits no zone, and the
 /// presses it took keep their counts. True when one was under way.
 pub fn cancel_shortcut(dispatch: &mut Dispatch, time: u32) -> bool {
+    end_shortcut(dispatch, time, InteractiveOp::Cancel)
+}
+
+fn end_shortcut(dispatch: &mut Dispatch, time: u32, op: InteractiveOp) -> bool {
     dispatch.window_action_buttons.end_drag();
     let Some(handle) = shortcut_window(dispatch) else {
         return false;
@@ -241,25 +245,25 @@ pub fn cancel_shortcut(dispatch: &mut Dispatch, time: u32) -> bool {
         return false;
     };
     pointer.unset_grab_without_focus_restore(dispatch, SERIAL_COUNTER.next_serial(), time);
-    dispatch.push_surface_event(SurfaceEvent::Interactive {
-        handle,
-        op: InteractiveOp::Cancel,
-    });
+    dispatch.push_surface_event(SurfaceEvent::Interactive { handle, op });
     true
 }
 
 /// The shortcut move or resize of `handle`'s window ends when that window
 /// unmaps or goes away, so a window that maps again before the release is
-/// never carried by the old drag. True when one was cancelled.
-pub fn cancel_shortcut_of(dispatch: &mut Dispatch, handle: &SurfaceHandle) -> bool {
+/// never carried by the old drag. The dispatcher grab and the host's state
+/// end together, and the host leaves the window alone (`Abandon`). Only a
+/// shortcut grab: a client's own move or resize is the client's business.
+/// True when one ended.
+pub fn abandon_shortcut_of(dispatch: &mut Dispatch, handle: &SurfaceHandle) -> bool {
     if shortcut_window(dispatch).as_ref() != Some(handle) {
         return false;
     }
-    // The seat's time base (`world::seat::event_time_ms`).
-    let time = smithay::utils::Clock::<smithay::utils::Monotonic>::new()
-        .now()
-        .as_millis();
-    cancel_shortcut(dispatch, time)
+    end_shortcut(
+        dispatch,
+        crate::state::event_time_ms(),
+        InteractiveOp::Abandon,
+    )
 }
 
 pub fn release_shortcut(dispatch: &mut Dispatch, button: u32, serial: Serial, time: u32) {

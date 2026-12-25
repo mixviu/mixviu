@@ -590,6 +590,13 @@ impl CompState {
                             grab.ended = true;
                         }
                     }
+                    InteractiveOp::Abandon => {
+                        if self.interactive.is_some_and(|grab| grab.id == id) {
+                            logging::debug!(id = id.0, "interactive grab abandoned");
+                            self.interactive = None;
+                            self.drag = None;
+                        }
+                    }
                 }
             }
             SurfaceEvent::LayerBinding { handle, explicit } => {
@@ -675,14 +682,6 @@ impl CompState {
             // the first buffer of the pin. Only buffer loss ends its mapping.
             if was_mapped {
                 self.end_panel_authority(id);
-                // A move or resize of a window that unmaps ends here, and its
-                // End or Cancel then finds nothing: either would configure
-                // and re-place a window the client just hid, and that
-                // configure would leave its re-show unanswered.
-                if self.interactive.is_some_and(|grab| grab.id == id) {
-                    self.interactive = None;
-                    self.drag = None;
-                }
             }
             placement_menu::dismiss_target(self, id);
         }
@@ -1180,7 +1179,9 @@ mod panel_return_tests {
     }
 
     #[test]
-    fn an_unmap_ends_the_windows_move_without_touching_it() {
+    /// Two mapped toplevels and a move of the first, as the dispatcher
+    /// reports one: the tiling drag and the grab both live.
+    fn moving_window() -> (CompState, SurfaceId) {
         let mut comp = CompState::default();
         let (id, _) = comp
             .registry
@@ -1192,31 +1193,65 @@ mod panel_return_tests {
             .unwrap();
         assert!(comp.set_mapped(id, true));
         assert!(comp.set_mapped(other, true));
-        let grab = Interactive {
-            id,
-            edges: 0,
-            float_on_resize: false,
-            delta: (0.0, 0.0),
-            start: None,
-            pointer_start: (0.0, 0.0).into(),
-            anchor: None,
-            updated: false,
-            ended: false,
-            cancelled: false,
-            last_size: None,
-        };
-        comp.interactive = Some(grab);
-        assert!(comp.set_mapped(other, false));
-        assert_eq!(comp.interactive, Some(grab), "another window's unmap");
-        assert!(comp.set_mapped(id, false));
-        assert_eq!(comp.interactive, None);
-        assert!(comp.drag.is_none());
-        // Its Cancel, arriving after the unmap, finds nothing to restore.
         comp.apply(SurfaceEvent::Interactive {
             handle: SurfaceHandle::X11(1),
-            op: InteractiveOp::Cancel,
+            op: InteractiveOp::Begin {
+                edges: 0,
+                pointer: (0.0, 0.0).into(),
+                float_on_resize: false,
+            },
         });
+        assert!(comp.interactive.is_some_and(|grab| grab.id == id));
+        assert!(comp.drag.is_some());
+        (comp, id)
+    }
+
+    fn op(comp: &mut CompState, window: u32, op: InteractiveOp) {
+        comp.apply(SurfaceEvent::Interactive {
+            handle: SurfaceHandle::X11(window),
+            op,
+        });
+    }
+
+    #[test]
+    fn an_unmap_leaves_a_clients_own_move_alone() {
+        let (mut comp, id) = moving_window();
+        // The client null-attaches mid-move and maps again: its move goes on.
+        assert!(comp.set_mapped(id, false));
+        assert!(comp.interactive.is_some_and(|grab| grab.id == id));
+        assert!(comp.drag.is_some());
+        assert!(comp.set_mapped(id, true));
+        op(&mut comp, 1, InteractiveOp::Update { dx: 5.0, dy: 3.0 });
+        let grab = comp.interactive.unwrap();
+        assert_eq!(grab.delta, (5.0, 3.0));
+        assert!(grab.updated);
+        op(&mut comp, 1, InteractiveOp::End);
+        assert!(comp.interactive.unwrap().ended);
+        assert!(comp.drag.is_some());
+    }
+
+    #[test]
+    fn an_abandoned_shortcut_drag_is_gone_and_what_follows_finds_nothing() {
+        let (mut comp, id) = moving_window();
+        // Another window's Abandon is not this drag's.
+        op(&mut comp, 2, InteractiveOp::Abandon);
+        assert!(comp.interactive.is_some_and(|grab| grab.id == id));
+        assert!(comp.drag.is_some());
+        // The unmap, then what ending the dispatcher grab queues.
+        assert!(comp.set_mapped(id, false));
+        op(&mut comp, 1, InteractiveOp::End);
+        op(&mut comp, 1, InteractiveOp::Abandon);
         assert_eq!(comp.interactive, None);
+        assert!(comp.drag.is_none());
+        for late in [
+            InteractiveOp::Update { dx: 5.0, dy: 3.0 },
+            InteractiveOp::End,
+            InteractiveOp::Cancel,
+        ] {
+            op(&mut comp, 1, late);
+            assert_eq!(comp.interactive, None, "after {late:?}");
+            assert!(comp.drag.is_none(), "after {late:?}");
+        }
     }
 
     #[test]

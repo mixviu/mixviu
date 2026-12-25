@@ -482,7 +482,7 @@ impl<A: WireTrait + 'static> Wire<A> {
     pub fn flush_surface_events(&mut self) {
         for event in std::mem::take(&mut self.state.surface_events) {
             if let SurfaceEvent::Dormant(handle) | SurfaceEvent::Destroyed(handle) = &event {
-                crate::wayland::grab::interactive::cancel_shortcut_of(&mut self.state, handle);
+                crate::wayland::grab::interactive::abandon_shortcut_of(&mut self.state, handle);
             }
             self.inner.surface_event(event);
         }
@@ -958,7 +958,7 @@ impl<A: WireTrait + 'static> Wire<A> {
             }
             let handle = SurfaceHandle::wl(surface);
             if !attached {
-                crate::wayland::grab::interactive::cancel_shortcut_of(&mut self.state, &handle);
+                crate::wayland::grab::interactive::abandon_shortcut_of(&mut self.state, &handle);
             }
             self.inner
                 .surface_event(SurfaceEvent::Buffer { handle, attached });

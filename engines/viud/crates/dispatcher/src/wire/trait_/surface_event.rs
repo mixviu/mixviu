@@ -155,6 +155,11 @@ pub enum InteractiveOp {
     End,
     /// Escape cancelled the move; restore the host's immutable start snapshot.
     Cancel,
+    /// A Super/Alt shortcut drag whose window unmapped: forget it without
+    /// touching the window. Restoring or committing would configure and
+    /// re-place a toplevel the client just hid, and leave its re-show
+    /// unanswered.
+    Abandon,
 }
 
 /// A window state a client asked for.
