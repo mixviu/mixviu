@@ -10967,7 +10967,6 @@ dependencies = [
  "tempfile",
  "test-broker",
  "theme",
- "thumbs",
  "tokio",
  "uuid",
  "wayland-backend",
