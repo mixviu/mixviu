@@ -940,7 +940,9 @@ async fn run_account_cli(action: AccountAction) -> Result<()> {
                             &serde_json::json!({"email":email}).to_string(),
                         )
                         .await?;
-                    let identity: serde_json::Value = serde_json::from_str(&lookup_body)?;
+                    // A refusal need not be JSON: show it as it came.
+                    let identity: serde_json::Value =
+                        serde_json::from_str(&lookup_body).unwrap_or(serde_json::Value::Null);
                     if lookup_rc == 0 {
                         println!("{}", serde_json::to_string_pretty(&identity)?);
                     } else if identity["error"] == "account not found" {
@@ -1423,6 +1425,23 @@ where
     }
 }
 
+/// The version of an alias, or `None` when there is no such alias. Any other answer
+/// is an error that shows the reply, which need not be JSON.
+fn alias_version(rc: u8, reply: &str) -> Result<Option<u64>> {
+    let row: serde_json::Value = serde_json::from_str(reply).unwrap_or(serde_json::Value::Null);
+    if rc != 0 {
+        anyhow::ensure!(
+            row["error_code"] == "not_found",
+            "alias lookup failed (rc={rc}): {reply}"
+        );
+        return Ok(None);
+    }
+    let version = row["version"]
+        .as_u64()
+        .ok_or_else(|| anyhow::anyhow!("alias lookup gave no version: {reply}"))?;
+    Ok(Some(version))
+}
+
 /// Run a CLI `domain` subcommand as a transient Bus client.
 /// Mirrors [`run_account_overrides_cli`]: connects via the broker,
 /// calls the `maild.props.*` surface for the `domains` namespace, and
@@ -1463,21 +1482,13 @@ async fn run_alias_cli(action: AliasAction) -> Result<()> {
             let (get_rc, get_body, _) = client
                 .call_with_headers_raw("maild", "maild.props.get", &headers, "")
                 .await?;
-            let prior: serde_json::Value = serde_json::from_str(&get_body)?;
-            let (rc, resp_body) = if get_rc == 0 {
+            let (rc, resp_body) = if let Some(version) = alias_version(get_rc, &get_body)? {
                 if !replace {
                     anyhow::bail!("alias {alias} already exists; use `maild alias set` to repoint");
                 }
-                let version = prior["version"]
-                    .as_u64()
-                    .ok_or_else(|| anyhow::anyhow!("missing alias version"))?;
                 headers.insert("if_version".to_string(), version.to_string());
                 props_call(&client, "maild.props.set", &headers, &body).await?
             } else {
-                anyhow::ensure!(
-                    prior["error_code"] == "not_found",
-                    "alias lookup failed: {get_body}"
-                );
                 let created = create_row(headers, &body, |command, headers, body| {
                     let client = &client;
                     async move { props_call(client, command, &headers, &body).await }
@@ -2642,6 +2653,32 @@ pub async fn serve_jmap(
         axum::serve(listener, app).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod alias_version_tests {
+    use super::alias_version;
+
+    #[test]
+    fn finds_a_row_or_its_absence() {
+        assert_eq!(alias_version(0, r#"{"version":3}"#).unwrap(), Some(3));
+        let absent = r#"{"error_code":"not_found"}"#;
+        assert_eq!(alias_version(10, absent).unwrap(), None);
+    }
+
+    #[test]
+    fn shows_an_answer_it_cannot_use() {
+        for (rc, reply) in [
+            (20, "not allowed"),
+            (20, ""),
+            (20, r#"{"error_code":"forbidden"}"#),
+            (0, "{}"),
+        ] {
+            let error = alias_version(rc, reply).unwrap_err().to_string();
+            assert!(error.starts_with("alias lookup"), "{error}");
+            assert!(error.ends_with(reply), "{error}");
+        }
+    }
 }
 
 #[cfg(test)]
