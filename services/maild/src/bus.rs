@@ -997,10 +997,8 @@ async fn cancel_queue(
             "registered service peers cannot cancel queued mail; run maild queue cancel ID on the mail node"
         );
         let args = try_resolve_args(cmd).map_err(anyhow::Error::msg)?;
-        let request: QueueCancelRequest = match cmd.header("id") {
-            Some(value) => QueueCancelRequest { id: value.parse()? },
-            None => serde_json::from_value(args)?,
-        };
+        // The `id` header is the broker's request number, never the queue row.
+        let request: QueueCancelRequest = serde_json::from_value(args)?;
         crate::smtp::queue::cancel(db, mailstore, request.id, actor).await
     }
     .await;
@@ -1278,6 +1276,8 @@ mod tests {
             body: String::new(),
             headers: Default::default(),
         };
+        // The broker numbers every request it routes.
+        cmd.headers.insert("id".into(), "noded-7".into());
         let caller = "connection:cli";
         assert!(!admits(&cmd, Caller::Anonymous));
         assert_eq!(
@@ -1286,10 +1286,10 @@ mod tests {
             "registered non-admin peer must not cancel"
         );
         cmd.from.clear();
-        cmd.headers.insert("id".into(), "invalid".into());
+        let args = std::mem::replace(&mut cmd.args, serde_json::json!({"id":"invalid"}));
         assert_eq!(cancel_queue(&cmd, caller, &db, &mailstore).await.0, 10);
         assert_eq!(crate::smtp::queue::pending(&db.conn, id).await?.len(), 1);
-        cmd.headers.clear();
+        cmd.args = args;
         assert_eq!(cancel_queue(&cmd, caller, &db, &mailstore).await.0, 0);
         let actor: String = db.conn.lock().unwrap().query_row(
             "SELECT actor FROM smtp_queue_audit WHERE queue_id=?1",
