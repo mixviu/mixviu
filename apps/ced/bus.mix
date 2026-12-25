@@ -90,7 +90,7 @@ fn check_calls($s)
           push($rows,{tab:to_number($key),buffer:$t.buffer,path:$t.path})
         end
       end
-      if $error!=nil then $s=finish_call($s,$token,10,{error_code:"UNAVAILABLE",message:json_encode($error),reason:nil})
+      if $error!=nil then $s=finish_call($s,$token,10,$action_io.open_failure($error))
       elif $ready then $s=finish_call($s,$token,0,if $w.new then {tab:$rows[0].tab,buffer:$rows[0].buffer} else {tabs:$rows} end) end
     elif $w.kind=="wait" then
       if $i<0 then $s=finish_call($s,$token,10,{error_code:"CONFLICT",message:"The tab closed",reason:"cancelled"})

@@ -98,3 +98,18 @@ fn argument_error($id,$args)
   end
   return nil
 end
+fn open_refused($why)
+  -- editd refuses with a map. A send that never reached it leaves text or nil.
+  $e=nil
+  try $e=json_parse($why) catch $message $e=nil end
+  if type($e)!="map" or type($e.message)!="string" then return {error_code:"UNAVAILABLE",message:"The editing service did not answer",reason:"no_reply"} end
+  -- editd offers create:true, which neither ced.open nor a person can pass on.
+  $message=if $e.reason=="file_not_found" and type($e.path)=="string" then $e.path.." does not exist" else $e.message end
+  return {error_code:$e.error_code ?? "UNAVAILABLE",message:$message,reason:$e.reason}
+end
+fn open_failure($error)
+  if type($error)!="map" then $error={} end
+  $body={error_code:$error.error_code ?? "UNAVAILABLE",message:$error.message ?? "The document could not be opened",reason:$error.reason}
+  if $error.reason=="file_not_found" then $body.hint={command:"ced.new",body:{},reason:"Start a new document, then save it at this path with ced.execute file.save_as"} end
+  return $body
+end

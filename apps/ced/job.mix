@@ -3,6 +3,7 @@
 -- version: 0.2.0
 $ced_mail=require("mail.mix")
 $ced_session=require("session.mix")
+$action_io=require("action-io.mix")
 $show=require("../../libraries/viu/mix/window-show.mix")
 fn compositor($service,$command,$body)
   send $service $command body=$body timeout=15
@@ -141,7 +142,13 @@ on job.run
     if $rc!=0 then raise("PROBE",json_encode($reply ?? $result)) end
     reply(0,json_encode({epoch:$reply.epoch,version:$reply.version,volatile:$reply.volatile}));return
   elif $job.kind=="open" or $job.kind=="reattach" then
-    $open=open_recovery($a.args)
+    $open=nil
+    try $open=open_recovery($a.args)
+    catch $why,$error
+      -- A refusal is an answer, not a fault of this job.
+      if $error.code!="OPEN" then raise($error.code,$why) end
+      reply(10,json_encode($action_io.open_refused($why)));return
+    end
     $state=viu_document(if $job.kind=="open" then "open" else "reattach" end,$a.document,$open)
     if not $a.placeholder then
       send "edit" "edit.list" body={} timeout=5
