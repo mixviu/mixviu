@@ -236,6 +236,160 @@ for each $day, $column in $feb
   check(deep_eq(sort(map($weekend, fn($c) = $cal.weekdays["c" .. to_string($c)])), ["Sat", "Sun"]), "the weekend is Sat and Sun with " .. $day .. " first")
 end
 check(deep_eq($models.calendar($nine_pm, 0, false, "someday"), $models.calendar($nine_pm, 0)), "an unknown first day is Monday")
+-- The calendar's own registration handler and minute task: a gap makes no call, and
+-- leaves one read of the clock setting to the next minute.
+$cal_source = read_file($root .. "/share/scenes/calendar/behaviour.mix")
+$cal_handler = "fn delivered($event)" .. before(after($cal_source, "on props.changed"), "subscribe(")
+$cal_read = "fn read_setting()" .. before(after($cal_source, "fn read_setting()"), "fn start_clock()")
+$cal_minute = "fn minute()" .. before(after($cal_source, "sleep($p.seconds_to_next_minute(time()))"), "    end\n  finally") .. "end\n"
+$cal_probe = trim(run_argv_must(["mktemp", "/tmp/calendar-gap.XXXXXXXX.mix"]))
+try
+  write_file($cal_probe, '$ctx = {}
+$real = require(' .. json_encode($root .. "/share/scenes/lib/runtime.mix") .. ')
+$seen = []
+$answers = {clock: true, ready: true}
+$fresh = {ready: true, gap: false, event_reads: 0, reading: 0, clock: {owed: 0, day: "monday", changed: false}}
+$state = $fresh
+$during = nil
+-- As runtime.mix does: an unanswered read is owed three more, or one fewer when asked
+-- again. $during runs while the call is out, as another handler can.
+fn read_clock($clock, $again = false)
+  global $seen, $during
+  push($seen, "read")
+  $ok = $answers.clock
+  $other = $during
+  $during = nil
+  if $other != nil then $other() end
+  if $ok then return {owed: 0, day: "sunday", changed: $clock.day != "sunday"} end
+  return merge($clock, {owed: $again ? $clock.owed - 1 : 3, changed: false})
+end
+fn ask()
+  global $seen
+  push($seen, "ask")
+  return {ok: $answers.ready}
+end
+fn sync_marker()
+  global $seen
+  push($seen, "marker")
+end
+fn refresh()
+  global $seen
+  push($seen, "draw")
+end
+$r = {event_args: $real.event_args, arrived: $real.arrived, read_clock: fn($c, $again = false) = read_clock($c, $again), ready: fn($c) = ask()}
+' .. $cal_read .. $cal_handler .. $cal_minute .. '
+fn expect($what, $calls, $clock = nil)
+  global $seen
+  $got = {calls: $seen, clock: {owed: $state.clock.owed, day: $state.clock.day}}
+  if not deep_eq($seen, $calls) or ($clock != nil and not deep_eq($got.clock, $clock)) then raise("CALENDAR_GAP", $what .. ": " .. json_encode($got)) end
+  $seen = []
+end
+$activity = {path: "bus.activity", new: {level: "busy"}}
+$settingsd = {path: "services.registered", old: [], new: ["settingsd"]}
+fn activity() = delivered({headers: {}, args: $activity})
+fn gap() = delivered({headers: {gap: "true"}, args: $activity})
+fn body_gap() = delivered({headers: {}, args: merge($activity, {gap: true})})
+fn arrives() = delivered({headers: {}, args: $settingsd})
+$monday = {owed: 0, day: "monday"}
+$sunday = {owed: 0, day: "sunday"}
+activity()
+minute()
+expect("activity", ["draw"], $monday)
+gap()
+gap()
+expect("gaps make no call", [], $monday)
+minute()
+expect("the minute after them", ["read", "draw"], $sunday)
+minute()
+expect("the minute after that", ["draw"], $sunday)
+body_gap()
+minute()
+expect("a gap in the body", ["read", "draw"], $sunday)
+$state = $fresh
+arrives()
+expect("settingsd arrives", ["read", "draw"], $sunday)
+$state = $fresh
+delivered({headers: {gap: "true"}, args: $settingsd})
+expect("settingsd arrives with a gap", ["read", "draw"], $sunday)
+minute()
+expect("the minute after that arrival", ["draw"], $sunday)
+$answers.clock = false
+gap()
+minute()
+minute()
+expect("a gap nobody answers for", ["read", "draw", "draw"], $sunday)
+arrives()
+gap()
+minute()
+expect("a gap while three reads are owed", ["read", "read", "draw"], {owed: 2, day: "sunday"})
+-- A gap while the last owed read is out: that read fails, and the next minute asks.
+$state = $fresh
+gap()
+$during = fn() = gap()
+minute()
+$answers.clock = true
+minute()
+expect("a gap during the read", ["read", "draw", "read", "draw"], $sunday)
+-- settingsd arrives while an older read is out: the older failure changes nothing.
+$state = $fresh
+gap()
+$answers.clock = false
+fn answered()
+  $answers.clock = true
+  arrives()
+end
+$during = fn() = answered()
+minute()
+expect("an arrival during the read", ["read", "read", "draw", "draw"], $sunday)
+-- The same, but the newer read fails too: it keeps all three of its retries.
+$state = merge($fresh, {clock: {owed: 3, day: "monday", changed: false}})
+$answers.clock = false
+$during = fn() = arrives()
+minute()
+expect("a failed arrival during a failed read", ["read", "read", "draw"], {owed: 3, day: "monday"})
+$answers.clock = true
+fn refused()
+  $answers.clock = false
+  arrives()
+end
+$during = fn() = refused()
+minute()
+expect("a failed arrival during a good read", ["read", "read", "draw"], {owed: 3, day: "monday"})
+-- The minute comes while an event read is out: it asks nothing, and the gap waits.
+$state = $fresh
+$answers.clock = true
+fn gap_and_minute()
+  gap()
+  minute()
+end
+$during = fn() = gap_and_minute()
+arrives()
+expect("a minute during an arrival", ["read", "draw", "draw"], $sunday)
+minute()
+expect("the minute after both", ["read", "draw"], $sunday)
+$state = merge($fresh, {clock: {owed: 2, day: "monday", changed: false}})
+$answers.clock = false
+$during = fn() = minute()
+arrives()
+expect("a minute during a failed arrival", ["read", "draw"], {owed: 3, day: "monday"})
+-- An event read answers for the gaps before it.
+$state = $fresh
+$answers.clock = true
+gap()
+arrives()
+minute()
+expect("an arrival after a gap", ["read", "draw", "draw"], $sunday)
+$state = merge($fresh, {ready: false})
+gap()
+expect("gap before the handshake", [])
+delivered({headers: {}, args: {path: "services.registered", old: [], new: ["scenes"]}})
+expect("registration before the handshake", ["ask", "marker", "draw"])
+print("PASS calendar event gap")
+')
+  print(run_argv_must([$test_bins.binary("mix"), $cal_probe], {timeout: 4}))
+finally
+  run_argv_must(["rm", "--", $cal_probe])
+end
 -- Real identity reader and power handler, with the hostd boundary recorded.
 $tmp_power = trim(run_argv_must(["mktemp", "-d", "/tmp/topbar-power.XXXXXXXX"]))
 try
