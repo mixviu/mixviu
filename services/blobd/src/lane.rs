@@ -258,8 +258,8 @@ fn lane_router(lane: Arc<Lane>) -> Router {
         .route("/blob", post(post_upload))
         .merge(sessions)
         .with_state(Arc::clone(&lane))
-        // Over the whole router, so no route or method fallback added
-        // later can take a write around it.
+        // Last, because a layer covers only the routes and fallbacks already
+        // there: register every lane route above, never on the returned router.
         .layer(axum::middleware::from_fn_with_state(
             lane,
             refuse_remote_writes,
