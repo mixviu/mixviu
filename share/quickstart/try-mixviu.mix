@@ -57,7 +57,7 @@ end
 fn other_release($has,$wants,$command)
   return "This trial has MixViu " .. $has .. ". This mixit installs " .. $wants .. " and cannot upgrade a trial in place yet. To keep using it, run " ..
     $command .. " --version " .. $has .. " start. To move to " .. $wants .. ", copy what you want out of " .. paths_for("").root .. $GUEST_HOME ..
-    ", then run " .. $command .. " remove (it deletes the trial and that home folder) and " .. $command .. " --version " .. $wants .. " start"
+    ", then run " .. $command .. " remove (it deletes the trial and that home folder) and " .. $command .. " --version " .. $wants .. " start."
 end
 
 -- 1. Small pure functions keep policy readable and testable. os-release is
@@ -348,7 +348,8 @@ fn mask_gettys($p,$vt,$base,$ctl)
 end
 fn mask_cleanup_hint($p)
   if $p == nil or len(owned_mask_units($p)) == 0 then return "" end
-  return " Release the trial VT with " .. $trial_command .. " stop or " .. $trial_command .. " remove."
+  -- stop is enough, and keeps the files that remove deletes.
+  return " Release the trial VT with " .. $trial_command .. " stop."
 end
 fn failure_line($message,$hint)
   return re_replace(trim($message .. $hint),'[\r\n]+'," ")
@@ -1552,7 +1553,7 @@ fn test_host_masks($base,$cli)
   if not deep_eq(owned_mask_units($p),[$getty]) then raise("TEST","Trial adopted an existing host runtime mask") end
   $failed = run_argv(concat($cli,["--self-test",$base,"","","mask-failure"]),{timeout:5})
   $expected = "BOOT: Machine did not boot. Inspect with sudo journalctl -u systemd-nspawn@mixviu-try.service" .. mask_cleanup_hint($p)
-  if $failed.exit_code != 1 or $failed.stdout != "" or trim($failed.stderr) != $expected or not contains($expected,$trial_command .. " stop or " .. $trial_command .. " remove") then
+  if $failed.exit_code != 1 or $failed.stdout != "" or trim($failed.stderr) != $expected or not contains($expected,$trial_command .. " stop.") or contains($expected,"remove") then
     raise("TEST","Failure after masking did not give one clean cleanup command: " .. $failed.stderr)
   end
   release_masks($p,$base)
@@ -1677,7 +1678,7 @@ try
     chmod($stamped,0o755)
     if default_release($stamped) != "1.0.0-alpha.2" or default_release($fake .. "/missing") != $published_release then raise("TEST","The default ignores the binary it asks") end
     remove($stamped)
-    if other_release("1.0.0-preview.1","1.0.0-alpha.2","sudo ./mixit try") != "This trial has MixViu 1.0.0-preview.1. This mixit installs 1.0.0-alpha.2 and cannot upgrade a trial in place yet. To keep using it, run sudo ./mixit try --version 1.0.0-preview.1 start. To move to 1.0.0-alpha.2, copy what you want out of /var/lib/machines/mixviu-try/home/mix, then run sudo ./mixit try remove (it deletes the trial and that home folder) and sudo ./mixit try --version 1.0.0-alpha.2 start" then
+    if other_release("1.0.0-preview.1","1.0.0-alpha.2","sudo ./mixit try") != "This trial has MixViu 1.0.0-preview.1. This mixit installs 1.0.0-alpha.2 and cannot upgrade a trial in place yet. To keep using it, run sudo ./mixit try --version 1.0.0-preview.1 start. To move to 1.0.0-alpha.2, copy what you want out of /var/lib/machines/mixviu-try/home/mix, then run sudo ./mixit try remove (it deletes the trial and that home folder) and sudo ./mixit try --version 1.0.0-alpha.2 start." then
       raise("TEST","An existing trial's refusal lost a command")
     end
     test_guest_resume($fake,args()[3])
