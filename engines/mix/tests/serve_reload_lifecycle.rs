@@ -565,14 +565,23 @@ impl KeepFixture {
 
     fn argv(&self) -> Vec<String> {
         vec![
-            std::env::current_exe().unwrap().to_str().unwrap().to_owned(),
-            "--exact".into(), "keep_child_fixture".into(), "--ignored".into(),
+            std::env::current_exe()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned(),
+            "--exact".into(),
+            "keep_child_fixture".into(),
+            "--ignored".into(),
         ]
     }
 
     fn spawn_line(&self) -> String {
-        format!("spawn({}, {{exit_event: true, keep: true, env: {{REL_KEEP_SOCKET: {}}}}})",
-            json!(self.argv()), json!(self.path))
+        format!(
+            "spawn({}, {{exit_event: true, keep: true, env: {{REL_KEEP_SOCKET: {}}}}})",
+            json!(self.argv()),
+            json!(self.path)
+        )
     }
 
     fn accept(&self) -> UnixStream {
@@ -581,7 +590,11 @@ impl KeepFixture {
             match self.listener.accept() {
                 Ok((stream, _)) => return stream,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    assert!(Instant::now() < deadline, "fixture did not connect to {:?}", self.path);
+                    assert!(
+                        Instant::now() < deadline,
+                        "fixture did not connect to {:?}",
+                        self.path
+                    );
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 Err(e) => panic!("fixture accept: {e}"),
@@ -594,11 +607,16 @@ impl KeepFixture {
 #[ignore = "subprocess fixture"]
 fn keep_child_fixture() {
     // Put spaces and closing parentheses in field 2 of /proc/PID/stat.
-    assert_eq!(unsafe { libc::prctl(libc::PR_SET_NAME, c"child ) [x]".as_ptr()) }, 0);
+    assert_eq!(
+        unsafe { libc::prctl(libc::PR_SET_NAME, c"child ) [x]".as_ptr()) },
+        0
+    );
     let Ok(mut stream) = UnixStream::connect(std::env::var_os("REL_KEEP_SOCKET").unwrap()) else {
         return;
     };
-    stream.set_read_timeout(Some(Duration::from_secs(90))).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(90)))
+        .unwrap();
     let mut code = [0];
     if stream.read_exact(&mut code).is_ok() {
         std::process::exit(i32::from(code[0]));
@@ -615,7 +633,10 @@ async fn kept_children_are_released_and_the_successor_can_adopt() {
     let forgotten = KeepFixture::new(&dir, "forgotten.sock");
     let survivor = KeepFixture::new(&dir, "survivor.sock");
     let fresh = KeepFixture::new(&dir, "fresh.sock");
-    let script = dir.write("svc.mix", &format!(r#"
+    let script = dir.write(
+        "svc.mix",
+        &format!(
+            r#"
 $a = {tracked}
 $b = {forgotten}
 $c = {survivor}
@@ -624,8 +645,18 @@ write_file(env("REL_STATE"), json_encode({{tracked: $a, forgotten: $b, survivor:
 on rel.state
     reply(0, read_file(env("REL_STATE")))
 end
-"#, tracked = tracked.spawn_line(), forgotten = forgotten.spawn_line(), survivor = survivor.spawn_line()));
-    let mut citizen = Citizen::spawn(Path::new(env!("CARGO_BIN_EXE_mix")), &dir, &node_conf, &script);
+"#,
+            tracked = tracked.spawn_line(),
+            forgotten = forgotten.spawn_line(),
+            survivor = survivor.spawn_line()
+        ),
+    );
+    let mut citizen = Citizen::spawn(
+        Path::new(env!("CARGO_BIN_EXE_mix")),
+        &dir,
+        &node_conf,
+        &script,
+    );
     let c = connect(&broker).await;
     wait_service(&c, HARD).await;
     let mut tracked_pipe = tracked.accept();
@@ -636,11 +667,20 @@ end
     let forgotten_pid = pids["forgotten"].as_i64().unwrap();
     let survivor_pid = pids["survivor"].as_i64().unwrap();
 
-    dir.write("svc.mix", &format!(r#"
+    dir.write(
+        "svc.mix",
+        &format!(
+            r#"
 proc_adopt({tracked_pid}, {{start_ticks: proc_start_ticks({tracked_pid})}})
-"#));
+"#
+        ),
+    );
     assert!(call(&c, "RELOAD", json!({})).await.is_ok());
-    wait_stderr(&dir, "proc_adopt cannot run during reload preparation", HARD);
+    wait_stderr(
+        &dir,
+        "proc_adopt cannot run during reload preparation",
+        HARD,
+    );
     assert_eq!(state(&c).await, pids);
     assert_eq!(props_generation(&c).await, 0);
     assert!(alive(tracked_pid) && alive(forgotten_pid) && alive(survivor_pid));
@@ -665,7 +705,10 @@ end
 "#, fresh = fresh.spawn_line()));
     assert!(call(&c, "RELOAD", json!({})).await.is_ok());
     let adopted = wait_lines(&dir, "adopt", 1, HARD);
-    assert_eq!(adopted[0].fields, json!({"tracked": true, "survivor": true}));
+    assert_eq!(
+        adopted[0].fields,
+        json!({"tracked": true, "survivor": true})
+    );
     assert_eq!(props_generation(&c).await, 1);
     let mut fresh_pipe = fresh.accept();
     let fresh_pid = state(&c).await["fresh"].as_i64().unwrap();
@@ -673,9 +716,12 @@ end
 
     tracked_pipe.write_all(&[37]).unwrap();
     let exits = wait_lines(&dir, "exit", 1, HARD);
-    assert_eq!(exits[0].fields, json!({
-        "pid": tracked_pid, "tag": "tracked", "exit_code": 37, "signal": null, "adopted": true
-    }));
+    assert_eq!(
+        exits[0].fields,
+        json!({
+            "pid": tracked_pid, "tag": "tracked", "exit_code": 37, "signal": null, "adopted": true
+        })
+    );
     forgotten_pipe.write_all(&[0]).unwrap();
     // kill(0) sees a zombie as alive. The PID must disappear without a
     // liveness call in Mix, which could otherwise reap an unmanaged child.
@@ -700,18 +746,28 @@ fn a_separate_mix_process_adopts_a_non_child() {
         .env("REL_KEEP_SOCKET", &fixture.path)
         .stdout(Stdio::null())
         .process_group(0)
-        .spawn().unwrap();
+        .spawn()
+        .unwrap();
     let pid = child.id();
-    let mut child = Citizen { pgid: pid as i32, child, exited: false };
+    let mut child = Citizen {
+        pgid: pid as i32,
+        child,
+        exited: false,
+    };
     let _pipe = fixture.accept();
-    let source = dir.write("foreign.mix", &format!(r#"
+    let source = dir.write(
+        "foreign.mix",
+        &format!(
+            r#"
 on proc.exited
     print(json_encode($event.args))
 end
 proc_adopt({pid}, {{tag: "foreign", start_ticks: proc_start_ticks({pid})}})
 if not process_alive({pid}) then raise("FIXTURE", "adopted child is gone") end
 if not kill({pid}, 15) then raise("FIXTURE", "could not signal adopted child") end
-"#));
+"#
+        ),
+    );
     let stdout = File::create(dir.0.path().join("foreign.stdout")).unwrap();
     let watcher = Command::new(env!("CARGO_BIN_EXE_mix"))
         .arg("--no-prelude")
@@ -720,14 +776,22 @@ if not kill({pid}, 15) then raise("FIXTURE", "could not signal adopted child") e
         .env("MIX_ETC", dir.0.path())
         .stdout(stdout)
         .process_group(0)
-        .spawn().unwrap();
-    let mut watcher = Citizen { pgid: watcher.id() as i32, child: watcher, exited: false };
+        .spawn()
+        .unwrap();
+    let mut watcher = Citizen {
+        pgid: watcher.id() as i32,
+        child: watcher,
+        exited: false,
+    };
     assert!(watcher.wait_exit(HARD).success());
     assert_eq!(child.wait_exit(HARD).signal(), Some(libc::SIGTERM));
     let event: Value = serde_json::from_str(&dir.read("foreign.stdout")).unwrap();
-    assert_eq!(event, json!({
-        "pid": pid, "tag": "foreign", "exit_code": null, "signal": null, "adopted": true
-    }));
+    assert_eq!(
+        event,
+        json!({
+            "pid": pid, "tag": "foreign", "exit_code": null, "signal": null, "adopted": true
+        })
+    );
 }
 
 // ── acceptance 1: refusals leave the boot generation untouched ───────────

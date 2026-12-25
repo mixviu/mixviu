@@ -9,9 +9,9 @@
 
 #![cfg(target_os = "linux")]
 
+use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use std::process::{Child, Command};
 
 use mix::error::MixError;
 use mix::evaluator::{Evaluator, SharedBuf};
@@ -33,7 +33,10 @@ impl Drop for ReapChild {
 async fn keep_option_refusals_explain_the_valid_options() {
     for (opts, advice) in [
         ("keep: true", "add exit_event:true"),
-        ("exit_event: true, keep: true, die_with_parent: true", "omit die_with_parent"),
+        (
+            "exit_event: true, keep: true, die_with_parent: true",
+            "omit die_with_parent",
+        ),
     ] {
         let output = run_ok(&format!(
             "try\n spawn([\"/no/such/keep-fixture\"], {{{opts}}})\ncatch $msg, $err\n print($err.code)\n print($msg)\nend"
@@ -56,7 +59,8 @@ catch $msg, $err
 end
 print(process_alive($pid))
 "#
-    )).await;
+    ))
+    .await;
     assert_eq!(output, "PROC_GONE\ntrue\n");
 }
 
@@ -77,13 +81,24 @@ async fn adopting_our_zombie_reports_its_actual_exit_once() {
 end
 proc_adopt({pid}, {{tag: "zombie", start_ticks: proc_start_ticks({pid})}})
 "#
-    )).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), e.run_event_pump()).await.unwrap().unwrap();
+    ))
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), e.run_event_pump())
+        .await
+        .unwrap()
+        .unwrap();
     let event: serde_json::Value = serde_json::from_str(&stdout.to_string_lossy()).unwrap();
-    assert_eq!(event, serde_json::json!({
-        "pid": pid, "tag": "zombie", "exit_code": 1, "signal": null, "adopted": true
-    }));
-    assert_eq!(child.0.wait().unwrap_err().raw_os_error(), Some(libc::ECHILD));
+    assert_eq!(
+        event,
+        serde_json::json!({
+            "pid": pid, "tag": "zombie", "exit_code": 1, "signal": null, "adopted": true
+        })
+    );
+    assert_eq!(
+        child.0.wait().unwrap_err().raw_os_error(),
+        Some(libc::ECHILD)
+    );
 }
 
 async fn run(source: &str) -> Result<String, MixError> {

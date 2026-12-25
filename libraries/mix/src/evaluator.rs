@@ -14519,11 +14519,11 @@ impl Evaluator {
                             }
                         };
                         if pid > 0
-                            && let Some(ok) = self
-                                .globals
-                                .borrow()
-                                .native_events
-                                .signal_child(pid as u32, signal, name == "process_alive")
+                            && let Some(ok) = self.globals.borrow().native_events.signal_child(
+                                pid as u32,
+                                signal,
+                                name == "process_alive",
+                            )
                         {
                             return Ok(Value::Bool(ok));
                         }

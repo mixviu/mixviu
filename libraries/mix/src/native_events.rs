@@ -1373,7 +1373,12 @@ impl NativeEvents {
         }
     }
 
-    pub fn own_child(&mut self, child: std::process::Child, tag: String, keep: bool) -> MixResult<u32> {
+    pub fn own_child(
+        &mut self,
+        child: std::process::Child,
+        tag: String,
+        keep: bool,
+    ) -> MixResult<u32> {
         let pid = child.id();
         self.children.push(crate::child_events::ChildWatch::new(
             child,
@@ -2307,8 +2312,13 @@ mod process_tests {
         let mut events = NativeEvents::default();
         let child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
         events.children.push(
-            crate::child_events::ChildWatch::new(child, "exec-probe".into(), false, events.queue.clone())
-                .unwrap(),
+            crate::child_events::ChildWatch::new(
+                child,
+                "exec-probe".into(),
+                false,
+                events.queue.clone(),
+            )
+            .unwrap(),
         );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {

@@ -602,7 +602,10 @@ mod linux {
     }
 
     fn gone(pid: i32) -> crate::error::MixError {
-        refusal("PROC_GONE", format!("process {pid} is gone or its start time changed"))
+        refusal(
+            "PROC_GONE",
+            format!("process {pid} is gone or its start time changed"),
+        )
     }
 
     pub(crate) fn start_ticks(pid: i32) -> MixResult<u64> {
@@ -615,10 +618,14 @@ mod linux {
             }
         })?;
         // Field 3 starts after the last ')'; field 22 is 19 tokens later.
-        stat.iter().rposition(|b| *b == b')')
+        stat.iter()
+            .rposition(|b| *b == b')')
             .and_then(|end| {
                 let fields = &stat[end + 1..];
-                fields.split(|b| b.is_ascii_whitespace()).filter(|f| !f.is_empty()).nth(19)
+                fields
+                    .split(|b| b.is_ascii_whitespace())
+                    .filter(|f| !f.is_empty())
+                    .nth(19)
             })
             .and_then(|ticks| std::str::from_utf8(ticks).ok()?.parse().ok())
             .ok_or_else(|| refusal("PROC_STAT", format!("invalid start time for process {pid}")))
@@ -639,7 +646,12 @@ mod linux {
         loop {
             let mut info = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
             let rc = unsafe {
-                libc::waitid(libc::P_PIDFD, pidfd.as_raw_fd() as _, &mut info, libc::WEXITED | flags)
+                libc::waitid(
+                    libc::P_PIDFD,
+                    pidfd.as_raw_fd() as _,
+                    &mut info,
+                    libc::WEXITED | flags,
+                )
             };
             if rc == 0 {
                 return Ok(info);
@@ -655,7 +667,9 @@ mod linux {
         match wait_pidfd(pidfd, libc::WNOHANG) {
             Ok(info) => match info.si_code {
                 libc::CLD_EXITED => Ok((Some(unsafe { info.si_status() }), None)),
-                libc::CLD_KILLED | libc::CLD_DUMPED => Ok((None, Some(unsafe { info.si_status() }))),
+                libc::CLD_KILLED | libc::CLD_DUMPED => {
+                    Ok((None, Some(unsafe { info.si_status() })))
+                }
                 _ => Ok((None, None)),
             },
             Err(e) if e.raw_os_error() == Some(libc::ECHILD) => Ok((None, None)),
@@ -666,14 +680,19 @@ mod linux {
     fn wait_ready(fds: &mut [libc::pollfd], timeout: i32) -> i32 {
         loop {
             let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) };
-            if rc >= 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            if rc >= 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
+            {
                 return rc;
             }
         }
     }
 
     fn poll_in(fd: i32) -> libc::pollfd {
-        libc::pollfd { fd, events: libc::POLLIN, revents: 0 }
+        libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        }
     }
 
     fn monitor_exit(pid: i32, pidfd: &OwnedFd, wake: UnixStream, spawned: bool) {
@@ -687,7 +706,9 @@ mod linux {
             wait_ready(&mut fds[..1], -1);
         }
         let mut monitors = CHILDREN.lock().unwrap();
-        let Monitor { mut child, target, .. } = monitors.remove(&pid).unwrap();
+        let Monitor {
+            mut child, target, ..
+        } = monitors.remove(&pid).unwrap();
         if !cancelled && target.as_ref().is_some_and(|t| !t.adopted) {
             // Preserve managed spawn's natural-exit group cleanup. A
             // released or adopted watch never owns the process group.
@@ -721,13 +742,25 @@ mod linux {
             let mut child = Some(child);
             let result = (|| {
                 let pidfd = open_pidfd(pid).map_err(|e| {
-                    refusal("PROC_UNSUPPORTED", format!("managed spawn requires pidfd: {e}"))
+                    refusal(
+                        "PROC_UNSUPPORTED",
+                        format!("managed spawn requires pidfd: {e}"),
+                    )
                 })?;
                 let mut monitors = CHILDREN.lock().unwrap();
                 crate::builtins::register_managed_pid(pid);
-                Self::start(&mut monitors, pid, pidfd, &mut child, ExitTarget {
-                    queue, tag, adopted: false,
-                }, keep)
+                Self::start(
+                    &mut monitors,
+                    pid,
+                    pidfd,
+                    &mut child,
+                    ExitTarget {
+                        queue,
+                        tag,
+                        adopted: false,
+                    },
+                    keep,
+                )
             })();
             if let Some(mut child) = child {
                 let _ = child.kill();
@@ -740,30 +773,45 @@ mod linux {
             let mut monitors = CHILDREN.lock().unwrap();
             let pidfd = open_pidfd(pid).map_err(|e| match e.raw_os_error() {
                 Some(libc::ESRCH) => gone(pid),
-                Some(libc::ENOSYS) => refusal("PROC_UNSUPPORTED", "proc_adopt requires Linux pidfd"),
+                Some(libc::ENOSYS) => {
+                    refusal("PROC_UNSUPPORTED", "proc_adopt requires Linux pidfd")
+                }
                 _ => refusal("PROC_MONITOR", e.to_string()),
             })?;
             if start_ticks(pid)? != ticks || !still_names(&pidfd, pid)? {
                 return Err(gone(pid));
             }
-            let target = ExitTarget { queue, tag, adopted: true };
+            let target = ExitTarget {
+                queue,
+                tag,
+                adopted: true,
+            };
             if let Some(monitor) = monitors.get_mut(&pid) {
                 if !still_names(&monitor.pidfd, pid)? {
                     return Err(gone(pid));
                 }
                 if monitor.target.is_some() {
-                    return Err(refusal("PROC_OWNED", format!("process {pid} already has a monitor")));
+                    return Err(refusal(
+                        "PROC_OWNED",
+                        format!("process {pid} already has a monitor"),
+                    ));
                 }
                 monitor.target = Some(target);
                 return Ok(Self {
-                    pid: pid as u32, pidfd: monitor.pidfd.clone(), worker: None,
-                    release: true, adopted: true,
+                    pid: pid as u32,
+                    pidfd: monitor.pidfd.clone(),
+                    worker: None,
+                    release: true,
+                    adopted: true,
                 });
             }
             if crate::builtins::owned_spawns::owns_pid(pid)
                 || !crate::builtins::try_register_managed_pid(pid)
             {
-                return Err(refusal("PROC_OWNED", format!("process {pid} already has a reaper")));
+                return Err(refusal(
+                    "PROC_OWNED",
+                    format!("process {pid} already has a reaper"),
+                ));
             }
             // If this is our child, retirement must leave a silent reaper.
             // WNOWAIT checks parentage without consuming even a zombie.
@@ -813,15 +861,30 @@ mod linux {
                 refusal("PROC_MONITOR", e.to_string())
             })?;
             let adopted = target.adopted;
-            monitors.insert(pid, Monitor {
-                pidfd: pidfd.clone(), child: child.take(), target: Some(target), keep_wake: None,
-            });
-            Ok(Self { pid: pid as u32, pidfd, worker: Some(worker), release, adopted })
+            monitors.insert(
+                pid,
+                Monitor {
+                    pidfd: pidfd.clone(),
+                    child: child.take(),
+                    target: Some(target),
+                    keep_wake: None,
+                },
+            );
+            Ok(Self {
+                pid: pid as u32,
+                pidfd,
+                worker: Some(worker),
+                release,
+                adopted,
+            })
         }
 
         pub fn finished(&self) -> bool {
             // The worker holds this lock until it has also queued the exit.
-            !CHILDREN.lock().unwrap().get(&(self.pid as i32))
+            !CHILDREN
+                .lock()
+                .unwrap()
+                .get(&(self.pid as i32))
                 .is_some_and(|monitor| Arc::ptr_eq(&monitor.pidfd, &self.pidfd))
         }
 
@@ -860,7 +923,10 @@ pub(crate) use linux::{ChildWatch, ProcessWatch, start_ticks, wake};
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn start_ticks(_: i32) -> MixResult<u64> {
-    Err(refusal("PROC_UNSUPPORTED", "proc_start_ticks requires Linux"))
+    Err(refusal(
+        "PROC_UNSUPPORTED",
+        "proc_start_ticks requires Linux",
+    ))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -899,7 +965,10 @@ impl ChildWatch {
         ))
     }
     pub fn adopt(_: i32, _: u64, _: String, _: Arc<Queue>) -> MixResult<Self> {
-        Err(refusal("PROC_UNSUPPORTED", "proc_adopt requires Linux pidfd"))
+        Err(refusal(
+            "PROC_UNSUPPORTED",
+            "proc_adopt requires Linux pidfd",
+        ))
     }
     pub fn finished(&self) -> bool {
         true

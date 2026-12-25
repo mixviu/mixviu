@@ -4761,10 +4761,16 @@ pub(crate) fn spawn_argv_native(
     }
 
     if keep && !exit_event {
-        return Err(opt_invalid(caller, "keep:true requires exit_event:true; add exit_event:true or omit keep"));
+        return Err(opt_invalid(
+            caller,
+            "keep:true requires exit_event:true; add exit_event:true or omit keep",
+        ));
     }
     if keep && die_with_parent {
-        return Err(opt_invalid(caller, "keep:true conflicts with die_with_parent:true; omit die_with_parent to release the child, or omit keep to end it"));
+        return Err(opt_invalid(
+            caller,
+            "keep:true conflicts with die_with_parent:true; omit die_with_parent to release the child, or omit keep to end it",
+        ));
     }
     if exit_event {
         if detach {
@@ -5573,14 +5579,20 @@ pub(crate) fn pid_int_arg(caller: &str, what: &str, v: &Value) -> MixResult<i32>
 fn positive_pid_arg(caller: &str, value: &Value) -> MixResult<i32> {
     let pid = pid_int_arg(caller, "pid", value)?;
     if pid <= 0 {
-        return Err(MixError::structured("TYPE_MISMATCH", format!("{caller}: pid must be a positive whole number")));
+        return Err(MixError::structured(
+            "TYPE_MISMATCH",
+            format!("{caller}: pid must be a positive whole number"),
+        ));
     }
     Ok(pid)
 }
 
 fn builtin_proc_start_ticks(args: Vec<Value>) -> MixResult<Option<Value>> {
     let [value] = args.as_slice() else {
-        return Err(opt_invalid("proc_start_ticks", "expected one argument, pid"));
+        return Err(opt_invalid(
+            "proc_start_ticks",
+            "expected one argument, pid",
+        ));
     };
     let pid = positive_pid_arg("proc_start_ticks", value)?;
     let ticks = crate::child_events::start_ticks(pid)?;
@@ -5593,7 +5605,10 @@ pub(crate) fn proc_adopt_native(
 ) -> MixResult<()> {
     let caller = "proc_adopt";
     let [pid, Value::Map(options)] = args else {
-        return Err(opt_invalid(caller, "expected pid and an options map with start_ticks"));
+        return Err(opt_invalid(
+            caller,
+            "expected pid and an options map with start_ticks",
+        ));
     };
     let pid = positive_pid_arg(caller, pid)?;
     let mut tag = String::new();
@@ -5601,15 +5616,36 @@ pub(crate) fn proc_adopt_native(
     for (key, value) in options.iter() {
         match (key.as_str(), value) {
             ("tag", Value::String(value)) if value.len() <= 4096 => tag = value.clone(),
-            ("tag", _) => return Err(opt_invalid(caller, "tag must be a string of at most 4096 bytes")),
-            ("start_ticks", Value::Number(value)) => {
-                ticks = Some(as_exact_integer("proc_adopt: start_ticks", *value, 0, MAX_SAFE_INTEGER as i64)? as u64);
+            ("tag", _) => {
+                return Err(opt_invalid(
+                    caller,
+                    "tag must be a string of at most 4096 bytes",
+                ));
             }
-            ("start_ticks", _) => return Err(opt_invalid(caller, "start_ticks must be a number from proc_start_ticks(pid)")),
-            _ => return Err(opt_invalid(caller, format!("unknown option {:?}", sanitize_for_diag(key)))),
+            ("start_ticks", Value::Number(value)) => {
+                ticks = Some(as_exact_integer(
+                    "proc_adopt: start_ticks",
+                    *value,
+                    0,
+                    MAX_SAFE_INTEGER as i64,
+                )? as u64);
+            }
+            ("start_ticks", _) => {
+                return Err(opt_invalid(
+                    caller,
+                    "start_ticks must be a number from proc_start_ticks(pid)",
+                ));
+            }
+            _ => {
+                return Err(opt_invalid(
+                    caller,
+                    format!("unknown option {:?}", sanitize_for_diag(key)),
+                ));
+            }
         }
     }
-    let ticks = ticks.ok_or_else(|| opt_invalid(caller, "pass start_ticks from proc_start_ticks(pid)"))?;
+    let ticks =
+        ticks.ok_or_else(|| opt_invalid(caller, "pass start_ticks from proc_start_ticks(pid)"))?;
     native.adopt_child(pid, ticks, tag)
 }
 
@@ -5651,7 +5687,9 @@ pub fn register_managed_pid(pid: i32) {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn try_register_managed_pid(pid: i32) -> bool {
-    if let std::collections::btree_map::Entry::Vacant(entry) = MANAGED_PIDS.lock().unwrap().entry(pid) {
+    if let std::collections::btree_map::Entry::Vacant(entry) =
+        MANAGED_PIDS.lock().unwrap().entry(pid)
+    {
         entry.insert(1);
         true
     } else {
