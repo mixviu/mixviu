@@ -288,6 +288,15 @@ impl Dispatch {
         serial: Serial,
     ) {
         use smithay::wayland::input_method::InputMethodSeat as _;
+        // While the session is locked, either seat's keyboard goes only to a
+        // lock surface or to nothing: a move to any other surface is refused
+        // (a keyboard on a lock surface stays there, any other goes to nothing).
+        let lock = &self.session_lock;
+        let focus = if lock.phase().active() && focus.as_ref().is_some_and(|s| !lock.owns(s)) {
+            keyboard.current_focus().filter(|s| lock.owns(s))
+        } else {
+            focus
+        };
         let guarded = self.guarded_focus;
         let primary = self.seat.seat.get_keyboard().as_ref() == Some(keyboard);
         let agent = self
@@ -2205,13 +2214,6 @@ mod handler_impls {
         }
         fn parent_geometry(&self, parent: &WlSurface) -> Rectangle<i32, Logical> {
             self.geometries.get(parent).copied().unwrap_or_default()
-        }
-        // An input method's keyboard grab receives every key on its seat,
-        // whatever surface has focus. While the session is locked those are
-        // the keys typed into the lock surface, so no grab is installed (one
-        // from before the lock is unset at lock entry).
-        fn can_grab_keyboard(&mut self) -> bool {
-            !self.session_lock.phase().active()
         }
     }
     impl XdgForeignHandler for Dispatch {

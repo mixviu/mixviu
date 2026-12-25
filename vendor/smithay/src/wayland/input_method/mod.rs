@@ -102,15 +102,6 @@ pub trait InputMethodHandler {
 
     /// Sets the parent location so the popup surface can be placed correctly
     fn parent_geometry(&self, parent: &WlSurface) -> Rectangle<i32, Logical>;
-
-    /// Whether an input method may grab its seat's keyboard now (compd:
-    /// input-method keyboard grab hook). Consulted in `grab_keyboard` before
-    /// the seat grab is set; a refused
-    /// grab object is created but never installed or recorded, so it receives
-    /// no keys. Default: `true`.
-    fn can_grab_keyboard(&mut self) -> bool {
-        true
-    }
 }
 
 /// Extends [Seat] with input method functionality
@@ -237,33 +228,42 @@ where
     }
 }
 
-// compd input-method keyboard grab hook guard: `grab_keyboard` consults
-// `can_grab_keyboard` before it installs or records the grab, and a refused
-// grab object's destruction leaves the keyboard's grab alone. A source guard;
-// viud's testkit (`session_lock_popup`) drives the behaviour with a live
-// input-method client.
+// compd input-method suspension guard: while suspended, `grab_keyboard` refuses
+// before it installs or records the grab, and the text requests are ignored;
+// only the grab object that is the recorded grab may clear it and unset the
+// keyboard's grab. A source guard (CI does not run the vendored tests); viud's
+// testkit (`session_lock_popup`) drives the behaviour with live clients.
 #[cfg(test)]
-mod can_grab_keyboard_guard {
+mod suspension_guard {
     #[test]
-    fn grab_keyboard_consults_can_grab_keyboard_before_the_grab() {
+    fn a_suspended_input_method_cannot_grab_or_write_and_only_the_recorded_grab_ends() {
         let src = include_str!("input_method_handle.rs");
         let arm = src
             .find("zwp_input_method_v2::Request::GrabKeyboard")
             .expect("GrabKeyboard arm");
         let body = &src[arm..];
         let at = |needle: &str| body.find(needle).unwrap_or_else(|| panic!("{needle} missing"));
-        let check = at("state.can_grab_keyboard()");
+        let check = at("self.handle.is_suspended()");
         assert!(check < at("set_grab"), "refusal must precede the seat grab");
         assert!(
             check < at("keyboard.grab = Some"),
             "refusal must precede the grab record"
         );
+        let requests = src.find("fn request(").expect("request");
+        let first_arm = src[requests..]
+            .find("Request::CommitString")
+            .expect("CommitString arm");
+        assert!(
+            src[requests..].find("self.handle.is_suspended()").unwrap() < first_arm,
+            "a suspended input method's text requests are ignored"
+        );
         let grab = include_str!("input_method_keyboard_grab.rs");
         let destroyed = grab.find("fn destroyed").expect("destroyed");
         let body = &grab[destroyed..];
         assert!(
-            body.find("grab.take().is_none()").unwrap() < body.find("unset_grab").unwrap(),
-            "an unrecorded grab must not unset the keyboard grab"
+            body.find("inner.grab.as_ref() != Some(object)").unwrap()
+                < body.find("unset_grab").unwrap(),
+            "only the recorded grab object may unset the keyboard grab"
         );
     }
 }

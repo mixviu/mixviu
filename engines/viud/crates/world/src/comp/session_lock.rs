@@ -15,7 +15,6 @@
 //!   callbacks; nothing else does;
 //! - [`hit`], the hit-test hook: only lock surfaces take the pointer.
 
-use dispatcher::state::Dispatch;
 use dispatcher::wayland::sessionlock::Phase;
 use dispatcher::wire::trait_::wire_trait::WireTrait;
 use smithay::backend::renderer::element::Id;
@@ -24,7 +23,6 @@ use smithay::backend::renderer::element::solid::SolidColorRenderElement;
 use smithay::backend::renderer::utils::CommitCounter;
 use smithay::desktop::WindowSurfaceType;
 use smithay::desktop::utils::{send_frames_surface_tree, under_from_surface_tree};
-use smithay::input::pointer::MotionEvent;
 use smithay::output::Output;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Physical, Point, Rectangle, SERIAL_COUNTER, Size};
@@ -85,7 +83,8 @@ pub fn service(lp: &mut Loop) {
     if !now.active() {
         return;
     }
-    keep_keyboard_on_lock(&mut lp.state);
+    keep_keyboard_on_lock(lp);
+    lp.state.keep_agent_seat_off_clients();
     let outputs: Vec<String> = lp
         .inner
         .space_state()
@@ -113,13 +112,10 @@ fn enter(lp: &mut Loop) {
     super::region::finish(lp, super::region::Outcome::Locked);
     lp.inner.comp.interactive = None;
     lp.inner.comp.drag = None;
-    lp.inner.comp.lock.prior_focus = lp
-        .state
-        .seat
-        .seat
-        .get_keyboard()
-        .and_then(|keyboard| keyboard.current_focus());
-    release_seats(&mut lp.state, crate::seat::event_time_ms());
+    // The seats were released when the lock was accepted (the dispatcher kept
+    // the keyboard's focus from then); release them again in case.
+    lp.inner.comp.lock.prior_focus = lp.state.session_lock.take_prior_focus();
+    lp.state.release_seats(crate::seat::event_time_ms());
     // Every popup of every window and layer surface is dismissed (the lock
     // tears down what the unlocked session had open).
     let mut roots: Vec<WlSurface> = Vec::new();
@@ -143,54 +139,6 @@ fn enter(lp: &mut Loop) {
     }
 }
 
-/// The seat half of lock entry, on both seats: no grab survives into the
-/// lock. Each seat's popup grab is ended (its popups get `popup_done`) and its
-/// keyboard and pointer grabs are unset, whatever they are; a popup grab
-/// would otherwise hold the keyboard against [`keep_keyboard_on_lock`]. Both
-/// seats' keyboards and pointers then leave every surface, which also takes
-/// each seat's text-input focus (it follows the keyboard), so an input
-/// method can commit text only to a lock surface. Unlock restores the
-/// primary keyboard only (`leave`); the agent seat starts unfocused, as the
-/// agent clear at lock begin (`policy_host::input::clear_agent`) leaves it.
-/// A client treats `wl_keyboard.leave` as releasing its held keys.
-pub fn release_seats(state: &mut Dispatch, time: u32) {
-    use smithay::desktop::PopupUngrabStrategy;
-    for mut grab in [state.popup_grab.take(), state.agent_popup_grab.take()]
-        .into_iter()
-        .flatten()
-    {
-        let _ = grab.ungrab(PopupUngrabStrategy::All);
-    }
-    let seats: Vec<_> = std::iter::once(state.seat.seat.clone())
-        .chain(state.seat.agent.clone())
-        .collect();
-    for seat in seats {
-        use smithay::wayland::input_method::InputMethodSeat;
-        let serial = SERIAL_COUNTER.next_serial();
-        // An input method's keyboard grab is ended with the seat's (it would
-        // receive the keys typed into the lock surface).
-        seat.input_method().forget_keyboard_grab();
-        if let Some(keyboard) = seat.get_keyboard() {
-            keyboard.unset_grab(state);
-            state.focus_keyboard_guarded(&keyboard, None, serial);
-        }
-        if let Some(pointer) = seat.get_pointer() {
-            pointer.unset_grab(state, serial, time);
-            let location = pointer.current_location();
-            pointer.motion(
-                state,
-                None,
-                &MotionEvent {
-                    location,
-                    serial,
-                    time,
-                },
-            );
-            pointer.frame(state);
-        }
-    }
-}
-
 /// The keyboard goes back where it
 /// was, if that surface is still there and is not a lock surface.
 fn leave(lp: &mut Loop) {
@@ -207,20 +155,20 @@ fn leave(lp: &mut Loop) {
 }
 
 /// Locked keyboard arbitration: the keyboard is on a lock
-/// surface (the first output's that has one) or on nothing. [`service`] runs
-/// it on every pass while locked.
-pub fn keep_keyboard_on_lock(state: &mut Dispatch) {
-    let Some(keyboard) = state.seat.seat.get_keyboard() else {
+/// surface (the first output's that has one) or on nothing.
+fn keep_keyboard_on_lock(lp: &mut Loop) {
+    let Some(keyboard) = lp.state.seat.seat.get_keyboard() else {
         return;
     };
     let current = keyboard.current_focus();
     if current
         .as_ref()
-        .is_some_and(|surface| state.session_lock.owns(surface))
+        .is_some_and(|surface| is_lock_surface(lp, surface))
     {
         return;
     }
-    let target = state
+    let target = lp
+        .state
         .session_lock
         .surfaces()
         .next()
@@ -228,7 +176,8 @@ pub fn keep_keyboard_on_lock(state: &mut Dispatch) {
     if current == target {
         return;
     }
-    state.focus_keyboard_guarded(&keyboard, target, SERIAL_COUNTER.next_serial());
+    lp.state
+        .focus_keyboard_guarded(&keyboard, target, SERIAL_COUNTER.next_serial());
 }
 
 /// The output a scene pass draws: its `output_key`, or the first output

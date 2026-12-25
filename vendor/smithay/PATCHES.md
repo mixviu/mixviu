@@ -273,21 +273,44 @@ transform for ongoing touches, including motion outside the surface bounds.
 reference so compositor lifecycle snapshots retain server chrome without a
 readback or a live protocol resource. No renderer or buffer semantics change.
 
-## Input-method keyboard grab hook (2026-12-25)
+## Input-method suspension and keyboard-grab identity (2026-12-25)
 
-`InputMethodHandler::can_grab_keyboard() -> bool` (default `true`) is
-consulted first in `zwp_input_method_v2.grab_keyboard`
-(`wayland/input_method/{mod,input_method_handle}.rs`). A refused grab object is
-created, as the request requires, but never set on the keyboard or recorded,
-so it receives no keys and `keyboard_grabbed` stays false. Its destruction
-(`input_method_keyboard_grab.rs`) now unsets the keyboard grab only when the
-grab was recorded, so a refused object cannot end another grab. New
-`InputMethodHandle::forget_keyboard_grab()` drops the record (the caller unsets
-the seat keyboard's grab), so `keyboard_grabbed` reads false after a
-compositor-side release. viud refuses while the session is locked and ends a
-grab from before the lock at lock entry: an input method's grab receives every
-key on its seat, whatever has focus. Guard:
-`wayland::input_method::can_grab_keyboard_guard::grab_keyboard_consults_can_grab_keyboard_before_the_grab`
-(source guard; viud's testkit `session_lock_popup` drives a live input-method
-client).
+Files: `wayland/input_method/{mod,input_method_handle,input_method_keyboard_grab}.rs`.
+viud suspends both seats' input methods while the session is locked: an input
+method's keyboard grab receives every key on its seat whatever has focus, and
+text-input forwards the focused field's surrounding text to it.
+
+- `InputMethodHandle::set_suspended(bool)` / `is_suspended()`. While suspended
+  the input method is not activated and is sent nothing from text-input
+  (`with_instance` is a no-op: no surrounding text, content type, change cause
+  or `done`); its `commit_string`, `set_preedit_string`,
+  `delete_surrounding_text` and `commit` are ignored; and `grab_keyboard`
+  creates the grab object (the request requires it) without installing or
+  recording it. `deactivate` is still sent on a keyboard focus change.
+- `InputMethodHandle::forget_keyboard_grab()` drops the grab record so
+  `keyboard_grabbed` reads false; the caller unsets the seat keyboard's grab.
+  viud calls it at lock entry.
+- Identity rule: a grab object's destruction clears the record and unsets the
+  keyboard's grab only if that object IS the recorded grab. Upstream cleared
+  unconditionally, so destroying a forgotten (or superseded) object would end a
+  newer grab.
+- A recorded grab whose record is gone no longer panics on a key: the key is
+  dropped.
+- `KeyboardHandle::forwarded_pressed_keys()` (`input/keyboard/mod.rs`): the
+  held keys whose press reached the focus (not intercepted). viud releases
+  those to the old focus when a lock is accepted, before focus leaves it, so a
+  key the user-key layer swallowed gets no stray release.
+
+Client-visible semantics (keep them; do not "repair" the silence by notifying
+or restoring grabs, which would reopen the leak): there is no protocol event
+for a refused or ended grab. A grab object made while suspended is silent for
+good, even after resuming. An input method whose grab was ended at lock entry
+gets no more keys on that object and must grab again after unlock; destroying
+the old object then leaves the new grab alone.
+
+Guard:
+`wayland::input_method::suspension_guard::a_suspended_input_method_cannot_grab_or_write_and_only_the_recorded_grab_ends`
+(source guard; CI does not run the vendored tests). viud's testkit
+`session_lock_popup` drives the behaviour with live clients, including the
+destroy-after-re-grab case.
 
