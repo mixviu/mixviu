@@ -134,6 +134,8 @@ fn execute_direct($s,$id,$params)
       $s=pump_look($s);publish_prefs($s)
       reply(0,json_encode($look.view($s)))
     else
+      -- Before the check that may refuse: the read outlives the refusal.
+      if $id=="set" and $sound.wants_outputs($s,$params.key,$params.value) then $s=sound_request($s,{id:"state",params:{}}) end
       $s=execute_prefs($s,$id,$params)
       if $id!="item" then publish_prefs($s) end
       reply(0,json_encode({executed:$id,result:$pages.action_result($s,$id,$params)}))
@@ -1019,7 +1021,8 @@ on settingsd.desktop.look.default
   $state=hint_prefs($state)
 end
 on bus.connected
-  $state.connected=true;$state=$panel.refresh($state);$state=hint_prefs($state)
+  -- A change may have been missed while the Bus was away.
+  $state.connected=true;$state=$sound.changed($state,monotonic());$state=$panel.refresh($state);$state=hint_prefs($state)
 end
 on scenes.changed
   $change=$event.args ?? {}
