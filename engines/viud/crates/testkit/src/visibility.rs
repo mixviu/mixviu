@@ -122,6 +122,7 @@ fn visibility_only_sends_boolean_edges_and_retains_snapshot_reasons() {
 
 mod render {
     use super::*;
+    use crate::client::protocol_id;
     use dispatcher::state::RedrawReason;
     use dispatcher::wayland::compositor::dispatch::wire::WindowPlacedMarker;
     use dispatcher::wire::trait_::surface_event::SurfaceHandle;
@@ -166,15 +167,8 @@ mod render {
         layer.set_exclusive_zone(zone);
         surface.commit();
         h.roundtrip();
-        surface.commit();
-        h.roundtrip();
-        let size = layer_map_for_output(&h.wire.inner.output)
-            .layers()
-            .find(|layer| layer.namespace() == "wallpaper")
-            .unwrap()
-            .layer_surface()
-            .with_committed_state(|state| state.unwrap().size.unwrap());
-        h.client.attach(&surface, size.w, size.h);
+        let (w, height) = h.client.state.layer_sizes[&protocol_id(&layer)];
+        h.client.attach(&surface, w as i32, height as i32);
         h.roundtrip();
         surface
     }
@@ -187,15 +181,8 @@ mod render {
         layer.set_exclusive_zone(zone);
         surface.commit();
         h.roundtrip();
-        surface.commit();
-        h.roundtrip();
-        let size = layer_map_for_output(&h.wire.inner.output)
-            .layers()
-            .find(|layer| SurfaceHandle::wl(layer.wl_surface()) == h.handle_of(&surface))
-            .unwrap()
-            .layer_surface()
-            .with_committed_state(|state| state.unwrap().size.unwrap());
-        h.client.attach(&surface, size.w, size.h);
+        let (w, height) = h.client.state.layer_sizes[&protocol_id(&layer)];
+        h.client.attach(&surface, w as i32, height as i32);
         h.roundtrip();
         surface
     }
