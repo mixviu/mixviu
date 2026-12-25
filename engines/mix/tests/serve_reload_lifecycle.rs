@@ -693,7 +693,13 @@ on lifecycle.commit
     proc_adopt($pids.tracked, {{tag: "tracked", start_ticks: $pids.tracked_ticks}})
     proc_adopt($pids.survivor, {{tag: "survivor", start_ticks: $pids.survivor_ticks}})
     $fresh = {fresh}
-    append_file(env("REL_TRACE"), "adopt|" .. json_encode({{tracked: process_alive($pids.tracked), survivor: process_alive($pids.survivor)}}) .. "|t=0" .. chr(10))
+    $again = nil
+    try
+        proc_adopt($pids.tracked, {{tag: "again", start_ticks: $pids.tracked_ticks}})
+    catch $msg, $err
+        $again = $err.code
+    end
+    append_file(env("REL_TRACE"), "adopt|" .. json_encode({{tracked: process_alive($pids.tracked), survivor: process_alive($pids.survivor), again: $again}}) .. "|t=0" .. chr(10))
 end
 on proc.exited
     append_file(env("REL_TRACE"), "exit|" .. json_encode($event.args) .. "|t=0" .. chr(10))
@@ -706,7 +712,7 @@ end
     let adopted = wait_lines(&dir, "adopt", 1, HARD);
     assert_eq!(
         adopted[0].fields,
-        json!({"tracked": true, "survivor": true})
+        json!({"tracked": true, "survivor": true, "again": "PROC_OWNED"})
     );
     assert_eq!(props_generation(&c).await, 1);
     let mut fresh_pipe = fresh.accept();

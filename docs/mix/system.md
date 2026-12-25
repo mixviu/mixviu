@@ -1034,7 +1034,8 @@ by another Mix reaper raises `PROC_OWNED`.
 Adoption shares the 128-slot limit and delivers one `proc.exited` event with
 `adopted:true`. If the Mix process is the kernel parent, it reaps the child
 and includes the real exit status, even when the child was already a zombie at
-adoption. For a process with another parent, both status fields are nil.
+adoption. For a process with another parent, both status fields are nil, and the event
+comes as soon as it exits, even if that parent has not reaped it.
 Retirement releases adopted processes without signalling them. A released child
 that still belongs to the Mix process keeps a silent pidfd reaper. If a later
 adoption succeeds before that reaper collects the exit, the same worker

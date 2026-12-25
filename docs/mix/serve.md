@@ -47,7 +47,8 @@ With `spawn(argv, {exit_event:true, keep:true})`, retirement releases the child
 and its group without a signal or exit event. Save the PID and
 `proc_start_ticks(pid)` at launch, then call `proc_adopt(pid, {tag, start_ticks})`
 in the successor's `on lifecycle.commit` handler. Adoption during candidate
-initialisation raises `PROC_ADOPT_RELOAD_CANDIDATE`. Adopted processes are
+initialisation raises `PROC_ADOPT_RELOAD_CANDIDATE`; the first boot of a new
+process may adopt in its init body. Adopted processes are
 released on retirement too. See [managed child exit events](system.md#managed-child-exit-events)
 for exit status and reaping.
 

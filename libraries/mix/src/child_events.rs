@@ -577,6 +577,8 @@ mod linux {
     /// retains the pidfd and wait ownership, but no evaluator or event target.
     /// Adoption and exit collection take the same lock, so a silent reap
     /// either precedes adoption or delivers the status to its new target.
+    /// A worker queues its exit event under this lock, so take it before a
+    /// queue's own lock, never while holding one.
     static CHILDREN: std::sync::Mutex<std::collections::BTreeMap<i32, Monitor>> =
         std::sync::Mutex::new(std::collections::BTreeMap::new());
 
@@ -645,10 +647,12 @@ mod linux {
     /// Lock the monitors once none of them holds `pid` for an earlier process.
     /// A process with another parent can be reaped, and its number given to a
     /// new one, before our worker has taken its own entry. That worker's pidfd
-    /// is ready, so it needs only the lock to finish.
+    /// is ready, so it needs only the lock to finish. The limit covers a /proc
+    /// that numbers processes differently, where no entry would ever match.
     fn monitors_for(
         pid: i32,
     ) -> MixResult<std::sync::MutexGuard<'static, std::collections::BTreeMap<i32, Monitor>>> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
         loop {
             let monitors = CHILDREN.lock().unwrap();
             let stale = match monitors.get(&pid) {
@@ -659,6 +663,12 @@ mod linux {
                 return Ok(monitors);
             }
             drop(monitors);
+            if std::time::Instant::now() >= deadline {
+                return Err(refusal(
+                    "PROC_MONITOR",
+                    format!("process {pid} still has the monitor of an earlier process"),
+                ));
+            }
             thread::sleep(std::time::Duration::from_millis(1));
         }
     }
