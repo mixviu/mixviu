@@ -47,9 +47,8 @@ fn release_of($text)
   if type($release) != "string" then return $published_release end
   return if re_match($release, '^[0-9]+\.[0-9]+\.[0-9]+(-(preview|alpha|beta|rc)\.[0-9]+)?$') then $release else $published_release end
 end
-fn default_release()
-  $exe = realpath("/proc/self/exe")
-  if $exe == nil then return $published_release end
+-- /proc/self/exe is run as it is: its path may already name a newer file.
+fn default_release($exe="/proc/self/exe")
   $run = run_argv([$exe,"--version","--json"],{timeout:10})
   return if $run.ok then release_of($run.stdout) else $published_release end
 end
@@ -1670,8 +1669,13 @@ try
       ['{"release":"1.0.0-alpha.2.nightly.20261228"}',$published_release],['{"version":"0.119.0"}',$published_release],["mix 0.119.0",$published_release]]
       if release_of($case[0]) != $case[1] then raise("TEST","Default release for " .. $case[0] .. " is " .. release_of($case[0])) end
     end
-    $self = json_parse(run_argv_must([realpath("/proc/self/exe"),"--version","--json"]))
-    if default_release() != release_of(json_encode($self)) then raise("TEST","The default is not this binary's release: " .. default_release()) end
+    $self = run_argv_must([realpath("/proc/self/exe"),"--version","--json"])
+    if json_parse($self).version == nil or default_release() != release_of($self) then raise("TEST","The default is not this binary's release: " .. default_release()) end
+    $stamped = $fake .. "/stamped"
+    write_file($stamped,"#!" .. realpath("/proc/self/exe") .. "\n-- version-flag: script\nprint('{\"release\":\"1.0.0-alpha.2\"}')\n")
+    chmod($stamped,0o755)
+    if default_release($stamped) != "1.0.0-alpha.2" or default_release($fake .. "/missing") != $published_release then raise("TEST","The default ignores the binary it asks") end
+    remove($stamped)
     if other_release("1.0.0-preview.1","1.0.0-alpha.2","sudo ./mixit try") != "This trial has MixViu 1.0.0-preview.1. To start it, run sudo ./mixit try --version 1.0.0-preview.1 start. To try 1.0.0-alpha.2 instead, run sudo ./mixit try remove, then sudo ./mixit try --version 1.0.0-alpha.2 start" then
       raise("TEST","An existing trial's refusal lost a command")
     end
@@ -1803,7 +1807,7 @@ try
   $headless = $g.opts["headless-host"] ?? false
   $source = release_source($g.opts,args(),$action == "start" or $g.opts["test-root"] != nil)
   $version = $g.opts.version ?? default_release()
-  if not re_match($version, '^[0-9][A-Za-z0-9.+-]*$') then refuse("VERSION", "Use " .. $command .. " --version " .. $published_release) end
+  if not re_match($version, '^[0-9][A-Za-z0-9.+-]*$') then refuse("VERSION", "Use " .. $command .. " --version " .. default_release()) end
   -- Fixture planning is read-only and cannot select a mutation path.
   if $g.opts["test-root"] != nil then
     if not ($g.opts["dry-run"] ?? false) then refuse("USAGE","Use ./mixit " .. $entry .. " --dry-run --test-root /tmp/FIXTURE") end
