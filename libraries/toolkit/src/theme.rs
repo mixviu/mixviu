@@ -3,6 +3,7 @@
 //! Toolkit adapter over egui-free theme values.
 use design::{CaptionSide, DesignContext, RequestedDecorations};
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 pub use theme::theme::{Choice, Error, Overlay, THEME_FILE, theme_path};
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme(theme::Theme, pub(crate) crate::menu::NarrowForm, Repaired);
@@ -18,7 +19,7 @@ impl From<theme::Theme> for Theme {
 /// The floor repair of one built theme. Every method that changes the theme
 /// builds a new value, so it starts empty; it takes no part in equality.
 #[derive(Clone, Debug, Default)]
-struct Repaired(std::sync::OnceLock<Option<std::sync::Arc<design::tuned::Tuned>>>);
+struct Repaired(Arc<OnceLock<Option<design::tuned::Tuned>>>);
 impl PartialEq for Repaired {
     fn eq(&self, _: &Self) -> bool {
         true
@@ -100,7 +101,8 @@ impl Theme {
                     .0
                     .clone()
                     .with_overlay(Overlay::default())
-                    .map_or_else(|_| self.0.raw_style(), |theme| theme.raw_style());
+                    .expect("an empty theme overlay is valid")
+                    .raw_style();
                 let design = design::tuned::Alphas::of(&untuned);
                 let alphas = design::tuned::Alphas::of(&self.0.raw_style());
                 if chrome.is_empty() && design == alphas {
@@ -115,9 +117,9 @@ impl Theme {
                     design,
                     alphas,
                 );
-                Some(std::sync::Arc::new(repaired))
+                Some(repaired)
             })
-            .as_deref()
+            .as_ref()
     }
 }
 impl editor::palette::Theme for Theme {

@@ -39,14 +39,7 @@ fn tuned(theme: &Theme, chrome: &[(&str, Color32)], style: &[(&str, StyleValueSo
 
 /// A drawn colour over an opaque background, as egui blends it.
 fn drawn(ink: Color32, background: Color32) -> Color32 {
-    let keep = 255 - u16::from(ink.a());
-    let channel =
-        |top: u8, bottom: u8| top.saturating_add(((u16::from(bottom) * keep + 127) / 255) as u8);
-    Color32::from_rgb(
-        channel(ink.r(), background.r()),
-        channel(ink.g(), background.g()),
-        channel(ink.b(), background.b()),
-    )
+    background.blend(ink)
 }
 
 fn linear(colour: Color32) -> LinearRgba {

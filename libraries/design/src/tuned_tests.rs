@@ -181,6 +181,49 @@ fn a_blend_rounds_each_contribution_before_adding() {
     let rendered = over(ink, fill);
     assert_eq!(rendered.to_srgba8(), [119, 119, 119, 255]);
     assert!(ratio(rendered, fill) < 4.5);
+    assert!(ratio(from_bytes([118, 118, 118, 255]), fill) >= 4.5);
+}
+
+#[test]
+fn a_colour_tune_gives_way_before_an_untuned_weak_alpha_moves() {
+    let (roles, context, alphas) = follower(DesignContext {
+        scheme: Scheme::Mono,
+        mode: Mode::Dark,
+        ..Default::default()
+    });
+    let (ink, tunes) = (0..255)
+        .find_map(|byte| {
+            let ink = StyleColour([byte, byte, byte, 255]);
+            let tunes = tune(&[("text", ink)]);
+            let page = Page::new(&roles, &context);
+            let live = active(&tunes);
+            (page.colour_rows(&live).iter().all(|r| r.ratio >= r.floor)
+                && page.alpha_rows(&live, alphas, alphas).iter().any(|r| {
+                    r.foreground == WEAK && r.ratio < r.floor
+                }))
+            .then_some((ink, tunes))
+        })
+        .expect("an ink that passes at full strength and fails faded");
+    let served = repair(&roles, &context, &tunes, alphas, alphas);
+    assert_eq!(served.alphas, alphas);
+    assert_ne!(served.chrome["text"], ink);
+    assert!(served.held.iter().any(|row| row.foreground == WEAK && row.served >= row.floor));
+}
+
+#[test]
+fn a_moved_translucent_ink_keeps_its_alpha_when_lightness_can_fix_it() {
+    let (roles, context, alphas) = follower(DesignContext {
+        scheme: Scheme::Mono,
+        mode: Mode::Dark,
+        ..Default::default()
+    });
+    let ink = StyleColour([80, 80, 80, 248]);
+    let tunes = tune(&[("text_dim", ink)]);
+    let served = repair(&roles, &context, &tunes, alphas, alphas);
+    assert_ne!(served.chrome["text_dim"], ink);
+    assert_eq!(served.chrome["text_dim"].0[3], ink.0[3]);
+    assert!(measure(&roles, &context, &served.chrome, alphas, served.alphas)
+        .iter().all(|row| row.ratio >= row.floor));
 }
 
 #[test]

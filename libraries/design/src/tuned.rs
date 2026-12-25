@@ -17,7 +17,10 @@
 //! - the alpha tokens that fade text, and the icon mask.
 
 use crate::family::style::{ResolvedStyle, StyleColour};
-use crate::roles::{ContrastPair, PAIRS, PairKind, Repair, Role, Roles, from_bytes, gamma, ratio};
+use crate::roles::{
+    ContrastPair, PAIRS, PairKind, Repair, Role, Roles, from_bytes, mul_byte, over_opaque,
+    premultiplied, ratio,
+};
 use crate::{Contrast, DesignContext, LinearRgba};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -77,6 +80,9 @@ const WEAK: &str = "style.weak_alpha";
 const PRIMARY_HOVER: &str = "style.primary_hover_alpha";
 const PRIMARY_PRESS: &str = "style.primary_press_alpha";
 const ICON_MASK: &str = "style.icon_mask";
+const WINDOW: &str = "chrome.chrome";
+const CARD: &str = "chrome.card";
+const FIELD: &str = "chrome.field";
 
 /// The style tokens that change what a pair looks like: weak text, the
 /// primary button's hovered and pressed fill, and the icon tint.
@@ -161,9 +167,16 @@ pub fn repair(
     let mut authored_rows = page.colour_rows(&authored);
     authored_rows.extend(page.alpha_rows(&authored, design, alphas));
 
-    let served_chrome = page.repair_colours(chrome);
+    let mut live: BTreeSet<_> = authored.keys().copied().collect();
+    let (served_chrome, served_alphas) = loop {
+        let served_chrome = page.repair_colours(chrome, &authored, &mut live);
+        let served = active(&served_chrome);
+        match page.repair_alphas(&served, design, alphas) {
+            Ok(served_alphas) => break (served_chrome, served_alphas),
+            Err(row) => page.give_way_for_alpha(row, &mut live),
+        }
+    };
     let served = active(&served_chrome);
-    let served_alphas = page.repair_alphas(&served, design, alphas);
     let mut served_rows = page.colour_rows(&served);
     served_rows.extend(page.alpha_rows(&served, design, served_alphas));
 
@@ -210,26 +223,19 @@ fn over(top: LinearRgba, bottom: LinearRgba) -> LinearRgba {
     if top.alpha >= 1.0 {
         return top;
     }
-    gamma(
-        bottom,
-        LinearRgba { alpha: 1.0, ..top },
-        top.alpha.max(0.0) as f32,
-    )
+    over_opaque(premultiplied(top), bottom)
 }
 
-fn faded(colour: LinearRgba, alpha: f64) -> LinearRgba {
-    LinearRgba {
-        alpha: colour.alpha * alpha,
-        ..colour
-    }
+fn faded(colour: LinearRgba, alpha: f64) -> [u8; 4] {
+    let alpha = alpha as f32;
+    premultiplied(colour).map(|byte| (f32::from(byte) * alpha + 0.5) as u8)
 }
 
 /// An icon is painted in the mask colour and tinted with the text colour.
-fn masked(ink: LinearRgba, mask: StyleColour) -> LinearRgba {
-    let ink = ink.to_srgba8();
-    from_bytes(std::array::from_fn(|i| {
-        ((u16::from(ink[i]) * u16::from(mask.0[i]) + 127) / 255) as u8
-    }))
+fn masked(ink: LinearRgba, mask: StyleColour) -> [u8; 4] {
+    let ink = premultiplied(ink);
+    let mask = premultiplied(from_bytes(mask.0));
+    std::array::from_fn(|i| mul_byte(ink[i], mask[i]))
 }
 
 fn pair_floor(foreground: &str, background: &str, contrast: Contrast) -> f64 {
@@ -252,17 +258,16 @@ impl<'a> Page<'a> {
     fn new(roles: &'a Roles, context: &DesignContext) -> Self {
         let surface = roles.values["surface"].colour;
         let derived = crate::seeds::derived_theme(context);
-        let container = |colour: crate::SrgbColour| over(colour.to_linear(), surface);
         Self {
             roles,
             contrast: context.contrast,
             surface,
             containers: [
-                ("container.window", container(derived.background.base)),
-                ("container.sidebar", container(derived.primary.base)),
+                ("container.window", derived.background.base.to_linear()),
+                ("container.sidebar", derived.primary.base.to_linear()),
                 (
                     "container.card",
-                    container(derived.background.component.base),
+                    derived.background.component.base.to_linear(),
                 ),
             ],
         }
@@ -272,11 +277,58 @@ impl<'a> Page<'a> {
         self.roles.values[role].colour
     }
 
-    /// Translucent tunes are measured blended: a fill over the surface, then
-    /// its ink over the fill.
-    fn drawn(&self, pair: &ContrastPair, foreground: LinearRgba, background: LinearRgba) -> f64 {
-        let background = over(background, self.surface);
-        pair.measure(over(foreground, background), background)
+    fn settings_surfaces(&self, window: LinearRgba) -> [LinearRgba; 3] {
+        let page = over(self.containers[0].1, window);
+        [page, over(self.containers[1].1, page), over(self.containers[2].1, page)]
+    }
+
+    fn lookup(&self, roles: &BTreeMap<&'static str, Role>, name: &str) -> LinearRgba {
+        if matches!(name, WINDOW | CARD) && !roles.contains_key(name) {
+            self.surface
+        } else {
+            roles[name].colour
+        }
+    }
+
+    /// Chrome fills sit on the window. Text fields also sit inside cards,
+    /// including the settings page's derived containers.
+    fn backgrounds(
+        &self,
+        name: &str,
+        fill: LinearRgba,
+        colour: &dyn Fn(&str) -> LinearRgba,
+    ) -> impl Iterator<Item = LinearRgba> + use<> {
+        let mut fills = [None; 5];
+        fills[0] = Some(fill);
+        if fill.alpha < 1.0 {
+            let window = over(colour(WINDOW), self.surface);
+            if name == FIELD {
+                fills[1] = Some(over(fill, over(colour(CARD), window)));
+                for (slot, bg) in fills[2..].iter_mut().zip(self.settings_surfaces(window)) {
+                    *slot = Some(over(fill, bg));
+                }
+            }
+            fills[0] = Some(if let Some(i) = self.containers.iter().position(|(n, _)| *n == name) {
+                self.settings_surfaces(window)[i]
+            } else if name != WINDOW && name.starts_with("chrome.") {
+                over(fill, window)
+            } else {
+                over(fill, self.surface)
+            });
+        }
+        fills.into_iter().flatten()
+    }
+
+    fn drawn(&self, pair: &ContrastPair, colour: &dyn Fn(&str) -> LinearRgba) -> f64 {
+        let foreground = colour(pair.foreground);
+        self.backgrounds(pair.background, colour(pair.background), colour)
+            .map(|bg| pair.measure(over(foreground, bg), bg))
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    fn backdrop(&self, pair: &ContrastPair, name: &str) -> bool {
+        (name == WINDOW && pair.background != WINDOW && pair.background != "surface")
+            || (name == CARD && pair.background == FIELD)
     }
 
     fn values(&self, active: &Active) -> BTreeMap<&'static str, Role> {
@@ -315,10 +367,12 @@ impl<'a> Page<'a> {
                         pairs.push(with(foreground, background, floor));
                     }
                 }
-                if tuned && pair.background == "surface" && pair.kind == PairKind::Contrast {
-                    for (name, colour) in self.containers {
-                        let untuned = ratio(self.compiled(pair.foreground), colour);
-                        pairs.push(with(foreground, name, floor.min(untuned)));
+                if pair.background == "surface" && pair.kind == PairKind::Contrast {
+                    for ((name, fill), bg) in self.containers.into_iter().zip(self.settings_surfaces(self.surface)) {
+                        if tuned || (active.contains_key(WINDOW) && fill.alpha < 1.0) {
+                            let untuned = ratio(over(self.compiled(pair.foreground), bg), bg);
+                            pairs.push(with(foreground, name, floor.min(untuned)));
+                        }
                     }
                 }
             }
@@ -334,11 +388,7 @@ impl<'a> Page<'a> {
                 foreground: pair.foreground,
                 background: pair.background,
                 floor: pair.floor_at(self.contrast),
-                ratio: self.drawn(
-                    pair,
-                    values[pair.foreground].colour,
-                    values[pair.background].colour,
-                ),
+                ratio: self.drawn(pair, &|name| self.lookup(&values, name)),
             })
             .collect()
     }
@@ -349,16 +399,31 @@ impl<'a> Page<'a> {
     fn repair_colours(
         &self,
         chrome: &BTreeMap<String, StyleColour>,
+        authored: &Active,
+        live: &mut BTreeSet<&'static str>,
     ) -> BTreeMap<String, StyleColour> {
-        let authored = active(chrome);
-        let mut live = authored.clone();
+        let pairs = self.pairs(authored);
+        let fallback = |name| {
+            let (_, _, role) = slot(name).expect("an active chrome role");
+            self.compiled(role)
+        };
         let values = loop {
-            let pairs = self.pairs(&live);
-            let mut values = self.values(&live);
+            let initial = authored
+                .iter()
+                .map(|(&name, &colour)| (name, if live.contains(name) { colour } else { fallback(name) }))
+                .collect();
+            let mut values = self.values(&initial);
             let repaired = Repair {
                 pairs: &pairs,
-                measure: &|p, f, b| self.drawn(p, f, b),
-                movable: &|name| live.contains_key(name),
+                measure: &|p, colour| self.drawn(p, &|name| {
+                    if matches!(name, WINDOW | CARD) && !authored.contains_key(name) {
+                        fallback(name)
+                    } else {
+                        colour(name)
+                    }
+                }),
+                backdrop: &|pair, name| self.backdrop(pair, name),
+                movable: &|name| live.contains(name),
                 passing_only: true,
             }
             .run(&mut values, self.contrast);
@@ -368,35 +433,36 @@ impl<'a> Page<'a> {
             let failing: Vec<_> = pairs
                 .iter()
                 .filter(|p| {
-                    self.drawn(p, values[p.foreground].colour, values[p.background].colour)
-                        < p.floor_at(self.contrast)
+                    self.drawn(p, &|name| self.lookup(&values, name)) < p.floor_at(self.contrast)
                 })
                 .collect();
             let mut give_way: BTreeSet<_> = failing
                 .iter()
                 .map(|p| p.background)
-                .filter(|name| live.contains_key(name))
+                .filter(|name| live.contains(name))
                 .collect();
             if give_way.is_empty() {
                 give_way = failing
                     .iter()
                     .map(|p| p.foreground)
-                    .filter(|name| live.contains_key(name))
+                    .filter(|name| live.contains(name))
                     .collect();
             }
             if give_way.is_empty() {
-                live.clear();
-            } else {
-                live.retain(|name, _| !give_way.contains(name));
+                give_way.extend(
+                    [CARD, WINDOW]
+                        .into_iter()
+                        .filter(|name| live.contains(name) && failing.iter().any(|p| self.backdrop(p, name))),
+                );
             }
+            assert!(!give_way.is_empty(), "compiled colours meet their floors");
+            live.retain(|name| !give_way.contains(name));
         };
         authored
             .iter()
             .map(|(name, was)| {
-                let (slot, _, role) = slot(name).expect("an active chrome role");
-                let colour = if !live.contains_key(name) {
-                    StyleColour(self.compiled(role).to_srgba8())
-                } else if values[name].colour == *was {
+                let (slot, _, _) = slot(name).expect("an active chrome role");
+                let colour = if values[name].colour == *was {
                     chrome[*slot]
                 } else {
                     StyleColour(values[name].colour.to_srgba8())
@@ -419,7 +485,8 @@ impl<'a> Page<'a> {
         let primary_bg = colour("chrome.primary_bg", "accent");
         let primary_text = colour("chrome.primary_text", "on.accent");
         let ink = self.compiled("ink");
-        let surfaces: Vec<(&'static str, LinearRgba, LinearRgba)> =
+        let window = over(colour(WINDOW, "surface"), self.surface);
+        let surfaces =
             std::iter::once(("surface", self.surface, self.surface))
                 .chain(
                     active
@@ -427,23 +494,29 @@ impl<'a> Page<'a> {
                         .filter(|(name, _)| {
                             slot(name).is_some_and(|(_, _, role)| *role == "surface")
                         })
-                        .map(|(name, fill)| (*name, over(*fill, self.surface), self.surface)),
+                        .map(|(name, fill)| (*name, *fill, self.surface)),
                 )
-                .chain(self.containers.map(|(name, fill)| (name, fill, fill)))
-                .collect();
+                .chain(
+                    self.containers
+                        .into_iter()
+                        .zip(self.settings_surfaces(window))
+                        .zip(self.settings_surfaces(self.surface))
+                        .map(|(((name, _), drawn), compiled)| (name, drawn, compiled)),
+                );
         let weak_floor = pair_floor("ink.faint", "surface", self.contrast);
         let primary_floor = pair_floor("on.accent", "accent", self.contrast);
         let icon_floor = pair_floor("icon", "surface", self.contrast);
 
-        let weak = |text, alpha, bg| ratio(over(faded(text, alpha), bg), bg);
+        let weak = |text, alpha, bg| ratio(over_opaque(faded(text, alpha), bg), bg);
         let primary = |fill, label, alpha, bg| {
-            let fill = over(faded(fill, alpha), bg);
+            let fill = over_opaque(faded(fill, alpha), bg);
             ratio(over(label, fill), fill)
         };
-        let icon = |text, mask, bg| ratio(over(masked(text, mask), bg), bg);
+        let icon = |text, mask, bg| ratio(over_opaque(masked(text, mask), bg), bg);
 
         let mut rows = Vec::new();
         for (background, drawn, compiled) in surfaces {
+            let drawn = || self.backgrounds(background, drawn, &|name| colour(name, "surface"));
             let mut row = |foreground, floor: f64, untuned: f64, ratio| {
                 rows.push(Measured {
                     foreground,
@@ -456,7 +529,7 @@ impl<'a> Page<'a> {
                 WEAK,
                 weak_floor,
                 weak(ink, design.weak, compiled),
-                weak(text, alphas.weak, drawn),
+                drawn().map(|bg| weak(text, alphas.weak, bg)).fold(f64::INFINITY, f64::min),
             );
             for (name, was, now) in [
                 (PRIMARY_HOVER, design.primary_hover, alphas.primary_hover),
@@ -471,52 +544,75 @@ impl<'a> Page<'a> {
                         was,
                         compiled,
                     ),
-                    primary(primary_bg, primary_text, now, drawn),
+                    drawn().map(|bg| primary(primary_bg, primary_text, now, bg)).fold(f64::INFINITY, f64::min),
                 );
             }
             row(
                 ICON_MASK,
                 icon_floor,
                 icon(ink, design.icon_mask, compiled),
-                icon(text, alphas.icon_mask, drawn),
+                drawn().map(|bg| icon(text, alphas.icon_mask, bg)).fold(f64::INFINITY, f64::min),
             );
         }
         rows
     }
 
-    /// Raise a fade until it meets its floors; a mask that fails them gives
-    /// way to the design's own.
-    fn repair_alphas(&self, active: &Active, design: Alphas, authored: Alphas) -> Alphas {
-        let passes = |alphas: Alphas, name: &str| {
+    /// Raise a tuned fade until it passes. If no candidate passes, try the
+    /// design token and return the failing row if even that cannot pass.
+    fn repair_alphas(&self, active: &Active, design: Alphas, authored: Alphas) -> Result<Alphas, Measured> {
+        let failure = |alphas: Alphas, name: &str| {
             self.alpha_rows(active, design, alphas)
-                .iter()
-                .filter(|row| row.foreground == name)
-                .all(|row| row.ratio >= row.floor)
+                .into_iter()
+                .find(|row| row.foreground == name && row.ratio < row.floor)
         };
-        let raised = |from: f64, name: &str, with: &dyn Fn(f64) -> Alphas| {
-            (0..=100)
-                .map(|step| (from + f64::from(step) / 100.0).min(1.0))
-                .find(|alpha| passes(with(*alpha), name))
-                .unwrap_or(1.0)
+        let raised = |from: f64, original: f64, name: &str, with: &dyn Fn(f64) -> Alphas| {
+            if from != original
+                && let Some(alpha) = (0..=100)
+                    .map(|step| (from + f64::from(step) / 100.0).min(1.0))
+                    .find(|alpha| failure(with(*alpha), name).is_none())
+            {
+                return Ok(alpha);
+            }
+            failure(with(original), name).map_or(Ok(original), Err)
         };
         let mut served = authored;
-        served.weak = raised(authored.weak, WEAK, &|weak| Alphas { weak, ..served });
-        served.primary_hover = raised(authored.primary_hover, PRIMARY_HOVER, &|primary_hover| {
+        served.weak = raised(authored.weak, design.weak, WEAK, &|weak| Alphas { weak, ..served })?;
+        served.primary_hover = raised(authored.primary_hover, design.primary_hover, PRIMARY_HOVER, &|primary_hover| {
             Alphas {
                 primary_hover,
                 ..served
             }
-        });
-        served.primary_press = raised(authored.primary_press, PRIMARY_PRESS, &|primary_press| {
+        })?;
+        served.primary_press = raised(authored.primary_press, design.primary_press, PRIMARY_PRESS, &|primary_press| {
             Alphas {
                 primary_press,
                 ..served
             }
-        });
-        if !passes(served, ICON_MASK) {
+        })?;
+        if failure(served, ICON_MASK).is_some() {
             served.icon_mask = design.icon_mask;
+            if let Some(row) = failure(served, ICON_MASK) {
+                return Err(row);
+            }
         }
-        served
+        Ok(served)
+    }
+
+    fn give_way_for_alpha(&self, row: Measured, live: &mut BTreeSet<&'static str>) {
+        let direct = if matches!(row.foreground, PRIMARY_HOVER | PRIMARY_PRESS) {
+            ["chrome.primary_bg", "chrome.primary_text"]
+        } else {
+            ["chrome.text", row.background]
+        };
+        let parent_card = (row.background == FIELD).then_some(CARD);
+        let parent_window = (row.background != "surface" && row.background != WINDOW).then_some(WINDOW);
+        let removed = direct
+            .into_iter()
+            .chain([row.background])
+            .chain(parent_card)
+            .chain(parent_window)
+            .any(|name| live.remove(name));
+        assert!(removed, "compiled alpha tokens meet their capped floors: {row:?}");
     }
 }
 
