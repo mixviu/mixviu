@@ -1144,6 +1144,37 @@ fn help_row(id: &'static str) -> Entry {
     Entry::Row(Row::command(id, id, None, true))
 }
 
+#[test]
+fn menu_search_centres_and_pads_the_hint_and_query() {
+    for compact in [false, true] {
+        let mut h = help_only(compact, 600.0, || vec![help_row("About")]);
+        open_help_only(&mut h, compact);
+        let check = |h: &Harness<'_, Vec<String>>, text: &str| {
+            let field = h.get_by_role(Role::TextInput).rect();
+            let line = h
+                .output()
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == text => {
+                        Some(t.galley.rect.translate(t.pos.to_vec2()))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {text:?}, compact={compact}"));
+            assert!(
+                (line.center().y - field.center().y).abs() <= 1.0
+                    && line.left() - field.left() >= f32::from(design::text_field::PADDING_X),
+                "{text:?} at {line:?} in {field:?}, compact={compact}"
+            );
+        };
+        check(&h, "Search menus");
+        h.event(Event::Text("Abo".into()));
+        h.run();
+        check(&h, "Abo");
+    }
+}
+
 /// Where the menu holding the search field ends.
 fn help_bottom(h: &Harness<'_, Vec<String>>) -> f32 {
     let mut at = h.get_by_role(Role::TextInput).rect().center();
