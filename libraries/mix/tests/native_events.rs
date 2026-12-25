@@ -94,7 +94,8 @@ async fn handlers_run(source: &str, command: &str, headers: &[(&str, &str)]) -> 
     })
     .await
     .unwrap();
-    let Value::String(seen) = exec(&mut eval, r#"join($seen, " ")"#).await.unwrap() else {
+    let seen = exec(&mut eval, r#"join($seen, " ")"#).await.unwrap();
+    let Value::String(seen) = &seen else {
         panic!("not a string");
     };
     seen.split_whitespace().map(str::to_string).collect()
