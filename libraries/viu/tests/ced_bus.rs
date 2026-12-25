@@ -326,6 +326,47 @@ end
     }
 }
 
+/// The broker sends one marker in place of the events it dropped. Its body is
+/// not a document event, so Ced reads the history of every open document.
+#[test]
+fn a_drop_marker_recovers_every_document_without_a_fault() {
+    for seen in [None, Some(7)] {
+        let mut app = App::new();
+        let state = app.docs.call("state", "1", json!({})).unwrap();
+        assert_eq!(state["phase"], "live");
+        if let Some(event_seq) = seen {
+            app.event(
+                "edit.changed",
+                json!({"event":"cursor","buffer":state["buffer"],"epoch":state["epoch"],
+                    "rev":state["rev"],"event_seq":event_seq,"origin":"human:other",
+                    "selections":[{"anchor":0,"head":0}]}),
+            );
+            assert_eq!(
+                app.docs.call("state", "1", json!({})).unwrap()["phase"],
+                "live"
+            );
+        }
+        app.runtime
+            .notify_with_headers(
+                "edit.changed".into(),
+                json!({"gap":true,"lost_count":3}),
+                BTreeMap::from([
+                    ("topic".into(), "edit.changed".into()),
+                    ("gap".into(), "true".into()),
+                ]),
+            )
+            .unwrap();
+        app.ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        let done = app.runtime.try_completion().unwrap();
+        assert!(done.error.is_none(), "{seen:?}: {:?}", done.error);
+        assert_ne!(
+            app.docs.call("state", "1", json!({})).unwrap()["phase"],
+            "live",
+            "{seen:?}: the document must recover from its history"
+        );
+    }
+}
+
 fn load_session(launch: &[String], path: &std::path::Path, restored: Option<&str>) -> App {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/ced");
     let bundle = viu::launch::load(&root, launch).unwrap();
