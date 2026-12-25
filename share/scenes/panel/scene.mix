@@ -13,8 +13,8 @@ launcher_text: {"bold":true,"color":"= if $model.launcher.background == \"panel.
 pager: {"align":"center","flow":"horizontal","gap":4,"on_click":"ws","on_context":"ws_rename","context_menu":[{"label":"Rename workspace…"}],"row":"ws_btn","row_height":40,"rows":"= $model.workspaces","widget":"list"}
 ws_btn: {"align":"center","background":"= $item.background","children":["ws_label"],"height":40,"hover":"= if $item.background == \"panel.selected\" then \"panel.selected-hover\" else \"panel.hover\" end","justify":"center","min_width":40,"padding":8,"radius":6,"tooltip":"= $item.tip","widget":"row"}
 ws_label: {"bold":"= $item.current","color":"= $item.color","size":12,"text":"= $item.label","widget":"text"}
-tasks: {"align":"center","flow":"horizontal","gap":4,"on_click":"task","on_context":"task_here","context_menu":[{"label":"Activate","id":"task"},{"label":"Bring here"}],"row":"task_btn","row_height":40,"rows":"= $model.tasks","widget":"list"}
-task_btn: {"align":"center","background":"= $item.background","children":["task_icon","task_initial"],"height":40,"hover":"= if $item.background == \"panel.selected\" then \"panel.selected-hover\" else \"panel.hover\" end","justify":"center","min_width":40,"padding":8,"radius":6,"tooltip":"= $item.tip","widget":"row"}
+tasks: {"align":"center","flow":"horizontal","gap":4,"on_click":"task","row":"task_btn","row_height":40,"rows":"= $model.tasks","widget":"list"}
+task_btn: {"align":"center","background":"= $item.background","children":["task_icon","task_initial"],"context_menu":"= $item.context_menu","height":40,"hover":"= if $item.background == \"panel.selected\" then \"panel.selected-hover\" else \"panel.hover\" end","justify":"center","min_width":40,"on_click":"task","padding":8,"radius":6,"tooltip":"= $item.tip","widget":"row"}
 task_icon: {"color":"= $item.color","h":24,"hidden":"= not $item.has_icon","src":"= $item.icon","w":24,"widget":"image"}
 task_initial: {"bold":true,"color":"= $item.color","hidden":"= $item.has_icon","size":14,"text":"= $item.initial","widget":"text"}
 fill: {"widget":"spacer"}
@@ -39,5 +39,5 @@ clock_slot: {"align":"center","children":["clock"],"shrink":0,"widget":"column"}
 clock: {"align":"center","background":"= $model.clock.background","children":["clock_col"],"height":40,"hover":"= if $model.clock.background == \"panel.selected\" then \"panel.selected-hover\" else \"panel.hover\" end","justify":"center","min_width":40,"on_click":"calendar","padding":8,"radius":6,"tooltip":"= $model.clock.tip","widget":"row"}
 clock_col: {"align":"center","children":["clock_time","clock_date"],"gap":0,"widget":"column"}
 clock_time: {"bold":true,"color":"= if $model.clock.background == \"panel.selected\" then \"panel.selected-foreground\" else \"panel.foreground\" end","size":19,"text":"= $model.clock.time","widget":"text"}
-clock_date: {"color":"= if $model.clock.background == \"panel.selected\" then \"panel.selected-foreground\" else \"panel.foreground\" end","size":11,"text":"= $model.clock.date","widget":"text"}
+clock_date: {"color":"= if $model.clock.background == \"panel.selected\" then \"panel.selected-foreground\" else \"panel.foreground\" end","hidden":"= $model.clock.date == nil","size":11,"text":"= $model.clock.date ?? \"\"","widget":"text"}
 ```

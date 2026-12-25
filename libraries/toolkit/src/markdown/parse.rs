@@ -16,30 +16,50 @@
 //! `Arc<str>` for all its spans.
 
 use std::iter::Peekable;
+use std::ops::Range;
 use std::sync::Arc;
 
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, OffsetIter, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use super::{
     Align, Block, BlockStart, Document, Inline, Item, Link, MAX_BYTES, MAX_DEPTH, MAX_NODES, Marks,
-    PositionedDocument,
+    ParseOptions, PositionedDocument,
 };
 
 pub fn parse(source: &str) -> Document {
-    read(source, false).document
+    parse_with_options(source, ParseOptions::default())
 }
 
-pub fn parse_positioned(source: &str) -> PositionedDocument {
-    read(source, true)
+pub fn parse_with_options(source: &str, options: ParseOptions) -> Document {
+    parse_events(source, options, false).document
 }
 
-fn read(source: &str, positioned: bool) -> PositionedDocument {
+pub fn parse_positioned(source: &str, options: ParseOptions) -> PositionedDocument {
+    parse_events(source, options, true)
+}
+
+fn parse_events(source: &str, parse_options: ParseOptions, positioned: bool) -> PositionedDocument {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let parser = Parser::new_ext(source, options);
+    if parse_options.readme_html {
+        read(
+            source,
+            positioned,
+            super::readme_html::Events::new(source, parser),
+        )
+    } else {
+        read(source, positioned, parser.into_offset_iter())
+    }
+}
+
+fn read<'a>(
+    source: &'a str,
+    positioned: bool,
+    events: impl Iterator<Item = (Event<'a>, Range<usize>)>,
+) -> PositionedDocument {
     let mut reader = Reader {
-        events: Parser::new_ext(source, options)
-            .into_offset_iter()
-            .peekable(),
+        events: events.peekable(),
         tasks: Vec::new(),
         depth: 0,
         nodes: 0,
@@ -87,8 +107,8 @@ fn block_line_start(source: &str, byte: usize) -> usize {
     }
 }
 
-struct Reader<'a> {
-    events: Peekable<OffsetIter<'a>>,
+struct Reader<'a, I: Iterator> {
+    events: Peekable<I>,
     /// The task box of each list item being read, innermost last: a task
     /// marker belongs to the innermost item.
     tasks: Vec<Option<bool>>,
@@ -141,7 +161,7 @@ fn inline_end(tag: &TagEnd) -> bool {
 
 /// Whether `event` continues an inline run (`open` inline elements are
 /// still waiting for their ends).
-fn is_inline(event: &Event<'_>, open: bool) -> bool {
+pub(super) fn is_inline(event: &Event<'_>, open: bool) -> bool {
     match event {
         Event::Text(_)
         | Event::Code(_)
@@ -157,7 +177,7 @@ fn is_inline(event: &Event<'_>, open: bool) -> bool {
     }
 }
 
-impl Reader<'_> {
+impl<'a, I: Iterator<Item = (Event<'a>, Range<usize>)>> Reader<'a, I> {
     /// Take `nodes` blocks or spans and `bytes` bytes from the budgets;
     /// false (and nothing taken) once either would be spent.
     fn admit(&mut self, nodes: usize, bytes: usize) -> bool {
@@ -627,10 +647,11 @@ mod tests {
             "---\n\n",
             "<div>HTML</div>\n",
         );
-        let doc = PositionedDocument::parse(source);
+        let doc = PositionedDocument::parse(source, ParseOptions::default());
         assert_eq!(doc.document, parse(source));
         assert_eq!(doc.block_at(0), Some(super::super::BlockId(0)));
-        assert_eq!(PositionedDocument::parse("\n").block_at(0), None);
+        let empty = PositionedDocument::parse("\n", ParseOptions::default());
+        assert_eq!(empty.block_at(0), None);
         let blocks: &[(&str, &[usize])] = &[
             ("# Héading", &[0]),
             ("Páragraph", &[1]),

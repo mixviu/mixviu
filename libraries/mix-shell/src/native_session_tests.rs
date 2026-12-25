@@ -914,6 +914,8 @@ async fn pump(
 /// instrumented: the broker's own committed state is the signal.
 async fn next_renewal(observer: &VerifiedConnection, record: HexBytes<16>) {
     let deadline = Instant::now() + Duration::from_secs(20);
+    // The figure is capped by the parent's, so the parent's own renewals nudge it
+    // up by as much as the second between them. Only a bigger jump counts.
     let mut previous = u64::MAX;
     loop {
         let remaining = observer
@@ -924,7 +926,7 @@ async fn next_renewal(observer: &VerifiedConnection, record: HexBytes<16>) {
             .lease_remaining_ms
             .unwrap()
             .0;
-        if remaining > previous {
+        if remaining > previous.saturating_add(2_000) {
             return;
         }
         previous = remaining;
@@ -980,11 +982,12 @@ async fn admission_contention_delays_a_renewal_instead_of_dropping_the_attachmen
     options.incoming_capacity = Some(64);
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
     let url = broker.url.clone();
-    let resident = tokio::spawn(async move {
+    let sent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let resident = tokio::spawn(RENEWALS.scope(sent.clone(), async move {
         let mut reporter = Reporter::default();
         own(bootstrap, options, url, &mut reporter, receiver).await;
         reporter.reported
-    });
+    }));
 
     let parent = std::sync::Arc::new(parent);
     // The Term half of the fixture owes its own lease; its reference is stable
@@ -994,7 +997,7 @@ async fn admission_contention_delays_a_renewal_instead_of_dropping_the_attachmen
         let reference = parent_record.reference();
         async move {
             loop {
-                tokio::time::sleep(Duration::from_secs(3)).await;
+                tokio::time::sleep(Duration::from_secs(1)).await;
                 if renewing.session_renew(reference.clone()).await.is_err() {
                     return;
                 }
@@ -1064,11 +1067,14 @@ async fn admission_contention_delays_a_renewal_instead_of_dropping_the_attachmen
     // retry's: one attempt cannot survive it, an attempt plus a retry can.
     tokio::time::sleep(Duration::from_secs(1)).await;
     next_renewal(&parent, bound.record_id).await;
-    tokio::time::sleep(RENEW_CADENCE - Duration::from_millis(700)).await;
+    // The next one is due 9 to 10 s after that was seen.
+    tokio::time::sleep(Duration::from_millis(8800)).await;
+    let before = sent.load(std::sync::atomic::Ordering::SeqCst);
     relay.set_delay(RPC * 2 / 3);
     tokio::time::sleep(Duration::from_millis(3200)).await;
     relay.set_delay(Duration::from_millis(100));
-    let deadline = Instant::now() + Duration::from_secs(8);
+    // Past the retry, and short of the renewal after it.
+    let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         let current = parent.session_self(bound.record_id).await.unwrap().record;
         assert_eq!(current.state, BindingState::Attached);
@@ -1079,6 +1085,12 @@ async fn admission_contention_delays_a_renewal_instead_of_dropping_the_attachmen
         );
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+
+    assert_eq!(
+        sent.load(std::sync::atomic::Ordering::SeqCst) - before,
+        2,
+        "the stall must have met one renewal and its retry"
+    );
 
     let (ack, received) = std::sync::mpsc::sync_channel(1);
     sender.send(ack).unwrap();
@@ -1274,7 +1286,7 @@ async fn stalled_renewal_keeps_requests_and_restart_live() {
     // Hold renewal indefinitely while the real broker and socket reader stay
     // live. An inline await in the receive arm cannot answer this request or
     // acknowledge restart; neither assertion depends on CPU load or a sleep.
-    tokio::time::timeout(Duration::from_secs(10), entered.notified())
+    tokio::time::timeout(Duration::from_secs(15), entered.notified())
         .await
         .expect("resident did not enter renewal");
     let response = tokio::time::timeout(
@@ -1297,6 +1309,132 @@ async fn stalled_renewal_keeps_requests_and_restart_live() {
         .expect("pending renewal must not block restart")
         .unwrap();
     assert!(!reported);
+    assert!(received.try_recv().unwrap());
+    keepalive.abort();
+}
+
+#[test]
+fn a_reply_capped_by_the_terminal_does_not_shorten_the_renewal_interval() {
+    let sent = tokio::time::Instant::now();
+    let mut granted = None;
+    let mut due = |reported| lease_due(&mut granted, sent, reported) - sent;
+    assert_eq!(due(Some(9_000)), Duration::from_secs(6));
+    assert_eq!(due(Some(15_000)), Duration::from_secs(10));
+    assert_eq!(due(Some(7_000)), Duration::from_secs(10));
+    assert_eq!(due(None), Duration::from_secs(10));
+}
+
+/// The resident against a real broker, for `WINDOW_S` seconds.
+#[tokio::test]
+async fn resident_renews_at_two_thirds_of_the_granted_lease() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use test_broker::{Broker, session_fd::LaunchFd};
+    const WINDOW_S: u64 = 12;
+    let broker = Broker::start();
+    let UnixConnectOutcome::VerifiedUnix(parent) =
+        NodedClient::connect_unix("", &broker.url, &broker.options(), None)
+            .await
+            .unwrap()
+    else {
+        panic!("verified parent required")
+    };
+    let parent_record = parent
+        .session_allocate(&SigningKey::from_bytes(&[23; 32]), Policy::DefaultOpen)
+        .await
+        .unwrap()
+        .record;
+    let child_key = SigningKey::from_bytes(&[42; 32]);
+    let grant = parent
+        .session_grant_create(&GrantCreateArgs {
+            parent: parent_record.reference(),
+            pane_id: DecimalU64(1),
+            pane_generation: DecimalU64(1),
+            public_key: HexBytes(child_key.verifying_key().to_bytes()),
+            role: Role::PaneShell,
+            capabilities: vec![Capability::ReadState],
+        })
+        .await
+        .unwrap();
+    let launch = LaunchFd::new(&grant, &child_key).unwrap();
+    let raw = unsafe { libc::fcntl(launch.mapping().0, libc::F_DUPFD_CLOEXEC, 3) };
+    assert!(raw >= 3);
+    let file = unsafe { File::from_raw_fd(raw) };
+    let bootstrap = parse(&file).ok().unwrap();
+    drop(file);
+    drop(launch);
+
+    let parent = std::sync::Arc::new(parent);
+    // As the Terminal does, the parent renews every 8 s, so replies to the child
+    // are capped by the parent's remaining lease and read short.
+    let keepalive = tokio::spawn({
+        let renewing = parent.clone();
+        let reference = parent_record.reference();
+        async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(8)).await;
+                if renewing.session_renew(reference.clone()).await.is_err() {
+                    return;
+                }
+            }
+        }
+    });
+
+    let mut options = broker.options();
+    options.require_native_session = true;
+    options.incoming_capacity = Some(64);
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let url = broker.url.clone();
+    let sent = std::sync::Arc::new(AtomicUsize::new(0));
+    let resident = tokio::spawn(RENEWALS.scope(sent.clone(), async move {
+        let mut reporter = Reporter::default();
+        own(bootstrap, options, url, &mut reporter, receiver).await;
+        reporter.reported
+    }));
+
+    let started = Instant::now();
+    let bound = loop {
+        let record = parent
+            .session_self(grant.record.record_id)
+            .await
+            .unwrap()
+            .record;
+        if record.state == BindingState::Attached {
+            break record;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "child did not attach"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    tokio::time::sleep(Duration::from_secs(WINDOW_S)).await;
+    let renewals = sent.load(Ordering::SeqCst);
+    println!("renews={renewals} in {WINDOW_S}s");
+    // One every 10 s, the first sooner if the attach reply read short.
+    assert_eq!(renewals as u64, (WINDOW_S - 2) / 10);
+    let current = parent.session_self(bound.record_id).await.unwrap().record;
+    assert_eq!(current.state, BindingState::Attached);
+    assert_eq!(current.reference(), bound.reference());
+
+    // A refusal is an answer, so it is asked once: here, another connection
+    // asking to renew a record that is not its own.
+    let asked = std::sync::Arc::new(AtomicUsize::new(0));
+    assert!(
+        RENEWALS
+            .scope(asked.clone(), renew(&parent, &bound))
+            .await
+            .is_none()
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+
+    let (ack, received) = std::sync::mpsc::sync_channel(1);
+    sender.send(ack).unwrap();
+    assert!(
+        !tokio::time::timeout(Duration::from_secs(20), resident)
+            .await
+            .unwrap()
+            .unwrap()
+    );
     assert!(received.try_recv().unwrap());
     keepalive.abort();
 }

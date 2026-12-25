@@ -88,6 +88,21 @@ impl Deadline {
     }
 }
 
+/// The shortest period `renew_interval` gives.
+pub const RENEW_FLOOR: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long after asking for a lease to renew it: two thirds of what the broker
+/// reported, clamped to 2-60 s, or 10 s if it reported none. Shared by the
+/// Terminal's session actor, which also keeps a margin in hand, and the pane
+/// shell's resident.
+pub fn renew_interval(lease_remaining_ms: Option<u64>) -> std::time::Duration {
+    use std::time::Duration;
+    lease_remaining_ms.map_or(Duration::from_secs(10), |lease| {
+        Duration::from_millis(lease.saturating_mul(2) / 3)
+            .clamp(RENEW_FLOOR, Duration::from_secs(60))
+    })
+}
+
 /// Suspend-inclusive milliseconds on the native session clock.
 pub fn boottime_ms() -> SessionResult<u64> {
     #[cfg(target_os = "linux")]
@@ -378,6 +393,19 @@ impl VerifiedConnection {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renewal_is_due_at_two_thirds_of_the_lease_within_bounds() {
+        for (lease, millis) in [
+            (Some(15_000), 10_000),
+            (Some(7_000), 4_666),
+            (Some(1_000), 2_000),
+            (Some(120_000), 60_000),
+            (None, 10_000),
+        ] {
+            assert_eq!(renew_interval(lease).as_millis(), millis, "{lease:?}");
+        }
+    }
 
     #[test]
     fn deadline_refuses_broker_restart_and_same_epoch_reconnection() {

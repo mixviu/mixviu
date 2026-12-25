@@ -588,17 +588,25 @@ impl PaneState {
                 },
             );
         }
-        if rebuild.iter().any(|r| *r) {
-            let bytes: Vec<u8> = self.rows.iter().flatten().copied().collect();
-            if bytes.len() as u64 > gpu.glyph_capacity {
-                gpu.glyph_capacity = (bytes.len() as u64).next_power_of_two();
+        if let Some(mut first) = rebuild.iter().position(|&dirty| dirty) {
+            // Instances are packed in paint order. An unchanged suffix stays
+            // at its old offset exactly when the total length is unchanged.
+            let size = self.rows.iter().map(Vec::len).sum::<usize>() as u64;
+            let mut end = rows;
+            if size > gpu.glyph_capacity {
+                gpu.glyph_capacity = size.next_power_of_two();
                 gpu.glyphs = glyph_buffer(device, gpu.glyph_capacity);
+                first = 0;
+            } else if size == u64::from(self.glyph_count) * GLYPH_STRIDE {
+                end = rebuild.iter().rposition(|&dirty| dirty).unwrap() + 1;
             }
+            let offset = self.rows[..first].iter().map(Vec::len).sum::<usize>();
+            let bytes = self.rows[first..end].concat();
             if !bytes.is_empty() {
-                queue.write_buffer(&gpu.glyphs, 0, &bytes);
+                queue.write_buffer(&gpu.glyphs, offset as u64, &bytes);
             }
             stats.instance_bytes += bytes.len();
-            self.glyph_count = (bytes.len() as u64 / GLYPH_STRIDE) as u32;
+            self.glyph_count = (size / GLYPH_STRIDE) as u32;
         }
         // The cursor: the cell (or wide pair) it sits on.
         self.cursor = None;

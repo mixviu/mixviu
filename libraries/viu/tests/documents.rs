@@ -961,6 +961,23 @@ fn split_markdown_preview_follows_only_a_new_local_block_or_parse() {
 }
 
 #[test]
+fn readme_html_preview_follows_the_caret() {
+    let items: String = (1..=100).map(|n| format!("<p>Item {n}</p>\n\n")).collect();
+    let mut h = Preview::new(&format!("<h1>Start</h1>\n\n{items}"), "split");
+    h.widget.properties["readme_html"] = json!(true);
+    h.docs
+        .call("preview", "md", json!({"readme_html":true}))
+        .unwrap();
+    h.draw(vec![]);
+    assert!(h.draw(vec![]).iter().any(|(text, _)| text == "Start"));
+    h.select(157, 5);
+    h.draw(vec![]);
+    let selected = h.draw(vec![]);
+    assert!(selected.iter().any(|(text, _)| text == "Item 78"));
+    assert!(!selected.iter().any(|(text, _)| text == "Start"));
+}
+
+#[test]
 fn an_edit_by_someone_else_leaves_the_preview_where_the_reader_put_it() {
     let shows = |seen: &[(String, f32)], item: &str| seen.iter().any(|(text, _)| text == item);
     let source = preview_source();

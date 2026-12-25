@@ -9,6 +9,7 @@ use std::{cmp::Reverse, collections::BTreeMap};
 use crate::camera::transform::translate::slot;
 use crate::comp::{CompState, FloatGeometry, Interactive, Placement, usable::Reserved};
 use crate::window::interface::record::window::LoopWindow;
+use dispatcher::state::PopupWindowBounds;
 use protocols::window::shell;
 use smithay::desktop::{Space, Window};
 use smithay::output::Output;
@@ -294,6 +295,34 @@ pub fn window_output(space: &Space<Window>, window: &Window) -> Option<Output> {
     stable_output(space, space.element_bbox(window)?)
 }
 
+pub fn snapshot_popup_windows(
+    comp: &CompState,
+    space: &Space<Window>,
+    snapshot: &mut Vec<PopupWindowBounds>,
+) {
+    snapshot.extend(space.elements().filter_map(|window| {
+        let toplevel = window.toplevel()?;
+        let origin = space.element_geometry(window)?.loc;
+        let output = window_output(space, window)?;
+        let geometry = space.output_geometry(&output)?;
+        let area = if fullscreen_owns(window) {
+            geometry
+        } else {
+            let reserved = comp
+                .reserved
+                .get(&output.name())
+                .copied()
+                .unwrap_or_default();
+            usable_area(&output, geometry, reserved)
+        };
+        Some(PopupWindowBounds {
+            surface: toplevel.wl_surface().clone(),
+            area,
+            origin,
+        })
+    }));
+}
+
 fn stable_output(space: &Space<Window>, bbox: Rectangle<i32, Logical>) -> Option<Output> {
     // Use the gap between the two rectangles on each axis to measure distance.
     let gap = |start: i32, size: i32, other_start: i32, other_size: i32| {
@@ -315,6 +344,14 @@ fn stable_output(space: &Space<Window>, bbox: Rectangle<i32, Logical>) -> Option
             (Reverse(area), dx * dx + dy * dy, output.name())
         })
         .map(|(output, _)| output.clone())
+}
+
+/// The output a frame belongs to, as `window_output` picks it for a window.
+pub(super) fn frame_output(
+    space: &Space<Window>,
+    frame: Rectangle<i32, Logical>,
+) -> Option<Output> {
+    stable_output(space, frame)
 }
 
 fn target(
@@ -809,7 +846,7 @@ pub fn apply_interactive_at(
     shift: bool,
 ) -> bool {
     if grab.edges != 0 {
-        return move_window(comp, space, window, grab);
+        return move_window(comp, space, window, grab, None);
     }
     if fullscreen_owns(window) {
         grab.ended = true;
@@ -839,11 +876,15 @@ pub fn apply_interactive_at(
     // A coalesced Begin/Update/End still evaluates the final travel. An End
     // alone commits the last armed zone, without re-sampling modifiers.
     let sample = grab.updated || !grab.ended;
-    let changed = move_window(comp, space, window, grab);
+    // Before the move, so a tile zone can suppress snapping. The zone depends
+    // on the pointer and the outputs, never on where the window is.
+    let candidate = sample
+        .then(|| super::tiling::armed(comp, space, window, grab.id, pointer, shift))
+        .flatten();
+    let changed = move_window(comp, space, window, grab, candidate.as_ref());
     let before = drag.preview_rectangle;
     let now = comp.clock.now();
     if sample {
-        let candidate = super::tiling::armed(comp, space, window, grab.id, pointer, shift);
         let location = space.element_location(window).unwrap_or_default();
         let size = slot::size_of(window).unwrap_or(window.geometry().size);
         let frame = decor::window::parts(window, location, size)
@@ -890,12 +931,14 @@ fn move_window(
     space: &mut Space<Window>,
     window: &Window,
     grab: &mut Interactive,
+    tile_zone: Option<&super::tiling::Candidate>,
 ) -> bool {
-    if fullscreen_owns(window) || (grab.edges != 0 && comp.placement(grab.id).constrained()) {
+    let constrained_resize = grab.edges != 0 && comp.placement(grab.id).constrained();
+    if fullscreen_owns(window) || (constrained_resize && !grab.float_on_resize) {
         grab.ended = true;
         return false;
     }
-    let (mut origin, size) = *grab.start.get_or_insert_with(|| {
+    let (mut origin, mut size) = *grab.start.get_or_insert_with(|| {
         (
             space.element_location(window).unwrap_or_default(),
             slot::size_of(window).unwrap_or(window.geometry().size),
@@ -925,6 +968,13 @@ fn move_window(
     }
     grab.updated = false;
     let (dx, dy) = (grab.delta.0.round() as i32, grab.delta.1.round() as i32);
+    if constrained_resize {
+        if dx == 0 && dy == 0 {
+            return false;
+        }
+        comp.set_placement(grab.id, window, Placement::Floating);
+        shell::set_maximized(window, false);
+    }
     if grab.edges == 0 {
         if (dx != 0 || dy != 0) && comp.placement(grab.id).constrained() {
             let (restored, anchor, keep_titlebar) =
@@ -961,9 +1011,12 @@ fn move_window(
             shell::send(window);
             slot::set_expected_size(window, restored);
             origin = location - Point::from((dx, dy));
+            size = restored;
             grab.start = Some((origin, restored));
         }
-        space.map_element(window.clone(), origin + Point::from((dx, dy)), false);
+        let proposed = Rectangle::new(origin + Point::from((dx, dy)), size);
+        let snapped = super::snap::move_rect(comp, space, window, grab.id, proposed, tile_zone);
+        space.map_element(window.clone(), snapped.loc, false);
     } else {
         let (top, bottom, left, right) = (
             grab.edges & 1 != 0,
@@ -989,7 +1042,8 @@ fn move_window(
                     0
                 },
         );
-        let (w, h) = clamp_size(wanted, size_hints(window));
+        let hints = size_hints(window);
+        let (w, h) = clamp_size(wanted, hints);
         let location = Point::from((
             if left {
                 origin.x + size.w - w
@@ -998,7 +1052,10 @@ fn move_window(
             },
             if top { origin.y + size.h - h } else { origin.y },
         ));
-        let size = Size::from((w, h));
+        let proposed = Rectangle::new(location, (w, h).into());
+        let snapped =
+            super::snap::resize_rect(comp, space, window, grab.id, proposed, grab.edges, hints);
+        let (location, size) = (snapped.loc, snapped.size);
         shell::stage(window, size, true);
         shell::send(window);
         slot::set_expected_size(window, size);

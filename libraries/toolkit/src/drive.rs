@@ -60,6 +60,11 @@ pub fn frame_stats(ctx: &Context, viewport: egui::ViewportId) -> Value {
     stats
 }
 
+/// Publish the four app-host launch milestones in milliseconds from `start`.
+pub fn record_launch(ctx: &Context, start: std::time::Instant, milestones: [f64; 4]) {
+    crate::drive_stats::record_launch(ctx, start, milestones);
+}
+
 /// Queued input requests beyond this are refused (the Bus holds at most 32
 /// unanswered commands per app anyway).
 const QUEUE_LIMIT: usize = 32;
@@ -1145,8 +1150,12 @@ impl Drive {
                 "this renderer cannot capture a hidden window: show the window first",
             ));
         }
-        // A hidden window runs no passes, so its input would never be read.
-        if command_name != "ui.capture" && ctx.input(|i| i.viewport().visible() == Some(false)) {
+        // The opted-in native host runs an offscreen pass for pending input.
+        // Other hidden windows can still stall indefinitely.
+        if command_name != "ui.capture"
+            && ctx.input(|i| i.viewport().visible() == Some(false))
+            && !crate::decorations::background_input(ctx)
+        {
             return Some(refusal(
                 id,
                 "BUSY",
@@ -1665,8 +1674,18 @@ impl Drive {
             self.receive_capture();
             return;
         }
+        // A background drive step has its own logical focus for one pass.
+        // Never give a simultaneous unfocused seat event that privilege.
+        if !input.focused
+            && self.input_had_local_events
+            && matches!(running.steps.front(), Some(Step::Input(_)))
+        {
+            ctx.request_repaint();
+            return;
+        }
         match running.steps.pop_front() {
             Some(Step::Input(events)) => {
+                input.focused = true;
                 self.input_request_id = Some(running.id);
                 for event in &events {
                     if let Event::PointerButton {
@@ -2276,7 +2295,7 @@ mod tests {
         (ctx, temp)
     }
 
-    /// F7 (desk Bus audit): a covered window refuses input at once, so a caller
+    /// F7 (desk Bus audit): an ordinary covered window refuses input at once, so a caller
     /// is never held for a frame that is not coming; queries still answer.
     /// Frames withheld with no flag at all are bounded by INPUT_QUIET_PERIOD.
     #[test]

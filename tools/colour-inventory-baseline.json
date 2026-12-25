@@ -971,7 +971,6 @@
     "[\"libraries/toolkit/src/tabs.rs\",\"array\",\"[50.0,95.0,95.0]\"]": 1,
     "[\"libraries/toolkit/src/tabs.rs\",\"array\",\"[90.0,90.0,90.0,90.0]\"]": 1,
     "[\"libraries/toolkit/src/tabs.rs\",\"constant\",\"Color32::PLACEHOLDER\"]": 3,
-    "[\"libraries/toolkit/src/thumbnail.rs\",\"array\",\"[0;4]\"]": 2,
     "[\"libraries/toolkit/src/toggle.rs\",\"constant\",\"Color32::PLACEHOLDER\"]": 1,
     "[\"libraries/toolkit/src/window_frame.rs\",\"array\",\"[0.0_f32;4]\"]": 1,
     "[\"libraries/toolkit/tests/components.rs\",\"array\",\"[0,1,1]\"]": 1,

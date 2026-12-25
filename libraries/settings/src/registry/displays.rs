@@ -31,7 +31,8 @@ pub(super) const KEYS: &[K] = &[
             step: 5,
         },
         D::Null,
-    ),
+    )
+    .applied("viud"),
     k(
         "displays.<connector>.rotation",
         Enum(&["normal", "90", "180", "270"]),
