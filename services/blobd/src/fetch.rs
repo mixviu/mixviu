@@ -137,7 +137,7 @@ pub struct FetchTarget {
     pub instance: Option<String>,
 }
 
-/// Resolves a node's byte-lane base URL (`http://<wg-ip>:<port>`).
+/// Resolves a node's byte-lane base URL (`http://<mesh-addr>:<port>`).
 /// Production wires noded: a mesh-open `blob.props.get` (the citizen's
 /// `blob.*` namespace — the service is `blobd`, the command never carries
 /// the `blobd.` prefix) addressed `blobd[.<instance>].<node>` through
