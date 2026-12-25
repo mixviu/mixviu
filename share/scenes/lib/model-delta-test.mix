@@ -28,6 +28,8 @@ verify("two leaves", {a:{x:1,y:2}}, {a:{x:2,y:3}}, ["a"])
 verify("two roots", {x:1,y:2}, {x:2,y:3}, [])
 verify("added", {a:{}}, {a:{x:1}}, ["a"])
 verify("removed", {a:{x:1}}, {a:{}}, ["a"])
+verify("removed and changed", {x:1,y:1}, {y:2}, [])
+verify("null key moved and sibling changed", {x:nil,y:1}, {z:nil,y:2}, [])
 verify("renamed", {a:{x:nil}}, {a:{y:1}}, ["a"])
 verify("map to scalar", {a:{}}, {a:0}, ["a"])
 verify("nil old", {a:{b:nil}}, {a:{b:false}}, ["a"])
@@ -80,6 +82,11 @@ fn loader($target, $command, $a)
   if $wire.mode == "raise" then raise("GONE", "disconnected") end
   if $wire.mode == "transport" then return {ok:false, rc:20} end
   if $wire.mode == "refuse" then return {ok:false, rc:21} end
+  if $wire.mode == "late refusal" then
+    $wire.mode = "new"
+    $_ = post(model(11))
+    return {ok:false,rc:21,value:{error_code:"SCENES_UPSTREAM"}}
+  end
   if $command == "scenes.model" then
     check(len($a) == 3 and $a.name != nil and $a.generation != nil and type($a.value) == "map", "legacy body")
     $wire.model = $a.value
@@ -87,12 +94,14 @@ fn loader($target, $command, $a)
     check($command == "scenes.model.patch", "separate verb")
     if $wire.mode == "old" then return {ok:false,rc:21,value:"unknown command"} end
     if $wire.mode == "stale" then return {ok:false,rc:21,value:{error_code:"SCENES_MODEL_BASE"}} end
+    if $wire.mode == "shell" then return {ok:false,rc:21,value:{error_code:"SCENES_UPSTREAM"}} end
     check($a.base == $wire.revision and len($a) == 5, "last accepted base")
     $wire.model = apply_change($wire.model, $a.path, $a.value)
   end
   $wire.revision = $wire.revision + 1
   $reply = {name:$a.name, accepted:true, revision:$wire.revision}
   if $wire.mode != "old" and $wire.mode != "missing" then $reply.patch_base = $wire.revision end
+  if $wire.mode == "malformed" then $reply.patch_base = to_string($wire.revision) end
   if $wire.mode == "overlap" then
     $wire.mode = "new"
     $_ = post(model(9))
@@ -131,7 +140,7 @@ check(not post(model(6)).ok, "whole retry can fail")
 $wire.mode = "new"
 $_ = post(model(6))
 expect_calls("one retry then forget", [$patch,$full,$full])
-for $mode in ["missing","transport","raise"]
+for $mode in ["missing","malformed","transport","raise"]
   $wire.mode = $mode
   try
     $_ = post(model(7))
@@ -148,6 +157,17 @@ $_ = post(model(9))
 $_ = post(model(10))
 expect_calls("late receipt", [$patch,$full,$patch])
 check(deep_eq($wire.model, model(10)), "latest publication wins")
+$wire.mode = "late refusal"
+check(not post(model(8)).ok and deep_eq($wire.model, model(11)), "late refusal cannot replay an old model")
+expect_calls("no stale retry", [$patch,$full])
+$wire.mode = "overlap"
+$_ = post({other:1})
+$_ = post(model(9))
+expect_calls("late whole receipt", [$full,$full])
+$wire.mode = "shell"
+$_ = post(model(10))
+expect_calls("shell refusal retries whole", [$patch,$full])
+$wire.mode = "new"
 $_ = post(model(10), merge($ctx,{generation:2}))
 $_ = post(model(10), merge($ctx,{name:"other"}))
 $_ = post({x:1})
