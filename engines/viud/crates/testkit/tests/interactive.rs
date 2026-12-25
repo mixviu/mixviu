@@ -814,6 +814,64 @@ fn drag_tile_zone_takes_precedence_over_snap_before_the_preview_arms() {
 }
 
 #[test]
+fn resize_snaps_only_the_grabbed_corner_and_never_past_a_size_hint() {
+    // Each corner stops 6 px short of the 1920x1080 screen's edges. The snap
+    // would make the window 320 wide, which a maximum of 316 refuses on that
+    // axis alone.
+    let (top_left, bottom_right) = (1 | 4, 2 | 8);
+    for (edges, start, travel, max_width, location, size) in [
+        (bottom_right, (1600, 860), 14.0, 0, (1600, 860), (320, 220)),
+        (
+            bottom_right,
+            (1600, 860),
+            14.0,
+            316,
+            (1600, 860),
+            (314, 220),
+        ),
+        (top_left, (20, 20), -14.0, 0, (0, 0), (320, 220)),
+        (top_left, (20, 20), -14.0, 316, (6, 0), (314, 220)),
+    ] {
+        let mut h = Harness::new();
+        let (surface, _, top) = h.mapped_toplevel(300, 200);
+        let (_, window) = window(&h, &surface);
+        top.set_max_size(max_width, 0);
+        h.client.commit(&surface);
+        h.roundtrip();
+        h.wire
+            .inner
+            .space
+            .state
+            .map_element(window.clone(), start, false);
+        let at = (f64::from(start.0 + 150), f64::from(start.1 + 100));
+        press_at(&mut h, &window, at, true);
+        assert!(dispatcher::wayland::grab::interactive::start_chrome(
+            &mut h.wire.state,
+            &window,
+            edges,
+        ));
+        h.roundtrip();
+        motion(&mut h, (at.0 + travel, at.1 + travel));
+        apply(&mut h, &window);
+        let resized = |h: &Harness| {
+            (
+                h.wire.inner.space.state.element_location(&window),
+                slot::decided_size(&window),
+            )
+        };
+        let expected = (Some(location.into()), Some(size.into()));
+        assert_eq!(
+            resized(&h),
+            expected,
+            "edges {edges}, max width {max_width}"
+        );
+        let_go(&mut h);
+        apply(&mut h, &window);
+        assert_eq!(resized(&h), expected, "a release alone moves nothing");
+    }
+}
+
+#[test]
 fn hiding_cancels_client_and_chrome_move_and_resize_grabs() {
     for chrome in [false, true] {
         for edges in [0, 10] {

@@ -847,6 +847,8 @@ pub fn apply_interactive_at(
     // A coalesced Begin/Update/End still evaluates the final travel. An End
     // alone commits the last armed zone, without re-sampling modifiers.
     let sample = grab.updated || !grab.ended;
+    // Before the move, so a tile zone can suppress snapping. The zone depends
+    // on the pointer and the outputs, never on where the window is.
     let candidate = sample
         .then(|| super::tiling::armed(comp, space, window, grab.id, pointer, shift))
         .flatten();
