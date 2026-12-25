@@ -125,20 +125,60 @@ fn tunes_that_fight_each_other_still_meet_every_floor() {
         let (roles, context, alphas) = follower(context);
         let surface = compiled(&roles, "chrome");
         let ink = compiled(&roles, "text");
+        let viable = StyleColour(if context.mode == Mode::Dark {
+            [255; 4]
+        } else {
+            [0, 0, 0, 255]
+        });
         // Swapped wholesale: a light look over a dark one, or the reverse.
         let tunes = CHROME_SLOTS
             .iter()
             .map(|(slot, _, role)| {
-                let colour = if *role == "surface" { ink } else { surface };
+                let colour = match *slot {
+                    "text" => viable,
+                    _ if *role == "surface" => ink,
+                    _ => surface,
+                };
                 ((*slot).to_owned(), colour)
             })
             .collect();
         let tuned = repair(&roles, &context, &tunes, alphas, alphas);
         assert_eq!(tuned.chrome.len(), CHROME_SLOTS.len());
+        assert_eq!(tuned.chrome["text"], viable, "{context:?}");
         for row in measure(&roles, &context, &tuned.chrome, alphas, tuned.alphas) {
             assert!(row.ratio >= row.floor, "{context:?} {row:?}");
         }
     }
+}
+
+#[test]
+fn a_translucent_primary_fill_gives_way_when_no_hover_alpha_passes() {
+    let (roles, context, design) = follower(DesignContext {
+        scheme: Scheme::Mono,
+        mode: Mode::Dark,
+        ..Default::default()
+    });
+    let tunes = tune(&[("primary_bg", StyleColour([255, 255, 255, 95]))]);
+    let authored = Alphas { primary_hover: 0.7, ..design };
+    for step in 0..=100 {
+        let alphas = Alphas { primary_hover: f64::from(step) / 100.0, ..authored };
+        assert!(measure(&roles, &context, &tunes, design, alphas)
+            .iter()
+            .any(|row| row.foreground == PRIMARY_HOVER && row.ratio < row.floor));
+    }
+    let served = repair(&roles, &context, &tunes, design, authored);
+    for row in measure(&roles, &context, &served.chrome, design, served.alphas) {
+        assert!(row.ratio >= row.floor, "{row:?}");
+    }
+}
+
+#[test]
+fn a_blend_rounds_each_contribution_before_adding() {
+    let ink = from_bytes([7, 7, 7, 140]);
+    let fill = from_bytes([254, 254, 254, 255]);
+    let rendered = over(ink, fill);
+    assert_eq!(rendered.to_srgba8(), [119, 119, 119, 255]);
+    assert!(ratio(rendered, fill) < 4.5);
 }
 
 #[test]

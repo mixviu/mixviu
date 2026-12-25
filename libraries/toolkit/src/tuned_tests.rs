@@ -182,11 +182,44 @@ fn without_a_tune_nothing_is_repaired() {
 }
 
 #[test]
+fn a_translucent_card_is_measured_over_the_tuned_window() {
+    let base = Theme::for_context(DesignContext {
+        scheme: Scheme::Mono,
+        mode: Mode::Dark,
+        ..Default::default()
+    });
+    let theme = tuned(
+        &base,
+        &[
+            ("chrome", Color32::from_gray(16)),
+            ("card", Color32::from_rgba_unmultiplied(70, 70, 70, 128)),
+        ],
+        &[],
+    );
+    let roles = crate::style::roles(&theme);
+    let alphas = design::tuned::Alphas::of(&theme.raw_style());
+    let authored = Chrome::for_theme(&base)
+        .palette
+        .with_roles(&theme.overlay().chrome);
+    let row = design::tuned::measure(&roles, theme.context(), &theme.overlay().chrome, alphas, alphas)
+        .into_iter()
+        .find(|row| row.foreground == "ink" && row.background == "chrome.card")
+        .unwrap();
+    let fill = drawn(authored.card, authored.chrome);
+    assert_eq!(row.ratio, contrast_of(authored.text, fill));
+
+    let served = Chrome::for_theme(&theme).palette;
+    let fill = drawn(served.card, drawn(served.chrome, Chrome::for_theme(&base).palette.chrome));
+    assert!(contrast_of(served.text, fill) >= row.floor);
+}
+
+#[test]
 fn the_repair_runs_once_per_theme_change() {
     let base = Theme::embedded();
     let surface = Chrome::for_theme(&base).palette.chrome;
     let before = REPAIRS.get();
     let theme = tuned(&base, &[("text", surface)], &[]);
+    let before_first_use = theme.clone();
     let ctx = egui::Context::default();
     crate::style::apply(&ctx, &theme);
     for _ in 0..3 {
@@ -203,6 +236,7 @@ fn the_repair_runs_once_per_theme_change() {
     }
     // The installed theme's clones carry the answer with them.
     let _ = Chrome::for_theme(&theme.clone());
+    let _ = Chrome::for_theme(&before_first_use);
     assert_eq!(REPAIRS.get(), before + 1);
     // A change builds a new theme, and that is repaired once more.
     let changed = tuned(&base, &[("text_dim", surface)], &[]);
