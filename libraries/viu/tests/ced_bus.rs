@@ -1545,6 +1545,8 @@ fn narrow_status_keeps_the_highest_priority_fields_inside_the_bar() {
             !drawn.is_empty() && fields.ends_with(&drawn),
             "{width}px: {drawn:?}"
         );
+        // A right-aligned galley is placed by its right edge, so this holds
+        // whichever field is now the rightmost.
         assert_eq!(
             right[0].pos.x,
             width as f32 - (1000.0 - original[0].1.x),
@@ -1562,6 +1564,7 @@ fn narrow_status_keeps_the_highest_priority_fields_inside_the_bar() {
         }
         if width == 80 {
             assert_eq!(drawn, ["Ln 1, Col 1"]);
+            assert!(!right[0].galley.elided);
         }
         if width == 64 {
             assert_eq!(drawn, ["Ln 1, Col 1"]);
@@ -1584,6 +1587,54 @@ fn narrow_status_keeps_the_highest_priority_fields_inside_the_bar() {
             }
         }
         output.drop_without_applying_deltas();
+    }
+}
+
+#[test]
+fn a_sliver_of_a_status_bar_paints_inside_itself() {
+    let long = "Unbreakable".repeat(20);
+    for icon in [json!("plug"), Value::Null] {
+        let mut value = json!({"left":"A long status notice","right":["", long, "Ln 1, Col 1"]});
+        if !icon.is_null() {
+            value["icon"] = icon;
+        }
+        let ctx = egui::Context::default();
+        viu::appearance::install(&ctx);
+        let widget = viu::widgets::Widget::new("status", "status-line", "", value);
+        let mut widgets = viu::widgets::Widgets::default();
+        for width in (16..=200).rev() {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width as f32, 100.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    widgets.begin_frame();
+                    widgets.widget(ui, &widget, &json!({}));
+                    widgets.finish_frame().unwrap();
+                },
+            );
+            output.textures_delta.clear();
+            for shape in &output.shapes {
+                let egui::Shape::Text(text) = &shape.shape else {
+                    continue;
+                };
+                assert_ne!(text.galley.text(), long, "{width}px");
+                assert!(text.pos.x.is_finite(), "{width}px");
+                assert!(shape.clip_rect.is_finite(), "{width}px");
+                let visible = text.visual_bounding_rect().intersect(shape.clip_rect);
+                assert!(
+                    !visible.is_positive()
+                        || (visible.left() >= 0.0 && visible.right() <= width as f32),
+                    "{width}px: {:?} paints at {visible:?}",
+                    text.galley.text()
+                );
+            }
+            output.drop_without_applying_deltas();
+        }
     }
 }
 

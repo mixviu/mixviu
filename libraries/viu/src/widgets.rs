@@ -1525,7 +1525,11 @@ impl Widgets {
                                 }
                             },
                         );
-                        rect.max.x = (right.response.rect.left() - spacing).max(rect.min.x);
+                        // With no field drawn the row has no left edge: keep the
+                        // whole bar for the notice.
+                        rect.max.x = (right.response.rect.left() - spacing)
+                            .min(rect.max.x)
+                            .max(rect.min.x);
                     }
                     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                         ui.set_clip_rect(ui.clip_rect().intersect(rect));
