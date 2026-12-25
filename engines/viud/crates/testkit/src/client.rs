@@ -349,8 +349,7 @@ impl TestClient {
     /// [`ClientState::pinches`]. Opt-in.
     pub fn bind_pinch(&mut self, seat: usize) {
         let (name, version) = find_in(&self.state.globals, "zwp_pointer_gestures_v1");
-        let gestures: ZwpPointerGesturesV1 =
-            self.registry.bind(name, version.min(1), &self.qh, ());
+        let gestures: ZwpPointerGesturesV1 = self.registry.bind(name, version.min(1), &self.qh, ());
         gestures.get_pinch_gesture(&self.seats[seat].1, &self.qh, ());
     }
 

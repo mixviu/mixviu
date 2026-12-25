@@ -1376,7 +1376,10 @@ fn an_agent_scroll_right_after_a_lock_given_up_settles_the_main_pointer() {
         Some(server_other),
         "the main pointer is on what is under it"
     );
-    assert!(d.h.client.state.axes > 0, "the agent's scroll reaches its window");
+    assert!(
+        d.h.client.state.axes > 0,
+        "the agent's scroll reaches its window"
+    );
     d.h.roundtrip_client(other);
     assert_eq!(d.h.extra_clients[other].state.axes, 0);
 }
