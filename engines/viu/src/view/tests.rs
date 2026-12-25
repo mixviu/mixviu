@@ -2417,10 +2417,14 @@ fn escape_after_clock_click_closes_calendar_and_keeps_topbar() {
 }
 
 fn close_calendar() -> (String, String, serde_json::Value) {
+    close_scene("calendar")
+}
+
+fn close_scene(name: &str) -> (String, String, serde_json::Value) {
     (
         crate::dev_loop::scenes_service(),
         "scenes.close".into(),
-        json!({"name":"calendar"}),
+        json!({"name":name}),
     )
 }
 
@@ -2447,13 +2451,35 @@ fn escape_on_a_bar_leaves_a_popup_on_another_output_open() {
     use crate::runtime::escape_fixture::Bar;
 
     let mut bar = Bar::with_calendar(edges::PanelInput::Pin, "top", "other", "right");
+    bar.hold("o_test", "left", "scene-launcher", true);
     bar.hold("o_other", "right", "scene-calendar", true);
     let bar_before = bar.snapshot("top");
     let popup_before = bar.snapshot_on("other", "right");
     assert_eq!(popup_before.target_fraction, 1.0);
+    // The other output's popup is newer; the bar still closes its own.
+    assert_eq!(bar.escape(), vec![close_scene("launcher")]);
+    bar.hold("o_test", "left", "scene-launcher", false);
     assert!(bar.escape().is_empty());
     assert_eq!(bar.snapshot("top"), bar_before);
     assert_eq!(bar.snapshot_on("other", "right"), popup_before);
+}
+
+#[test]
+fn escape_on_a_side_panel_closes_the_popup_it_holds() {
+    use crate::runtime::escape_fixture::Bar;
+    use edges::{PanelInput, PanelMode};
+
+    for (input, mode, shown) in [
+        (PanelInput::Pin, PanelMode::Hidden, 0.0),
+        (PanelInput::Dock, PanelMode::Docked, 1.0),
+    ] {
+        let mut panel = Bar::with_calendar(input, "right", "test", "right");
+        panel.calendar_hold(true);
+        assert_eq!(panel.escape(), vec![close_calendar()]);
+        panel.calendar_hold(false);
+        let after = panel.snapshot("right");
+        assert_eq!((after.mode, after.target_fraction), (mode, shown));
+    }
 }
 
 #[test]

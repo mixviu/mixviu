@@ -909,8 +909,11 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   $host_state.panels.right.pages = ["other"]
   $host_state.panels.right.page = "other"
   $host_state.panels.left = {pages:["scene-example"], page:"scene-example"}
+  $mark = log_mark()
   $s = $l.panel_snapshot($s)
-  check(not $s.panels.right.held and $s.panels.left.held and $s.open == "example", "move releases the former edge before holding the new edge")
+  $holds = map(since($mark, "shell.panel.hold"), fn($r) = $r.body.edge .. ":" .. to_string($r.body.held))
+  check(not $s.panels.right.held and $s.panels.left.held and $s.open == "example", "move releases the former edge and holds the new edge")
+  check(deep_eq($holds, ["right:false", "left:true"]), "the former edge is released before the new edge is held: " .. json_encode($holds))
   $s = $l.request($s, "close", {name:"example"})
   $s = $l.request($s, "remove", {name:"example"})
   check($s.rc == 0 and not is_dir($s.root .. "/example") and is_dir($s.response.recovery), "remove recovery")
