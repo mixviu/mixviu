@@ -422,6 +422,7 @@ mod render {
             h.roundtrip();
         }
         let (surface, _, floating) = window(&mut h, w, height);
+        slot::set_expected_size(&floating, (w, height).into());
         attach_opaque(&mut h.client, &surface, w, height);
         let output_name = h.wire.inner.output.name();
         h.wire.inner.comp.set_tile_gap(0);
@@ -472,7 +473,11 @@ mod render {
                 space.map_element(half.clone(), at, false);
             }
             let visible = render(&mut h, &mut lp, &mut renderer);
-            assert_eq!(visible.contains(&maximized), !(whole || tiled));
+            assert_eq!(
+                visible.contains(&maximized),
+                !(whole || tiled),
+                "whole={whole}, tiled={tiled}"
+            );
             assert_eq!(visibility(&h, &wallpaper), reason);
         }
     }
@@ -492,6 +497,7 @@ mod render {
         attach_opaque(&mut h.extra_clients[cover_client], &surface, w, height);
         h.roundtrip_client(cover_client);
         let (surface, _, floating) = extra_window(&mut h, floating_client, w, height);
+        slot::set_expected_size(&floating, (w, height).into());
         attach_opaque(&mut h.extra_clients[floating_client], &surface, w, height);
         h.roundtrip_client(floating_client);
 
@@ -504,7 +510,7 @@ mod render {
                 .state
                 .map_element(floating.clone(), (x, 0), false);
             let visible = render(&mut h, &mut lp, &mut renderer);
-            assert_eq!(visible.contains(&maximized), x != 0);
+            assert_eq!(visible.contains(&maximized), x != 0, "x={x}");
             assert_eq!(visibility(&h, &wallpaper), Reason::Covered, "x={x}");
             assert_eq!(*watcher.data::<Events>().unwrap().lock().unwrap(), [0]);
         }
@@ -528,6 +534,7 @@ mod render {
         assert_eq!(maximize(&mut h, id, &with_hole), (w, height));
         let floating_client = h.add_client();
         let (pixel, _, floating) = extra_window(&mut h, floating_client, 1, 1);
+        slot::set_expected_size(&floating, (1, 1).into());
         attach_opaque(&mut h.extra_clients[floating_client], &pixel, 1, 1);
         h.roundtrip_client(floating_client);
 
@@ -541,7 +548,7 @@ mod render {
                 false,
             );
             let visible = render(&mut h, &mut lp, &mut renderer);
-            assert_eq!(visible.contains(&maximized), dx != 0);
+            assert_eq!(visible.contains(&maximized), dx != 0, "dx={dx}");
             assert!(visible.contains(&with_hole));
             assert_eq!(visibility(&h, &wallpaper), Reason::Covered, "dx={dx}");
             assert_eq!(*watcher.data::<Events>().unwrap().lock().unwrap(), [0]);
