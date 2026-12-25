@@ -874,6 +874,8 @@ struct TestFaults {
     fetch: bool,
     /// Renewals to fail as timeouts.
     renew: u8,
+    /// Answer the next renewal with an expired lease.
+    renew_expired: bool,
     grant_ack_gate: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 }
 
@@ -982,7 +984,14 @@ impl Actor {
                     continue;
                 }
             }
-            match bounded(connection.session_renew_lease(parent.reference())).await {
+            let renewed = bounded(connection.session_renew_lease(parent.reference())).await;
+            #[cfg(test)]
+            let renewed = if std::mem::take(&mut self.faults.renew_expired) {
+                Err(SessionFailure::LeaseExpired)
+            } else {
+                renewed
+            };
+            match renewed {
                 Ok(renewed) => {
                     refreshed = Some(renewed);
                     break;
@@ -1553,12 +1562,14 @@ impl Actor {
     ) -> ResultSession<GrantResult> {
         // A fetch and a create can hold this task for two RPC budgets. Renew
         // first if the lease falls due meanwhile, so neither eats its margin.
-        if self.own_lease.is_some()
-            && tokio::time::Instant::now() + 2 * RPC_BUDGET >= self.renew_due
-        {
-            self.renew_parent().await;
-        }
-        let result = self.grant_inner(id, retry_now, prepaid).await;
+        // If that fails, stop: the timer reconnects, which reconciles children.
+        let due_soon = self.own_lease.is_some()
+            && tokio::time::Instant::now() + 2 * RPC_BUDGET >= self.renew_due;
+        let result = if due_soon && !self.renew_parent().await {
+            Err(SessionFailure::InvalidResponse)
+        } else {
+            self.grant_inner(id, retry_now, prepaid).await
+        };
         let expired = {
             let mut shared = self.shared.lock().unwrap();
             let expired = shared

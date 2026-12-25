@@ -976,6 +976,27 @@
             assert!(actor.grant_at(u64::MAX, Instant::now(), false).await.is_err());
             assert_eq!(actor.renews, 1);
             assert!(actor.renew_due > tokio::time::Instant::now() + 2 * RPC_BUDGET);
+            // A renewal that fails ends the grant before its own requests.
+            actor.renew_due = tokio::time::Instant::now();
+            actor.faults.renew = 2;
+            actor.faults.fetch = true;
+            assert!(actor.grant_at(u64::MAX, Instant::now(), false).await.is_err());
+            assert!(actor.own_lease.is_none());
+            assert!(actor.faults.fetch, "the grant itself did not start");
+            actor.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn an_expired_lease_is_not_retried() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            actor.renews = 0;
+            actor.faults.renew_expired = true;
+            assert!(!actor.renew_parent().await);
+            assert_eq!(actor.renews, 1);
             actor.shutdown().await;
         });
     }
