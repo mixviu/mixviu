@@ -473,17 +473,17 @@ fn panel_claim(panels: &super::panels::Panels, output: &str, corner: Corner) -> 
 }
 
 // Relative motion leaves the accumulator on the inclusive output extent, but
-// samples corners one physical pixel inside it. Use that same half-open sample
+// samples corners just inside it. Use that same half-open sample
 // for buttons, or re-sampling a stationary right/bottom edge resets the corner.
-/// Clamp an output-local physical sample to the last valid output pixel.
+/// Clamp a physical sample inside the output, including partial logical pixels.
 /// Shared by motion and button sampling; the hardware accumulator stays intact.
 pub fn clamp_to_last_output_pixel(
     point: Point<f64, Physical>,
     screen: (f64, f64),
 ) -> Point<f64, Physical> {
     Point::from((
-        point.x.clamp(0.0, (screen.0 - 1.0).max(0.0)),
-        point.y.clamp(0.0, (screen.1 - 1.0).max(0.0)),
+        point.x.clamp(0.0, screen.0.next_down().max(0.0)),
+        point.y.clamp(0.0, screen.1.next_down().max(0.0)),
     ))
 }
 
@@ -611,6 +611,7 @@ pub fn sample_agent(lp: &mut Loop) -> bool {
     let corners = lp.inner.comp.corners.for_seat_mut(seat);
     let was_engaged = corners.engaged().is_some();
     let hot = if let Some(pointer) = pointer.filter(|_| !corners.suppressed) {
+        let local = clamp_to_last_output_pixel(pointer.local, pointer.size);
         corners.sample(
             &pointer.output,
             (
@@ -618,8 +619,8 @@ pub fn sample_agent(lp: &mut Loop) -> bool {
                 pointer.size.1 / pointer.scale,
             ),
             (
-                pointer.local.x / pointer.scale,
-                pointer.local.y / pointer.scale,
+                local.x / pointer.scale,
+                local.y / pointer.scale,
             ),
             (0.0, 0.0),
             locked,

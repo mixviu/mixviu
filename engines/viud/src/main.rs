@@ -441,16 +441,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // The returned handles are the backend's integration surface (see
             // compositor_kernel_native_device_interface_base): the main project applies
             // runtime device settings through them.
-            // KMS: the one process-wide output scale, before any output exists.
-            kms::output::physical::set_scale(
-                cli::output_scale(&cli, cli::Backend::Kms).unwrap_or(1.0),
-            );
+            let scale = cli::output_scale(&cli, cli::Backend::Kms).unwrap_or(1.0);
+            state.inner.output_scales.startup = smithay::output::Scale::Fractional(scale);
             drm_restore = Some(background::wire(
                 &mut state,
                 &mut event_loop,
                 wayland_socket_name_default_subprocess,
                 background::initial_mode()?,
-                cli::output_scale(&cli, cli::Backend::Kms).unwrap_or(1.0),
+                scale,
                 &e.render_node,
             )?);
         }

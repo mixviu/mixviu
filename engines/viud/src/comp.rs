@@ -615,6 +615,7 @@ impl Bus {
                 pointer_lease: &mut self.pointer.lease,
                 region_reply: &mut self.region_reply,
                 motions: &mut self.motions,
+                producer: &mut self.producer,
             };
             self.port.service(&mut engine);
         }
@@ -1023,6 +1024,7 @@ struct Engine<'a> {
     pointer_lease: &'a mut policy::pointer::PointerLease,
     region_reply: &'a mut Option<LongReply>,
     motions: &'a mut Vec<MotionRun>,
+    producer: &'a mut ObservationProducer,
 }
 
 impl Engine<'_> {
@@ -1266,6 +1268,23 @@ impl Engine<'_> {
 }
 
 impl CompEngine for Engine<'_> {
+    fn output_scales_changed(&mut self, scales: std::collections::BTreeMap<String, u32>) {
+        let (changed, refused) = world::comp::output_scale::apply(self.lp, scales);
+        for (connector, percent) in refused {
+            self.producer
+                .offer_next(move |event_seq| ObservationRecord::OutputScaleRefused {
+                    connector,
+                    percent,
+                    hint: world::comp::output_scale::HINT,
+                    event_seq,
+                });
+        }
+        if changed {
+            refresh_placement_geometry(self.lp);
+            policy_host::input::retarget_scaled_pointers(self.lp);
+        }
+    }
+
     fn screen_off_changed(&mut self, seconds: Option<u64>) {
         if self.lp.inner.comp.blank.timeout() != seconds {
             world::comp::blank::configure(self.lp, seconds);

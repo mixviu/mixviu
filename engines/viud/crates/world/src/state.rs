@@ -148,6 +148,7 @@ pub struct Orchestrator {
     /// which output's size/scale the input-path contexts use. `None` until the first
     /// crossing resolves it; the resolver falls back to the sole/primary output.
     pub cursor_output: Option<drivers::output::base::OutputKey>,
+    pub output_scales: crate::comp::output_scale::OutputScales,
     /// Saved pointer-cursor state while a TOUCH sequence owns the single active
     /// output. `Some` ⇒ the cursor is "hidden" and touch drives the touched panel;
     /// the snapshot is restored (position + output) the moment a real pointer/mouse
@@ -338,6 +339,7 @@ impl Orchestrator {
             render_output: None,
             frame_serial: Default::default(),
             cursor_output: None,
+            output_scales: Default::default(),
             saved_cursor: None,
             finger_scroll_ramp: FingerScrollRamp::default(),
             control_ping: None,
@@ -561,6 +563,7 @@ impl Orchestrator {
         output: &smithay::output::Output,
         location: smithay::utils::Point<i32, smithay::utils::Logical>,
     ) {
+        let _ = self.output_scales.apply(output);
         self.for_each_space(|space| {
             space.map_output(output, location);
             space.refresh_outputs_with(|_window, _output| Some(unclipped()));
