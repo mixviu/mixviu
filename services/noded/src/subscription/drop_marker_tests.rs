@@ -94,8 +94,8 @@ async fn nothing_later_goes_in_front_of_a_pending_marker() {
     }
     settle().await;
 
-    // A slot is free here and the next publish runs before the waiter does or
-    // after it has taken the slot. Either way the record is not queued first.
+    // A slot is free here, and on this runtime the next publish runs before
+    // the waiter does. The record is not queued first.
     assert_eq!(seq(&next(&mut rx).await), 1);
     assert_eq!(publish(&broker, TOPIC, "a").await.dropped, 1);
     assert_eq!(seq(&next(&mut rx).await), 2);
@@ -280,6 +280,31 @@ async fn a_marker_keeps_the_command_and_owner_of_the_lost_records() {
 }
 
 #[tokio::test]
+async fn a_marker_names_the_latest_lost_command_unless_it_is_too_long() {
+    let broker = SubscriptionBroker::new();
+    let (tx, mut rx) = mpsc::channel(1);
+    broker.subscribe_topic(TOPIC, "slow", tx).await;
+    let too_long = "x".repeat(129);
+    for command in ["queued", "first.lost", "second.lost", &too_long] {
+        let (publisher, _publisher_rx) = mpsc::channel(1);
+        let wire = BusMessage::new()
+            .with_header("command", command)
+            .with_header("type", "event")
+            .to_wire();
+        broker
+            .publish(TOPIC, &wire, "producer", publisher, command == "queued")
+            .await
+            .unwrap();
+    }
+    broker.clear(TOPIC, true).await;
+    assert_eq!(next(&mut rx).await.get("command"), Some("queued"));
+    let marker = next(&mut rx).await;
+    // Neither the delete notice nor a name that is too long takes its place.
+    assert_eq!(marker.get("command"), Some("second.lost"));
+    assert_marker(&marker, 4, 4);
+}
+
+#[tokio::test]
 async fn a_dropped_delete_notice_and_a_dropped_replay_are_marked() {
     let broker = SubscriptionBroker::new();
     let (publisher, _publisher_rx) = mpsc::channel(8);
@@ -459,6 +484,65 @@ async fn a_reader_that_stays_behind_is_told_of_every_loss() {
          {lost} lost, {markers} markers, {:.0} markers/s",
         markers as f64 / elapsed.as_secs_f64()
     );
+}
+
+/// Publishers on several threads against readers that keep falling behind. A
+/// marker's number is only true if no fan-out is still running below it, so
+/// nothing at or below it may follow, and every record is still accounted for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_marker_is_never_followed_by_a_record_it_already_covers() {
+    const PUBLISHERS: u64 = 4;
+    const EACH: u64 = 2_000;
+    let broker = Arc::new(SubscriptionBroker::new());
+    let mut readers = Vec::new();
+    for reader in 0..3 {
+        let (tx, mut rx) = mpsc::channel(4);
+        broker
+            .subscribe_topic(TOPIC, &format!("slow-{reader}"), tx)
+            .await;
+        readers.push(tokio::spawn(async move {
+            let (mut accounted, mut markers, mut covered) = (0u64, 0u64, 0u64);
+            while accounted < PUBLISHERS * EACH {
+                let message = next(&mut rx).await;
+                if message.get("gap") == Some("true") {
+                    let body: serde_json::Value = serde_json::from_str(&message.body).unwrap();
+                    accounted += body["lost_count"].as_u64().unwrap();
+                    markers += 1;
+                    assert!(seq(&message) > covered, "markers go forward");
+                    covered = seq(&message);
+                } else {
+                    accounted += 1;
+                    assert!(
+                        seq(&message) > covered,
+                        "record {} came after a marker for {covered}",
+                        seq(&message)
+                    );
+                }
+                tokio::task::yield_now().await;
+            }
+            (accounted, markers)
+        }));
+    }
+    let publishers: Vec<_> = (0..PUBLISHERS)
+        .map(|_| {
+            let broker = broker.clone();
+            tokio::spawn(async move {
+                for _ in 0..EACH {
+                    publish(&broker, TOPIC, "a").await;
+                }
+            })
+        })
+        .collect();
+    for publisher in publishers {
+        publisher.await.unwrap();
+    }
+    let mut markers = 0;
+    for reader in readers {
+        let (accounted, seen) = reader.await.unwrap();
+        assert_eq!(accounted, PUBLISHERS * EACH);
+        markers += seen;
+    }
+    assert!(markers > 0, "no reader fell behind, so nothing was tested");
 }
 
 #[tokio::test]

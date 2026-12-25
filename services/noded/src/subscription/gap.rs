@@ -11,6 +11,16 @@
 //! nothing later on the subscription goes in front of it: later records are
 //! counted into it.
 //!
+//! A subscriber gets markers and no records for as long as something is
+//! published to the subscription between every two of its reads: the marker
+//! takes the slot a read frees, and the next record finds the queue full again.
+//! With a queue of 8 and one read for every 10 of 20,000 records, 8 records
+//! arrive and 2,000 markers count the other 19,992. Two reads with nothing
+//! published between them let the next record in.
+//!
+//! Only a full queue makes a gap. A record that the filter left out, or that was
+//! refused to this subscriber, is a hole in `topic_seq` with no marker.
+//!
 //! The marker is the broker's own statement: no `from`, publisher principal
 //! or connection. It keeps the lost records' `command`, so it reaches the same
 //! handler, and their `broker_service` attestation on reserved topics, so a
@@ -92,7 +102,10 @@ impl Gap {
         self.lost = self.lost.saturating_add(1);
         self.class = self.class.merge(record.class);
         self.owner_stamped |= record.owner_stamped;
+        // A publisher chooses the name, and this buffer lives as long as the
+        // subscription, so a name too long for any manifest is left out.
         if self.command != record.command
+            && record.command.len() <= bus::MAX_MANIFEST_NAME_BYTES
             && (record.command != PLACEHOLDER_COMMAND || self.command.is_empty())
         {
             self.command.clear();
