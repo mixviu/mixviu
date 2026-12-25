@@ -15,9 +15,12 @@
 //! - a lock given up before `locked` gives the keyboard back at once; given
 //!   up before any pass, the pass after it puts the pointer on what is under
 //!   it then (another window, or the window under the lock surface), so a
-//!   click in place reaches that window; a scroll or click routed before
-//!   that pass gets there first; a lock accepted before that pass cancels
-//!   the owed retarget;
+//!   click in place reaches that window; a scroll, click or pinch routed
+//!   before that pass gets there first, and an agent's targeted button or
+//!   scroll settles the main pointer too; a lock accepted before that pass
+//!   cancels the owed retarget;
+//! - a pinch routed while locked reaches no client, and a touch sequence
+//!   from before the lock is cancelled when the lock is accepted;
 //! - input methods are suspended: no keyboard grab, no text-input forwards,
 //!   no commits; one that grabs again after unlock keeps its new grab when
 //!   it destroys the old object;
@@ -39,6 +42,8 @@ use std::os::fd::{AsFd, AsRawFd, FromRawFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
+use comp_model::reply::ControlReply;
+use comp_model::request::InputOp;
 use dispatcher::state::Dispatch as Engine;
 use dispatcher::wayland::grab::interactive::InteractiveGrab;
 use dispatcher::wayland::sessionlock::Phase;
@@ -728,6 +733,54 @@ fn routed_click(d: &mut Desk) {
     });
 }
 
+/// A two-finger touchpad pinch (begin, end) on the main seat where its
+/// pointer rests, through viud's own routing (seat `pointer::input::pinch`,
+/// as the gesture delegate calls it), with no lock pass.
+fn routed_pinch(d: &mut Desk) {
+    use ::seat::pointer::input::pinch;
+    use ::seat::pointer::input::touch::backend::{PinchEvent, TouchEmu};
+    let event = PinchEvent {
+        time: 0,
+        fingers: 2,
+        scale: 1.0,
+        dx: 0.0,
+        dy: 0.0,
+        cancelled: false,
+    };
+    on_loop(d, |lp| {
+        pinch::begin::<TouchEmu>(&event, lp);
+        pinch::end::<TouchEmu>(&event, lp);
+    });
+}
+
+/// One `comp.input` op on the agent seat, as the Bus delivers it
+/// (policy-host `input::input`), with no lock pass.
+fn agent_op(d: &mut Desk, op: InputOp) -> ControlReply {
+    let mut reply = None;
+    on_loop(d, |lp| {
+        let op = InputOp::OnSeat {
+            seat: surfaces::SeatKind::Agent,
+            op: Box::new(op),
+        };
+        reply = Some(policy_host::input::input(lp, &op));
+    });
+    reply.expect("the op ran")
+}
+
+/// A lock accepted with the pointer on the first window, the pointer moved
+/// over the second while Locking, then the lock given up: no pass yet.
+/// Returns the second window's client index, its server side and the lock
+/// client.
+fn given_up_over_the_second_window(d: &mut Desk) -> (usize, ServerSurface, Peer) {
+    let (other, server_other) = second_window(d);
+    let mut locker = Peer::connect(d);
+    locker.lock(&mut d.h);
+    move_pointer(d, None, OTHER_AT);
+    locker.unlock(&mut d.h);
+    assert!(d.h.wire.state.session_lock.retarget_owed());
+    (other, server_other, locker)
+}
+
 /// Every lock rule the seats break now: a seat, popup or input-method grab
 /// is in force; an input method is not suspended; the main keyboard or its
 /// text input is on a surface other than `lock_surface`; the agent keyboard,
@@ -1251,6 +1304,145 @@ fn a_lock_accepted_after_one_given_up_before_any_pass_owes_no_retarget() {
     d.h.key(EV_A + 8, true, false);
     d.h.key(EV_A + 8, false, false);
     assert_eq!(d.h.client.state.keys, vec![(EV_A, true), (EV_A, false)]);
+}
+
+#[test]
+fn an_agent_targeted_button_right_after_a_lock_given_up_settles_the_main_pointer() {
+    use comp_model::request::PressAction;
+    let mut d = desk();
+    let (_, server_other, _locker) = given_up_over_the_second_window(&mut d);
+    // The agent's first op after the abort is a targeted release (its
+    // preflight needs no pointer target): policy-host `targeted_button`.
+    let record = d.h.record(&d.h.handle_of(&d.window)).expect("the record");
+    let (id, generation) = (record.id().0, record.generation());
+    let release = InputOp::PointerButton {
+        button: BTN_LEFT,
+        action: PressAction::Release,
+    };
+    let reply = agent_op(
+        &mut d,
+        InputOp::Targeted {
+            id,
+            generation,
+            raise: false,
+            op: Box::new(release),
+        },
+    );
+    assert!(matches!(reply, ControlReply::Body(_)), "{reply:?}");
+    assert!(!d.h.wire.state.session_lock.retarget_owed());
+    let pointer = seat(&d.h, PRIMARY).get_pointer().unwrap();
+    assert_eq!(
+        pointer.current_focus(),
+        Some(server_other),
+        "the main pointer is on what is under it"
+    );
+}
+
+#[test]
+fn an_agent_scroll_right_after_a_lock_given_up_settles_the_main_pointer() {
+    use comp_model::request::ScrollSource;
+    let mut d = desk();
+    let (other, server_other, _locker) = given_up_over_the_second_window(&mut d);
+    // The agent pointer back on the first window, as its own move leaves it.
+    let agent = seat(&d.h, AGENT).get_pointer().unwrap();
+    agent.motion(
+        &mut d.h.wire.state,
+        Some((d.server_window.clone(), Point::from((0.0, 0.0)))),
+        &MotionEvent {
+            location: Point::from((10.0, 10.0)),
+            serial: SERIAL_COUNTER.next_serial(),
+            time: 0,
+        },
+    );
+    agent.frame(&mut d.h.wire.state);
+    d.h.roundtrip();
+    d.h.wire.inner.comp.injection.agent_pointer = Some((10.0, 10.0));
+    // The agent's first op after the abort is a scroll: policy-host
+    // `inject_scroll`.
+    let reply = agent_op(
+        &mut d,
+        InputOp::PointerScroll {
+            dx: None,
+            dy: Some(15.0),
+            source: ScrollSource::Wheel,
+            v120: (None, Some(120)),
+        },
+    );
+    assert!(matches!(reply, ControlReply::Body(_)), "{reply:?}");
+    assert!(!d.h.wire.state.session_lock.retarget_owed());
+    let pointer = seat(&d.h, PRIMARY).get_pointer().unwrap();
+    assert_eq!(
+        pointer.current_focus(),
+        Some(server_other),
+        "the main pointer is on what is under it"
+    );
+    assert!(d.h.client.state.axes > 0, "the agent's scroll reaches its window");
+    d.h.roundtrip_client(other);
+    assert_eq!(d.h.extra_clients[other].state.axes, 0);
+}
+
+#[test]
+fn a_pinch_right_after_a_lock_given_up_reaches_what_is_under_the_pointer() {
+    let mut d = desk();
+    d.h.client.bind_pinch(PRIMARY);
+    let (other, server_other, _locker) = given_up_over_the_second_window(&mut d);
+    d.h.extra_clients[other].bind_pinch(PRIMARY);
+    d.h.roundtrip_client(other);
+    d.h.roundtrip();
+    routed_pinch(&mut d);
+    d.h.roundtrip_client(other);
+    let pointer = seat(&d.h, PRIMARY).get_pointer().unwrap();
+    assert_eq!(pointer.current_focus(), Some(server_other));
+    let theirs = &d.h.extra_clients[other].state.pinches;
+    assert_eq!(theirs, &["begin", "end"], "the pinch reaches the window under it");
+    let first = &d.h.client.state.pinches;
+    assert!(first.is_empty(), "the first window got {first:?}");
+}
+
+#[test]
+fn a_pinch_while_locked_reaches_no_client() {
+    let mut d = desk();
+    d.h.client.bind_pinch(PRIMARY);
+    d.h.roundtrip();
+    let mut locker = Peer::connect(&mut d);
+    lock(&mut d, &mut locker, true);
+    // The main pointer put on the window past viud's focus hook, then a
+    // pinch through viud's routing.
+    stray_focus(&mut d, &[PRIMARY]);
+    routed_pinch(&mut d);
+    let pinches = &d.h.client.state.pinches;
+    assert!(pinches.is_empty(), "the window got {pinches:?}");
+    assert_kept("a pinch while locked", seat_rules(&d, server_lock_surface(&d.h)));
+}
+
+#[test]
+fn a_touch_from_before_the_lock_is_cancelled_when_the_lock_is_accepted() {
+    use ::seat::pointer::input::touch::client;
+    let mut d = desk();
+    d.h.client.bind_touch(PRIMARY);
+    d.h.roundtrip();
+    let mut locker = Peer::connect(&mut d);
+    on_loop(&mut d, |lp| {
+        client::down(lp, 0, Point::from((10.0, 10.0)), 0);
+        client::frame(lp);
+    });
+    assert_eq!(
+        d.h.client.state.touch_focus,
+        Some(d.window.clone()),
+        "the finger is down on the window"
+    );
+    locker.lock(&mut d.h);
+    d.h.roundtrip();
+    assert!(
+        d.h.client.state.touch_focus.is_none(),
+        "the window's touch is cancelled when the lock is accepted"
+    );
+    // The same finger moving on: nothing reaches the window.
+    on_loop(&mut d, |lp| {
+        client::motion(lp, 0, Point::from((20.0, 20.0)), 0);
+        client::frame(lp);
+    });
+    assert_eq!(d.h.client.state.touch_motions, 0);
 }
 
 #[test]

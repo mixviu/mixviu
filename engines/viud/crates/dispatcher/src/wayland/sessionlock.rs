@@ -258,12 +258,13 @@ impl Dispatch {
     /// the policy at entry (world `comp::session_lock`). Each seat's popup
     /// grab is ended (its popups get `popup_done`), its input method's
     /// keyboard grab is forgotten, its keyboard and pointer grabs are unset,
-    /// and its keyboard and pointer leave every surface; text-input focus
-    /// follows the keyboard, so an input method can reach only a lock surface
-    /// (and is suspended besides). Held keys the focus saw are released to it
-    /// before it loses the keyboard. Unlock and an abort restore the main
-    /// keyboard; after either the policy retargets the main pointer to what
-    /// is under it at its next pass.
+    /// its keyboard and pointer leave every surface, and its touch sequences
+    /// are cancelled; text-input focus follows the keyboard, so an input
+    /// method can reach only a lock surface (and is suspended besides). Held
+    /// keys the focus saw are released to it before it loses the keyboard.
+    /// Unlock and an abort restore the main keyboard; the main pointer is
+    /// retargeted to what is under it (viud's `lock_ended`, or, for an abort
+    /// before entry, the next pointer input or pass).
     pub fn release_seats(&mut self, time: u32) {
         use smithay::desktop::PopupUngrabStrategy;
         use smithay::input::pointer::MotionEvent;
@@ -315,6 +316,13 @@ impl Dispatch {
                     },
                 );
                 pointer.frame(self);
+            }
+            // A touch sequence from before the lock ends (`wl_touch.cancel`):
+            // its implicit grab would carry the finger's later points to its
+            // client. A new touch hits the lock surface or nothing.
+            if let Some(touch) = seat.get_touch() {
+                touch.cancel(self);
+                touch.unset_grab(self);
             }
         }
     }

@@ -40,6 +40,10 @@ use wayland_protocols::ext::idle_notify::v1::client::{
 use wayland_protocols::wp::idle_inhibit::zv1::client::{
     zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
 };
+use wayland_protocols::wp::pointer_gestures::zv1::client::{
+    zwp_pointer_gesture_pinch_v1::{self, ZwpPointerGesturePinchV1},
+    zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
+};
 use wayland_protocols::xdg::activation::v1::client::{
     xdg_activation_token_v1::{self, XdgActivationTokenV1},
     xdg_activation_v1::XdgActivationV1,
@@ -97,6 +101,9 @@ pub struct ClientState {
     pub buttons: Vec<(u32, u32, bool, usize)>,
     /// How many `wl_pointer.axis` events arrived, on any bound seat.
     pub axes: usize,
+    /// `zwp_pointer_gesture_pinch_v1` begin and end events, after
+    /// [`TestClient::bind_pinch`].
+    pub pinches: Vec<&'static str>,
     /// Every screencopy frame's events, by the index [`TestClient::capture`] returned.
     pub frames: Vec<FrameEvents>,
     /// Dock-facing handles and their advertised app IDs.
@@ -338,6 +345,15 @@ impl TestClient {
         self.seat(seat).get_touch(&self.qh, ());
     }
 
+    /// A pinch gesture on this seat's pointer, recording begin and end in
+    /// [`ClientState::pinches`]. Opt-in.
+    pub fn bind_pinch(&mut self, seat: usize) {
+        let (name, version) = find_in(&self.state.globals, "zwp_pointer_gestures_v1");
+        let gestures: ZwpPointerGesturesV1 =
+            self.registry.bind(name, version.min(1), &self.qh, ());
+        gestures.get_pinch_gesture(&self.seats[seat].1, &self.qh, ());
+    }
+
     /// Bind the dock protocol on demand; ordinary fixtures need no mirror.
     pub fn bind_foreign_toplevels(&mut self) {
         let (name, version) = find_in(&self.state.globals, "zwlr_foreign_toplevel_manager_v1");
@@ -543,6 +559,25 @@ impl Dispatch<WlTouch, ()> for ClientState {
         }
     }
 }
+
+impl Dispatch<ZwpPointerGesturePinchV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpPointerGesturePinchV1,
+        event: zwp_pointer_gesture_pinch_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_pointer_gesture_pinch_v1::Event::Begin { .. } => state.pinches.push("begin"),
+            zwp_pointer_gesture_pinch_v1::Event::End { .. } => state.pinches.push("end"),
+            _ => {}
+        }
+    }
+}
+
+delegate_noop!(ClientState: ignore ZwpPointerGesturesV1);
 
 pub(crate) fn find_in(globals: &[(u32, String, u32)], interface: &str) -> (u32, u32) {
     globals

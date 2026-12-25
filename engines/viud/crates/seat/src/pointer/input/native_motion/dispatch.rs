@@ -132,6 +132,11 @@ pub fn dispatch_on(
     // surface or nothing, whatever target the hit test, a caller or a grab
     // named (dispatcher `lock_admits`).
     under_hit = under_hit.filter(|(surface, _)| _loop.state.lock_admits(surface));
+    // And for the seat's current focus, which a constrained (locked) pointer
+    // keeps: its relative motion below goes there, with no motion first.
+    if let Some(handle) = world::comp::injection::seat(_loop, seat) {
+        _loop.state.keep_seat_off_clients(&handle);
+    }
     // A human motion resolves the pointer from what is under it: any retarget
     // a given-up lock owed is settled by it.
     if seat == surfaces::SeatKind::Human {
