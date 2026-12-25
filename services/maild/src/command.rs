@@ -946,7 +946,8 @@ async fn run_account_cli(action: AccountAction) -> Result<()> {
                     if lookup_rc == 0 {
                         anyhow::ensure!(
                             identity.is_object(),
-                            "account lookup gave no account: {lookup_body}"
+                            "account lookup gave no account: {}",
+                            printable(&lookup_body)
                         );
                         println!("{}", serde_json::to_string_pretty(&identity)?);
                     } else if identity["error"] == "account not found" {
@@ -955,7 +956,7 @@ async fn run_account_cli(action: AccountAction) -> Result<()> {
                         eprintln!("Account {email} not found");
                         std::process::exit(1);
                     } else {
-                        anyhow::bail!("account lookup failed: {lookup_body}");
+                        anyhow::bail!("account lookup failed: {}", printable(&lookup_body));
                     }
                 } else {
                     let msg = parsed
@@ -1429,6 +1430,20 @@ where
     }
 }
 
+/// A reply as text for the terminal: control characters are escaped, so a reply that is
+/// not JSON cannot move the cursor or colour what follows.
+fn printable(reply: &str) -> String {
+    let mut text = String::with_capacity(reply.len());
+    for c in reply.chars() {
+        if c.is_control() {
+            text.extend(c.escape_default());
+        } else {
+            text.push(c);
+        }
+    }
+    text
+}
+
 /// The version of an alias, or `None` when there is no such alias. Any other answer
 /// is an error that shows the reply, which need not be JSON.
 fn alias_version(rc: u8, reply: &str) -> Result<Option<u64>> {
@@ -1436,13 +1451,14 @@ fn alias_version(rc: u8, reply: &str) -> Result<Option<u64>> {
     if rc != 0 {
         anyhow::ensure!(
             row["error_code"] == "not_found",
-            "alias lookup failed (rc={rc}): {reply}"
+            "alias lookup failed (rc={rc}): {}",
+            printable(reply)
         );
         return Ok(None);
     }
     let version = row["version"]
         .as_u64()
-        .ok_or_else(|| anyhow::anyhow!("alias lookup gave no version: {reply}"))?;
+        .ok_or_else(|| anyhow::anyhow!("alias lookup gave no version: {}", printable(reply)))?;
     Ok(Some(version))
 }
 
@@ -2668,6 +2684,15 @@ mod alias_version_tests {
         assert_eq!(alias_version(0, r#"{"version":3}"#).unwrap(), Some(3));
         let absent = r#"{"error_code":"not_found"}"#;
         assert_eq!(alias_version(10, absent).unwrap(), None);
+    }
+
+    #[test]
+    fn escapes_control_characters_in_an_answer() {
+        let error = alias_version(20, "no\x1b[2J\r\nway é").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            r"alias lookup failed (rc=20): no\u{1b}[2J\r\nway é"
+        );
     }
 
     #[test]
