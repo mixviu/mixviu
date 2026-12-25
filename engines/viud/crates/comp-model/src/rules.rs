@@ -13,8 +13,8 @@ use crate::{
     request::{ExpectPlacement, WindowCommand, WindowOp, parse_window_command},
 };
 
-/// The most of a refused name that is listed and logged. It is also the longest
-/// `app_id` or `output` the launch parser accepts.
+/// The longest `output` a rule may name, as the launch parser has it for
+/// `app_id`, and the most of a refused name that is listed and logged.
 const MAX_NAME_BYTES: usize = 256;
 
 const HINT: &str = "Correct windows.rules in settingsd, for example [{\"app_id\":\"example.mail\",\"workspace\":1}].";
@@ -173,6 +173,13 @@ fn parse_rule(entry: &Value) -> Result<ExpectPlacement, (String, &'static str)> 
         if hint.get(field).is_some_and(Value::is_null) {
             return Err(bad(field, "null is not a valid value"));
         }
+    }
+    if hint
+        .get("output")
+        .and_then(Value::as_str)
+        .is_some_and(|name| name.len() > MAX_NAME_BYTES)
+    {
+        return Err(bad("output", "expected at most 256 bytes"));
     }
     // A floating window without geometry opens where it would without a rule.
     if hint.contains_key("output")
