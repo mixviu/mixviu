@@ -109,6 +109,7 @@ fn title_bar_eligibility_geometry_and_app_memory() {
     );
     let origin = h.wire.inner.space.state.element_location(&w).unwrap();
     let configures = h.client.state.configures;
+    protocols::window::ident::set_keyboard_focused(w.toplevel().unwrap().wl_surface(), true);
     check_frame(&w);
     h.roundtrip();
     assert!(mode::server_side(w.toplevel().unwrap()));

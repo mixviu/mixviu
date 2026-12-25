@@ -8,9 +8,9 @@ use world::state::Loop;
 use world::surface::interface::hit::surface_under_filtered;
 use world::window::interface::draw::visible::DrawWindow;
 
+use super::touch::backend::{BTN_MIDDLE as MIDDLE, BTN_RIGHT as RIGHT};
+
 const LEFT: u32 = super::chrome::BTN_LEFT;
-const RIGHT: u32 = super::touch::backend::BTN_RIGHT;
-const MIDDLE: u32 = 0x112;
 
 pub(super) fn press(lp: &mut Loop, button: u32, serial: Serial) -> bool {
     let seat = &lp.state.seat.seat;
