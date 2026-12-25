@@ -560,8 +560,6 @@ fn doc_tab(
     attached: bool,
 ) -> (bool, bool) {
     let (p, pro) = (&chrome.palette, is_strip(chrome));
-    let response = ui.interact(rect, id, Sense::click());
-    response.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), selected, name));
     let (close_size, close_from_right, close_icon) = if pro {
         (
             crate::chrome::Chrome::of(ui.ctx()).style.tabs_pro_close as f32,
@@ -587,6 +585,12 @@ fn doc_tab(
         pos2(rect.right() - close_from_right, rect.center().y),
         vec2(close_size, close_size),
     );
+    let mut select_rect = rect;
+    if tab.fixed {
+        select_rect.max.x = close_rect.left().clamp(rect.left(), rect.right());
+    }
+    let response = ui.interact(select_rect, id, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), selected, name));
     let close = (!tab.fixed).then(|| {
         let close = ui.interact(close_rect, id.with("close"), Sense::click());
         close.widget_info(|| {

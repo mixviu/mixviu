@@ -66,7 +66,17 @@ fn ced_status($s,$t)
     if $t.pending>0 then push($right,to_string($t.pending).." pending") end
     push($right,"Ln "..to_string($t.selection.head.line)..", Col "..to_string($t.selection.head.col))
   end
-  return {left:if starts_with($s.status,"Failed:") then $s.status elif $s.chooser_hint!=nil then $s.chooser_hint elif monotonic()<($s.status_until ?? 0) then $s.status else "" end,right:$right,icon:if $s.edit.epoch!=nil then "plug" else "unplug" end,error:$s.edit.epoch==nil}
+  $errors=[]
+  if $s.status_failure!="reattach" and starts_with($s.status,"Failed:") then push($errors,$s.status) end
+  $warned=filter($s.tabs,fn($tab)=$s.reattach_told[$tab.document]!=nil)
+  for $tab in $warned
+    $words=$s.reattach_told[$tab.document]
+    $name=$tab.path ?? "untitled-"..$tab.document
+    if len($warned)>1 and not contains($words,$name) then $words=$name..": "..$words end
+    push($errors,$words)
+  end
+  $left=if len($errors)>0 then join($errors," · ") elif $s.chooser_hint!=nil then $s.chooser_hint elif $s.status_failure!="reattach" and monotonic()<($s.status_until ?? 0) then $s.status else "" end
+  return {left:$left,right:$right,icon:if $s.edit.epoch!=nil then "plug" else "unplug" end,error:$s.edit.epoch==nil}
 end
 fn tab_items($s)
   $ced_core=require("core.mix")

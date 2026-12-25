@@ -112,7 +112,10 @@ on viu.job.completed
       if $job.kind=="session-load" then $state=$ced_session.restore_session($state,$completion.body)
       elif $job.kind=="recovered-list" then $state.recovered=$ced_session.recovered_rows($state,$completion.body);$state.recovery_open=len($state.recovered)>0;$state.recovery_checked=true
       elif $job.kind=="probe" then
-        $state.reattach_wait={};$state.reattach_told={}
+        if $state.edit.epoch!=$completion.body.epoch then
+          $state.reattach_wait={};$state.reattach_told={}
+          if $state.status_failure=="reattach" then $state.status="";$state.status_failure=nil end
+        end
         $state.edit=$completion.body
         for $t in $state.tabs
           if $t.epoch!=$state.edit.epoch then $v=viu_document("epoch",$t.document,{}) end
@@ -134,12 +137,13 @@ on viu.job.completed
         if $job.payload.placeholder then $state=$ced_core.reopen_late_text($state,$job.payload.document) end
         $v=viu_document("close",$job.payload.document,{})
         $state=$ced_core.closed_tab($state,$job.payload.document,$job.payload.placeholder ?? false)
+        $state.reattach_told=delete($state.reattach_told,$job.payload.document)
         $state.mail=delete($state.mail,$job.payload.document);$state.classified=delete($state.classified,$job.payload.document)
         $state=$ced_core.replace_last_tab($state)
       end
     else
       $state.last_job_error={kind:$job.kind,rc:$completion.rc,body:$completion.body}
-      if $job.kind!="close" then
+      if $job.kind!="close" and ($job.kind!="reattach" or any($state.tabs,fn($t)=$t.document==$job.payload.document)) then
         $message=if type($completion.body)=="map" then $completion.body?.message else nil end
         $words="Failed: "..if type($message)=="string" then $message else "The operation failed." end
         -- A document whose file is gone is tried again every 30 s, because the
