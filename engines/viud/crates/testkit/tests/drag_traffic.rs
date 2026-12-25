@@ -126,6 +126,7 @@ fn a_drag_publishes_a_few_positions_a_second_and_always_the_last_one() {
     let grab = || Interactive {
         id,
         edges: 0,
+        float_on_resize: false,
         delta: (0.0, 0.0),
         start: None,
         pointer_start: (0.0, 0.0).into(),
