@@ -5348,6 +5348,7 @@ dependencies = [
  "image",
  "inputd-core",
  "lib-mix",
+ "lib-viu",
  "libc",
  "macros",
  "maildoc",
