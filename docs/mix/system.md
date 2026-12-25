@@ -1031,8 +1031,8 @@ different start time raises `PROC_GONE` without signalling the process. Use
 `on lifecycle.commit` to adopt after a reload. A PID that another watch or Mix
 reaper still holds raises `PROC_OWNED`; a released child is free to adopt.
 
-Adoption shares the 128-slot limit and delivers one `proc.exited` event with
-`adopted:true`. If the Mix process is the kernel parent, it reaps the child
+Adoption shares the 128-slot limit, which is checked first (`PROC_LIMIT`), and
+delivers one `proc.exited` event with `adopted:true`. If the Mix process is the kernel parent, it reaps the child
 and includes the real exit status, even when the child was already a zombie at
 adoption. For a process with another parent, both status fields are nil, and the event
 comes as soon as it exits, even if that parent has not reaped it.

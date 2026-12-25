@@ -647,28 +647,25 @@ mod linux {
     /// Lock the monitors once none of them holds `pid` for an earlier process.
     /// A process with another parent can be reaped, and its number given to a
     /// new one, before our worker has taken its own entry. That worker's pidfd
-    /// is ready, so it needs only the lock to finish. The limit covers a /proc
-    /// that numbers processes differently, where no entry would ever match.
+    /// is ready, so it needs only the lock to finish. A live process that does
+    /// not match means /proc numbers processes differently: refuse, as no wait
+    /// would end.
     fn monitors_for(
         pid: i32,
     ) -> MixResult<std::sync::MutexGuard<'static, std::collections::BTreeMap<i32, Monitor>>> {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
         loop {
             let monitors = CHILDREN.lock().unwrap();
-            let stale = match monitors.get(&pid) {
-                Some(monitor) => !still_names(&monitor.pidfd, pid)?,
-                None => false,
+            let earlier = match monitors.get(&pid) {
+                Some(monitor) if !still_names(&monitor.pidfd, pid)? => monitor.pidfd.clone(),
+                _ => return Ok(monitors),
             };
-            if !stale {
-                return Ok(monitors);
-            }
-            drop(monitors);
-            if std::time::Instant::now() >= deadline {
+            if wait_ready(&mut [poll_in(earlier.as_raw_fd())], 0) == 0 {
                 return Err(refusal(
                     "PROC_MONITOR",
-                    format!("process {pid} still has the monitor of an earlier process"),
+                    format!("/proc does not identify the monitored process {pid}"),
                 ));
             }
+            drop(monitors);
             thread::sleep(std::time::Duration::from_millis(1));
         }
     }
