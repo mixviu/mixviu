@@ -207,7 +207,9 @@ impl Config {
                         "off" => LaneAuth::Off,
                         "local-writes" => LaneAuth::LocalWrites,
                         _ => {
-                            return Err(format!("lane_auth: expected off or local-writes, got {v:?}"));
+                            return Err(format!(
+                                "lane_auth: expected off or local-writes, got {v:?}"
+                            ));
                         }
                     };
                 }
@@ -523,7 +525,9 @@ mod tests {
     fn lane_auth_defaults_to_local_writes_and_is_a_closed_list() {
         assert_eq!(Config::parse("").unwrap().lane_auth, LaneAuth::LocalWrites);
         assert_eq!(
-            Config::parse("lane_auth: local-writes\n").unwrap().lane_auth,
+            Config::parse("lane_auth: local-writes\n")
+                .unwrap()
+                .lane_auth,
             LaneAuth::LocalWrites
         );
         assert_eq!(
@@ -532,7 +536,10 @@ mod tests {
         );
         // A mistyped or later mode must not start an open lane.
         for value in ["", "Off", "none", "observe", "enforce"] {
-            assert!(Config::parse(&format!("lane_auth: {value}\n")).is_err(), "{value}");
+            assert!(
+                Config::parse(&format!("lane_auth: {value}\n")).is_err(),
+                "{value}"
+            );
         }
     }
 

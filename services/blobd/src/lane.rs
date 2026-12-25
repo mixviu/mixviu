@@ -2340,7 +2340,9 @@ mod lane_auth_tests {
         full.quota_total_bytes = 3;
         let rig = rig(full, LaneAuth::LocalWrites, ELSEWHERE).await;
         let (open, _) = rig.store.upload_create(&session("maild:1", 3)).unwrap();
-        let _uploads = Arc::clone(&rig.lane.uploads).try_acquire_many_owned(1).unwrap();
+        let _uploads = Arc::clone(&rig.lane.uploads)
+            .try_acquire_many_owned(1)
+            .unwrap();
         let _controls = Arc::clone(&rig.lane.controls)
             .try_acquire_many_owned(16)
             .unwrap();
