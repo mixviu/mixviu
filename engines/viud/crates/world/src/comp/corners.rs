@@ -618,10 +618,7 @@ pub fn sample_agent(lp: &mut Loop) -> bool {
                 pointer.size.0 / pointer.scale,
                 pointer.size.1 / pointer.scale,
             ),
-            (
-                local.x / pointer.scale,
-                local.y / pointer.scale,
-            ),
+            (local.x / pointer.scale, local.y / pointer.scale),
             (0.0, 0.0),
             locked,
         )

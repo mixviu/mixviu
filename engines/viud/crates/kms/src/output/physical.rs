@@ -43,10 +43,5 @@ pub fn apply_initial_state(
     scale: Scale,
 ) {
     output.set_preferred(mode);
-    output.change_current_state(
-        Some(mode),
-        orientation,
-        Some(scale),
-        Some(position.into()),
-    );
+    output.change_current_state(Some(mode), orientation, Some(scale), Some(position.into()));
 }

@@ -9,8 +9,7 @@ use smithay::utils::Point;
 
 use crate::state::Loop;
 
-pub const HINT: &str =
-    "Use 100, 125, 150, 175, 200, 225, 250, 275 or 300 percent. Reset the key to use the startup scale.";
+pub const HINT: &str = "Use 100, 125, 150, 175, 200, 225, 250, 275 or 300 percent. Reset the key to use the startup scale.";
 
 pub struct OutputScales {
     pub startup: Scale,
@@ -67,15 +66,15 @@ pub struct ScaleConnector(pub String);
 
 /// Apply one admitted settings snapshot on the compositor thread. Returns the
 /// outputs that resized and newly refused settings on mapped connectors.
-pub fn apply(
-    lp: &mut Loop,
-    requested: BTreeMap<String, u32>,
-) -> (bool, Vec<(String, u32)>) {
+pub fn apply(lp: &mut Loop, requested: BTreeMap<String, u32>) -> (bool, Vec<(String, u32)>) {
     let space = &lp.inner.space_state().state;
     let agent_output = lp.inner.comp.injection.agent_pointer.and_then(|point| {
         space.outputs().find_map(|output| {
             let geometry = space.output_geometry(output)?;
-            geometry.to_f64().contains(Point::from(point)).then(|| output.clone())
+            geometry
+                .to_f64()
+                .contains(Point::from(point))
+                .then(|| output.clone())
         })
     });
     let previous = std::mem::replace(&mut lp.inner.output_scales.requested, requested);
@@ -112,10 +111,8 @@ pub fn apply(
         let raw = lp.inner.pointer().motion;
         if let Some(mode) = lp.inner.current_output().current_mode() {
             let size = (f64::from(mode.size.w), f64::from(mode.size.h));
-            let point = super::corners::clamp_to_last_output_pixel(
-                Point::from((raw.x, raw.y)),
-                size,
-            );
+            let point =
+                super::corners::clamp_to_last_output_pixel(Point::from((raw.x, raw.y)), size);
             super::corners::sample(lp, point, size, (0.0, 0.0));
             super::corners::sample_agent(lp);
         }

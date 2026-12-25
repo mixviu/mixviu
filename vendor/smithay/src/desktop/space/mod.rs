@@ -396,10 +396,7 @@ impl<E: SpaceElement + PartialEq> Space<E> {
             return None;
         }
 
-        Some(Rectangle::new(
-            output_location(self.id, o),
-            o.logical_size()?,
-        ))
+        Some(Rectangle::new(output_location(self.id, o), o.logical_size()?))
     }
 
     /// Returns all [`Output`]s a [`SpaceElement`] overlaps with.

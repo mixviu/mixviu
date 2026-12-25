@@ -81,19 +81,28 @@ fn live_output_scale_keeps_panels_and_pointer_on_the_last_logical_pixel() {
         assert_eq!((geometry.size.w, geometry.size.h), (width, height));
         let map = layer_map_for_output(&output);
         let panel = |name| {
-            let layer = map.layers().find(|layer| layer.namespace() == name).unwrap();
+            let layer = map
+                .layers()
+                .find(|layer| layer.namespace() == name)
+                .unwrap();
             map.layer_geometry(layer).unwrap()
         };
         let bottom = panel("bottom");
         let right = panel("right");
-        assert_eq!((bottom.size.w, bottom.loc.y + bottom.size.h), (width, height));
+        assert_eq!(
+            (bottom.size.w, bottom.loc.y + bottom.size.h),
+            (width, height)
+        );
         assert_eq!(right.loc.x + right.size.w, width);
         assert_eq!(right.loc.y + right.size.h, bottom.loc.y);
 
         let point = clamp_to_last_output_pixel((4000.0, 3000.0).into(), (3840.0, 2160.0));
         let scale = output.current_scale().fractional_scale();
         assert_eq!(
-            ((point.x / scale).floor() as i32, (point.y / scale).floor() as i32),
+            (
+                (point.x / scale).floor() as i32,
+                (point.y / scale).floor() as i32
+            ),
             (width - 1, height - 1),
             "pointer at {percent}%"
         );
