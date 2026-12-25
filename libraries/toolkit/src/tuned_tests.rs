@@ -224,6 +224,47 @@ fn a_translucent_card_is_measured_over_the_tuned_window() {
 }
 
 #[test]
+fn a_translucent_menu_highlight_is_measured_over_the_sidebar_and_menu_card() {
+    let base = Theme::for_context(DesignContext {
+        scheme: Scheme::Mono,
+        mode: Mode::Dark,
+        ..Default::default()
+    });
+    let plain = Chrome::for_theme(&base).palette;
+    let [_, (_, sidebar), _] = containers(&base);
+    let fill = Color32::from_rgba_unmultiplied(180, 180, 180, 90);
+
+    // The Prefs sidebar and a toolkit command menu use the same selected
+    // row colours. Make each of their backdrops the limiting case in turn.
+    for card in [plain.card, Color32::from_gray(105)] {
+        let theme = tuned(&base, &[("menu_highlight", fill), ("card", card)], &[]);
+        let roles = crate::style::roles(&theme);
+        let alphas = design::tuned::Alphas::of(&theme.raw_style());
+        let authored = plain.with_roles(&theme.overlay().chrome);
+        let row = design::tuned::measure(
+            &roles,
+            theme.context(),
+            &theme.overlay().chrome,
+            alphas,
+            alphas,
+        )
+        .into_iter()
+        .find(|row| row.foreground == "highlight.ink" && row.background == "chrome.menu_highlight")
+        .unwrap();
+        let contrast = |p: crate::chrome::Palette| {
+            [p.chrome, sidebar, drawn(p.card, p.chrome)]
+                .map(|bg| contrast_of(p.menu_highlight_text, drawn(p.menu_highlight, bg)))
+        };
+        let [window, on_sidebar, on_card] = contrast(authored);
+        assert_ne!(window, on_sidebar.min(on_card), "the backdrop affects the floor");
+        assert_eq!(row.ratio, window.min(on_sidebar).min(on_card), "{card:?}");
+        for ratio in contrast(Chrome::for_theme(&theme).palette) {
+            assert!(ratio >= row.floor, "{ratio} < {}", row.floor);
+        }
+    }
+}
+
+#[test]
 fn the_repair_runs_once_per_theme_change() {
     let base = Theme::embedded();
     let surface = Chrome::for_theme(&base).palette.chrome;

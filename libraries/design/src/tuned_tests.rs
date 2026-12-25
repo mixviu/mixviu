@@ -230,6 +230,40 @@ fn a_colour_tune_gives_way_before_an_untuned_weak_alpha_moves() {
 }
 
 #[test]
+fn a_background_that_breaks_weak_text_gives_way_before_viable_ink() {
+    let (mut roles, context, mut alphas) = follower(DesignContext {
+        scheme: Scheme::Mono,
+        mode: Mode::Dark,
+        ..Default::default()
+    });
+    // Leave room for the card to pass its colour floors independently of
+    // weak text. Use the same design fade with and without the card tune.
+    roles.values.get_mut("border.strong").unwrap().colour = LinearRgba::WHITE;
+    alphas.weak = 0.4;
+    let ink = StyleColour([239, 239, 239, 255]);
+    let page = Page::new(&roles, &context);
+    let text_only = tune(&[("text", ink)]);
+    assert!(measure(&roles, &context, &text_only, alphas, alphas)
+        .iter().all(|row| row.ratio >= row.floor));
+    let tunes = (47..90)
+        .find_map(|byte| {
+            let tunes = tune(&[("text", ink), ("card", StyleColour([byte, byte, byte, 255]))]);
+            let live = active(&tunes);
+            (page.colour_rows(&live).iter().all(|row| row.ratio >= row.floor)
+                && page.alpha_rows(&live, alphas, alphas).iter().any(|row| {
+                    row.foreground == WEAK && row.background == CARD && row.ratio < row.floor
+                }))
+            .then_some(tunes)
+        })
+        .expect("a card that passes its colour floors but fails weak text");
+    let served = repair(&roles, &context, &tunes, alphas, alphas);
+    assert_eq!(served.chrome["text"], ink);
+    assert_eq!(served.chrome["card"], compiled(&roles, "card"));
+    assert!(measure(&roles, &context, &served.chrome, alphas, served.alphas)
+        .iter().all(|row| row.ratio >= row.floor));
+}
+
+#[test]
 fn a_moved_translucent_ink_keeps_its_alpha_when_lightness_can_fix_it() {
     let (roles, context, alphas) = follower(DesignContext {
         scheme: Scheme::Mono,
