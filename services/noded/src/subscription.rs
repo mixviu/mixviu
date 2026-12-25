@@ -294,6 +294,7 @@ struct CachedSnapshot {
 }
 
 #[cfg(test)]
+#[path = "subscription/drop_marker_tests.rs"]
 mod drop_marker_tests;
 
 #[cfg(test)]
