@@ -1056,6 +1056,24 @@ impl CompState {
         );
     }
 
+    pub fn queue_decorations_changed(
+        &self,
+        id: SurfaceId,
+        generation: u64,
+        title_bar: &'static str,
+        by: &'static str,
+    ) {
+        self.placement_events.borrow_mut().push(
+            comp_model::observation::ObservationRecord::DecorationsChanged {
+                id: id.0,
+                generation,
+                title_bar,
+                by,
+                event_seq: 0,
+            },
+        );
+    }
+
     pub fn float_snapshot(
         &self,
         id: SurfaceId,

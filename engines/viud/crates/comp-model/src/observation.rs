@@ -29,6 +29,7 @@ pub const SURFACE_UNMAPPED_TOPIC_SUFFIX: &str = "surface.unmapped";
 pub const FOCUS_TOPIC_SUFFIX: &str = "focus.changed";
 pub const PLACEMENT_TOPIC_SUFFIX: &str = "window.placement.changed";
 pub const PLACEMENT_REQUESTED_TOPIC_SUFFIX: &str = "window.menu.changed";
+pub const DECORATIONS_TOPIC_SUFFIX: &str = "window.decorations.changed";
 pub const WINDOW_MENU_LAYER: &str = "viu-window-menu";
 pub const OUTPUT_TOPIC_SUFFIX: &str = "output.changed";
 pub const CORNER_ENTERED_TOPIC_SUFFIX: &str = "corner.entered";
@@ -71,12 +72,13 @@ pub const TOPIC_SUFFIXES: [&str; 14] = [
     PLACEMENT_TOPIC_SUFFIX,
 ];
 /// Lab extensions; the frozen base catalogue remains byte-for-byte compatible.
-pub const EXTENSION_TOPIC_SUFFIXES: [&str; 5] = [
+pub const EXTENSION_TOPIC_SUFFIXES: [&str; 6] = [
     "corner.input",
     "chrome.action.hover",
     "record.state",
     "agent.stopped",
     PLACEMENT_REQUESTED_TOPIC_SUFFIX,
+    DECORATIONS_TOPIC_SUFFIX,
 ];
 
 pub fn topic_name(service: &str, suffix: &str) -> String {
@@ -428,6 +430,13 @@ pub enum ObservationRecord {
         payload: Value,
         event_seq: u64,
     },
+    DecorationsChanged {
+        id: u64,
+        generation: u64,
+        title_bar: &'static str,
+        by: &'static str,
+        event_seq: u64,
+    },
     AgentStopped {
         event_seq: u64,
     },
@@ -552,6 +561,7 @@ impl ObservationRecord {
     pub fn event_seq(&self) -> u64 {
         match self {
             Self::PlacementRequested { event_seq, .. } => *event_seq,
+            Self::DecorationsChanged { event_seq, .. } => *event_seq,
             Self::AgentStopped { event_seq } => *event_seq,
             Self::RecordState { event_seq, .. }
             | Self::ChromeHover { event_seq, .. }
@@ -578,6 +588,7 @@ impl ObservationRecord {
     pub fn with_event_seq(mut self, seq: u64) -> Self {
         match &mut self {
             Self::PlacementRequested { event_seq, .. } => *event_seq = seq,
+            Self::DecorationsChanged { event_seq, .. } => *event_seq = seq,
             Self::AgentStopped { event_seq } => *event_seq = seq,
             Self::RecordState { event_seq, .. }
             | Self::ChromeHover { event_seq, .. }
@@ -607,6 +618,7 @@ impl ObservationRecord {
             Self::ChromeHover { .. } => "chrome.action.hover",
             Self::CornerInput { .. } => "corner.input",
             Self::PlacementRequested { .. } => PLACEMENT_REQUESTED_TOPIC_SUFFIX,
+            Self::DecorationsChanged { .. } => DECORATIONS_TOPIC_SUFFIX,
             Self::PlacementChanged { .. } => PLACEMENT_TOPIC_SUFFIX,
             Self::SessionChanged { .. } => SESSION_TOPIC_SUFFIX,
             Self::PanelCommand { .. } => PANEL_COMMAND_TOPIC_SUFFIX,
@@ -633,6 +645,8 @@ impl ObservationRecord {
         message.set("event_seq", &self.event_seq().to_string());
         message.body = match self {
             Self::PlacementRequested { payload, event_seq } => { let mut body = payload.clone(); body["event_seq"] = json!(event_seq); body.to_string() },
+            Self::DecorationsChanged { id, generation, title_bar, by, event_seq } =>
+                json!({"id":id,"generation":generation,"title_bar":title_bar,"by":by,"event_seq":event_seq}).to_string(),
             Self::AgentStopped { event_seq } => json!({"seat":"agent", "event_seq":event_seq}).to_string(),
             Self::RecordState { state, event_seq } => { let mut body = state.clone(); body["event_seq"] = json!(event_seq); body.to_string() },
             Self::ChromeHover { hover, event_seq } => json!({"version":1,"hover":hover,"event_seq":event_seq}).to_string(),

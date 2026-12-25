@@ -13,6 +13,7 @@ pub mod native_press;
 pub mod pinch;
 pub mod tablet;
 pub mod touch;
+mod window_actions;
 
 /// Reconcile the stationary human pointer through its existing routing owner.
 /// No accumulator, velocity, corner sample or relative delta is manufactured.

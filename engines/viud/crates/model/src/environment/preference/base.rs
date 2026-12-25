@@ -863,6 +863,13 @@ pub fn save_fields_at(
     p: &std::path::Path,
     fields: serde_json::Map<String, serde_json::Value>,
 ) -> Result<(), String> {
+    update_fields_at(p, |document| document.extend(fields))
+}
+
+fn update_fields_at(
+    p: &std::path::Path,
+    update: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
+) -> Result<(), String> {
     if let Some(dir) = p.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     }
@@ -885,7 +892,7 @@ pub fn save_fields_at(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
         Err(e) => return Err(format!("read {}: {e}", p.display())),
     };
-    document.extend(fields);
+    update(&mut document);
     let json = serde_json::to_string_pretty(&serde_json::Value::Object(document))
         .map_err(|e| format!("serialize preferences: {e}"))?;
     let nanos = std::time::SystemTime::now()
@@ -1187,4 +1194,32 @@ pub fn read_field(name: &str) -> Option<serde_json::Value> {
     let value: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(path()).ok()?).ok()?;
     value.get(name).cloned()
+}
+
+const TITLE_BAR_HIDDEN_APPS: &str = "title_bar_hidden_apps";
+
+pub fn title_bar_hidden_apps() -> std::collections::BTreeSet<String> {
+    read_field(TITLE_BAR_HIDDEN_APPS)
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default()
+}
+
+pub fn remember_title_bar(
+    app: &str,
+    hide: bool,
+) -> Result<std::collections::BTreeSet<String>, String> {
+    let mut apps = std::collections::BTreeSet::<String>::new();
+    update_fields_at(&path(), |document| {
+        apps = document
+            .remove(TITLE_BAR_HIDDEN_APPS)
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default();
+        if hide {
+            apps.insert(app.to_owned());
+        } else {
+            apps.remove(app);
+        }
+        document.insert(TITLE_BAR_HIDDEN_APPS.into(), serde_json::json!(&apps));
+    })?;
+    Ok(apps)
 }

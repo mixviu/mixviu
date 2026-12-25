@@ -142,6 +142,8 @@ fn fixture() -> CompSnapshot {
         minimized: false,
         workspace: None,
         decoration: None,
+        title_bar: None,
+        title_bar_reason: None,
         menu_button: false,
         action_count: 0,
         layer: Some(LayerSnapshot {
@@ -181,6 +183,8 @@ fn fixture() -> CompSnapshot {
         minimized: false,
         workspace: Some(1),
         decoration: Some("server"),
+        title_bar: Some("shown"),
+        title_bar_reason: None,
         menu_button: false,
         action_count: 0,
         layer: None,
@@ -243,6 +247,8 @@ fn fixture() -> CompSnapshot {
     windows.insert(
         "s2".into(),
         WindowSnapshot {
+            title_bar: "shown",
+            title_bar_reason: None,
             wayland_surface_id: 0,
             content_clipped: false,
             fullscreen_pending: false,

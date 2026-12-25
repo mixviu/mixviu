@@ -27,6 +27,8 @@ struct Choice {
     command: Option<String>,
     index: Option<u32>,
     checked: Option<bool>,
+    show: Option<bool>,
+    remember: Option<bool>,
     #[serde(default)]
     workspaces: bool,
 }
@@ -37,7 +39,7 @@ pub(super) struct Popup {
     requested_ms: f64,
     target: Value,
     menu: Menu,
-    actions: Vec<(String, Option<u32>)>,
+    actions: Vec<(String, Value)>,
     citizen: Option<String>,
 }
 
@@ -54,7 +56,17 @@ impl Popup {
         let mut row = |choice: Choice| {
             let id = actions.len().to_string();
             let enabled = choice.command.is_some();
-            actions.push((choice.command.unwrap_or_default(), choice.index));
+            let mut args = json!({});
+            if let Some(index) = choice.index {
+                args["index"] = json!(index);
+            }
+            if let Some(show) = choice.show {
+                args["show"] = json!(show);
+            }
+            if let Some(remember) = choice.remember {
+                args["remember"] = json!(remember);
+            }
+            actions.push((choice.command.unwrap_or_default(), args));
             Entry::Row(Row {
                 id: Some(id.into()),
                 label: choice.label,
@@ -119,11 +131,12 @@ impl Popup {
     }
 
     fn action(&self, pick: &str) -> Option<(String, Value)> {
-        let (command, index) = self.actions.get(pick.parse::<usize>().ok()?)?;
-        let mut target = self.target.clone();
-        if let Some(index) = index {
-            target["index"] = json!(index);
+        let (command, args) = self.actions.get(pick.parse::<usize>().ok()?)?;
+        if command.is_empty() {
+            return None;
         }
+        let mut target = self.target.clone();
+        target.as_object_mut()?.extend(args.as_object()?.clone());
         Some((command.clone(), target))
     }
 }

@@ -135,6 +135,12 @@ pub enum WindowOp {
         generation: u64,
         location: Option<(i32, i32)>,
     },
+    Decorations {
+        id: u64,
+        generation: u64,
+        show: bool,
+        remember: bool,
+    },
     Action {
         id: u64,
         generation: u64,
@@ -1256,6 +1262,18 @@ pub fn parse_window_command(
                 id,
                 generation,
                 location: None,
+            }))
+        }
+        "comp.window.decorations" => {
+            let object = args_object(args, &empty, &["id", "generation", "show", "remember"])?;
+            let (id, generation) = required_target(object)?;
+            let show = object.get("show").and_then(Value::as_bool)
+                .ok_or_else(|| invalid_argument("show", "bool", "required"))?;
+            Ok(WindowCommand::Op(WindowOp::Decorations {
+                id,
+                generation,
+                show,
+                remember: bool_arg(object, "remember", false)?,
             }))
         }
         "comp.window.action" => {

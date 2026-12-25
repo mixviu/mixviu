@@ -26,6 +26,7 @@ pub struct InteractiveGrab {
     start_data: GrabStartData<Dispatch>,
     handle: SurfaceHandle,
     ended: bool,
+    shortcut: bool,
 }
 
 impl InteractiveGrab {
@@ -125,6 +126,7 @@ pub fn start(
         start_data,
         handle,
         ended: false,
+        shortcut: false,
     };
     let serial = serial.unwrap_or_else(|| SERIAL_COUNTER.next_serial());
     pointer.set_grab(dispatch, grab, serial, Focus::Clear);
@@ -143,6 +145,25 @@ pub fn start_chrome(
     window: &smithay::desktop::Window,
     edges: u32,
 ) -> bool {
+    start_compositor(dispatch, window, edges, None)
+}
+
+/// Begin before the shortcut's press enters Smithay's client button path.
+pub fn start_shortcut(
+    dispatch: &mut Dispatch,
+    window: &smithay::desktop::Window,
+    edges: u32,
+    button: u32,
+) -> bool {
+    start_compositor(dispatch, window, edges, Some(button))
+}
+
+fn start_compositor(
+    dispatch: &mut Dispatch,
+    window: &smithay::desktop::Window,
+    edges: u32,
+    shortcut: Option<u32>,
+) -> bool {
     if protocols::window::ident::states(window).fullscreen
         || window.toplevel().is_some_and(|toplevel| {
             toplevel.with_committed_state(|state| {
@@ -159,7 +180,12 @@ pub fn start_chrome(
     let Some(pointer) = dispatch.seat.seat.get_pointer() else {
         return false;
     };
-    let Some(start_data) = pointer.grab_start_data() else {
+    let start_data = if let Some(button) = shortcut {
+        Some(GrabStartData { focus: None, button, location: pointer.current_location() })
+    } else {
+        pointer.grab_start_data()
+    };
+    let Some(start_data) = start_data else {
         return false;
     };
     dispatch.push_surface_event(SurfaceEvent::Interactive {
@@ -173,9 +199,22 @@ pub fn start_chrome(
         start_data,
         handle,
         ended: false,
+        shortcut: shortcut.is_some(),
     };
     pointer.set_grab(dispatch, grab, SERIAL_COUNTER.next_serial(), Focus::Clear);
     true
+}
+
+pub fn release_shortcut(dispatch: &mut Dispatch, button: u32, serial: Serial, time: u32) {
+    let Some(pointer) = dispatch.seat.seat.get_pointer() else {
+        return;
+    };
+    if pointer.with_grab(|_, grab| {
+        grab.downcast_ref::<InteractiveGrab>()
+            .is_some_and(|grab| grab.shortcut && grab.start_data.button == button)
+    }) == Some(true) {
+        pointer.unset_grab(dispatch, serial, time);
+    }
 }
 
 impl PointerGrab<Dispatch> for InteractiveGrab {
@@ -213,7 +252,7 @@ impl PointerGrab<Dispatch> for InteractiveGrab {
         event: &ButtonEvent,
     ) {
         handle.button(data, event);
-        if handle.current_pressed().is_empty() {
+        if !self.shortcut && handle.current_pressed().is_empty() {
             self.end(data);
             handle.unset_grab(self, data, event.serial, event.time, true);
         }
