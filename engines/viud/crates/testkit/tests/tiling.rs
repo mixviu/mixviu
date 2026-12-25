@@ -721,6 +721,125 @@ fn split_checks_the_minimum_of_a_mapped_tile_outside_the_current_space() {
 }
 
 #[test]
+fn default_split_can_be_restored_with_a_wide_tile() {
+    let (mut h, id, generation, window, surface, top) = fixture();
+    assert_eq!(
+        command(
+            &mut h,
+            &window,
+            "comp.tiles.split",
+            json!({"spec":{"fraction":0.7}}),
+        )["spec"]["fraction"],
+        0.7
+    );
+    top.set_min_size(1000, 0);
+    h.client.commit(&surface);
+    h.roundtrip();
+    tile_left(&mut h, id, generation, &window);
+
+    let reply = command(
+        &mut h,
+        &window,
+        "comp.tiles.split",
+        json!({"spec":{"fraction":0.5}}),
+    );
+    assert_eq!(reply["spec"], comp_model::tiling::SplitSpec::default().body());
+    assert_eq!(reply["slots"]["left"][0]["id"], id.0);
+}
+
+#[test]
+fn fill_split_checks_the_usable_width_of_a_lone_tile() {
+    let (mut h, id, generation, window, surface, top) = fixture();
+    top.set_min_size(1000, 0);
+    h.client.commit(&surface);
+    h.roundtrip();
+    tile_left(&mut h, id, generation, &window);
+
+    let reply = command(
+        &mut h,
+        &window,
+        "comp.tiles.split",
+        json!({"spec":{"fraction":0.5,"fill":true}}),
+    );
+    assert_eq!(reply["spec"]["fill"], true);
+    refresh_tiles(&mut h, &[(id, window)]);
+    let events = tile_events(&mut h);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["windows"][0]["rect"]["width"], 1920);
+}
+
+#[test]
+fn tile_event_and_window_list_report_the_content_rect_with_a_title_bar() {
+    use comp_model::snapshot::{PortSnapshot, ReadScopes, dispatch_read};
+    use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode;
+    use smithay::utils::Rectangle;
+
+    let (mut h, id, generation, window, surface, _) = fixture();
+    decor::window::install(decor::ChromeTheme::from_source(
+        decor::ChromeStyle::Win11,
+        None,
+    ));
+    let top = window.toplevel().unwrap();
+    top.with_pending_state(|state| state.decoration_mode = Some(Mode::ServerSide));
+    top.send_configure();
+    h.roundtrip();
+    h.client.commit(&surface);
+    h.roundtrip();
+    decor::title_bar::set_person(&window, true);
+    assert!(!decor::title_bar::hidden(&window));
+    h.wire.inner.comp.set_tile_gap(0);
+    tile_left(&mut h, id, generation, &window);
+    refresh_tiles(&mut h, &[(id, window.clone())]);
+    let events = tile_events(&mut h);
+    assert_eq!(events.len(), 1);
+    let event_rect = &events[0]["windows"][0]["rect"];
+    let outer = Rectangle::new((0, 0).into(), (960, 1080).into());
+    let content = decor::window::content_area(&window, outer);
+    assert!(content.loc.y > outer.loc.y);
+    assert!(content.size.h < outer.size.h);
+    assert_eq!(
+        *event_rect,
+        json!({"x":content.loc.x,"y":content.loc.y,
+            "width":content.size.w,"height":content.size.h})
+    );
+
+    let mut lp = h.policy_loop();
+    std::mem::swap(&mut h.wire.inner.comp, &mut lp.inner.comp);
+    let identity = policy_host::Identity {
+        service: "comp-testkit".into(),
+        version: "test".into(),
+        backend: "nested",
+        engine: "testkit",
+        instance: "test".into(),
+        binding_profile: "nested",
+        port: PortSnapshot {
+            level: "ready",
+            event_seq: 0,
+            lost_count: 0,
+            queue_depth: 0,
+            reply_timeouts: 0,
+            publish_timeouts: 0,
+            slug_collisions: 0,
+            broker: "testkit",
+        },
+    };
+    let snapshot = policy_host::project(&lp, identity, &ReadScopes::All);
+    let (rc, body) = dispatch_read(&snapshot, "comp.windows.list", &json!({}));
+    assert_eq!(rc, 0);
+    let list: Value = serde_json::from_str(&body).unwrap();
+    let row = &list["windows"][0];
+    assert_eq!(row["id"], id.0);
+    for (field, window_field) in [
+        ("y", "window_y"),
+        ("height", "window_height"),
+        ("x", "window_x"),
+        ("width", "window_width"),
+    ] {
+        assert_eq!(row[window_field].as_f64(), event_rect[field].as_f64());
+    }
+}
+
+#[test]
 fn tile_configures_stay_positive_with_tiny_areas_and_large_gaps() {
     use testkit::client::protocol_id;
     use world::comp::usable::Reserved;
