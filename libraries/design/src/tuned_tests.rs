@@ -46,12 +46,7 @@ fn contexts() -> impl Iterator<Item = DesignContext> {
 }
 
 fn compiled(roles: &Roles, slot: &str) -> StyleColour {
-    StyleColour(
-        roles
-            .colour(role_of(slot).unwrap())
-            .unwrap()
-            .to_srgba8(),
-    )
+    StyleColour(roles.colour(role_of(slot).unwrap()).unwrap().to_srgba8())
 }
 
 fn tune(entries: &[(&str, StyleColour)]) -> BTreeMap<String, StyleColour> {

@@ -260,7 +260,10 @@ impl<'a> Page<'a> {
             containers: [
                 ("container.window", container(derived.background.base)),
                 ("container.sidebar", container(derived.primary.base)),
-                ("container.card", container(derived.background.component.base)),
+                (
+                    "container.card",
+                    container(derived.background.component.base),
+                ),
             ],
         }
     }

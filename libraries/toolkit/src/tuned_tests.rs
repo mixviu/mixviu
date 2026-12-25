@@ -103,7 +103,10 @@ fn an_ink_tune_equal_to_the_surface_draws_at_its_floor_in_every_context() {
         }
         let (_, sidebar) = containers(&theme)[1];
         worst.push((
-            format!("{:?}/{:?}/{:?}", context.scheme, context.mode, context.contrast),
+            format!(
+                "{:?}/{:?}/{:?}",
+                context.scheme, context.mode, context.contrast
+            ),
             contrast_of(text, sidebar),
         ));
         // Every widget state takes the same repaired ink.
@@ -264,12 +267,18 @@ fn every_alpha_tunable_at_its_minimum_is_measured() {
         // (context, floor, authored, served) with the least headroom.
         let mut worst: Option<(String, design::tuned::Held)> = None;
         for context in contexts() {
-            let label = format!("{:?}/{:?}/{:?}", context.scheme, context.mode, context.contrast);
+            let label = format!(
+                "{:?}/{:?}/{:?}",
+                context.scheme, context.mode, context.contrast
+            );
             let base = Theme::for_context(context);
             let theme = tuned(&base, &[], &[(name, minimum.clone())]);
             let Some(repaired) = theme.tuned() else {
                 assert!(UNHELD.contains(&name), "{name} {label}");
-                assert_eq!(Chrome::for_theme(&theme).palette, Chrome::for_theme(&base).palette);
+                assert_eq!(
+                    Chrome::for_theme(&theme).palette,
+                    Chrome::for_theme(&base).palette
+                );
                 assert_eq!(Chrome::for_theme(&theme).style, theme.style());
                 continue;
             };
@@ -297,7 +306,11 @@ fn every_alpha_tunable_at_its_minimum_is_measured() {
         }
     }
     found.sort_unstable();
-    let mut listed: Vec<_> = HELD.iter().chain(&UNHELD).map(|n| (*n).to_owned()).collect();
+    let mut listed: Vec<_> = HELD
+        .iter()
+        .chain(&UNHELD)
+        .map(|n| (*n).to_owned())
+        .collect();
     listed.sort_unstable();
     assert_eq!(found, listed);
     // The two without a floor that can hide something a person reads.
@@ -307,8 +320,14 @@ fn every_alpha_tunable_at_its_minimum_is_measured() {
         let (ink, fill) = if name == "disabled_alpha" {
             (p.text.gamma_multiply(alpha), p.chrome)
         } else {
-            (p.caption_close_text, drawn(p.caption_close.gamma_multiply(alpha), p.chrome))
+            (
+                p.caption_close_text,
+                drawn(p.caption_close.gamma_multiply(alpha), p.chrome),
+            )
         };
-        println!("ALPHA {name} min, mono dark: {:.2}:1, no floor", contrast_of(ink, fill));
+        println!(
+            "ALPHA {name} min, mono dark: {:.2}:1, no floor",
+            contrast_of(ink, fill)
+        );
     }
 }

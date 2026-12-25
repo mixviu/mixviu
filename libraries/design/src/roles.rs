@@ -458,9 +458,7 @@ impl Repair<'_> {
             let score = |colour| {
                 requirements
                     .iter()
-                    .map(|p| {
-                        measure(p, colour, values[p.background].colour) / p.floor_at(contrast)
-                    })
+                    .map(|p| measure(p, colour, values[p.background].colour) / p.floor_at(contrast))
                     .fold(f64::INFINITY, f64::min)
             };
             let repaired = repair_lightness(source, score);

@@ -8,7 +8,11 @@ pub use theme::theme::{Choice, Error, Overlay, THEME_FILE, theme_path};
 pub struct Theme(theme::Theme, pub(crate) crate::menu::NarrowForm, Repaired);
 impl From<theme::Theme> for Theme {
     fn from(theme: theme::Theme) -> Self {
-        Self(theme, crate::menu::NarrowForm::default(), Repaired::default())
+        Self(
+            theme,
+            crate::menu::NarrowForm::default(),
+            Repaired::default(),
+        )
     }
 }
 /// The floor repair of one built theme. Every method that changes the theme
