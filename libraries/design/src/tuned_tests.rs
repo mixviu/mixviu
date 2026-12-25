@@ -71,6 +71,64 @@ fn every_chrome_role_has_one_slot() {
 }
 
 #[test]
+fn compiled_card_children_are_opaque() {
+    let mix = Mode::ALL.into_iter().flat_map(|mode| {
+        Contrast::ALL.into_iter().map(move |contrast| DesignContext {
+            scheme: Scheme::Mix,
+            mode,
+            contrast,
+            ..Default::default()
+        })
+    });
+    for context in contexts().chain(mix) {
+        let (roles, context, _) = follower(context);
+        for (name, tune, _) in CHROME_SLOTS {
+            if chrome_card_child(tune) {
+                assert_eq!(compiled(&roles, name).0[3], 255, "{context:?}: {name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_opaque_field_failure_does_not_block_a_card_move() {
+    let (roles, context, _) = follower(DesignContext {
+        scheme: Scheme::Mono,
+        mode: Mode::Dark,
+        ..Default::default()
+    });
+    let page = Page::new(&roles, &context);
+    let card = from_bytes([85, 90, 95, 255]);
+    let field = from_bytes([119, 119, 119, 255]);
+    let mut values = page.values(&BTreeMap::from([(CARD, card), (FIELD, field)]));
+    // One fill can meet 7:1 against light ink. The field's two 7:1
+    // requirements against opposite inks cannot both pass.
+    let pairs = [
+        ContrastPair::contrast("ink", CARD, 7.0, 7.0),
+        ContrastPair::contrast("ink", FIELD, 7.0, 7.0),
+        ContrastPair::contrast("on.accent", FIELD, 7.0, 7.0),
+    ];
+    let card_ratio = |values: &BTreeMap<&str, Role>| {
+        page.drawn(&pairs[0], &|name| values[name].colour)
+    };
+    assert!(card_ratio(&values) < 7.0);
+    assert!(
+        Repair {
+            pairs: &pairs,
+            measure: &|pair, colour| page.drawn(pair, colour),
+            backdrop: &|pair, name| page.backdrop(pair, name),
+            movable: &|name| matches!(name, CARD | FIELD),
+            passing_only: true,
+        }
+        .run(&mut values, context.contrast)
+        .is_err(),
+        "the field has no passing colour"
+    );
+    assert_eq!(values[FIELD].colour, field);
+    assert!(card_ratio(&values) >= 7.0, "the card can still be repaired");
+}
+
+#[test]
 fn every_compiled_colour_tuned_to_itself_comes_back_byte_for_byte() {
     for context in contexts() {
         let (roles, context, alphas) = follower(context);
