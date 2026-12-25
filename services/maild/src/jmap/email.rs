@@ -3760,7 +3760,7 @@ mod tests {
 
         let mds_dir = tempfile::tempdir().unwrap();
         let mds = Arc::new(SqliteCasMds::open(mds_dir.path()).unwrap());
-        let mailstore = Arc::new(SqliteMailStore::new(Arc::clone(&mds)));
+        let mailstore = Arc::new(SqliteMailStore::new(Arc::clone(&mds), "mail.example.org"));
         let set = mailstore.ensure_account_set(7).unwrap();
         let inbox = mds
             .create_container(
@@ -4499,7 +4499,7 @@ mod tests {
         // ---- MDS + mailstore + provision account + 2 mailboxes.
         let mds_dir = tempfile::tempdir().unwrap();
         let mds = Arc::new(SqliteCasMds::open(mds_dir.path()).unwrap());
-        let mailstore = Arc::new(SqliteMailStore::new(Arc::clone(&mds)));
+        let mailstore = Arc::new(SqliteMailStore::new(Arc::clone(&mds), "mail.example.org"));
         let account_id: i32 = 1;
         let acct_set = mailstore.ensure_account_set(account_id).unwrap();
 
