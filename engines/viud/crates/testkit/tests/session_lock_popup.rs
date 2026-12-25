@@ -398,7 +398,8 @@ fn desk() -> Desk {
 }
 
 /// A renderer-free policy `Loop` over the harness's output, as
-/// `tests/idle_inhibit.rs` builds one.
+/// `tests/idle_inhibit.rs` builds one, with the surface slot the seat
+/// routing reads (as `tests/xdg_activation.rs`).
 fn policy_loop(h: &mut Harness) -> (Loop, EventLoop<'static, Loop>) {
     use dispatcher::wire::trait_::wire_trait::WireTrait;
     let event_loop: EventLoop<'static, Loop> = EventLoop::try_new().unwrap();
@@ -407,10 +408,15 @@ fn policy_loop(h: &mut Harness) -> (Loop, EventLoop<'static, Loop>) {
         world::kind::build::base::spatial(
             world::world::manager::MAIN_WORLD,
             "main",
-            vec![],
+            vec![Box::new(world::surface::system::base::SurfaceSystem)],
             &kernel,
         ),
-        world::kind::build::base::overlay(world::world::manager::KERNEL, "kernel", vec![], &kernel),
+        world::kind::build::base::overlay(
+            world::world::manager::KERNEL,
+            "kernel",
+            vec![Box::new(world::surface::system::base::SurfaceSystem)],
+            &kernel,
+        ),
         &kernel,
     );
     let dh = h.wire.state.output.display_handle.clone();
@@ -1019,7 +1025,11 @@ fn a_lock_given_up_before_any_pass_gives_the_keyboard_and_pointer_back() {
     forget(&mut d);
     click_in_place(&mut d, PRIMARY);
     let buttons = &d.h.client.state.buttons;
-    assert_eq!(buttons.len(), 2, "the click reaches the window: {buttons:?}");
+    assert_eq!(
+        buttons.len(),
+        2,
+        "the click reaches the window: {buttons:?}"
+    );
     pass(&mut d);
     assert_eq!(
         primary.get_keyboard().unwrap().current_focus(),
