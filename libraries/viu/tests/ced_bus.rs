@@ -1466,6 +1466,38 @@ fn narrow_status_keeps_the_highest_priority_fields_inside_the_bar() {
         )),
         ..Default::default()
     };
+    // The original unbounded row is the reference for a bar that fits.
+    let reference_ctx = egui::Context::default();
+    viu::appearance::install(&reference_ctx);
+    let mut plug = egui::Rect::NOTHING;
+    let mut reference = reference_ctx.run_ui(input(1000.0), |ui| {
+        ui.spacing_mut().item_spacing.x = ui.ctx().global_style().spacing.item_spacing.x;
+        toolkit::bars::status(ui, |ui| {
+            let colour = ui.visuals().weak_text_color();
+            plug = ui
+                .add(viu::icons::image_of(
+                    ui.ctx(),
+                    viu::icons::Icon::Plug,
+                    14.0,
+                    colour,
+                ))
+                .rect;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                for field in fields {
+                    ui.small(field);
+                }
+            });
+        });
+    });
+    reference.textures_delta.clear();
+    let original: Vec<_> = reference
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some((t.galley.text(), t.pos)),
+            _ => None,
+        })
+        .collect();
     let ctx = egui::Context::default();
     viu::appearance::install(&ctx);
     ctx.enable_accesskit();
@@ -1478,19 +1510,12 @@ fn narrow_status_keeps_the_highest_priority_fields_inside_the_bar() {
     let mut widgets = viu::widgets::Widgets::default();
     let mut previous_count = fields.len();
     for width in (80..=1000).rev() {
-        let output = ctx.run_ui(input(width as f32), |ui| {
+        let mut output = ctx.run_ui(input(width as f32), |ui| {
             widgets.begin_frame();
             widgets.widget(ui, &widget, &json!({}));
             widgets.finish_frame().unwrap();
         });
-        let plug = output
-            .shapes
-            .iter()
-            .find_map(|s| match &s.shape {
-                egui::Shape::Mesh(mesh) => Some(mesh.calc_bounds()),
-                _ => None,
-            })
-            .expect("plug icon painted");
+        output.textures_delta.clear();
         let mut right = Vec::new();
         for shape in &output.shapes {
             let egui::Shape::Text(text) = &shape.shape else {
@@ -1525,38 +1550,9 @@ fn narrow_status_keeps_the_highest_priority_fields_inside_the_bar() {
             assert!(pair[0].pos.x > pair[1].pos.x, "{width}px: {drawn:?}");
         }
         if width == 1000 {
-            // The original unbounded row is the reference for a bar that fits.
-            let reference_ctx = egui::Context::default();
-            viu::appearance::install(&reference_ctx);
-            let reference = reference_ctx.run_ui(input(1000.0), |ui| {
-                ui.spacing_mut().item_spacing.x = ui.ctx().global_style().spacing.item_spacing.x;
-                toolkit::bars::status(ui, |ui| {
-                    let colour = ui.visuals().weak_text_color();
-                    ui.add(viu::icons::image_of(
-                        ui.ctx(),
-                        viu::icons::Icon::Plug,
-                        14.0,
-                        colour,
-                    ));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        for field in fields {
-                            ui.small(field);
-                        }
-                    });
-                });
-            });
-            let original: Vec<_> = reference
-                .shapes
-                .iter()
-                .filter_map(|s| match &s.shape {
-                    egui::Shape::Text(t) => Some((t.galley.text(), t.pos)),
-                    _ => None,
-                })
-                .collect();
             let actual: Vec<_> = right.iter().map(|t| (t.galley.text(), t.pos)).collect();
             assert_eq!(drawn, fields);
             assert_eq!(actual, original);
-            reference.drop_without_applying_deltas();
         }
         if width == 80 {
             assert_eq!(drawn, ["Ln 1, Col 1"]);
@@ -1573,7 +1569,7 @@ fn narrow_status_keeps_the_highest_priority_fields_inside_the_bar() {
                     update
                         .nodes
                         .iter()
-                        .any(|(_, node)| node.label() == Some(field)),
+                        .any(|(_, node)| node.value() == Some(field)),
                     "accessibility tree is missing {field:?}"
                 );
             }
