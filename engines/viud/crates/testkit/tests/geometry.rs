@@ -957,6 +957,78 @@ fn tiled_maximised_and_unmaximised_restore_the_pre_tile_floating_geometry() {
 }
 
 #[test]
+fn right_tile_refits_to_the_usable_half_at_each_live_scale() {
+    use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
+    use world::comp::{Placement, TileSlot, output_scale::OutputScales};
+
+    let mut h = Harness::new();
+    let output = h.wire.inner.output.clone();
+    let connector = output.name();
+    output.change_current_state(
+        Some(Mode {
+            size: (3840, 2160).into(),
+            refresh: 60_000,
+        }),
+        None,
+        Some(Scale::Fractional(2.5)),
+        None,
+    );
+    let dock = h.client.create_surface();
+    let panel = h.client.layer(&dock, "bottom");
+    panel.set_anchor(Anchor::Bottom | Anchor::Left | Anchor::Right);
+    panel.set_size(0, 30);
+    panel.set_exclusive_zone(30);
+    dock.commit();
+    h.roundtrip();
+    h.client.attach(&dock, 1536, 30);
+    h.roundtrip();
+
+    let (surface, _, top) = h.mapped_toplevel(640, 480);
+    let (id, window) = window(&h, &surface);
+    refresh(&mut h, id, &window);
+    assert!(tile(&mut h, id, &window, TileSlot::Right).windows);
+    let placement = Placement::Tiled {
+        slot: TileSlot::Right,
+        output: connector.clone(),
+    };
+    let mut scales = OutputScales::default();
+    for (percent, width, height) in [
+        (250, 1536, 864),
+        (200, 1920, 1080),
+        (275, 1397, 786),
+        (100, 3840, 2160),
+        (125, 3072, 1728),
+        (150, 2560, 1440),
+        (175, 2195, 1235),
+        (225, 1707, 960),
+        (300, 1280, 720),
+    ] {
+        if percent != 250 {
+            scales.requested.insert(connector.clone(), percent);
+            assert_eq!(scales.apply(&output), Ok(true));
+            // As in viud's settings handler, refit before a client commits a
+            // replacement panel buffer at the new scale.
+            let reflow = refresh(&mut h, id, &window);
+            assert!(reflow.usable && reflow.windows, "at {percent}%");
+        }
+        h.roundtrip();
+        let right_x = (width + 1) / 2;
+        let size = (width - right_x, height - 30);
+        assert_eq!(h.comp().placement(id), placement, "at {percent}%");
+        assert_eq!(
+            h.wire.inner.space.state.element_location(&window),
+            Some((right_x, 0).into()),
+            "at {percent}%"
+        );
+        assert_eq!(slot::decided_size(&window), Some(size.into()));
+        configured(&h, &top, size, false);
+        h.client.attach(&surface, size.0, size.1);
+        h.roundtrip();
+        assert_eq!(window.geometry().size, size.into());
+    }
+}
+
+#[test]
 fn tiled_window_refits_after_a_usable_area_change_without_configure_churn() {
     use world::comp::TileSlot;
     let mut h = Harness::new();

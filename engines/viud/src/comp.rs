@@ -1270,6 +1270,12 @@ impl Engine<'_> {
 impl CompEngine for Engine<'_> {
     fn output_scales_changed(&mut self, scales: std::collections::BTreeMap<String, u32>) {
         let (changed, refused) = world::comp::output_scale::apply(self.lp, scales);
+        if changed {
+            // Scale application has re-arranged the layers. Refit maximised
+            // and tiled windows against the new work area before drawing.
+            refresh_placement_geometry(self.lp);
+            policy_host::input::retarget_scaled_pointers(self.lp);
+        }
         for (connector, percent) in refused {
             self.producer
                 .offer_next(move |event_seq| ObservationRecord::OutputScaleRefused {
@@ -1278,10 +1284,6 @@ impl CompEngine for Engine<'_> {
                     hint: world::comp::output_scale::HINT,
                     event_seq,
                 });
-        }
-        if changed {
-            refresh_placement_geometry(self.lp);
-            policy_host::input::retarget_scaled_pointers(self.lp);
         }
     }
 
