@@ -163,6 +163,16 @@ fn parse_rule(entry: &Value) -> Result<ExpectPlacement, (String, &'static str)> 
             return Err(bad(field, "null is not a valid value"));
         }
     }
+    // A floating window without geometry opens where it would without a rule.
+    if hint.contains_key("output")
+        && !hint.contains_key("geometry")
+        && entry["placement"] != "maximized"
+    {
+        return Err(bad(
+            "output",
+            "output needs placement maximized or a geometry",
+        ));
+    }
     match parse_window_command("comp.window.expect", &Value::Object(hint)) {
         Ok(WindowCommand::Op(WindowOp::Expect(spec))) => Ok(spec),
         Err(ControlReply::Validation(SetValidationError::InvalidValue { path, range, .. })) => {
@@ -267,6 +277,11 @@ mod tests {
             ),
             (json!({"app_id":"bad","output":5}), "output"),
             (json!({"app_id":"bad","output":null}), "output"),
+            (json!({"app_id":"bad","output":"example-1"}), "output"),
+            (
+                json!({"app_id":"bad","output":"example-1","placement":"floating","workspace":2}),
+                "output",
+            ),
             (json!({"app_id":"bad","keep_above":"yes"}), "keep_above"),
             (json!({"app_id":"bad","all_workspaces":1}), "all_workspaces"),
         ];
@@ -305,7 +320,7 @@ mod tests {
 
     #[test]
     fn an_unknown_output_is_kept_and_reported_once_per_rule_set() {
-        let rules = json!([{"app_id":"app","output":"example-gone"}]);
+        let rules = json!([{"app_id":"app","output":"example-gone","placement":"maximized"}]);
         let reply = load(rules.clone());
         assert_eq!(reply["rules"], rules);
         assert_eq!(

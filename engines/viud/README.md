@@ -37,15 +37,17 @@ the user switches workspaces. Local `apps.launch` calls can pass
 
 Rules shape a window's first configure, so it opens in place without a
 resize (X11 windows are placed as they first map). They never move dialogs
-(an xdg parent, or an X11 transient or ephemeral window) or a tab torn off
+(an xdg parent set before the first commit, or an X11 transient or ephemeral
+window) or a tab torn off
 in a drag. A client that sets its `app_id` only after its first commit is
 not matched.
 
 Settings changes apply to windows opened afterwards. Existing windows keep
 their placement, including when hidden and shown again. Invalid entries are
 logged and skipped individually. Only the first rule for an `app_id` applies;
-later ones are listed as skipped. An `output` that does not exist is logged
-once and the default output is used.
+later ones are listed as skipped. An `output` needs `maximized` placement or a
+`geometry`; a rule without either is skipped. An `output` that does not exist is
+logged once and the default output is used.
 
 Use `comp.rules.list` to inspect the live rules and validation errors. It
 refuses with `rules_not_loaded` until settingsd has delivered the setting.
