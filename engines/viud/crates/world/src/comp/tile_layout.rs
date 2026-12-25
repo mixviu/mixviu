@@ -60,6 +60,7 @@ fn workspace(comp: &CompState, id: SurfaceId) -> u32 {
 fn visible(comp: &CompState, space: &Space<Window>, id: SurfaceId, window: &Window) -> bool {
     space.element_location(window).is_some()
         && window.fullscreen().is_none()
+        && comp.visually_visible(id)
         && comp
             .registry
             .get(id)
@@ -85,12 +86,12 @@ pub(super) fn outer_rect(
 ) -> Rectangle<i32, Logical> {
     let workspace_index = workspace(comp, id);
     let spec = comp.tile_spec(output, workspace_index);
-    // A lone occupied slot can fill. Any other visible slot reserves its
-    // share, including when halves and quarters are used together.
+    // Only a lone tile fills. Tiles may stack in the same slot, where they
+    // keep their usual size. Floating windows and popups reserve no slot.
     if spec.fill
         && !comp.placements.iter().any(|(&other_id, (placement, other))| {
             other_id != id
-                && matches!(placement, Placement::Tiled { slot, output: name } if *slot != tile && name == output)
+                && matches!(placement, Placement::Tiled { output: name, .. } if name == output)
                 && workspace(comp, other_id) == workspace_index
                 && visible(comp, space, other_id, other)
         })
@@ -102,12 +103,13 @@ pub(super) fn outer_rect(
 
 pub(super) fn set_spec(
     comp: &mut CompState,
-    space: &Space<Window>,
     output: String,
     index: u32,
     area: Rectangle<i32, Logical>,
     spec: SplitSpec,
 ) -> Result<(), ControlReply> {
+    // A retry leaves the stored rule and its geometry unchanged. Reflow
+    // already fits that rule to the current area and client size hints.
     if comp.tile_spec(&output, index) == spec {
         return Ok(());
     }
@@ -125,8 +127,9 @@ pub(super) fn set_spec(
             continue;
         };
         if name != &output
-            || workspace(comp, id) != index
-            || space.element_location(window).is_none()
+            || !comp.registry.get(id).is_some_and(|record| {
+                record.mapped() && record.workspace() == Some(index)
+            })
         {
             continue;
         }
@@ -160,19 +163,23 @@ pub(super) fn observe(
     space: &Space<Window>,
     windows: &[(SurfaceId, Window)],
 ) {
+    let valid = |output: &String, index: u32| {
+        comp.usable.contains_key(output) && (1..=comp.workspaces.count).contains(&index)
+    };
+    // Output removal floats its tiles on a surviving display. Retire the
+    // split as well so the removal delta carries the default spec.
+    comp.tile_specs.retain(|(output, index), _| valid(output, *index));
     let mut groups: BTreeMap<(String, u32), Vec<(u64, Value)>> = comp
         .tile_specs
         .keys()
-        .filter(|(output, index)| {
-            comp.usable.contains_key(output) && *index <= comp.workspaces.count
-        })
         .map(|key| (key.clone(), Vec::new()))
         .collect();
     for (id, window) in windows {
         let Placement::Tiled { slot: tile, output } = comp.placement(*id) else {
             continue;
         };
-        if !visible(comp, space, *id, window) {
+        let index = workspace(comp, *id);
+        if !valid(&output, index) || comp.hidden_id(*id) || !visible(comp, space, *id, window) {
             continue;
         }
         let (Some(loc), Some(size)) = (space.element_location(window), slot::decided_size(window))
@@ -180,7 +187,7 @@ pub(super) fn observe(
             continue;
         };
         groups
-            .entry((output, workspace(comp, *id)))
+            .entry((output, index))
             .or_default()
             .push((
                 id.0,
@@ -292,6 +299,20 @@ mod tests {
                 assert_eq!(top.loc.y + top.size.h, bottom.loc.y);
                 assert_eq!(right.loc.x + right.size.w, area.loc.x + area.size.w);
                 assert_eq!(bottom.loc.y + bottom.size.h, area.loc.y + area.size.h);
+                for (quarter, column, row) in [
+                    (TileSlot::TopLeft, TileSlot::Left, TileSlot::Top),
+                    (TileSlot::TopRight, TileSlot::Right, TileSlot::Top),
+                    (TileSlot::BottomLeft, TileSlot::Left, TileSlot::Bottom),
+                    (TileSlot::BottomRight, TileSlot::Right, TileSlot::Bottom),
+                ] {
+                    for gap in [0, 9] {
+                        let column = column.rectangle_at(area, seam, gap);
+                        let row = row.rectangle_at(area, seam, gap);
+                        assert_eq!(quarter.rectangle_at(area, seam, gap), Rectangle::new(
+                            (column.loc.x, row.loc.y).into(), (column.size.w, row.size.h).into()
+                        ), "scale {scale}, {form}, {quarter:?}, gap {gap}");
+                    }
+                }
                 assert_eq!(
                     match slot {
                         TileSlot::Left => left.size.w,
