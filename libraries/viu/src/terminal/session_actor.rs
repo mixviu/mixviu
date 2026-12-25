@@ -22,13 +22,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 const RPC_BUDGET: Duration = Duration::from_secs(2);
-/// Renewal period when a session record states no lease.
-const RENEW_UNSTATED: Duration = Duration::from_secs(10);
-const RENEW_FLOOR: Duration = Duration::from_secs(2);
 /// Lease left when a renewal falls due: a renewal and its retry can both time
 /// out (4 s) and a child's admission check still has an RPC and a second over.
 const RENEW_MARGIN: Duration = Duration::from_secs(7);
-const RENEW_CEILING: Duration = Duration::from_secs(60);
 /// Local housekeeping: retries, cleanup, the launch pool, aged input permits and
 /// recovery. It sends nothing by itself, so renewal has its own due time.
 const TICK: Duration = Duration::from_secs(5);
@@ -890,13 +886,14 @@ async fn bounded<T>(
         .await
         .unwrap_or(Err(SessionFailure::InvalidResponse))
 }
-/// Two thirds of the granted lease, or sooner if that leaves less than
-/// `RENEW_MARGIN`.
+/// The shared two-thirds rule, or sooner if that leaves less than
+/// `RENEW_MARGIN`. Pane shells use the shared rule alone (mix-shell
+/// `native_session.rs`).
 fn renew_interval(lease_remaining_ms: Option<u64>) -> Duration {
-    lease_remaining_ms.map_or(RENEW_UNSTATED, |lease| {
-        Duration::from_millis(lease.saturating_mul(2) / 3)
-            .min(Duration::from_millis(lease).saturating_sub(RENEW_MARGIN))
-            .clamp(RENEW_FLOOR, RENEW_CEILING)
+    let due = ::bus::native_client::session::renew_interval(lease_remaining_ms);
+    lease_remaining_ms.map_or(due, |lease| {
+        due.min(Duration::from_millis(lease).saturating_sub(RENEW_MARGIN))
+            .max(::bus::native_client::session::RENEW_FLOOR)
     })
 }
 fn forbidden(error: &SessionFailure) -> bool {
