@@ -32,6 +32,28 @@ fn refuse($code,$message)
   raise("QUICKSTART_REFUSAL",$code .. ": " .. $message)
 end
 
+-- The last published release: what a source build or a nightly installs.
+$published_release = "1.0.0-alpha.2"
+
+-- A release build names itself in `mix --version --json`; that is the release
+-- to install. A nightly's tag is not v<version>, so it falls back too.
+fn release_of($text)
+  $release = nil
+  try
+    $release = json_parse($text).release
+  catch $message
+    return $published_release
+  end
+  if type($release) != "string" then return $published_release end
+  return if re_match($release, '^[0-9]+\.[0-9]+\.[0-9]+(-(preview|alpha|beta|rc)\.[0-9]+)?$') then $release else $published_release end
+end
+fn default_release()
+  $exe = realpath("/proc/self/exe")
+  if $exe == nil then return $published_release end
+  $run = run_argv([$exe,"--version","--json"],{timeout:10})
+  return if $run.ok then release_of($run.stdout) else $published_release end
+end
+
 -- 1. Small pure functions keep policy readable and testable. os-release is
 -- data, never shell source. Unknown release dates produce a warning later.
 fn os_release($text)
@@ -1638,6 +1660,10 @@ try
     test_host_masks($fake .. "/host-masks",$cli)
     $o = os_release("ID=debian\nVERSION_ID=\"13\"\n# comment\nBAD LINE\n")
     test_output_scale($fake)
+    for $case in [['{"release":"1.0.0-alpha.2"}',"1.0.0-alpha.2"],['{"release":"1.0.0"}',"1.0.0"],
+      ['{"release":"1.0.0-alpha.2.nightly.20261228"}',$published_release],['{"version":"0.119.0"}',$published_release],["mix 0.119.0",$published_release]]
+      if release_of($case[0]) != $case[1] then raise("TEST","Default release for " .. $case[0] .. " is " .. release_of($case[0])) end
+    end
     test_guest_resume($fake,args()[3])
     fn readiness_refusal($argv)
       if not contains($argv,"--property=User=mix") or not contains($argv,"--property=EnvironmentFile=/etc/mix/session/2.env") or not contains($argv,"/opt/mix/share/viud/scripts/desktop_ready.mix") then
@@ -1765,8 +1791,8 @@ try
   $command = $trial_command .. " " .. $action
   $headless = $g.opts["headless-host"] ?? false
   $source = release_source($g.opts,args(),$action == "start" or $g.opts["test-root"] != nil)
-  $version = $g.opts.version ?? "1.0.0-preview.1"
-  if not re_match($version, '^[0-9][A-Za-z0-9.+-]*$') then refuse("VERSION", "Use " .. $command .. " --version 1.0.0-preview.1") end
+  $version = $g.opts.version ?? default_release()
+  if not re_match($version, '^[0-9][A-Za-z0-9.+-]*$') then refuse("VERSION", "Use " .. $command .. " --version " .. $published_release) end
   -- Fixture planning is read-only and cannot select a mutation path.
   if $g.opts["test-root"] != nil then
     if not ($g.opts["dry-run"] ?? false) then refuse("USAGE","Use ./mixit " .. $entry .. " --dry-run --test-root /tmp/FIXTURE") end
