@@ -87,7 +87,10 @@ impl Drop for Mesh {
         self.processes.clear();
         if std::thread::panicking() {
             self.root.disable_cleanup(true);
-            eprintln!("blobd bus evidence retained at {}", self.root.path().display());
+            eprintln!(
+                "blobd bus evidence retained at {}",
+                self.root.path().display()
+            );
         }
     }
 }
@@ -176,12 +179,13 @@ impl Mesh {
                 serde_json::to_vec_pretty(&json!({"node_name": name, "peers": []})).unwrap(),
             )
             .unwrap();
-            let process = mesh.spawn(
-                i,
-                "noded",
-                Command::new(test_binaries::binary("noded", env!("CARGO_MANIFEST_DIR")))
-                    .args(["serve", "--no-monitor", "--no-log"]),
-            );
+            let process =
+                mesh.spawn(
+                    i,
+                    "noded",
+                    Command::new(test_binaries::binary("noded", env!("CARGO_MANIFEST_DIR")))
+                        .args(["serve", "--no-monitor", "--no-log"]),
+                );
             mesh.processes.push(process);
         }
         mesh
@@ -227,7 +231,9 @@ impl Mesh {
         let process = self.spawn(
             i,
             "blobd",
-            Command::new(env!("CARGO_BIN_EXE_blobd")).arg("-c").arg(&path),
+            Command::new(env!("CARGO_BIN_EXE_blobd"))
+                .arg("-c")
+                .arg(&path),
         );
         self.processes.push(process);
     }
@@ -264,7 +270,11 @@ impl Mesh {
     }
 
     /// A topic watcher on broker `i`.
-    async fn watcher(&self, i: usize, topic: &str) -> (NodedClient, UnboundedReceiver<IncomingCommand>) {
+    async fn watcher(
+        &self,
+        i: usize,
+        topic: &str,
+    ) -> (NodedClient, UnboundedReceiver<IncomingCommand>) {
         let url = format!("unix://{}", self.roots[i].join("run/bus.sock").display());
         let client = NodedClient::connect(&format!("watch-{}", NAMES[i]), &url)
             .await
@@ -351,7 +361,12 @@ fn refused(rc: u8, body: &Value, what: &str) {
 
 /// Call until the remote gate answers (the link is up), and return its
 /// answer: a refusal is what the caller then checks.
-async fn gate_answer(client: &VerifiedConnection, to: &str, command: &str, body: Value) -> (u8, Value) {
+async fn gate_answer(
+    client: &VerifiedConnection,
+    to: &str,
+    command: &str,
+    body: Value,
+) -> (u8, Value) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
         let (rc, answer) = call(client, to, command, body.clone()).await;
@@ -419,7 +434,13 @@ async fn other_host_source(mesh: &Mesh, port: u16) -> Arc<VerifiedConnection> {
             let body = json!({"port": port, "host": OTHER_HOST}).to_string();
             let _ = serving
                 .client()
-                .respond_parts(&command.from, &command.command, command.id.as_deref(), 0, &body)
+                .respond_parts(
+                    &command.from,
+                    &command.command,
+                    command.id.as_deref(),
+                    0,
+                    &body,
+                )
                 .await;
         }
     });

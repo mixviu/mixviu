@@ -96,8 +96,9 @@ pub fn remote_kind(command: &str) -> RemoteKind {
         // The descriptor list: no store data.
         "HELP" | "app.describe" => RemoteKind::Query,
         "blob.has" | "blob.lane.get" => RemoteKind::Query,
-        "blob.put" | "blob.pin" | "blob.unpin" | "blob.gc" | "blob.fetch"
-        | "blob.upload.abort" => RemoteKind::Intent,
+        "blob.put" | "blob.pin" | "blob.unpin" | "blob.gc" | "blob.fetch" | "blob.upload.abort" => {
+            RemoteKind::Intent
+        }
         _ => RemoteKind::Private,
     }
 }
@@ -1192,19 +1193,18 @@ async fn serve_commands_until<S: ReplySink>(
                 None
             };
             let dispatch_command = clone_command(&command);
-            let (rc, body, events) =
-                tokio::task::spawn_blocking(move || {
-                    citizen.dispatch_from(&dispatch_command, &caller)
-                })
-                    .await
-                    .unwrap_or_else(|panic| {
-                        error!("dispatch of {} panicked: {panic}", command.command);
-                        (
-                            10,
-                            json!({"error": "internal dispatch failure"}).to_string(),
-                            Vec::new(),
-                        )
-                    });
+            let (rc, body, events) = tokio::task::spawn_blocking(move || {
+                citizen.dispatch_from(&dispatch_command, &caller)
+            })
+            .await
+            .unwrap_or_else(|panic| {
+                error!("dispatch of {} panicked: {panic}", command.command);
+                (
+                    10,
+                    json!({"error": "internal dispatch failure"}).to_string(),
+                    Vec::new(),
+                )
+            });
             if let Err(error) = sink.respond(&command, rc, &body).await {
                 warn!(
                     "Bus response for {} failed; reply dropped: {error}",
@@ -1564,8 +1564,7 @@ mod tests {
                     Some("noded.commands.set") => {
                         let entries: Vec<Value> =
                             serde_json::from_str(&message.body).unwrap_or_default();
-                        if !entries.is_empty() && entries.iter().all(|e| e.get("kind").is_some())
-                        {
+                        if !entries.is_empty() && entries.iter().all(|e| e.get("kind").is_some()) {
                             kinds = Some(entries);
                         }
                         json!({})
@@ -1672,10 +1671,16 @@ mod tests {
             .collect();
         assert_eq!(free, ["HELP", "app.describe", "blob.has", "blob.lane.get"]);
         for name in ["blob.list", "blob.stat", "blob.props.get", "blob.info"] {
-            assert!(kinds.contains(&json!({"name": name, "kind": "private"})), "{name}");
+            assert!(
+                kinds.contains(&json!({"name": name, "kind": "private"})),
+                "{name}"
+            );
         }
         for name in ["blob.put", "blob.fetch", "blob.pin", "blob.gc"] {
-            assert!(kinds.contains(&json!({"name": name, "kind": "intent"})), "{name}");
+            assert!(
+                kinds.contains(&json!({"name": name, "kind": "intent"})),
+                "{name}"
+            );
         }
 
         let [info, unresolved, remote_pin, local_pin, has, lane, list] = &replies[..] else {

@@ -152,7 +152,9 @@ impl FetchOutcome {
             Self::Quota => {
                 "Free space for the owner with blob.unpin and blob.gc, or raise quota_owner in this node's blobd config."
             }
-            Self::Io => "The transfer or the local store failed. Check this node's blobd log, then fetch again.",
+            Self::Io => {
+                "The transfer or the local store failed. Check this node's blobd log, then fetch again."
+            }
             Self::LaneHostMismatch => {
                 "The source named a lane host other than its signed-inventory address. Its lane_bind must use the node's mesh_addr."
             }
@@ -491,8 +493,7 @@ impl PeerSource for NodedPeers {
     fn peers(&self) -> BoxFuture<'static, Result<Vec<String>, String>> {
         let client = self.client.get();
         Box::pin(async move {
-            let connection =
-                client.ok_or_else(|| "not connected to the broker".to_string())?;
+            let connection = client.ok_or_else(|| "not connected to the broker".to_string())?;
             let value = bus_call(connection.client(), "noded", "noded.peers", json!({})).await?;
             let mut out = Vec::new();
             if let Some(peers) = value.get("peers").and_then(Value::as_array) {
@@ -518,13 +519,8 @@ impl PeerSource for NodedPeers {
                 .ok_or_else(|| "not connected to the broker".to_string())?;
             let id = reference::blob_id(&hash);
             let to = format!("blobd.{node}");
-            let value = bus_call(
-                connection.client(),
-                &to,
-                "blob.has",
-                json!({"blobs": [id]}),
-            )
-            .await?;
+            let value =
+                bus_call(connection.client(), &to, "blob.has", json!({"blobs": [id]})).await?;
             Ok(value
                 .get("present")
                 .and_then(Value::as_array)
@@ -1883,7 +1879,10 @@ mod tests {
                 citizen.dispatch(&command(RESOLVER_LANE_COMMAND, "maild", args.clone()));
             assert_eq!(rc, 10, "{args}: {body}");
             let reply: Value = serde_json::from_str(&body).unwrap();
-            assert!(reply["hint"].as_str().is_some_and(|h| !h.is_empty()), "{reply}");
+            assert!(
+                reply["hint"].as_str().is_some_and(|h| !h.is_empty()),
+                "{reply}"
+            );
         }
 
         // The addressing side of the same contract: instance targets
@@ -1983,7 +1982,12 @@ mod tests {
             .expect("blob.fetched");
         assert_eq!(event["outcome"], "lane_host_mismatch");
         assert!(event["hint"].as_str().unwrap().contains("mesh_addr"));
-        assert!(!store_b.stat(&blob::hash_bytes(b"held elsewhere")).unwrap().present);
+        assert!(
+            !store_b
+                .stat(&blob::hash_bytes(b"held elsewhere"))
+                .unwrap()
+                .present
+        );
     }
 
     // ---- The production wiring: ONE slot for Inner and every part ----
