@@ -855,7 +855,7 @@ end
 fn session_journal($machine,$vt)
   $instance = "@" .. to_string($vt)
   $units = ["session" .. $instance .. ".target"]
-  for $name in ["viud","noded","seatd","scenes","viu-host","editd","apps"] push($units,$name .. $instance .. ".service") end
+  for $name in ["viud","noded","settingsd","seatd","scenes","viu-host","editd","apps"] push($units,$name .. $instance .. ".service") end
   return "sudo journalctl -M " .. $machine .. " -b --no-pager -u " .. join($units," -u ")
 end
 
