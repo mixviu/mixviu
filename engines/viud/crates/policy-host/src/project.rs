@@ -476,6 +476,8 @@ struct Placement {
     window: Option<(f32, f32, f32, f32)>,
     visible: bool,
     decoration: Option<&'static str>,
+    title_bar: Option<&'static str>,
+    title_bar_reason: Option<&'static str>,
     menu_button: bool,
     action_count: usize,
     fullscreen: bool,
@@ -650,6 +652,8 @@ impl Placements {
                 )),
                 visible: ident::is_drawn(window),
                 decoration,
+                title_bar: Some(decor::title_bar::state(window)),
+                title_bar_reason: decor::title_bar::refusal(window).map(|(reason, _)| reason),
                 menu_button: decor::window::menu_side(window).is_some(),
                 action_count: decor::render::layout_of(window)
                     .map_or(0, |layout| layout.action_buttons.len()),
@@ -790,6 +794,10 @@ fn project_surface(
         minimized: record.minimized(),
         workspace: record.workspace_leaf(),
         decoration: row_decoration(record.role(), placement.decoration),
+        // Redacted rows publish null ("unknown"), never a real or a made-up
+        // choice: the person's per-window bar is chrome state like the menu.
+        title_bar: placement.title_bar.filter(|_| !redact),
+        title_bar_reason: placement.title_bar_reason.filter(|_| !redact),
         menu_button: !redact && placement.menu_button,
         action_count: if redact { 0 } else { placement.action_count },
         layer: placement.layer,
@@ -923,6 +931,8 @@ fn project_scene_surface(lp: &Loop, row: &world::comp::scenes::SceneRow) -> Surf
         minimized: false,
         workspace: None,
         decoration: None,
+        title_bar: None,
+        title_bar_reason: None,
         menu_button: false,
         action_count: 0,
         layer: Some(LayerSnapshot {

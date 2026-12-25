@@ -29,6 +29,10 @@ pub const SURFACE_UNMAPPED_TOPIC_SUFFIX: &str = "surface.unmapped";
 pub const FOCUS_TOPIC_SUFFIX: &str = "focus.changed";
 pub const PLACEMENT_TOPIC_SUFFIX: &str = "window.placement.changed";
 pub const PLACEMENT_REQUESTED_TOPIC_SUFFIX: &str = "window.menu.changed";
+pub const DECORATIONS_TOPIC_SUFFIX: &str = "window.decorations.changed";
+/// Window extensions, after the lab ones: their own list, so a feature that
+/// adds a lab topic and this one never edit the same lines.
+pub const WINDOW_EXTENSION_TOPIC_SUFFIXES: [&str; 1] = [DECORATIONS_TOPIC_SUFFIX];
 pub const WINDOW_MENU_LAYER: &str = "viu-window-menu";
 pub const OUTPUT_TOPIC_SUFFIX: &str = "output.changed";
 pub const CORNER_ENTERED_TOPIC_SUFFIX: &str = "corner.entered";
@@ -429,6 +433,13 @@ pub enum ObservationRecord {
         payload: Value,
         event_seq: u64,
     },
+    DecorationsChanged {
+        id: u64,
+        generation: u64,
+        title_bar: &'static str,
+        by: &'static str,
+        event_seq: u64,
+    },
     AgentStopped {
         event_seq: u64,
     },
@@ -559,6 +570,7 @@ impl ObservationRecord {
     pub fn event_seq(&self) -> u64 {
         match self {
             Self::PlacementRequested { event_seq, .. } => *event_seq,
+            Self::DecorationsChanged { event_seq, .. } => *event_seq,
             Self::AgentStopped { event_seq } => *event_seq,
             Self::RecordState { event_seq, .. }
             | Self::ChromeHover { event_seq, .. }
@@ -586,6 +598,7 @@ impl ObservationRecord {
     pub fn with_event_seq(mut self, seq: u64) -> Self {
         match &mut self {
             Self::PlacementRequested { event_seq, .. } => *event_seq = seq,
+            Self::DecorationsChanged { event_seq, .. } => *event_seq = seq,
             Self::AgentStopped { event_seq } => *event_seq = seq,
             Self::RecordState { event_seq, .. }
             | Self::ChromeHover { event_seq, .. }
@@ -616,6 +629,7 @@ impl ObservationRecord {
             Self::ChromeHover { .. } => "chrome.action.hover",
             Self::CornerInput { .. } => "corner.input",
             Self::PlacementRequested { .. } => PLACEMENT_REQUESTED_TOPIC_SUFFIX,
+            Self::DecorationsChanged { .. } => DECORATIONS_TOPIC_SUFFIX,
             Self::PlacementChanged { .. } => PLACEMENT_TOPIC_SUFFIX,
             Self::SessionChanged { .. } => SESSION_TOPIC_SUFFIX,
             Self::PanelCommand { .. } => PANEL_COMMAND_TOPIC_SUFFIX,
@@ -643,6 +657,8 @@ impl ObservationRecord {
         message.set("event_seq", &self.event_seq().to_string());
         message.body = match self {
             Self::PlacementRequested { payload, event_seq } => { let mut body = payload.clone(); body["event_seq"] = json!(event_seq); body.to_string() },
+            Self::DecorationsChanged { id, generation, title_bar, by, event_seq } =>
+                json!({"id":id,"generation":generation,"title_bar":title_bar,"by":by,"event_seq":event_seq}).to_string(),
             Self::AgentStopped { event_seq } => json!({"seat":"agent", "event_seq":event_seq}).to_string(),
             Self::RecordState { state, event_seq } => { let mut body = state.clone(); body["event_seq"] = json!(event_seq); body.to_string() },
             Self::ChromeHover { hover, event_seq } => json!({"version":1,"hover":hover,"event_seq":event_seq}).to_string(),
@@ -844,6 +860,7 @@ impl AffectedTopics {
         TOPIC_SUFFIXES
             .iter()
             .chain(EXTENSION_TOPIC_SUFFIXES.iter())
+            .chain(WINDOW_EXTENSION_TOPIC_SUFFIXES.iter())
             .position(|candidate| *candidate == suffix)
             .expect("every observation has a fixed topic suffix")
     }
@@ -877,6 +894,7 @@ impl AffectedTopics {
         TOPIC_SUFFIXES
             .into_iter()
             .chain(EXTENSION_TOPIC_SUFFIXES)
+            .chain(WINDOW_EXTENSION_TOPIC_SUFFIXES)
             .enumerate()
             .filter_map(move |(index, suffix)| (self.0 & (1 << index) != 0).then_some(suffix))
     }

@@ -243,6 +243,9 @@ pub struct SurfaceSnapshot {
     /// every other role and before the first map.
     pub workspace: Option<u32>,
     pub decoration: Option<&'static str>,
+    /// Null for other surfaces, and while the session lock redacts the row.
+    pub title_bar: Option<&'static str>,
+    pub title_bar_reason: Option<&'static str>,
     /// Actual SSD menu eligibility, using chrome's live service lookup.
     pub menu_button: bool,
     pub action_count: usize,
@@ -352,6 +355,9 @@ impl LayerVisibilityReason {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct WindowSnapshot {
+    /// `None` (null) while the session lock redacts the row: unknown.
+    pub title_bar: Option<&'static str>,
+    pub title_bar_reason: Option<&'static str>,
     pub wayland_surface_id: u32,
     pub content_clipped: bool,
     pub fullscreen_pending: bool,
@@ -915,6 +921,8 @@ macro_rules! window_snapshot {
 }
 
 window_snapshot!(
+    title_bar,
+    title_bar_reason,
     wayland_surface_id,
     content_clipped,
     agent_seat,
@@ -1120,6 +1128,8 @@ impl SurfaceSnapshot {
             ["minimized"] => serialise_selected(&self.minimized),
             ["workspace"] => serialise_selected(&self.workspace),
             ["decoration"] => serialise_selected(&self.decoration),
+            ["title_bar"] => serialise_selected(&self.title_bar),
+            ["title_bar_reason"] => serialise_selected(&self.title_bar_reason),
             ["menu_button"] => serialise_selected(&self.menu_button),
             ["action_count"] => serialise_selected(&self.action_count),
             ["layer"] => serialise_selected(&self.layer),
@@ -1138,7 +1148,7 @@ impl SurfaceSnapshot {
                 | "keep_above" | "all_workspaces" | "sequence" | "tree_index" | "parent" | "output"
                 | "title" | "app_id" | "focused" | "activated" | "maximized" | "fullscreen"
                 | "minimized" | "workspace" | "decoration" | "menu_button" | "action_count"
-                | "foreign_id" | "generation",
+                | "title_bar" | "title_bar_reason" | "foreign_id" | "generation",
             ] => Some(SnapshotNodeKind::Leaf),
             ["layer"] => Some(if self.layer.is_some() {
                 SnapshotNodeKind::Object
@@ -1154,6 +1164,8 @@ impl SurfaceSnapshot {
 /// The `windows.*` row of a mapped managed toplevel's `surfaces.*` row.
 pub fn project_window_row(surface: &SurfaceSnapshot) -> WindowSnapshot {
     WindowSnapshot {
+        title_bar: surface.title_bar,
+        title_bar_reason: surface.title_bar_reason,
         agent_seat: false,
         placement: if surface.maximized {
             "maximized"
@@ -1815,6 +1827,12 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         "1-based workspace of a mapped managed toplevel (X11 included), else null; write windows.s<id>.workspace to move"
     ),
     descriptor!(&[L("surfaces"), S, L("decoration")], String, "Committed decoration mode or null", enum = &["server", "client", "unbound"]),
+    descriptor!(&[L("surfaces"), S, L("title_bar")], String, "Title bar state for a window; null for other surfaces and while the session lock hides it", enum = &["shown", "hidden", "client"]),
+    descriptor!(
+        &[L("surfaces"), S, L("title_bar_reason")],
+        String,
+        "Reason the compositor cannot change this title bar, or null"
+    ),
     descriptor!(
         &[L("surfaces"), S, L("menu_button")],
         Bool,
@@ -1875,6 +1893,17 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         &[L("windows"), S, L("app_id")],
         String,
         "Cached toplevel app id"
+    ),
+    descriptor!(
+        &[L("windows"), S, L("title_bar")],
+        String,
+        "Title bar state, or null while the session lock hides it",
+        enum = &["shown", "hidden", "client"]
+    ),
+    descriptor!(
+        &[L("windows"), S, L("title_bar_reason")],
+        String,
+        "Reason the compositor cannot change this title bar, or null"
     ),
     descriptor!(
         &[L("windows"), S, L("x")],

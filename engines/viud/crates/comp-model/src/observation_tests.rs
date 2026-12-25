@@ -927,3 +927,31 @@ fn screen_blank_timeout_and_read_only_display_props() {
         );
     }
 }
+
+#[test]
+fn window_extension_topics_follow_the_lab_ones_with_gap_tracking() {
+    let mut affected = AffectedTopics::default();
+    affected.insert(DECORATIONS_TOPIC_SUFFIX);
+    let first = TOPIC_SUFFIXES.len() + EXTENSION_TOPIC_SUFFIXES.len();
+    assert_eq!(affected.bits(), 1 << first);
+    assert_eq!(
+        affected.iter().collect::<Vec<_>>(),
+        WINDOW_EXTENSION_TOPIC_SUFFIXES
+    );
+    for topic in EXTENSION_TOPIC_SUFFIXES {
+        assert!(!WINDOW_EXTENSION_TOPIC_SUFFIXES.contains(&topic));
+    }
+    affected.remove(DECORATIONS_TOPIC_SUFFIX);
+    assert!(affected.is_empty());
+    assert_eq!(
+        ObservationRecord::DecorationsChanged {
+            id: 1,
+            generation: 1,
+            title_bar: "hidden",
+            by: "person",
+            event_seq: 1,
+        }
+        .topic_suffix(),
+        DECORATIONS_TOPIC_SUFFIX
+    );
+}

@@ -863,6 +863,17 @@ pub fn save_fields_at(
     p: &std::path::Path,
     fields: serde_json::Map<String, serde_json::Value>,
 ) -> Result<(), String> {
+    update_fields_at(p, |document| {
+        document.extend(fields);
+        Ok(())
+    })
+}
+
+/// Apply `update` under the lock; an `Err` from it leaves the file untouched.
+fn update_fields_at(
+    p: &std::path::Path,
+    update: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<(), String>,
+) -> Result<(), String> {
     if let Some(dir) = p.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     }
@@ -885,7 +896,7 @@ pub fn save_fields_at(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
         Err(e) => return Err(format!("read {}: {e}", p.display())),
     };
-    document.extend(fields);
+    update(&mut document)?;
     let json = serde_json::to_string_pretty(&serde_json::Value::Object(document))
         .map_err(|e| format!("serialize preferences: {e}"))?;
     let nanos = std::time::SystemTime::now()
@@ -1187,4 +1198,141 @@ pub fn read_field(name: &str) -> Option<serde_json::Value> {
     let value: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(path()).ok()?).ok()?;
     value.get(name).cloned()
+}
+
+const TITLE_BAR_HIDDEN_APPS: &str = "title_bar_hidden_apps";
+/// The longest app id the per-app title bar memory keeps, in bytes.
+pub const TITLE_BAR_APP_MAX_BYTES: usize = 255;
+/// The most apps the per-app title bar memory keeps.
+pub const TITLE_BAR_HIDDEN_APPS_MAX: usize = 256;
+
+/// The stored list, bounded however the file was written.
+fn bounded_title_bar_apps(value: Option<serde_json::Value>) -> std::collections::BTreeSet<String> {
+    value
+        .and_then(|value| serde_json::from_value::<std::collections::BTreeSet<String>>(value).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|app| app.len() <= TITLE_BAR_APP_MAX_BYTES)
+        .take(TITLE_BAR_HIDDEN_APPS_MAX)
+        .collect()
+}
+
+/// Add or drop `app`, refusing an over-long id or a full list.
+fn remember_in(
+    apps: &mut std::collections::BTreeSet<String>,
+    app: &str,
+    hide: bool,
+) -> Result<(), String> {
+    if !hide {
+        apps.remove(app);
+    } else if app.len() > TITLE_BAR_APP_MAX_BYTES {
+        return Err(format!(
+            "app id is {} bytes; at most {TITLE_BAR_APP_MAX_BYTES} are remembered; omit remember to change this window only",
+            app.len()
+        ));
+    } else if !apps.contains(app) && apps.len() >= TITLE_BAR_HIDDEN_APPS_MAX {
+        return Err(format!(
+            "{TITLE_BAR_HIDDEN_APPS_MAX} apps already hide their title bar; show one again with remember, or omit remember to change this window only"
+        ));
+    } else {
+        apps.insert(app.to_owned());
+    }
+    Ok(())
+}
+
+pub fn title_bar_hidden_apps() -> std::collections::BTreeSet<String> {
+    bounded_title_bar_apps(read_field(TITLE_BAR_HIDDEN_APPS))
+}
+
+pub fn remember_title_bar(
+    app: &str,
+    hide: bool,
+) -> Result<std::collections::BTreeSet<String>, String> {
+    remember_title_bar_at(&path(), app, hide)
+}
+
+/// The list is checked before anything is written: a refusal leaves the file as it was.
+fn remember_title_bar_at(
+    p: &std::path::Path,
+    app: &str,
+    hide: bool,
+) -> Result<std::collections::BTreeSet<String>, String> {
+    let mut apps = std::collections::BTreeSet::<String>::new();
+    update_fields_at(p, |document| {
+        apps = bounded_title_bar_apps(document.get(TITLE_BAR_HIDDEN_APPS).cloned());
+        remember_in(&mut apps, app, hide)?;
+        document.insert(TITLE_BAR_HIDDEN_APPS.into(), serde_json::json!(&apps));
+        Ok(())
+    })?;
+    Ok(apps)
+}
+
+#[cfg(test)]
+mod title_bar_memory_tests {
+    use super::*;
+
+    #[test]
+    fn the_hidden_app_list_is_bounded_in_length_and_size() {
+        let long = "a".repeat(TITLE_BAR_APP_MAX_BYTES + 1);
+        let edge = "b".repeat(TITLE_BAR_APP_MAX_BYTES);
+        let mut stored: Vec<String> = (0..TITLE_BAR_HIDDEN_APPS_MAX + 10)
+            .map(|n| format!("app.{n:04}"))
+            .collect();
+        stored.push(long.clone());
+        stored.push(edge.clone());
+        let loaded = bounded_title_bar_apps(Some(serde_json::json!(stored)));
+        assert_eq!(loaded.len(), TITLE_BAR_HIDDEN_APPS_MAX);
+        assert!(
+            loaded
+                .iter()
+                .all(|app| app.len() <= TITLE_BAR_APP_MAX_BYTES)
+        );
+        assert!(bounded_title_bar_apps(Some(serde_json::json!([edge.clone()]))).contains(&edge));
+
+        let mut apps = std::collections::BTreeSet::new();
+        assert!(remember_in(&mut apps, &long, true).is_err());
+        assert!(apps.is_empty());
+        remember_in(&mut apps, &edge, true).unwrap();
+        for n in 1..TITLE_BAR_HIDDEN_APPS_MAX {
+            remember_in(&mut apps, &format!("app.{n}"), true).unwrap();
+        }
+        assert_eq!(apps.len(), TITLE_BAR_HIDDEN_APPS_MAX);
+        let full = remember_in(&mut apps, "one.more", true).unwrap_err();
+        assert!(full.starts_with("256 apps already hide their title bar;"));
+        assert!(full.contains("omit remember"));
+        assert!(!apps.contains("one.more"));
+        remember_in(&mut apps, &edge, true).unwrap();
+        remember_in(&mut apps, &edge, false).unwrap();
+        remember_in(&mut apps, "one.more", true).unwrap();
+        assert_eq!(apps.len(), TITLE_BAR_HIDDEN_APPS_MAX);
+    }
+
+    #[test]
+    fn a_refused_remember_leaves_the_preferences_file_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("preferences.json");
+        let apps: Vec<String> = (0..TITLE_BAR_HIDDEN_APPS_MAX)
+            .map(|n| format!("app.{n}"))
+            .collect();
+        let mut document = serde_json::Map::new();
+        document.insert(TITLE_BAR_HIDDEN_APPS.into(), serde_json::json!(apps));
+        document.insert("other".into(), serde_json::json!(1));
+        // Compact, so any rewrite (always pretty) would show.
+        let original = serde_json::Value::Object(document).to_string();
+        std::fs::write(&p, &original).unwrap();
+        let long = "a".repeat(TITLE_BAR_APP_MAX_BYTES + 1);
+        for (app, hide) in [("one.more", true), (long.as_str(), true)] {
+            assert!(remember_title_bar_at(&p, app, hide).is_err());
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), original);
+        }
+        let shown = remember_title_bar_at(&p, "app.0", false).unwrap();
+        assert_eq!(shown.len(), TITLE_BAR_HIDDEN_APPS_MAX - 1);
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(written["other"], 1);
+        assert_eq!(
+            written[TITLE_BAR_HIDDEN_APPS].as_array().unwrap().len(),
+            TITLE_BAR_HIDDEN_APPS_MAX - 1
+        );
+    }
 }
