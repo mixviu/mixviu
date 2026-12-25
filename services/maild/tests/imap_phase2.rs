@@ -66,7 +66,8 @@ async fn make_db_with_tree_and_mds(
     }
     let mds_dir = tmp.path().join("mds");
     let mds = Arc::new(SqliteCasMds::open(mds_dir)?);
-    let mailstore: Arc<dyn MailStore> = Arc::new(SqliteMailStore::new(Arc::clone(&mds)));
+    let mailstore: Arc<dyn MailStore> =
+        Arc::new(SqliteMailStore::new(Arc::clone(&mds), "mail.example.org"));
 
     let inbox = mailstore.create_mailbox(1, "INBOX", None, attrs_for(Some("\\Inbox"), true))?;
     let folder1 = mailstore.create_mailbox(1, "Folder1", None, attrs_for(None, true))?;
@@ -281,7 +282,7 @@ async fn list_inbox_children_case_insensitive() -> Result<()> {
         )?;
     }
     let mds = Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds"))?);
-    let ms: Arc<dyn MailStore> = Arc::new(SqliteMailStore::new(mds));
+    let ms: Arc<dyn MailStore> = Arc::new(SqliteMailStore::new(mds, "mail.example.org"));
     let inbox = ms.create_mailbox(1, "INBOX", None, attrs_for(Some("\\Inbox"), true))?;
     ms.create_mailbox(1, "Receipts", Some(inbox), attrs_for(None, true))?;
 
