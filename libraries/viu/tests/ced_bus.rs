@@ -229,12 +229,12 @@ fn a_refused_open_is_an_answer_in_words_not_a_job_fault() {
         (
             10,
             gone,
-            json!({"error_code":"NOT_FOUND","message":"/tmp/gone.txt does not exist","reason":"file_not_found"}),
+            json!({"error_code":"NOT_FOUND","message":"/tmp/gone.txt does not exist","reason":"file_not_found","path":"/tmp/gone.txt"}),
         ),
         (
             -2,
             Value::Null,
-            json!({"error_code":"UNAVAILABLE","message":"The editing service did not answer","reason":"no_reply"}),
+            json!({"error_code":"UNAVAILABLE","message":"The editing service did not answer","reason":"no_reply","path":null}),
         ),
     ] {
         for kind in ["open", "reattach"] {

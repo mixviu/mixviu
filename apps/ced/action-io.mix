@@ -102,14 +102,21 @@ fn open_refused($why)
   -- editd refuses with a map. A send that never reached it leaves text or nil.
   $e=nil
   try $e=json_parse($why) catch $message $e=nil end
-  if type($e)!="map" or type($e.message)!="string" then return {error_code:"UNAVAILABLE",message:"The editing service did not answer",reason:"no_reply"} end
+  if type($e)!="map" then return {error_code:"UNAVAILABLE",message:"The editing service did not answer",reason:"no_reply",path:nil} end
   -- editd offers create:true, which neither ced.open nor a person can pass on.
-  $message=if $e.reason=="file_not_found" and type($e.path)=="string" then $e.path.." does not exist" else $e.message end
-  return {error_code:$e.error_code ?? "UNAVAILABLE",message:$message,reason:$e.reason}
+  $message=if $e.reason=="file_not_found" then ($e.path ?? "The file").." does not exist"
+    elif type($e.message)=="string" then $e.message else "The document could not be opened" end
+  return {error_code:$e.error_code ?? "UNAVAILABLE",message:$message,reason:$e.reason,path:$e.path}
 end
 fn open_failure($error)
   if type($error)!="map" then $error={} end
-  $body={error_code:$error.error_code ?? "UNAVAILABLE",message:$error.message ?? "The document could not be opened",reason:$error.reason}
-  if $error.reason=="file_not_found" then $body.hint={command:"ced.new",body:{},reason:"Start a new document, then save it at this path with ced.execute file.save_as"} end
+  $code=$error.error_code ?? "UNAVAILABLE"
+  -- The runtime names a fault of the job itself JOB_FAILED; callers know UNAVAILABLE.
+  if $code=="JOB_FAILED" then $code="UNAVAILABLE" end
+  $body={error_code:$code,message:$error.message ?? "The document could not be opened",reason:$error.reason,path:$error.path}
+  if $error.reason=="file_not_found" then
+    $save=json_encode({id:"file.save_as",params:{args:{path:$error.path ?? "/absolute/path"}}})
+    $body.hint={command:"ced.new",body:{},reason:"Start a new document, then save it there with ced.execute "..$save}
+  end
   return $body
 end
