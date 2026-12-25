@@ -183,14 +183,29 @@ fn independent_role_tunes_are_held_only_where_they_break_a_floor() {
         ("row_selected", StyleColour([78, 65, 139, 255])),
     ]);
     let tuned = repair(&roles, &context, &tunes, alphas, alphas);
-    for held in &tuned.held {
-        println!(
-            "HELD {} on {}: floor {:.2} authored {:.2} served {:.2}",
-            held.foreground, held.background, held.floor, held.authored, held.served
-        );
+    let held: Vec<_> = tuned
+        .held
+        .iter()
+        .map(|h| (h.foreground, h.background))
+        .collect();
+    assert_eq!(
+        held,
+        [
+            ("ink.faint", "chrome.field"),
+            ("border.strong", "chrome.field"),
+            ("selected.ink", "chrome.row_selected"),
+            ("raised", "chrome.field"),
+        ]
+    );
+    assert!(tuned.held.iter().all(|h| h.served >= h.floor));
+    for slot in ["accent", "canvas", "canvas_dot"] {
+        assert_eq!(tuned.chrome[slot], tunes[slot], "{slot}");
     }
-    for (slot, colour) in &tuned.chrome {
-        println!("SERVED {slot} {:?} from {:?}", colour.0, tunes[slot].0);
+    for slot in ["field", "row_selected"] {
+        assert_ne!(tuned.chrome[slot], tunes[slot], "{slot}");
+    }
+    for row in measure(&roles, &context, &tuned.chrome, alphas, tuned.alphas) {
+        assert!(row.ratio >= row.floor, "{row:?}");
     }
 }
 
