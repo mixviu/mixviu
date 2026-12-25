@@ -1,0 +1,151 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$reader=require("settings-read.mix")
+$core=require("core.mix")
+$calls=[];$reply_bytes=0;$status_calls=0
+$digest=repeat("a",64);$incarnation="first"
+-- Per status call number: fields that replace the live answer, to stage races.
+$status_override={}
+-- When set, the registry_digest describe answers with.
+$describe_digest=nil
+$values={"appearance.mode":"dark","terminal.font.family":"Mono","wallpaper.path":"/usr/share/example.avif","email.accounts":[]}
+$dir=trim(run_argv_must(["mktemp","-d"]))
+$cache=path_join($dir,"prefs/catalogue.json")
+
+fn check($condition,$message)
+  if not $condition then raise("CATALOGUE_CACHE",$message) end
+end
+
+fn fake_settings($command,$body)
+  global $calls,$reply_bytes,$status_calls
+  push($calls,{command:$command,body:$body})
+  if $command=="settings.status" then
+    $status_calls=$status_calls+1
+    $reply={role:"authority",incarnation:$incarnation,revision:"0"}
+    if $digest!=nil then $reply.registry_digest=$digest end
+    $reply=merge($reply,$status_override[to_string($status_calls)] ?? {})
+  elif $command=="settings.get" then
+    -- Answer exactly what was asked: one prefix, or every value.
+    $selected={}
+    for $key in keys($values)
+      if $body.prefix==nil or starts_with($key,$body.prefix..".") then $selected[$key]=$values[$key] end
+    end
+    $reply={incarnation:$incarnation,revision:"0",values:$selected}
+  elif $command=="settings.describe" then
+    $mode="dark"
+    if $digest==repeat("b",64) then $mode="light" end
+    $keys=[{path:"appearance.mode",kind:"enum",default:$mode},{path:"terminal.font.family",kind:"string"}]
+    if $body.prefix!=nil then $keys=filter($keys,fn($key)=starts_with($key.path,$body.prefix..".")) end
+    -- The real whole catalogue is about 127 KB.
+    $reply={keys:$keys,legacy_metadata:repeat("x",127000)}
+    $answered=$describe_digest ?? $digest
+    if $answered!=nil then $reply.registry_digest=$answered end
+  else
+    raise("CATALOGUE_CACHE","Unexpected command "..$command)
+  end
+  $reply_bytes=$reply_bytes+byte_length(json_encode($reply))
+  return {rc:0,answer:$reply}
+end
+
+fn commands()
+  return map($calls,fn($call)=$call.command)
+end
+
+fn describe_bodies()
+  return map(filter($calls,fn($call)=$call.command=="settings.describe"),fn($call)=$call.body)
+end
+
+-- One read as the app does it: job, then the completed handler's loads.
+fn open_read($state,$path,$prefix=nil)
+  global $calls,$reply_bytes,$status_calls
+  $calls=[];$reply_bytes=0;$status_calls=0
+  $job=$reader.read_settings($core.read_request($state,$prefix),fn($command,$body)=fake_settings($command,$body),$path)
+  check($job.rc==0,json_encode($job))
+  $state=$core.load_catalogue($state,$job.body)
+  $state.values=$core.read_values($state.values,$job.body)
+  $state.incarnation=$job.body.read.incarnation
+  return $state
+end
+
+try
+  -- Cold start: one whole describe, saved under its digest.
+  $cold=open_read($core.initial("fixture"),$cache)
+  check(deep_eq(commands(),["settings.status","settings.get","settings.describe"]),"cold start must describe once: "..json_encode(commands()))
+  check(deep_eq(describe_bodies(),[{}]),"cold start must describe the whole catalogue")
+  check(len($cold.catalog)==2 and $cold.catalogue_digest==$digest,"cold start must load the catalogue and its digest")
+  check(is_file($cache) and json_parse(read_file($cache)).registry_digest==$digest,"cold start must save the catalogue under its digest")
+  check(deep_eq(sort(keys($cold.values)),sort(keys($values))),"a full read must load every value")
+
+  -- Same process, same digest: nothing to describe, not even from disk.
+  $held=open_read($cold,path_join($dir,"absent/catalogue.json"))
+  check(deep_eq(commands(),["settings.status","settings.get"]),"a held catalogue with the same digest must not describe")
+  check(len($held.catalog)==2,"a held catalogue must stay loaded")
+
+  -- Warm start: a new process with the same registry reads the disk.
+  $warm=open_read($core.initial("fixture"),$cache)
+  check(deep_eq(commands(),["settings.status","settings.get"]),"warm start must make zero describe calls: "..json_encode(commands()))
+  check($reply_bytes<4000,"warm start must read under 4 KB of settings replies")
+  check(len($warm.catalog)==2 and $warm.catalog[0].default=="dark","warm start must load the catalogue from disk")
+  print("Warm settings reply bytes="..to_string($reply_bytes)..", describe calls=0, describe bytes=0")
+
+  -- A wallpaper read asks for one prefix and keeps the other values.
+  $values["wallpaper.path"]="/usr/share/other.avif"
+  $warm=open_read($warm,$cache,"wallpaper")
+  check(deep_eq($calls[1].body,{binding:$warm.binding,view:"values",prefix:"wallpaper"}),"a wallpaper read must ask for its prefix")
+  check($warm.values["wallpaper.path"]=="/usr/share/other.avif" and $warm.values["terminal.font.family"]=="Mono","a wallpaper read must refresh only wallpaper values")
+
+  -- A new incarnation with the same registry keeps the catalogue.
+  $incarnation="second"
+  $warm=open_read($warm,$cache)
+  check(len(describe_bodies())==0,"same registry after service reincarnation must keep the catalogue")
+
+  -- settingsd moves on between status and get: status is asked once more.
+  $status_override={"1":{incarnation:"old"}}
+  $warm=open_read($warm,$cache)
+  check(deep_eq(commands(),["settings.status","settings.get","settings.status"]),"an incarnation race must re-read status once: "..json_encode(commands()))
+  check($warm.catalogue_digest==$digest,"a settled race must keep the catalogue")
+  -- If it still disagrees, the cache is not trusted: describe in full.
+  $status_override={"1":{incarnation:"old"},"2":{incarnation:"old"}}
+  $warm=open_read($warm,$cache)
+  check(deep_eq(commands(),["settings.status","settings.get","settings.status","settings.describe"]),"an unsettled race must describe in full: "..json_encode(commands()))
+  $status_override={}
+
+  -- A digest change refills the catalogue and the disk.
+  $digest=repeat("b",64)
+  $warm=open_read($warm,$cache)
+  check(deep_eq(describe_bodies(),[{}]),"a digest change must describe once")
+  check($warm.catalog[0].default=="light" and $warm.catalogue_digest==$digest,"the old digest's catalogue must be replaced")
+  $warm=open_read($core.initial("fixture"),$cache)
+  check(len(describe_bodies())==0 and $warm.catalog[0].default=="light","the new digest must be warm on the next start")
+
+  -- The registry changes between status and describe: status is asked once
+  -- more and the catalogue is named by the digest both agree on.
+  $race=path_join($dir,"race/catalogue.json")
+  $describe_digest=repeat("c",64)
+  $status_override={"2":{registry_digest:repeat("c",64)}}
+  $raced=open_read($core.initial("fixture"),$race)
+  check(deep_eq(commands(),["settings.status","settings.get","settings.describe","settings.status"]),"a describe race must re-read status once: "..json_encode(commands()))
+  check($raced.catalogue_digest==repeat("c",64) and json_parse(read_file($race)).registry_digest==repeat("c",64),"a settled describe race must name and save the described digest")
+  -- If status still disagrees, the catalogue stays unnamed and unsaved, and
+  -- the next read describes in full again.
+  remove($race)
+  $status_override={}
+  $raced=open_read($core.initial("fixture"),$race)
+  check(len($raced.catalog)==2 and $raced.catalogue_digest==nil and not is_file($race),"an unsettled describe race must not name or save the catalogue")
+  $describe_digest=nil
+  $raced=open_read($raced,$race)
+  check(deep_eq(describe_bodies(),[{}]) and $raced.catalogue_digest==$digest,"the read after an unsettled race must describe in full")
+
+  -- A settingsd without the digest keeps the old rule and writes no cache.
+  $digest=nil
+  $legacy_cache=path_join($dir,"legacy/catalogue.json")
+  $legacy=open_read($core.initial("fixture"),$legacy_cache)
+  check(deep_eq(describe_bodies(),[{}]) and len($legacy.catalog)==2 and $legacy.catalogue_digest==nil,"legacy settingsd must still supply the full catalogue")
+  check($reply_bytes>127000 and not is_file($legacy_cache),"the legacy read must carry the full fixture and save nothing")
+  $legacy=open_read($legacy,$legacy_cache)
+  check(len(describe_bodies())==0,"legacy settingsd reuses the catalogue within the same incarnation")
+  $incarnation="third"
+  $legacy=open_read($legacy,$legacy_cache)
+  check(deep_eq(describe_bodies(),[{}]),"legacy settingsd reloads the whole catalogue on reincarnation")
+finally
+  remove_dir($dir)
+end
