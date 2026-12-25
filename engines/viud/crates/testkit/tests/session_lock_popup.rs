@@ -1394,7 +1394,11 @@ fn a_pinch_right_after_a_lock_given_up_reaches_what_is_under_the_pointer() {
     let pointer = seat(&d.h, PRIMARY).get_pointer().unwrap();
     assert_eq!(pointer.current_focus(), Some(server_other));
     let theirs = &d.h.extra_clients[other].state.pinches;
-    assert_eq!(theirs, &["begin", "end"], "the pinch reaches the window under it");
+    assert_eq!(
+        theirs,
+        &["begin", "end"],
+        "the pinch reaches the window under it"
+    );
     let first = &d.h.client.state.pinches;
     assert!(first.is_empty(), "the first window got {first:?}");
 }
@@ -1412,7 +1416,11 @@ fn a_pinch_while_locked_reaches_no_client() {
     routed_pinch(&mut d);
     let pinches = &d.h.client.state.pinches;
     assert!(pinches.is_empty(), "the window got {pinches:?}");
-    assert_kept("a pinch while locked", seat_rules(&d, server_lock_surface(&d.h)));
+    pass(&mut d);
+    assert_kept(
+        "a pinch while locked",
+        seat_rules(&d, server_lock_surface(&d.h)),
+    );
 }
 
 #[test]
