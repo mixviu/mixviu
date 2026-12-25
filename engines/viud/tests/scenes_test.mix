@@ -310,7 +310,13 @@ fn model_publications($s)
   $s.scenes.probe.model["clock.time"] = 2
   $s.scenes.probe.model["1"] = 1
   $s.scenes.probe.model.nullable = nil
-  for $path in ["clock",[],[1],[""],["clock.time"],["missing"],["nullable"],["clock","time","x"]]
+  -- A string can be indexed like a list. Reject its shape before walking
+  -- the model, even if its first character is also a missing key.
+  for $path in ["clock",[]]
+    $hint = model_refused($s, "model.patch", merge($a,{path:$path}), "SCENES_MODEL")
+    check(contains($hint, "nonempty path"), "reject malformed path before lookup")
+  end
+  for $path in [[1],[""],["clock.time"],["missing"],["nullable"],["clock","time","x"]]
     $_ = model_refused($s, "model.patch", merge($a,{path:$path}), "SCENES_MODEL")
   end
   $s.scenes.probe.model = $old
