@@ -690,6 +690,12 @@ fn notification_service_changed($previous, $live)
   end
 end
 
+-- A quick restart is over before the roster is read, so both reads hold
+-- notifyd. The event still says that it came back.
+fn notification_service_back($args)
+  if $r.arrived($args, $NOTIFY) then $state.notify = $notifications.reconnect($state.notify) end
+end
+
 -- ── the clock: one wall-clock deadline per displayed minute ──────────────
 fn start_clock()
   if $state.clock_armed then return end
@@ -1014,6 +1020,7 @@ on props.changed
     if gap($event) then
       queue_registry()
     elif $a.path == "services.registered" then
+      notification_service_back($a)
       queue_registry()
     end
     return

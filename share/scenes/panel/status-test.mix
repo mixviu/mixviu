@@ -101,6 +101,8 @@ fn list_fixture()
   return {ok: true, value: $lists.rows}
 end
 $r.call = fn($target, $verb, $args) = list_fixture()
+$runtime = require(' .. json_encode(realpath($dir .. "/../lib/runtime.mix")) .. ')
+$r.arrived = fn($a, $name) = $runtime.arrived($a, $name)
 fn schedule() end
 fn arm_notification_confirm() end
 fn service_seen($name) end
@@ -120,7 +122,12 @@ $lists.rows = [{id: 3}, {id: 4}]
 deliver(6, "notification.created", {id: 4})
 check(snapshot().notes_count == 2 and read_notifications().ok and $lists.count == 2)
 notification_service_changed(["notify"], ["notify", "prefs"])
+notification_service_back({path: "services.registered", old: ["notify"], new: ["notify", "prefs"]})
 check(read_notifications().ok and $lists.count == 2)
+$lists.rows = [{id: 5}]
+notification_service_back({path: "services.registered", old: ["prefs"], new: ["notify", "prefs"]})
+notification_service_changed(["notify", "prefs"], ["notify", "prefs"])
+check(read_notifications().ok and read_notifications().ok and snapshot().notes_count == 1 and $lists.count == 3)
 print("PASS notification count folds deltas, recovers a gap once and ignores roster churn")
 '
   write_file($tmp .. "/probe.mix", $probe)
