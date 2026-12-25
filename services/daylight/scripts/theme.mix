@@ -5,10 +5,15 @@
 -- logic is lib/theme.mix, run in-process against this node's settingsd.
 --
 --   mix theme.mix [list]                  schemes, the current look, previous
---   mix theme.mix export [--delta] [FILE] the look as an overlay (stdout)
+--   mix theme.mix export [--delta] [FILE] the look as an overlay (stdout);
+--                                         overwrites FILE. --delta, the changes
+--                                         from the shipped look, is the only form
 --   mix theme.mix check FILE              full validation, nothing written
 --   mix theme.mix apply FILE              one settings.apply
---   mix theme.mix reset                   back to the shipped look, saving it
+--   mix theme.mix reset                   back to the shipped look, saving the
+--                                         current one to a new file
+--   mix theme.mix reset KEY...            drop just these tunes, or
+--                                         appearance.source (saved first)
 --   --json                                machine output, with Bus byte counts
 --   --name, --version, --author, --licence, --description   for export
 -- Installed at <prefix>/lib/daylight/theme.mix. Exit 0 done, 1 refused,
@@ -22,20 +27,30 @@ $json_out = $g.opts.json
 $cmd = $g.rest[0] ?? "list"
 $file = $g.rest[1]
 
+-- A refusal made here, before any request.
+fn stop($status, $code, $message, $hint)
+  if $json_out then
+    print(json_encode({ok: false, code: $code, message: $message, hint: $hint, calls: []}))
+  else
+    eprint("theme: " .. $t.printable($message))
+    eprint("  hint: " .. $t.printable($hint))
+  end
+  exit($status)
+end
+
 fn usage($why)
-  eprint("theme: " .. $why)
-  eprint("usage: theme [list | export [--delta] [FILE] | check FILE | apply FILE | reset] [--json]")
-  exit(2)
+  stop(2, "usage", $why, "usage: " .. $t.command({cli: realpath(script_path())}, []) ..
+    " [list | export [--delta] [FILE] | check FILE | apply FILE | reset [KEY...]] [--json]; export overwrites FILE, and --delta, the changes from the shipped look, is its only form")
 end
 
 fn listed($label, $keys)
-  if $keys != nil and len($keys) > 0 then print($label .. ": " .. join($keys, ", ")) end
+  if $keys != nil and len($keys) > 0 then print($label .. ": " .. $t.printable(join($keys, ", "))) end
 end
 
 fn print_values($values)
   if len(keys($values)) == 0 then print("  the shipped look") end
   for $key in sort(keys($values))
-    print("  " .. $key .. " = " .. to_string($values[$key]))
+    print("  " .. $t.printable($key .. " = " .. to_string($values[$key])))
   end
 end
 
@@ -43,14 +58,15 @@ if len($g.errors) > 0 then usage(join($g.errors, "; ")) end
 if not contains(["list", "export", "check", "apply", "reset"], $cmd) then usage("unknown command " .. $cmd) end
 $wants_file = contains(["check", "apply"], $cmd)
 if $wants_file and $file == nil then usage($cmd .. " needs a FILE") end
-if len($g.rest) > (if $wants_file or $cmd == "export" then 2 else 1 end) then usage("too many arguments") end
+$most = if $cmd == "reset" then 65 elif $wants_file or $cmd == "export" then 2 else 1 end
+if len($g.rest) > $most then usage("too many arguments") end
+
+$ctx = $t.new_context({cli: realpath(script_path())})
 if $g.opts.complete then
-  eprint("theme: complete themes are not available yet")
-  eprint("  hint: use `theme export --delta`, which carries the changes from the shipped look")
-  exit(1)
+  stop(1, "not_available", "complete themes are not available yet",
+    "use `" .. $t.command($ctx, ["export"]) .. "`, which carries the changes from the shipped look")
 end
 
-$ctx = $t.new_context({})
 $r = nil
 if $cmd == "list" then
   $r = $t.summary($ctx)
@@ -62,13 +78,15 @@ elif $cmd == "export" then
       write_atomic($file, $r.text)
       $r.file = $file
     catch $m
-      $r = {ok: false, code: "not_written", message: "cannot write " .. $file .. ": " .. $m, hint: "name a file in a directory you can write", calls: $r.calls}
+      $r = {ok: false, code: "not_written", message: $t.printable("cannot write " .. $file .. ": " .. $m), hint: "name a file in a directory you can write", calls: $r.calls}
     end
   end
 elif $cmd == "check" then
   $r = $t.check($ctx, $file)
 elif $cmd == "apply" then
   $r = $t.apply($ctx, $file)
+elif len($g.rest) > 1 then
+  $r = $t.drop_keys($ctx, slice($g.rest, 1))
 else
   $r = $t.reset($ctx)
 end
@@ -78,42 +96,53 @@ if $json_out then
   exit(if $r.ok then 0 else 1 end)
 end
 if not $r.ok then
-  eprint("theme: " .. $r.message .. " [" .. $r.code .. "]")
+  eprint("theme: " .. $r.message .. " [" .. $t.printable($r.code) .. "]")
+  -- Saved before the write that failed, so the caller must hear where.
+  if $r.previous != nil then eprint("  previous saved to " .. $t.printable($r.previous)) end
   if $r.hint != nil then eprint("  hint: " .. $r.hint) end
   exit(1)
 end
 
 if $cmd == "list" then
-  print("schemes: " .. join($r.schemes, ", "))
+  print("schemes: " .. $t.printable(join($r.schemes, ", ")))
   print("current look:")
   print_values($r.values)
   if $r.custom_source then print("a custom design source is in force") end
   listed("left to this desk", $r.kept)
-  print("previous: " .. ($r.previous ?? "none"))
+  print("previous: " .. $t.printable($r.previous ?? "none") .. (if len($r.saved) > 1 then " (newest of " .. to_string(len($r.saved)) .. " saved)" else "" end))
 elif $cmd == "export" then
   if $file == nil then
     -- stdout is the file itself; notes go to stderr.
     write_stdout($r.text)
-    if len($r.omitted) > 0 then eprint("omitted: " .. join($r.omitted, ", ")) end
+    if len($r.omitted) > 0 then eprint("omitted: " .. $t.printable(join($r.omitted, ", "))) end
   else
-    print("wrote " .. $file .. ": " .. to_string(len(keys($r.theme.values))) .. " values, " .. to_string(byte_length($r.text)) .. " bytes")
+    print("wrote " .. $t.printable($file) .. ": " .. to_string(len(keys($r.theme.values))) .. " values, " .. to_string(byte_length($r.text)) .. " bytes")
     listed("omitted", $r.omitted)
   end
 elif $cmd == "check" then
-  print($file .. " is valid; nothing was written")
+  print($t.printable($file) .. " is valid; nothing was written")
   print_values($r.changes)
   listed("would move", $r.validate.moved)
   listed("skipped (unknown tunable)", $r.skipped)
   listed("kept", $r.kept)
 elif $cmd == "apply" then
-  print("applied " .. $file .. " at revision " .. to_string($r.revision))
+  print("applied " .. $t.printable($file) .. " at revision " .. to_string($r.revision))
   listed("skipped (unknown tunable)", $r.skipped)
   listed("kept", $r.kept)
-elif not $r.changed then
-  print("already the shipped look; nothing to reset")
-  listed("kept", $r.kept)
+elif $r.dropped != nil then
+  print("reset " .. $t.printable(join($r.reset, ", ")) .. " at revision " .. to_string($r.revision))
+  for $key in sort(keys($r.dropped))
+    print("  was " .. $t.printable($key .. " = " .. to_string($r.dropped[$key])))
+  end
+  if $r.previous != nil then print("design source saved to " .. $t.printable($r.previous)) end
 else
-  print("reset to the shipped look at revision " .. to_string($r.revision))
-  print("previous look saved to " .. $r.previous)
+  if $r.changed then
+    print((if $r.source_note == nil then "reset to the shipped look" else "reset the overlay values" end) .. " at revision " .. to_string($r.revision))
+    print("previous look saved to " .. $t.printable($r.previous))
+    print("bring it back with `" .. $t.printable($t.command($ctx, ["apply", $r.previous])) .. "`")
+  else
+    print(if $r.source_note == nil then "already the shipped look; nothing to reset" else "nothing an overlay carries to reset" end)
+  end
+  if $r.source_note != nil then print($t.printable($r.source_note)) end
   listed("kept", $r.kept)
 end

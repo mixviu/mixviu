@@ -12,9 +12,10 @@
 --   $r = $t.apply($ctx, "look.theme.conf.mix")
 --
 -- Every operation returns {ok, ...}; a refusal is {ok: false, code, message,
--- hint}. Results that reached the Bus carry `calls`, one row per request:
--- {command, sent, received} in body bytes (the reply re-encoded as JSON).
--- Reads are targeted and each apply is one fenced settings.apply.
+-- hint}. `calls` lists every request sent, on refusals too: {command, sent,
+-- received} in body bytes (the reply re-encoded as JSON). Reads are targeted
+-- and each apply is one fenced settings.apply. A hint's commands run as
+-- printed. Saved looks are new files that nothing here overwrites or removes.
 
 $SCOPE = ["appearance.mode", "appearance.scheme", "appearance.roundness", "appearance.density",
   "appearance.ink_tint", "appearance.border_tint"]
@@ -27,8 +28,28 @@ $HEADER_KEYS = ["mixviu_theme", "kind", "name", "version", "author", "licence", 
 -- Byte bounds of the text fields; name is the only required one.
 $TEXT_LIMITS = {name: 64, version: 32, author: 128, licence: 64, description: 512}
 
+-- Text that may hold bytes from a theme file, made safe for a terminal: C0,
+-- DEL and C1 controls are shown as \xNN.
+fn printable($text)
+  return join(map(chars(to_string($text)), fn($c) = if ord($c) < 32 or (ord($c) >= 127 and ord($c) < 160) then sprintf("\\x%02x", ord($c)) else $c end), "")
+end
+
 fn refusal($code, $message, $hint, $extra = {})
-  return merge({ok: false, code: $code, message: $message, hint: $hint}, $extra)
+  return merge({ok: false, code: $code, message: printable($message), hint: printable($hint)}, $extra)
+end
+
+fn quoted($text)
+  return if re_match($text, '^[A-Za-z0-9_./+@%:,=-]+$') then $text else shell_quote($text) end
+end
+
+-- This script as a command line that runs as typed.
+fn command($ctx, $args)
+  return "mix " .. join(map(concat([$ctx.cli], $args), fn($a) = quoted($a)), " ")
+end
+
+-- A file argument that cannot be read as an option.
+fn file_arg($path)
+  return if starts_with($path, "-") then "./" .. $path else $path end
 end
 
 fn default_instance()
@@ -40,13 +61,43 @@ fn default_instance()
   return hostname()
 end
 
--- o: {instance, target, previous}, each optional.
+-- o: {instance, target, cli, saves}, each optional. `cli` is the theme script
+-- that hints name; `saves` is the directory reset writes into.
 fn new_context($o)
   return {
     target: $o.target ?? env("MIX_SETTINGS_SERVICE", "settingsd"),
     binding: {instance: $o.instance ?? default_instance(), profile: "default"},
-    previous: $o.previous ?? mix_path("var", "theme/previous.theme.conf.mix", {tier: "user"})
+    cli: $o.cli ?? mix_path("lib", "daylight/theme.mix"),
+    saves: $o.saves ?? mix_path("var", "theme", {tier: "user"})
   }
+end
+
+-- A name no earlier save has, sorting by time.
+fn new_save($ctx, $prefix, $suffix)
+  $now = time()
+  return $ctx.saves .. "/" .. $prefix .. "-" .. date_format($now, "%Y%m%d-%H%M%S", {utc: true}) ..
+    sprintf("-%03d-", floor(($now - floor($now)) * 1000)) .. substr(uuid(), 0, 8) .. $suffix
+end
+
+fn saved_looks($ctx)
+  return sort(glob($ctx.saves .. "/previous-*.theme.conf.mix"))
+end
+
+fn save($path, $text, $calls)
+  try
+    mkdir(dirname($path), {parents: true})
+    write_atomic($path, $text)
+  catch $m
+    return refusal("previous_not_saved", "cannot save to " .. $path .. ": " .. $m, "nothing was changed; make that directory writable and run it again", {calls: $calls})
+  end
+  return {ok: true}
+end
+
+-- A later step's refusal, listing what was sent before it too.
+fn with_calls($calls, $r)
+  $out = $r
+  $out.calls = concat($calls, $r.calls ?? [])
+  return $out
 end
 
 -- One request. A transport failure answers plain text, kept as the reply.
@@ -66,21 +117,27 @@ fn rpc($ctx, $command, $body)
   return {rc: $code, reply: $reply, call: {command: $command, sent: byte_length($wire), received: $received}}
 end
 
--- A refusal settingsd answered, with what to do about it.
-fn refused($r, $calls)
+fn unknown_hint($ctx)
+  return "the write may or may not have landed; run `" .. command($ctx, ["list"]) .. "` to see the look in force"
+end
+
+-- A refusal settingsd answered, with what to do about it. `file` is the theme
+-- file in play, when there is one.
+fn refused($ctx, $r, $calls, $file = nil)
   $reply = if type($r.reply) == "map" then $r.reply else {message: to_string($r.reply)} end
   $status = $reply.status ?? $reply.error_code ?? "settings_unavailable"
-  $diagnostics = $reply.diagnostics ?? []
-  $message = $reply.message ?? (if len($diagnostics) > 0 then join(map($diagnostics, fn($d) = $d.path .. ": " .. $d.message), "; ") else $status end)
+  $diagnostics = if type($reply.diagnostics) == "list" then filter($reply.diagnostics, fn($d) = type($d) == "map") else [] end
+  $message = $reply.message ?? (if len($diagnostics) > 0 then join(map($diagnostics, fn($d) = to_string($d.path) .. ": " .. to_string($d.message)), "; ") else $status end)
   $hint = "check that settingsd is running and reachable on this node's Bus"
   if $status == "validation_failed" then
-    $hint = "nothing was changed; fix the named values and run `theme check FILE`"
+    $again = if $file == nil then "run it again" else "run `" .. command($ctx, ["check", file_arg($file)]) .. "`" end
+    $hint = "nothing was changed; fix the named values and " .. $again
   elif $status == "conflict" then
     $hint = "the settings changed while this ran; nothing was changed, run it again"
   elif $status == "authority_unreachable" then
-    $hint = "settings here mirror " .. to_string($reply.node) .. "; run theme on that node"
+    $hint = "settings here mirror " .. to_string($reply.node) .. "; run this on that node"
   elif $status == "outcome_unknown" then
-    $hint = "the write may or may not have landed; run `theme export --delta` to see the look in force"
+    $hint = unknown_hint($ctx)
   end
   return refusal($status, $message, $hint, {diagnostics: $diagnostics, calls: $calls})
 end
@@ -99,16 +156,16 @@ fn read_state($ctx)
     $r = rpc($ctx, "settings.get", $body)
     push($calls, $r.call)
   end
-  if $r.rc != 0 or type($r.reply) != "map" or $r.reply.values == nil then return refused($r, $calls) end
+  if $r.rc != 0 or type($r.reply) != "map" or type($r.reply.values) != "map" then return refused($ctx, $r, $calls) end
   return {ok: true, ctx: $ctx, incarnation: $r.reply.incarnation, revision: $r.reply.revision,
     values: $r.reply.values, design: ($r.reply.resolved ?? {}).source_digest, calls: $calls}
 end
 
 -- The tunable catalogue by name and alias. About 70 KB, so only asked for when
--- a tune.* key is actually in play.
+-- a tune.* key is actually in play, and once per operation.
 fn catalogue($ctx)
   $r = rpc($ctx, "settings.describe", {prefix: "tune"})
-  if $r.rc != 0 or type($r.reply) != "map" or type($r.reply.tunables) != "list" then return refused($r, [$r.call]) end
+  if $r.rc != 0 or type($r.reply) != "map" or type($r.reply.tunables) != "list" then return refused($ctx, $r, [$r.call]) end
   $by = {}
   for $t in $r.reply.tunables
     $by[$t.name] = $t
@@ -119,15 +176,16 @@ fn catalogue($ctx)
   return {ok: true, by: $by, calls: [$r.call]}
 end
 
--- "plain" travels in an overlay; "colour", "alpha" and "unknown" do not.
--- settings.describe has no alpha kind: an alpha (or colour mix) is a number
--- whose only domain is paint, because it changes no layout, text or input.
--- A kind this file does not know is refused, not guessed.
+-- "plain" travels in an overlay; "colour", "alpha", "paint" and "unknown" do
+-- not. settings.describe has no alpha kind, so a number is judged by its
+-- domains and fails safe: one that paints at all stays on its desk. A kind
+-- this file does not know is refused, not guessed.
 fn kind_of($t)
   if $t.kind == "colour" then return "colour" end
   if $t.kind == "number" then
     if type($t.domains) != "list" or len($t.domains) == 0 then return "unknown" end
-    return if deep_eq($t.domains, ["paint"]) then "alpha" else "plain" end
+    if not contains($t.domains, "paint") then return "plain" end
+    return if len($t.domains) == 1 then "alpha" else "paint" end
   end
   return if contains(["choice", "flag", "radius"], $t.kind) then "plain" else "unknown" end
 end
@@ -144,15 +202,19 @@ fn tune_keys($values)
 end
 
 -- The desk's authored tunes: `plain` ({key: value}) is the overlay's to
--- change; `kept` names every other one, which is left alone.
-fn authored($ctx, $values)
-  $out = {ok: true, plain: {}, kept: [], calls: []}
+-- change; `kept` names every other one, which is left alone. `by` is the
+-- catalogue, when the caller already has it.
+fn authored($ctx, $values, $by = nil)
+  $out = {ok: true, plain: {}, kept: [], by: $by, calls: []}
   if len(tune_keys($values)) == 0 then return $out end
-  $cat = catalogue($ctx)
-  if not $cat.ok then return $cat end
-  $out.calls = $cat.calls
+  if $by == nil then
+    $cat = catalogue($ctx)
+    if not $cat.ok then return $cat end
+    $out.by = $cat.by
+    $out.calls = $cat.calls
+  end
   for $key in tune_keys($values)
-    $t = tunable_for($cat.by, $key)
+    $t = tunable_for($out.by, $key)
     if $t != nil and kind_of($t) == "plain" then
       $out.plain[$key] = $values[$key]
     else
@@ -164,11 +226,11 @@ end
 
 -- What the desk changes from the shipped base: scope values that differ from
 -- their registry default, and the authored plain tunes.
-fn delta($ctx, $state)
+fn delta($ctx, $state, $by = nil)
   $calls = []
   $d = rpc($ctx, "settings.describe", {prefix: "appearance"})
   push($calls, $d.call)
-  if $d.rc != 0 or type($d.reply) != "map" or type($d.reply.keys) != "list" then return refused($d, $calls) end
+  if $d.rc != 0 or type($d.reply) != "map" or type($d.reply.keys) != "list" then return refused($ctx, $d, $calls) end
   $defaults = {}
   $schemes = []
   for $k in $d.reply.keys
@@ -179,8 +241,8 @@ fn delta($ctx, $state)
   for $key in $SCOPE
     if $state.values[$key] != nil and not deep_eq($state.values[$key], $defaults[$key]) then $values[$key] = $state.values[$key] end
   end
-  $a = authored($ctx, $state.values)
-  if not $a.ok then return $a end
+  $a = authored($ctx, $state.values, $by)
+  if not $a.ok then return with_calls($calls, $a) end
   return {ok: true, values: merge($values, $a.plain), kept: $a.kept, registry: $d.reply.registry, schemes: $schemes,
     calls: concat($calls, $a.calls)}
 end
@@ -205,26 +267,34 @@ fn header_problem($theme)
 end
 
 -- A theme from text, checked for size and shape. No Bus.
-fn from_text($text)
+fn from_text($ctx, $text)
   if byte_length($text) > $MAX_BYTES then
     return refusal("too_large", to_string(byte_length($text)) .. " bytes; an overlay is at most " .. to_string($MAX_BYTES), "keep overlays to the values they change")
   end
+  $written = "as `" .. command($ctx, ["export"]) .. "` writes it"
   $theme = nil
   try
     $theme = data_parse($text)
   catch $m
-    return refusal("not_strict_data", $m, "an overlay is strict conf.mix data, as `theme export --delta` writes it")
+    return refusal("not_strict_data", $m, "an overlay is strict conf.mix data, " .. $written)
   end
   $problem = header_problem($theme)
-  if $problem != nil then return refusal("bad_header", $problem, "start from a file written by `theme export --delta`") end
+  if $problem != nil then return refusal("bad_header", $problem, "start from a file " .. $written) end
   if len(keys($theme.values)) > $MAX_VALUES then
     return refusal("too_many_values", to_string(len(keys($theme.values))) .. " values; an overlay holds at most " .. to_string($MAX_VALUES), "drop values the look does not need")
+  end
+  $nested = filter(sort(keys($theme.values)), fn($k) = not contains(["string", "number", "bool"], type($theme.values[$k])))
+  if len($nested) > 0 then
+    return refusal("bad_value", "not a single value: " .. join(map($nested, fn($k) = $k .. " (" .. type($theme.values[$k]) .. ")"), ", "),
+      "every value is text, a number or true/false")
   end
   return {ok: true, theme: $theme}
 end
 
-fn load($path)
-  if not is_file($path) then return refusal("no_such_file", "no file " .. $path, "name a file written by `theme export --delta`") end
+fn load($ctx, $path)
+  if not is_file($path) then
+    return refusal("no_such_file", "no file " .. $path, "name a file written by `" .. command($ctx, ["export"]) .. "`")
+  end
   -- Sized before it is read, so a huge file is never loaded.
   if stat($path).size > $MAX_BYTES then
     return refusal("too_large", to_string(stat($path).size) .. " bytes; an overlay is at most " .. to_string($MAX_BYTES), "keep overlays to the values they change")
@@ -235,12 +305,12 @@ fn load($path)
   catch $m
     return refusal("unreadable", $m, "an overlay is a readable UTF-8 text file")
   end
-  return from_text($text)
+  return from_text($ctx, $text)
 end
 
 -- The file's values as they would be written: keys outside the scope refuse
 -- the whole file, unknown and retired tunes are skipped and listed, and an
--- alias takes its current name.
+-- alias takes its current name. `by` is the catalogue, if it was needed.
 fn scoped($ctx, $theme)
   $values = {}
   $refused = []
@@ -254,12 +324,14 @@ fn scoped($ctx, $theme)
     end
   end
   $calls = []
+  $by = nil
   if len(tune_keys($theme.values)) > 0 then
     $cat = catalogue($ctx)
     if not $cat.ok then return $cat end
     $calls = $cat.calls
+    $by = $cat.by
     for $key in tune_keys($theme.values)
-      $t = tunable_for($cat.by, $key)
+      $t = tunable_for($by, $key)
       if $t == nil then
         push($skipped, $key)
         continue
@@ -279,32 +351,44 @@ fn scoped($ctx, $theme)
     return refusal("out_of_scope", "not allowed in an overlay: " .. join(map($refused, fn($x) = $x.key .. " (" .. $x.why .. ")"), ", "),
       if $tunes then $TUNE_HINT else $SCOPE_HINT end, {refused: map($refused, fn($x) = $x.key), calls: $calls})
   end
-  return {ok: true, values: $values, skipped: $skipped, calls: $calls}
+  return {ok: true, values: $values, skipped: $skipped, by: $by, calls: $calls}
+end
+
+-- How to bring a look back within what one saved file holds.
+fn drop_hint($ctx, $values)
+  $over = len(keys($values)) - $MAX_VALUES
+  $names = take(tune_keys($values), 0 - min($over, $MAX_BATCH))
+  return "a saved look holds " .. to_string($MAX_VALUES) .. " values and this one has " .. to_string(len(keys($values))) ..
+    "; see them with `" .. command($ctx, ["list"]) .. "`, drop tunes you can spare (their values are not saved), for example `" ..
+    command($ctx, concat(["reset"], $names)) .. "`"
 end
 
 -- Everything an apply would send: the file's values, a reset for every
 -- authored scope key it does not carry, and what is left alone.
 fn plan($ctx, $path)
-  $file = load($path)
-  if not $file.ok then return $file end
+  $file = load($ctx, $path)
+  if not $file.ok then return with_calls([], $file) end
   $new = scoped($ctx, $file.theme)
   if not $new.ok then return $new end
   $state = read_state($ctx)
-  if not $state.ok then return $state end
-  $old = authored($state.ctx, $state.values)
-  if not $old.ok then return $old end
-  -- One catalogue read serves both sides.
-  $calls = concat($new.calls, $state.calls)
-  if len($new.calls) == 0 then $calls = concat($calls, $old.calls) end
+  if not $state.ok then return with_calls($new.calls, $state) end
+  $sent = concat($new.calls, $state.calls)
+  -- The file's catalogue read, when there was one, serves the desk's side too.
+  $old = authored($state.ctx, $state.values, $new.by)
+  if not $old.ok then return with_calls($sent, $old) end
+  $calls = concat($sent, $old.calls)
   $reset = filter($SCOPE, fn($k) = not has_key($new.values, $k))
   $reset = concat($reset, filter(sort(keys($old.plain)), fn($k) = not has_key($new.values, $k)))
   $size = len(keys($new.values)) + len($reset)
   if $size > $MAX_BATCH then
-    $hint = "run `theme reset`, then `theme apply " .. $path .. "`"
-    if len(keys($old.plain)) > $MAX_VALUES - len($SCOPE) then
-      $hint = "reset some tune.* keys with settings.reset until at most " .. to_string($MAX_VALUES - len($SCOPE)) .. " remain, then run `theme reset` and `theme apply " .. $path .. "`"
-    end
-    return refusal("batch_limit", to_string($size) .. " changes and resets; one settings.apply takes " .. to_string($MAX_BATCH), $hint, {calls: $calls})
+    -- Whether a plain reset can save this look depends on how many values it
+    -- would save, which only the registry defaults tell.
+    $d = delta($state.ctx, $state, $old.by)
+    if not $d.ok then return with_calls($calls, $d) end
+    $steps = "run `" .. command($ctx, ["reset"]) .. "`, then `" .. command($ctx, ["apply", file_arg($path)]) .. "`"
+    $hint = if len(keys($d.values)) > $MAX_VALUES then drop_hint($ctx, $d.values) .. ", then " .. $steps else $steps end
+    return refusal("batch_limit", to_string($size) .. " changes and resets; one settings.apply takes " .. to_string($MAX_BATCH), $hint,
+      {calls: concat($calls, $d.calls)})
   end
   return {ok: true, ctx: $state.ctx, state: $state, changes: $new.values, reset: $reset,
     kept: $old.kept, skipped: $new.skipped, calls: $calls}
@@ -315,17 +399,18 @@ fn request($ctx, $state, $changes, $reset)
     operation_id: "theme-" .. uuid(), changes: $changes, reset: $reset}
 end
 
--- The one write. A reply that never arrived leaves the outcome unknown.
-fn write($ctx, $state, $changes, $reset, $calls)
+-- The one write. It happened only if the reply names the new revision; a
+-- reply that neither does that nor refuses leaves the outcome unknown.
+fn write($ctx, $state, $changes, $reset, $calls, $file = nil)
   $r = rpc($ctx, "settings.apply", request($ctx, $state, $changes, $reset))
   push($calls, $r.call)
-  if $r.rc != 0 or type($r.reply) != "map" then
-    if type($r.reply) != "map" then
-      return refusal("outcome_unknown", to_string($r.reply), "the write may or may not have landed; run `theme export --delta` to see the look in force", {calls: $calls})
-    end
-    return refused($r, $calls)
+  $answered = type($r.reply) == "map"
+  if $r.rc != 0 and $answered then return refused($ctx, $r, $calls, $file) end
+  if $r.rc == 0 and $answered and contains(["changed", "unchanged"], $r.reply.status) and type($r.reply.receipt) == "map" and $r.reply.receipt.revision != nil then
+    return {ok: true, revision: $r.reply.receipt.revision, calls: $calls}
   end
-  return {ok: true, revision: $r.reply.revision ?? ($r.reply.receipt ?? {}).revision, calls: $calls}
+  $message = if type($r.reply) == "string" and $r.reply != "" then $r.reply else "settingsd's reply did not name a new revision" end
+  return refusal("outcome_unknown", $message, unknown_hint($ctx), {calls: $calls})
 end
 
 -- Full validation by settingsd, nothing written. `validate` is its reply
@@ -336,7 +421,11 @@ fn check($ctx, $path)
   $r = rpc($p.ctx, "settings.validate", request($p.ctx, $p.state, $p.changes, $p.reset))
   $calls = $p.calls
   push($calls, $r.call)
-  if $r.rc != 0 or type($r.reply) != "map" then return refused($r, $calls) end
+  if $r.rc != 0 or type($r.reply) != "map" then return refused($p.ctx, $r, $calls, $path) end
+  if $r.reply.status != "valid" then
+    return refusal("not_valid", "settingsd did not say the look is valid (status " .. to_string($r.reply.status) .. ")",
+      "nothing was written; check that this node's settingsd is current", {calls: $calls})
+  end
   $validate = {}
   for $key in keys($r.reply)
     if $key != "effective" then $validate[$key] = $r.reply[$key] end
@@ -347,14 +436,14 @@ end
 fn apply($ctx, $path)
   $p = plan($ctx, $path)
   if not $p.ok then return $p end
-  $w = write($p.ctx, $p.state, $p.changes, $p.reset, $p.calls)
+  $w = write($p.ctx, $p.state, $p.changes, $p.reset, $p.calls, $path)
   if not $w.ok then return $w end
   return {ok: true, revision: $w.revision, changes: $p.changes, reset: $p.reset, kept: $p.kept, skipped: $p.skipped, calls: $w.calls}
 end
 
 -- The overlay text for a delta. meta: {name, version, author, licence,
 -- description}, each optional.
-fn render($state, $d, $meta)
+fn render($ctx, $state, $d, $meta)
   $theme = {mixviu_theme: 1, kind: "overlay", name: $meta.name ?? "My look", version: $meta.version ?? "1.0"}
   for $field in ["author", "licence", "description"]
     if $meta[$field] != nil then $theme[$field] = $meta[$field] end
@@ -362,9 +451,13 @@ fn render($state, $d, $meta)
   $theme.base = {design: $state.design, registry: $d.registry}
   $theme.values = $d.values
   $text = data_encode($theme, true) .. "\n"
-  $checked = from_text($text)
+  $checked = from_text($ctx, $text)
   if not $checked.ok then return $checked end
   return {ok: true, theme: $theme, text: $text}
+end
+
+fn clear_source_command($ctx)
+  return "`" .. command($ctx, ["reset", "appearance.source"]) .. "`"
 end
 
 -- The current look as an overlay; `omitted` names what it cannot carry.
@@ -373,48 +466,87 @@ fn export_look($ctx, $meta)
   if not $state.ok then return $state end
   if $state.values["appearance.source"] != nil then
     return refusal("custom_source", "a custom design source is in force, which an overlay cannot carry",
-      "complete themes are not available yet; reset appearance.source to export an overlay", {calls: $state.calls})
+      "complete themes are not available yet; to export an overlay, drop the source (its text is saved first) with " .. clear_source_command($ctx),
+      {calls: $state.calls})
   end
   $d = delta($state.ctx, $state)
-  if not $d.ok then return $d end
+  if not $d.ok then return with_calls($state.calls, $d) end
   $calls = concat($state.calls, $d.calls)
-  $out = render($state, $d, $meta)
-  if not $out.ok then return merge($out, {calls: $calls}) end
+  $out = render($state.ctx, $state, $d, $meta)
+  if not $out.ok then
+    if len(keys($d.values)) > $MAX_VALUES then $out.hint = printable(drop_hint($ctx, $d.values) .. ", then export again") end
+    return with_calls($calls, $out)
+  end
   return {ok: true, theme: $out.theme, text: $out.text, omitted: $d.kept, calls: $calls}
 end
 
--- Return the scope to the shipped base, saving the look it replaces first.
+-- Return the scope to the shipped base, saving the look it replaces first, in
+-- a file of its own.
 fn reset($ctx)
   $state = read_state($ctx)
   if not $state.ok then return $state end
   $d = delta($state.ctx, $state)
-  if not $d.ok then return $d end
+  if not $d.ok then return with_calls($state.calls, $d) end
   $calls = concat($state.calls, $d.calls)
+  -- A custom design source is outside an overlay, so it stays; say how to go.
+  $source_note = if $state.values["appearance.source"] == nil then nil else
+    "a custom design source is in force; it is outside an overlay, so reset leaves it. Drop it (its text is saved first) with " .. clear_source_command($ctx) end
   if len(keys($d.values)) == 0 then
-    -- Nothing to reset, and the saved previous look must not be overwritten.
-    return {ok: true, changed: false, kept: $d.kept, revision: $state.revision, calls: $calls}
+    return {ok: true, changed: false, source_note: $source_note, kept: $d.kept, revision: $state.revision, calls: $calls}
   end
-  $out = render($state, $d, {name: "Previous look"})
-  if not $out.ok then return merge($out, {hint: "nothing was changed; reset some tune.* keys with settings.reset first", calls: $calls}) end
-  $path = $state.ctx.previous
-  try
-    mkdir(dirname($path), {parents: true})
-    write_atomic($path, $out.text)
-  catch $m
-    return refusal("previous_not_saved", "cannot save the previous look to " .. $path .. ": " .. $m, "nothing was changed; make that directory writable and run it again", {calls: $calls})
+  $out = render($state.ctx, $state, $d, {name: "Previous look"})
+  if not $out.ok then
+    $hint = "nothing was changed"
+    if len(keys($d.values)) > $MAX_VALUES then $hint = $hint .. "; " .. drop_hint($ctx, $d.values) .. ", then run `" .. command($ctx, ["reset"]) .. "` again" end
+    $out.hint = printable($hint)
+    return with_calls($calls, $out)
   end
+  $path = new_save($state.ctx, "previous", ".theme.conf.mix")
+  $saved = save($path, $out.text, $calls)
+  if not $saved.ok then return $saved end
   $w = write($state.ctx, $state, {}, sort(keys($d.values)), $calls)
   if not $w.ok then return merge($w, {previous: $path}) end
-  return {ok: true, changed: true, revision: $w.revision, previous: $path, reset: sort(keys($d.values)), kept: $d.kept, calls: $w.calls}
+  return {ok: true, changed: true, revision: $w.revision, previous: $path, source_note: $source_note, reset: sort(keys($d.values)), kept: $d.kept, calls: $w.calls}
+end
+
+-- Drop exactly the named keys: authored plain tunes, whose old values are
+-- returned in `dropped`, and appearance.source, whose text is saved first.
+fn drop_keys($ctx, $wanted)
+  $state = read_state($ctx)
+  if not $state.ok then return $state end
+  $old = authored($state.ctx, $state.values)
+  if not $old.ok then return with_calls($state.calls, $old) end
+  $calls = concat($state.calls, $old.calls)
+  $source = $state.values["appearance.source"]
+  $names = sort(unique($wanted))
+  $other = filter($names, fn($k) = not (has_key($old.plain, $k) or ($k == "appearance.source" and $source != nil)))
+  if len($other) > 0 then
+    return refusal("cannot_reset", "not an authored tune or design source here: " .. join($other, ", "),
+      "name keys as `" .. command($ctx, ["list"]) .. "` shows them; `" .. command($ctx, ["reset"]) .. "` alone resets the whole look", {calls: $calls})
+  end
+  $path = nil
+  if contains($names, "appearance.source") then
+    $path = new_save($state.ctx, "design-source", ".txt")
+    $saved = save($path, $source, $calls)
+    if not $saved.ok then return $saved end
+  end
+  $w = write($state.ctx, $state, {}, $names, $calls)
+  if not $w.ok then return merge($w, {previous: $path}) end
+  $dropped = {}
+  for $key in $names
+    if has_key($old.plain, $key) then $dropped[$key] = $old.plain[$key] end
+  end
+  return {ok: true, changed: true, revision: $w.revision, previous: $path, reset: $names, dropped: $dropped, calls: $w.calls}
 end
 
 fn summary($ctx)
   $state = read_state($ctx)
   if not $state.ok then return $state end
   $d = delta($state.ctx, $state)
-  if not $d.ok then return $d end
+  if not $d.ok then return with_calls($state.calls, $d) end
+  $looks = saved_looks($ctx)
   return {ok: true, schemes: $d.schemes, values: $d.values, kept: $d.kept,
     custom_source: $state.values["appearance.source"] != nil,
-    previous: if is_file($ctx.previous) then $ctx.previous else nil end,
+    previous: if len($looks) > 0 then $looks[len($looks) - 1] else nil end, saved: $looks,
     revision: $state.revision, calls: concat($state.calls, $d.calls)}
 end

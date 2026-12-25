@@ -2,8 +2,10 @@
 -- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- theme_test: overlay themes against a real settingsd on a private Bus.
 -- Round trip, what an overlay refuses, skips, omits and keeps, the size and
--- batch bounds, one settings.apply per apply, a refused apply changing
--- nothing, and reset saving the look it replaces.
+-- batch bounds, one fenced settings.apply per apply, refused and unanswered
+-- writes, reset keeping every look it saves, and the printed hints run as
+-- commands. tests/fixtures/theme_fake_settingsd.mix stands in front of
+-- settingsd for races and replies a real one cannot be made to give.
 -- Run from the checkout root: mix services/daylight/tests/theme_test.mix
 -- MIX_TEST_MIX_EXE / MIX_TEST_NODED_EXE / MIX_TEST_SETTINGSD_EXE choose the binaries.
 
@@ -12,6 +14,7 @@ $test_bins = require("../../../tests/lib/binaries.mix")
 $t = require("../scripts/lib/theme.mix")
 $here = dirname(realpath($0))
 $cli = realpath($here .. "/../scripts/theme.mix")
+$fake = realpath($here .. "/fixtures/theme_fake_settingsd.mix")
 $mix = env("MIX_TEST_MIX_EXE", realpath("/proc/self/exe"))
 $noded = $test_bins.binary("noded")
 $settingsd = $test_bins.binary("settingsd")
@@ -50,9 +53,25 @@ fn set_look($changes, $reset = [])
   if $r.rc != 0 then raise("TEST_APPLY", to_string($r.reply)) end
 end
 
+-- The desk's authored tunes.
+fn tuned()
+  $values = state().values
+  $out = {}
+  for $key in filter(keys($values), fn($k) = starts_with($k, "tune."))
+    $out[$key] = $values[$key]
+  end
+  return $out
+end
+
+-- Exactly this look on the desk, and nothing else in the scope.
+fn only($changes)
+  set_look({}, concat($SIX, ["tune.*", "appearance.source"]))
+  set_look($changes)
+end
+
 fn file($name, $values, $extra = {})
   $path = $tmp .. "/" .. $name
-  write_file($path, data_encode(merge({mixviu_theme: 1, kind: "overlay", name: $name, values: $values}, $extra), true) .. "\n")
+  write_file($path, data_encode(merge({mixviu_theme: 1, kind: "overlay", name: "t", values: $values}, $extra), true) .. "\n")
   return $path
 end
 
@@ -60,26 +79,85 @@ fn applies($r)
   return len(filter($r.calls ?? [], fn($c) = $c.command == "settings.apply"))
 end
 
+fn commands($r)
+  return map($r.calls ?? [], fn($c) = $c.command)
+end
+
+-- What the stand-in received since the last mode().
+fn logged()
+  if not is_file($tmp .. "/fake.log") then return [] end
+  return map(filter(split(read_file($tmp .. "/fake.log"), "\n"), fn($l) = $l != ""), fn($l) = json_parse($l))
+end
+
+fn sent()
+  return map(filter(logged(), fn($e) = starts_with($e.command, "settings.")), fn($e) = $e.command)
+end
+
+fn mode($how)
+  write_file($tmp .. "/fake.mode", $how)
+  write_file($tmp .. "/fake.log", "")
+end
+
+fn theme($argv, $extra = {})
+  return run_argv(concat([$mix, $cli], $argv), {env: merge($cli_env, $extra), timeout: 15})
+end
+
+-- The commands a printed text offers, and one of them run as typed.
+fn offered($text)
+  return map(re_find($text, "`([^`]+)`"), fn($m) = $m.groups[0])
+end
+
+fn typed($command)
+  return run_argv([$mix, "-c", $command], {env: $cli_env, timeout: 15})
+end
+
+-- No control character but the newlines the script writes itself.
+fn terminal_safe($text)
+  return all(chars($text), fn($c) = $c == "\n" or (ord($c) >= 32 and (ord($c) < 127 or ord($c) >= 160)))
+end
+
+fn keyed($key, $value)
+  $out = {}
+  $out[$key] = $value
+  return $out
+end
+
+fn tunes($list, $from, $to)
+  $out = {}
+  for $i = $from to $to
+    $out["tune." .. $list[$i].name] = 4
+  end
+  return $out
+end
+
 $sd = nil
+$fk = nil
 $bus = nil
 try
   mkdir($tmp .. "/home", {parents: true})
   $bus = $pb.start({dir: $tmp .. "/bus", name: "theme-test", noded: $noded})
   $env = merge($pb.client_env($bus), {HOME: $tmp .. "/home"})
+  $cli_env = merge($env, {MIX_SETTINGS_INSTANCE: "themetest", PATH: dirname($mix) .. ":" .. env("PATH")})
   $init = run_argv([$settingsd, "init", "--instance", "themetest", "--root", $tmp .. "/settings"], {env: $env, timeout: 30, stderr: "stdout"})
   if $init.exit_code != 0 then raise("TEST_INIT", $init.stdout) end
   $sd = spawn([$settingsd, "serve", "--instance", "themetest", "--root", $tmp .. "/settings"],
     {detach: true, env: $env, stdout: {file: $tmp .. "/settingsd.log", append: true}, stderr: "stdout"})
+  $fk = spawn([$mix, "--serve", $fake, "--name", "themefake"], {detach: true,
+    env: merge($env, {FAKE_LOG: $tmp .. "/fake.log", FAKE_MODE: $tmp .. "/fake.mode", MIX_STATS: "off"}),
+    stdout: {file: $tmp .. "/fake.out", append: true}, stderr: "stdout"})
   $up = false
   for $i = 1 to 200
-    if call("settings.status", {binding: $binding}).rc == 0 then
+    send themefake fake.ping timeout=2
+    if $rc == 0 and call("settings.status", {binding: $binding}).rc == 0 then
       $up = true
       break
     end
     sleep(0.05)
   end
-  if not $up then raise("TEST_SETTINGSD", read_file($tmp .. "/settingsd.log")) end
-  $ctx = $t.new_context({instance: "themetest", previous: $tmp .. "/state/previous.theme.conf.mix"})
+  if not $up then raise("TEST_SERVICES", read_file($tmp .. "/settingsd.log") .. read_file($tmp .. "/fake.out")) end
+  $ctx = $t.new_context({instance: "themetest", cli: $cli, saves: $tmp .. "/state"})
+  $via = $t.new_context({instance: "themetest", cli: $cli, saves: $tmp .. "/via", target: "themefake"})
+  $run = "`mix " .. $cli .. " "
 
   -- Every tunable's class comes from settings.describe. The names here are
   -- only the test's independent oracle for that rule.
@@ -89,6 +167,9 @@ try
   check("describe lists colour and alpha tunables", len($colours) > 0 and len($alphas) > 0)
   check("every colour tunable is classed out", all($colours, fn($x) = $t.kind_of($x) == "colour"))
   check("every alpha tunable is classed out", all($alphas, fn($x) = $t.kind_of($x) == "alpha"))
+  $painted = filter($tunables, fn($x) = $x.kind == "number" and contains($x.domains, "paint"))
+  check("a number that paints at all stays on its desk", len($painted) > len($alphas) and all($painted, fn($x) = $t.kind_of($x) != "plain") and
+    $t.kind_of({kind: "number", domains: ["layout", "paint"]}) == "paint")
   check("a kind this code does not know is refused", $t.kind_of({kind: "gradient", domains: ["paint"]}) == "unknown" and
     $t.kind_of({kind: "number"}) == "unknown")
 
@@ -126,6 +207,11 @@ try
   $r = $t.apply($ctx, file("alpha", {"tune.style.disabled_alpha": 0.1}))
   check("an alpha tune is refused by name", not $r.ok and deep_eq($r.refused, ["tune.style.disabled_alpha"]) and
     $r.hint == "colour and alpha tunes join overlays once they are floor-checked")
+  $r = $t.apply($ctx, file("painted", {"tune.style.toggle_box_radius": 4}))
+  check("a layout tune that also paints is refused by name", not $r.ok and deep_eq($r.refused, ["tune.style.toggle_box_radius"]))
+  $r = $t.apply($ctx, file("nested", {"appearance.scheme": ["mono"], "tune.style.radius": {x: 1}}))
+  check("a list or map value is refused by name", not $r.ok and $r.code == "bad_value" and
+    contains($r.message, "appearance.scheme (list)") and contains($r.message, "tune.style.radius (map)"))
   $r = $t.apply($ctx, file("header", {}, {extra_field: 1}))
   check("an unknown header field is refused", not $r.ok and $r.code == "bad_header")
   write_file($tmp .. "/big", read_file(file("big-base", {})) .. "-- " .. repeat("x", 16400) .. "\n")
@@ -143,11 +229,32 @@ try
   check("an unknown tunable is skipped and listed, an alias mapped", $r.ok and deep_eq($r.skipped, ["tune.style.no_such_token"]) and
     state().values["tune.style.field_radius"] == 6)
 
+  $before = state().revision
+  $r = $t.apply($ctx, $tmp .. "/unknown")
+  check("a look already in force applies and moves nothing", $r.ok and $r.revision == $before)
+
+  -- A value settingsd rejects: check and apply both say so and change nothing.
   $before = state()
-  $r = $t.apply($ctx, file("invalid", {"appearance.scheme": "nope", "appearance.mode": "dark"}))
+  $invalid = file("invalid", {"appearance.scheme": "nope", "appearance.mode": "dark"})
+  $r = $t.check($ctx, $invalid)
+  check("check refuses an invalid value", not $r.ok and $r.code == "validation_failed" and contains(commands($r), "settings.validate") and
+    state().revision == $before.revision)
+  $r = $t.apply($ctx, $invalid)
   $s = state()
   check("a refused apply changes neither the revision nor the look", not $r.ok and $r.code == "validation_failed" and
     $s.revision == $before.revision and deep_eq($s.values, $before.values))
+  $again = typed(offered($r.hint)[0])
+  check("the invalid value hint checks that file as typed", contains($r.hint, $run .. "check " .. $invalid .. "`") and
+    $again.exit_code == 1 and contains($again.stderr, "[validation_failed]"))
+
+  -- Text from a file never reaches the terminal raw.
+  $esc = chr(27)
+  $r = theme(["apply", file("control-unknown", keyed("tune.style." .. $esc .. "[2J", 1))])
+  check("a skipped key prints its control characters escaped", $r.exit_code == 0 and terminal_safe($r.stdout) and contains($r.stdout, "\\x1b[2J"))
+  $r = theme(["apply", file("control-scope", keyed("a" .. chr(127) .. chr(155) .. chr(7), 1))])
+  check("a refused key prints its control characters escaped", $r.exit_code == 1 and terminal_safe($r.stderr) and contains($r.stderr, "a\\x7f\\x9b\\x07"))
+  $r = theme(["apply", file("control-header", {}, keyed($esc .. "]0;x", 1))])
+  check("an unknown header field prints escaped", $r.exit_code == 1 and terminal_safe($r.stderr) and contains($r.stderr, "\\x1b]0;x"))
 
   -- Reset saves the look, then applying that file brings it back.
   set_look({"appearance.scheme": "forest", "tune.style.radius": 7, "tune.chrome.text": "#303030"})
@@ -156,44 +263,170 @@ try
   $s = state()
   check("reset restores the shipped look", $r.ok and $r.changed and $s.values["appearance.scheme"] == "mono" and $s.values["tune.style.radius"] == nil)
   check("reset keeps the desk's colour and alpha tunes", $s.values["tune.chrome.text"] == "#303030" and contains($r.kept, "tune.chrome.text"))
-  check("reset names the saved previous look", $r.previous == $ctx.previous and is_file($r.previous))
+  $saved = $r.previous
+  check("reset names the saved previous look", starts_with($saved ?? "", $tmp .. "/state/previous-") and is_file($saved))
   $r = $t.reset($ctx)
-  check("a second reset writes nothing", $r.ok and not $r.changed and state().revision == $s.revision)
-  $r = $t.apply($ctx, $ctx.previous)
+  check("a second reset writes nothing", $r.ok and not $r.changed and state().revision == $s.revision and len($t.saved_looks($ctx)) == 1)
+  $r = $t.apply($ctx, $saved)
   check("the previous look applies again", $r.ok and deep_eq(state().values, $before.values))
 
-  -- More than one batch: refused with the two steps, which then work.
+  -- The printed steps restore a saved look even though their reset saves too.
   $numbers = filter($tunables, fn($x) = $x.kind == "number" and deep_eq($x.domains, ["layout"]) and $x.range.min <= 4 and $x.range.max >= 4)
-  $desk = {}
-  $wide = {}
-  for $i = 0 to 39
-    $desk["tune." .. $numbers[$i].name] = 4
-    $wide["tune." .. $numbers[$i + 40].name] = 4
-  end
-  set_look($desk)
-  $path = file("wide", $wide)
+  only(merge(tunes($numbers, 0, 19), {"appearance.scheme": "ocean"}))
+  $first = state().values
+  $saved = json_parse(theme(["reset", "--json"]).stdout).previous
+  $kept_text = read_file($saved)
+  set_look(tunes($numbers, 40, 79))
+  $r = theme(["apply", $saved])
+  $steps = offered($r.stderr)
+  check("applying a saved look over the limit prints two commands", $r.exit_code == 1 and contains($r.stderr, "[batch_limit]") and
+    deep_eq($steps, ["mix " .. $cli .. " reset", "mix " .. $cli .. " apply " .. $saved]) and starts_with($saved, $tmp))
+  $ran = map($steps, fn($c) = typed($c).exit_code)
+  check("following them brings the first look back", deep_eq($ran, [0, 0]) and deep_eq(state().values, $first) and
+    read_file($saved) == $kept_text)
+
+  -- Exactly 56 values and exactly 64 changes are accepted; one more is not.
+  only(tunes($numbers, 0, 1))
+  $full = file("full", tunes($numbers, 10, 65))
+  $r = $t.apply($ctx, $full)
+  check("56 values and 64 changes are one apply", $r.ok and len(keys($r.changes)) == 56 and len($r.changes) + len($r.reset) == 64 and applies($r) == 1)
+  only(tunes($numbers, 0, 2))
   $before = state().revision
-  $r = $t.apply($ctx, $path)
-  check("over 64 changes is refused with the two-step hint", not $r.ok and $r.code == "batch_limit" and
-    $r.hint == "run `theme reset`, then `theme apply " .. $path .. "`" and state().revision == $before)
-  check("the two steps apply it", $t.reset($ctx).ok and $t.apply($ctx, $path).ok)
+  $r = $t.apply($ctx, $full)
+  check("65 changes are refused", not $r.ok and $r.code == "batch_limit" and state().revision == $before)
+
+  -- The hint turns on what a reset would save: 51 tunes fit, 57 do not.
+  only(tunes($numbers, 0, 50))
+  $wide = file("wide look's.theme.conf.mix", tunes($numbers, 60, 67))
+  $r = $t.apply($ctx, $wide)
+  $quoted = shell_quote($wide)
+  check("51 tunes are still saved by a plain reset", not $r.ok and $r.code == "batch_limit" and
+    $r.hint == "run " .. $run .. "reset`, then " .. $run .. "apply " .. $quoted .. "`")
+  set_look(tunes($numbers, 0, 56))
+  $r = $t.apply($ctx, $wide)
+  $steps = offered($r.hint)
+  check("57 tunes are first brought down to what a saved look holds", not $r.ok and $r.code == "batch_limit" and len($steps) == 4 and
+    starts_with($steps[1], "mix " .. $cli .. " reset tune."))
+  $z = theme(["reset"])
+  check("reset refuses a look too big to save, with the same way out", $z.exit_code == 1 and contains($z.stderr, "[too_many_values]") and
+    contains($z.stderr, $steps[1]) and len(tuned()) == 57)
+  $ran = map($steps, fn($c) = typed($c))
+  check("the four printed commands run as typed, quoting included", all($ran, fn($x) = $x.exit_code == 0) and
+    contains($ran[1].stdout, "was tune.") and deep_eq(tuned(), tunes($numbers, 60, 67)))
+
+  -- One catalogue read serves both sides, and `calls` is every request sent.
+  only(tunes($numbers, 0, 1))
+  $one = file("one", tunes($numbers, 2, 2))
+  mode("pass")
+  $r = $t.apply($via, $one)
+  $seen = logged()
+  $got = filter($seen, fn($e) = $e.command == "got")[0].body
+  $body = filter($seen, fn($e) = $e.command == "settings.apply")[0].body
+  check("one tune catalogue read per apply", $r.ok and len(filter($seen, fn($e) = $e.command == "settings.describe")) == 1)
+  check("calls lists every request sent", deep_eq(commands($r), sent()))
+  check("the write is fenced on what the plan read", $body.expected_incarnation == $got.incarnation and $body.expected_revision == $got.revision)
+  mode("pass")
+  $r = $t.apply($via, file("colour", {"tune.chrome.text": "#2e2e2e"}))
+  check("an out-of-scope refusal lists its request", not $r.ok and len(sent()) == 1 and deep_eq(commands($r), sent()))
+  mode("noget")
+  $r = $t.apply($via, $one)
+  check("a refused read lists the catalogue read before it", not $r.ok and len(sent()) == 2 and deep_eq(commands($r), sent()))
+  only(tunes($numbers, 0, 57))
+  mode("pass")
+  $r = $t.apply($via, $wide)
+  check("a batch limit refusal lists its requests", $r.code == "batch_limit" and len(sent()) == 3 and deep_eq(commands($r), sent()))
+
+  -- Another writer between the read and the write.
+  only({"appearance.scheme": "forest"})
+  mode("race")
+  $r = $t.apply($via, file("race", {"appearance.scheme": "stone"}))
+  $got = filter(logged(), fn($e) = $e.command == "got")[0].body
+  $body = filter(logged(), fn($e) = $e.command == "settings.apply")[0].body
+  check("a commit in between is a conflict that writes nothing", not $r.ok and $r.code == "conflict" and contains($r.hint, "run it again") and
+    deep_eq(commands($r), sent()) and state().values["appearance.scheme"] == "forest")
+  check("that write carried the revision the plan read, not a later one", $body.expected_revision == $got.revision and
+    $body.expected_incarnation == $got.incarnation and state().revision != $got.revision)
+
+  -- Only a reply that says so counts as valid, or as written.
+  only({})
+  $plain = file("plain", {"appearance.scheme": "stone"})
+  for $how in ["empty", "zero"]
+    mode($how)
+    $c = $t.check($via, $plain)
+    $a = $t.apply($via, $plain)
+    check("an rc 0 " .. $how .. " reply is not valid and not applied", not $c.ok and $c.code == "not_valid" and not $a.ok and $a.code == "outcome_unknown")
+  end
+  mode("unnamed")
+  $a = $t.apply($via, $plain)
+  check("an apply that names no revision is not reported as done", not $a.ok and $a.code == "outcome_unknown" and contains($a.hint, $run .. "list`"))
+
+  -- A write that fails after the save still says where the save went.
+  for $how in ["race", "lost"]
+    only({"appearance.scheme": "forest"})
+    mode($how)
+    $r = theme(["reset"], {MIX_SETTINGS_SERVICE: "themefake"})
+    $said = re_find($r.stderr, "previous saved to ([^\n]+)")
+    check("a reset whose write fails (" .. $how .. ") names the saved file", $r.exit_code == 1 and len($said) == 1 and is_file($said[0].groups[0]) and
+      contains($r.stderr, if $how == "race" then "[conflict]" else "[outcome_unknown]" end))
+  end
+  mode("pass")
+
+  -- Named resets reach only authored plain tunes and the design source.
+  only({"tune.chrome.text": "#303030", "tune.style.radius": 4})
+  $before = state().revision
+  $r = $t.drop_keys($ctx, ["tune.style.radius", "tune.chrome.text"])
+  check("a named reset refuses a colour tune and writes nothing", not $r.ok and $r.code == "cannot_reset" and state().revision == $before)
 
   -- A custom design source cannot travel in an overlay.
-  set_look({}, ["tune.*"])
+  only({})
   $digest = state().resolved.source_digest
   $source = call("settings.source", {binding: $binding, digest: $digest}).reply.source
   set_look({"appearance.source": $source})
   $r = $t.export_look($ctx, {})
-  check("export refuses a custom design source", not $r.ok and $r.code == "custom_source" and $r.hint != nil)
+  check("export refuses a custom design source", not $r.ok and $r.code == "custom_source" and
+    contains($r.hint, $run .. "reset appearance.source`"))
+  $r = theme(["reset"])
+  check("reset says a custom source remains, not that the look is shipped", $r.exit_code == 0 and contains($r.stdout, "custom design source") and
+    not contains($r.stdout, "already the shipped look") and state().values["appearance.source"] == $source)
+  $r = typed(offered($r.stdout)[0])
+  $said = re_find($r.stdout, "design source saved to ([^\n]+)")
+  check("its command clears the source and saves it first", $r.exit_code == 0 and state().values["appearance.source"] == nil and
+    len($said) == 1 and read_file($said[0].groups[0]) == $source)
+
+  set_look({"appearance.source": $source, "appearance.scheme": "forest"})
+  $r = $t.reset($ctx)
+  check("a reset beside a custom source says it stays", $r.ok and $r.changed and contains($r.source_note ?? "", $run .. "reset appearance.source`") and
+    state().values["appearance.source"] == $source)
+  only({})
 
   -- The command line, as a script runs it.
-  $cli_env = merge($env, {MIX_SETTINGS_INSTANCE: "themetest"})
-  $r = run_argv([$mix, $cli, "apply", file("cli", {"appearance.scheme": "stone"}), "--json"], {env: $cli_env, timeout: 15})
+  $r = theme(["apply", file("cli", {"appearance.scheme": "stone"}), "--json"])
   check("theme apply --json from the command line", $r.exit_code == 0 and json_parse($r.stdout).ok and state().values["appearance.scheme"] == "stone")
-  $r = run_argv([$mix, $cli, "apply", file("cli-bad", {"appearance.source": "x"})], {env: $cli_env, timeout: 15})
+  $r = theme(["apply", file("cli-bad", {"appearance.source": "x"})])
   check("a command line refusal exits 1 with a hint", $r.exit_code == 1 and contains($r.stderr, "appearance.source") and contains($r.stderr, "hint: "))
+  $u = theme(["frobnicate", "--json"])
+  $o = theme(["--no-such-option", "--json"])
+  $c = theme(["export", "--complete", "--json"])
+  check("usage errors and --complete answer --json with a refusal", $u.exit_code == 2 and json_parse($u.stdout).code == "usage" and
+    $o.exit_code == 2 and json_parse($o.stdout).code == "usage" and $c.exit_code == 1 and json_parse($c.stdout).code == "not_available")
+
+  -- No settingsd at all.
+  -- Wait for the process, not the Bus: a request that reaches a settingsd on
+  -- its way out waits for the whole send timeout.
+  $k = kill($sd, 15)
+  for $i = 1 to 100
+    if not process_alive($sd) then break end
+    sleep(0.02)
+  end
+  $sd = nil
+  sleep(0.05)
+  $r = $t.apply($ctx, $plain)
+  $z = theme(["reset"])
+  check("without settingsd a command refuses and says what to check", not $r.ok and contains($r.hint, "settingsd is running") and
+    len($r.calls) == 1 and $z.exit_code == 1 and contains($z.stderr, "settingsd is running"))
 finally
-  if $sd != nil then kill($sd, 15) end
+  if $sd != nil then $k = kill($sd, 15) end
+  if $fk != nil then kill($fk, 15) end
   if $bus != nil then $pb.stop($bus) end
   if len(filter($results, fn($ok) = not $ok)) == 0 then remove_dir($tmp) end
 end
