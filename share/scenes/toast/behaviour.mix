@@ -335,17 +335,18 @@ on toast.dismiss async
   end
 end
 
-fn registry_changed($args)
-  if $args.path != "services.registered" then return end
-  -- A restarted notifyd can hold other cards, and numbers its events afresh.
-  $back = $r.arrived($args, $NOTIFY)
-  if $back then $state.notify = $notifications.reconnect($state.notify) end
+fn registry_changed($args, $lost = false)
+  if not $lost and $args.path != "services.registered" then return end
+  -- A restarted notifyd can hold other cards. A lost registry record may have
+  -- been the one that said it came back.
+  $back = $lost or $r.arrived($args, $NOTIFY)
+  if $back then $state.notify = $notifications.invalidate($state.notify) end
   if $back or not $state.ready then schedule() end
 end
 
 on props.changed
   if $event.headers.topic == env("MIX_NODED_SERVICE", "noded") .. ".props.changed" then
-    registry_changed($r.event_args($event))
+    registry_changed($r.event_args($event), $notifications.gap($event))
   else
     notification_event($event)
   end

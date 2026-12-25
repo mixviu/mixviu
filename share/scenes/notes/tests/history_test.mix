@@ -128,6 +128,13 @@ $db.store = $n.settle($db.store, 103, "closed", nil, "now").state
 $db.store = $n.forget($db.store, {ids: [103]}).state
 registry_changed({path: "services.registered", old: ["prefs"], new: ["notify", "prefs"]})
 check("notifyd coming back is read once", refresh().ok and refresh().ok and not contains(ids(), "103") and lists() == 3)
+$db.store = $n.forget($db.store, {ids: [102]}).state
+registry_changed({gap: true, lost_count: 1}, true)
+check("a lost registry record is read once", refresh().ok and refresh().ok and not contains(ids(), "102") and lists() == 4)
+$db.store = $n.forget($db.store, {ids: [100]}).state
+$db.seq = $db.seq + 1
+deliver("notification.read", $n.view($n.find($db.store, 105)))
+check("a loss straight after notifyd comes back still shows", refresh().ok and not contains(ids(), "100") and lists() == 5)
 clear_panel()
 check("Clear all closes and forgets through one call", $calls[len($calls) - 1].verb == "notify.close_all" and $calls[len($calls) - 1].args.forget)
 '

@@ -8,6 +8,13 @@ fn empty($history = false)
     reading: 0, pending: [], run: 0, at: 0, confirming: false}
 end
 
+-- Records were lost: the broker marks the delivery, a publisher its body.
+fn gap($event)
+  return $event.headers.gap == "true" or (type($event.args) == "map" and $event.args.gap == true)
+end
+
+-- The broker numbers the topic, so the numbering outlives a notifyd restart:
+-- keep seq here, or a loss just after the restart would not show as a hole.
 fn invalidate($cache)
   $cache.revision = $cache.revision + 1
   $cache.dirty = true
@@ -16,6 +23,7 @@ fn invalidate($cache)
   return $cache
 end
 
+-- A new broker connection numbers its topics afresh.
 fn reconnect($cache)
   $cache.seq = nil
   return invalidate($cache)
@@ -68,7 +76,7 @@ fn receive($cache, $event, $now)
   $seq = to_number($event.headers.topic_seq)
   $hole = $seq != nil and $cache.seq != nil and $seq != $cache.seq + 1
   if $seq != nil then $cache.seq = $seq end
-  if $hole or $event.headers.gap == "true" or $args.gap == true then
+  if $hole or gap($event) then
     $cache = invalidate($cache)
   end
   $cache.run = $now - $cache.at < $QUIET ? $cache.run + 1 : 1
