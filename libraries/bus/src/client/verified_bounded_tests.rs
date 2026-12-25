@@ -95,6 +95,9 @@ async fn native_saturation_counts_every_request_without_blocking_replies() {
     for _ in 0..2 {
         let refused = refusals.recv().await.unwrap();
         assert_eq!(refused.delivery(), crate::native_client::Delivery::Refuse);
+        assert_eq!(refused.trusted_context().unwrap().unix_uid, unsafe {
+            libc::geteuid()
+        });
         assert!(ids.insert(refused.command().id.clone().unwrap()));
     }
     assert!(matches!(
@@ -103,7 +106,7 @@ async fn native_saturation_counts_every_request_without_blocking_replies() {
             BoundedIncomingEvent::Overflow { dropped: 96 },
             CallerContext::Anonymous,
             true,
-            false
+            None
         ))
     ));
     for _ in 0..10 {
@@ -126,7 +129,7 @@ async fn native_saturation_counts_every_request_without_blocking_replies() {
     // work gets the next turn even though notices have raised another gap.
     assert!(matches!(
         incoming.recv().await,
-        Some((BoundedIncomingEvent::Command(_), _, true, false))
+        Some((BoundedIncomingEvent::Command(_), _, true, None))
     ));
     assert!(matches!(
         incoming.recv().await,
@@ -134,7 +137,7 @@ async fn native_saturation_counts_every_request_without_blocking_replies() {
             BoundedIncomingEvent::Overflow { dropped: 1 },
             CallerContext::Anonymous,
             true,
-            false
+            None
         ))
     ));
     let ConnectionIncoming::Unix(
@@ -178,7 +181,8 @@ async fn bounded_hop_refuses_once_and_reports_only_actual_loss() {
             false,
         ) {
             ForwardOutcome::Sent => {}
-            ForwardOutcome::Refused(command) => {
+            ForwardOutcome::Refused(command, cause) => {
+                assert_eq!(cause, None, "the supervisor's own hop was full");
                 assert!(refused.insert(command.id.unwrap()));
             }
             ForwardOutcome::Stopped => panic!("receiver alive"),
@@ -251,6 +255,7 @@ fn queued(id: usize) -> IncomingCommand {
 #[tokio::test]
 async fn connection_commands_progress_with_controls_replenished_on_every_poll() {
     use crate::native_client::unix::{VerifiedCommand, VerifiedIncoming};
+    use crate::native_client::{Refusal, RefusalReason};
     use std::sync::atomic::AtomicBool;
     for (gaps, losses, refusals) in [
         (true, false, false),
@@ -286,9 +291,14 @@ async fn connection_commands_progress_with_controls_replenished_on_every_poll() 
             }
             if refusals {
                 while rtx.capacity() > 0 {
-                    rtx.try_send(VerifiedCommand::new(queued(99), None).refusal())
-                        .ok()
+                    let refusal = VerifiedCommand::new(queued(99), None)
+                        .refusal(Refusal {
+                            reason: RefusalReason::QueueFull,
+                            bytes: 0,
+                            limit: 65_536,
+                        })
                         .unwrap();
+                    rtx.try_send(refusal).ok().unwrap();
                 }
             }
             let event = futures_util::poll!(std::pin::pin!(lane.recv()));
@@ -297,7 +307,7 @@ async fn connection_commands_progress_with_controls_replenished_on_every_poll() 
             };
             assert!(matches!(caller, CallerContext::Anonymous));
             if let BoundedIncomingEvent::Command(command) = event
-                && !refused
+                && refused.is_none()
             {
                 assert_eq!(command.id.as_deref(), Some(delivered.to_string().as_str()));
                 delivered += 1;
@@ -308,6 +318,73 @@ async fn connection_commands_progress_with_controls_replenished_on_every_poll() 
         }
         assert_eq!(delivered, 4, "four queued commands within eight recv calls");
     }
+}
+
+#[tokio::test]
+async fn refused_event_keeps_its_marker_and_caller() {
+    use crate::native_client::unix::{VerifiedCommand, VerifiedIncoming};
+    use crate::native_client::{Refusal, RefusalReason};
+    use crate::native_session::{Assurance, BrokerPrincipal, HexBytes, PrincipalVersion};
+    use std::sync::atomic::AtomicBool;
+    let principal = BrokerPrincipal {
+        version: PrincipalVersion::V1,
+        assurance: Assurance::LocalUnix,
+        owner_node: "node-a".into(),
+        unix_uid: 1000,
+        unix_gid: 1000,
+        peer_pid: 42,
+        broker_epoch: HexBytes([1; 16]),
+        connection_id: HexBytes([2; 16]),
+        session: None,
+    };
+    let mut event = queued(7);
+    event.body = "payload".into();
+    event.headers = BTreeMap::from([
+        ("type".to_string(), "event".to_string()),
+        ("extra".to_string(), "value".to_string()),
+    ]);
+    let refusal = Refusal {
+        reason: RefusalReason::TooLarge,
+        bytes: 70_000,
+        limit: 65_536,
+    };
+    let (_commands_tx, commands) = mpsc::channel(1);
+    let (refusals_tx, refusals) = mpsc::channel(1);
+    refusals_tx
+        .try_send(
+            VerifiedCommand::new(event, Some(principal.clone()))
+                .refusal(refusal)
+                .unwrap(),
+        )
+        .ok()
+        .unwrap();
+    let mut lane = ConnectionIncoming::Unix(
+        VerifiedIncoming::Bounded {
+            commands,
+            refusals,
+            gap: Arc::new(AtomicBool::new(false)),
+            lost: Arc::new(AtomicU64::new(0)),
+        },
+        false,
+    );
+    let Some((BoundedIncomingEvent::Command(command), caller, true, Some(cause))) =
+        lane.recv().await
+    else {
+        panic!("a refusal")
+    };
+    assert_eq!(cause, refusal);
+    assert!(
+        matches!(&caller, CallerContext::Local(p) if *p == principal),
+        "the refusal keeps its caller"
+    );
+    // NodedClient::respond reads this marker to send no reply to an event.
+    assert_eq!(
+        command.headers,
+        BTreeMap::from([("type".to_string(), "event".to_string())])
+    );
+    assert!(command.body.is_empty());
+    assert!(command.args.is_null());
+    assert_eq!(command.id.as_deref(), Some("7"));
 }
 
 #[tokio::test]
