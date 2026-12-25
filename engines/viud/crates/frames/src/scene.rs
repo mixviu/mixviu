@@ -916,6 +916,9 @@ where
                     // cursor builders (they read `render_target` and crop to the
                     // pane rect), where the element geometry is well-defined.
                     match item {
+                        world::canvas::draw::scene::ContentItem::Window { window, elements } => {
+                            plan.push(content_layer, DrawNode::Window { window, elements });
+                        }
                         world::canvas::draw::scene::ContentItem::Ghost(elem) => {
                             plan.push(content_layer, DrawNode::Ghost(elem));
                         }

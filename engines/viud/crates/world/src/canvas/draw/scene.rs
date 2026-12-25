@@ -16,7 +16,13 @@ use uuid::Uuid;
 /// UI surface. Windows and world UI interleave here by the
 /// renderer-agnostic DrawOrder ("everything interleaves").
 pub enum ContentItem<R: Renderer> {
-    Canvas { elem: Box<Element<R>> },
+    Window {
+        window: Window,
+        elements: Vec<crate::window::draw::element::Element<R>>,
+    },
+    Canvas {
+        elem: Box<Element<R>>,
+    },
     UI(UiRenderElement),
     Ghost(crate::window::draw::ghost::Ghost<R>),
 }
@@ -105,31 +111,30 @@ where
 
     let draw_window = |state: &mut Loop,
                        renderer: &mut R,
-                       window: &Window,
+                       window: Window,
                        content: &mut Vec<ContentItem<R>>,
                        visible: &mut Visible,
                        occ: &mut Occluders| {
-        if !placed(window) {
+        if !placed(&window) {
             return;
         }
         let (elems, drawn) = crate::window::draw::frame::scene::scene(
             state,
             renderer,
             size,
-            window,
+            &window,
             &canvas_context,
             occ,
         );
-        visible.note(window, &drawn);
+        visible.note(&window, &drawn);
         occ.extend(&drawn.opaque);
         if elems.is_empty() {
             return;
         }
-        for e in elems {
-            content.push(ContentItem::Canvas {
-                elem: Box::new(Element::Window(e)),
-            });
-        }
+        content.push(ContentItem::Window {
+            window,
+            elements: elems,
+        });
     };
 
     for uuid in &order {
@@ -148,7 +153,7 @@ where
             draw_window(
                 state,
                 renderer,
-                &window,
+                window,
                 &mut content,
                 &mut visible_windows,
                 &mut occluders,
@@ -179,7 +184,7 @@ where
         draw_window(
             state,
             renderer,
-            &window,
+            window,
             &mut content,
             &mut visible_windows,
             &mut occluders,

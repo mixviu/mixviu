@@ -26,11 +26,12 @@
         only changes, even without a commit or frame request. Events stop
         when the surface dies. Commit a buffer before waiting for visibility.
 
-        A background that needs to detect being covered by opaque content
-        must span the whole output area available to it. This excludes panel
-        reservations when the surface respects exclusive zones. Smaller
-        backgrounds stay visible under opaque content. Unmapped surfaces
-        and layers other than the background report 0.
+        To report covered, the background's root must exactly match the
+        whole output area available to it. This excludes panel reservations
+        when the surface respects exclusive zones. One compositor-maximised
+        or fullscreen window on that output must be opaque over that area
+        on its own. Unmapped surfaces and layers other than the background
+        report 0.
       </description>
       <arg name="visible" type="uint" summary="1 if potentially visible, 0 otherwise"/>
     </event>
