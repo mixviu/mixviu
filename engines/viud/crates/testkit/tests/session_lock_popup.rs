@@ -31,9 +31,10 @@
 //!   it destroys the old object;
 //! - a drag, an xdg move or resize and a window menu do not start while
 //!   locked, even naming a press held since before the lock, and an
-//!   interactive move from before the lock ends; a Super/Alt drag over an
-//!   armed tiling zone ends with the lock where the window stands, even a
-//!   lock given up before any pass (no zone is committed).
+//!   interactive move from before the lock ends. Super/Alt and client moves
+//!   leave an armed zone uncommitted even if the lock is given up before
+//!   entry. A region selection ends even on that path, and a resize dropped
+//!   at entry or by Abandon sends its closing configure.
 //!
 //! Lock entry and each locked pass are production `session_lock::service`
 //! (`enter`, then `keep_keyboard_on_lock`, the agent seat's pass and the

@@ -271,12 +271,12 @@ impl Dispatch {
         use smithay::input::pointer::MotionEvent;
         use smithay::utils::SERIAL_COUNTER;
         use smithay::wayland::input_method::InputMethodSeat;
-        // A Super/Alt drag ends here, before the generic pointer teardown
-        // below would end it as a release (`End`, which may commit a zone):
-        // the host drops it and leaves the window where it stands.
-        if let Some(handle) = crate::wayland::grab::interactive::shortcut_window(self) {
-            crate::wayland::grab::interactive::abandon_shortcut_of(self, &handle);
-        }
+        // Every seat release abandons a move where it stands, so this
+        // deliberately has no lock-state guard. Generic pointer teardown
+        // would send End and could commit a zone. Covered at accept by
+        // a_lock_given_up_before_any_pass_commits_no_zone_for_a_super_drag
+        // and a_lock_given_up_before_any_pass_commits_no_zone_for_a_client_move.
+        crate::wayland::grab::interactive::abandon_move(self, time);
         for mut grab in [self.popup_grab.take(), self.agent_popup_grab.take()]
             .into_iter()
             .flatten()
