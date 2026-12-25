@@ -187,11 +187,7 @@ fn a_drag_publishes_a_few_positions_a_second_and_always_the_last_one() {
     ));
     lp.flush_surface_events();
     policy_host::control::apply_interactive(&mut lp);
-    assert_interactive(
-        observe(&mut edges, &mut lp),
-        absent.clone(),
-        active.clone(),
-    );
+    assert_interactive(observe(&mut edges, &mut lp), absent.clone(), active.clone());
     let started = Instant::now();
     let mut heard = Vec::new();
     let mut window_deltas = 0;
