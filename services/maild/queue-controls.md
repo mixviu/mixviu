@@ -37,12 +37,13 @@ eligibility, so held mixed rows cannot starve local work. Retirement commits a
 queue deletion. Unshared content is released through the same retried cleanup
 as cancellation.
 
-`maild queue cancel ID` calls `maild.queue.cancel` with `{"id":ID}`. The verb
-uses the existing administrative Bus trust boundary, as account administration
-does. It returns `{"cancelled":true}` once the row has been retired and an
-`smtp_queue_audit` row committed. The Bus cancellation audit actor is always
-`anonymous-bus-peer`: registered service peers with a non-empty broker-supplied
-identity are refused. It does not accept a caller-supplied audit actor.
+`maild queue cancel ID` calls `maild.queue.cancel` with `{"id":ID}`. Like every
+maild intent it needs a caller the broker has verified, and it also refuses
+registered service peers (a non-empty broker-supplied `from`). It returns
+`{"cancelled":true}` once the row has been retired and an `smtp_queue_audit`
+row committed. The audit actor comes from the broker: `connection:ID` for the
+command line on this node, `account@node` for an admitted remote caller. It does
+not accept a caller-supplied audit actor.
 
 Cancellation waits for an active delivery attempt to finish. It cannot recall
 mail already handed to a recipient. A slow or hanging SMTP attempt can delay
@@ -74,8 +75,9 @@ Audit and payload-intent rows are retained indefinitely. Completed intents also
 protect queue admission against stale puts, so do not prune them independently
 of that protection. Monitor table size and archive the database through the
 normal backup process; automatic age-based retention is not implemented.
-Registered service peers cannot cancel: cancellation is restricted to
-administrative CLI peers admitted by the broker socket boundary.
+Registered service peers and callers the broker has not verified cannot cancel.
+The command line is verified on the local Unix Bus socket; one configured with a
+`ws://` URL is not, and is refused with a hint.
 
 The recipient-domain migration collects pages of 256 rowids and recipients,
 then updates each page after closing its SELECT. All pages and the completion

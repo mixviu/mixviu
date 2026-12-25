@@ -86,7 +86,7 @@ enum Command {
         action: EngineConfigAction,
     },
     /// Per-domain DKIM key lifecycle. Wraps the `maild.dkim.{generate,
-    /// rotate,retire}` Bus verbs as a transient anonymous client; the
+    /// rotate,retire}` Bus verbs as an unregistered local client; the
     /// daemon's `[[dkim.domain]]` operator-managed baseline is refused
     /// (substrate verbs only touch substrate-managed domains).
     Dkim {
@@ -2203,7 +2203,7 @@ fn account_selector(account: &str) -> serde_json::Value {
 /// Shared CLI dispatch for operator-facing maild verbs that share
 /// four invariants:
 ///
-/// 1. Called as a transient anonymous Bus client (no caller cap).
+/// 1. Called as an unregistered local Bus client.
 /// 2. Optional body — rules-stats may pass `{"top_n": N}`,
 ///    bayesian-stats passes `{"account_id": "..."}`, while
 ///    rules-reload and tls-reload pass `""`. Callers pass `""`
