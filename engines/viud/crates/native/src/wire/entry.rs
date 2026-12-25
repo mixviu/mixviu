@@ -274,6 +274,7 @@ pub fn wire(
             mode: display.mode,
             output: display.output.clone(),
             drm_output: Some(renderer.drm_output),
+            submission: Default::default(),
             hdr_caps,
             hdr_active,
             hdr_pass: None,
