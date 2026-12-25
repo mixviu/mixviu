@@ -23,7 +23,7 @@ const MAX_DEPTH: usize = 128;
 // the many short attributes that drawing programs write cost next to nothing.
 const MAX_STYLE_BLOCK: usize = 64 * 1024;
 const STYLE_TOO_LONG: &str = "SVG styles take too long to read. \
-     Split a style sheet near 64 KiB, or use attributes such as fill.";
+     Split long style sheets into short ones, or use attributes such as fill.";
 pub const MAX_PIXELS: u64 = 8 * 1024 * 1024;
 pub const MAX_SIDE: u32 = 8192;
 // The embedded raster limit used by viu's raster_decode.
@@ -67,13 +67,6 @@ fn validate_xml(doc: &roxmltree::Document<'_>, text: &Text) -> Result<bool, Stri
     let mut count = 0;
     let mut has_text = false;
     let mut style_cost = 0;
-    let mut style = |css: &str| {
-        style_cost += (css.len() as u64).pow(2);
-        if style_cost > (MAX_STYLE_BLOCK as u64).pow(2) {
-            return Err(STYLE_TOO_LONG);
-        }
-        Ok(())
-    };
     for node in doc.descendants() {
         if node.is_element() {
             count += 1;
@@ -96,12 +89,17 @@ fn validate_xml(doc: &roxmltree::Document<'_>, text: &Text) -> Result<bool, Stri
                 }
                 _ => {}
             }
+            // The two places usvg takes CSS from, read as it reads them.
+            let sheet = node.has_tag_name("style").then(|| node.text()).flatten();
+            for css in [sheet, node.attribute("style")].into_iter().flatten() {
+                style_cost += (css.len() as u64).pow(2);
+                if style_cost > (MAX_STYLE_BLOCK as u64).pow(2) {
+                    return Err(STYLE_TOO_LONG.into());
+                }
+            }
             for attr in node.attributes() {
                 let value = attr.value();
                 references(value)?;
-                if attr.name() == "style" {
-                    style(value)?;
-                }
                 if attr.name() == "href" && !value.starts_with('#') {
                     if !value.starts_with("data:") {
                         return Err(
@@ -120,11 +118,7 @@ fn validate_xml(doc: &roxmltree::Document<'_>, text: &Text) -> Result<bool, Stri
                 }
             }
         } else if node.is_text() {
-            let value = node.text().unwrap_or_default();
-            references(value)?;
-            if node.parent().is_some_and(|p| p.tag_name().name() == "style") {
-                style(value)?;
-            }
+            references(node.text().unwrap_or_default())?;
         }
     }
     Ok(has_text)
