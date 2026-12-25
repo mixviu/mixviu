@@ -1509,7 +1509,8 @@ fn narrow_status_keeps_the_highest_priority_fields_inside_the_bar() {
     );
     let mut widgets = viu::widgets::Widgets::default();
     let mut previous_count = fields.len();
-    for width in (80..=1000).rev() {
+    // Include a smaller width where the position field itself needs eliding.
+    for width in (64..=1000).rev() {
         let mut output = ctx.run_ui(input(width as f32), |ui| {
             widgets.begin_frame();
             widgets.widget(ui, &widget, &json!({}));
@@ -1544,6 +1545,11 @@ fn narrow_status_keeps_the_highest_priority_fields_inside_the_bar() {
             !drawn.is_empty() && fields.ends_with(&drawn),
             "{width}px: {drawn:?}"
         );
+        assert_eq!(
+            right[0].pos.x,
+            width as f32 - (1000.0 - original[0].1.x),
+            "{width}px: {drawn:?}"
+        );
         assert!(drawn.len() <= previous_count, "{width}px: {drawn:?}");
         previous_count = drawn.len();
         for pair in right.windows(2) {
@@ -1555,6 +1561,9 @@ fn narrow_status_keeps_the_highest_priority_fields_inside_the_bar() {
             assert_eq!(actual, original);
         }
         if width == 80 {
+            assert_eq!(drawn, ["Ln 1, Col 1"]);
+        }
+        if width == 64 {
             assert_eq!(drawn, ["Ln 1, Col 1"]);
             assert!(right[0].galley.elided);
             assert!(
