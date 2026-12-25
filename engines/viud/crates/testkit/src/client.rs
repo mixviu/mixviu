@@ -76,6 +76,8 @@ pub struct ClientState {
     pub globals: Vec<(u32, String, u32)>,
     /// `wl_display.sync` callbacks that have come back.
     pub syncs: u64,
+    /// `xdg_popup.popup_done` events received, on any popup.
+    pub popup_dones: u64,
     /// Configures acked (xdg_surface and layer surface together).
     pub configures: u64,
     /// Default false preserves automatic ACK for existing fixtures. Tests may
@@ -880,7 +882,21 @@ delegate_noop!(ClientState: ignore WlOutput);
 delegate_noop!(ClientState: ZwlrScreencopyManagerV1);
 delegate_noop!(ClientState: ignore WlShm);
 delegate_noop!(ClientState: ignore WlBuffer);
-delegate_noop!(ClientState: ignore XdgPopup);
+impl Dispatch<XdgPopup, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &XdgPopup,
+        event: wayland_protocols::xdg::shell::client::xdg_popup::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use wayland_protocols::xdg::shell::client::xdg_popup::Event;
+        if let Event::PopupDone = event {
+            state.popup_dones += 1;
+        }
+    }
+}
 
 /// The client half of a proxy's id, for the server-side lookup.
 pub fn protocol_id(proxy: &impl Proxy) -> u32 {

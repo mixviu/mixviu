@@ -3136,9 +3136,14 @@ mod handler_impls {
         }
     }
     impl WaylandDndGrabHandler for Dispatch {
-        // Smithay validates the source's serial and implicit grab on this seat.
+        // Smithay validates the source's serial and implicit grab on this seat,
+        // but not that the requester owns the surface that grab started on.
+        // While the session is locked the only implicit grab is a press on a
+        // lock surface, so no drag starts: a guessed serial would otherwise let
+        // any client turn the lock surface's press into a drag.
         fn can_start_drag(&mut self, seat: &Seat<Dispatch>) -> bool {
-            *seat == self.seat.seat || self.seat.agent.as_ref() == Some(seat)
+            !self.session_lock.phase().active()
+                && (*seat == self.seat.seat || self.seat.agent.as_ref() == Some(seat))
         }
         fn dnd_requested<Src: Source>(
             &mut self,
