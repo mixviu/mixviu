@@ -1934,7 +1934,15 @@ fn a_lock_given_up_before_any_pass_commits_no_zone_for_a_super_drag() {
 fn a_lock_given_up_before_any_pass_commits_no_zone_for_a_client_move() {
     let mut d = desk();
     let mut locker = Peer::connect(&mut d);
-    let window = d.h.wire.inner.space.state.elements().next().unwrap().clone();
+    let window =
+        d.h.wire
+            .inner
+            .space
+            .state
+            .elements()
+            .next()
+            .unwrap()
+            .clone();
     let surface = d.server_window.clone();
     let press = button(&mut d, &surface, true);
     d.toplevel._move(d.h.client.seat(PRIMARY), u32::from(press));
@@ -1968,7 +1976,15 @@ fn a_lock_given_up_before_any_pass_ends_the_region_selection() {
 }
 
 fn resizing_window(d: &mut Desk) -> smithay::desktop::Window {
-    let window = d.h.wire.inner.space.state.elements().next().unwrap().clone();
+    let window =
+        d.h.wire
+            .inner
+            .space
+            .state
+            .elements()
+            .next()
+            .unwrap()
+            .clone();
     let surface = d.server_window.clone();
     let press = button(d, &surface, true);
     d.toplevel.resize(
