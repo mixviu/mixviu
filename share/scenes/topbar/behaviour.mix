@@ -82,10 +82,13 @@ $LAUNCH = {term: {app: "mix.term", icon: "icon:file-terminal", label: "Terminal"
 -- hostd.
 $POWER = {restart: "desk.restart", poweroff: "desk.stop"}
 $CONFIRM_S = 5
+-- How long a click on a launcher may wait for the apps service to register.
+$LAUNCH_WAIT_S = 30
 -- How long a refusal, or a sent action, stays on the bar.
 $NOTICE_S = 30
 
-$state = {ready: false, clock_armed: false, ticking: false, themed: {}, hosts: {}, armed: nil, armed_at: 0,
+$state = {ready: false, clock_armed: false, ticking: false, themed: {"start-here": "brand:cyclops", "start-here-kde": ""}, icon_due: true, icon_owed: 3, icon_asks: 0,
+  waiting: {}, arrivals: 0, hosts: {}, armed: nil, armed_at: 0,
   notice: {}, bus_activity: {}, clock: $r.CLOCK}
 
 -- Topbar lifetime: application policy, not a settingsd top-record revival.
@@ -136,14 +139,17 @@ fn identity()
 end
 $IDENTITY = identity()
 
--- Misses are cached too; apps.changed, an apps restart and a reconnect clear
--- the cache, so icons installed after the bar started still appear.
+-- The icon file, "" when apps has none, nil when apps did not answer.
 fn apps_icon($name, $size)
   $req = {name: $name, size: $size}
   if $ICON_THEME != "" then $req.theme = $ICON_THEME end
   $hit = $r.call($APPS, "apps.icon", $req)
-  if $hit.ok and type($hit.value) == "map" and type($hit.value.path) == "string" then return $hit.value.path end
-  return ""
+  if not $hit.ok then
+    $why = $hit.value.context ?? {}
+    -- Mix hands a refusal over as its error text alone.
+    return $why.rc == 14 and $why.reply == "not_found" ? "" : nil
+  end
+  return type($hit.value) == "map" and type($hit.value.path) == "string" ? $hit.value.path : ""
 end
 
 -- The launcher mark, as the panel resolves it (panel/behaviour.mix
@@ -151,15 +157,29 @@ end
 -- Ailien brand. The theme's dev.mix entry is not consulted, so the top
 -- bar shows the same mark as the bottom panel's launcher (Mark, 2026-12-18).
 fn launcher_themed()
-  if not has_key($state.themed, "start-here") then
-    $state.themed["start-here"] = "brand:cyclops"
-    $state.themed["start-here-kde"] = apps_icon("start-here-kde", $models.LAUNCHER_ICON_SIZE)
+  if $state.icon_due then
+    $state.icon_due = false
+    $ask = $state.icon_asks
+    $path = apps_icon("start-here-kde", $models.LAUNCHER_ICON_SIZE)
+    if $state.icon_asks != $ask then
+      -- renew_icons() ran meanwhile: this answer is old, and its own ask follows.
+    elif $path == nil then
+      $state.icon_owed = $state.icon_owed - 1
+    else
+      $state.icon_owed = 0
+      $state.themed["start-here-kde"] = $path
+    end
   end
   return $state.themed
 end
 
-fn forget_icons()
-  $state.themed = {}
+-- Ask again with the next model: after apps.changed, an apps restart, a gap or
+-- a reconnect. The mark on show stays until apps answers. An unanswered ask is
+-- owed at the next minutes, as the clock setting is, and then stops.
+fn renew_icons()
+  $state.icon_asks = $state.icon_asks + 1
+  $state.icon_due = true
+  $state.icon_owed = 3
 end
 
 fn button($label, $icon, $tip)
@@ -187,11 +207,13 @@ fn power_model($key, $label, $icon)
 end
 
 fn build_model()
+  -- This may ask apps, and the clock can change meanwhile: read the time after it.
+  $themed = launcher_themed()
   $now = time()
   $m = {}
   $m.clock = {time: $p.clock_text($now, $state.clock.h24),
     tip: {title: date_format($now, "%A %-d %B %Y")}}
-  $m.apps = $models.topbar_apps(launcher_themed())
+  $m.apps = $models.topbar_apps($themed)
   $m.bus_activity = $models.topbar_bus_activity($state.bus_activity)
   $m.bus_activity_down = $models.topbar_bus_activity({level: "down"})
   for each $key in ["term", "files", "shot", "settings"]
@@ -213,7 +235,87 @@ fn push_model()
 end
 
 fn launch($key)
-  return $r.call($APPS, "apps.launch", {id: $LAUNCH[$key].app})
+  drop_late($key)
+  if has_key($state.waiting, $key) then
+    -- Another click on a button that is asking or waits: the same request.
+    $state.waiting[$key] = merge($state.waiting[$key], {since: monotonic()})
+    open_waiting()
+    return click_waits()
+  end
+  $state.waiting[$key] = {since: monotonic(), asking: false}
+  $out = open_click($key)
+  return has_key($state.waiting, $key) ? click_waits() : $out
+end
+
+-- The entry is there before the call goes out and until it is answered, so a
+-- click meanwhile is still this one. Only an unreached call leaves it waiting.
+fn open_click($key)
+  $state.waiting[$key] = merge($state.waiting[$key], {asking: true})
+  $arrivals = $state.arrivals
+  $waits = false
+  try
+    $out = $r.call($APPS, "apps.launch", {id: $LAUNCH[$key].app})
+    $waits = unreached($out)
+  finally
+    if $waits then
+      $state.waiting[$key] = merge($state.waiting[$key], {asking: false})
+    else
+      $state.waiting = delete($state.waiting, $key)
+    end
+  end
+  -- apps registered while the refusal was on its way: that event is spent.
+  if $waits and $state.arrivals != $arrivals then open_waiting() end
+  return $out
+end
+
+-- The bar can be up before apps is. Only a call that never reached apps may
+-- wait: after a disconnect or a timeout the app may be opening already.
+fn unreached($out)
+  if $out.ok or type($out.value.context) != "map" then return false end
+  return $out.value.context.reply == "Service '" .. $APPS .. "' not found"
+end
+
+fn click_waits() = {ok: true, rc: 0, value: {waiting: $APPS, seconds: $LAUNCH_WAIT_S}}
+
+-- apps is there, or may be (a gap, a reconnect).
+fn apps_here()
+  renew_icons()
+  retry_clicks()
+end
+
+fn retry_clicks()
+  $state.arrivals = $state.arrivals + 1
+  open_waiting()
+end
+
+-- Try each waiting click once, outside the event handler. One that still finds
+-- no apps waits on, from the same click.
+fn open_waiting()
+  -- One task for each button, so a slow answer does not use up another's wait.
+  for $key in keys($state.waiting)
+    try
+      task_start("launch.waiting", json_encode({key: $key}))
+    catch $message
+      eprint("topbar launch: waiting click not scheduled: " .. to_string($message))
+    end
+  end
+end
+
+fn retry($key)
+  drop_late($key)
+  $row = $state.waiting[$key]
+  if $row == nil or $row.asking then return end
+  $out = open_click($key)
+  if not $out.ok and not has_key($state.waiting, $key) then
+    eprint("topbar launch: " .. $LAUNCH[$key].app .. " refused: " .. json_encode($out.value))
+  end
+end
+
+fn drop_late($key)
+  $row = $state.waiting[$key]
+  if $row == nil or $row.asking or monotonic() - $row.since <= $LAUNCH_WAIT_S then return end
+  $state.waiting = delete($state.waiting, $key)
+  eprint("topbar launch: " .. $LAUNCH[$key].app .. " not opened, " .. $APPS .. " came too late")
 end
 
 fn read_bus_activity()
@@ -306,8 +408,17 @@ on bustap async
   $r.respond(launch("bustap"))
 end
 
+on launch.waiting async
+  if len(keys($event.headers)) != 0 then return end
+  try
+    retry($r.event_args($event).key)
+  catch $message
+    eprint("topbar launch: " .. to_string($message))
+  end
+end
+
 on apps.changed
-  forget_icons()
+  renew_icons()
   push_model()
 end
 
@@ -325,16 +436,28 @@ end
 on props.changed
   if $event.headers.topic != $NODED .. ".props.changed" then return end
   $a = $r.event_args($event)
+  -- A successful loader handshake says nothing about the icon service.
+  -- Ask again on its arrival, including a missed registration.
+  $gap = $event.headers.gap == "true" or $a.gap == true
+  $registered = $a.path == "services.registered"
+  -- A quick restart can come as one event with the same list before and after.
+  $arrived = $r.arrived($a, $APPS) or ($registered and $a.cause == "register:" .. $APPS)
+  if $gap or $arrived then
+    apps_here()
+  elif $registered and type($a.new) == "list" and contains($a.new, $APPS) then
+    -- Another service changed the list, but a restart of apps may be in it too.
+    retry_clicks()
+  end
+  -- A gap can hide settingsd arriving, whatever path it came with.
+  $clock = $gap or $r.arrived($a, "settingsd")
+  if $clock then $state.clock = $r.read_clock($state.clock) end
+  -- A missed registration may be reported on the next activity update.
+  if ($registered or $gap) and not $state.ready then sync_popup_inventory() end
   if $a.path == "bus.activity" and type($a.new) == "map" then
     $state.bus_activity = $a.new
     push_model()
-  elif $a.path == "services.registered" then
-    $back = $r.arrived($a, "settingsd")
-    if $back then $state.clock = $r.read_clock($state.clock) end
-    if not $state.ready then
-      sync_popup_inventory()
-      push_model()
-    elif $back and $state.clock.changed then
+  elif $registered or $gap then
+    if not $state.ready or $gap or $arrived or ($clock and $state.clock.changed) then
       push_model()
     end
   end
@@ -342,7 +465,7 @@ end
 
 on bus.connected
   if len(keys($event.headers)) != 0 then return end
-  forget_icons()
+  apps_here()
   read_bus_activity()
   $state.clock = $r.read_clock($state.clock)
   $state.ready = false
@@ -396,7 +519,13 @@ on clock.deadline async
     while true
       sleep($p.seconds_to_next_minute(time()))
       try
-        if $state.clock.owed > 0 then $state.clock = $r.read_clock($state.clock, true) end
+        if $state.clock.owed > 0 then
+          $was = $state.clock
+          $clock = $r.read_clock($was, true)
+          -- An event may have read it while this answer was on its way.
+          if deep_eq($state.clock, $was) then $state.clock = $clock end
+        end
+        if $state.icon_owed > 0 then $state.icon_due = true end
         push_model()
       catch $message
         eprint("topbar clock: " .. to_string($message))

@@ -368,7 +368,7 @@ end
 on props.changed
   if $event.headers.topic == "noded.props.changed" then
     try
-      if $event.headers.gap == "true" then
+      if $event.headers.gap == "true" or ($event.args ?? {}).gap == true then
         $state = refresh_services($state, true)
       elif $event.args.path == "services.registered" then
         $state = refresh_services($state, false)
