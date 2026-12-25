@@ -176,7 +176,10 @@ pub fn refresh_default_output(lp: &mut Loop) {
 /// A `comp.window.*` / `comp.workspace.*` command, or `None` when viud does not
 /// answer it yet (the caller replies `busy`).
 pub fn window(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
-    if !matches!(op, WindowOp::PlacementMenu { .. } | WindowOp::Menu { .. })
+    if !matches!(
+        op,
+        WindowOp::PlacementMenu { .. } | WindowOp::Menu { .. } | WindowOp::Decorations { .. }
+    )
         && let Some(id) = named_window(op)
     {
         world::comp::placement_menu::dismiss_target(&mut lp.inner.comp, SurfaceId(id));
@@ -652,6 +655,7 @@ fn title_bar(lp: &mut Loop, id: u64, generation: u64, show: bool, remember: bool
     }
     let state = bar::state(&window);
     if person_changed || memory_changed {
+        world::comp::placement_menu::dismiss_target(&mut lp.inner.comp, sid);
         lp.inner
             .comp
             .queue_decorations_changed(sid, generation, state, "person");

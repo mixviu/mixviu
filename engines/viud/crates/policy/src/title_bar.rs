@@ -24,7 +24,7 @@ impl Source {
 }
 
 pub fn resolve(eligible: bool, choices: Choices, app_hide: bool) -> Option<(bool, Source)> {
-    eligible.then(|| {
+    eligible.then_some({
         if let Some(show) = choices.person {
             (show, Source::Person)
         } else if let Some(show) = choices.rule {
