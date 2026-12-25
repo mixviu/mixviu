@@ -598,21 +598,36 @@ async fn blobd_v2_remote_reach_owner_lane_host_and_frame_budget() {
         let mut report = Vec::new();
         for (observer, node) in observers.iter_mut().zip(["alpha", "beta"]) {
             let seen = drain(observer, Duration::from_millis(500)).await;
-            let frames: Vec<&Value> = seen.iter().filter(|e| !involves(e, "watch-")).collect();
+            // The topic delivery to this test's watcher (no from or to) is
+            // the subscriber's, not the fetch's; the publish is counted.
+            let frames: Vec<&Value> = seen
+                .iter()
+                .filter(|e| !involves(e, "watch-") && !(e["from"].is_null() && e["to"].is_null()))
+                .collect();
             for e in &frames {
                 eprintln!(
                     "FRAME {node} {} {} {} {} -> {} {} bytes",
                     e["direction"], e["message_type"], e["command"], e["from"], e["to"], e["size"]
                 );
             }
-            let sizes = |direction: &str| -> Vec<u64> {
+            // A frame leaves for the other node as mesh_out on the origin,
+            // or as the local hand-off to the peer's bridge on the
+            // destination; it arrives as mesh_in.
+            let outbound = |e: &&&Value| {
+                e["direction"] == "mesh_out"
+                    || (e["direction"] == "local"
+                        && e["to"].as_str().is_some_and(|to| to.starts_with("bridge-")))
+            };
+            let sizes = |pick: &dyn Fn(&&&Value) -> bool| -> Vec<u64> {
                 frames
                     .iter()
-                    .filter(|e| e["direction"] == direction)
+                    .filter(pick)
                     .map(|e| e["size"].as_u64().unwrap())
                     .collect()
             };
-            let (mesh_out, mesh_in, local) = (sizes("mesh_out"), sizes("mesh_in"), sizes("local"));
+            let mesh_out = sizes(&outbound);
+            let mesh_in = sizes(&|e: &&&Value| e["direction"] == "mesh_in");
+            let local = sizes(&|e: &&&Value| e["direction"] == "local" && !outbound(e));
             let largest = frames.iter().map(|e| e["size"].as_u64().unwrap()).max().unwrap_or(0);
             report.push(format!(
                 "{node}: mesh_out {mesh_out:?}, mesh_in {mesh_in:?}, local {} frames {} bytes, largest {largest}",
@@ -635,6 +650,19 @@ async fn blobd_v2_remote_reach_owner_lane_host_and_frame_budget() {
                 );
             }
         }
+        // The broker answers noded.peers itself, so observation does not
+        // show the reply blobd reads for the lane host: size it here.
+        let (rc, peers, _) = alpha
+            .client()
+            .call_with_headers_raw("noded", "noded.peers", &BTreeMap::new(), "{}")
+            .await
+            .unwrap();
+        assert_eq!(rc, 0);
+        report.push(format!(
+            "alpha: noded.peers reply body {} bytes with {} members",
+            peers.len(),
+            NAMES.len()
+        ));
         eprintln!("FRAME BUDGET per fetch: {}", report.join("; "));
         let stat = until_ok(&alpha, "blobd", "blob.stat", json!({"blob": id})).await;
         assert_eq!(stat["present"], true, "{stat}");
