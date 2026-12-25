@@ -91,6 +91,7 @@ pub struct Run {
 pub struct Region {
     pub run: Option<Run>,
     next_id: u64,
+    lock_generation: u64,
     /// Keys and buttons pressed while a run held the seat: their releases are
     /// swallowed, even after it ends.
     keys: HashSet<u32>,
@@ -161,8 +162,18 @@ pub fn begin(lp: &mut Loop, mut run: Run) {
         pointer.frame(&mut lp.state);
     }
     lp.inner.comp.corners.reset();
+    lp.inner.comp.region.lock_generation = lp.state.session_lock.generation();
     lp.inner.comp.region.run = Some(run);
     lp.state.schedule_redraw(RedrawReason::Capture);
+}
+
+/// A selection cannot hold the seat across a lock, even when the client
+/// gives up and the policy never sees an active phase.
+pub(super) fn finish_for_lock(lp: &mut Loop) {
+    let region = &lp.inner.comp.region;
+    if region.suspended() && region.lock_generation != lp.state.session_lock.generation() {
+        finish(lp, Outcome::Locked);
+    }
 }
 
 /// End the run with `outcome`: the seat goes
@@ -324,6 +335,7 @@ pub fn motion(lp: &mut Loop, position: (f64, f64)) {
 /// A button during a run, or the release of one pressed during it. Returns
 /// whether the region consumed it.
 pub fn button(lp: &mut Loop, button: u32, pressed: bool) -> bool {
+    finish_for_lock(lp);
     let region = &mut lp.inner.comp.region;
     if !region.suspended() {
         // Decided already (Escape or Enter mid-drag): the press is dropped and
@@ -385,6 +397,7 @@ pub fn button(lp: &mut Loop, button: u32, pressed: bool) -> bool {
 /// during it. Escape cancels; Enter and keypad Enter select the whole output.
 /// Returns whether the region consumed it.
 pub fn key(lp: &mut Loop, keycode: u32, pressed: bool) -> bool {
+    finish_for_lock(lp);
     let region = &mut lp.inner.comp.region;
     if !region.suspended() {
         return !pressed && region.keys.remove(&keycode);
@@ -411,6 +424,7 @@ pub fn key(lp: &mut Loop, keycode: u32, pressed: bool) -> bool {
 /// The human-input hook's call: a device event during (or just after) a run.
 /// Returns whether the region consumed it.
 pub fn device_input<I: InputBackend>(lp: &mut Loop, event: &InputEvent<I>) -> bool {
+    finish_for_lock(lp);
     match event {
         InputEvent::Keyboard { event } => key(
             lp,
