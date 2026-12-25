@@ -1188,9 +1188,8 @@ fn fractional_retained_children_are_not_independently_idled() {
         "retained tree changed scale: {:?}",
         client.state.events
     );
-    // Positive control: idling the ROOT propagates to its subsurface. The
-    // popup is not a Space element and cannot be independently selected by
-    // either idle list; it keeps its seeded scale, as before this fix.
+    // Positive control: idling the ROOT propagates to its subsurface and its
+    // popup. Neither is in an idle list; both follow the root's scale.
     fractional_camera(
         &bus,
         &process,
@@ -1200,20 +1199,15 @@ fn fractional_retained_children_are_not_independently_idled() {
         1.0,
     );
     scale_pump(&mut client, Duration::from_secs(2));
-    assert!(
-        client.state.events[start..]
-            .iter()
-            .any(|(_, e)| *e == ScaleEvent::ChildPreferred("subsurface".into(), 120)),
-        "{:?}",
-        client.state.events
-    );
-    assert!(
-        !client.state.events[start..]
-            .iter()
-            .any(|(_, e)| matches!(e, ScaleEvent::ChildPreferred(label, 120) if label == "popup")),
-        "{:?}",
-        client.state.events
-    );
+    for label in ["subsurface", "popup"] {
+        assert!(
+            client.state.events[start..]
+                .iter()
+                .any(|(_, e)| *e == ScaleEvent::ChildPreferred(label.into(), 120)),
+            "{label}: {:?}",
+            client.state.events
+        );
+    }
 }
 
 #[test]
