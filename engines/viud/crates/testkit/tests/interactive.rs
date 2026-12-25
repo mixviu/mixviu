@@ -738,7 +738,7 @@ fn drag_snaps_outer_frames_at_all_nine_scale_stops() {
             decor::window::parts(window, content.loc, content.size)
                 .unwrap()
                 .frame
-                .to_i32_round()
+                .to_i32_round::<i32>()
         };
         let start = frame(&h, &moving);
         let start_right = start.loc.x + start.size.w;
