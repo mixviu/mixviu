@@ -84,8 +84,12 @@ Normal title text is 30 logical pixels, caption/card body 22 and card heading 24
 Large title text is 90, caption/card body 44 and card heading 48. Normal
 default bounds are 480×80 (card 480×160); large defaults are 960×160
 (card 960×320). Explicit width is 32–2048 and height 24–1024. Text is clipped
-to the bounds with a 12-pixel inset. Large text is intended for 4K outputs;
-all sizes are logical pixels and follow output scale.
+to the bounds with a 12-pixel inset. A card given `width` or `height` paints
+its backing over the whole bounds; the side left out takes its default. A card
+given neither, and every title and caption, paints it only behind its visible
+text plus 12 pixels, or over the whole bounds when there is none. `osd.list`
+shows which as `scene.fill`; callers cannot set it. Large text is intended for
+4K outputs; all sizes are logical pixels and follow output scale.
 Title text is centred horizontally and vertically within its bounds (the
 optional card heading is not drawn for a title). A transparent title at
 `edge:"center"` therefore needs no caller-sized box to centre its text.
