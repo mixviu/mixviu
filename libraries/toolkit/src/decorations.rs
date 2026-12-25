@@ -21,6 +21,7 @@ const BUDGET: Duration = Duration::from_millis(200);
 pub fn follow_occlusion(ctx: &egui::Context) {
     let key = egui::Id::unique(("toolkit.follow-occlusion", ctx.viewport_id()));
     ctx.data_mut(|d| d.insert_temp(key, true));
+    crate::window_frame::hidden_input(ctx);
 }
 
 /// Only opted-in native windows can advance background drive gestures.
