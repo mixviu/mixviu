@@ -961,9 +961,10 @@ mod tests {
         )
         .await?;
         db.migrate().await?;
-        let mailstore = Arc::new(SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(
-            tmp.path().join("mds"),
-        )?)));
+        let mailstore = Arc::new(SqliteMailStore::new(
+            Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds"))?),
+            "mail.example.org",
+        ));
         let id = crate::smtp::queue::enqueue(
             &db.conn,
             "sender@example.org",

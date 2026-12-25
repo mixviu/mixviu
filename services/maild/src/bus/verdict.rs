@@ -93,7 +93,7 @@ pub fn auth_summary(v: &VerifyResult) -> String {
         DkimOutcome::TempError => "temperror",
         DkimOutcome::PermError => "permerror",
     };
-    let dmarc = v.dmarc.outcome.verdict();
+    let dmarc = v.dmarc.outcome.result_word();
     format!("spf={spf} dkim={dkim} dmarc={dmarc}")
 }
 

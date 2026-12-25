@@ -357,7 +357,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let mds = Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds")).unwrap());
-        let store = Arc::new(SqliteMailStore::new(mds));
+        let store = Arc::new(SqliteMailStore::new(mds, "mail.example.org"));
         for account in [sender.id, local.id] {
             crate::props::accounts::seed_default_mailboxes_idempotent(&store, account).unwrap();
         }
