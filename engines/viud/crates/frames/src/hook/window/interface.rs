@@ -411,7 +411,17 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
         geometry.size = area.size;
         area.loc
     } else {
-        Point::<f64, Logical>::from((x, y)).to_i32_round()
+        let base = Point::<f64, Logical>::from((x, y)).to_i32_round();
+        if carried.is_none()
+            && parented.is_none()
+            && x11_placed.is_none()
+            && window.toplevel().is_some()
+            && !shell::has_parent(&window)
+        {
+            world::comp::usable::step_aside(state, &window, base, geometry.size)
+        } else {
+            base
+        }
     };
 
     state
