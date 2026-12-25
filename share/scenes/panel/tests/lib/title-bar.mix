@@ -1,10 +1,11 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
-$dir = dirname(realpath(script_path()))
-$source = read_file($dir .. "/behaviour.mix")
-$model = "fn title_bar_menu(" .. before(after($source, "fn title_bar_menu("), "-- ── one queued rebuild")
-$action = "fn test_panel_title_bar($event)\n" .. before(after($source, "on task_title_bar async\n"), "\n-- A right click")
-$probe = $model .. '
+-- Fixture for ../../status-test.mix, which passes in the shipped panel source.
+-- Runs the task menu builder and its action against a recorded compositor.
+fn title_bar_cases($source)
+  $model = "fn title_bar_menu(" .. before(after($source, "fn title_bar_menu("), "-- ── one queued rebuild")
+  $action = "fn test_panel_title_bar($event)\n" .. before(after($source, "on task_title_bar async\n"), "\n-- A right click")
+  $probe = $model .. '
 fn check($ok) if not $ok then raise("TEST", "panel title bar contract failed") end end
 $windows = [
   {id:1,title_bar:"hidden",minimized:true},
@@ -18,16 +19,19 @@ check($tasks[2].context_menu[2].label == "This app draws its own title bar" and 
 check(len(task_title_bars([], [])) == 0)
 $COMP = "comp-test"
 $state = {}
+$seen = {calls:0}
 fn schedule() end
 fn call_fixture($service, $command, $args)
   check($service == $COMP and $command == "comp.window.decorations")
   check(deep_eq($args, {id:1,generation:4,show:true}))
+  $seen.calls = $seen.calls + 1
   return {ok:true}
 end
 $r = {event_args:fn($e)=$e,call:fn($s,$c,$a)=call_fixture($s,$c,$a),respond:fn($o)=check($o.ok)}
 ' .. $action .. '
 test_panel_title_bar({item:$tasks[0]})
+check($seen.calls == 1)
 print("PASS panel title bar menu, disabled reason and generation-fenced action")
 '
-$result = run_argv_must(["mix", "-"], {stdin:$probe, timeout:5})
-print($result)
+  return run_argv([env("MIX_TEST_MIX_EXE", "mix"), "-"], {stdin:$probe, timeout:4})
+end

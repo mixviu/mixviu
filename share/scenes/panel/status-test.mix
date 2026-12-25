@@ -12,6 +12,10 @@ $nodes = require($dir .. "/../lib/volume-nodes.mix")
 for $id in ["vo_mark", "vi_mark"]
   if $nodes[$id].color != "panel.accent" then raise("TEST", $id .. " must use readable accent ink") end
 end
+$titles = require($dir .. "/tests/lib/title-bar.mix")
+$out = $titles.title_bar_cases($source)
+print($out.stdout .. $out.stderr)
+if not $out.ok then raise("TEST", "panel title bar probe failed: " .. json_encode($out)) end
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/panel-status.XXXXXXXX"]))
 try
   $probe = '$m = require(' .. json_encode($dir .. "/../lib/models.mix") .. ')
