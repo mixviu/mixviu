@@ -421,11 +421,14 @@ impl<'a> Page<'a> {
         let ink = self.compiled("ink");
         let surfaces: Vec<(&'static str, LinearRgba, LinearRgba)> =
             std::iter::once(("surface", self.surface, self.surface))
-                .chain(active.iter().filter_map(|(name, fill)| {
-                    slot(name)
-                        .is_some_and(|(_, _, role)| *role == "surface")
-                        .then(|| (*name, over(*fill, self.surface), self.surface))
-                }))
+                .chain(
+                    active
+                        .iter()
+                        .filter(|(name, _)| {
+                            slot(name).is_some_and(|(_, _, role)| *role == "surface")
+                        })
+                        .map(|(name, fill)| (*name, over(*fill, self.surface), self.surface)),
+                )
                 .chain(self.containers.map(|(name, fill)| (name, fill, fill)))
                 .collect();
         let weak_floor = pair_floor("ink.faint", "surface", self.contrast);
