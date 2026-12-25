@@ -89,12 +89,15 @@ pub(super) fn outer_rect(
     // Only a lone tile fills. Tiles may stack in the same slot, where they
     // keep their usual size. Floating windows and popups reserve no slot.
     if spec.fill
-        && !comp.placements.iter().any(|(&other_id, (placement, other))| {
-            other_id != id
-                && matches!(placement, Placement::Tiled { output: name, .. } if name == output)
-                && workspace(comp, other_id) == workspace_index
-                && visible(comp, space, other_id, other)
-        })
+        && !comp
+            .placements
+            .iter()
+            .any(|(&other_id, (placement, other))| {
+                other_id != id
+                    && matches!(placement, Placement::Tiled { output: name, .. } if name == output)
+                    && workspace(comp, other_id) == workspace_index
+                    && visible(comp, space, other_id, other)
+            })
     {
         return area;
     }
@@ -127,9 +130,10 @@ pub(super) fn set_spec(
             continue;
         };
         if name != &output
-            || !comp.registry.get(id).is_some_and(|record| {
-                record.mapped() && record.workspace() == Some(index)
-            })
+            || !comp
+                .registry
+                .get(id)
+                .is_some_and(|record| record.mapped() && record.workspace() == Some(index))
         {
             continue;
         }
@@ -168,7 +172,8 @@ pub(super) fn observe(
     };
     // Output removal floats its tiles on a surviving display. Retire the
     // split as well so the removal delta carries the default spec.
-    comp.tile_specs.retain(|(output, index), _| valid(output, *index));
+    comp.tile_specs
+        .retain(|(output, index), _| valid(output, *index));
     let mut groups: BTreeMap<(String, u32), Vec<(u64, Value)>> = comp
         .tile_specs
         .keys()
@@ -186,16 +191,13 @@ pub(super) fn observe(
         else {
             continue;
         };
-        groups
-            .entry((output, index))
-            .or_default()
-            .push((
-                id.0,
-                json!({
-                    "id": id.0, "slot": tile.name(),
-                    "rect": {"x": loc.x, "y": loc.y, "width": size.w, "height": size.h}
-                }),
-            ));
+        groups.entry((output, index)).or_default().push((
+            id.0,
+            json!({
+                "id": id.0, "slot": tile.name(),
+                "rect": {"x": loc.x, "y": loc.y, "width": size.w, "height": size.h}
+            }),
+        ));
     }
     let mut next = BTreeMap::new();
     for ((output, index), mut windows) in groups {
@@ -308,9 +310,14 @@ mod tests {
                     for gap in [0, 9] {
                         let column = column.rectangle_at(area, seam, gap);
                         let row = row.rectangle_at(area, seam, gap);
-                        assert_eq!(quarter.rectangle_at(area, seam, gap), Rectangle::new(
-                            (column.loc.x, row.loc.y).into(), (column.size.w, row.size.h).into()
-                        ), "scale {scale}, {form}, {quarter:?}, gap {gap}");
+                        assert_eq!(
+                            quarter.rectangle_at(area, seam, gap),
+                            Rectangle::new(
+                                (column.loc.x, row.loc.y).into(),
+                                (column.size.w, row.size.h).into()
+                            ),
+                            "scale {scale}, {form}, {quarter:?}, gap {gap}"
+                        );
                     }
                 }
                 assert_eq!(
