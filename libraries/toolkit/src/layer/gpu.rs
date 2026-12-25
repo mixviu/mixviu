@@ -8,6 +8,7 @@
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::sync::Arc;
 
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, RawDisplayHandle, RawWindowHandle,
@@ -33,7 +34,7 @@ impl HasDisplayHandle for Display {
 
 struct Device {
     adapter: wgpu::Adapter,
-    device: wgpu::Device,
+    device: Arc<wgpu::Device>,
     queue: wgpu::Queue,
 }
 
@@ -136,7 +137,7 @@ impl Gpu {
             .map_err(|e| format!("device: {e}"))?;
             self.device = Some(Device {
                 adapter,
-                device,
+                device: Arc::new(device),
                 queue,
             });
         }
@@ -170,6 +171,9 @@ impl Gpu {
             },
         );
         renderer.callback_resources.insert(format);
+        // One identity for all targets of this device. Native wgpu device
+        // IDs alone can collide between independent instances.
+        renderer.callback_resources.insert(d.device.clone());
         Ok(Target {
             surface,
             renderer,

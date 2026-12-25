@@ -603,8 +603,8 @@ struct AppState {
     /// Start-immutable `/etc` roster used only when no Verified posture has
     /// ever been accepted since boot.
     etc_roster: Arc<Vec<PeerConfig>>,
-    /// Start-immutable configured local WG address. It is warning-only for a
-    /// signed self-address mismatch; §9a `wg_bound` owns bind enforcement.
+    /// Start-immutable configured local mesh address. It is warning-only for a
+    /// signed self-address mismatch; §9a `mesh_bound` owns bind enforcement.
     mesh_addr: String,
     /// Actual start-immutable broker listener port, read back from the bound
     /// socket. Compared with signed self membership as a warning-only
@@ -618,11 +618,10 @@ struct AppState {
     /// verdicts + logs but never refuses. Start-immutable.
     admission_mode: AdmissionMode,
     frame_policy: AdmissionMode,
-    /// SPEC 13 §9a B1 self-check (2-c-2b) — is the listener bound to this node's
-    /// own WG/mesh IP? Start-immutable (the bind never changes at runtime). A
-    /// fail-closed input to the enforce gate: a non-WG bind cannot hold the WG
-    /// trust boundary, so under `enforce` every inter-node session is refused.
-    wg_bound: bool,
+    /// SPEC 13 §9a B1 self-check (2-c-2b). The legacy listener must bind to
+    /// this node's configured mesh IP. The bind is fixed at startup. Under
+    /// `enforce`, a mismatch refuses every inter-node legacy session.
+    mesh_bound: bool,
     /// SPEC 13 §9a (2-c-1b) — the per-session outstanding-challenge table for
     /// broker-side D2 admission.
     challenge_table: Arc<crate::admission::ChallengeTable>,
@@ -804,7 +803,7 @@ pub async fn run_on(
     listener: tokio::net::TcpListener,
     ready_tx: oneshot::Sender<()>,
 ) -> Result<()> {
-    // `listen` labels the log line and feeds the bind/wg_bound checks, so a
+    // `listen` labels the log line and feeds the mesh-address bind check, so a
     // mismatch would misdescribe the socket actually being served.
     let bound = listener.local_addr()?;
     let named: std::net::SocketAddr = config.listen.parse().map_err(|error| {
@@ -1275,8 +1274,8 @@ fn legacy_listener_posture(
     } else {
         legacy.to_owned()
     };
-    let wg_bound = address.is_some() && bind_is_wg(&listen, mesh_addr);
-    Ok((listen, address.map(|a| a.port()).unwrap_or(0), wg_bound))
+    let mesh_bound = address.is_some() && bind_is_mesh_addr(&listen, mesh_addr);
+    Ok((listen, address.map(|a| a.port()).unwrap_or(0), mesh_bound))
 }
 
 async fn serve(
@@ -1396,8 +1395,15 @@ async fn serve(
         },
         tls_capable = tls.is_some()
     );
-    let (listen, listener_port, wg_bound) =
+    let (listen, listener_port, mesh_bound) =
         legacy_listener_posture(&listen, explicit_listen, &listeners, &mesh_addr)?;
+    if admission_mode == AdmissionMode::Enforce && !mesh_bound && !listen.is_empty() {
+        tracing::warn!(
+            reason = NON_MESH_BIND,
+            hint = %mesh_bind_hint(&listen, &mesh_addr),
+            "D2 admission will refuse inter-node legacy sessions"
+        );
+    }
     let mut unix_listener = match unix_socket.as_deref() {
         Some(path) => match crate::native_ingress::bind(path).await {
             Ok(listener) => Some(listener),
@@ -1486,7 +1492,7 @@ async fn serve(
     emit_admission_posture_event(
         admission_mode,
         &listen,
-        wg_bound,
+        mesh_bound,
         admit_verified,
         d2_seed.is_none(),
         admit_epoch,
@@ -1581,7 +1587,7 @@ async fn serve(
         listener_endpoint_diverged,
         admission_mode,
         frame_policy,
-        wg_bound,
+        mesh_bound,
         challenge_table: Arc::new(crate::admission::ChallengeTable::new()),
         manifest_budgets: Default::default(),
         live_sessions: Arc::new(RwLock::new(HashMap::new())),
@@ -1946,13 +1952,10 @@ fn load_d2_seed(path: &std::path::Path) -> Option<mesh::seed::D2Seed> {
     }
 }
 
-/// SPEC 13 §9a fail-closed bind (B1 self-check): the broker's listener must be
-/// bound to this node's **own WG/mesh IP** (`mesh_addr`), never `0.0.0.0`/any (which
-/// exposes the boundary to off-mesh hosts) and never some other concrete
-/// public/LAN/loopback address (which is not the WG interface). The listener is
-/// `mesh_addr:port` by construction, so this enforces that and guards a `--listen`
-/// override; an unparseable bind or `mesh_addr` fails closed.
-fn bind_is_wg(bind: &str, mesh_addr: &str) -> bool {
+/// SPEC 13 §9a fail-closed bind (B1 self-check). The legacy listen IP must
+/// equal this node's configured `mesh_addr`. Wildcard binds and unparseable
+/// addresses fail closed.
+fn bind_is_mesh_addr(bind: &str, mesh_addr: &str) -> bool {
     let bind_ip = match bind.parse::<std::net::SocketAddr>() {
         Ok(addr) => addr.ip(),
         Err(_) => return false,
@@ -1961,9 +1964,19 @@ fn bind_is_wg(bind: &str, mesh_addr: &str) -> bool {
         return false;
     }
     match mesh_addr.parse::<std::net::IpAddr>() {
-        Ok(wg) => bind_ip == wg,
+        Ok(mesh_ip) => bind_ip == mesh_ip,
         Err(_) => false,
     }
+}
+
+const NON_MESH_BIND: &str = "non-mesh-bind";
+
+fn mesh_bind_hint(bind: &str, mesh_addr: &str) -> String {
+    format!(
+        "Legacy TCP listen address {bind:?} and configured mesh address {mesh_addr:?} must match by IP. \
+         Set node.conf.mix mesh_addr to the listen IP if it is this node's mesh IP, \
+         or listen on the configured mesh address."
+    )
 }
 
 fn admission_mode_str(m: AdmissionMode) -> &'static str {
@@ -1974,16 +1987,12 @@ fn admission_mode_str(m: AdmissionMode) -> &'static str {
     }
 }
 
-/// SPEC 13 §9a fail-closed predicate (2-c-2b): under `enforce`, does the node
-/// fail to hold the WG trust boundary — and so MUST refuse every inter-node
-/// session (never fall to legacy-open)? Returns the §17 refuse-all reason, or
-/// `None` when enforce can run normally. The SINGLE source of truth for the two
-/// fail-closed conditions, checked trust-root-before-bind; `admission_effective`
-/// and the register-time gate both consult it (a typed predicate, never a string
-/// compare on the effective-posture text). `None` for off/observe.
+/// SPEC 13 §9a fail-closed predicate (2-c-2b). Under `enforce`, check the
+/// verified trust root before the mesh-address bind and return the §17 reason
+/// that refuses every inter-node legacy session. Off and observe return `None`.
 fn enforce_refuses_all(
     configured: AdmissionMode,
-    wg_bound: bool,
+    mesh_bound: bool,
     verified: bool,
 ) -> Option<&'static str> {
     if configured != AdmissionMode::Enforce {
@@ -1992,8 +2001,8 @@ fn enforce_refuses_all(
     if !verified {
         return Some("no-verified-trust-root");
     }
-    if !wg_bound {
-        return Some("non-wg-bind");
+    if !mesh_bound {
+        return Some(NON_MESH_BIND);
     }
     None
 }
@@ -2001,16 +2010,17 @@ fn enforce_refuses_all(
 /// Effective posture + reason from the configured mode and the two §9a
 /// fail-closed conditions. `off`/`observe` are unaffected (observe never
 /// refuses); `enforce` degrades to `refuse-all` when the node cannot hold the
-/// trust boundary (no verified trust root, or a non-WG bind).
+/// trust boundary (no verified trust root, or a legacy bind that fails the
+/// mesh-address check).
 fn admission_effective(
     configured: AdmissionMode,
-    wg_bound: bool,
+    mesh_bound: bool,
     verified: bool,
 ) -> (&'static str, &'static str) {
     match configured {
         AdmissionMode::Off => ("off", ""),
         AdmissionMode::Observe => ("observe", ""),
-        AdmissionMode::Enforce => match enforce_refuses_all(configured, wg_bound, verified) {
+        AdmissionMode::Enforce => match enforce_refuses_all(configured, mesh_bound, verified) {
             Some(reason) => ("refuse-all", reason),
             None => ("enforce", ""),
         },
@@ -2051,7 +2061,7 @@ fn register_gate_decision(
     local_unix: bool,
     _bind: &str,
     configured: AdmissionMode,
-    wg_bound: bool,
+    mesh_bound: bool,
     verified: bool,
     from: &str,
     adm: &SessionAdmission,
@@ -2072,9 +2082,8 @@ fn register_gate_decision(
     // source_node for the §17 events: the claimed bare name, else the raw from.
     let source_node = claimed.unwrap_or(from).to_string();
 
-    // Fail-closed first: a node that cannot hold the WG boundary refuses every
-    // inter-node session (NOT fall to legacy-open).
-    if let Some(reason) = enforce_refuses_all(configured, wg_bound, verified) {
+    // Apply the fail-closed checks before checking the claimed identity.
+    if let Some(reason) = enforce_refuses_all(configured, mesh_bound, verified) {
         return RegisterGate::Refuse {
             detail: reason,
             source_node,
@@ -2122,20 +2131,20 @@ fn register_gate_decision(
 fn emit_admission_posture_event(
     configured: AdmissionMode,
     bind: &str,
-    wg_bound: bool,
+    mesh_bound: bool,
     verified: bool,
     prover_incapable: bool,
     epoch: u64,
     reload: bool,
 ) {
-    let (effective, reason) = admission_effective(configured, wg_bound, verified);
+    let (effective, reason) = admission_effective(configured, mesh_bound, verified);
     tracing::info!(
         event = "admission.posture",
         configured = admission_mode_str(configured),
         effective = effective,
         reason = reason,
         bind = %bind,
-        wg_bound = wg_bound,
+        mesh_bound = mesh_bound,
         trust_root = if verified { "verified" } else { "unverified" },
         prover_incapable = prover_incapable,
         epoch = epoch,
@@ -2197,7 +2206,8 @@ fn emit_admission_admitted(
 }
 
 /// Emit the §17 `admission.refused` event (SPEC 13 §9a, 2-c-2b/2-c-2c). `detail`
-/// is the ratified §17 reason; `source_node` is the CLAIMED (unverified) name —
+/// carries the reason code and `hint` explains how to fix a mesh bind failure.
+/// `source_node` is the CLAIMED (unverified) name —
 /// `source_ip` is the trustworthy correlator. `reload=true` marks a teardown of
 /// an already-admitted session whose member was revoked on inventory reload
 /// (2-c-2c, §5.5); `reload=false` is a register-time refusal (2-c-2b).
@@ -2211,9 +2221,11 @@ fn emit_admission_refused(
     session_id: &str,
     reload: bool,
 ) {
+    let hint = (detail == NON_MESH_BIND).then(|| mesh_bind_hint(&state.bind, &state.mesh_addr));
     tracing::info!(
         event = "admission.refused",
         detail = detail,
+        hint = hint.as_deref(),
         source_node = source_node,
         source_ip = source_ip,
         session_id = session_id,
@@ -2642,7 +2654,7 @@ async fn apply_inventory_reload(state: &AppState, new: crate::authority::Posture
     emit_admission_posture_event(
         state.admission_mode,
         &state.bind,
-        state.wg_bound,
+        state.mesh_bound,
         verified,
         state.d2_seed.is_none(),
         epoch,
@@ -2856,9 +2868,9 @@ async fn tls_ws_handler(
 ) -> impl IntoResponse {
     state.peer_context.address = Some(peer.address);
     state.tls_peer = Some(peer.clone());
-    // TLS always requires both proofs; WG bind policy is not a trust input.
+    // TLS always requires both proofs and bypasses the legacy mesh bind check.
     state.admission_mode = AdmissionMode::Enforce;
-    state.wg_bound = true;
+    state.mesh_bound = true;
     ws.max_message_size(WS_MAX_MESSAGE_BYTES)
         .max_frame_size(bus::WS_MAX_FRAME_BYTES)
         .on_upgrade(move |socket| {
@@ -3967,7 +3979,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                         state.peer_context.is_local(),
                         &state.bind,
                         state.admission_mode,
-                        state.wg_bound,
+                        state.mesh_bound,
                         verified,
                         &from,
                         &current_admission,
@@ -8319,26 +8331,38 @@ pub(crate) mod tests {
         assert_eq!(table.census().await, (3, 2));
     }
 
-    /// SPEC 13 §9a B1 self-check (2-c-1a): a `0.0.0.0`/`::`/unparseable bind is
-    /// not WG-bound (fails closed); a specific mesh IP is.
+    /// SPEC 13 §9a B1 self-check (2-c-1a). Only a concrete bind to the
+    /// configured mesh IP passes.
     #[test]
-    fn bind_is_wg_requires_own_mesh_addr() {
-        use super::bind_is_wg;
-        let wg = "192.0.2.5";
-        assert!(bind_is_wg("192.0.2.5:4200", wg), "bound to own mesh_addr");
-        assert!(!bind_is_wg("0.0.0.0:4200", wg), "0.0.0.0 exposes off-mesh");
-        assert!(!bind_is_wg("[::]:4200", wg), ":: exposes off-mesh");
+    fn bind_is_mesh_addr_requires_own_mesh_addr() {
+        use super::bind_is_mesh_addr;
+        let mesh_addr = "192.0.2.5";
         assert!(
-            !bind_is_wg("127.0.0.1:4200", wg),
-            "loopback is not the wg ip"
+            bind_is_mesh_addr("192.0.2.5:4200", mesh_addr),
+            "bound to own mesh_addr"
         );
         assert!(
-            !bind_is_wg("198.51.100.5:4200", wg),
-            "a LAN/public ip is not wg"
+            !bind_is_mesh_addr("0.0.0.0:4200", mesh_addr),
+            "0.0.0.0 exposes off-mesh"
         );
-        assert!(!bind_is_wg("not-an-addr", wg), "unparseable fails closed");
         assert!(
-            !bind_is_wg("192.0.2.5:4200", "bad-ip"),
+            !bind_is_mesh_addr("[::]:4200", mesh_addr),
+            ":: exposes off-mesh"
+        );
+        assert!(
+            !bind_is_mesh_addr("127.0.0.1:4200", mesh_addr),
+            "loopback differs from mesh_addr"
+        );
+        assert!(
+            !bind_is_mesh_addr("198.51.100.5:4200", mesh_addr),
+            "a different IP fails closed"
+        );
+        assert!(
+            !bind_is_mesh_addr("not-an-addr", mesh_addr),
+            "unparseable fails closed"
+        );
+        assert!(
+            !bind_is_mesh_addr("192.0.2.5:4200", "bad-ip"),
             "bad mesh_addr fails closed"
         );
     }
@@ -8518,7 +8542,7 @@ pub(crate) mod tests {
     }
 
     /// SPEC 13 §9a (2-c-1a): observe never refuses; enforce degrades to
-    /// `refuse-all` (fail closed) on no-trust-root or a non-WG bind.
+    /// `refuse-all` (fail closed) without a verified trust root or mesh bind.
     #[test]
     fn admission_effective_fail_closed() {
         use super::admission_effective;
@@ -8532,7 +8556,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             admission_effective(Enforce, false, true),
-            ("refuse-all", "non-wg-bind")
+            ("refuse-all", "non-mesh-bind")
         );
     }
 
@@ -8551,7 +8575,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             enforce_refuses_all(Enforce, false, true),
-            Some("non-wg-bind")
+            Some("non-mesh-bind")
         );
         // Trust-root is checked before bind (same order as admission_effective).
         assert_eq!(
@@ -8694,7 +8718,7 @@ pub(crate) mod tests {
                 synth_observed: false
             }
         );
-        // fail-closed: non-WG bind → refuse-all every inter-node.
+        // A failed mesh bind check refuses every inter-node legacy session.
         assert_eq!(
             register_gate_decision(
                 inter,
@@ -8706,7 +8730,7 @@ pub(crate) mod tests {
                 &proved("delta")
             ),
             RegisterGate::Refuse {
-                detail: "non-wg-bind",
+                detail: "non-mesh-bind",
                 source_node: "delta".into(),
                 synth_observed: false
             }
@@ -8870,7 +8894,7 @@ pub(crate) mod tests {
             listener_endpoint_diverged: Arc::new(AtomicBool::new(false)),
             admission_mode: AdmissionMode::Off,
             frame_policy: config::node::AdmissionMode::Observe,
-            wg_bound: true,
+            mesh_bound: true,
             challenge_table: Arc::new(crate::admission::ChallengeTable::new()),
             manifest_budgets: Default::default(),
             live_sessions: Arc::new(RwLock::new(HashMap::new())),
@@ -11558,7 +11582,7 @@ pub(crate) mod tests {
             "wrong-owner",
             "relay",
             "bad-source",
-            "non-wg",
+            "non-mesh-bind",
             "no-proof",
             "wrong-proof",
             "revoked",
@@ -11570,7 +11594,7 @@ pub(crate) mod tests {
             match case {
                 "off" => state.admission_mode = AdmissionMode::Off,
                 "observe" => state.admission_mode = AdmissionMode::Observe,
-                "non-wg" => state.wg_bound = false,
+                "non-mesh-bind" => state.mesh_bound = false,
                 "no-proof" => state.peer_context.identity = Default::default(),
                 "wrong-proof" => state.peer_context.identity = Default::default(),
                 "local" => {
@@ -11643,7 +11667,7 @@ pub(crate) mod tests {
                 delivered.get("broker_peer"),
                 if matches!(
                     case,
-                    "valid" | "off" | "observe" | "relay" | "bad-source" | "non-wg"
+                    "valid" | "off" | "observe" | "relay" | "bad-source" | "non-mesh-bind"
                 ) {
                     Some("beta")
                 } else {
@@ -11655,7 +11679,7 @@ pub(crate) mod tests {
                 delivered.get("broker_connection"),
                 if matches!(
                     case,
-                    "valid" | "off" | "observe" | "relay" | "bad-source" | "non-wg"
+                    "valid" | "off" | "observe" | "relay" | "bad-source" | "non-mesh-bind"
                 ) {
                     Some("beta/epoch-1")
                 } else {
@@ -11665,7 +11689,7 @@ pub(crate) mod tests {
             );
             assert_eq!(
                 delivered.get("broker_service"),
-                if matches!(case, "valid" | "off" | "observe" | "non-wg") {
+                if matches!(case, "valid" | "off" | "observe" | "non-mesh-bind") {
                     Some("desktopctl")
                 } else {
                     None

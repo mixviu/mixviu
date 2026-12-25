@@ -5,7 +5,7 @@
 $work=require("work.mix");$counter=require("counter.mix")
 fn svc() return "stream" end
 fn initial()
-  return {available:nil,error:nil,rows:[],list_ticket:nil,list_again:false,selected:nil,events:[],seq:0,read_ticket:nil,status:nil,status_ticket:nil,read_again:false,next_ticket:0,new_title:"",draft:"",build_command:"cargo check"}
+  return {available:nil,error:nil,rows:[],list_ticket:nil,list_again:false,selected:nil,events:[],seq:0,read_ticket:nil,status:nil,status_ticket:nil,read_again:false,next_ticket:0,new_title:"",draft:"",build_command:"cargo check",build_problem:nil}
 end
 fn enqueue($s,$command,$body,$reply,$acting)
   $s.streams.next_ticket=$s.streams.next_ticket+1;$ticket=$s.streams.next_ticket

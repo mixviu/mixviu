@@ -147,6 +147,7 @@ pub enum InteractiveOp {
     Begin {
         edges: u32,
         pointer: smithay::utils::Point<f64, smithay::utils::Logical>,
+        float_on_resize: bool,
     },
     /// The pointer is this far from where the grab began.
     Update { dx: f64, dy: f64 },
@@ -154,6 +155,11 @@ pub enum InteractiveOp {
     End,
     /// Escape cancelled the move; restore the host's immutable start snapshot.
     Cancel,
+    /// A Super/Alt shortcut drag whose window unmapped: forget it without
+    /// touching the window. Restoring or committing would configure and
+    /// re-place a toplevel the client just hid, and leave its re-show
+    /// unanswered.
+    Abandon,
 }
 
 /// A window state a client asked for.

@@ -245,8 +245,10 @@ pub fn draw(
                 toolkit::field::search(ui, &mut query, "Search menus", ui.available_width());
             if first {
                 field.request_focus();
+                toolkit::dialog::rewind(ui, "results");
             }
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            let list = egui::ScrollArea::vertical().id_salt("results");
+            list.show(ui, |ui| {
                 for item in value["items"].as_array().unwrap() {
                     let label = item["label"].as_str().unwrap();
                     if item["enabled"] == true

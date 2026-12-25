@@ -1240,19 +1240,22 @@ mod tests {
                         },
                     );
                     let ctx = egui::Context::default();
+                    let launch_start = std::time::Instant::now();
+                    toolkit::drive::record_launch(&ctx, launch_start, [0.0; 4]);
                     ctx.data_mut(|data| {
                         data.insert_temp(
-                            egui::Id::unique(("ui.stats.v1", egui::ViewportId::ROOT)),
+                            egui::Id::unique(("ui.stats.v3", egui::ViewportId::ROOT)),
                             (
                                 7_u64,
-                                vec![3.0_f64],
-                                std::time::Instant::now(),
+                                std::collections::VecDeque::from([3.0_f64]),
+                                launch_start,
                                 [321_u32, 123],
                                 1.5_f32,
                                 "fixture backend".to_owned(),
                                 "passive route".to_owned(),
                                 21.0_f64,
                                 3.0_f64,
+                                [Some((3.0_f64, launch_start)), None, None],
                             ),
                         )
                     });
@@ -1301,6 +1304,10 @@ mod tests {
                     let answer: Value = serde_json::from_str(&body).unwrap();
                     assert_eq!(answer["frames_drawn"], 7);
                     assert_eq!(answer["adapter"], "passive route");
+                    assert_eq!(
+                        answer["launch"]["frames"],
+                        json!([{"elapsed_ms":0.0,"cpu_ms":3.0}])
+                    );
                     caller.client().close().await;
                     if let Some(occupied) = occupied {
                         occupied.client().close().await;

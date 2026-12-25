@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 
-//! Opaque token management for every Bus caller. Plaintext tokens are returned
+//! Opaque token management over the Bus. Plaintext tokens are returned
 //! once at mint time; browse responses contain only stored metadata and HMACs.
 
 use std::sync::Arc;
@@ -19,7 +19,7 @@ pub struct VtokenBusState {
     pub store: Arc<VtokenStore>,
 }
 
-/// Dispatch token commands for every caller. Arguments use the same shape
+/// Dispatch token commands. Arguments use the same shape
 /// as the other maild commands; no delegation envelope is required.
 pub async fn dispatch(action: &str, cmd: &IncomingCommand, state: &VtokenBusState) -> (u8, String) {
     match action {

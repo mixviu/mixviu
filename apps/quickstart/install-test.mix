@@ -27,7 +27,14 @@ expect(install_parse(["--help"]).opts.help,"Help did not parse")
 rejected(fn()=install_parse(["unknown"]),"USAGE","sudo ./mixit install --help")
 rejected(fn()=install_parse(["--vt","64","--id","246"]),"USAGE","--id 246 --vt 6 plan")
 rejected(fn()=install_parse(["--scale","9","--id","246"]),"SCALE","--id 246 --scale 1 create")
-rejected(fn()=install_parse(["--version","-invalid","--node","example.org"]),"VERSION","--version 1.0.0-preview.1 --node example.org create")
+rejected(fn()=install_parse(["--version","-invalid","--node","example.org"]),"VERSION","--version " .. $install_version .. " --node example.org create")
+$train = ["1.0.0-preview.1-nightly.20261227","1.0.0-alpha.2","1.0.0-alpha.2.nightly.20261228","1.0.0-alpha.3","1.0.0-beta.1","1.0.0-rc.1","1.0.0"]
+$older = "1.0.0-preview.1"
+for $newer in $train
+  expect(install_compare_version(install_semver($newer),install_semver($older)) > 0 and
+    install_compare_version(install_semver($older),install_semver($newer)) < 0,$newer .. " does not upgrade " .. $older)
+  $older = $newer
+end
 rejected(fn()=install_parse(["--bridge","wrong,ip=manual","--id","246"]),"USAGE","sudo ./mixit install --id 246 plan")
 rejected(fn()=install_parse(["--release-dir","/home/user/release","--id","246"]),"USAGE","--id 246 create")
 rejected(fn()=install_parse(["remove"]),"ID","sudo pct list")

@@ -68,6 +68,38 @@ pub(super) fn install(state: &mut Consumer, snapshot: Snapshot) {
     assert!(state.acknowledge(&state.pending().unwrap().clone()));
 }
 
+/// viud takes these from its shell snapshot. A change to one of them alone
+/// must be presented to it, and must not wake an app.
+#[test]
+fn a_shell_consumer_is_given_the_keys_the_compositor_applies() {
+    let binding = snapshot(1).binding;
+    for (key, value, shell_sees) in [
+        ("displays.HDMI-A-1.scale", serde_json::json!(200), true),
+        ("power.screen_off_s", serde_json::json!(600), true),
+        ("agent_seat.default", serde_json::json!(true), true),
+        ("power.suspend_ac_s", serde_json::json!(900), false),
+    ] {
+        let mut next = snapshot(1);
+        next.revision = Revision(2);
+        next.values.insert(key.into(), value.clone());
+        for (mut state, sees) in [
+            (Consumer::for_shell(binding.clone()).unwrap(), shell_sees),
+            (consumer(), false),
+        ] {
+            install(&mut state, snapshot(1));
+            if let Some(work) = state.observe(1, next.clone()) {
+                state.complete(&work, Ok(Some(next.clone())));
+            }
+            assert_eq!(
+                state.pending().map(|u| u.snapshot().values.get(key)),
+                sees.then_some(Some(&value)),
+                "{key}, shell {}",
+                state.shell_consumer()
+            );
+        }
+    }
+}
+
 #[test]
 fn interpretation_wire_roundtrips_and_legacy_absence_is_zero() {
     for original in [snapshot(1), snapshot(2)] {

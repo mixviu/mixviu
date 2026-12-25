@@ -1,12 +1,18 @@
 //! Bus citizen for the `blob.*` namespace: metadata commands, owner-tagged
 //! pin events, GC sweep events and the props tree.
 //!
-//! Mesh-open per the 2026-09-15 law — no authorisation gates; quotas
-//! are correctness, not authorisation. Bytes never ride a frame: this
-//! namespace is metadata only; the byte lane (a later slice) moves
-//! them. Every event publish carries `retain: false` — noded's
-//! `topic.publish` defaults to `retain: true`, which would replay the
-//! last event to any late subscriber.
+//! blobd registers at Bus principal version 2 on a verified Unix
+//! connection and declares a remote kind for every command
+//! ([`remote_kind`]): `blob.has` and `blob.lane.get` are free queries for
+//! every admitted member; the writes and `blob.fetch` are intents and the
+//! other reads are private, so a remote caller needs an allow on this
+//! node. The caller comes from the verified delivery, never from the
+//! request: a remote caller's `owner` argument is ignored and the owner is
+//! the account and node the broker vouches for. Quotas are correctness,
+//! not authorisation. Bytes never ride a frame: this namespace is
+//! metadata only; the byte lane moves them. Every event publish carries
+//! `retain: false` — noded's `topic.publish` defaults to `retain: true`,
+//! which would replay the last event to any late subscriber.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -15,11 +21,15 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use bus::bus::BusMessage;
-use bus::native_client::{IncomingCommand, NodedClient};
+use bus::native_client::{
+    Delivery, IncomingCommand, NodedClient, UnixConnectOptions, UnixConnectOutcome,
+    VerifiedConnection,
+};
+use bus::native_session::{Caller, RemoteKind};
 use mds::blob::{self, PutMode};
 use mds::types::BlobHash;
 use serde_json::{Value, json};
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tracing::{debug, error, info, warn};
 
 use crate::core::reference::{self};
@@ -44,6 +54,126 @@ fn next_reconnect_delay(current: Duration) -> Duration {
     current.saturating_mul(2).min(BROKER_RECONNECT_CAP)
 }
 
+/// Who sent a command, as the broker vouched for it on the verified
+/// connection. Owned, so the blocking dispatch can carry it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallerId {
+    /// A verified local principal on this node's Unix socket.
+    Local,
+    /// A caller on an admitted mesh link: its node, and its account when
+    /// the origin broker resolved one.
+    Remote {
+        node: String,
+        account: Option<String>,
+    },
+    /// No broker identity (an unstamped delivery).
+    Anonymous,
+}
+
+impl CallerId {
+    pub fn from_caller(caller: Caller<'_>) -> Self {
+        match caller {
+            Caller::Local(_) => Self::Local,
+            Caller::Remote(peer) => Self::Remote {
+                node: peer.node.clone(),
+                account: peer
+                    .account
+                    .name_resolved
+                    .then(|| peer.account.name.clone()),
+            },
+            Caller::Anonymous => Self::Anonymous,
+        }
+    }
+}
+
+/// The remote kind blobd declares for each command (Fable's 25 Dec lanes
+/// ruling, section 2). `query` is free to every admitted member and
+/// refused for a peer set to `none`; `intent` and `private` need an allow
+/// for a remote caller. `blob.list` and the other reads stay private: a
+/// free listing would let any member enumerate hashes and fetch them.
+pub fn remote_kind(command: &str) -> RemoteKind {
+    match command {
+        // The descriptor list: no store data.
+        "HELP" | "app.describe" => RemoteKind::Query,
+        "blob.has" | "blob.lane.get" => RemoteKind::Query,
+        "blob.put" | "blob.pin" | "blob.unpin" | "blob.gc" | "blob.fetch" | "blob.upload.abort" => {
+            RemoteKind::Intent
+        }
+        _ => RemoteKind::Private,
+    }
+}
+
+/// The per-command remote kinds published with `noded.commands.set`.
+pub fn remote_manifest() -> Vec<bus::CommandManifestEntry> {
+    manifest()
+        .into_iter()
+        .map(|command| bus::CommandManifestEntry::Kind {
+            kind: remote_kind(&command.name),
+            name: command.name,
+        })
+        .collect()
+}
+
+/// blobd's own admission, behind the broker's: a query is open; any other
+/// command needs a local principal or a remote caller whose account the
+/// origin resolved. It holds on a node whose broker only observes.
+fn admits(command: &str, caller: &CallerId) -> bool {
+    remote_kind(command) == RemoteKind::Query
+        || match caller {
+            CallerId::Local => true,
+            CallerId::Remote { account, .. } => account.is_some(),
+            CallerId::Anonymous => false,
+        }
+}
+
+fn caller_required(command: &str, caller: &CallerId) -> (u8, String, Vec<BusEvent>) {
+    let (cause, hint) = match caller {
+        CallerId::Remote { node, .. } => (
+            "unresolved_account",
+            format!(
+                "The calling node {node} vouched for no account name for this caller, so blobd cannot name an owner. Call from an account that exists by name on {node}, or use blob.has and blob.lane.get, which need none."
+            ),
+        ),
+        _ => (
+            "no_broker_identity",
+            "This delivery carries no broker identity. Call over the local Unix Bus socket; for mesh calls, the destination node needs noded.remote_policy=enforce and an allow for this command. blob.has and blob.lane.get need none.".to_string(),
+        ),
+    };
+    (
+        10,
+        json!({
+            "error": "caller identity required",
+            "cause": cause,
+            "command": command,
+            "hint": hint,
+        })
+        .to_string(),
+        Vec::new(),
+    )
+}
+
+/// The pin and quota owner. A local caller may name one (`owner`), else
+/// its registered name. A remote caller's `owner` argument is ignored:
+/// the owner is the account and node the broker vouches for.
+fn owner_for(command: &IncomingCommand, args: &Value, caller: &CallerId) -> String {
+    match caller {
+        CallerId::Remote {
+            node,
+            account: Some(account),
+        } => format!("{account}@{node}"),
+        CallerId::Remote {
+            node,
+            account: None,
+        } => node.clone(),
+        CallerId::Local | CallerId::Anonymous => owner_from(command, args),
+    }
+}
+
+/// Most ids one `blob.has` may ask about. It is free to every member, so
+/// its cost per call is bounded; today's callers (the fetch fan-out) ask
+/// about one id.
+pub(crate) const MAX_HAS_IDS: usize = 256;
+
 /// One `retain: false` publication queued by a dispatch or a fetch
 /// completion.
 pub struct BusEvent {
@@ -59,6 +189,9 @@ pub struct Citizen {
     instance: String,
     lane_bind: Option<SocketAddr>,
     fetcher: Arc<Fetcher>,
+    /// Commands admitted at once on a connection ([`MAX_IN_FLIGHT`];
+    /// tests lower it).
+    pub(crate) max_in_flight: usize,
     /// TEST ONLY (M2): per-command artificial dispatch latency, slept at
     /// the top of `dispatch` (on the blocking pool) so the connection
     /// loop's concurrency test can hold one command without a multi-GiB
@@ -81,26 +214,41 @@ impl Citizen {
             instance,
             lane_bind,
             fetcher,
+            max_in_flight: MAX_IN_FLIGHT,
             #[cfg(test)]
             slow_commands: BTreeMap::new(),
         }
     }
 
-    /// Synchronous dispatch: Bus command in, `(rc, body, events)` out.
-    /// Store work is blocking file/SQLite IO, so the connection loop
-    /// runs this on the blocking pool.
-    pub fn dispatch(&self, command: &IncomingCommand) -> (u8, String, Vec<BusEvent>) {
+    /// Synchronous dispatch: Bus command and its broker-vouched caller
+    /// in, `(rc, body, events)` out. Store work is blocking file/SQLite
+    /// IO, so the connection loop runs this on the blocking pool.
+    pub fn dispatch_from(
+        &self,
+        command: &IncomingCommand,
+        caller: &CallerId,
+    ) -> (u8, String, Vec<BusEvent>) {
         #[cfg(test)]
         if let Some(delay) = self.slow_commands.get(&command.command) {
             std::thread::sleep(*delay);
         }
-        self.dispatch_inner(command)
+        if !admits(&command.command, caller) {
+            return caller_required(&command.command, caller);
+        }
+        self.dispatch_inner(command, caller)
             .unwrap_or_else(|e| (10, error_body(&e), Vec::new()))
+    }
+
+    /// A verified local caller's dispatch.
+    #[cfg(test)]
+    pub(crate) fn dispatch(&self, command: &IncomingCommand) -> (u8, String, Vec<BusEvent>) {
+        self.dispatch_from(command, &CallerId::Local)
     }
 
     fn dispatch_inner(
         &self,
         command: &IncomingCommand,
+        caller: &CallerId,
     ) -> Result<(u8, String, Vec<BusEvent>), StoreError> {
         let args = resolve_args(command);
 
@@ -110,18 +258,19 @@ impl Citizen {
 
         match command.command.as_str() {
             "HELP" | "app.describe" => Ok((0, json!(manifest()).to_string(), Vec::new())),
-            "blob.put" => self.command_put(command, args.as_ref()),
+            "blob.put" => self.command_put(command, args.as_ref(), caller),
             "blob.stat" => self.command_stat(args.as_ref()),
             "blob.path" => self.command_path(args.as_ref()),
             "blob.url" => self.command_url(args.as_ref()),
             "blob.has" => self.command_has(args.as_ref()),
-            "blob.pin" => self.command_pin(command, args.as_ref(), true),
-            "blob.unpin" => self.command_pin(command, args.as_ref(), false),
+            "blob.lane.get" => self.command_lane_get(args.as_ref()),
+            "blob.pin" => self.command_pin(command, args.as_ref(), true, caller),
+            "blob.unpin" => self.command_pin(command, args.as_ref(), false, caller),
             "blob.list" => self.command_list(args.as_ref()),
             "blob.quota" => self.command_quota(args.as_ref()),
             "blob.gc" => self.command_gc(args.as_ref()),
             "blob.info" => Ok(self.command_info()),
-            "blob.fetch" => self.command_fetch(command, args.as_ref()),
+            "blob.fetch" => self.command_fetch(command, args.as_ref(), caller),
             "blob.upload.list" => {
                 let owner = args
                     .as_ref()
@@ -164,6 +313,7 @@ impl Citizen {
         &self,
         command: &IncomingCommand,
         args: Option<&Value>,
+        caller: &CallerId,
     ) -> Result<(u8, String, Vec<BusEvent>), StoreError> {
         let args =
             args.ok_or_else(|| StoreError::BadRequest("blob.put requires a JSON body".into()))?;
@@ -181,7 +331,7 @@ impl Citizen {
                 )));
             }
         };
-        let owner = owner_from(command, args);
+        let owner = owner_for(command, args, caller);
         let opts = PutOptions {
             owner: &owner,
             mime: args.get("mime").and_then(Value::as_str),
@@ -235,9 +385,12 @@ impl Citizen {
 
     fn command_url(&self, args: Option<&Value>) -> Result<(u8, String, Vec<BusEvent>), StoreError> {
         let hash = blob_arg(args)?;
-        let lane = self.lane_bind.as_ref().ok_or_else(|| {
-            StoreError::BadRequest("lane_bind is not configured; blob.url needs it".into())
-        })?;
+        let Some(lane) = self.lane_bind.as_ref() else {
+            return Ok(refusal(
+                "no_lane",
+                "This blobd has no byte lane (lane_bind is unset), so it has no URL to give. On this node, read the bytes at the path from blob.path; from another node, blob.fetch the blob there.",
+            ));
+        };
         // The URL is only truthful while this node holds the bytes.
         self.store.path(&hash)?;
         let url = format!("http://{lane}/blob/{}", blob::hex(&hash));
@@ -251,6 +404,15 @@ impl Citizen {
             .get("blobs")
             .and_then(Value::as_array)
             .ok_or_else(|| StoreError::BadRequest("blob.has requires blobs: [ids]".into()))?;
+        if ids.len() > MAX_HAS_IDS {
+            return Ok(refusal(
+                "too_many_blobs",
+                &format!(
+                    "blob.has takes at most {MAX_HAS_IDS} ids per call (got {}). Split the list into calls of {MAX_HAS_IDS} or fewer.",
+                    ids.len()
+                ),
+            ));
+        }
         let mut hashes = Vec::with_capacity(ids.len());
         for id in ids {
             let id = id.as_str().ok_or_else(|| {
@@ -266,11 +428,37 @@ impl Citizen {
         Ok((0, body.to_string(), Vec::new()))
     }
 
+    /// `blob.lane.get {blob}` → `{port}`: the free query a fetching node
+    /// asks before it opens the lane. Only the port: the reader takes the
+    /// host from the signed inventory, never from this reply. Refused,
+    /// with a hint, when this node has no lane or does not hold the blob.
+    fn command_lane_get(
+        &self,
+        args: Option<&Value>,
+    ) -> Result<(u8, String, Vec<BusEvent>), StoreError> {
+        let hash = blob_arg(args)?;
+        let Some(lane) = self.lane_bind else {
+            return Ok(refusal(
+                "no_lane",
+                "This blobd has no byte lane (lane_bind is unset). Ask the other members with blob.has, then blob.lane.get a holder.",
+            ));
+        };
+        let (present, _) = self.store.has(&[hash])?;
+        if present.is_empty() {
+            return Ok(refusal(
+                "not_held",
+                "This node does not hold the blob. Ask the other members with blob.has, then blob.lane.get a holder.",
+            ));
+        }
+        Ok((0, json!({"port": lane.port()}).to_string(), Vec::new()))
+    }
+
     fn command_pin(
         &self,
         command: &IncomingCommand,
         args: Option<&Value>,
         pin: bool,
+        caller: &CallerId,
     ) -> Result<(u8, String, Vec<BusEvent>), StoreError> {
         let args = args.ok_or_else(|| {
             StoreError::BadRequest(format!(
@@ -279,7 +467,7 @@ impl Citizen {
             ))
         })?;
         let hash = blob_arg(Some(args))?;
-        let owner = owner_from(command, args);
+        let owner = owner_for(command, args, caller);
 
         let before = self.props_input()?;
         let changed = if pin {
@@ -409,6 +597,7 @@ impl Citizen {
         &self,
         command: &IncomingCommand,
         args: Option<&Value>,
+        caller: &CallerId,
     ) -> Result<(u8, String, Vec<BusEvent>), StoreError> {
         let args =
             args.ok_or_else(|| StoreError::BadRequest("blob.fetch requires a JSON body".into()))?;
@@ -441,7 +630,7 @@ impl Citizen {
         if let Some(name) = args.get("instance").and_then(Value::as_str) {
             instance = Some(name.to_string());
         }
-        let owner = owner_from(command, args);
+        let owner = owner_for(command, args, caller);
         let id = reference::blob_id(&hash);
 
         // If the CAS already has it, pin to the caller and done — the
@@ -622,7 +811,45 @@ fn parse_id(id: &str) -> Result<BlobHash, StoreError> {
 }
 
 fn error_body(e: &StoreError) -> String {
-    json!({"error": e.to_string()}).to_string()
+    json!({"error": e.to_string(), "hint": error_hint(e)}).to_string()
+}
+
+/// What to do about a refused command (helpful refusals).
+fn error_hint(e: &StoreError) -> &'static str {
+    match e {
+        StoreError::InvalidBlob(_) => "Blob ids are b3: followed by 64 lower-case hex digits.",
+        StoreError::NotPresent(_) | StoreError::Vanished(_) => {
+            "This node does not hold the blob. blob.fetch it from a holder, or blob.put it again."
+        }
+        StoreError::QuotaOwner { .. } | StoreError::QuotaTotal { .. } => {
+            "Free space with blob.unpin and blob.gc, or raise quota_owner or quota_total_bytes in this node's blobd config."
+        }
+        StoreError::BadRequest(_) => "Send HELP to blobd for each command's arguments.",
+        StoreError::SourceInsideStore => {
+            "The path is inside blobd's own store. Copy the file somewhere outside the store root, then blob.put that copy."
+        }
+        StoreError::Busy(_) => "Retry after the running work finishes.",
+        StoreError::UploadMissing
+        | StoreError::UploadConflict { .. }
+        | StoreError::UploadLimit
+        | StoreError::UploadVerify => {
+            "Read the session with blob.upload.list, abort it with blob.upload.abort, then start the upload again."
+        }
+        StoreError::Locked(_)
+        | StoreError::Mds(_)
+        | StoreError::Db(_)
+        | StoreError::CorruptInteger { .. }
+        | StoreError::Io(_) => "The store failed on this node. Check this node's blobd log.",
+    }
+}
+
+/// A refusal this citizen makes itself, with its hint.
+fn refusal(error: &str, hint: &str) -> (u8, String, Vec<BusEvent>) {
+    (
+        10,
+        json!({"error": error, "hint": hint}).to_string(),
+        Vec::new(),
+    )
 }
 
 pub(crate) fn domain_event(topic: &'static str, body: Value) -> BusEvent {
@@ -689,7 +916,7 @@ trait ReplySink: Send + Sync + 'static {
     fn publish<'a>(&'a self, event: &'a BusEvent) -> crate::fetch::BoxFuture<'a, Result<()>>;
 }
 
-struct ClientSink(Arc<NodedClient>);
+struct ClientSink(Arc<VerifiedConnection>);
 
 impl ReplySink for ClientSink {
     fn respond<'a>(
@@ -700,6 +927,7 @@ impl ReplySink for ClientSink {
     ) -> crate::fetch::BoxFuture<'a, Result<()>> {
         Box::pin(async move {
             self.0
+                .client()
                 .respond_parts(
                     &command.from,
                     &command.command,
@@ -712,7 +940,7 @@ impl ReplySink for ClientSink {
     }
 
     fn publish<'a>(&'a self, event: &'a BusEvent) -> crate::fetch::BoxFuture<'a, Result<()>> {
-        Box::pin(async move { publish_event(&self.0, event).await })
+        Box::pin(async move { publish_event(self.0.client(), event).await })
     }
 }
 
@@ -722,14 +950,48 @@ impl ReplySink for ClientSink {
 /// `blob.put`, a CAS-walking `blob.gc`) holds one permit, not the
 /// connection (M2).
 pub async fn serve(citizen: Arc<Citizen>, command_max_concurrent: usize) -> Result<()> {
+    let (options, url) = broker_options()?;
     serve_until(
         citizen,
         command_max_concurrent,
         shutdown_signal()?,
         crate::shutdown::Shutdown::default(),
-        &bus::noded_url(),
+        &url,
+        &options,
     )
     .await
+}
+
+/// The verified Unix broker endpoint and account, read once from the
+/// environment and node config (`MIX_BUS_SOCKET`, `MIX_BROKER_ACCOUNT`,
+/// `noded.unix_socket`, `noded.account`). Principal v2 needs the native
+/// session, so an unverified TCP fallback is never taken.
+pub(crate) fn broker_options() -> Result<(UnixConnectOptions, String)> {
+    let (mut options, url) = bus::client_helpers::BrokerEnvironment::capture()
+        .resolve()
+        .context("resolve the verified Unix Bus endpoint")?;
+    options.require_native_session = true;
+    // The verified lane is bounded: past it the library refuses BUSY.
+    options.incoming_capacity = Some(MAX_IN_FLIGHT);
+    Ok((options, url))
+}
+
+/// One verified Unix registration at principal v2, with HELP and the
+/// per-command remote kinds published on it.
+async fn connect_verified(
+    service: &str,
+    url: &str,
+    options: &UnixConnectOptions,
+    provenance: bus::RegisterProvenance,
+) -> Result<VerifiedConnection> {
+    let UnixConnectOutcome::VerifiedUnix(connection) =
+        NodedClient::connect_unix(service, url, options, Some(provenance)).await?
+    else {
+        anyhow::bail!("blobd requires a verified Unix broker connection");
+    };
+    connection.client().set_commands(manifest());
+    connection.client().set_command_manifest(remote_manifest());
+    Ok(connection)
 }
 
 pub(crate) async fn serve_until(
@@ -738,6 +1000,7 @@ pub(crate) async fn serve_until(
     shutdown: impl std::future::Future<Output = Result<()>>,
     lifecycle: crate::shutdown::Shutdown,
     url: &str,
+    options: &UnixConnectOptions,
 ) -> Result<()> {
     use crate::shutdown::{AbortTask, CLOSE_TIMEOUT};
     tokio::pin!(shutdown);
@@ -766,17 +1029,13 @@ pub(crate) async fn serve_until(
             }
             connection = tokio::time::timeout(
             OP_TIMEOUT,
-            NodedClient::connect_with_provenance(
-                &service,
-                url,
-                Some(provenance.clone()),
-            ),
+            connect_verified(&service, url, options, provenance.clone()),
             ) => connection,
         };
         let registered = match connection {
             Ok(Ok(client)) => {
                 let client = Arc::new(client);
-                info!("registered as '{service}'");
+                info!("registered as '{service}' at Bus principal v2");
                 let mut stopped = None;
                 let connection = run_connection(&citizen, &client, &permits, &lifecycle);
                 tokio::pin!(connection);
@@ -790,7 +1049,7 @@ pub(crate) async fn serve_until(
                     _ = &mut connection => {}
                 }
                 citizen.fetcher.set_client(None);
-                let _ = tokio::time::timeout(CLOSE_TIMEOUT, client.close()).await;
+                let _ = tokio::time::timeout(CLOSE_TIMEOUT, client.client().close()).await;
                 if let Some(result) = stopped {
                     return result;
                 }
@@ -823,7 +1082,7 @@ pub(crate) async fn serve_until(
 
 async fn run_connection(
     citizen: &Arc<Citizen>,
-    client: &Arc<NodedClient>,
+    client: &Arc<VerifiedConnection>,
     permits: &Arc<Semaphore>,
     lifecycle: &crate::shutdown::Shutdown,
 ) {
@@ -834,15 +1093,74 @@ async fn run_connection(
     citizen.fetcher.set_client(None);
 }
 
+/// A command and the caller the broker vouched for on this connection.
+/// A command, the caller the broker vouched for, and its in-flight slot
+/// (none on the test path), released when the reply is written.
+type Incoming = (IncomingCommand, CallerId, Option<OwnedSemaphorePermit>);
+
+/// Commands admitted at once, queued or dispatching, from every caller.
+/// Free queries take no `command_max_concurrent` permit, so this is what
+/// bounds them: beyond it a command is refused `BUSY` at once. It is also
+/// the verified lane's capacity, so the library refuses past it too.
+pub(crate) const MAX_IN_FLIGHT: usize = 128;
+
+/// The refusal for a command past [`MAX_IN_FLIGHT`] or the verified
+/// lane's capacity: the library's `BUSY` shape, with a hint.
+fn busy_body() -> String {
+    json!({
+        "error": "busy",
+        "error_code": "BUSY",
+        "message": "incoming command queue is full",
+        "hint": "blobd has as many commands in flight as it admits. Retry after a short backoff; batch blob.has ids into one call rather than many.",
+    })
+    .to_string()
+}
+
 async fn run_connection_inner(
     citizen: &Arc<Citizen>,
-    client: &Arc<NodedClient>,
+    client: &Arc<VerifiedConnection>,
     permits: &Arc<Semaphore>,
     lifecycle: &crate::shutdown::Shutdown,
 ) {
-    let Some(incoming) = client.incoming_async().await else {
-        return;
-    };
+    // The verified lane is the only receive path: each delivery carries
+    // its caller, parsed on the transport, never from a request header.
+    // The channel is unbounded in type but holds at most `in_flight`
+    // entries: each carries one of its permits.
+    let (tx, incoming) = mpsc::unbounded_channel::<Incoming>();
+    let in_flight = Arc::new(Semaphore::new(citizen.max_in_flight));
+    let reader = Arc::clone(client);
+    let forward = crate::shutdown::AbortTask(tokio::spawn(async move {
+        while let Some(delivery) = reader.recv_shared().await {
+            let command = delivery.command();
+            let slot = match delivery.delivery() {
+                Delivery::Command if command.is_topic_delivery() => continue,
+                Delivery::Command => Arc::clone(&in_flight).try_acquire_owned().ok(),
+                // The library's lane was full: it owes this caller a refusal.
+                Delivery::Refuse => None,
+                Delivery::Gap => continue,
+            };
+            let Some(slot) = slot else {
+                let _ = reader
+                    .client()
+                    .respond_parts(
+                        &command.from,
+                        &command.command,
+                        command.id.as_deref(),
+                        10,
+                        &busy_body(),
+                    )
+                    .await;
+                continue;
+            };
+            let caller = CallerId::from_caller(delivery.caller());
+            if tx
+                .send((clone_command(command), caller, Some(slot)))
+                .is_err()
+            {
+                break;
+            }
+        }
+    }));
     serve_commands_until(
         Arc::clone(citizen),
         Arc::new(ClientSink(Arc::clone(client))),
@@ -851,6 +1169,7 @@ async fn run_connection_inner(
         lifecycle,
     )
     .await;
+    drop(forward);
 }
 
 /// Whether `command` takes a `command_max_concurrent` permit (M2a): the
@@ -885,9 +1204,18 @@ fn takes_command_permit(command_name: &str) -> bool {
 async fn serve_commands<S: ReplySink>(
     citizen: Arc<Citizen>,
     sink: Arc<S>,
-    incoming: mpsc::UnboundedReceiver<IncomingCommand>,
+    mut local: mpsc::UnboundedReceiver<IncomingCommand>,
     permits: Arc<Semaphore>,
 ) {
+    // Every test command arrives as a verified local caller's.
+    let (tx, incoming) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(command) = local.recv().await {
+            if tx.send((command, CallerId::Local, None)).is_err() {
+                break;
+            }
+        }
+    });
     serve_commands_until(
         citizen,
         sink,
@@ -901,13 +1229,13 @@ async fn serve_commands<S: ReplySink>(
 async fn serve_commands_until<S: ReplySink>(
     citizen: Arc<Citizen>,
     sink: Arc<S>,
-    mut incoming: mpsc::UnboundedReceiver<IncomingCommand>,
+    mut incoming: mpsc::UnboundedReceiver<Incoming>,
     permits: Arc<Semaphore>,
     lifecycle: &crate::shutdown::Shutdown,
 ) {
     let mut tasks = tokio::task::JoinSet::new();
     loop {
-        let command = tokio::select! {
+        let (command, caller, slot) = tokio::select! {
             biased;
             _ = lifecycle.stop.cancelled() => break,
             command = incoming.recv() => match command {
@@ -919,6 +1247,9 @@ async fn serve_commands_until<S: ReplySink>(
         let sink = Arc::clone(&sink);
         let permits = Arc::clone(&permits);
         tasks.spawn(async move {
+            // The in-flight slot is held until the reply and its events
+            // are written.
+            let _slot = slot;
             // Beyond command_max_concurrent a slow command waits here: its
             // reply is late, never lost. Quick commands take no permit,
             // so eight slow ones can never starve them (M2a).
@@ -928,17 +1259,22 @@ async fn serve_commands_until<S: ReplySink>(
                 None
             };
             let dispatch_command = clone_command(&command);
-            let (rc, body, events) =
-                tokio::task::spawn_blocking(move || citizen.dispatch(&dispatch_command))
-                    .await
-                    .unwrap_or_else(|panic| {
-                        error!("dispatch of {} panicked: {panic}", command.command);
-                        (
-                            10,
-                            json!({"error": "internal dispatch failure"}).to_string(),
-                            Vec::new(),
-                        )
-                    });
+            let (rc, body, events) = tokio::task::spawn_blocking(move || {
+                citizen.dispatch_from(&dispatch_command, &caller)
+            })
+            .await
+            .unwrap_or_else(|panic| {
+                error!("dispatch of {} panicked: {panic}", command.command);
+                (
+                    10,
+                    json!({
+                        "error": "internal dispatch failure",
+                        "hint": "blobd failed inside this command. Check this node's blobd log for the panic, then retry; the store is unchanged unless blob.stat says otherwise.",
+                    })
+                    .to_string(),
+                    Vec::new(),
+                )
+            });
             if let Err(error) = sink.respond(&command, rc, &body).await {
                 warn!(
                     "Bus response for {} failed; reply dropped: {error}",
@@ -978,7 +1314,7 @@ async fn serve_commands_until<S: ReplySink>(
     }
 }
 
-async fn publish_event(client: &Arc<NodedClient>, event: &BusEvent) -> Result<()> {
+async fn publish_event(client: &NodedClient, event: &BusEvent) -> Result<()> {
     let headers = BTreeMap::from([
         ("name".to_string(), event.topic.to_string()),
         // noded's topic.publish defaults retain: true; these events
@@ -1049,6 +1385,12 @@ fn manifest() -> Vec<bus::CommandDescriptor> {
             "blob.has",
             &["blobs"][..],
             "Check local blob availability",
+            true,
+        ),
+        (
+            "blob.lane.get",
+            &["blob"][..],
+            "Read the byte lane port for a held blob",
             true,
         ),
         (
@@ -1188,81 +1530,288 @@ mod tests {
         )
     }
 
-    #[tokio::test]
-    async fn shutdown_while_registered_closes_bus_connection() {
+    /// Verified Unix connect options for a socket this test owns.
+    fn unix_options(endpoint: &std::path::Path) -> UnixConnectOptions {
+        let mut options = UnixConnectOptions::new(bus::native_client::BrokerAccount {
+            // SAFETY: process credentials, never an application-supplied identity.
+            uid: unsafe { libc::geteuid() },
+            gid: unsafe { libc::getegid() },
+        });
+        options.endpoint = Some(endpoint.to_path_buf());
+        options.default_endpoints = Vec::new();
+        options.require_native_session = true;
+        options
+    }
+
+    fn probe(id: &str, command_name: &str, body: Value) -> BusMessage {
+        BusMessage::new()
+            .with_header("type", "request")
+            .with_header("command", command_name)
+            .with_header("from", "tester")
+            .with_header("to", "blobd")
+            .with_header("id", id)
+            .with_body(&body.to_string())
+    }
+
+    /// The stamp a broker puts on a local Unix caller's delivery.
+    fn local(message: BusMessage) -> BusMessage {
+        message.with_header(
+            "broker_principal",
+            &json!({
+                "version": 1, "assurance": "local-unix", "owner_node": "beta",
+                "unix_uid": 1000, "unix_gid": 1000, "peer_pid": 123,
+                "broker_epoch": "01".repeat(16), "connection_id": "02".repeat(16),
+                "session": null,
+            })
+            .to_string(),
+        )
+    }
+
+    /// The identity a broker puts on a mesh caller's delivery; the
+    /// account is resolved or not.
+    fn remote(message: BusMessage, resolved: bool) -> BusMessage {
+        let account = if resolved {
+            json!({"name": "operator", "uid": 1000, "name_resolved": true})
+        } else {
+            json!({"name": bus::native_session::INVALID_ACCOUNT, "uid": 1000, "name_resolved": false})
+        };
+        message
+            .with_header("broker_origin", "mesh")
+            .with_header("broker_peer", "alpha")
+            .with_header(
+                "broker_principal",
+                &json!({
+                    "version": 2, "assurance": "peer-admitted", "node": "alpha",
+                    "link": {"transport": "ws-d2", "epoch": 1, "key_fp": "ab".repeat(32)},
+                    "account": account,
+                    "service": "example-service", "session": null, "agent": "unclassified",
+                    "kind": "intent", "allow": "example-allow",
+                    "connection_id": "03".repeat(16), "broker_epoch": "01".repeat(16),
+                })
+                .to_string(),
+            )
+    }
+
+    /// A verified Unix broker double: it answers the native handshake,
+    /// keeps the published remote kinds, then sends `probes` one at a time
+    /// and hands back the kinds and each reply. On shutdown it expects a
+    /// clean WebSocket close.
+    async fn fake_broker(
+        listener: tokio::net::UnixListener,
+        probes: Vec<BusMessage>,
+        done: tokio::sync::oneshot::Sender<(Vec<Value>, Vec<BusMessage>)>,
+    ) {
+        broker_double(listener, probes, false, done).await
+    }
+
+    /// As [`fake_broker`]; with `burst`, every probe goes out at once
+    /// and the replies come back in any order.
+    async fn broker_double(
+        listener: tokio::net::UnixListener,
+        probes: Vec<BusMessage>,
+        burst: bool,
+        done: tokio::sync::oneshot::Sender<(Vec<Value>, Vec<BusMessage>)>,
+    ) {
         use futures_util::{SinkExt, StreamExt};
         use tokio_tungstenite::tungstenite::Message;
-        let (_dir, citizen) = citizen();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}", listener.local_addr().unwrap());
-        let (registered_tx, registered_rx) = tokio::sync::oneshot::channel();
-        let broker = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
-            let wire = socket.next().await.unwrap().unwrap().into_text().unwrap();
-            let request = bus::parse(&wire).unwrap();
-            assert_eq!(request.get("command"), Some("noded.register"));
-            let reply = BusMessage::new()
-                .with_header("type", "response")
-                .with_header("id", request.get("id").unwrap())
-                .with_header("rc", "0");
-            socket
-                .send(Message::Text(reply.to_wire().into()))
-                .await
-                .unwrap();
-            let probe = BusMessage::new()
-                .with_header("type", "request")
-                .with_header("command", "blob.info")
-                .with_header("from", "tester")
-                .with_header("to", "blobd")
-                .with_header("id", "ready");
-            socket
-                .send(Message::Text(probe.to_wire().into()))
-                .await
-                .unwrap();
-            loop {
-                let wire = socket.next().await.unwrap().unwrap().into_text().unwrap();
-                let response = bus::parse(&wire).unwrap();
-                if response.get("id") == Some("ready") {
-                    assert_eq!(response.get("rc"), Some("0"));
-                    break;
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let mut kinds: Option<Vec<Value>> = None;
+        let mut burst_ids: std::collections::BTreeSet<String> = probes
+            .iter()
+            .filter_map(|p| p.get("id").map(String::from))
+            .collect();
+        let mut burst_probes = if burst { probes.clone() } else { Vec::new() };
+        let mut probes = if burst { Vec::new() } else { probes }.into_iter();
+        let mut answers = Vec::new();
+        let mut waiting: Option<String> = None;
+        let mut done = Some(done);
+        while let Some(frame) = socket.next().await {
+            let wire = match frame.unwrap() {
+                Message::Text(wire) => wire,
+                Message::Close(_) => return,
+                _ => continue,
+            };
+            let message = bus::parse(&wire).unwrap();
+            if message.message_type() == Some("response") {
+                if burst {
+                    if message.get("id").is_some_and(|id| burst_ids.remove(id)) {
+                        answers.push(message);
+                        if burst_ids.is_empty()
+                            && let Some(done) = done.take()
+                        {
+                            done.send((kinds.clone().unwrap(), std::mem::take(&mut answers)))
+                                .unwrap();
+                        }
+                    }
+                } else if waiting.is_some() && waiting.as_deref() == message.get("id") {
+                    answers.push(message);
+                    waiting = None;
                 }
-                // Registration also starts the native manifest publisher.
+            } else if let Some(id) = message.get("id") {
+                let body = match message.command_name() {
+                    Some("noded.ping") => {
+                        json!({"extensions": {"native-session": "1", "delivery-identity": 2}})
+                    }
+                    Some("noded.register") => {
+                        assert_eq!(message.get("principal_versions"), Some("[1,2]"));
+                        json!({"registered": message.get("from")})
+                    }
+                    Some("noded.commands.set") => {
+                        let entries: Vec<Value> =
+                            serde_json::from_str(&message.body).unwrap_or_default();
+                        if !entries.is_empty() && entries.iter().all(|e| e.get("kind").is_some()) {
+                            kinds = Some(entries);
+                        }
+                        json!({})
+                    }
+                    _ => json!({}),
+                };
                 let reply = BusMessage::new()
                     .with_header("type", "response")
-                    .with_header("id", response.get("id").unwrap())
-                    .with_header("rc", "0");
+                    .with_header("id", id)
+                    .with_header("rc", "0")
+                    .with_body(&body.to_string());
                 socket
                     .send(Message::Text(reply.to_wire().into()))
                     .await
                     .unwrap();
             }
-            registered_tx.send(()).unwrap();
-            while let Some(message) = socket.next().await {
-                if matches!(message.unwrap(), Message::Close(_)) {
-                    return;
+            if burst {
+                if kinds.is_some() && !burst_probes.is_empty() {
+                    for probe in std::mem::take(&mut burst_probes) {
+                        socket
+                            .send(Message::Text(probe.to_wire().into()))
+                            .await
+                            .unwrap();
+                    }
+                }
+            } else if kinds.is_some() && waiting.is_none() {
+                match probes.next() {
+                    Some(probe) => {
+                        waiting = probe.get("id").map(String::from);
+                        socket
+                            .send(Message::Text(probe.to_wire().into()))
+                            .await
+                            .unwrap();
+                    }
+                    None => {
+                        if let Some(done) = done.take() {
+                            done.send((kinds.clone().unwrap(), std::mem::take(&mut answers)))
+                                .unwrap();
+                        }
+                    }
                 }
             }
-            panic!("expected a clean WebSocket close");
-        });
+        }
+        panic!("expected a clean WebSocket close");
+    }
+
+    fn reply_body(reply: &BusMessage) -> (Option<&str>, Value) {
+        (
+            reply.get("rc"),
+            serde_json::from_str(&reply.body).unwrap_or(Value::Null),
+        )
+    }
+
+    #[tokio::test]
+    async fn verified_registration_declares_kinds_and_takes_the_caller_from_the_delivery() {
+        let (dir, citizen) = citizen();
+        let src = dir.path().join("held");
+        std::fs::write(&src, b"held").unwrap();
+        let held = citizen.store.put(&src, &PutOptions::new("filesd")).unwrap();
+        let id = reference::blob_id(&held.reference.hash);
+        let socket_dir = tempfile::Builder::new()
+            .prefix("blobd-bus-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let endpoint = socket_dir.path().join("broker.sock");
+        let listener = tokio::net::UnixListener::bind(&endpoint).unwrap();
+        let pin = |owner: &str| json!({"blob": id, "owner": owner});
+        let probes = vec![
+            local(probe("local-info", "blob.info", json!({}))),
+            remote(probe("unresolved-pin", "blob.pin", pin("forged")), false),
+            remote(probe("remote-pin", "blob.pin", pin("forged")), true),
+            local(probe("local-pin", "blob.pin", pin("chosen"))),
+            probe("anonymous-has", "blob.has", json!({"blobs": [id]})),
+            probe("anonymous-lane", "blob.lane.get", json!({"blob": id})),
+            probe("anonymous-list", "blob.list", json!({})),
+        ];
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let broker = tokio::spawn(fake_broker(listener, probes, done_tx));
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+        let options = unix_options(&endpoint);
+        let citizen = Arc::new(citizen);
+        let served = Arc::clone(&citizen);
         let service = tokio::spawn(async move {
             serve_until(
-                Arc::new(citizen),
+                served,
                 2,
                 async {
                     stop_rx.await.unwrap();
                     Ok(())
                 },
                 crate::shutdown::Shutdown::default(),
-                &url,
+                "ws://127.0.0.1:1/ws",
+                &options,
             )
             .await
         });
-        tokio::time::timeout(Duration::from_secs(3), registered_rx)
+        let (kinds, replies) = tokio::time::timeout(Duration::from_secs(5), done_rx)
             .await
             .unwrap()
             .unwrap();
+
+        // Every command declares its kind; only two blob reads are free.
+        let expected: Vec<Value> = remote_manifest()
+            .into_iter()
+            .map(|entry| serde_json::to_value(entry).unwrap())
+            .collect();
+        assert_eq!(kinds, expected);
+        assert_eq!(kinds.len(), manifest().len());
+        let free: Vec<&str> = kinds
+            .iter()
+            .filter(|k| k["kind"] == "query")
+            .map(|k| k["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(free, ["HELP", "app.describe", "blob.has", "blob.lane.get"]);
+        for name in ["blob.list", "blob.stat", "blob.props.get", "blob.info"] {
+            assert!(
+                kinds.contains(&json!({"name": name, "kind": "private"})),
+                "{name}"
+            );
+        }
+        for name in ["blob.put", "blob.fetch", "blob.pin", "blob.gc"] {
+            assert!(
+                kinds.contains(&json!({"name": name, "kind": "intent"})),
+                "{name}"
+            );
+        }
+
+        let [info, unresolved, remote_pin, local_pin, has, lane, list] = &replies[..] else {
+            panic!("expected seven replies, got {replies:?}");
+        };
+        assert_eq!(reply_body(info).0, Some("0"));
+        for (refused, cause, names) in [
+            (unresolved, "unresolved_account", "account name"),
+            (list, "no_broker_identity", "allow"),
+        ] {
+            let (rc, body) = reply_body(refused);
+            assert_eq!(rc, Some("10"), "{body}");
+            assert_eq!(body["error"], "caller identity required");
+            assert_eq!(body["cause"], cause, "{body}");
+            assert!(body["hint"].as_str().unwrap().contains(names), "{body}");
+        }
+        // A remote owner argument is ignored; a local one is honoured.
+        assert_eq!(reply_body(remote_pin).1["owner"], "operator@alpha");
+        assert_eq!(reply_body(local_pin).1["owner"], "chosen");
+        let pins = citizen.store.stat(&held.reference.hash).unwrap().pins;
+        assert!(pins.contains(&"operator@alpha".to_string()), "{pins:?}");
+        assert!(pins.contains(&"chosen".to_string()), "{pins:?}");
+        assert!(!pins.contains(&"forged".to_string()), "{pins:?}");
+        assert_eq!(reply_body(has).1["present"], json!([id]));
+        assert_eq!(reply_body(lane).1, json!({"port": 4210}));
+
         stop_tx.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(3), service)
             .await
@@ -1275,12 +1824,142 @@ mod tests {
             .unwrap();
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn free_queries_past_the_in_flight_bound_are_refused_busy() {
+        // Remote blob.has takes no command permit; the in-flight bound is
+        // what stops a burst of them queueing without limit.
+        let (_dir, mut citizen) = citizen();
+        citizen.max_in_flight = 2;
+        citizen
+            .slow_commands
+            .insert("blob.has".into(), Duration::from_millis(400));
+        let socket_dir = tempfile::Builder::new()
+            .prefix("blobd-bus-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let endpoint = socket_dir.path().join("broker.sock");
+        let listener = tokio::net::UnixListener::bind(&endpoint).unwrap();
+        let none = format!("b3:{}", "ab".repeat(32));
+        let probes: Vec<BusMessage> = (0..6)
+            .map(|i| {
+                remote(
+                    probe(&format!("has-{i}"), "blob.has", json!({"blobs": [none]})),
+                    true,
+                )
+            })
+            .collect();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let broker = tokio::spawn(broker_double(listener, probes, true, done_tx));
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+        let options = unix_options(&endpoint);
+        let service = tokio::spawn(async move {
+            serve_until(
+                Arc::new(citizen),
+                2,
+                async {
+                    stop_rx.await.unwrap();
+                    Ok(())
+                },
+                crate::shutdown::Shutdown::default(),
+                "ws://127.0.0.1:1/ws",
+                &options,
+            )
+            .await
+        });
+        let (_, replies) = tokio::time::timeout(Duration::from_secs(10), done_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(replies.len(), 6, "every caller is answered");
+        let busy: Vec<Value> = replies
+            .iter()
+            .map(|r| reply_body(r).1)
+            .filter(|body| body["error_code"] == "BUSY")
+            .collect();
+        let served = replies.iter().filter(|r| r.get("rc") == Some("0")).count();
+        assert_eq!(served, 2, "{replies:?}");
+        assert_eq!(busy.len(), 4, "{replies:?}");
+        assert!(
+            busy.iter()
+                .all(|b| b["hint"].as_str().is_some_and(|h| !h.is_empty()))
+        );
+        stop_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), service)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), broker)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[test]
+    fn blob_has_takes_a_bounded_list() {
+        let (_dir, c) = citizen();
+        let id = format!("b3:{}", "ab".repeat(32));
+        let ids = |n: usize| json!({"blobs": vec![id.clone(); n]});
+        let (rc, body, _) = c.dispatch(&command("blob.has", "t", ids(MAX_HAS_IDS)));
+        assert_eq!(rc, 0, "{body}");
+        let (rc, body, _) = c.dispatch(&command("blob.has", "t", ids(MAX_HAS_IDS + 1)));
+        assert_eq!(rc, 10, "{body}");
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["error"], "too_many_blobs");
+        assert!(body["hint"].as_str().unwrap().contains("Split"), "{body}");
+    }
+
+    #[test]
+    fn refusals_name_their_real_cause() {
+        let (_dir, mut c) = citizen();
+        // blob.url with no lane names blob.path and blob.fetch.
+        c.lane_bind = None;
+        let id = format!("b3:{}", "ab".repeat(32));
+        let (rc, body, _) = c.dispatch(&command("blob.url", "t", json!({"blob": id})));
+        assert_eq!(rc, 10, "{body}");
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["error"], "no_lane");
+        let hint = body["hint"].as_str().unwrap();
+        assert!(
+            hint.contains("blob.path") && hint.contains("blob.fetch"),
+            "{hint}"
+        );
+        // A source inside the store names the store, not HELP.
+        let hint = error_hint(&StoreError::SourceInsideStore);
+        assert!(hint.contains("inside blobd's own store"), "{hint}");
+    }
+
+    #[test]
+    fn every_command_has_a_declared_kind_and_only_two_blob_reads_are_free() {
+        for entry in manifest() {
+            let kind = remote_kind(&entry.name);
+            if entry.name.starts_with("blob.") && !entry.read_only {
+                assert_eq!(kind, RemoteKind::Intent, "{}", entry.name);
+            }
+            if kind == RemoteKind::Query {
+                assert!(
+                    ["HELP", "app.describe", "blob.has", "blob.lane.get"]
+                        .contains(&entry.name.as_str()),
+                    "{}",
+                    entry.name
+                );
+            }
+        }
+        assert_eq!(remote_kind("blob.list"), RemoteKind::Private);
+        assert_eq!(remote_kind("blob.fetch"), RemoteKind::Intent);
+    }
+
     #[tokio::test]
     async fn shutdown_interrupts_connecting_and_reconnect_sleep() {
         for accepts in [true, false] {
             let (_dir, citizen) = citizen();
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let url = format!("ws://{}", listener.local_addr().unwrap());
+            let socket_dir = tempfile::Builder::new()
+                .prefix("blobd-bus-")
+                .tempdir_in("/tmp")
+                .unwrap();
+            let endpoint = socket_dir.path().join("broker.sock");
+            let listener = tokio::net::UnixListener::bind(&endpoint).unwrap();
+            let options = unix_options(&endpoint);
             let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
             let service = tokio::spawn(async move {
                 serve_until(
@@ -1291,7 +1970,8 @@ mod tests {
                         Ok(())
                     },
                     crate::shutdown::Shutdown::default(),
-                    &url,
+                    "ws://127.0.0.1:1/ws",
+                    &options,
                 )
                 .await
             });

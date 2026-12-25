@@ -49,7 +49,11 @@ where
         time: u32,
     ) {
         let inner = self.inner.lock().unwrap();
-        let keyboard = inner.grab.as_ref().unwrap();
+        // compd: no recorded grab object (forgotten while still installed): the
+        // key goes nowhere rather than panicking.
+        let Some(keyboard) = inner.grab.as_ref() else {
+            return;
+        };
         inner
             .text_input_handle
             .active_text_input_serial_or_default(serial.0, |serial| {
@@ -99,8 +103,17 @@ impl<D: SeatHandler> fmt::Debug for InputMethodKeyboardUserData<D> {
 }
 
 impl<D: SeatHandler + 'static> Dispatch2<ZwpInputMethodKeyboardGrabV2, D> for InputMethodKeyboardUserData<D> {
-    fn destroyed(&self, state: &mut D, _client: ClientId, _object: &ZwpInputMethodKeyboardGrabV2) {
-        self.handle.inner.lock().unwrap().grab = None;
+    fn destroyed(&self, state: &mut D, _client: ClientId, object: &ZwpInputMethodKeyboardGrabV2) {
+        // compd: only the object that IS the recorded grab clears it and unsets
+        // the keyboard's grab. A grab refused while suspended was never
+        // recorded, and one forgotten at lock entry may have been replaced by a
+        // newer grab; destroying either must leave the keyboard alone.
+        let mut inner = self.handle.inner.lock().unwrap();
+        if inner.grab.as_ref() != Some(object) {
+            return;
+        }
+        inner.grab = None;
+        drop(inner);
         self.keyboard_handle.unset_grab(state);
     }
 
