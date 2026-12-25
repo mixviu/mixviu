@@ -96,7 +96,7 @@ folder is `/var/lib/machines/mixviu-try/home/mix` on the host, and reading it ne
 
 ```text
 sudo ./mixit try stop
-sudo cp -a /var/lib/machines/mixviu-try/home/mix ./mixviu-home
+sudo cp -a /var/lib/machines/mixviu-try/home/mix ~/mixviu-home
 ```
 
 Check the copy. Then this deletes the trial **and its home folder**:
