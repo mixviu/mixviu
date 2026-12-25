@@ -107,6 +107,99 @@ fn inline_and_grid_items_answer_with_the_local_field() {
     }
 }
 
+fn wheel_down(h: &mut Harness<'static, Fixture>, at: egui::Pos2) {
+    h.hover_at(at);
+    h.event(Event::MouseWheel {
+        source: egui::MouseWheelSource::Unknown,
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -9000.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(90);
+}
+
+fn reopen(h: &mut Harness<'static, Fixture>) {
+    h.state_mut().widget.initial["open"] = json!(false);
+    h.run_steps(3);
+    h.state_mut().widget.initial["open"] = json!(true);
+    h.run_steps(4);
+}
+
+#[test]
+fn a_long_list_of_items_scrolls_above_the_buttons_and_opens_at_its_top() {
+    for layout in ["inline", "selectable", "grid"] {
+        let mut h = fixture("gold", "", Value::Null, choices());
+        h.state_mut().widget.initial["row_layout"] = json!(layout);
+        h.state_mut().widget.initial["items"] = (0..60)
+            .map(|i| {
+                json!({"label":format!("Item {i}"),"choices":[
+                    {"id":format!("open-{i}"),"label":format!("Open {i}"),"enabled":true}]})
+            })
+            .collect();
+        h.run_steps(4);
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let save = h.get_by_label("Save").rect();
+        assert!(window.contains_rect(save), "{layout}: {save:?}");
+        let row = h.state().widgets.geometry["dialog.choice.open-3"];
+        wheel_down(&mut h, row.center());
+        let last = h.state().widgets.geometry["dialog.choice.open-59"];
+        assert!(
+            last.bottom() <= save.top(),
+            "{layout}: {last:?} under {save:?}"
+        );
+        assert_eq!(h.get_by_label("Save").rect(), save, "{layout}");
+
+        reopen(&mut h);
+        // Opened at its full height, the dialog itself may sit elsewhere.
+        let again = h.state().widgets.geometry["dialog.choice.open-3"];
+        let moved = h.get_by_label("Save").rect().min - save.min;
+        assert_eq!(again, row.translate(moved), "{layout}: not at its top");
+    }
+}
+
+#[test]
+fn a_field_stays_above_a_long_list_of_choices() {
+    let list = (0..60)
+        .map(|i| json!({"id":format!("c-{i}"),"label":format!("Command {i}"),"enabled":true}))
+        .collect();
+    let mut h = fixture("gold", "form", json!(""), list);
+    h.state_mut().widget.initial["choice_layout"] = json!("list");
+    h.run_steps(4);
+    let field = h.state().widgets.geometry["dialog.field"];
+    let row = h.state().widgets.geometry["dialog.choice.c-3"];
+    wheel_down(&mut h, row.center());
+    let last = h.state().widgets.geometry["dialog.choice.c-59"];
+    assert!(last.bottom() <= 600.0, "{last:?}");
+    assert_eq!(h.state().widgets.geometry["dialog.field"], field);
+
+    reopen(&mut h);
+    let again = h.state().widgets.geometry["dialog.choice.c-3"];
+    let moved = h.state().widgets.geometry["dialog.field"].min - field.min;
+    assert_eq!(again, row.translate(moved), "not at its top");
+}
+
+#[test]
+fn a_long_grid_or_text_scrolls_in_one_place() {
+    let rows: Value = (0..60)
+        .map(|i| json!({"label":format!("Row {i}"),"shortcut":"F1"}))
+        .collect();
+    let lines = (0..60).map(|i| format!("Line {i}\n")).collect::<String>();
+    for (key, value) in [("grid", rows), ("lines", json!(lines))] {
+        let mut h = fixture("gold", "", Value::Null, choices());
+        h.state_mut().widget.initial[key] = value;
+        h.state_mut().widget.initial["footer"] = json!("The end");
+        h.run_steps(4);
+        let save = h.get_by_label("Save").rect();
+        let below = h.get_by_label("The end").rect();
+        assert!(below.top() > save.bottom(), "{key}: nothing to scroll");
+        wheel_down(&mut h, egui::pos2(below.center().x, 300.0));
+        let end = h.get_by_label("The end").rect();
+        assert!(end.bottom() <= save.top(), "{key}: {end:?} under {save:?}");
+        assert_eq!(h.get_by_label("Save").rect(), save, "{key}");
+    }
+}
+
 #[test]
 fn default_item_grid_formats_shortcuts_and_keeps_unknown_text() {
     let mut h = fixture("gold", "", Value::Null, json!([]));
