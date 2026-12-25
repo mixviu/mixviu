@@ -54,6 +54,12 @@ fn default_release()
   return if $run.ok then release_of($run.stdout) else $published_release end
 end
 
+-- A newer mixit asks for a newer release than an existing trial has.
+fn other_release($has,$wants,$command)
+  return "This trial has MixViu " .. $has .. ". To start it, run " .. $command .. " --version " .. $has .. " start. To try " .. $wants ..
+    " instead, run " .. $command .. " remove, then " .. $command .. " --version " .. $wants .. " start"
+end
+
 -- 1. Small pure functions keep policy readable and testable. os-release is
 -- data, never shell source. Unknown release dates produce a warning later.
 fn os_release($text)
@@ -1664,6 +1670,11 @@ try
       ['{"release":"1.0.0-alpha.2.nightly.20261228"}',$published_release],['{"version":"0.119.0"}',$published_release],["mix 0.119.0",$published_release]]
       if release_of($case[0]) != $case[1] then raise("TEST","Default release for " .. $case[0] .. " is " .. release_of($case[0])) end
     end
+    $self = json_parse(run_argv_must([realpath("/proc/self/exe"),"--version","--json"]))
+    if default_release() != release_of(json_encode($self)) then raise("TEST","The default is not this binary's release: " .. default_release()) end
+    if other_release("1.0.0-preview.1","1.0.0-alpha.2","sudo ./mixit try") != "This trial has MixViu 1.0.0-preview.1. To start it, run sudo ./mixit try --version 1.0.0-preview.1 start. To try 1.0.0-alpha.2 instead, run sudo ./mixit try remove, then sudo ./mixit try --version 1.0.0-alpha.2 start" then
+      raise("TEST","An existing trial's refusal lost a command")
+    end
     test_guest_resume($fake,args()[3])
     fn readiness_refusal($argv)
       if not contains($argv,"--property=User=mix") or not contains($argv,"--property=EnvironmentFile=/etc/mix/session/2.env") or not contains($argv,"/opt/mix/share/viud/scripts/desktop_ready.mix") then
@@ -1937,6 +1948,9 @@ try
     if not is_file($revoked) then refuse("TRUST","Find the matching revoked_signers file with ls -ld -- " .. shell_quote(dirname($revoked))) end
   end
   $fingerprint = check_signer($trust,$source == nil and $embedded_key == nil,$embedded_key)
+  if $saved.release_version != nil and $saved.release_version != $version and $source == nil and not ($saved.local_release ?? false) then
+    refuse("RELEASE",other_release($saved.release_version,$version,$trial_command))
+  end
   if $saved.release_version != nil and ($saved.release_version != $version or $saved.release_key != $fingerprint or $saved.local_release != ($source != nil)) then
     refuse("RELEASE","This trial uses different release options. Reuse the original start arguments or run " .. $trial_command .. " remove, then start this release")
   end
