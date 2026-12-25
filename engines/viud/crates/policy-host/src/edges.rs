@@ -186,6 +186,10 @@ impl Edges {
         let now = Instant::now();
         let grab = lp.inner.comp.interactive.map(|grab| grab.id.0);
         if self.revision == Some(revision) && !self.moves.owes(grab, records.is_empty(), now) {
+            // A release with nothing held: the next drag's first move is prompt.
+            if grab.is_none() {
+                self.moves.reset();
+            }
             return records;
         }
         self.revision = Some(revision);

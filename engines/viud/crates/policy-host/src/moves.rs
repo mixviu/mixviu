@@ -74,6 +74,8 @@ impl MoveHold {
             && changes.keys().all(|path| window_geometry(path, &key))
         {
             self.due = Some(next);
+            // Replaced, not merged: the baseline has not moved, so `changes`
+            // holds everything held so far.
             self.causes = changes
                 .iter()
                 .map(|(path, (_, _, cause))| (path.clone(), *cause))
