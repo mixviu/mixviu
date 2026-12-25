@@ -20,7 +20,9 @@ use smithay::utils::{Logical, Point, SERIAL_COUNTER, Serial};
 use smithay::wayland::compositor::get_parent;
 
 use crate::state::Dispatch;
-use crate::wire::trait_::surface_event::{InteractiveOp, SurfaceEvent, SurfaceHandle};
+use crate::wire::trait_::surface_event::{
+    InteractiveOp, InteractiveSource, SurfaceEvent, SurfaceHandle,
+};
 
 pub struct InteractiveGrab {
     start_data: GrabStartData<Dispatch>,
@@ -136,7 +138,7 @@ pub fn start(
         op: InteractiveOp::Begin {
             edges,
             pointer: start_data.location,
-            float_on_resize: false,
+            source: InteractiveSource::Client,
         },
     });
     let grab = InteractiveGrab {
@@ -215,7 +217,11 @@ fn start_compositor(
         op: InteractiveOp::Begin {
             edges,
             pointer: start_data.location,
-            float_on_resize: shortcut.is_some(),
+            source: if shortcut.is_some() {
+                InteractiveSource::Shortcut
+            } else {
+                InteractiveSource::Chrome
+            },
         },
     });
     let grab = InteractiveGrab {

@@ -343,6 +343,7 @@ pub struct SurfaceEdgeWindow {
 #[serde(untagged)]
 pub enum PropValue {
     Clip(Option<crate::request::ClipRect>),
+    Interactive(Option<crate::snapshot::InteractiveSnapshot>),
     FloatGeometry(Option<Box<crate::snapshot::FloatGeometrySnapshot>>),
     Null(()),
     Bool(bool),

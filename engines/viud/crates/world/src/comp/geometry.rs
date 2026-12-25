@@ -10,6 +10,7 @@ use crate::camera::transform::translate::slot;
 use crate::comp::{CompState, FloatGeometry, Interactive, Placement, usable::Reserved};
 use crate::window::interface::record::window::LoopWindow;
 use dispatcher::state::PopupWindowBounds;
+use dispatcher::wire::trait_::surface_event::InteractiveSource;
 use protocols::window::shell;
 use smithay::desktop::{Space, Window};
 use smithay::output::Output;
@@ -934,7 +935,7 @@ fn move_window(
     tile_zone: Option<&super::tiling::Candidate>,
 ) -> bool {
     let constrained_resize = grab.edges != 0 && comp.placement(grab.id).constrained();
-    if fullscreen_owns(window) || (constrained_resize && !grab.float_on_resize) {
+    if fullscreen_owns(window) || (constrained_resize && grab.source != InteractiveSource::Shortcut) {
         grab.ended = true;
         return false;
     }

@@ -54,10 +54,12 @@ use std::time::{Duration, Instant};
 
 use comp_model::reply::ControlReply;
 use comp_model::request::InputOp;
+use comp_model::snapshot::{PortSnapshot, ReadScopes, dispatch_read};
 use dispatcher::state::Dispatch as Engine;
 use dispatcher::wayland::grab::interactive::InteractiveGrab;
 use dispatcher::wayland::sessionlock::Phase;
 use dispatcher::wire::trait_::surface_event::WindowRequest;
+use serde_json::{Value, json};
 use smithay::input::Seat;
 use smithay::input::keyboard::{FilterResult, KeyboardHandle};
 use smithay::input::pointer::{ButtonEvent, MotionEvent};
@@ -2062,6 +2064,130 @@ fn assert_resize_finished(d: &Desk) {
     assert_eq!(configures.len(), 1, "exactly one closing configure");
     assert!(!configures[0].states.contains(&(State::Resizing as u32)));
     assert!(d.h.comp().interactive.is_none(), "no host grab");
+}
+
+fn window_rows(d: &mut Desk) -> Value {
+    let mut rows = Value::Null;
+    on_loop(d, |lp| {
+        let identity = policy_host::Identity {
+            service: "comp".into(),
+            version: "0".into(),
+            backend: "nested",
+            engine: "test",
+            instance: "test".into(),
+            binding_profile: "nested",
+            port: PortSnapshot {
+                level: "ok",
+                event_seq: 0,
+                lost_count: 0,
+                queue_depth: 0,
+                reply_timeouts: 0,
+                publish_timeouts: 0,
+                slug_collisions: 0,
+                broker: "test",
+            },
+        };
+        let snapshot = policy_host::project::project(lp, identity, &ReadScopes::All);
+        let (rc, body) = dispatch_read(&snapshot, "comp.windows.list", &json!({}));
+        assert_eq!(rc, 0, "{body}");
+        rows = serde_json::from_str::<Value>(&body).unwrap()["windows"].take();
+    });
+    rows
+}
+
+fn assert_window_operation(d: &mut Desk, interactive: Value, resizing: bool) {
+    let rows = window_rows(d);
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get("interactive"), Some(&interactive));
+    assert_eq!(rows[0]["resizing"], resizing);
+}
+
+#[test]
+fn window_rows_show_super_left_move_and_super_middle_resize() {
+    const KEY_LEFTMETA: u32 = 125;
+    const BTN_MIDDLE: u32 = 0x112;
+    for (button, op, edges) in [(BTN_LEFT, "move", 0), (BTN_MIDDLE, "resize", 5)] {
+        let mut d = desk();
+        let window = d.h.wire.inner.space.state.elements().next().unwrap().clone();
+        assert_window_operation(&mut d, Value::Null, false);
+        on_loop(&mut d, |lp| {
+            ::seat::inject::key_on(
+                lp,
+                surfaces::SeatKind::Human,
+                smithay::input::keyboard::Keycode::new(KEY_LEFTMETA + 8),
+                true,
+                0,
+            );
+            ::seat::inject::button(lp, button, true, 0);
+        });
+        apply_interactive(&mut d, &window);
+        let active = json!({"op":op,"edges":edges,"seat":"human","source":"shortcut"});
+        assert_window_operation(&mut d, active.clone(), false);
+        interactive_motion(&mut d, (80.0, 70.0));
+        apply_interactive(&mut d, &window);
+        assert_window_operation(&mut d, active, edges != 0);
+        on_loop(&mut d, |lp| ::seat::inject::button(lp, button, false, 0));
+        apply_interactive(&mut d, &window);
+        assert_window_operation(&mut d, Value::Null, false);
+    }
+}
+
+#[test]
+fn window_rows_show_client_move_and_resize() {
+    for resize in [false, true] {
+        let mut d = desk();
+        let window = d.h.wire.inner.space.state.elements().next().unwrap().clone();
+        let surface = d.server_window.clone();
+        let press = u32::from(button(&mut d, &surface, true));
+        let seat = d.h.client.seat(PRIMARY);
+        let active = if resize {
+            d.toplevel.resize(seat, press, ResizeEdge::BottomRight);
+            json!({"op":"resize","edges":10,"seat":"human","source":"client"})
+        } else {
+            d.toplevel._move(seat, press);
+            json!({"op":"move","edges":0,"seat":"human","source":"client"})
+        };
+        apply_interactive(&mut d, &window);
+        assert_window_operation(&mut d, active.clone(), false);
+        interactive_motion(&mut d, (80.0, 70.0));
+        apply_interactive(&mut d, &window);
+        assert_window_operation(&mut d, active, resize);
+        button(&mut d, &surface, false);
+        apply_interactive(&mut d, &window);
+        assert_window_operation(&mut d, Value::Null, false);
+    }
+}
+
+#[test]
+fn window_rows_show_staged_xdg_resizing() {
+    use protocols::window::shell;
+    let mut d = desk();
+    let window = d.h.wire.inner.space.state.elements().next().unwrap().clone();
+    assert_window_operation(&mut d, Value::Null, false);
+    shell::stage(&window, window.geometry().size, true);
+    assert_window_operation(&mut d, Value::Null, true);
+    shell::unstage_resizing(&window);
+    assert_window_operation(&mut d, Value::Null, false);
+}
+
+#[test]
+fn window_rows_clear_a_held_resize_across_session_lock() {
+    let mut d = desk();
+    let mut locker = Peer::connect(&mut d);
+    let window = resizing_window(&mut d);
+    assert_window_operation(
+        &mut d,
+        json!({"op":"resize","edges":10,"seat":"human","source":"client"}),
+        true,
+    );
+    lock(&mut d, &mut locker, true);
+    assert_resize_finished(&d);
+    assert_eq!(window_rows(&mut d), json!([]));
+    locker.unlock(&mut d.h);
+    pass(&mut d);
+    apply_interactive(&mut d, &window);
+    assert_window_operation(&mut d, Value::Null, false);
 }
 
 #[test]

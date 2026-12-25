@@ -249,6 +249,8 @@ fn fixture() -> CompSnapshot {
         WindowSnapshot {
             title_bar: Some("shown"),
             title_bar_reason: None,
+            interactive: None,
+            resizing: false,
             wayland_surface_id: 0,
             content_clipped: false,
             fullscreen_pending: false,
