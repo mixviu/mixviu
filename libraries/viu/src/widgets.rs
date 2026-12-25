@@ -526,7 +526,9 @@ impl Widget {
             && self.properties["style"] == "gold"
             && self.properties["hostable"] != false
         {
-            let mut tail = model.clone();
+            // Intrinsic width reads just this command bar's value. The
+            // application model can be much larger than the title bar.
+            let mut tail = json!({"values":{}});
             let items = self
                 .value(model)
                 .as_array()
@@ -2806,6 +2808,25 @@ fn label_text(ui: &egui::Ui, widget: &Widget, value: &Value) -> egui::RichText {
         ));
     }
     text
+}
+
+#[test]
+fn gold_bar_minimum_matches_a_full_model_with_only_standard_actions() {
+    let mut bar = Widget::new("bar", "command-bar", "", json!([]));
+    bar.properties = json!({"style":"gold"});
+    let model = json!({"values":{
+        "bar":[{"id":"custom"},{"id":"help.keys","label":"Keys"},{"id":"view.mode.dark","enabled":false}],
+        "other":"unrelated text"
+    }});
+    egui::Context::default()
+        .run_ui(Default::default(), |ui| {
+            let minimum = bar.minimum_width(ui, &model).unwrap();
+            assert!(minimum > 0.0 && minimum < bar.intrinsic_width(ui, &model).unwrap());
+            let mut previous = model.clone();
+            previous["values"]["bar"].as_array_mut().unwrap().remove(0);
+            assert_eq!(minimum, bar.intrinsic_width(ui, &previous).unwrap());
+        })
+        .drop_without_applying_deltas();
 }
 
 #[cfg(test)]

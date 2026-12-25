@@ -10,12 +10,14 @@
 $LIB = env("SCENES_LIB", env("XDG_DATA_HOME", env("HOME") .. "/.local/share") .. "/mix/scenes/lib")
 $r = require($LIB .. "/runtime.mix")
 $p = require($LIB .. "/plain.mix")
+$notifications = require($LIB .. "/notify-cache.mix")
 $ctx = $r.scene_context("toast")
 $NOTIFY = env("NOTIFY_SERVICE", "notify")
 $FLASH_S = 6
 -- flash: the passive notification on show and when it hides (time()).
 $state = {ready: false, queued: false, sequence: 0, shown_id: 0, actions: [], visible: false,
   panel_visible: false, flash: nil, snapshot: "", rendered: "", settle_until: 0, armed: nil, arm_token: 0}
+$state.notify = $notifications.empty()
 
 fn schedule()
   $state.ready = $r.ensure_ready($ctx, $state.ready)
@@ -75,15 +77,29 @@ fn model_of($note, $more)
     more: if $more > 0 then "+" .. to_string($more) .. " more" else "" end}
 end
 
+fn read_notifications()
+  if not $state.notify.dirty then return {ok: true} end
+  $revision = $state.notify.revision
+  $state.notify = $notifications.begin_read($state.notify)
+  $rows = nil
+  try
+    $out = $r.call($NOTIFY, "notify.list", $notifications.list_args($state.notify))
+    if not $out.ok then return $out end
+    if type($out.value) != "list" then return $r.failure("notify_invalid_reply", "notify.list must return a list") end
+    $rows = $out.value
+    return $out
+  finally
+    $state.notify = $notifications.finish_read($state.notify, $revision, $rows)
+  end
+end
+
 fn refresh()
   $state.ready = $r.ensure_ready($ctx, $state.ready)
   if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
   $sequence = $state.sequence
-  $out = $r.call($NOTIFY, "notify.list", {})
+  $out = read_notifications()
   if not $out.ok then return $out end
-  if type($out.value) != "list" then return $r.failure("notify_invalid_reply", "notify.list must return a list") end
   if $sequence != $state.sequence then return $r.failure("superseded", "A newer notification event replaced this snapshot") end
-  -- Events are hints only; make every decision from authoritative state.
   $panel = $r.call($ctx.host, "shell.panel.state", {edge: "right"})
   if $sequence != $state.sequence then return $r.failure("superseded", "Panel changed during refresh") end
   $absorbed = $panel.ok and $panel.value.visible == true and $panel.value.target_fraction != 0 and $panel.value.page == "scene-notes"
@@ -91,7 +107,7 @@ fn refresh()
   $featured = if $absorbed and not $state.panel_visible then $state.shown_id else 0 end
   if $absorbed != $state.panel_visible then disarm() end
   $state.panel_visible = $absorbed
-  $choice = $absorbed ? nil : pick($out.value, $state.flash, time())
+  $choice = $absorbed ? nil : pick($notifications.ordered($state.notify), $state.flash, time())
   if $choice == nil then
     disarm()
     $state.snapshot = ""
@@ -171,21 +187,46 @@ on refresh async
 end
 
 -- A new passive notification flashes; the hide is a local timer task.
-on notification.created
+fn notification_event($event)
+  if $event.headers.topic != $NOTIFY .. ".changed" then return end
+  $state.notify = $notifications.receive($state.notify, $event, monotonic())
+  arm_notification_confirm()
   $a = $r.event_args($event)
-  if type($a.id) == "number" and len($a.actions ?? []) == 0 and $a.urgency != "critical" then
+  if $event.command == "notification.created" and type($a.id) == "number" and len($a.actions ?? []) == 0 and $a.urgency != "critical" then
     $state.flash = {id: $a.id, until: time() + $FLASH_S}
     task_start("toast.flash_end", json_encode({id: $a.id}))
+  elif contains(["notification.answered", "notification.closed"], $event.command) and type($a.id) == "number" then
+    forget_shown($a.id)
   end
-  schedule()
+  if $state.notify.dirty then forget_shown($state.shown_id) end
+  if $state.notify.dirty or $event.command != "notification.presented" then schedule() end
 end
-on notification.answered
-  forget_shown($r.event_args($event).id)
-  schedule()
+
+on "topic.*"
+  notification_event($event)
 end
-on notification.closed
-  forget_shown($r.event_args($event).id)
-  schedule()
+
+fn arm_notification_confirm()
+  if not $notifications.should_confirm($state.notify) then return end
+  task_start("notifications.confirm", "{}")
+  $state.notify.confirming = true
+end
+
+on notifications.confirm async
+  if len(keys($event.headers)) != 0 then return end
+  try
+    $wait = $notifications.quiet_remaining($state.notify, monotonic())
+    while $wait > 0
+      sleep($wait)
+      $wait = $notifications.quiet_remaining($state.notify, monotonic())
+    end
+    if $state.notify.run >= $notifications.DENSE then
+      $state.notify = $notifications.invalidate($state.notify)
+      schedule()
+    end
+  finally
+    $state.notify.confirming = false
+  end
 end
 
 on toast.flash_end async
@@ -294,13 +335,26 @@ on toast.dismiss async
   end
 end
 
+fn registry_changed($args, $lost = false)
+  if not $lost and $args.path != "services.registered" then return end
+  -- A restarted notifyd can hold other cards. A lost registry record may have
+  -- been the one that said it came back.
+  $back = $lost or $r.arrived($args, $NOTIFY)
+  if $back then $state.notify = $notifications.invalidate($state.notify) end
+  if $back or not $state.ready then schedule() end
+end
+
 on props.changed
-  $a = $r.event_args($event)
-  if $event.headers.from == env("MIX_NODED_SERVICE", "noded") and $a.path != "services.registered" then return end
-  schedule()
+  if $event.headers.topic == env("MIX_NODED_SERVICE", "noded") .. ".props.changed" then
+    registry_changed($r.event_args($event), $notifications.gap($event))
+  else
+    notification_event($event)
+  end
 end
 
 on bus.connected
+  if $event.args.generation == 1 and $state.ready then return end
+  if $event.args.generation != 1 then $state.notify = $notifications.reconnect($state.notify) end
   disarm()
   $state.shown_id = 0
   $state.visible = false

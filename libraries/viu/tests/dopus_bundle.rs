@@ -490,25 +490,51 @@ end
     assert_eq!(model["values"]["gold-title"], "MixViu DOpus");
     assert_eq!(model["values"]["caption-title"], "MixViu DOpus");
     assert_eq!(model["window_title"], "MixViu DOpus");
-    let mut view = viu::gold_frame::mount(&bundle.scene, model.clone()).unwrap();
+    // The application host adds these sizes to every model.
+    let mut framed = model.clone();
+    framed["__viu_metrics"] =
+        json!({"item_spacing_x":8,"item_spacing_y":8,"control_row_height":32});
+    let mut view = viu::gold_frame::mount(&bundle.scene, framed).unwrap();
     assert!(view.has_control_kind("navigation-list"));
     let ctx = egui::Context::default();
     viu::appearance::install(&ctx);
-    ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1040., 680.),
-            )),
-            ..Default::default()
-        },
-        |ui| {
-            view.show(ui);
-        },
-    )
-    .drop_without_applying_deltas();
+    // Row heights settle over the first frames.
+    for _ in 0..3 {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1040., 680.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                view.show(ui);
+            },
+        )
+        .drop_without_applying_deltas();
+    }
     assert!(view.geometry.contains_key("gold-header"));
     assert!(view.geometry.contains_key("left-tree"));
+    // Each pane's folder and file count stays above the pane's outline.
+    for side in ["left", "right"] {
+        let pane = view.geometry[&format!("{side}-pane")];
+        let table = view.geometry[&format!("{side}-tree.background")];
+        let summary = view.geometry[&format!("{side}-summary-row")];
+        let address = view.geometry[&format!("{side}-location")];
+        assert!(
+            pane.top() <= address.top() && address.bottom() <= table.top(),
+            "{side}: address {address:?} above table {table:?}"
+        );
+        assert!(
+            table.bottom() <= summary.top() && summary.bottom() <= pane.bottom(),
+            "{side}: table {table:?}, summary {summary:?}, pane {pane:?}"
+        );
+        assert!(
+            pane.bottom() - summary.bottom() < 2.0,
+            "{side}: the table fills the pane"
+        );
+    }
     assert!(!view.geometry.contains_key("topbar"));
     runtime.event("dopus.actions".into(), json!({})).unwrap();
     let actions = done(&runtime, &rx).reply.unwrap().body;

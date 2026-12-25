@@ -303,8 +303,7 @@ fn live_keys_are_refused_by_set_and_reset() {
     assert!(reset.is_empty());
 }
 
-/// §2.18 as corrected: `apps_default.<category>` is one pattern, so its row
-/// is 6; agent_seat adds three applied keys. Desktop totals 171 (156 non-live).
+/// Count registry entries by domain. Each patterned key counts once.
 #[test]
 fn the_counts_match_the_design() {
     let group = |path: &'static str| -> &'static str {
@@ -343,7 +342,7 @@ fn the_counts_match_the_design() {
         ("time+", (9, 0)),
         ("tune", (2, 0)),
         ("wallpaper", (15, 0)),
-        ("window", (23, 0)),
+        ("window", (25, 0)),
         ("windows", (1, 0)),
         ("workspaces", (4, 0)),
     ]);
@@ -356,10 +355,10 @@ fn the_counts_match_the_design() {
                 .any(|p| d.path.starts_with(p))
         })
         .collect();
-    assert_eq!(desktop.len(), 173);
+    assert_eq!(desktop.len(), 175);
     assert_eq!(desktop.iter().filter(|d| d.is_live()).count(), 15);
-    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 158);
-    assert_eq!(keys().len(), 212);
+    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 160);
+    assert_eq!(keys().len(), 214);
 }
 
 #[test]

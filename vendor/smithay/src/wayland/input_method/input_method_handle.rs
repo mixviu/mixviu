@@ -32,6 +32,8 @@ pub(crate) struct InputMethod {
     pub instance: Option<Instance>,
     pub popup_handle: PopupHandle,
     pub keyboard_grab: InputMethodKeyboardGrab,
+    /// compd: see [`InputMethodHandle::set_suspended`].
+    pub suspended: bool,
 }
 
 #[derive(Debug)]
@@ -79,6 +81,10 @@ impl InputMethodHandle {
         F: FnOnce(&mut Instance),
     {
         let mut inner = self.inner.lock().unwrap();
+        // compd: a suspended input method is told nothing.
+        if inner.suspended {
+            return;
+        }
         if let Some(instance) = inner.instance.as_mut() {
             f(instance);
         }
@@ -98,6 +104,36 @@ impl InputMethodHandle {
         let inner = self.inner.lock().unwrap();
         let keyboard = inner.keyboard_grab.inner.lock().unwrap();
         keyboard.grab.is_some()
+    }
+
+    /// compd: forget the input method's keyboard grab record, so
+    /// [`Self::keyboard_grabbed`] reads false. The seat keyboard's grab is the
+    /// caller's to unset. The client keeps its grab object, which is not told
+    /// (the protocol has no such event) and receives no more keys; the input
+    /// method must grab again. The old object's later destruction is inert,
+    /// whatever grab is recorded by then. Returns whether a grab was recorded.
+    pub fn forget_keyboard_grab(&self) -> bool {
+        let inner = self.inner.lock().unwrap();
+        let mut keyboard = inner.keyboard_grab.inner.lock().unwrap();
+        keyboard.grab.take().is_some()
+    }
+
+    /// compd: suspend or resume the seat's input method. While suspended it is
+    /// not activated and is sent nothing from text-input (surrounding text,
+    /// content type, change cause, `done`); its `commit_string`,
+    /// `set_preedit_string`, `delete_surrounding_text` and `commit` are
+    /// ignored; and `grab_keyboard` makes a grab object that is never installed
+    /// or recorded and stays silent for good, even after resuming (no
+    /// protocol event refuses a grab; the input method must grab again).
+    /// Suspending does not deactivate an active input method: a keyboard focus
+    /// change does that (`deactivate` is still sent while suspended).
+    pub fn set_suspended(&self, suspended: bool) {
+        self.inner.lock().unwrap().suspended = suspended;
+    }
+
+    /// compd: whether [`Self::set_suspended`] suspended the input method.
+    pub fn is_suspended(&self) -> bool {
+        self.inner.lock().unwrap().suspended
     }
 
     pub(crate) fn set_text_input_rectangle<D: SeatHandler + 'static>(
@@ -124,6 +160,10 @@ impl InputMethodHandle {
     /// Activate input method on the given surface.
     pub(crate) fn activate_input_method<D: SeatHandler + 'static>(&self, state: &mut D, surface: &WlSurface) {
         self.with_input_method(|im| {
+            // compd: a suspended input method is not activated.
+            if im.suspended {
+                return;
+            }
             if let Some(instance) = im.instance.as_ref() {
                 instance.object.activate();
                 if let Some(popup) = im.popup_handle.surface.as_mut() {
@@ -203,6 +243,18 @@ where
         _dh: &DisplayHandle,
         data_init: &mut DataInit<'_, D>,
     ) {
+        // compd: a suspended input method writes nothing into text-input.
+        if self.handle.is_suspended()
+            && matches!(
+                request,
+                zwp_input_method_v2::Request::CommitString { .. }
+                    | zwp_input_method_v2::Request::SetPreeditString { .. }
+                    | zwp_input_method_v2::Request::DeleteSurroundingText { .. }
+                    | zwp_input_method_v2::Request::Commit { .. }
+            )
+        {
+            return;
+        }
         match request {
             zwp_input_method_v2::Request::CommitString { text } => {
                 self.text_input_handle.with_active_text_input(|ti, _surface| {
@@ -274,6 +326,19 @@ where
                 }
             }
             zwp_input_method_v2::Request::GrabKeyboard { keyboard } => {
+                // compd: a suspended input method's grab object is created (the
+                // request makes it) but never installed or recorded: it receives
+                // no keys, now or later, and `keyboard_grabbed` stays false.
+                if self.handle.is_suspended() {
+                    data_init.init(
+                        keyboard,
+                        InputMethodKeyboardUserData {
+                            handle: InputMethodKeyboardGrab::default(),
+                            keyboard_handle: self.keyboard_handle.clone(),
+                        },
+                    );
+                    return;
+                }
                 let input_method = self.handle.inner.lock().unwrap();
                 self.keyboard_handle.set_grab(
                     state,

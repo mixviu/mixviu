@@ -9,7 +9,7 @@
 //! camera, placeholders or a renderer stays headless. A second Space lets tests
 //! exercise foreign activation across worlds.
 
-use dispatcher::state::Dispatch;
+use dispatcher::state::{Dispatch, PopupWindowBounds};
 use dispatcher::wire::trait_::surface_event::{SurfaceEvent, SurfaceHandle};
 use dispatcher::wire::trait_::wire_trait::{ActivationOrigin, WireTrait};
 use protocols::space::state::SpaceState;
@@ -330,6 +330,11 @@ impl WireTrait for TestHost {
     }
     fn all_world_spaces(&self) -> Vec<&SpaceState> {
         vec![&self.space, &self.other_space]
+    }
+    fn snapshot_popup_windows(&self, snapshot: &mut Vec<PopupWindowBounds>) {
+        for space in [&self.space, &self.other_space] {
+            world::comp::geometry::snapshot_popup_windows(&self.comp, &space.state, snapshot);
+        }
     }
     fn active_output(&self) -> Option<Output> {
         Some(self.output.clone())

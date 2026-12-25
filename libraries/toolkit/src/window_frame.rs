@@ -26,6 +26,14 @@ pub(crate) fn install(ctx: &Context) {
     ctx.add_plugin(WindowFrame);
 }
 
+/// Tells the follower about input on a viewport it believes hidden.
+pub(crate) fn hidden_input(ctx: &Context) {
+    #[cfg(target_os = "linux")]
+    owner::hidden_input(ctx);
+    #[cfg(not(target_os = "linux"))]
+    let _ = ctx;
+}
+
 pub(crate) fn rounded(ctx: &Context) -> bool {
     crate::chrome::Chrome::of(ctx).decorations == design::Decorations::Client
         && ctx.input(|i| {

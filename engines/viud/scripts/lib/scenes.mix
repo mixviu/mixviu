@@ -399,6 +399,7 @@ fn inventory($s)
     $usage = review_totals($paths)
     $notice = upgrade_notice($s, $name, $paths, $usage)
     push($rows, {name:$name, installed:$e.installed, enabled:$e.enabled, mounted:$e.mounted,
+      boot_held:($s.boot_held ?? {})[$name] == true,
       revision:$e.revision, generation:$e.generation, behaviour:$e.status, ready:$e.ready, converged:$e.converged == true,
       template:$s.desired.origins[$name], stale:$notice != nil,
       template_retired:has_key($s.retired_templates ?? {}, $s.desired.origins[$name] ?? ""),
@@ -662,6 +663,13 @@ fn invalidate($s, $name)
 end
 
 fn start($s, $name)
+  -- The old tree can be mounted while the boot pass is pending. Every
+  -- automatic launch route obeys the hold. An explicit start releases
+  -- only the launch, never the obligation to compare the template.
+  if ($s.boot_held ?? {})[$name] == true then
+    if $s.command_start != true then return $s end
+    $s.boot_held = delete($s.boot_held, $name)
+  end
   -- A rescan validates every scene before starting any children. Otherwise
   -- the first child waits on scenes.ready behind all remaining lint/host RPCs
   -- while the serial loader handler still owns the writer permit.
@@ -1097,6 +1105,9 @@ fn rescan_inner($s, $force)
   end
   $s.diagnostic = nil
   $s = recover_records($s, nil)
+  if $s.host_live and $s.upgrade_boot == true and $s.boot_held == nil then
+    $s = plan_boot($s)
+  end
   $names = unique(concat(keys($s.scenes), $s.desired.enabled, keys($s.desired.origins)))
   if is_dir($s.root) then
     for each $n in ls($s.root)
@@ -1464,7 +1475,12 @@ fn reload_group($s, $scope, $name)
   $s.library_retry = false
   if $scope == "scene" then
     if len($s.reload_blocked ?? []) > 0 then
+      -- Repair the library as an internal reload. Only the named reload
+      -- below has permission to start a held behaviour.
+      $explicit = $s.command_start
+      $s.command_start = false
       $s = reload_group($s, "lib", nil)
+      $s.command_start = $explicit
       if $s.rc != 0 then return $s end
     end
     return reload_group_once($s, $scope, $name, $s.library_seen)
@@ -2680,6 +2696,8 @@ fn editor_open($s, $args)
     $s.scenes.editor.restart_at = nil
     $s.scenes.editor.status = "disabled"
   end
+  -- First run also opens the dialog directly, without a Bus command.
+  if $s.boot_held != nil then $s.boot_held = delete($s.boot_held, "editor") end
   $s = editor_mount($s, $pick, $s.editor_fallback)
   $s.editor_pick = nil
   $s.editor_fallback = nil
@@ -2896,6 +2914,7 @@ fn promote($s, $args)
   -- Complete on disk from here: a failure is a diagnostic, never an undo,
   -- and never a raise that would drop the process records reconcile just
   -- changed (review m1). The placed record is finished by the next rescan.
+  if $s.boot_held != nil then $s.boot_held = delete($s.boot_held, $to) end
   $s = reconcile_safe($s, $to, true)
   $s = promote_finish($s, $s.desired.promoting)
   $recovery = [$backup]
@@ -3030,6 +3049,114 @@ end
 fn code_equal($a, $b)
   if type($a) != "map" or type($b) != "map" then return false end
   return deep_eq(delete($a, "settings_digest"), delete($b, "settings_digest"))
+end
+
+-- Keep validation hints separate from durable intent and recovery records.
+-- Bump the format when staging or the fingerprint contract changes.
+fn boot_context($s)
+  try
+    -- Checks and children use this running executable. A replacement has
+    -- a new inode, and rewriting one between boots changes its ctime.
+    -- Reading the entire debug executable can take several seconds.
+    $exe = stat("/proc/self/exe")
+    if not $exe.is_file or $exe.nlink == 0 then return nil end
+    -- Write validation compiles Theme::load() from the shared etc root.
+    -- Only a missing file in a searchable directory means embedded defaults.
+    $path = mix_path("etc", "theme.conf.mix")
+    $theme = "embedded"
+    if exists($path, {follow_symlinks:false}) then
+      if not regular($path) then return nil end
+      $theme = hash_file($path, "sha256")
+    elif not access(dirname($path), "x") then
+      return nil
+    end
+    -- The host owns write validation. Ignore per-registration identifiers,
+    -- but never reuse a proof across dirty or unidentified host builds.
+    for $host in $s.io.rpc("noded", "noded.list", {})
+      if $host.name != $s.host then continue end
+      if $host.git_dirty != false or not re_match($host.git_sha ?? "", "^[0-9a-f]{7,64}$") or len($host.build_time ?? "") == 0 then return nil end
+      return hash_sha256(json_encode(["v4", $theme, mix_version(), $exe.dev, $exe.ino,
+        $exe.size, $exe.ctime, $exe.ctime_nsec, library_signature($s),
+        $host.name, $host.binary, $host.version, $host.git_sha, $host.build_time]))
+    end
+    return nil
+  catch $ignored
+    return nil
+  end
+end
+
+fn boot_proof($context, $name, $record)
+  return hash_sha256(json_encode([$context, $name, $record]))
+end
+
+fn boot_unchanged($s, $name, $origin, $proof)
+  $old = ($s.desired.templates ?? {})[$name]
+  if $s.boot_context == nil or $old == nil or type($proof) != "string" or $proof != boot_proof($s.boot_context, $name, $old) then return false end
+  try
+    -- stage_from rewrites the header even for an unrenamed install.
+    $dir = $s.templates .. "/" .. $origin
+    if stat($dir, {follow_symlinks:false}).is_symlink then return false end
+    $new = template_record($dir, $origin)
+    $new.digest = hash_sha256(rewrite_install(bounded_read($dir .. "/scene.mix", 262144), $name, nil))
+    $new.files["scene.mix"] = $new.digest
+    return deep_eq($new, $old) and code_equal(template_record($s.root .. "/" .. $name, $origin), $old)
+  catch $ignored
+    return false
+  end
+end
+
+fn plan_boot($s)
+  -- Plan launches once. Changes before the writer returns can invalidate
+  -- proofs but cannot add holds to children already started by a command.
+  $s.boot_held = {}
+  $s.boot_proofs = {}
+  $s = delete($s, "boot_context")
+  $proofs = {}
+  $path = $s.root .. "/.boot-validation"
+  try
+    $proofs = $s.io.boot_validation($path)
+  catch $ignored
+    -- Missing or unreadable hints simply cost one full pass.
+  end
+  $retired = retired_list($s).entries
+  for $name, $origin in $s.desired.origins
+    if ($s.desired.forks ?? {})[$name] != nil then continue end
+    $proof = $proofs[$name]
+    if $retired[$origin] == nil and ($s.desired.templates ?? {})[$name] != nil and type($proof) == "string" and re_match($proof, "^[0-9a-f]{64}$") then
+      if not has_key($s, "boot_context") then $s.boot_context = boot_context($s) end
+      if boot_unchanged($s, $name, $origin, $proof) then
+        $s.boot_proofs[$name] = $proof
+        continue
+      end
+    end
+    if contains($s.desired.enabled, $name) and ($s.scenes[$name] ?? {}).pid == nil then
+      $s.boot_held[$name] = true
+    end
+  end
+  return $s
+end
+
+fn release_boot($s)
+  $held = $s.boot_held ?? {}
+  $s.boot_held = nil
+  $s.boot_proofs = nil
+  if not $s.state_ok then return $s end
+  for $name in keys($held)
+    if $s.scenes[$name] == nil then continue end
+    $s = reconcile_safe($s, $name, false)
+  end
+  return $s
+end
+
+fn save_boot_proofs($s)
+  $path = $s.root .. "/.boot-validation"
+  try
+    $text = json_encode($s.boot_proofs)
+    if exists($path, {follow_symlinks:false}) and not regular($path) then return end
+    write_atomic($path, $text, {mode:0o600, max_bytes:65536})
+  catch $message
+    eprint("scenes boot validation cache: " .. $message)
+  end
 end
 
 fn fingerprint_equal($dir, $record)
@@ -3251,6 +3378,7 @@ fn retire_scene($s, $name, $origin, $dir, $reason)
 end
 
 fn upgrade_inner($s, $retry, $only)
+  $boot = not $retry and $only == nil and $s.upgrade_boot == false and $s.boot_held != nil
   $s = prune_upgrades($s)
   -- A queued task may outlive removal of its last scene. Do not read state
   -- or perform a recovery/inventory pass when it has nothing left to upgrade.
@@ -3258,6 +3386,16 @@ fn upgrade_inner($s, $retry, $only)
   $s = load_state($s)
   require_state($s)
   $s = prune_upgrades($s)
+  -- Cold boots defer context discovery until staging can earn proofs.
+  -- Recheck a planned context only when reusing a proof.
+  $new_proofs = false
+  if $boot and len($s.desired.origins) != 0 and (not has_key($s, "boot_context") or len($s.boot_proofs) != 0) then
+    $context = boot_context($s)
+    if $context != $s.boot_context then
+      $s.boot_proofs = {}
+      $s.boot_context = $context
+    end
+  end
   $pending = upgrade_pending($s)
   $retired = {}
   $needed_setup = needs_setup($s)
@@ -3294,6 +3432,10 @@ fn upgrade_inner($s, $retry, $only)
       continue
     end
     if not is_dir($dir) then continue end
+    if $boot and $s.boot_proofs[$name] != nil then
+      if boot_unchanged($s, $name, $origin, $s.boot_proofs[$name]) then continue end
+      $s.boot_proofs = delete($s.boot_proofs, $name)
+    end
     $tmp = nil
     try
       require_review_capacity($s, $name)
@@ -3319,6 +3461,10 @@ fn upgrade_inner($s, $retry, $only)
         $s.upgrades[$name].old = $old
         $s.upgrades[$name].local = $local
         $s.upgrades[$name].new = $new
+      elif $boot and ($s.scenes[$name] ?? {}).pid != nil and not deep_eq($old, $new) then
+        -- A command already started these bytes. Keep the live child,
+        -- but make the pending update visible and explicitly actionable.
+        $s = upgrade_failure($s, $name, "template updated while running: upgrade to apply", "SCENES_UPDATE_AVAILABLE", {})
       elif not deep_eq($old, $new) then
         -- Synchronous loader handler owns the writer lock through reset.
         $s.upgrade_expected = $local
@@ -3330,6 +3476,10 @@ fn upgrade_inner($s, $retry, $only)
           $s = upgrade_failure($s, $name, $d.message, $d.error_code, $d.context)
         end
       end
+      if $boot and $s.boot_context != nil and $s.upgrades[$name] == nil and deep_eq(($s.desired.templates ?? {})[$name], $new) then
+        $s.boot_proofs[$name] = boot_proof($s.boot_context, $name, $new)
+        $new_proofs = true
+      end
     catch $message, $error
       if $tmp != nil and is_dir($tmp) then remove_dir($tmp) end
       $resetting = $s.upgrade_expected != nil
@@ -3340,8 +3490,12 @@ fn upgrade_inner($s, $retry, $only)
       $s = upgrade_failure($s, $name, $message, $error.code, $error.details)
       -- A placed reset must finish (or roll back) before the next scene.
       $s = recover_records($s, $name)
-      if ($only == nil or $resetting) and $s.scenes[$name] != nil then $s = reconcile_safe($s, $name, true) end
+      if ($only == nil or $resetting) and $s.scenes[$name] != nil and not ($boot and $s.scenes[$name].pid != nil) then $s = reconcile_safe($s, $name, true) end
     end
+  end
+  if $boot then
+    if $new_proofs and $s.boot_context == boot_context($s) then save_boot_proofs($s) end
+    $s = release_boot($s)
   end
   $s = cap_recovery($s, nil)
   if $only != nil then
@@ -3456,6 +3610,25 @@ fn reset_scene_locked($s, $name, $e)
 end
 
 fn request($s, $command, $args)
+  if $s.boot_held == nil then return request_inner($s, $command, $args) end
+  -- A full manual pass settles the whole plan, including unchanged scenes.
+  -- Its successful completion already invalidates the queued task sequence.
+  if $command == "upgrade" and type($args) == "map" and not has_key($args, "name") then
+    $s = request_inner($s, $command, $args)
+    if $s.rc == 0 then
+      $s.upgrade_boot = false
+      $s = release_boot($s)
+      $s.response = inventory($s)
+    end
+    return $s
+  end
+  $s.command_start = contains(["enable", "reload", "reset", "install", "upgrade", "quoin.reload"], $command)
+  $s = request_inner($s, $command, $args)
+  $s.command_start = false
+  return $s
+end
+
+fn request_inner($s, $command, $args)
   $previous_desired = $s.desired
   $s.rc = 0
   $s.response = {}

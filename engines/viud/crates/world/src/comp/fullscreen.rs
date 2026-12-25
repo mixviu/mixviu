@@ -345,6 +345,16 @@ fn focused_fullscreen(space: &smithay::desktop::Space<Window>, output: &Output) 
 /// The engine's `fullscreen_set` returns early for an already-fullscreen window, so
 /// the move is made here.
 pub fn retarget(lp: &mut Loop, window: &Window) {
+    fit(lp, window, true);
+}
+
+/// Fit a fullscreen window to its output after that output changed size. Its
+/// place in the stack and the active window stay as they are.
+pub fn refit(lp: &mut Loop, window: &Window) {
+    fit(lp, window, false);
+}
+
+fn fit(lp: &mut Loop, window: &Window, raise: bool) {
     let Some(output) = output_for(lp, window) else {
         return;
     };
@@ -360,10 +370,12 @@ pub fn retarget(lp: &mut Loop, window: &Window) {
         return;
     };
     let activate = owner_world == lp.inner.worlds.spawn_target();
-    lp.inner
-        .space_of_mut(owner_world)
-        .state
-        .map_element(window.clone(), geometry.loc, activate);
+    let space = &mut lp.inner.space_of_mut(owner_world).state;
+    if raise {
+        space.map_element(window.clone(), geometry.loc, activate);
+    } else {
+        space.relocate_element(window, geometry.loc);
+    }
     crate::camera::transform::translate::slot::set_expected_size(window, geometry.size);
     protocols::window::shell::stage(window, geometry.size, false);
     protocols::window::shell::send(window);

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-use crate::state::Dispatch;
+use crate::state::{Dispatch, PopupWindowBounds};
 use protocols::space::state::SpaceState;
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::desktop::Window;
@@ -38,6 +38,8 @@ pub trait WireTrait {
     /// the foreign-toplevel mirror when `protocol_foreign_all_worlds` is set to advertise
     /// windows from all worlds; otherwise only `host_space` is reconciled.
     fn all_world_spaces(&self) -> Vec<&SpaceState>;
+    /// Append the mapped xdg windows' popup bounds to the reusable snapshot.
+    fn snapshot_popup_windows(&self, snapshot: &mut Vec<PopupWindowBounds>);
     /// The monitor the user is currently on (cursor's output, else primary), or
     /// `None` if nothing is mapped yet. Used to place a NULL-output layer surface
     /// on the focused monitor instead of always the first one.

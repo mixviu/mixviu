@@ -28,6 +28,14 @@ pub(crate) fn enabled() -> bool {
 }
 
 pub fn install_emitters(fires: FireSender) {
+    let notify = fires.clone();
+    decor::title_bar::install_notifier(move || {
+        notify.fire("notify", "notify.send", json!({
+            "summary":"Title bar hidden.",
+            "body":"Super+right-click the window, or right-click its button in the bottom panel, to show it again.",
+            "app":"viud",
+        }))
+    });
     let menu = fires.clone();
     decor::window::menu_emitter(move |service, viewport, side, x| {
         menu.fire(
@@ -87,10 +95,16 @@ pub struct Update {
     rules: Option<comp_model::rules::Rules>,
     screen_off: Option<Option<u64>>,
     focus_policy: Option<decor::window::FocusPolicy>,
+    output_scales: Option<BTreeMap<String, u32>>,
     services: BTreeSet<String>,
     bars: BTreeMap<String, Value>,
 }
 impl Update {
+    pub(crate) fn take_output_scales(&mut self) -> Option<BTreeMap<String, u32>> {
+        (self.live.load(Ordering::Acquire) == self.generation).then_some(())?;
+        self.output_scales.take()
+    }
+
     pub(crate) fn screen_off(&self) -> Option<Option<u64>> {
         (self.live.load(Ordering::Acquire) == self.generation)
             .then_some(self.screen_off)
@@ -192,6 +206,7 @@ pub(crate) async fn run(
         let mut rules = None;
         let mut screen_off = None;
         let mut focus_policy = None;
+        let mut output_scales = None;
         let pending = consumer.pending().cloned();
         if let Some(update) = &pending {
             screen_off = Some(
@@ -202,6 +217,13 @@ pub(crate) async fn run(
                     .and_then(Value::as_u64),
             );
             use settings::view::View;
+            output_scales = Some(
+                settings::view::Displays::of(&update.snapshot().values)
+                    .0
+                    .into_iter()
+                    .filter_map(|(connector, display)| Some((connector, display.scale?)))
+                    .collect(),
+            );
             let window = settings::view::Window::of(&update.snapshot().values);
             if consumer.applied().is_none_or(|old| {
                 old.values.get("windows.rules") != update.snapshot().values.get("windows.rules")
@@ -339,6 +361,7 @@ pub(crate) async fn run(
                     rules,
                     screen_off,
                     focus_policy,
+                    output_scales,
                     services: services.clone(),
                     bars,
                 })
@@ -832,6 +855,7 @@ mod tests {
                 rules: None,
                 screen_off: None,
                 focus_policy: None,
+                output_scales: None,
                 services: BTreeSet::from(["unexpected".into()]),
                 bars: BTreeMap::new()
             }

@@ -20,6 +20,8 @@ pub mod lane;
 pub mod props;
 pub mod refusal;
 
+#[cfg(test)]
+mod bus_v2_tests;
 mod daemon;
 mod shutdown;
 pub use daemon::main;

@@ -23,7 +23,6 @@ use smithay::backend::renderer::element::solid::SolidColorRenderElement;
 use smithay::backend::renderer::utils::CommitCounter;
 use smithay::desktop::WindowSurfaceType;
 use smithay::desktop::utils::{send_frames_surface_tree, under_from_surface_tree};
-use smithay::input::pointer::MotionEvent;
 use smithay::output::Output;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Physical, Point, Rectangle, SERIAL_COUNTER, Size};
@@ -85,6 +84,7 @@ pub fn service(lp: &mut Loop) {
         return;
     }
     keep_keyboard_on_lock(lp);
+    lp.state.keep_agent_seat_off_clients();
     let outputs: Vec<String> = lp
         .inner
         .space_state()
@@ -108,20 +108,24 @@ fn enter(lp: &mut Loop) {
     crate::window::draw::ghost::clear();
     lp.inner.comp.panels.focus_owed.clear();
     lp.inner.comp.panels.corner_focus.clear();
-    let serial = SERIAL_COUNTER.next_serial();
-    let time = crate::seat::event_time_ms();
     // A region selection ends `locked`; an interactive grab is dropped.
     super::region::finish(lp, super::region::Outcome::Locked);
     lp.inner.comp.interactive = None;
     lp.inner.comp.drag = None;
-    let seat = lp.state.seat.seat.clone();
-    if let Some(keyboard) = seat.get_keyboard() {
-        lp.inner.comp.lock.prior_focus = keyboard.current_focus();
-        keyboard.unset_grab(&mut lp.state);
-        lp.state.focus_keyboard_guarded(&keyboard, None, serial);
-    }
-    // Every popup of every window and layer surface is dismissed (the lock
-    // tears down what the unlocked session had open).
+    // A Super/Alt drag ends with the lock (Cancel, before the generic grab
+    // teardown below): no press under the lock feeds it.
+    let time = crate::seat::event_time_ms();
+    dispatcher::wayland::grab::interactive::cancel_shortcut(&mut lp.state, time);
+    // The seats were released when the lock was accepted (the dispatcher kept
+    // the keyboard's focus from then); release them again in case.
+    lp.inner.comp.lock.prior_focus = lp.state.session_lock.entered();
+    lp.state.release_seats(time);
+    // The lock tears down what the unlocked session had open.
+    dismiss_popups(lp);
+}
+
+/// Dismiss every popup of every window and layer surface.
+pub(super) fn dismiss_popups(lp: &mut Loop) {
     let mut roots: Vec<WlSurface> = Vec::new();
     for space in lp.inner.all_world_spaces() {
         roots.extend(space.state.elements().filter_map(|window| {
@@ -140,20 +144,6 @@ fn enter(lp: &mut Loop) {
         for popup in popups {
             let _ = smithay::desktop::PopupManager::dismiss_popup(root, &popup);
         }
-    }
-    if let Some(pointer) = seat.get_pointer() {
-        pointer.unset_grab(&mut lp.state, serial, time);
-        let location = pointer.current_location();
-        pointer.motion(
-            &mut lp.state,
-            None,
-            &MotionEvent {
-                location,
-                serial,
-                time,
-            },
-        );
-        pointer.frame(&mut lp.state);
     }
 }
 

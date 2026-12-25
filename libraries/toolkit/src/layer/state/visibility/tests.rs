@@ -107,8 +107,8 @@ impl ServerDispatch<ServerManager, ()> for Server {
     ) {
         if let sm::Request::GetVisibility { id, .. } = request {
             let watcher = init.init(id, ());
-            watcher.visibility(0, sw::Reason::Covered);
-            watcher.visibility(1, sw::Reason::Exposed);
+            watcher.visibility(0);
+            watcher.visibility(1);
         }
     }
 }

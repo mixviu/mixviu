@@ -4,7 +4,6 @@ use crate::state::Dispatch;
 use crate::wayland::compositor::place::WindowPlacedMarker;
 use protocols::window::find;
 use protocols::window::shell;
-use smithay::backend::renderer::utils::on_commit_buffer_handler;
 use smithay::desktop::{Space, Window};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Rectangle};
@@ -14,16 +13,6 @@ use smithay::wayland::shell::xdg::XdgToplevelSurfaceData;
 
 pub fn compositor_state(dispatch: &mut Dispatch) -> &mut CompositorState {
     &mut dispatch.compositor.state
-}
-
-/// PROTOCOL-only commit (wayland `D` path): buffer state + popups, then record the
-/// surface in the commit outbox. World effects run at drain via `apply_commit`
-///
-pub fn commit(dispatch: &mut Dispatch, surface: &WlSurface) {
-    on_commit_buffer_handler::<Dispatch>(surface);
-    crate::wayland::compositor::place::handle_commit(dispatch, surface);
-    let reason = crate::wire::background_visibility::commit_reason(surface);
-    dispatch.committed.push((surface.clone(), reason));
 }
 
 /// World side of a commit (run by orchestration against the active Space at drain).

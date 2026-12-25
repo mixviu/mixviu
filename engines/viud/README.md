@@ -52,6 +52,28 @@ logged once and the default output is used.
 Use `comp.rules.list` to inspect the live rules and validation errors. It
 refuses with `rules_not_loaded` until settingsd has delivered the setting.
 
+## Saved window places
+
+`comp.windows.snapshot` replaces all places for each open app and keeps the
+last saved places of closed apps. Closing a window saves nothing. Only apps
+on the startup list use these places. A saved place never launches an app.
+
+viud stores up to eight windows per app for up to 64 app IDs. Each place
+records the workspace, placement, tile slot, floating geometry, output,
+keep-above and all-workspaces flags, and save time (`saved_at` in Unix
+seconds). Titles are omitted. Places never expire by time. Open apps take
+priority. When space runs out, viud drops the oldest closed app first,
+starting with apps saved before timestamps were recorded.
+
+The reply reports `kept`, the number of closed apps retained. If no windows
+are open and places exist, the reply has `persisted: false` and viud leaves
+the store alone. Use `comp.windows.remembered` to inspect places and
+`comp.windows.forget` to clear one app (pass `app_id`) or all apps (omit it).
+Prefs also offers **Forget saved window positions**. An open app gets a
+fresh list at the next save.
+
+## Window attributes
+
 `comp.window.place` accepts persistent visual attributes alongside geometry:
 `opacity` (number 0–1), `z` (signed 32-bit integer), `visible` (boolean), and
 `clip` (`{x,y,width,height}` in window-local logical coordinates, non-negative

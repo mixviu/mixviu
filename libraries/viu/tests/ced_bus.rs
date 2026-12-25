@@ -181,6 +181,138 @@ impl mix::BusHandler for Accepted {
         Box::pin(async { None })
     }
 }
+struct Editor(i32, Value);
+impl mix::BusHandler for Editor {
+    fn subscribe_topic<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> mix::evaluator::BusFuture<'a, mix::MixResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn send<'a>(
+        &'a self,
+        target: &'a str,
+        command: &'a str,
+        _: &'a mix::value::Value,
+    ) -> mix::evaluator::BusFuture<'a, mix::MixResult<(i32, mix::value::Value)>> {
+        Box::pin(async move {
+            assert_eq!((target, command), ("edit", "edit.open"));
+            Ok((self.0, viu::runtime::from_json(self.1.clone())?))
+        })
+    }
+    fn emit<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: &'a mix::value::Value,
+    ) -> mix::evaluator::BusFuture<'a, mix::MixResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn port_exists<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> mix::evaluator::BusFuture<'a, mix::MixResult<bool>> {
+        Box::pin(async { Ok(true) })
+    }
+    fn next_incoming<'a>(
+        &'a self,
+    ) -> mix::evaluator::BusFuture<'a, Option<mix::evaluator::IncomingEvent>> {
+        Box::pin(async { None })
+    }
+}
+
+#[test]
+fn a_refused_open_is_an_answer_in_words_not_a_job_fault() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/ced/job.mix");
+    let gone = json!({"buffer":null,"error_code":"NOT_FOUND","message":"/tmp/gone.txt does not exist; pass create:true to start it","path":"/tmp/gone.txt","reason":"file_not_found","rev":null});
+    for (rc, answer, expected) in [
+        (
+            10,
+            gone,
+            json!({"error_code":"NOT_FOUND","message":"/tmp/gone.txt does not exist","reason":"file_not_found","path":"/tmp/gone.txt"}),
+        ),
+        (
+            -2,
+            Value::Null,
+            json!({"error_code":"UNAVAILABLE","message":"The editing service did not answer","reason":"no_reply","path":null}),
+        ),
+    ] {
+        for kind in ["open", "reattach"] {
+            let (tx, rx) = mpsc::channel();
+            let answer = answer.clone();
+            let mut runtime = Runtime::new(
+                4,
+                Arc::new(move || {
+                    let _ = tx.send(());
+                }),
+                Some(Box::new(move || {
+                    std::rc::Rc::new(Editor(rc, answer.clone()))
+                })),
+            );
+            runtime
+                .load(viu::runtime::Program {
+                    source: std::fs::read_to_string(&path).unwrap(),
+                    path: path.clone(),
+                    scene: "ced-worker".into(),
+                    citizen: "ced".into(),
+                })
+                .unwrap();
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(runtime.try_completion().unwrap().error.is_none());
+            runtime
+                .event(
+                    "job.run".into(),
+                    json!({"id":"ced-1","kind":kind,"payload":{"document":"1","args":{"path":"/tmp/gone.txt"}}}),
+                )
+                .unwrap();
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let done = runtime.try_completion().unwrap();
+            assert!(done.error.is_none(), "{:?}", done.error);
+            let reply = done.reply.unwrap();
+            assert_eq!(reply.rc, 10);
+            assert_eq!(reply.body, expected);
+        }
+    }
+}
+
+#[test]
+fn a_fault_while_opening_names_the_line_that_failed() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/ced/job.mix");
+    let source = std::fs::read_to_string(&path).unwrap();
+    let line = 1 + source
+        .lines()
+        .position(|line| line.contains("$reply.mail_missing=$missing"))
+        .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let mut runtime = Runtime::new(
+        4,
+        Arc::new(move || {
+            let _ = tx.send(());
+        }),
+        // Success with a body that is not a map: no service sends it.
+        Some(Box::new(|| std::rc::Rc::new(Editor(0, json!("odd"))))),
+    );
+    runtime
+        .load(viu::runtime::Program {
+            source,
+            path,
+            scene: "ced-worker".into(),
+            citizen: "ced".into(),
+        })
+        .unwrap();
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(runtime.try_completion().unwrap().error.is_none());
+    runtime
+        .event(
+            "job.run".into(),
+            json!({"id":"ced-1","kind":"open","payload":{"document":"1","args":{"path":"/tmp/a.txt"}}}),
+        )
+        .unwrap();
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let error = runtime.try_completion().unwrap().error.unwrap();
+    assert!(error.contains(&format!("job.mix:{line}:")), "{error}");
+}
+
 struct App {
     runtime: Runtime,
     ready: mpsc::Receiver<()>,
@@ -303,10 +435,10 @@ end
             json!({"tag":{"owner":job},"rc":rc,"body":body}),
         );
     }
-    fn attach(&mut self, job: &Value) {
+    fn attach(&mut self, job: &Value) -> editor_model::fake::FakeEditd {
         let key = job["payload"]["document"].as_str().unwrap();
-        if let Some(path) = job["payload"]["args"]["path"].as_str() {
-            fixture::seed(&self.docs, key, path, "file\n");
+        let server = if let Some(path) = job["payload"]["args"]["path"].as_str() {
+            fixture::seed(&self.docs, key, path, "file\n")
         } else {
             let mut server = editor_model::fake::FakeEditd::new("12345678");
             let text = job["payload"]["args"]["text"].as_str().unwrap_or("");
@@ -314,7 +446,8 @@ end
             assert_eq!(open.rc, 0);
             self.docs.call("open", key, open.body).unwrap();
             fixture::settle(&self.docs, key, &mut server);
-        }
+            server
+        };
         self.complete_job(job, 0, json!({}));
         if let Some(classify) = self
             .jobs("classify")
@@ -323,6 +456,48 @@ end
         {
             self.complete_job(&classify, 0, json!({"kind":"text"}));
         }
+        server
+    }
+}
+
+/// The broker sends one marker in place of the events it dropped. Its body is
+/// not a document event, so Ced reads the history of every open document.
+#[test]
+fn a_drop_marker_recovers_every_document_without_a_fault() {
+    for seen in [None, Some(7)] {
+        let mut app = App::new();
+        let state = app.docs.call("state", "1", json!({})).unwrap();
+        assert_eq!(state["phase"], "live");
+        if let Some(event_seq) = seen {
+            app.event(
+                "edit.changed",
+                json!({"event":"cursor","buffer":state["buffer"],"epoch":state["epoch"],
+                    "rev":state["rev"],"event_seq":event_seq,"origin":"human:other",
+                    "selections":[{"anchor":0,"head":0}]}),
+            );
+            assert_eq!(
+                app.docs.call("state", "1", json!({})).unwrap()["phase"],
+                "live"
+            );
+        }
+        app.runtime
+            .notify_with_headers(
+                "edit.changed".into(),
+                json!({"gap":true,"lost_count":3}),
+                BTreeMap::from([
+                    ("topic".into(), "edit.changed".into()),
+                    ("gap".into(), "true".into()),
+                ]),
+            )
+            .unwrap();
+        app.ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        let done = app.runtime.try_completion().unwrap();
+        assert!(done.error.is_none(), "{seen:?}: {:?}", done.error);
+        assert_ne!(
+            app.docs.call("state", "1", json!({})).unwrap()["phase"],
+            "live",
+            "{seen:?}: the document must recover from its history"
+        );
     }
 }
 
@@ -377,8 +552,16 @@ fn startup_placeholder_depends_on_the_launch_and_restored_tabs() {
     let mut app = load_session(&[file.into()], &path, None);
     let mut receipt = app.command("ced.open", json!({"paths":[file]}));
     let open = app.job("open");
-    app.complete_job(&open, 10, json!({"message":"File unavailable"}));
-    assert_eq!(receipt.try_recv().unwrap().0, 10);
+    app.complete_job(
+        &open,
+        10,
+        json!({"error_code":"NOT_FOUND","message":"File unavailable","reason":"file_not_found"}),
+    );
+    let (rc, body) = receipt.try_recv().unwrap();
+    assert_eq!(rc, 10);
+    assert_eq!(body["error_code"], "NOT_FOUND");
+    assert_eq!(body["message"], "File unavailable");
+    assert_eq!(body["hint"]["command"], "ced.new");
     assert!(app.jobs("open").is_empty());
     let (_, state) = app.answered("ced.specimen", json!({}));
     assert_eq!(state["tabs"], json!([]));
@@ -608,17 +791,351 @@ fn opening_a_recovered_document_closes_the_pristine_placeholder() {
 }
 
 #[test]
-fn closing_the_last_placeholder_tab_leaves_the_empty_state() {
+fn closing_the_last_file_opens_a_new_placeholder() {
+    for restored in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("session.json");
+        let file = "/tmp/ced-last.txt";
+        let launch = if restored { vec![] } else { vec![file.into()] };
+        let mut app = load_session(&launch, &path, restored.then_some(file));
+        let mut launched = (!restored).then(|| app.command("ced.open", json!({"paths":[file]})));
+        let open = app.job("open");
+        app.attach(&open);
+        if let Some(receipt) = launched.as_mut() {
+            assert_eq!(receipt.try_recv().unwrap().0, 0);
+        }
+        let (_, tabs) = app.answered("ced.tabs", json!({}));
+        assert!(tabs["tabs"][0].get("placeholder").is_none());
+        let mut receipt = app.command("ced.execute", json!({"id":"file.close","params":{"tab":1}}));
+        let close = app.job("close");
+        assert_eq!(close["payload"]["document"], "1");
+        app.complete_job(&close, 0, json!({}));
+        assert_eq!(receipt.try_recv().unwrap().0, 0);
+        let open = app.job("open");
+        assert_eq!(open["payload"]["document"], "2");
+        assert_eq!(open["payload"]["placeholder"], true);
+        assert_eq!(
+            open["payload"]["args"],
+            json!({"text":"","language":"text"})
+        );
+        app.attach(&open);
+        assert!(app.jobs("open").is_empty());
+        let (_, tabs) = app.answered("ced.tabs", json!({}));
+        assert_eq!(tabs["active"], 2);
+        assert_eq!(tabs["tabs"].as_array().unwrap().len(), 1);
+        assert_eq!(tabs["tabs"][0]["placeholder"], true);
+        assert_eq!(tabs["tabs"][0]["dirty"], false);
+        let publish = app.job("action-publish");
+        app.complete_job(&publish, 0, json!({}));
+
+        let mut opened = app.command("ced.open", json!({"paths":["/tmp/ced-next.txt"]}));
+        let open = app.job("open");
+        app.attach(&open);
+        assert_eq!(opened.try_recv().unwrap().1["tabs"][0]["tab"], 3);
+        let close = app.job("close");
+        assert_eq!(close["payload"]["document"], "2");
+        assert_eq!(close["payload"]["placeholder"], true);
+        app.complete_job(&close, 0, json!({}));
+        assert!(app.jobs("open").is_empty());
+        let (_, tabs) = app.answered("ced.tabs", json!({}));
+        assert_eq!(tabs["active"], 3);
+        assert_eq!(tabs["tabs"].as_array().unwrap().len(), 1);
+        assert!(tabs["tabs"][0].get("placeholder").is_none());
+    }
+}
+
+#[test]
+fn a_file_closed_before_the_unused_tab_it_replaced_still_leaves_a_document() {
     let root = tempfile::tempdir().unwrap();
     let mut app = load_session(&[], &root.path().join("session.json"), None);
     attach_placeholder(&mut app);
-    let mut receipt = app.command("ced.execute", json!({"id":"file.close","params":{"tab":0}}));
+    let mut opened = app.command("ced.open", json!({"paths":["/tmp/ced-brief.txt"]}));
+    let open = app.job("open");
+    app.attach(&open);
+    assert_eq!(opened.try_recv().unwrap().0, 0);
+    let unused = app.job("close");
+    assert_eq!(unused["payload"]["document"], "0");
+    assert_eq!(unused["payload"]["placeholder"], true);
+
+    let mut closed = app.command("ced.execute", json!({"id":"file.close","params":{"tab":1}}));
+    let file = app
+        .jobs("close")
+        .into_iter()
+        .find(|job| job["payload"]["document"] == "1")
+        .unwrap();
+    app.complete_job(&file, 0, json!({}));
+    assert_eq!(closed.try_recv().unwrap().0, 0);
+    assert!(app.jobs("open").is_empty());
+    app.complete_job(&unused, 0, json!({}));
+
+    let open = app.job("open");
+    assert_eq!(open["payload"]["document"], "2");
+    assert_eq!(open["payload"]["placeholder"], true);
+    app.attach(&open);
+    assert!(app.jobs("close").is_empty());
+    let (_, tabs) = app.answered("ced.tabs", json!({}));
+    assert_eq!(tabs["active"], 2);
+    assert_eq!(tabs["tabs"].as_array().unwrap().len(), 1);
+    assert_eq!(tabs["tabs"][0]["placeholder"], true);
+}
+
+#[test]
+fn closing_the_only_unused_tab_is_disabled_and_refused_on_the_bus() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = load_session(&[], &root.path().join("session.json"), None);
+    attach_placeholder(&mut app);
+    let (rc, body) = app.answered("ced.execute", json!({"id":"file.close","params":{"tab":0}}));
+    assert_eq!(rc, 10);
+    assert_eq!(body["error_code"], "CONFLICT");
+    assert_eq!(body["message"], "The only tab is an unused document");
+    assert_eq!(body["hint"]["command"], "ced.tabs");
+    assert_eq!(
+        body["hint"]["reason"],
+        "ced.tabs marks this tab placeholder: true"
+    );
+    let (_, actions) = app.answered("ced.actions", json!({}));
+    let close = actions["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "file.close")
+        .unwrap();
+    assert_eq!(close["enabled"], false);
+    app.event("ced.key", json!({"id":"file.close"}));
+    app.event(
+        "ced.intent",
+        json!({"id":"tabs","action":"close","value":"0"}),
+    );
+    assert!(app.jobs("close").is_empty());
+    assert!(app.jobs("open").is_empty());
+    assert!(app.jobs("action-publish").is_empty());
+    let (_, tabs) = app.answered("ced.tabs", json!({}));
+    assert_eq!(tabs["active"], 0);
+    assert_eq!(tabs["tabs"].as_array().unwrap().len(), 1);
+    assert_eq!(tabs["tabs"][0]["placeholder"], true);
+}
+
+fn close_last_restored_file(app: &mut App) {
+    let open = app.job("open");
+    app.attach(&open);
+    let mut receipt = app.command("ced.execute", json!({"id":"file.close"}));
     let close = app.job("close");
     app.complete_job(&close, 0, json!({}));
     assert_eq!(receipt.try_recv().unwrap().0, 0);
+    let published = app.job("action-publish");
+    app.complete_job(&published, 0, json!({}));
+}
+
+#[test]
+fn typing_in_the_replacement_enables_close_and_prompts_for_unsaved_text() {
+    for choice in ["discard", "save"] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("session.json");
+        let mut app = load_session(&[], &path, Some("/tmp/ced-last.txt"));
+        close_last_restored_file(&mut app);
+        let open = app.job("open");
+        assert_eq!(open["payload"]["document"], "2");
+        let mut server = app.attach(&open);
+        app.docs
+            .call("command", "2", json!({"name":"insert","text":"keep me"}))
+            .unwrap();
+        fixture::settle(&app.docs, "2", &mut server);
+        app.event("ced.intent", json!({"id":"editor"}));
+        let (_, tabs) = app.answered("ced.tabs", json!({}));
+        assert!(tabs["tabs"][0].get("placeholder").is_none());
+        assert_eq!(tabs["tabs"][0]["dirty"], true);
+
+        app.event("ced.key", json!({"id":"file.close"}));
+        let close = app.job("close");
+        assert_eq!(close["payload"]["prompt"], true);
+        assert_eq!(close["payload"]["force"], false);
+        app.complete_job(&close, 10, json!({"reason":"dirty"}));
+        let (_, state) = app.answered("ced.specimen", json!({}));
+        assert_eq!(state["close_dialog"], "2");
+        assert!(app.jobs("open").is_empty());
+        let published = app.job("action-publish");
+        app.complete_job(&published, 0, json!({}));
+        app.event(
+            "ced.intent",
+            json!({"id":"close-dialog","action":"answer","value":{"choice":choice}}),
+        );
+        if choice == "save" {
+            let (_, state) = app.answered("ced.specimen", json!({}));
+            assert_eq!(state["save_dialog"], true);
+            assert!(app.jobs("close").is_empty());
+            app.event(
+                "ced.intent",
+                json!({"id":"save-dialog","action":"answer","value":{"choice":"ok","field":root.path().join("kept.txt")}}),
+            );
+            let io = app.job("io");
+            let request = &io["payload"]["request"];
+            assert_eq!(request["command"], "edit.save");
+            assert!(app.jobs("close").is_empty());
+            let body: Value = serde_json::from_str(request["body"].as_str().unwrap()).unwrap();
+            let reply = server.handle("ced", "edit.save", &body);
+            assert_eq!(reply.rc, 0);
+            app.docs
+                .call(
+                    "reply",
+                    "2",
+                    json!({"op_id":request["op_id"],"rc":reply.rc,"body":reply.body}),
+                )
+                .unwrap();
+            app.complete_job(&io, 0, json!({}));
+        }
+        let close = app.job("close");
+        assert_eq!(close["payload"]["document"], "2");
+        assert_eq!(close["payload"]["force"], choice == "discard");
+        app.complete_job(&close, 0, json!({}));
+        let open = app.job("open");
+        assert_eq!(open["payload"]["document"], "3");
+        app.attach(&open);
+        let (_, tabs) = app.answered("ced.tabs", json!({}));
+        assert_eq!(tabs["active"], 3);
+        assert_eq!(tabs["tabs"][0]["placeholder"], true);
+    }
+}
+
+#[test]
+fn quitting_after_last_close_saves_no_tabs_and_does_not_open_another() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("session.json");
+    let mut app = load_session(&[], &path, Some("/tmp/ced-last.txt"));
+    close_last_restored_file(&mut app);
+    let open = app.job("open");
+    app.attach(&open);
+    let mut quit = app.command("app.quit", json!({}));
+    let close = app.job("close");
+    assert_eq!(close["payload"]["document"], "2");
+    app.complete_job(&close, 0, json!({}));
+    assert_eq!(quit.try_recv().unwrap().0, 0);
+    assert!(app.jobs("open").is_empty());
+    let (_, state) = app.answered("ced.specimen", json!({}));
+    assert_eq!(state["window_close"], true);
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(saved["tabs"], json!([]));
+    assert!(saved["active"].is_null());
+}
+
+#[test]
+fn closing_while_an_open_is_running_does_not_open_a_placeholder() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = load_session(
+        &[],
+        &root.path().join("session.json"),
+        Some("/tmp/ced-last.txt"),
+    );
+    let open = app.job("open");
+    app.attach(&open);
+    let mut opened = app.command("ced.open", json!({"paths":["/tmp/ced-next.txt"]}));
+    let open = app.job("open");
+    let mut closed = app.command("ced.execute", json!({"id":"file.close","params":{"tab":1}}));
+    let close = app.job("close");
+    app.complete_job(&close, 0, json!({}));
+    assert_eq!(closed.try_recv().unwrap().0, 0);
+    assert_eq!(app.jobs("open"), vec![open.clone()]);
+    app.attach(&open);
+    assert_eq!(opened.try_recv().unwrap().0, 0);
+    assert!(app.jobs("open").is_empty());
+    let (_, tabs) = app.answered("ced.tabs", json!({}));
+    assert_eq!(tabs["active"], 2);
+    assert_eq!(tabs["tabs"].as_array().unwrap().len(), 1);
+    assert!(tabs["tabs"][0].get("placeholder").is_none());
+}
+
+#[test]
+fn a_failed_open_that_a_close_waited_for_still_leaves_a_document() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = load_session(
+        &[],
+        &root.path().join("session.json"),
+        Some("/tmp/ced-last.txt"),
+    );
+    let open = app.job("open");
+    app.attach(&open);
+    let _opened = app.command(
+        "ced.open",
+        json!({"paths":["/tmp/ced-gone-a.txt","/tmp/ced-gone-b.txt"]}),
+    );
+    let failing = app.jobs("open");
+    assert_eq!(failing.len(), 2);
+    let mut closed = app.command("ced.execute", json!({"id":"file.close","params":{"tab":1}}));
+    let close = app.job("close");
+    app.complete_job(&close, 0, json!({}));
+    assert_eq!(closed.try_recv().unwrap().0, 0);
+
+    app.complete_job(&failing[0], 10, json!({"message":"File unavailable"}));
+    assert_eq!(app.jobs("open"), vec![failing[1].clone()]);
+    app.complete_job(&failing[1], 10, json!({"message":"File unavailable"}));
+    let open = app.job("open");
+    assert_eq!(open["payload"]["document"], "4");
+    assert_eq!(open["payload"]["placeholder"], true);
+    app.attach(&open);
+    let (_, tabs) = app.answered("ced.tabs", json!({}));
+    assert_eq!(tabs["active"], 4);
+    assert_eq!(tabs["tabs"].as_array().unwrap().len(), 1);
+    assert_eq!(tabs["tabs"][0]["placeholder"], true);
+    let (_, state) = app.answered("ced.specimen", json!({}));
+    assert_eq!(state["status"], "Failed: File unavailable");
+}
+
+#[test]
+fn a_refused_replacement_open_leaves_the_window_empty_without_retrying() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = load_session(
+        &[],
+        &root.path().join("session.json"),
+        Some("/tmp/ced-last.txt"),
+    );
+    close_last_restored_file(&mut app);
+    let open = app.job("open");
+    app.complete_job(&open, 10, json!({"message":"Editor unavailable"}));
+    app.event("viu.timer", json!({"value":{"kind":"drain"}}));
     assert!(app.jobs("open").is_empty());
     let (_, tabs) = app.answered("ced.tabs", json!({}));
     assert_eq!(tabs, json!({"tabs":[],"active":null}));
+    let (_, state) = app.answered("ced.specimen", json!({}));
+    assert_eq!(state["status"], "Failed: Editor unavailable");
+    assert!(state["placeholder"].is_null());
+}
+
+#[test]
+fn saving_and_closing_the_last_mail_draft_opens_a_placeholder() {
+    let root = tempfile::tempdir().unwrap();
+    let session = root.path().join("session.json");
+    let mut app = load_session(&[], &session, Some("/tmp/ced-draft.md"));
+    let open = app.job("open");
+    fixture::seed(&app.docs, "1", "/tmp/ced-draft.md", "Body");
+    app.complete_job(&open, 0, json!({}));
+    let classify = app.job("classify");
+    let headers = json!({"from":"","to":"","cc":"","bcc":"","reply_to":"","subject":"Draft","in_reply_to":null,"references":[],"attachments":[]});
+    app.complete_job(
+        &classify,
+        0,
+        json!({"kind":"mail","path":"/tmp/ced-draft.md","disk":"---\nmail-subject: Draft\n---\nBody","body":"Body","headers":headers,"saved_headers":headers,"body_hash":"same","saved_body_hash":"same","hash_gen":1,"saving":false,"sending":false,"parked":false,"undo":[],"redo":[]}),
+    );
+    let seed = app.job("mail-seed");
+    app.complete_job(&seed, 0, json!({}));
+    let (_, state) = app.answered("ced.state", json!({}));
+    assert_eq!(state["mail"]["headers"]["subject"], "Draft");
+
+    let mut receipt = app.command(
+        "ced.execute",
+        json!({"id":"file.close","params":{"args":{"save":true}}}),
+    );
+    let save = app.job("mail-save");
+    assert!(app.jobs("close").is_empty());
+    app.complete_job(&save, 0, json!({"text":"Body","hash":"same"}));
+    let close = app.job("close");
+    assert_eq!(close["payload"]["document"], "1");
+    app.complete_job(&close, 0, json!({}));
+    assert_eq!(receipt.try_recv().unwrap().0, 0);
+    let open = app.job("open");
+    assert_eq!(open["payload"]["document"], "2");
+    app.attach(&open);
+    let (_, tabs) = app.answered("ced.tabs", json!({}));
+    assert_eq!(tabs["tabs"].as_array().unwrap().len(), 1);
+    assert_eq!(tabs["tabs"][0]["placeholder"], true);
 }
 
 #[test]

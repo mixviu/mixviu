@@ -30,8 +30,10 @@ fn caller($headers)
   elif $headers.broker_origin=="mesh" then return "mesh:"..($headers.broker_service ?? "unknown").."@"..($headers.broker_peer ?? "unknown") end
   return "anon"
 end
-fn tab_row($t,$preview="source")
-  return {tab:to_number($t.document),preview:$preview,buffer:$t.buffer,epoch:$t.epoch,path:$t.path,name:if $t.path!=nil then basename($t.path) else "untitled-"..$t.document end,language:$t.language,rev:$t.rev,dirty:$t.dirty,disk:$t.disk,pending:$t.pending,conflicts:$t.conflicts,recovered:$t.recovered,phase:$t.phase}
+fn tab_row($t,$preview="source",$placeholder=false)
+  $row={tab:to_number($t.document),preview:$preview,buffer:$t.buffer,epoch:$t.epoch,path:$t.path,name:if $t.path!=nil then basename($t.path) else "untitled-"..$t.document end,language:$t.language,rev:$t.rev,dirty:$t.dirty,disk:$t.disk,pending:$t.pending,conflicts:$t.conflicts,recovered:$t.recovered,phase:$t.phase}
+  if $placeholder then $row.placeholder=true end
+  return $row
 end
 fn start_wait($s,$token,$wait)
   $wait.started=monotonic();$wait.token=$token
@@ -90,7 +92,7 @@ fn check_calls($s)
           push($rows,{tab:to_number($key),buffer:$t.buffer,path:$t.path})
         end
       end
-      if $error!=nil then $s=finish_call($s,$token,10,{error_code:"UNAVAILABLE",message:json_encode($error),reason:nil})
+      if $error!=nil then $s=finish_call($s,$token,10,$action_io.open_failure($error))
       elif $ready then $s=finish_call($s,$token,0,if $w.new then {tab:$rows[0].tab,buffer:$rows[0].buffer} else {tabs:$rows} end) end
     elif $w.kind=="wait" then
       if $i<0 then $s=finish_call($s,$token,10,{error_code:"CONFLICT",message:"The tab closed",reason:"cancelled"})
@@ -131,7 +133,7 @@ fn bus_command($s,$e)
   if $command=="ced.info" then
     reply(0,json_encode({version:$ctx.version ?? "0.1.2",git_sha:$ctx.git_sha ?? "unknown",build_time:$ctx.build_time ?? "unknown",headless:false,theme:{mode:$s.local_theme.mode,effective:$s.look.appearance},tabs:len($s.tabs),edit:$s.edit,config_path:nil,session_path:$s.session_path}));return $s
   elif $command=="ced.tabs" then
-    reply(0,json_encode({active:if len($s.tabs)>0 then to_number($ced_core.current($s).document) else nil end,tabs:map($s.tabs,fn($t)=tab_row($t,if $t.language=="markdown" then $s.previews[$t.document] ?? "source" else "source" end))}));return $s
+    reply(0,json_encode({active:if len($s.tabs)>0 then to_number($ced_core.current($s).document) else nil end,tabs:map($s.tabs,fn($t)=tab_row($t,if $t.language=="markdown" then $s.previews[$t.document] ?? "source" else "source" end,$t.document==$s.placeholder))}));return $s
   elif $command=="ced.open" or $command=="ced.new" then
     $new=$command=="ced.new"
     if not $new and (type($a.paths)!="list" or len($a.paths)==0 or not all($a.paths,fn($p)=type($p)=="string")) then return refused($s,"INVALID_ARGUMENT","ced.open needs paths","bad_args") end
@@ -186,6 +188,9 @@ fn bus_command($s,$e)
     end
     $arg_error=$action_io.argument_error($a.id,$params.args ?? {})
     if $arg_error!=nil then return refused($s,"INVALID_ARGUMENT",$arg_error..". "..$action_io.expected($a.id),"bad_args",$action_io.execute_hint($a.id,$params)) end
+    if $a.id=="file.close" and $ced_core.lone_placeholder($s) then
+      return refused($s,"CONFLICT","The only tab is an unused document","placeholder",{command:"ced.tabs",body:{},reason:"ced.tabs marks this tab placeholder: true"})
+    end
     if $a.id=="file.exit" then
       if any($s.tabs,fn($t)=$s.mail[$t.document]!=nil and ($t.dirty or $s.mail[$t.document].sending or $s.mail[$t.document].saving)) then return refused($s,"CONFLICT","Save or discard mail document changes before quitting") end
       $s=$ced_core.queue_job($s,"action-publish",{body:viu_action_event($a.id,"bus",$a.params,nil)})

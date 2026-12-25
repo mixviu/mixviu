@@ -16,6 +16,8 @@ use std::{
 };
 mod layout;
 mod osd;
+#[cfg(test)]
+mod startup_tests;
 type Reply = tokio::sync::oneshot::Sender<(u8, Value)>;
 enum SelectionWait {
     Platform(String),
@@ -161,6 +163,7 @@ struct Host {
     dispatching_ui: bool,
     input: Input,
     input_reply: Option<Reply>,
+    input_awaiting_ui: bool,
     capture: crate::capture::Capture,
     capture_reply: Option<Reply>,
     ready: bool,
@@ -291,17 +294,8 @@ impl Host {
         }
         // Host settings may change independently of authored model data. A
         // patch cannot retain derived ports from an older host projection.
-        let mut host_inputs = json!({"window_settings":self.model["window_settings"]});
-        self.project_host_fields(&mut host_inputs, ctx);
-        for key in [
-            "__viu_metrics",
-            "__viu_window_client",
-            "__viu_header_hosted",
-        ] {
-            if (key == "__viu_metrics" || self.framed) && host_inputs[key] != self.view.model()[key]
-            {
-                return Err("host projection changed; publish a full model".into());
-            }
+        if !self.host_fields_current(ctx) {
+            return Err("host projection changed; publish a full model".into());
         }
         let edit = crate::model_patch::Edit::apply(&mut self.model, self.model_bytes, patch)?;
         #[cfg(feature = "test-support")]
@@ -381,6 +375,15 @@ impl Host {
         }
         self.project_host_fields(&mut projected, ctx);
         projected
+    }
+    fn host_fields_current(&self, ctx: &egui::Context) -> bool {
+        let mut inputs = json!({"window_settings":self.model["window_settings"]});
+        self.project_host_fields(&mut inputs, ctx);
+        let current = self.view.model();
+        inputs["__viu_metrics"] == current["__viu_metrics"]
+            && (!self.framed
+                || (inputs["__viu_window_client"] == current["__viu_window_client"]
+                    && inputs["__viu_header_hosted"] == current["__viu_header_hosted"]))
     }
     fn project_host_fields(&self, projected: &mut Value, ctx: &egui::Context) {
         let style = ctx.global_style();
@@ -881,11 +884,7 @@ impl eframe::App for Host {
                 true
             });
         }
-        if !self.input.now.is_empty() {
-            raw.events.append(&mut self.input.now);
-        } else if let Some(mut events) = self.input.later.pop_front() {
-            raw.events.append(&mut events);
-        }
+        self.input_awaiting_ui |= self.input.inject(raw);
         let keys = raw
             .events
             .iter()
@@ -905,8 +904,12 @@ impl Host {
         layout::Query::expire(&mut self.layout_queries);
         // A refused first model must still have the accepted file/session
         // surface, fonts and captions, including transparent native windows.
-        if self.framed && !self.startup_theme_installed {
-            let _ = crate::appearance::install_theme(ctx, &self.file_theme);
+        if !self.startup_theme_installed {
+            if crate::appearance::theme_installed(ctx, &self.file_theme) {
+                toolkit::fonts::retry_optional(ctx, &self.file_theme);
+            } else if self.framed {
+                let _ = crate::appearance::install_theme(ctx, &self.file_theme);
+            }
             self.startup_theme_installed = true;
         }
         self.design_validation.poll();
@@ -1971,7 +1974,16 @@ impl Host {
                 ctx.request_repaint();
             }
         }
-        if self.ready && self.framed {
+        // Full publications and patches already update the ordinary root
+        // together with its model. Between publications only the host fields
+        // can change. Avoid cloning the entire scene on each PTY wake.
+        if self.ready
+            && self.framed
+            && (!self.loaded
+                || self.output.is_some()
+                || self.model["native_root"].is_object()
+                || !self.host_fields_current(ctx))
+        {
             let projected = self.projection(&self.model, ctx);
             if self.view.model() != &projected {
                 if let Err(error) = self.view.apply_model(projected) {
@@ -1982,6 +1994,18 @@ impl Host {
             }
         }
         self.settle(ctx);
+        // Toolkit steps are injected by an egui plugin inside run_ui, after
+        // eframe chooses the pass. Hidden windows also need to cross the
+        // geometry barrier before admitting a queued input request.
+        if (!self.held_requests.is_empty()
+            || toolkit::drive::pending(ctx)
+            || (!self.view.current_revision_drawn()
+                && (self.input_reply.is_some() || !self.drive_answers.is_empty())))
+            && ctx.input(|i| i.viewport().visible() == Some(false))
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+            ctx.request_repaint();
+        }
     }
     fn settle(&mut self, ctx: &egui::Context) {
         if let Some(error) = self.view.take_focus_error() {
@@ -1993,7 +2017,8 @@ impl Host {
         {
             self.facilities.settle_answers();
         }
-        if self.input.now.is_empty()
+        if !self.input_awaiting_ui
+            && self.input.now.is_empty()
             && self.input.later.is_empty()
             && self.inflight.is_empty()
             && self.view.current_revision_drawn()
@@ -2420,6 +2445,7 @@ impl Host {
         if self.queued_click() && !self.drive_geometry_stable {
             ui.ctx().request_repaint();
         }
+        self.input_awaiting_ui = false;
         self.settle(ui.ctx());
         if !self.ready && self.framed && !self.error.is_empty() {
             ui.painter()
@@ -2967,6 +2993,7 @@ fn create_with_theme(
         dispatching_ui: false,
         input: Input::default(),
         input_reply: None,
+        input_awaiting_ui: false,
         capture: crate::capture::Capture::new(capture_root, wake),
         capture_reply: None,
         ready: false,
@@ -3132,7 +3159,12 @@ impl ProviderWindow {
     }
 }
 
-pub fn run(mut args: Vec<String>) -> eframe::Result {
+pub fn run(args: Vec<String>) -> eframe::Result {
+    run_from(args, Instant::now())
+}
+
+/// Run with the monotonic origin captured on entry to the executable.
+pub fn run_from(mut args: Vec<String>, started: Instant) -> eframe::Result {
     if args.first().is_some_and(|arg| arg == "--validate-design") {
         let source = match args.get(1).map(String::as_str) {
             Some("--embedded") if args.len() == 2 => Ok(design::EMBEDDED_DEFAULT_SOURCE.to_owned()),
@@ -3249,7 +3281,11 @@ pub fn run(mut args: Vec<String>) -> eframe::Result {
         );
         return Ok(());
     }
-    let mut bundle = crate::launch::load(root, &logging_args[3..]).unwrap_or_else(|e| {
+    let mut bundle_read = 0.0;
+    let mut bundle = crate::launch::load_with_bundle_read(root, &logging_args[3..], || {
+        bundle_read = elapsed_ms(started);
+    })
+    .unwrap_or_else(|e| {
         eprintln!("viu: {e}");
         std::process::exit(i32::from(preview.manifest.argument_error_exit))
     });
@@ -3448,6 +3484,7 @@ pub fn run(mut args: Vec<String>) -> eframe::Result {
             .window
             .viewport(viewport);
     }
+    let policy_ready = elapsed_ms(started);
     eframe::run_native(
         &title,
         eframe::NativeOptions {
@@ -3455,6 +3492,7 @@ pub fn run(mut args: Vec<String>) -> eframe::Result {
             ..Default::default()
         },
         Box::new(move |cc| {
+            let graphics_ready = elapsed_ms(started);
             toolkit::decorations::initialise(cc);
             toolkit::decorations::initialise_window(&cc.egui_ctx, cc.winit_window().cloned());
             crate::appearance::install(&cc.egui_ctx);
@@ -3479,7 +3517,6 @@ pub fn run(mut args: Vec<String>) -> eframe::Result {
             host.clear_context = Some(cc.egui_ctx.clone());
             crate::appearance::install_theme(&cc.egui_ctx, &host.file_theme)
                 .map_err(std::io::Error::other)?;
-            host.bus.stats_surface(String::new(), cc.egui_ctx.clone());
             use raw_window_handle::HasDisplayHandle;
             // SAFETY: eframe keeps its display alive until after Host drops,
             // matching the pinned gold window/selection-worker ownership.
@@ -3491,9 +3528,38 @@ pub fn run(mut args: Vec<String>) -> eframe::Result {
                     )
                 };
             }
+            register_window_stats(
+                &host,
+                &cc.egui_ctx,
+                started,
+                [bundle_read, policy_ready, graphics_ready],
+            );
             Ok(Box::new(host))
         }),
     )
+}
+
+fn elapsed_ms(started: Instant) -> f64 {
+    started.elapsed().as_secs_f64() * 1000.0
+}
+
+fn register_window_stats(
+    host: &Host,
+    ctx: &egui::Context,
+    started: Instant,
+    [bundle_read, policy_ready, graphics_ready]: [f64; 3],
+) {
+    toolkit::drive::record_launch(
+        ctx,
+        started,
+        [
+            bundle_read,
+            policy_ready,
+            graphics_ready,
+            elapsed_ms(started),
+        ],
+    );
+    host.bus.stats_surface(String::new(), ctx.clone());
 }
 /// Headless access to the real owner for integration tests. Never opens a
 /// native window; only available with the existing test-support feature.
@@ -3957,6 +4023,7 @@ impl crate::layer::LayerProgram for LayerHost {
         )
     }
     fn visibility(&mut self, ctx: &egui::Context, visible: bool) {
+        crate::video::visibility(ctx, visible);
         if let (Some(host), Some(output)) = (
             &mut self.host,
             ctx.data(|d| d.get_temp::<String>(egui::Id::unique("viu-layer-output"))),
@@ -4304,6 +4371,148 @@ mod tests {
         }
     }
 
+    fn keyboard_scene() -> HostedApp {
+        let fixture = tempfile::tempdir().unwrap();
+        std::fs::write(
+            fixture.path().join("scene.mix"),
+            r#"---
+scene: 1
+name: keyboard
+citizen: keyboard
+---
+```mix
+{root:{widget:"button",label:"Press",on_click:"keyboard.press"}}
+```
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            fixture.path().join("app.mix"),
+            r#"$ctx = viu_context()
+fn report($action)
+  send "viu-local" "scenes.model" body={generation:$ctx.generation,value:{keyboard_events:true,last:$action}}
+end
+report("")
+on keyboard.press
+  report("button")
+end
+on viu.key
+  report($event.args.key)
+end
+"#,
+        )
+        .unwrap();
+        HostedApp::new(super::Bundle::load(fixture.path(), &[]).unwrap(), fixture)
+    }
+
+    #[test]
+    fn host_key_enter_activates_only_the_button() {
+        let mut app = keyboard_scene();
+        app.key(egui::Key::Tab, egui::Modifiers::NONE);
+        assert_eq!(app.key(egui::Key::Enter, egui::Modifiers::NONE), 1);
+        assert_eq!(app.host.model["last"], "button");
+    }
+
+    #[test]
+    fn host_key_space_activates_only_the_button() {
+        let mut app = keyboard_scene();
+        app.key(egui::Key::Tab, egui::Modifiers::NONE);
+        assert_eq!(app.key(egui::Key::Space, egui::Modifiers::NONE), 1);
+        assert_eq!(app.host.model["last"], "button");
+    }
+
+    #[test]
+    fn host_key_drive_activates_only_the_button() {
+        let mut app = keyboard_scene();
+        toolkit::drive::install(&app.ctx, "keyboard");
+        app.key(egui::Key::Tab, egui::Modifiers::NONE);
+        for (id, key) in [(1, "Enter"), (2, "Space")] {
+            let args = serde_json::json!({"key":key});
+            assert!(toolkit::drive::request(&app.ctx, id, "ui.key", &args).is_none());
+            let mut dispatched = 0;
+            for _ in 0..8 {
+                dispatched += app.frame(vec![]);
+                let _ = toolkit::drive::logic(&app.ctx);
+            }
+            assert_eq!(dispatched, 1, "{key}");
+            assert_eq!(app.host.model["last"], "button");
+        }
+    }
+
+    #[test]
+    fn host_key_button_focus_keeps_other_keys() {
+        use egui::{Key, Modifiers};
+        let mut app = keyboard_scene();
+        app.key(Key::Tab, Modifiers::NONE);
+        for key in [
+            Key::ArrowLeft,
+            Key::ArrowRight,
+            Key::Home,
+            Key::End,
+            Key::Plus,
+            Key::Minus,
+            Key::Escape,
+        ] {
+            assert!(app.ctx.memory(|m| m.focused()).is_some());
+            assert_eq!(app.key(key, Modifiers::NONE), 1);
+            assert_eq!(app.host.model["last"], crate::input::key_name(key));
+        }
+    }
+
+    #[test]
+    fn host_key_without_focus_reaches_the_app_once() {
+        let mut app = keyboard_scene();
+        for key in [egui::Key::Enter, egui::Key::Space] {
+            assert!(app.ctx.memory(|m| m.focused()).is_none());
+            assert_eq!(app.key(key, egui::Modifiers::NONE), 1);
+            assert_eq!(app.host.model["last"], key.name());
+        }
+    }
+
+    #[test]
+    fn host_key_viewer_toolbar_and_picture_each_act_once() {
+        use egui::{Key, Modifiers};
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("picture.png");
+        image::RgbaImage::new(32, 32).save(&path).unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/dopus/viewer");
+        let args = [serde_json::json!({"path":path}).to_string()];
+        let mut app = HostedApp::new(super::Bundle::load(&root, &args).unwrap(), fixture);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.host.model["viewer_state"]["busy"] == true {
+            assert!(std::time::Instant::now() < deadline);
+            app.frame(vec![]);
+        }
+        assert_eq!(app.host.model["values"]["picture"]["phase"], "ready");
+        app.frame(vec![]);
+        let actual = app.host.view.geometry["gold-toolbar.command.actual"];
+        let focused_rect = |app: &HostedApp| {
+            app.ctx
+                .memory(|m| m.focused())
+                .and_then(|id| app.ctx.read_response(id))
+                .map(|r| r.rect)
+        };
+        for _ in 0..24 {
+            app.key(Key::Tab, Modifiers::NONE);
+            if focused_rect(&app) == Some(actual) {
+                break;
+            }
+        }
+        assert_eq!(focused_rect(&app), Some(actual));
+        assert_eq!(app.key(Key::Enter, Modifiers::NONE), 1);
+        assert_eq!(app.host.model["viewer_state"]["actual"], true);
+        assert_eq!(app.host.model["fullscreen"], false);
+
+        app.host.view.request_focus("picture").unwrap();
+        app.frame(vec![]);
+        let focused = app.ctx.memory(|m| m.focused()).unwrap();
+        let picture = app.ctx.read_response(focused).unwrap();
+        assert_eq!(picture.rect, app.host.view.geometry["picture"]);
+        assert!(picture.sense.senses_click() && picture.sense.senses_drag());
+        assert_eq!(app.key(Key::Enter, Modifiers::NONE), 1);
+        assert_eq!(app.host.model["fullscreen"], true);
+    }
+
     #[test]
     fn dopus_arrow_down_selects_next_after_click() {
         let mut app = HostedApp::dopus();
@@ -4594,6 +4803,24 @@ mod tests {
             assert_eq!(host.error, first);
         }
         assert_eq!(super::not_ready(&host.error)["message"], first.as_str());
+    }
+
+    #[test]
+    fn retained_root_checks_metrics_even_without_a_publication() {
+        let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
+        let bundle = super::Bundle::load(&app, &[]).unwrap();
+        let mut host = super::create(bundle, std::sync::Arc::new(|| {}));
+        let ctx = egui::Context::default();
+        toolkit::install(&ctx, &toolkit::Theme::embedded());
+        host.model = serde_json::json!({"window_settings":{"window.decorations":"csd"}});
+        let projected = host.projection(&host.model, &ctx);
+        host.view.apply_model(projected).unwrap();
+        assert!(host.host_fields_current(&ctx));
+        ctx.global_style_mut(|style| style.spacing.item_spacing.y += 1.0);
+        assert!(!host.host_fields_current(&ctx));
+        let refreshed = host.projection(&host.model, &ctx);
+        host.view.apply_model(refreshed).unwrap();
+        assert!(host.host_fields_current(&ctx));
     }
 
     #[test]

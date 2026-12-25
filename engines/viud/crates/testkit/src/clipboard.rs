@@ -116,6 +116,22 @@ impl TestClient {
         self.data_devices = devices;
     }
 
+    /// Ask to start a drag of `payload` (as `text/plain`) from `origin` on seat
+    /// `seat`, naming `serial` as the implicit grab it rides on.
+    pub fn start_drag(
+        &mut self,
+        seat: usize,
+        origin: &wayland_client::protocol::wl_surface::WlSurface,
+        serial: u32,
+        payload: &[u8],
+    ) -> WlDataSource {
+        let manager = self.data_manager.as_ref().expect("bind_data_devices first");
+        let source = manager.create_data_source(self.qh(), payload.to_vec());
+        source.offer("text/plain".to_string());
+        self.data_devices[seat].start_drag(Some(&source), origin, None, serial);
+        source
+    }
+
     /// Offer `payload` under each of `mimes` as the clipboard on seat `seat`.
     /// The compositor only accepts it while this client has that seat's keyboard.
     pub fn set_selection(&mut self, seat: usize, mimes: &[&str], payload: &[u8]) -> WlDataSource {

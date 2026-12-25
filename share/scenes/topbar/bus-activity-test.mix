@@ -44,7 +44,276 @@ try
   if not deep_eq($published.bus_activity_down, $expected) or not deep_eq($published.bus_activity, $busy) then
     raise("TEST", "Published topbar model must include the busy activity and the static outage variant")
   end
+  -- A ready bar may already have cached a miss before apps registers.
+  $handler = before(after($source, "on props.changed\n"), "\non bus.connected")
+  write_file($probe, '
+$NODED = "noded"
+$APPS = "apps"
+$state = {ready:true, themed:{miss:true}, pushes:0, clock:{changed:false}}
+$real = require($1 .. "/../lib/runtime.mix")
+$r = {event_args:fn($e) = $e.args, arrived:$real.arrived, read_clock:fn($c) = {changed:true, reads:($c.reads ?? 0) + 1}}
+fn apps_here() $state.themed = {} end
+fn retry_clicks() $state.retries = ($state.retries ?? 0) + 1 end
+fn sync_popup_inventory() $state.syncs = ($state.syncs ?? 0) + 1 end
+fn push_model() $state.pushes = $state.pushes + 1 end
+fn registration($event)
+' .. $handler .. '
+for $pair in [[[],["apps"]],[["apps"],["apps","other"]]]
+  registration({headers:{topic:"noded.props.changed"},args:{path:"services.registered",old:$pair[0],new:$pair[1]}})
+end
+if $state.themed.miss != nil or $state.pushes != 1 then raise("TEST","refresh the ready bar once on apps registration") end
+-- The clock follows settingsd through the same event, and only that service.
+if $state.clock.changed then raise("TEST","apps is not the clock service") end
+registration({headers:{topic:"noded.props.changed"},args:{path:"services.registered",old:["apps"],new:["apps","settingsd"]}})
+if not $state.clock.changed or $state.pushes != 2 then raise("TEST","settingsd arriving reads the clock and draws it once") end
+$state.themed = {miss:true}
+registration({headers:{topic:"noded.props.changed"},args:{path:"services.registered",old:["apps"],new:[]}})
+registration({headers:{topic:"noded.props.changed"},args:{path:"services.registered",old:[],new:["apps"]}})
+if $state.themed.miss != nil or $state.pushes != 3 or $state.syncs != nil then raise("TEST","apps restart refreshes icons only") end
+$retries = $state.retries
+registration({headers:{topic:"noded.props.changed"},args:{path:"services.registered",old:["apps"],new:["apps"]}})
+if $state.retries != $retries + 1 or $state.pushes != 3 then raise("TEST","a list change with apps in both retries clicks and draws nothing") end
+$state.themed = {miss:true}
+registration({headers:{topic:"noded.props.changed"},args:{path:"services.registered",old:["apps"],new:["apps"],cause:"register:apps"}})
+if $state.themed.miss != nil or $state.pushes != 4 then raise("TEST","a restart in one event renews the mark") end
+$state.ready = false
+for $header in [true,false]
+  $before = $state.pushes
+  $state.syncs = 0
+  $state.themed = {miss:true}
+  $reads = $state.clock.reads
+  registration({headers:{topic:"noded.props.changed",gap:$header ? "true" : "false"},args:{path:"bus.activity",new:{level:"busy"},gap:not $header}})
+  if $state.syncs != 1 or $state.pushes != $before + 1 or $state.themed.miss != nil or $state.bus_activity.level != "busy" then raise("TEST","activity gap must refresh popups and draw once") end
+  if $state.clock.reads != $reads + 1 then raise("TEST","a gap can hide settingsd arriving: read the clock once") end
+end
+$reads = $state.clock.reads
+registration({headers:{topic:"noded.props.changed"},args:{path:"bus.activity",new:{level:"low"}}})
+if $state.clock.reads != $reads then raise("TEST","an activity update is no reason to read the clock") end
+')
+  run_argv_must([env("MIX_TEST_MIX_EXE", "mix"), $probe, $dir], {timeout:4})
+  -- The shipped launch and icon code, with apps absent, back, slow and refusing.
+  $icons = "fn apps_icon(" .. before(after($source, "fn apps_icon("), "fn button(")
+  $launch = "fn launch(" .. before(after($source, "fn launch("), "fn read_bus_activity()")
+  $launch = replace_must($launch, 'task_start("launch.waiting", json_encode({key: $key}))', '$state.tasks = $state.tasks + 1')
+  $waiting = "fn waiting_one($event)\n" .. before(after($source, "on launch.waiting async\n"), "\non apps.changed")
+  write_file($probe, '
+$APPS = "apps"
+$ICON_THEME = ""
+$LAUNCH_WAIT_S = 30
+$models = {LAUNCHER_ICON_SIZE:24}
+$LAUNCH = {term:{app:"mix.term"}, files:{app:"mix.dopus"}}
+$state = {waiting:{}, arrivals:0, tasks:0, icon_asks:0, themed:{"start-here-kde":""}, icon_due:true, icon_owed:3}
+$bus = {rc:10, calls:[], reply:nil, during:nil, path:"/a.svg"}
+fn answer($c, $a)
+  $bus.calls = push($bus.calls, $c .. " " .. ($a.id ?? $a.name))
+  if $bus.during != nil then
+    $what = $bus.during
+    $bus.during = nil
+    if $what == "arrival" then
+      apps_here()
+    elif $what == "click" then
+      $was = $bus.reply
+      $bus.reply = nil
+      $bus.joined = launch("term")
+      waiting({headers:{}})
+      $bus.reply = $was
+    elif $what == "raise" then
+      raise("GONE", "the call raised")
+    elif $what == "newer icon" then
+      renew_icons()
+      $state.icon_due = false
+      $state.icon_owed = 0
+      $state.themed["start-here-kde"] = "/newer.svg"
+    end
+  end
+  if $bus.reply == nil then return {ok:true, rc:0, value:{path:$bus.path}} end
+  return {ok:false, rc:21, value:{error_code:"upstream_refused", context:{rc:$bus.rc, reply:$bus.reply}}}
+end
+$r = {call:fn($t,$c,$a) = answer($c,$a), event_args:fn($e) = $e.args}
+fn waiting($event)
+  for $key in keys($state.waiting) waiting_one(merge($event, {args:{key:$key}})) end
+end
+fn check($ok, $what)
+  if not $ok then raise("TEST", $what .. ": " .. json_encode({state:$state, bus:$bus})) end
+end
+' .. $icons .. $launch .. $waiting .. '
+$task = {headers:{}}
+$gone = "Service \'apps\' not found"
+-- Two clicks before apps is there open one app, once, when it arrives.
+$bus.reply = $gone
+$first = launch("term")
+check($first.ok and $first.value.waiting == "apps", "the click waits")
+launch("term")
+check($state.tasks == 1, "a second click tries again")
+waiting($task)
+$state.tasks = 0
+$bus.calls = []
+apps_here()
+check($state.tasks == 1, "an arrival tries the waiting clicks")
+waiting($task)
+check(len($bus.calls) == 1 and has_key($state.waiting, "term"), "a gap without apps leaves the click waiting")
+$bus.reply = nil
+$bus.calls = []
+apps_here()
+waiting($task)
+waiting($task)
+check(deep_eq($bus.calls, ["apps.launch mix.term"]) and len(keys($state.waiting)) == 0, "one app opens, once")
+apps_here()
+check($state.tasks == 2, "no task without a waiting click")
+-- A task command sent over the Bus does nothing.
+$state.waiting = {term:{since:monotonic(), asking:false}}
+waiting({headers:{from:"x"}})
+check(has_key($state.waiting, "term"), "only the bar runs its own task")
+-- Too late: dropped, not opened long after the click.
+$state.waiting = {term:{since:monotonic() - 31, asking:false}}
+$bus.calls = []
+waiting($task)
+check(len($bus.calls) == 0 and len(keys($state.waiting)) == 0, "an old click is dropped")
+-- apps registers while the refusal is on its way.
+$bus.reply = $gone
+$bus.during = "arrival"
+$before = $state.tasks
+launch("files")
+-- Its own try finds the call still out, so the refusal brings another.
+check($state.tasks == $before + 2 and has_key($state.waiting, "files"), "an arrival during the call is not lost")
+-- apps registers, and a second click comes before the notice does: one app.
+$state.waiting = {}
+launch("term")
+$bus.reply = nil
+$bus.calls = []
+check(launch("term").value.waiting == "apps", "the second click joins the first")
+waiting($task)
+apps_here()
+waiting($task)
+check(deep_eq($bus.calls, ["apps.launch mix.term"]), "two clicks, one app")
+-- A click while the retry is out joins it too.
+$bus.reply = $gone
+launch("term")
+$bus.reply = nil
+$bus.calls = []
+$bus.during = "click"
+waiting($task)
+waiting($task)
+check(deep_eq($bus.calls, ["apps.launch mix.term"]) and len(keys($state.waiting)) == 0, "a click during the retry")
+-- apps registers and a second click comes while the first refusal is on its way:
+-- the second joins the first, and the arrival opens one app.
+$bus.reply = $gone
+$bus.calls = []
+$bus.during = "click"
+check(launch("term").value.waiting == "apps" and $bus.joined.value.waiting == "apps", "both clicks wait")
+$bus.reply = nil
+apps_here()
+waiting($task)
+waiting($task)
+check(deep_eq($bus.calls, ["apps.launch mix.term", "apps.launch mix.term"]) and len(keys($state.waiting)) == 0, "one refusal, one app")
+-- A click after the wait ran out is a new one, and its failure is reported.
+$state.waiting = {term:{since:monotonic() - 31, asking:false}}
+$bus.reply = ""
+check(not launch("term").ok and len(keys($state.waiting)) == 0, "an old wait does not hide a new failure")
+-- Each button has its own task, and a call that raises stays with its button.
+$bus.reply = nil
+$bus.calls = []
+$bus.during = "raise"
+$state.tasks = 0
+$state.waiting = {term:{since:monotonic(), asking:false}, files:{since:monotonic(), asking:false}}
+apps_here()
+check($state.tasks == 2, "one task for each button")
+waiting($task)
+check(len($bus.calls) == 2 and len(keys($state.waiting)) == 0, "a raise stays with its button")
+-- Any other failure may have opened the app already, so it is reported.
+$state.waiting = {}
+for $reply in ["Service \'apps\' disconnected", "", {error_code:"UNKNOWN_APP"}]
+  $bus.reply = $reply
+  check(not launch("term").ok and len(keys($state.waiting)) == 0, "only a missing service waits")
+end
+-- The mark on show stays while apps does not answer; the ask is bounded.
+$bus.reply = nil
+renew_icons()
+check(launcher_themed()["start-here-kde"] == "/a.svg" and $state.icon_owed == 0, "an answer is shown")
+$bus.reply = $gone
+renew_icons()
+$bus.calls = []
+check(launcher_themed()["start-here-kde"] == "/a.svg" and $state.icon_owed == 2, "a failed ask keeps the mark and is owed")
+launcher_themed()
+check(len($bus.calls) == 1, "one ask for each event")
+for $minute in [1,2,3]
+  if $state.icon_owed > 0 then $state.icon_due = true end
+  launcher_themed()
+end
+check(len($bus.calls) == 3, "then it stops asking")
+-- An old answer does not replace a newer one.
+$bus.reply = nil
+renew_icons()
+$bus.during = "newer icon"
+check(launcher_themed()["start-here-kde"] == "/newer.svg", "the newest ask wins")
+-- The reply apps.icon gives for an icon the theme does not have.
+$bus.rc = 14
+$bus.reply = "not_found"
+renew_icons()
+check(launcher_themed()["start-here-kde"] == "" and $state.icon_owed == 0, "an icon apps no longer has goes away")
+')
+  run_argv_must([env("MIX_TEST_MIX_EXE", "mix"), $probe], {timeout:4})
+  -- The clock is read after the icon answer, so a newer setting shows.
+  $build = "fn build_model()" .. before(after($source, "fn build_model()"), "\nfn push_model()")
+  write_file($probe, '$state = {clock:{h24:false}, bus_activity:{}}
+$LAUNCH = {term:{}, files:{}, shot:{}, settings:{}}
+$p = {clock_text:fn($n,$h) = $h ? "24" : "12"}
+$models = {topbar_apps:fn($x) = $x, topbar_bus_activity:fn($x) = $x}
+fn launcher_themed()
+  $state.clock = {h24:true}
+  return {}
+end
+fn button($a,$b,$c) = {}
+fn power_model($a,$b,$c) = {}
+fn popup_selection($m) = $m
+' .. $build .. '
+if build_model().clock.time != "24" then raise("TEST","the clock is older than the icon answer") end
+')
+  run_argv_must([env("MIX_TEST_MIX_EXE", "mix"), $probe], {timeout:4})
+  -- A slow minute retry of the clock setting does not undo a newer read.
+  $minute = "if $state.clock.owed > 0 then\n" .. before(after($source, "if $state.clock.owed > 0 then\n"), "        if $state.icon_owed")
+  write_file($probe, '$state = {clock:{h24:false, owed:1}}
+fn slow($c)
+  $state.clock = {h24:true, owed:0}
+  return merge($c, {owed:0})
+end
+$r = {read_clock:fn($c,$again) = slow($c)}
+' .. $minute .. '
+if not $state.clock.h24 then raise("TEST","the newer read stays") end
+$r = {read_clock:fn($c,$again) = merge($c, {owed:$c.owed - 1})}
+$state.clock = {h24:true, owed:2}
+' .. $minute .. '
+if $state.clock.owed != 1 then raise("TEST","an unanswered retry is counted") end
+')
+  run_argv_must([env("MIX_TEST_MIX_EXE", "mix"), $probe], {timeout:4})
+  -- The loader and the launcher take a gap from the header and from the body.
+  for $file in ["/../../../engines/viud/scripts/scenes.mix", "/../launcher/behaviour.mix"]
+    $body = before(after(read_file($dir .. $file), "\non props.changed\n"), "\non ")
+    write_file($probe, '$state = {ready:true, icons:{}}
+$seen = {n:0}
+$HOST = "shell"
+$ctx = {}
+$loader = {panel_transient:fn($e) = false}
+$r = {event_args:fn($e) = $e.args, ready:fn($c) = {ok:true}, popup_snapshot:fn($c) = nil}
+fn refresh_services($s,$all)
+  $seen.n = $seen.n + 1
+  return $s
+end
+fn schedule() $seen.n = $seen.n + 1 end
+fn panel_progress($s) = $s
+fn schedule_editor_diagnostics($s) = $s
+fn delivered($event)
+' .. $body .. '
+for $case in [[{}, {}, 0], [{gap:"true"}, {}, 1], [{}, {gap:true}, 1]]
+  $seen.n = 0
+  delivered({headers:merge({topic:"noded.props.changed"}, $case[0]), args:merge({path:"bus.activity", new:{level:"busy"}}, $case[1])})
+  if $seen.n != $case[2] then raise("TEST", json_encode({gap:$case, seen:$seen.n})) end
+end
+')
+    run_argv_must([env("MIX_TEST_MIX_EXE", "mix"), $probe], {timeout:4})
+  end
 finally
   remove_dir($tmp)
 end
 print("PASS topbar Bus behaviour publication")
+print("PASS topbar clicks and icon before apps is there")

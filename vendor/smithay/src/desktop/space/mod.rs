@@ -8,7 +8,7 @@ use crate::{
         element::{AsRenderElements, RenderElement, Wrap},
     },
     output::{Output, OutputModeSource, OutputNoMode},
-    utils::{IsAlive, Logical, Point, Rectangle, Scale, Transform},
+    utils::{IsAlive, Logical, Point, Rectangle, Scale},
 };
 #[cfg(feature = "wayland_frontend")]
 use crate::{
@@ -396,18 +396,7 @@ impl<E: SpaceElement + PartialEq> Space<E> {
             return None;
         }
 
-        let transform: Transform = o.current_transform();
-        let location = output_location(self.id, o);
-        o.current_mode().map(|mode| {
-            Rectangle::new(
-                location,
-                transform
-                    .transform_size(mode.size)
-                    .to_f64()
-                    .to_logical(o.current_scale().fractional_scale())
-                    .to_i32_ceil(),
-            )
-        })
+        Some(Rectangle::new(output_location(self.id, o), o.logical_size()?))
     }
 
     /// Returns all [`Output`]s a [`SpaceElement`] overlaps with.
