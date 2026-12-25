@@ -743,7 +743,10 @@ fn default_split_can_be_restored_with_a_wide_tile() {
         "comp.tiles.split",
         json!({"spec":{"fraction":0.5}}),
     );
-    assert_eq!(reply["spec"], comp_model::tiling::SplitSpec::default().body());
+    assert_eq!(
+        reply["spec"],
+        comp_model::tiling::SplitSpec::default().body()
+    );
     assert_eq!(reply["slots"]["left"][0]["id"], id.0);
 }
 

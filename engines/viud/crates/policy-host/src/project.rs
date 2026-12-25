@@ -600,7 +600,9 @@ impl Placements {
         let mut geometry = window.geometry();
         // Fullscreen is the applied compositor slot, even while the client
         // has not yet acknowledged its configure or replaced its buffer.
-        if window.is_fullscreen() && let Some(size) = slot::expected_size(window) {
+        if window.is_fullscreen()
+            && let Some(size) = slot::expected_size(window)
+        {
             geometry.loc = (0, 0).into();
             geometry.size = size;
         }
@@ -622,8 +624,7 @@ impl Placements {
                     lp.inner.comp.placement(id),
                     world::comp::Placement::Tiled { .. }
                 )
-            })
-        {
+            }) {
             slot::decided_size(window).unwrap_or(geometry.size)
         } else {
             geometry.size
