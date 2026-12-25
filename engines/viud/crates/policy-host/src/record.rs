@@ -1855,12 +1855,15 @@ mod tests {
         let mut events = smithay::reexports::calloop::EventLoop::<()>::try_new().unwrap();
         install_stop_waker(&session, events.handle());
         assert!(stop_stream(&mut session.borrow_mut(), false));
-        session
+        // The stop is checked after 5, 10, 20, 40 and 80 ms, then every 100, so
+        // near 255 and 355 ms. A reply at 330 ms is seen by the second; checks
+        // that kept doubling, or were 200 ms apart, would leave it for longer.
+        let finished = session
             .borrow_mut()
             .recording
             .as_mut()
             .unwrap()
-            .delay_finaliser_for_test(Duration::from_millis(650));
+            .delay_finaliser_for_test(Duration::from_millis(330));
         let began = Instant::now();
         while session
             .borrow()
@@ -1875,10 +1878,12 @@ mod tests {
                 .dispatch(Some(Duration::from_millis(10)), &mut ())
                 .unwrap();
         }
+        // Counted from the reply, not from the start: how late the finaliser
+        // thread ran is not the stop timer's doing. 50 ms is scheduling slack.
+        let waited = finished.get().unwrap().elapsed();
         assert!(
-            began.elapsed() < Duration::from_millis(850),
-            "650ms finaliser reply took {:?}",
-            began.elapsed()
+            waited < Duration::from_millis(150),
+            "the finaliser's reply waited {waited:?} to be seen"
         );
         drop(session);
         std::fs::remove_dir_all(root).unwrap();
