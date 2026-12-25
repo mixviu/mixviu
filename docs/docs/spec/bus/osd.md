@@ -72,27 +72,38 @@ cannot introduce executable Mix, expressions, bindings or arbitrary widgets.
 Text is limited to 8192 characters per field; at most 32 items may exist.
 
 An output anchor is `{output, edge, margin?}`. `edge` is `top`, `bottom`,
-`left`, `right`, `center`, or a corner such as `bottom-right`. `center` centres
-both axes and ignores margin (margin is still validated). Margin defaults to 16
-logical pixels and may be a number or `{top,right,bottom,left}`.
+`left`, `right`, `center`, or a corner such as `bottom-right`. The painted
+backing of a caption, title or card meets the margin on each named side
+and is centred on any remaining axis. `center` centres both axes and ignores
+the validated margin. Margin defaults to 16 logical pixels and may be a
+number or `{top,right,bottom,left}`.
+
 A window anchor is `{window:{id,generation},offset?:{x,y}}`. It follows the
 window's projected output-local position and draws nothing while that role
 is hidden, minimised or gone. A stale generation is refused before mutation.
+The window position plus offset places the top left of a caption or card
+backing. For a title it places the top left of the requested box, so callers
+can centre text over a chosen part of the window.
 
 `size` is `"normal"` (default) or `"large"`; arbitrary pixel font sizes refuse.
 Normal title text is 30 logical pixels, caption/card body 22 and card heading 24.
 Large title text is 90, caption/card body 44 and card heading 48. Normal
 default bounds are 480×80 (card 480×160); large defaults are 960×160
-(card 960×320). Explicit width is 32–2048 and height 24–1024. Text is clipped
-to the bounds with a 12-pixel inset. A card given `width` or `height` paints
-its backing over the whole bounds; the side left out takes its default. A card
-given neither, and every title and caption, paints it only behind its visible
-text plus 12 pixels, or over the whole bounds when there is none. `osd.list`
-shows which as `scene.fill`; callers cannot set it. Large text is intended for
-4K outputs; all sizes are logical pixels and follow output scale.
-Title text is centred horizontally and vertically within its bounds (the
-optional card heading is not drawn for a title). A transparent title at
-`edge:"center"` therefore needs no caller-sized box to centre its text.
+(card 960×320). Explicit width is 32–2048 and height 24–1024. All sizes are
+logical pixels and follow output scale. Large text is intended for 4K outputs.
+
+Text wraps or clips within the box inset by 12 pixels on each side. A card
+given `width` or `height` fills the whole box, using the default for any
+omitted side. `osd.list` reports this as `scene.fill`. Callers cannot set it.
+Other cards, captions and titles hug the visible text plus 12 pixels, using
+the whole box if no text is visible. For these items the dimensions only
+limit layout, except that a window title centres its text within the box.
+Titles omit the optional card heading.
+
+`backing:"none"` keeps the same text position as a visible backing.
+`osd.update` anchors the new backing in the first frame with the new text.
+Enter and exit scale about the backing's centre. The layout `rect` moves
+with the item and contains its `drawn_bounds`.
 The canonical `fade` enter and exit duration is 1,000 ms; callers and tests
 must wait for the preset duration before expecting an exiting item to clear.
 
