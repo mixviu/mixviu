@@ -18,6 +18,12 @@ pub const MAX_BYTES: usize = 1024 * 1024;
 pub const TEXT_NEEDS_FONTS: &str = "SVG text needs explicit font files";
 pub const MAX_NODES: usize = 4096;
 const MAX_DEPTH: usize = 128;
+// The CSS parser behind usvg takes time that grows with the square of each
+// style sheet or attribute. An image may cost as much as one block this long;
+// the many short attributes that drawing programs write cost next to nothing.
+const MAX_STYLE_BLOCK: usize = 64 * 1024;
+const STYLE_TOO_LONG: &str = "SVG styles take too long to read. \
+     Split a style sheet near 64 KiB, or use attributes such as fill.";
 pub const MAX_PIXELS: u64 = 8 * 1024 * 1024;
 pub const MAX_SIDE: u32 = 8192;
 // The embedded raster limit used by viu's raster_decode.
@@ -60,6 +66,14 @@ fn references(s: &str) -> Result<(), String> {
 fn validate_xml(doc: &roxmltree::Document<'_>, text: &Text) -> Result<bool, String> {
     let mut count = 0;
     let mut has_text = false;
+    let mut style_cost = 0;
+    let mut style = |css: &str| {
+        style_cost += (css.len() as u64).pow(2);
+        if style_cost > (MAX_STYLE_BLOCK as u64).pow(2) {
+            return Err(STYLE_TOO_LONG);
+        }
+        Ok(())
+    };
     for node in doc.descendants() {
         if node.is_element() {
             count += 1;
@@ -85,6 +99,9 @@ fn validate_xml(doc: &roxmltree::Document<'_>, text: &Text) -> Result<bool, Stri
             for attr in node.attributes() {
                 let value = attr.value();
                 references(value)?;
+                if attr.name() == "style" {
+                    style(value)?;
+                }
                 if attr.name() == "href" && !value.starts_with('#') {
                     if !value.starts_with("data:") {
                         return Err(
@@ -103,7 +120,11 @@ fn validate_xml(doc: &roxmltree::Document<'_>, text: &Text) -> Result<bool, Stri
                 }
             }
         } else if node.is_text() {
-            references(node.text().unwrap_or_default())?;
+            let value = node.text().unwrap_or_default();
+            references(value)?;
+            if node.parent().is_some_and(|p| p.tag_name().name() == "style") {
+                style(value)?;
+            }
         }
     }
     Ok(has_text)
@@ -247,6 +268,48 @@ mod tests {
             Svg::read(&source[..]).err().unwrap(),
             "SVG text needs explicit font files"
         );
+    }
+
+    /// An image with these style sheets and style attributes, by length.
+    fn styled(sheets: &[usize], attributes: &[usize]) -> Result<(), String> {
+        let mut source =
+            "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>".to_string();
+        for len in sheets {
+            source += &format!("<style>{}</style>", " ".repeat(*len));
+        }
+        for len in attributes {
+            source += &format!("<path d='M0 0h9v9z' style='{}'/>", " ".repeat(*len));
+        }
+        source += "</svg>";
+        Svg::read(source.as_bytes()).map(|_| ())
+    }
+
+    #[test]
+    fn long_style_blocks_are_refused_before_they_are_parsed() {
+        let max = super::MAX_STYLE_BLOCK;
+        for (sheets, attributes) in [
+            (vec![max], vec![]),
+            (vec![], vec![max]),
+            (vec![max / 2; 2], vec![max / 2; 2]),
+        ] {
+            assert_eq!(styled(&sheets, &attributes), Ok(()));
+        }
+        for (sheets, attributes) in [
+            (vec![max + 1], vec![]),
+            (vec![], vec![max + 1]),
+            (vec![max / 2; 3], vec![max / 2; 2]),
+        ] {
+            assert_eq!(
+                styled(&sheets, &attributes),
+                Err(super::STYLE_TOO_LONG.into())
+            );
+        }
+    }
+
+    #[test]
+    fn many_short_style_attributes_are_not_a_long_block() {
+        // Drawing programs write one on every shape: 800 KB in all here.
+        assert_eq!(styled(&[], &[400; 2000]), Ok(()));
     }
 
     #[test]
