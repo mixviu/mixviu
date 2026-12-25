@@ -15,9 +15,46 @@ fn frame_kind($bytes)
   return if deep_eq(slice($bytes,$offset,$end-3),slice($bytes,$offset+3,$end)) then "flat" else "varied" end
 end
 
+-- Start no request after $stop, so that a slow desk still gets its reason
+-- printed before the caller ends the check.
+fn ask_in_time($rpc,$stop,$target,$command,$args)
+  if monotonic() >= $stop then raise("DESK_TIME","the desktop check ran out of time",{command:$command}) end
+  return $rpc($target,$command,$args)
+end
+
+-- The desk can draw its top bar without these two, so ask each for one small
+-- reply: Preferences needs settingsd, and the launcher needs apps.
+fn check_services($rpc)
+  $asks = [
+    {service:"settingsd",command:"settings.status",args:{binding:{instance:hostname(),profile:"default"}}},
+    {service:"apps",command:"apps.props.watch",args:{path:"apps.count"}}
+  ]
+  for $ask in $asks
+    try
+      $rpc($ask.service,$ask.command,$ask.args)
+    catch $message,$error
+      -- Out of time means the service was never asked: do not blame it.
+      if $error.code == "DESK_TIME" then raise($error.code,$message,$error.details) end
+      $details = $error.details ?? {}
+      -- A refusal is a map. A send that timed out leaves its reason as text.
+      $upstream = $details.upstream
+      if type($upstream) != "map" then
+        $upstream = if type($upstream) == "string" and $upstream != "" then {message:$upstream} else {} end
+      end
+      -- wrong_target is settingsd naming the instance it serves: it is up.
+      if $ask.service != "settingsd" or $upstream.status != "wrong_target" then
+        return $ask.service .. " did not answer " .. $ask.command .. ": " .. ($upstream.message ?? $upstream.status ?? $message)
+      end
+    end
+  end
+  return nil
+end
+
 fn check_desktop($host,$rpc,$capture)
   $inventory = $rpc("scenes","scenes.list",{})
   if not $desktop.topbar_ready($inventory) then return "scenes.list did not report an enabled, mounted and ready topbar" end
+  $silent = check_services($rpc)
+  if $silent != nil then return $silent end
   $top = $rpc($host,"shell.panel.state",{edge:"top"})
   if type($top) != "map" or $top.page != "scene-topbar" or $top.mapped != true or $top.visible != true then
     return "shell.panel.state did not report a visible top bar"

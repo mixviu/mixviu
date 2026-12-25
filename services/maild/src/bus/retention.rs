@@ -4,8 +4,8 @@
 //! `maild.retention.*` Bus action commands — the retention worker's control
 //! surface.
 //!
-//! Status and sweeps are available to every caller. Sweep scope, dry-run and
-//! deletion limits still come from the validated request and retention config.
+//! Sweep scope, dry-run and deletion limits come from the validated request
+//! and retention config.
 
 use std::sync::Arc;
 
@@ -59,7 +59,7 @@ async fn handle_status(state: &RetentionBusState) -> (u8, String) {
     (0, body.to_string())
 }
 
-/// `maild.retention.run` — drive one sweep now (every caller).
+/// `maild.retention.run` — drive one sweep now.
 async fn handle_run(cmd: &IncomingCommand, state: &RetentionBusState) -> (u8, String) {
     // Strict args resolution: a present-but-malformed `args:` header or
     // body must FAIL the destructive command, not silently fall through to

@@ -7,7 +7,7 @@
 //! its reply callback.
 //!
 //! Headless: no toolkit, no pixels. Showing a cached thumbnail is the
-//! toolkit's part (`toolkit::thumbnail`).
+//! `viu` library's part (`viu::thumbnail`).
 
 pub mod cache;
 pub mod generate;

@@ -1,0 +1,90 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
+-- theme_fake_settingsd: sits in front of the real settingsd for theme_test.mix,
+-- for the replies and races a real one cannot be made to show. Every request
+-- it receives is appended to FAKE_LOG as one JSON line. FAKE_MODE names a file
+-- holding the mode:
+--   pass     forward everything
+--   race     another writer commits right after the next settings.get
+--   noget    refuse settings.get
+--   lost     settings.apply answers outcome_unknown
+--   empty    apply and validate answer rc 0 with {}
+--   zero     apply and validate answer rc 0 with a refusal status
+--   unnamed  apply answers "changed" but names no revision
+$log = env("FAKE_LOG", "")
+$mode_file = env("FAKE_MODE", "")
+
+fn mode()
+  return if is_file($mode_file) then trim(read_file($mode_file)) else "pass" end
+end
+
+fn note($command, $body)
+  append_file($log, json_encode({command: $command, body: $body}) .. "\n")
+end
+
+fn real($command, $body)
+  $wire = json_encode($body)
+  send settingsd $command body=$wire timeout=10
+  $text = if type($result) == "string" then $result else json_encode($result) end
+  return {rc: $rc, text: $text}
+end
+
+fn answer($r)
+  reply($r.rc, $r.text)
+end
+
+on fake.ping
+  reply(0, "{}")
+end
+
+on settings.describe
+  note("settings.describe", $event.args)
+  answer(real("settings.describe", $event.args))
+end
+
+on settings.get
+  note("settings.get", $event.args)
+  $how = mode()
+  if $how == "noget" then
+    reply(10, json_encode({status: "authority_unreachable", node: "example"}))
+  else
+    $r = real("settings.get", $event.args)
+    $seen = json_parse($r.text)
+    note("got", {incarnation: $seen.incarnation, revision: $seen.revision})
+    if $how == "race" then
+      write_file($mode_file, "pass")
+      $other = real("settings.apply", {binding: $event.args.binding, expected_incarnation: $seen.incarnation, expected_revision: $seen.revision,
+        operation_id: "intruder-" .. uuid(), changes: {"appearance.ink_tint": random(1, 9999) / 100000}, reset: []})
+      note("intruder", {rc: $other.rc})
+    end
+    answer($r)
+  end
+end
+
+on settings.validate
+  note("settings.validate", $event.args)
+  $how = mode()
+  if $how == "empty" then
+    reply(0, "{}")
+  elif $how == "zero" then
+    reply(0, json_encode({status: "validation_failed"}))
+  else
+    answer(real("settings.validate", $event.args))
+  end
+end
+
+on settings.apply
+  note("settings.apply", $event.args)
+  $how = mode()
+  if $how == "lost" then
+    reply(10, json_encode({status: "outcome_unknown", message: "Recovery required before another mutation"}))
+  elif $how == "empty" then
+    reply(0, "{}")
+  elif $how == "zero" then
+    reply(0, json_encode({status: "validation_failed"}))
+  elif $how == "unnamed" then
+    reply(0, json_encode({status: "changed"}))
+  else
+    answer(real("settings.apply", $event.args))
+  end
+end

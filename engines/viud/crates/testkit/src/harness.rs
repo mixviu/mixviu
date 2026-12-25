@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use dispatcher::state::Dispatch;
 use dispatcher::wire::Wire;
 use dispatcher::wire::trait_::surface_event::SurfaceHandle;
+use dispatcher::wire::trait_::wire_trait::WireTrait;
 use protocols::wayland::connection::record::WaylandClientSession;
 use smithay::reexports::calloop::EventLoop;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface as ServerSurface;
@@ -83,6 +84,68 @@ impl Harness {
         harness
     }
 
+    /// A production policy and scene host using this harness's output and windows.
+    pub fn policy_loop(&self) -> world::state::Loop {
+        use world::state::{Loader, Loop, Orchestrator};
+        let event_loop: EventLoop<'static, Loop> = EventLoop::try_new().unwrap();
+        let kernel = Default::default();
+        let worlds = world::world::manager::WorldManager::new(
+            world::kind::build::base::spatial(
+                world::world::manager::MAIN_WORLD,
+                "main",
+                vec![
+                    Box::new(world::camera::system::base::CameraSystem),
+                    Box::new(world::window::system::base::WindowSystem),
+                    Box::new(world::canvas::system::base::CanvasSystem),
+                    Box::new(world::surface::system::base::SurfaceSystem),
+                    Box::new(world::seat::system::pointer::base::PointerSystem),
+                ],
+                &kernel,
+            ),
+            world::kind::build::base::overlay(
+                world::world::manager::KERNEL,
+                "kernel",
+                vec![Box::new(world::surface::system::base::SurfaceSystem)],
+                &kernel,
+            ),
+            &kernel,
+        );
+        let dh = self.wire.state.output.display_handle.clone();
+        let inner = Orchestrator::new(
+            world::environment::type_::base::Environment {
+                gpu: String::new(),
+                desktop_name: "testkit".into(),
+            },
+            false,
+            Loader {
+                socket_name: "testkit-policy".into(),
+                display_handle: dh.clone(),
+                loop_signal: event_loop.get_signal(),
+            },
+            kernel,
+            worlds,
+        );
+        let mut lp = Loop::new(inner, &dh, None, event_loop.handle());
+        lp.inner
+            .host_space_mut()
+            .state
+            .map_output(&self.wire.inner.output, (0, 0));
+        for window in self.wire.inner.space.state.elements() {
+            lp.inner.host_space_mut().state.map_element(
+                window.clone(),
+                self.wire
+                    .inner
+                    .space
+                    .state
+                    .element_location(window)
+                    .unwrap(),
+                false,
+            );
+        }
+        lp.inner.host_space_mut().state.refresh();
+        lp
+    }
+
     /// Two adjacent logical outputs, also mapped into the dormant world.
     pub fn two_outputs() -> Self {
         use smithay::output::{Output, PhysicalProperties, Subpixel};
@@ -155,6 +218,7 @@ impl Harness {
         self.event_loop
             .dispatch(Some(Duration::ZERO), &mut self.wire)
             .expect("calloop dispatch");
+        self.wire.refresh_popup_windows();
         self.display
             .dispatch_clients(&mut self.wire.state)
             .expect("dispatch the test client");
@@ -249,6 +313,7 @@ impl Harness {
             let _ = self
                 .event_loop
                 .dispatch(Some(Duration::ZERO), &mut self.wire);
+            self.wire.refresh_popup_windows();
             let _ = self.display.dispatch_clients(&mut self.wire.state);
             self.wire.drain_protocol();
             let _ = self.display.flush_clients();

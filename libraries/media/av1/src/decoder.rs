@@ -6,7 +6,7 @@ use rav1d::include::dav1d::{
     picture::Dav1dPicture,
 };
 use rav1d::*;
-use std::ptr::NonNull;
+use std::{ptr::NonNull, sync::Arc};
 
 #[derive(Debug)]
 pub struct DecodedFrame {
@@ -106,6 +106,25 @@ impl Decoder {
         self.submit_pictures(bytes, timestamp_ns, &mut |p| emit(video_frame(p)?))
     }
 
+    /// Emit every timestamp, but only copy a picture if its visible samples
+    /// or colour description changed. Keep the caller's reference across
+    /// independent decoder runs (e.g. rewinding a looping source).
+    pub fn submit_changes(
+        &mut self,
+        bytes: &[u8],
+        timestamp_ns: i64,
+        previous: &mut Option<Arc<DecodedFrame>>,
+        mut emit: impl FnMut(i64, Option<Arc<DecodedFrame>>) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.submit_pictures(bytes, timestamp_ns, &mut |p| {
+            let changed = changed_frame(p, previous.as_deref())?.map(Arc::new);
+            if let Some(frame) = &changed {
+                *previous = Some(frame.clone());
+            }
+            emit(p.m.timestamp, changed)
+        })
+    }
+
     fn submit_pictures(
         &mut self,
         bytes: &[u8],
@@ -154,6 +173,16 @@ impl Decoder {
         self.closed = true;
         self.drain(&mut |p| emit(video_frame(p)?)).map(|_| ())
     }
+    /// Drain a complete pass before resubmitting the same sequence from its
+    /// opening keyframe. Keep rav1d's workers and the cumulative frame limit.
+    pub fn finish_loop(
+        &mut self,
+        emit: impl FnMut(DecodedFrame) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.finish(emit)?;
+        self.closed = false;
+        Ok(())
+    }
     fn drain(
         &mut self,
         emit: &mut impl FnMut(&Dav1dPicture) -> Result<(), Error>,
@@ -178,6 +207,13 @@ impl Decoder {
     }
 }
 fn video_frame(p: &Dav1dPicture) -> Result<DecodedFrame, Error> {
+    Ok(changed_frame(p, None)?.expect("first picture always changes"))
+}
+
+fn changed_frame(
+    p: &Dav1dPicture,
+    previous: Option<&DecodedFrame>,
+) -> Result<Option<DecodedFrame>, Error> {
     let (w, h) = (p.p.w as usize, p.p.h as usize);
     if p.p.bpc != 8 || p.p.layout != 1 {
         return Err(Error(
@@ -187,8 +223,12 @@ fn video_frame(p: &Dav1dPicture) -> Result<DecodedFrame, Error> {
     if w == 0 || h == 0 || w > 8192 || h > 4320 {
         return Err(Error("unsupported picture or frame limit exceeded".into()));
     }
-    let mut planes = [Vec::new(), Vec::new(), Vec::new()];
-    for (i, plane) in planes.iter_mut().enumerate() {
+    let seq = p
+        .seq_hdr
+        .ok_or_else(|| Error("missing AV1 sequence header".into()))?;
+    // SAFETY: the live picture holds a reference to this header.
+    let seq = unsafe { seq.as_ref() };
+    let rows = |i: usize| -> Result<_, Error> {
         let (width, height) = if i == 0 {
             (w, h)
         } else {
@@ -199,26 +239,49 @@ fn video_frame(p: &Dav1dPicture) -> Result<DecodedFrame, Error> {
         if stride < width as isize {
             return Err(Error("invalid picture stride".into()));
         }
-        plane.reserve_exact(width * height);
-        for row in 0..height {
-            // SAFETY: rav1d's default allocator owns positive-stride planes
-            // with p.p dimensions. Picture stays referenced while copying.
-            let data = unsafe {
-                std::slice::from_raw_parts(
-                    ptr.as_ptr().cast::<u8>().offset(row as isize * stride),
-                    width,
-                )
-            };
-            plane.extend_from_slice(data);
+        Ok((
+            width,
+            height,
+            (0..height).map(move |row| {
+                // SAFETY: rav1d's default allocator owns positive-stride planes
+                // with p.p dimensions. Picture stays referenced while copying.
+                unsafe {
+                    std::slice::from_raw_parts(
+                        ptr.as_ptr().cast::<u8>().offset(row as isize * stride),
+                        width,
+                    )
+                }
+            }),
+        ))
+    };
+    if let Some(prev) = previous
+        && (prev.width, prev.height) == (w, h)
+        && prev.matrix == seq.mtrx as u16
+        && prev.primaries == seq.pri as u16
+        && prev.transfer == seq.trc as u16
+        && prev.full_range == (seq.color_range != 0)
+    {
+        let mut equal = true;
+        for (i, plane) in prev.planes.iter().enumerate() {
+            let (width, _, data) = rows(i)?;
+            if !data.eq(plane.chunks(width)) {
+                equal = false;
+                break;
+            }
+        }
+        if equal {
+            return Ok(None);
         }
     }
-
-    let seq = p
-        .seq_hdr
-        .ok_or_else(|| Error("missing AV1 sequence header".into()))?;
-    // SAFETY: the live picture holds a reference to this header.
-    let seq = unsafe { seq.as_ref() };
-    Ok(DecodedFrame {
+    let mut planes = [Vec::new(), Vec::new(), Vec::new()];
+    for (i, plane) in planes.iter_mut().enumerate() {
+        let (width, height, data) = rows(i)?;
+        plane.reserve_exact(width * height);
+        for row in data {
+            plane.extend_from_slice(row);
+        }
+    }
+    Ok(Some(DecodedFrame {
         width: w,
         height: h,
         timestamp_ns: p.m.timestamp,
@@ -227,7 +290,7 @@ fn video_frame(p: &Dav1dPicture) -> Result<DecodedFrame, Error> {
         transfer: seq.trc as u16,
         matrix: seq.mtrx as u16,
         full_range: seq.color_range != 0,
-    })
+    }))
 }
 
 const STILL_PIXELS: u32 = 7680 * 4320;
@@ -354,6 +417,10 @@ fn validate_obus(bytes: &[u8], still_side: Option<u32>) -> Result<(), Error> {
         if !valid {
             let message = if still_side.is_some() {
                 "UNSUPPORTED_AV1_SEQUENCE: exceeds still image limits"
+            } else if seq.trc as u16 == 16 {
+                "UNSUPPORTED_AV1_SEQUENCE: PQ transfer (16) outside 8-bit I420 limits"
+            } else if seq.trc as u16 == 18 {
+                "UNSUPPORTED_AV1_SEQUENCE: HLG transfer (18) outside 8-bit I420 limits"
             } else {
                 "UNSUPPORTED_AV1_SEQUENCE: exceeds 8192x4320 8-bit I420 limits"
             };

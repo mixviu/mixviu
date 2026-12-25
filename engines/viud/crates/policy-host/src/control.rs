@@ -176,8 +176,10 @@ pub fn refresh_default_output(lp: &mut Loop) {
 /// A `comp.window.*` / `comp.workspace.*` command, or `None` when viud does not
 /// answer it yet (the caller replies `busy`).
 pub fn window(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
-    if !matches!(op, WindowOp::PlacementMenu { .. } | WindowOp::Menu { .. })
-        && let Some(id) = named_window(op)
+    if !matches!(
+        op,
+        WindowOp::PlacementMenu { .. } | WindowOp::Menu { .. } | WindowOp::Decorations { .. }
+    ) && let Some(id) = named_window(op)
     {
         world::comp::placement_menu::dismiss_target(&mut lp.inner.comp, SurfaceId(id));
     }
@@ -201,6 +203,7 @@ fn named_window(op: &WindowOp) -> Option<u64> {
         | WindowOp::PlacementMenu { id }
         | WindowOp::PlacementFlag { id, .. }
         | WindowOp::Menu { id, .. }
+        | WindowOp::Decorations { id, .. }
         | WindowOp::Action { id, .. }
         | WindowOp::Close { id, .. }
         | WindowOp::SendToWorkspace { id, .. } => Some(*id),
@@ -285,12 +288,12 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             },
         ),
         WindowOp::SnapshotWindows => Some(match crate::remember::snapshot(lp) {
-            Ok(true) => {
+            Ok((true, kept)) => {
                 lp.inner.comp.places_saved = Some(std::time::Instant::now());
-                ControlReply::Body(serde_json::json!({"persisted":true}))
+                ControlReply::Body(serde_json::json!({"persisted":true,"kept":kept}))
             }
-            Ok(false) => ControlReply::Body(
-                serde_json::json!({"persisted":false,"reason":"no window to remember; kept the places saved before"}),
+            Ok((false, kept)) => ControlReply::Body(
+                serde_json::json!({"persisted":false,"kept":kept,"reason":"no window to remember; kept the places saved before"}),
             ),
             Err(error) => {
                 ControlReply::refused("persist_failed", serde_json::json!({"reason":error}))
@@ -577,6 +580,12 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             }
             Err(reply) => reply,
         }),
+        WindowOp::Decorations {
+            id,
+            generation,
+            show,
+            remember,
+        } => Some(title_bar(lp, *id, *generation, *show, *remember)),
         WindowOp::Close { id, generation } => Some(
             match policy::window::close(&lp.inner.comp.registry, *id, *generation) {
                 Ok((reply, effects)) => {
@@ -591,6 +600,84 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
         // Every WindowOp is served; no catch-all, so a new
         // variant fails to compile here instead of answering busy silently.
     }
+}
+
+fn title_bar(lp: &mut Loop, id: u64, generation: u64, show: bool, remember: bool) -> ControlReply {
+    use decor::title_bar as bar;
+    use serde_json::json;
+
+    let (sid, window) = match motion_window(lp, id, generation) {
+        Ok(target) => target,
+        Err(reply) => return reply,
+    };
+    let app = match bar::validate(&window, remember, show) {
+        Ok(app) => app,
+        Err((reason, hint)) => {
+            return ControlReply::refused(
+                "title_bar_unavailable",
+                json!({ "reason": reason, "hint": hint }),
+            );
+        }
+    };
+    let mut affected = Vec::new();
+    let person_changed = bar::choices(&window).person != Some(show);
+    let before = bar::state(&window);
+    let mut memory_changed = false;
+    if let Some(app) = app {
+        memory_changed = bar::app_hidden(&app) == show;
+        if memory_changed {
+            for record in lp
+                .inner
+                .comp
+                .registry
+                .windows()
+                .filter(|record| record.id() != sid)
+            {
+                if let Some(other) = window_of(lp, record.id())
+                    && bar::app(&other).as_deref() == Some(app.as_str())
+                    && bar::choices(&other) == Default::default()
+                    && bar::refusal(&other).is_none()
+                {
+                    affected.push((record.id(), record.generation(), bar::state(&other), other));
+                }
+            }
+            if let Err(reason) = bar::remember(&app, !show) {
+                return ControlReply::refused(
+                    "preferences_write_failed",
+                    json!({"reason": reason}),
+                );
+            }
+        }
+    }
+    if person_changed {
+        bar::set_person(&window, show);
+    }
+    let state = bar::state(&window);
+    if person_changed || memory_changed {
+        world::comp::placement_menu::dismiss_target(&mut lp.inner.comp, sid);
+        lp.inner
+            .comp
+            .queue_decorations_changed(sid, generation, state, "person");
+        if before != state && !show {
+            bar::notify_hidden();
+        }
+        for (id, generation, before, other) in affected {
+            let after = bar::state(&other);
+            if before != after {
+                lp.inner
+                    .comp
+                    .queue_decorations_changed(id, generation, after, "app");
+                if after == "hidden" {
+                    bar::notify_hidden();
+                }
+            }
+        }
+        lp.inner
+            .comp
+            .settings_changed("windows", "comp.window.decorations");
+        lp.state.schedule_redraw(RedrawReason::WindowState);
+    }
+    ControlReply::Body(json!({"id":id,"generation":generation,"title_bar":state}))
 }
 
 /// `body` with `extra`'s keys added.

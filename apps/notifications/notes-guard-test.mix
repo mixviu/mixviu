@@ -3,7 +3,7 @@
 $root = realpath(dirname(script_path()) .. "/../..")
 $src = read_file($root .. "/share/scenes/notes/behaviour.mix")
 $code = "fn disarm()" .. before(after($src, "fn disarm()"), "\non notes.arm_end async")
-$code = $code .. "\nfn snapshot(" .. before(after($src, "fn snapshot("), "\non refresh async")
+$code = $code .. "\nfn read_notifications()" .. before(after($src, "fn read_notifications()"), "\non refresh async")
 $code = replace(replace($code, "time()", "clock()"), "task_start(", "start_timer(")
 $setup = '
 $now = 100
@@ -36,6 +36,9 @@ fn publish_model($ctx, $model)
   return {ok: true}
 end
 $r = {call: fn($to, $c, $b) = rpc($to, $c, $b), failure: fn($c, $m) = {ok: false, code: $c}, ensure_ready: fn($ctx, $ready) = true, publish_model: fn($ctx, $model) = publish_model($ctx, $model)}
+'
+$setup = $setup .. '$notifications = require("' .. $root .. '/share/scenes/lib/notify-cache.mix")
+fn relist() $state.notify = $notifications.invalidate($state.notify) end
 '
 $checks = '
 press("1", 0)
@@ -74,13 +77,14 @@ $model = $m.notes([$question])
 check($model.rows[0].cells[2] == "one\ntwo & three" and not $model.rows[0].shown[0], "a settled note keeps its body without buttons")
 $question.outcome = nil
 $listing = [$question]
-$state = {ready: true, sequence: 0, notes: [], snapshot: "", rendered: "", armed: nil, arm_token: 0, live: false, panel_visible: false, settle_until: 0, offset: 0}
+$state = {ready: true, notify: $notifications.empty(true), sequence: 0, notes: [], snapshot: "", rendered: "", armed: nil, arm_token: 0, live: false, panel_visible: false, settle_until: 0, offset: 0}
 refresh()
 check($state.live and $state.settle_until == 103, "new open list starts settle after publication")
 $now = 103
 refresh()
 check($state.settle_until == 103, "unchanged refresh does not extend settle")
 $listing[0].actions[3].confirm = true
+relist()
 refresh()
 $now = 104
 press("3", 3)

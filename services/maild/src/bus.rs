@@ -37,7 +37,11 @@ pub mod vtoken;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ::bus::native_client::{IncomingCommand, NodedClient};
+use ::bus::native_client::{
+    IncomingCommand, NodedClient, UnixConnectOptions, UnixConnectOutcome, VerifiedCommand,
+    VerifiedConnection,
+};
+use ::bus::native_session::{Caller, RemoteKind};
 use ::props::bus::mutation::PropsRouter;
 use ::props::namespace::PeerIdentity;
 use ::props::runtime::Runtime;
@@ -128,7 +132,7 @@ const HEALTHY_SESSION_THRESHOLD: Duration = Duration::from_secs(30);
 /// to resolve per-account overrides; see [`rules::dispatch`]).
 ///
 /// **Retry-with-backoff governs both initial connect and mid-life
-/// disconnect**. On `incoming_async` stream end we log and fall back
+/// disconnect**. On the verified stream's end we log and fall back
 /// into the connect loop rather than exiting `run`; the daemon never
 /// gives up re-registering as long as `bus::run` is alive. Mail serving
 /// runs in sibling tasks and is unaffected by broker availability.
@@ -264,7 +268,7 @@ pub async fn run(
         }
 
         let session_started = Instant::now();
-        match dispatch_loop(
+        dispatch_loop(
             client.clone(),
             rule_engine.clone(),
             rule_stats.clone(),
@@ -284,22 +288,7 @@ pub async fn run(
             bayesian_state.clone(),
             max_message_size,
         )
-        .await
-        {
-            DispatchLoopExit::ReceiverUnavailable => {
-                tracing::error!(
-                    service = BUS_SERVICE,
-                    "incoming_async returned None — receiver already taken; \
-                     closing client and reconnecting"
-                );
-                subscribe_granter.clear_client();
-                client.close().await;
-                tokio::time::sleep(delay).await;
-                delay = (delay * 2).min(MAX_BACKOFF);
-                continue;
-            }
-            DispatchLoopExit::StreamEnded => {}
-        }
+        .await;
 
         let session_lifetime = session_started.elapsed();
         if session_lifetime >= HEALTHY_SESSION_THRESHOLD {
@@ -315,7 +304,7 @@ pub async fn run(
              (mail serving continues)"
         );
         subscribe_granter.clear_client();
-        client.close().await;
+        client.client().close().await;
         tokio::time::sleep(delay).await;
     }
 }
@@ -329,6 +318,12 @@ pub fn command_manifest() -> Vec<::bus::CommandDescriptor> {
             "maild.submit",
             &["operation_id", "account", "from", "to", "subject", "text"],
             "Submit typed plain-text mail once through the existing mail pipeline",
+            false,
+        ),
+        CommandDescriptor::new(
+            "maild.queue.cancel",
+            &["id"],
+            "Cancel a queued message with an audit row",
             false,
         ),
         CommandDescriptor::new(
@@ -621,7 +616,44 @@ pub fn command_manifest() -> Vec<::bus::CommandDescriptor> {
     ]
 }
 
-/// Loop until `NodedClient::connect_default` succeeds, advancing the
+fn command_kind(name: &str) -> RemoteKind {
+    match name {
+        // Under enforce, noded promotes maild.* queries to intents. Server
+        // stats therefore need a remote allow just like private rule stats.
+        "HELP" | "maild.stats.server" => RemoteKind::Query,
+        "maild.rules.stats" => RemoteKind::Private,
+        _ => RemoteKind::Intent,
+    }
+}
+
+pub fn command_permissions() -> Vec<::bus::CommandManifestEntry> {
+    command_manifest()
+        .into_iter()
+        .map(|command| ::bus::CommandManifestEntry::Kind {
+            kind: command_kind(&command.name),
+            name: command.name,
+        })
+        .collect()
+}
+
+async fn connect(
+    url: &str,
+    options: &UnixConnectOptions,
+    prov: Option<::bus::RegisterProvenance>,
+) -> anyhow::Result<VerifiedConnection> {
+    let UnixConnectOutcome::VerifiedUnix(connection) =
+        NodedClient::connect_unix(BUS_SERVICE, url, options, prov).await?
+    else {
+        anyhow::bail!("maild requires a verified Unix broker");
+    };
+    connection.client().set_commands(command_manifest());
+    connection
+        .client()
+        .set_command_manifest(command_permissions());
+    Ok(connection)
+}
+
+/// Loop until verified registration succeeds, advancing the
 /// caller's `delay` (1s → 60s exponential, cap at 60s) on each
 /// failure. The caller owns the backoff state so it can preserve it
 /// across mid-life disconnects — see [`run`] for the session-lifetime
@@ -629,17 +661,19 @@ pub fn command_manifest() -> Vec<::bus::CommandDescriptor> {
 async fn connect_with_backoff(
     delay: &mut Duration,
     prov: &::bus::RegisterProvenance,
-) -> NodedClient {
+) -> VerifiedConnection {
+    use ::bus::client_helpers::{resolve_broker_account, resolve_noded_url, unix_connect_options};
     loop {
-        match ::bus::client_helpers::connect_default_with_provenance(
-            BUS_SERVICE,
-            Some(prov.clone()),
-        )
-        .await
-        {
+        let result = async {
+            let mut options = unix_connect_options(resolve_broker_account()?)?;
+            options.require_native_session = true;
+            connect(&resolve_noded_url(), &options, Some(prov.clone())).await
+        }
+        .await;
+        match result {
             Ok(c) => {
                 tracing::info!(service = BUS_SERVICE, "registered as Bus service");
-                return c.with_commands(command_manifest());
+                return c;
             }
             Err(e) => {
                 tracing::warn!(
@@ -655,14 +689,65 @@ async fn connect_with_backoff(
     }
 }
 
-enum DispatchLoopExit {
-    ReceiverUnavailable,
-    StreamEnded,
+fn admits(command: &IncomingCommand, caller: Caller<'_>) -> bool {
+    command_kind(&command.command) == RemoteKind::Query
+        || match caller {
+            Caller::Local(_) => true,
+            Caller::Remote(peer) => peer.account.name_resolved,
+            Caller::Anonymous => false,
+        }
+}
+
+fn remote_actor(peer: &::bus::native_session::DeliveryIdentity) -> String {
+    format!("{}@{}", peer.account.name, peer.node)
+}
+
+fn submission_actor(cmd: &IncomingCommand, caller: Caller<'_>) -> Option<String> {
+    match caller {
+        Caller::Remote(peer) => Some(remote_actor(peer)),
+        Caller::Local(_) if !cmd.from.is_empty() => Some(cmd.from.clone()),
+        Caller::Local(_) => Some(
+            cmd.header("broker_connection")
+                .filter(|connection| !connection.is_empty())
+                .map(|connection| format!("connection:{connection}"))
+                .unwrap_or_else(|| "bus".into()),
+        ),
+        // Submit is an intent. Keep audit attribution fail-closed if admission changes.
+        Caller::Anonymous => None,
+    }
+}
+
+fn caller_required() -> (u8, String) {
+    (
+        10,
+        serde_json::json!({
+            "error": "caller identity required",
+            "hint": "Use the local Unix Bus socket. For mesh calls, the destination node needs noded.remote_policy=enforce and an allow for this command."
+        })
+        .to_string(),
+    )
+}
+
+async fn admit_for_dispatch<'a>(
+    client: &NodedClient,
+    delivery: &'a VerifiedCommand,
+) -> Option<(&'a IncomingCommand, Caller<'a>)> {
+    let cmd = delivery.command();
+    if cmd.is_topic_delivery() {
+        return None;
+    }
+    let caller = delivery.caller();
+    if !admits(cmd, caller) {
+        let (rc, body) = caller_required();
+        crate::blob_lane::bounded_response(client.respond(cmd, rc, &body)).await;
+        return None;
+    }
+    Some((cmd, caller))
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn dispatch_loop(
-    client: Arc<NodedClient>,
+    connection: Arc<VerifiedConnection>,
     rule_engine: Arc<DefaultRuleEngine>,
     rule_stats: Arc<RuleStats>,
     classifier: Arc<DefaultClassifier>,
@@ -680,17 +765,11 @@ async fn dispatch_loop(
     vtoken_state: vtoken::VtokenBusState,
     bayesian_state: bayesian::BayesianBusState,
     max_message_size: usize,
-) -> DispatchLoopExit {
-    let mut rx = match client.incoming_async().await {
-        Some(rx) => rx,
-        None => {
-            return DispatchLoopExit::ReceiverUnavailable;
-        }
-    };
-
+) {
+    let client = connection.client();
     let mut transfers = crate::blob_lane::Transfers::default();
     let mut maintenance = tokio::task::JoinSet::new();
-    while let Some(cmd) = rx.recv().await {
+    while let Some(delivery) = connection.recv_shared().await {
         if !client.is_connected() {
             break;
         }
@@ -699,33 +778,38 @@ async fn dispatch_loop(
                 tracing::warn!(error = %e, "migration task failed");
             }
         }
+        let Some((cmd, caller)) = admit_for_dispatch(client, &delivery).await else {
+            continue;
+        };
         if cmd.command == "maild.blob.migrate" {
             let Ok(permit) = db.migration.clone().try_acquire_owned() else {
                 let body =
                     serde_json::json!({"error": "busy: migration already running"}).to_string();
-                crate::blob_lane::bounded_response(client.respond(&cmd, 10, &body)).await;
+                crate::blob_lane::bounded_response(client.respond(cmd, 10, &body)).await;
                 continue;
             };
             let permit = Arc::new(permit);
-            let client = client.clone();
+            let connection = connection.clone();
             let db = db.clone();
             let mailstore = mailstore.clone();
             maintenance.spawn(async move {
-                let (rc, body) = blobs::dispatch(&cmd, &db, &mailstore, permit.clone()).await;
-                crate::blob_lane::bounded_response(client.respond(&cmd, rc, &body)).await;
+                let cmd = delivery.command();
+                let (rc, body) = blobs::dispatch(cmd, &db, &mailstore, permit.clone()).await;
+                crate::blob_lane::bounded_response(connection.client().respond(cmd, rc, &body))
+                    .await;
                 drop(permit);
             });
             continue;
         }
-        if is_transfer(&cmd.command) || is_blob_diagnostic(&cmd) {
+        if is_transfer(&cmd.command) || is_blob_diagnostic(cmd) {
             if transfers.is_full() {
                 let body =
                     serde_json::json!({"error": "busy: maild blob transfer pool is full (8)"})
                         .to_string();
-                crate::blob_lane::bounded_response(client.respond(&cmd, 10, &body)).await;
+                crate::blob_lane::bounded_response(client.respond(cmd, 10, &body)).await;
                 continue;
             }
-            let client = client.clone();
+            let connection = connection.clone();
             let db = db.clone();
             let mailstore = mailstore.clone();
             let rule_engine = rule_engine.clone();
@@ -736,15 +820,17 @@ async fn dispatch_loop(
             let bayesian_state = bayesian_state.clone();
             transfers
                 .spawn(async move {
+                    let cmd = delivery.command();
+                    let client = connection.client();
                     let input = diagnostics::Input {
-                        discovery: client.as_ref(),
+                        discovery: client,
                         max_message_size,
                     };
                     let (rc, body) = match cmd.command.as_str() {
                         "maild.rules.explain" => {
                             rules::dispatch(
                                 "explain",
-                                &cmd,
+                                cmd,
                                 &rule_engine,
                                 &rule_stats,
                                 &hostname,
@@ -757,7 +843,7 @@ async fn dispatch_loop(
                         "maild.bayesian.classify" => {
                             bayesian::dispatch(
                                 "classify",
-                                &cmd,
+                                cmd,
                                 &classifier,
                                 &db,
                                 &mailstore,
@@ -766,27 +852,45 @@ async fn dispatch_loop(
                             )
                             .await
                         }
-                        _ => dispatch_attachment(&cmd, &db, &mailstore, &client).await,
+                        _ => dispatch_attachment(cmd, &db, &mailstore, client).await,
                     };
-                    crate::blob_lane::bounded_response(client.respond(&cmd, rc, &body)).await;
+                    crate::blob_lane::bounded_response(client.respond(cmd, rc, &body)).await;
                 })
                 .expect("slot checked without yielding or sharing the task set");
             continue;
         }
         let input = diagnostics::Input {
-            discovery: client.as_ref(),
+            discovery: client,
             max_message_size,
         };
         let (rc, body) = if cmd.command.starts_with("maild.sieve.") {
-            sieve::dispatch(&cmd, &db).await
+            sieve::dispatch(cmd, &db).await
+        } else if cmd.command == "maild.queue.cancel" {
+            if let Some(actor) = submission_actor(cmd, caller) {
+                cancel_queue(cmd, &actor, &db, &mailstore).await
+            } else {
+                caller_required()
+            }
         } else if cmd.command == "maild.submit" {
-            submission::dispatch(&cmd, &db, &mailstore, &aliases_runtime, max_message_size).await
+            if let Some(actor) = submission_actor(cmd, caller) {
+                submission::dispatch(
+                    cmd,
+                    &actor,
+                    &db,
+                    &mailstore,
+                    &aliases_runtime,
+                    max_message_size,
+                )
+                .await
+            } else {
+                caller_required()
+            }
         } else if cmd.command == "maild.submission.status" {
-            submission::status(&cmd, &db).await
+            submission::status(cmd, &db).await
         } else if let Some(action) = cmd.command.strip_prefix("maild.rules.") {
             rules::dispatch(
                 action,
-                &cmd,
+                cmd,
                 &rule_engine,
                 &rule_stats,
                 &hostname,
@@ -798,7 +902,7 @@ async fn dispatch_loop(
         } else if let Some(action) = cmd.command.strip_prefix("maild.bayesian.") {
             bayesian::dispatch(
                 action,
-                &cmd,
+                cmd,
                 &classifier,
                 &db,
                 &mailstore,
@@ -807,31 +911,37 @@ async fn dispatch_loop(
             )
             .await
         } else if let Some(action) = cmd.command.strip_prefix("maild.accounts.") {
-            accounts::dispatch(action, &cmd, &db, &mailstore, &accounts_runtime).await
+            accounts::dispatch(action, cmd, &db, &mailstore, &accounts_runtime).await
         } else if let Some(action) = cmd.command.strip_prefix("maild.search.") {
-            search::dispatch(action, &cmd, &db, &mailstore).await
+            search::dispatch(action, cmd, &db, &mailstore).await
         } else if let Some(action) = cmd.command.strip_prefix("maild.stats.") {
-            stats::dispatch(action, &cmd, &db, &mailstore, &stats_state).await
+            stats::dispatch(action, cmd, &db, &mailstore, &stats_state).await
         } else if let Some(action) = cmd.command.strip_prefix("maild.retention.") {
-            retention::dispatch(action, &cmd, &retention_state).await
+            retention::dispatch(action, cmd, &retention_state).await
         } else if let Some(action) = cmd.command.strip_prefix("maild.vtoken.") {
-            vtoken::dispatch(action, &cmd, &vtoken_state).await
+            vtoken::dispatch(action, cmd, &vtoken_state).await
         } else if let Some(action) = cmd.command.strip_prefix("maild.dkim.") {
-            dkim::dispatch(action, &cmd, &dkim_state).await
+            match caller {
+                Caller::Remote(peer) => {
+                    dkim::dispatch(action, cmd, &remote_actor(peer), &dkim_state).await
+                }
+                Caller::Local(_) => dkim::dispatch(action, cmd, &cmd.from, &dkim_state).await,
+                // Keep DKIM commands private if admission changes.
+                Caller::Anonymous => caller_required(),
+            }
         } else if let Some(action) = cmd.command.strip_prefix("maild.tls.") {
-            tls::dispatch(action, &cmd, &tls_state).await
+            tls::dispatch(action, cmd, &tls_state).await
         } else if let Some(suffix) = cmd.command.strip_prefix("maild.props.") {
-            dispatch_props(&props_router, suffix, &cmd).await
+            dispatch_props(&props_router, suffix, cmd, caller).await
         } else {
             (RC_UNKNOWN_ACTION, unknown_action_body(&cmd.command))
         };
-        if let Err(e) = client.respond(&cmd, rc, &body).await {
+        if let Err(e) = client.respond(cmd, rc, &body).await {
             tracing::warn!(error = %e, command = %cmd.command, "Bus response send failed");
         }
     }
     transfers.shutdown().await;
     maintenance.shutdown().await;
-    DispatchLoopExit::StreamEnded
 }
 
 fn is_transfer(command: &str) -> bool {
@@ -870,29 +980,65 @@ async fn dispatch_attachment(
     attachments::dispatch(&cmd.command, args, db, ms, &lane, client).await
 }
 
+#[derive(serde::Deserialize)]
+pub struct QueueCancelRequest {
+    pub id: i64,
+}
+
+async fn cancel_queue(
+    cmd: &IncomingCommand,
+    actor: &str,
+    db: &crate::db::Db,
+    mailstore: &Arc<SqliteMailStore>,
+) -> (u8, String) {
+    let result = async {
+        anyhow::ensure!(
+            cmd.from.is_empty(),
+            "registered service peers cannot cancel queued mail; run maild queue cancel ID on the mail node"
+        );
+        let args = try_resolve_args(cmd).map_err(anyhow::Error::msg)?;
+        // The `id` header is the broker's request number, never the queue row.
+        let request: QueueCancelRequest = serde_json::from_value(args)?;
+        crate::smtp::queue::cancel(db, mailstore, request.id, actor).await
+    }
+    .await;
+    match result {
+        Ok(cancelled) => (0, serde_json::json!({"cancelled":cancelled}).to_string()),
+        Err(error) => (
+            10,
+            serde_json::json!({"error":error.to_string()}).to_string(),
+        ),
+    }
+}
+
 /// Bridge an [`IncomingCommand`] into the [`PropsRouter`]'s
 /// [`BusMessage`] + [`PeerIdentity`] dispatch surface and project the
 /// returned [`::props::bus::PropsResponse`] to the `(rc, body)`
 /// tuple `NodedClient::respond` expects.
 ///
-/// PeerIdentity carries the registered sender as `service_name` so the
-/// substrate's auth policy and the broker-side reservation gate
-/// (the props contract, landed in) see the same identity. Unix peer
-/// credentials and WireGuard fields stay `None` here — those land
-/// when noded exposes its peer-identity surface to clients.
-async fn dispatch_props(router: &PropsRouter, suffix: &str, cmd: &IncomingCommand) -> (u8, String) {
+async fn dispatch_props(
+    router: &PropsRouter,
+    suffix: &str,
+    cmd: &IncomingCommand,
+    caller: Caller<'_>,
+) -> (u8, String) {
     let mut msg = ::bus::bus::BusMessage::new();
     for (k, v) in &cmd.headers {
         msg.set(k, v);
     }
     msg.body = cmd.body.clone();
-    let peer = PeerIdentity {
-        service_name: if cmd.from.is_empty() {
-            None
-        } else {
-            Some(cmd.from.clone())
+    let peer = match caller {
+        Caller::Local(_) => PeerIdentity {
+            service_name: (!cmd.from.is_empty()).then(|| cmd.from.clone()),
+            ..Default::default()
         },
-        ..Default::default()
+        // A remote service name cannot address a subscription on this broker.
+        Caller::Remote(peer) => PeerIdentity {
+            signed_ident: Some(remote_actor(peer)),
+            ..Default::default()
+        },
+        // Property commands require a caller even if admission changes.
+        Caller::Anonymous => return caller_required(),
     };
     let resp = router.dispatch(suffix, &msg, &peer).await;
     // PropsResponse.rc is the §9 numeric rc (0 / 10 / 20). NodedClient
@@ -909,6 +1055,250 @@ fn unknown_action_body(command: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn verified_registration_and_caller_admission() {
+        use ::bus::native_client::BrokerAccount;
+        use ::bus::native_session::INVALID_ACCOUNT;
+        use ::bus::wire::BusMessage;
+        use axum::extract::ws::{Message, WebSocketUpgrade};
+        use serde_json::json;
+
+        const CONNECTION_ID: &str = "01010101010101010101010101010101-2";
+        let dir = tempfile::Builder::new()
+            .prefix("maild-bus-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let endpoint = dir.path().join("broker.sock");
+        let listener = tokio::net::UnixListener::bind(&endpoint).unwrap();
+        let app = axum::Router::new().route(
+            "/ws",
+            axum::routing::get(|ws: WebSocketUpgrade| async {
+                ws.on_upgrade(|mut socket| async move {
+                    for expected in ["noded.ping", "noded.register", "noded.commands.set"] {
+                        let Message::Text(wire) = socket.recv().await.unwrap().unwrap() else {
+                            panic!("expected a Bus frame");
+                        };
+                        let request = ::bus::parse(&wire).unwrap();
+                        assert_eq!(request.command_name(), Some(expected));
+                        let body = if expected == "noded.ping" {
+                            json!({"extensions":{"native-session":"1","delivery-identity":2}})
+                        } else if expected == "noded.register" {
+                            assert_eq!(request.get("from"), Some(BUS_SERVICE));
+                            assert_eq!(request.get("principal_versions"), Some("[1,2]"));
+                            json!({"registered":BUS_SERVICE})
+                        } else {
+                            assert_eq!(request.get("from"), Some(BUS_SERVICE));
+                            let entries: Vec<serde_json::Value> =
+                                serde_json::from_str(&request.body).unwrap();
+                            assert_eq!(entries.len(), command_manifest().len());
+                            for (entry, command) in entries.iter().zip(command_manifest()) {
+                                let kind = match command.name.as_str() {
+                                    "HELP" | "maild.stats.server" => "query",
+                                    "maild.rules.stats" => "private",
+                                    _ => "intent",
+                                };
+                                assert_eq!(entry, &json!({"name":command.name, "kind":kind}));
+                            }
+                            json!({})
+                        };
+                        let response = BusMessage::new()
+                            .with_header("type", "response")
+                            .with_header("id", request.get("id").unwrap())
+                            .with_header("rc", "0")
+                            .with_body(&body.to_string());
+                        socket
+                            .send(Message::Text(response.to_wire().into()))
+                            .await
+                            .unwrap();
+                    }
+                    let request = BusMessage::new()
+                        .with_header("type", "request")
+                        .with_header("command", "maild.submit")
+                        .with_header("from", "example-service")
+                        .with_header("to", BUS_SERVICE);
+                    let local = request.clone().with_header(
+                        "broker_principal",
+                        &json!({
+                            "version":1, "assurance":"local-unix", "owner_node":"beta",
+                            "unix_uid":1000, "unix_gid":1000, "peer_pid":123,
+                            "broker_epoch":"01".repeat(16), "connection_id":"02".repeat(16),
+                            "session":null,
+                        })
+                        .to_string(),
+                    );
+                    let mut remote_identity = json!({
+                        "version":2, "assurance":"peer-admitted", "node":"alpha",
+                        "link":{"transport":"ws-d2","epoch":1,"key_fp":"ab".repeat(32)},
+                        "account":{"name":"operator","uid":1000,"name_resolved":true},
+                        "service":"example-service", "session":null, "agent":"unclassified",
+                        "kind":"intent", "allow":"example-allow",
+                        "connection_id":"03".repeat(16), "broker_epoch":"01".repeat(16),
+                    });
+                    let mesh = request
+                        .clone()
+                        .with_header("broker_origin", "mesh")
+                        .with_header("broker_peer", "alpha");
+                    let resolved = mesh
+                        .clone()
+                        .with_header("broker_principal", &remote_identity.to_string());
+                    remote_identity["account"] =
+                        json!({"name":INVALID_ACCOUNT,"uid":1000,"name_resolved":false});
+                    let unresolved =
+                        mesh.with_header("broker_principal", &remote_identity.to_string());
+                    let rules = request
+                        .clone()
+                        .with_header("command", "maild.rules.stats")
+                        .with_header("id", "rules");
+                    let server = request.clone().with_header("command", "maild.stats.server");
+                    let mut unregistered = local
+                        .clone()
+                        .with_header("broker_connection", CONNECTION_ID);
+                    unregistered.headers.remove("from");
+                    for frame in [local, request, resolved, unresolved, rules] {
+                        socket
+                            .send(Message::Text(frame.to_wire().into()))
+                            .await
+                            .unwrap();
+                    }
+                    // Release the remaining requests only after checking the refusal.
+                    let Message::Text(wire) = socket.recv().await.unwrap().unwrap() else {
+                        panic!("expected a refusal");
+                    };
+                    let reply = ::bus::parse(&wire).unwrap();
+                    assert_eq!(reply.message_type(), Some("response"));
+                    assert_eq!(reply.get("id"), Some("rules"));
+                    assert_eq!(reply.get("rc"), Some("10"));
+                    let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+                    assert_eq!(body["error"], "caller identity required");
+                    let hint = body["hint"].as_str().unwrap();
+                    assert!(hint.contains("local Unix Bus socket"));
+                    assert!(hint.contains("remote_policy=enforce"));
+                    assert!(hint.contains("allow"));
+                    for frame in [server, unregistered] {
+                        socket
+                            .send(Message::Text(frame.to_wire().into()))
+                            .await
+                            .unwrap();
+                    }
+                })
+            }),
+        );
+        let broker = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut options = UnixConnectOptions::new(BrokerAccount {
+            uid: unsafe { libc::geteuid() },
+            gid: unsafe { libc::getegid() },
+        });
+        options.endpoint = Some(endpoint);
+        options.require_native_session = true;
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let connection = connect("ws://127.0.0.1:1/ws", &options, None)
+                .await
+                .unwrap();
+            for (index, expected) in [true, false, true, false].into_iter().enumerate() {
+                let delivery = connection.recv_shared().await.unwrap();
+                let caller = delivery.caller();
+                let admitted = admit_for_dispatch(connection.client(), &delivery).await;
+                assert_eq!(admitted.is_some(), expected, "submit frame {index}");
+                if index == 2 {
+                    let Caller::Remote(peer) = caller else {
+                        panic!("expected a remote caller");
+                    };
+                    assert_eq!(peer.node, "alpha");
+                    assert_eq!(peer.account.name, "operator");
+                    assert_eq!(remote_actor(peer), "operator@alpha");
+                }
+            }
+
+            let rules = connection.recv_shared().await.unwrap();
+            assert_eq!(rules.command().command, "maild.rules.stats");
+            assert_eq!(rules.caller(), Caller::Anonymous);
+            let admitted = admit_for_dispatch(connection.client(), &rules).await;
+            assert!(admitted.is_none(), "anonymous rule stats must be refused");
+
+            let server = connection.recv_shared().await.unwrap();
+            assert_eq!(server.command().command, "maild.stats.server");
+            assert_eq!(server.caller(), Caller::Anonymous);
+            let admitted = admit_for_dispatch(connection.client(), &server).await;
+            assert!(admitted.is_some());
+
+            let submit = connection.recv_shared().await.unwrap();
+            assert_eq!(submit.command().command, "maild.submit");
+            assert!(submit.command().from.is_empty());
+            assert!(matches!(submit.caller(), Caller::Local(_)));
+            assert!(admits(submit.command(), submit.caller()));
+            assert_eq!(
+                submission_actor(submit.command(), submit.caller()),
+                Some(format!("connection:{CONNECTION_ID}"))
+            );
+
+            connection.client().close().await;
+        })
+        .await
+        .unwrap();
+        broker.abort();
+    }
+
+    #[test]
+    fn help_is_declared_as_a_query() {
+        assert!(command_permissions().iter().any(|entry| matches!(
+            entry,
+            ::bus::CommandManifestEntry::Kind { name, kind: RemoteKind::Query } if name == "HELP"
+        )));
+    }
+
+    #[tokio::test]
+    async fn queue_cancel_uses_broker_actor_and_validates_id() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = crate::db::Db::connect(
+            tmp.path().join("mail.db").to_str().unwrap(),
+            tmp.path().to_str().unwrap(),
+        )
+        .await?;
+        db.migrate().await?;
+        let mailstore = Arc::new(SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(
+            tmp.path().join("mds"),
+        )?)));
+        let id = crate::smtp::queue::enqueue(
+            &db.conn,
+            "sender@example.org",
+            &["remote@example.net".into()],
+            mds::BlobHash([1; 32]),
+        )
+        .await?;
+        let mut cmd = IncomingCommand {
+            generation: 0,
+            command: "maild.queue.cancel".into(),
+            from: "operator".into(),
+            id: None,
+            args: serde_json::json!({"id":id,"actor":"forged"}),
+            body: String::new(),
+            headers: Default::default(),
+        };
+        // The broker numbers every request it routes.
+        cmd.headers.insert("id".into(), "noded-7".into());
+        let caller = "connection:cli";
+        assert!(!admits(&cmd, Caller::Anonymous));
+        assert_eq!(
+            cancel_queue(&cmd, caller, &db, &mailstore).await.0,
+            10,
+            "registered non-admin peer must not cancel"
+        );
+        cmd.from.clear();
+        let args = std::mem::replace(&mut cmd.args, serde_json::json!({"id":"invalid"}));
+        assert_eq!(cancel_queue(&cmd, caller, &db, &mailstore).await.0, 10);
+        assert_eq!(crate::smtp::queue::pending(&db.conn, id).await?.len(), 1);
+        cmd.args = args;
+        assert_eq!(cancel_queue(&cmd, caller, &db, &mailstore).await.0, 0);
+        let actor: String = db.conn.lock().unwrap().query_row(
+            "SELECT actor FROM smtp_queue_audit WHERE queue_id=?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        assert_eq!(actor, caller);
+        Ok(())
+    }
 
     #[test]
     fn attachment_manifest_and_transfer_admission_match_the_wire_contract() {

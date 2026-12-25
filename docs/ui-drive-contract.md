@@ -135,6 +135,10 @@ host supports the root viewport and returns `{available, surfaces}`, with
 one `{output, surface, stats}` entry per layer surface; `output` filters
 that list. Native single-surface replies retain their existing shape.
 
+A generic `viu run` root reply also includes the
+[`launch` map](viu-baseline.md#uistats) with monotonic launch milestones and
+the first three recorded frame timings.
+
 Each available statistics record retains `frames_drawn`, the last 256
 frames in `cpu_frame_ms`, and the existing adapter and surface fields.
 `cpu_frame_total_ms` sums CPU frame time since the surface started;

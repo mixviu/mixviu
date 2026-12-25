@@ -792,6 +792,7 @@
         runtime().block_on(async {
             let mut actor = Actor {
                 grant_creates: 0,
+                renews: 0,
                 faults: TestFaults::default(),
                 options: broker.options(),
                 url: broker.url.clone(),
@@ -800,6 +801,7 @@
                 lost: LostRequestLog::default(),
                 parent: None,
                 own_lease: None,
+                renew_due: tokio::time::Instant::now(),
                 children: HashMap::new(),
                 shared: Arc::new(std::sync::Mutex::new(Shared::default())),
                 provisioned: None,
@@ -845,6 +847,174 @@
             assert_eq!(reconciled.record.record_id, grant.record.record_id);
             actor.close_child(1).await;
             actor.connection.as_ref().unwrap().client().close().await;
+        });
+    }
+
+    #[test]
+    fn renew_interval_keeps_a_third_and_the_margin_in_hand() {
+        for (lease, seconds) in [
+            (Some(15_000), 8),
+            (Some(21_000), 14),
+            (Some(30_000), 20),
+            (Some(90_000), 60),
+            (Some(120_000), 60),
+            (Some(1_000), 2),
+            (None, 10),
+        ] {
+            assert_eq!(
+                renew_interval(lease),
+                Duration::from_secs(seconds),
+                "{lease:?}"
+            );
+        }
+    }
+
+    /// Counts the housekeeping ticks that flush aged input permits.
+    #[derive(Default)]
+    struct FlushCounter {
+        wake: Arc<tokio::sync::Notify>,
+        flushes: AtomicU64,
+    }
+    impl ControlLane for FlushCounter {
+        fn wake(&self) -> Arc<tokio::sync::Notify> {
+            self.wake.clone()
+        }
+        fn invalidate(&self, _: Option<&RecordRef>) {}
+        fn flush_notices<'a>(&'a self, _: &'a VerifiedConnection) -> LaneFuture<'a, ()> {
+            self.flushes.fetch_add(1, Ordering::AcqRel);
+            Box::pin(async {})
+        }
+        fn dispatch<'a>(
+            &'a self,
+            _: &'a VerifiedConnection,
+            _: &'a SessionRecord,
+            _: &'a (Hello, Deadline),
+            _: &'a ::bus::native_client::VerifiedCommand,
+        ) -> LaneFuture<'a, ControlReply> {
+            unreachable!("no request is sent to this lane")
+        }
+    }
+
+    /// The real run loop against the real broker's 15 s lease. A window of 62 s
+    /// (`TERM_RENEW_WINDOW_S=62`) makes the printed count the rate per minute.
+    #[test]
+    fn run_loop_renews_every_eight_seconds_of_the_brokers_lease() {
+        let window: u64 = std::env::var("TERM_RENEW_WINDOW_S")
+            .ok()
+            .and_then(|seconds| seconds.parse().ok())
+            .unwrap_or(12);
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            // No user presence: an idle attachment with no pool mints.
+            actor.activity.store(0, Ordering::Release);
+            actor.renews = 0;
+            let lane = Arc::new(FlushCounter::default());
+            let control: Arc<dyn ControlLane> = lane.clone();
+            actor.shared.lock().unwrap().control = Some(Arc::downgrade(&control));
+            let (_requests, receiver) = tokio::sync::mpsc::unbounded_channel();
+            let _ = tokio::time::timeout(Duration::from_secs(window), actor.run(receiver)).await;
+            println!("renews={} in {window}s", actor.renews);
+            // Connecting renewed, so then one every 8 s.
+            assert_eq!(actor.renews as u64, window / 8);
+            // Housekeeping is still every 5 s.
+            assert!(lane.flushes.load(Ordering::Acquire) >= window.div_ceil(5));
+            assert!(actor.own_lease.is_some());
+            actor.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn one_failed_renewal_is_retried_on_the_same_attachment() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            actor.renews = 0;
+            actor.faults.renew = 1;
+            assert!(actor.renew_parent().await);
+            assert_eq!(actor.renews, 2);
+            assert!(actor.own_lease.is_some());
+            let next = actor.renew_due - tokio::time::Instant::now();
+            assert!(next > Duration::from_secs(4) && next <= Duration::from_secs(8));
+            actor.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn two_failed_renewals_reconnect_from_the_run_loop() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            actor.activity.store(0, Ordering::Release);
+            actor.faults.renew = 2;
+            assert!(!actor.renew_parent().await);
+            assert!(actor.own_lease.is_none());
+            let before = actor.connection.clone().unwrap();
+            actor.faults.renew = 2;
+            let (_requests, receiver) = tokio::sync::mpsc::unbounded_channel();
+            let _ = tokio::time::timeout(Duration::from_secs(4), actor.run(receiver)).await;
+            assert!(!Arc::ptr_eq(&before, actor.connection.as_ref().unwrap()));
+            assert!(actor.own_lease.is_some());
+            actor.shutdown().await;
+        });
+    }
+
+    /// A grant can hold the task for two RPC budgets, so a renewal due within
+    /// them goes first; one that is not due soon costs nothing.
+    #[test]
+    fn a_grant_renews_first_only_when_the_renewal_is_due_soon() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            actor.renews = 0;
+            // No such child: the grant itself ends at once.
+            assert!(actor.grant_at(u64::MAX, Instant::now(), false).await.is_err());
+            assert_eq!(actor.renews, 0);
+            actor.renew_due = tokio::time::Instant::now() + Duration::from_secs(3);
+            assert!(actor.grant_at(u64::MAX, Instant::now(), false).await.is_err());
+            assert_eq!(actor.renews, 1);
+            assert!(actor.renew_due > tokio::time::Instant::now() + 2 * RPC_BUDGET);
+            // A renewal that fails ends the grant before its own requests.
+            actor.renew_due = tokio::time::Instant::now();
+            actor.faults.renew = 2;
+            actor.faults.fetch = true;
+            assert!(actor.grant_at(u64::MAX, Instant::now(), false).await.is_err());
+            assert!(actor.own_lease.is_none());
+            assert!(actor.faults.fetch, "the grant itself did not start");
+            actor.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn an_expired_lease_is_not_retried() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            actor.renews = 0;
+            actor.faults.renew_expired = true;
+            assert!(!actor.renew_parent().await);
+            assert_eq!(actor.renews, 1);
+            actor.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn a_refused_renewal_is_not_retried() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            // A stale reference: the broker answers, and the answer is no.
+            actor.parent.as_mut().unwrap().binding_generation.0 += 1;
+            actor.renews = 0;
+            assert!(!actor.renew_parent().await);
+            assert_eq!(actor.renews, 1);
+            actor.shutdown().await;
         });
     }
 

@@ -24,7 +24,7 @@ fn set_refusal($s,$key,$value)
   try $sound.check_set($s,$key,$value) catch $m return $m end
   return ""
 end
-$plain=$s;$plain.queue_changes={};$plain.values["sound.preferred_output"]=nil
+$plain=merge($s,{incarnation:"a",role:"authority",stale:false});$plain.queue_changes={};$plain.sound_seen=1;$plain.values["sound.preferred_output"]=nil
 for each $ok in ["headphones",nil]
   check(set_refusal($plain,"sound.preferred_output",$ok)=="","an output that is there, or none, can be set")
 end
@@ -32,7 +32,72 @@ $why=set_refusal($plain,"sound.preferred_output","Headphones (unavailable)")
 check(contains($why,"There is no output named Headphones (unavailable); use speakers or headphones or nil"),"a label is refused with the names: "..$why)
 check(set_refusal($plain,"sound.test_enabled",false)=="","a switch can be set")
 $plain.uncertain=true;check(set_refusal($plain,"sound.test_enabled",false)=="Settings unavailable","blocked like the row")
-$plain.uncertain=false;$plain.sound=nil;check(set_refusal($plain,"sound.preferred_output","dock")=="","outputs not read yet: not judged")
+$plain.uncertain=false
+fn set_hint($s,$value)
+  try $sound.check_set($s,"sound.preferred_output",$value) catch $m,$e return $e.details.hint end
+  return nil
+end
+check(set_hint($plain,"dock").body.value==$snap.sinks[0].name,"the hint names an output that is there: "..json_encode(set_hint($plain,"dock")))
+check(not $sound.wants_outputs($plain,"sound.preferred_output","dock"),"outputs already read: no second read")
+-- The page was never opened, so nothing has read the outputs.
+$plain.sound=nil;$plain.values["sound.preferred_output"]="headphones"
+check($sound.wants_outputs($plain,"sound.preferred_output","dock"),"an output to check: read them")
+check(not $sound.wants_outputs($plain,"sound.preferred_output",nil) and not $sound.wants_outputs($plain,"sound.test_enabled",true),"nothing to check: no read")
+for each $ok in ["headphones",nil]
+  check(set_refusal($plain,"sound.preferred_output",$ok)=="","not read: the stored output, or none, can be set")
+end
+$plain.sound_read_task=4
+check(contains(set_refusal($plain,"sound.preferred_output","dock"),"being read; try again"),"not read: a name is refused, not stored")
+check(set_hint($plain,"dock").body.value=="dock","being read: the hint is to send it again")
+check(not $sound.wants_outputs($plain,"sound.preferred_output","dock"),"one read at a time")
+$plain.sound_read_task=nil;$plain.sound_task=5
+check(not $sound.wants_outputs($plain,"sound.preferred_output","dock") and contains(set_refusal($plain,"sound.preferred_output","dock"),"being read; try again"),"a sound request is already fetching the outputs")
+$plain.sound_task=nil;$plain.sound_message="No such service"
+check(contains(set_refusal($plain,"sound.preferred_output","dock"),"cannot be read: No such service"),"a read that cannot start says why")
+-- The read fails, and the next try starts another: the reason still shows.
+$plain.sound_message="";$plain.sound={ok:false,reason:"PipeWire is not running"}
+check($sound.wants_outputs($plain,"sound.preferred_output","dock"),"after a failure, each try reads again")
+$plain.sound_read_task=6
+check(contains(set_refusal($plain,"sound.preferred_output","dock"),"cannot be read: PipeWire is not running"),"a failed read says why, with the next one under way")
+$hint=set_hint($plain,"dock")
+check($hint.command=="prefs.set" and $hint.body.key=="sound.preferred_output" and has_key($hint.body,"value") and $hint.body.value==nil,"a failed read: the hint sets none, "..json_encode($hint))
+-- A reset waiting to be written does not hide the stored output.
+$plain.queue_changes["sound.preferred_output"]=nil
+check(contains(keys($plain.queue_changes),"sound.preferred_output") and set_refusal($plain,"sound.preferred_output","headphones")=="","the stored output can be set back over a queued reset")
+$plain.queue_changes={};$plain.sound_read_task=nil
+$plain.sound_shown=true
+check(not $sound.wants_outputs($plain,"sound.preferred_output","dock"),"the open page retries at its own pace")
+$plain.sound_shown=false
+-- Read once with the page closed, then another output is plugged in: read again.
+fn plugged($s,$owner,$name)
+  $s.sound_read_task=$owner;$s.sound_serial=$owner
+  return $sound.completed($s,{tag:{id:"prefs-sound-read",owner:$owner},body:{message:"",state:{ok:true,sinks:[{name:$name,description:$name}],sources:[],streams:[]}}})
+end
+$plain=plugged($plain,7,"speakers")
+check(contains(set_refusal($plain,"sound.preferred_output","dock"),"no output named dock; use speakers") and not $sound.wants_outputs($plain,"sound.preferred_output","dock"),"read: judged, and not read again")
+$plain=$sound.changed($plain,400)
+check($sound.wants_outputs($plain,"sound.preferred_output","dock") and $sound.wants_outputs($plain,"sound.preferred_output","speakers"),"a change with the page closed: read again")
+$plain.sound_read_task=8;$plain.sound_serial=8
+check(contains(set_refusal($plain,"sound.preferred_output","speakers"),"being read; try again"),"an output from before the change is not taken on trust")
+-- Another change while that read runs: its answer may be too old.
+$late=plugged($sound.changed($plain,401),8,"speakers")
+check($sound.wants_outputs($late,"sound.preferred_output","dock"),"a change during a read: read again")
+$plain=plugged($plain,8,"dock")
+check(set_refusal($plain,"sound.preferred_output","dock")=="" and contains(set_refusal($plain,"sound.preferred_output","speakers"),"use dock"),"the new output can be set, the old one not")
+-- An output waiting to be written goes: asking again reads, then refuses.
+$waiting=$sound.changed(merge($plain,{busy:true,queue_changes:{"sound.preferred_output":"dock"}}),402)
+check($sound.wants_outputs($waiting,"sound.preferred_output","dock") and set_refusal($waiting,"sound.preferred_output","dock")!="","a queued output is not taken on trust")
+$waiting=plugged($waiting,9,"speakers")
+check(contains(set_refusal($waiting,"sound.preferred_output","dock"),"use speakers"),"a queued output that has gone is refused")
+-- Either alone refuses: a refresh that ends after the Bus went clears stale.
+for each $gone in [{connected:false,stale:false},{connected:true,stale:true},{connected:true,stale:true,revision:nil},{uncertain:true},{revision:nil},{incarnation:nil},{role:"unknown"}]
+  $off=merge($plain,$gone)
+  for each $v in ["dock","nowhere",nil]
+    check(contains(set_refusal($off,"sound.preferred_output",$v),"nothing was changed") and set_hint($off,$v).command=="prefs.refresh","out of reach: refused, and the hint is to refresh")
+    check(set_hint(merge($off,{busy:true}),$v).command=="prefs.actions","a refresh is running: the hint is not another one")
+  end
+end
+check(not $sound.wants_outputs(merge($plain,{connected:false}),"sound.preferred_output","nowhere"),"off the Bus: no read")
 check($sound.fragment_request($s,"vol_out_up",{}).params.delta==5,"output step")
 check($sound.fragment_request($s,"vol_in_mute",{}).params.mute==false,"input mute")
 check($sound.fragment_request($s,"vol_output_pick",{item:{id:"sink_2"}}).params.output=="headphones","output pick is live only")

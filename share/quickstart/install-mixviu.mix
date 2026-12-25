@@ -16,7 +16,7 @@ if $guest_source == nil then
 end
 
 $install_command = if $guest_source != nil then "sudo ./mixit install" else "sudo mix " .. shell_quote(script_path()) end
-$install_version = "1.0.0-preview.1"
+$install_version = default_release()
 $install_values = ["version","release-dir","trust-file","revoked-file","node","id","vt","scale","bridge","storage","cores","memory","disk"]
 $install_usage = $install_command .. " [--yes] [--dry-run] [--version V] [--release-dir DIR --trust-file FILE [--revoked-file FILE]] [--node N] [--id ID] [--vt N] [--scale N] [--bridge B] [--storage S] [--cores N] [--memory MB] [--disk GB] [plan|create|status|remove]\n" ..
   $install_command .. " --id ID [--yes] [--dry-run] [--force] [--version V | --release-dir DIR --trust-file FILE [--revoked-file FILE]] upgrade"
@@ -446,6 +446,9 @@ fn install_compare_version($a,$b)
     $x = $a.pre[$i]
     $y = $b.pre[$i]
     if $x == $y then continue end
+    -- The first Alpha shipped as 1.0.0-preview.1. Semver ranks "preview" above
+    -- "alpha" and "beta", which would refuse every upgrade from it.
+    if $i == 0 and ($x == "preview" or $y == "preview") then return if $x == "preview" then -1 else 1 end end
     $numeric_x = re_match($x,'^[0-9]+$')
     $numeric_y = re_match($y,'^[0-9]+$')
     if $numeric_x and $numeric_y then
