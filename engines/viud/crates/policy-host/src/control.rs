@@ -179,8 +179,7 @@ pub fn window(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
     if !matches!(
         op,
         WindowOp::PlacementMenu { .. } | WindowOp::Menu { .. } | WindowOp::Decorations { .. }
-    )
-        && let Some(id) = named_window(op)
+    ) && let Some(id) = named_window(op)
     {
         world::comp::placement_menu::dismiss_target(&mut lp.inner.comp, SurfaceId(id));
     }
