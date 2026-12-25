@@ -319,6 +319,7 @@ struct App {
     calls: viu::calls::Calls,
     timers: viu::timers::Timers,
     docs: viu::documents::Documents,
+    model: Value,
 }
 impl App {
     fn new() -> Self {
@@ -377,6 +378,7 @@ end
             calls,
             timers,
             docs,
+            model: first.model.unwrap(),
         }
     }
     fn command(&mut self, name: &str, body: Value) -> tokio::sync::oneshot::Receiver<(u8, Value)> {
@@ -413,6 +415,9 @@ end
         self.ready.recv_timeout(Duration::from_secs(5)).unwrap();
         let done = self.runtime.try_completion().unwrap();
         assert!(done.error.is_none(), "{name}: {:?}", done.error);
+        if let Some(model) = done.model {
+            self.model = model;
+        }
     }
     fn jobs(&mut self, kind: &str) -> Vec<Value> {
         let (_, state) = self.answered("ced.specimen", json!({}));
@@ -457,6 +462,10 @@ end
             self.complete_job(&classify, 0, json!({"kind":"text"}));
         }
         server
+    }
+
+    fn status_line(&self) -> &str {
+        self.model["status_detail"].as_str().unwrap()
     }
 }
 
@@ -915,6 +924,21 @@ fn closing_the_only_unused_tab_is_disabled_and_refused_on_the_bus() {
     assert_eq!(tabs["tabs"][0]["placeholder"], true);
 }
 
+#[test]
+fn editing_the_only_unused_tab_brings_back_its_cross() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = load_session(&[], &root.path().join("session.json"), None);
+    attach_placeholder(&mut app);
+    assert_eq!(app.model["tabs"]["initial"]["items"][0]["closable"], false);
+    app.event("ced.draft", json!({"text":"draft"}));
+    assert_eq!(app.model["tabs"]["initial"]["items"][0]["dirty"], true);
+    assert!(
+        app.model["tabs"]["initial"]["items"][0]
+            .get("closable")
+            .is_none()
+    );
+}
+
 /// A file opened and closed while the session is still being read leaves an
 /// unused document for a moment. The restored file then takes its place.
 #[test]
@@ -1043,6 +1067,18 @@ fn a_file_that_stays_gone_is_reported_once_while_ced_keeps_trying() {
         assert_eq!(status(&mut app), "Failed: Something newer");
     }
 
+    app.event(
+        "noded.props.changed",
+        json!({"path":"services.registered","new":["edit","another-service"]}),
+    );
+    let probe = app.job("probe");
+    app.complete_job(&probe, 0, json!({"epoch":"87654321"}));
+    assert!(app.jobs("reattach").is_empty(), "keep the pending retry");
+    app.event("viu.timer", retry.clone());
+    let job = app.job("reattach");
+    app.complete_job(&job, 10, gone);
+    assert_eq!(status(&mut app), "Failed: Something newer");
+
     app.event("viu.timer", retry);
     let job = app.job("reattach");
     app.complete_job(&job, 10, json!({"message":"Permission denied"}));
@@ -1057,6 +1093,54 @@ fn a_file_that_stays_gone_is_reported_once_while_ced_keeps_trying() {
     let job = app.job("reattach");
     app.complete_job(&job, 10, json!({"message":"Permission denied"}));
     assert_eq!(status(&mut app), "Failed: Permission denied");
+}
+
+#[test]
+fn two_missing_files_stay_in_the_status_until_each_recovers() {
+    let mut app = App::new();
+    let _opened = app.command("ced.open", json!({"paths":["/tmp/other.txt"]}));
+    let open = app.job("open");
+    app.attach(&open);
+    app.event(
+        "noded.props.changed",
+        json!({"path":"services.registered","new":["edit"]}),
+    );
+    let probe = app.job("probe");
+    let epoch = "87654321";
+    app.complete_job(&probe, 0, json!({"epoch":epoch}));
+    let jobs = app.jobs("reattach");
+    assert_eq!(jobs.len(), 2);
+    let contract = "Failed: /tmp/contract.rs does not exist";
+    let other = "Failed: /tmp/other.txt does not exist";
+    for job in &jobs {
+        let path = job["payload"]["args"]["path"].as_str().unwrap();
+        app.complete_job(job, 10, json!({"message":format!("{path} does not exist")}));
+    }
+    assert!(app.status_line().contains(contract), "{}", app.status_line());
+    assert!(app.status_line().contains(other), "{}", app.status_line());
+
+    let retry = json!({"value":{"kind":"reattach","document":"1"}});
+    app.event("viu.timer", retry.clone());
+    let reattach = app.job("reattach");
+    let mut server = editor_model::fake::FakeEditd::new(epoch);
+    server.create(Some("/tmp/contract.rs"), "λ one\ntwo\n");
+    let open = server.handle("ced", "edit.open", &json!({"path":"/tmp/contract.rs"}));
+    assert_eq!(open.rc, 0);
+    app.docs.call("reattach", "1", open.body).unwrap();
+    fixture::settle(&app.docs, "1", &mut server);
+    app.complete_job(&reattach, 0, json!({}));
+    assert_eq!(app.status_line(), other);
+
+    app.docs.call("epoch", "1", json!({})).unwrap();
+    app.event("viu.timer", retry);
+    let reattach = app.job("reattach");
+    app.complete_job(
+        &reattach,
+        10,
+        json!({"message":"/tmp/contract.rs does not exist"}),
+    );
+    assert!(app.status_line().contains(contract), "{}", app.status_line());
+    assert!(app.status_line().contains(other), "{}", app.status_line());
 }
 
 fn close_last_restored_file(app: &mut App) {

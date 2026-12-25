@@ -750,28 +750,42 @@ fn document_tabs_select_and_close() {
 #[test]
 fn a_fixed_document_tab_has_no_close_box() {
     for scheme in [Scheme::Ocean, Scheme::Forest] {
-        let docs = [true, false].map(|fixed| DocTab {
-            title: if fixed { "Unused" } else { "Photo" }.into(),
-            name: if fixed { "Unused" } else { "Photo" }.into(),
-            fixed,
+        let docs = ["Unused", "Photo"].map(|name| DocTab {
+            title: name.into(),
+            name: name.into(),
             ..DocTab::default()
         });
         let mut h = harness(scheme, Mode::Dark, Docs::default(), move |ui, s| {
+            let mut docs = docs.clone();
+            docs[0].fixed = !s.closed.is_empty();
             let events = tabs::documents(ui, egui::Id::unique("docs"), &docs, s.selected, None);
             if let Some(index) = events.selected {
                 s.selected = index;
             }
             s.closed.extend(events.closed);
         });
-        assert!(h.query_by_label("Close Unused").is_none(), "{scheme:?}");
+        let reserved = h.get_by_label("Close Unused").rect().center();
         h.get_by_label("Close Photo").click();
         h.run();
         assert_eq!(h.state().closed, [1], "{scheme:?}");
-        h.get_by_label("Photo").click();
-        h.run();
-        h.get_by_label("Unused").click();
-        h.run();
+        assert!(h.query_by_label("Close Unused").is_none(), "{scheme:?}");
+        let photo = h.get_by_label("Photo").rect().center();
+        click_at(&mut h, photo);
+        assert_eq!(h.state().selected, 1, "{scheme:?}");
+        click_at(&mut h, reserved);
+        assert_eq!(h.state().selected, 1, "the old close area is inert");
+        let unused = h.get_by_label("Unused").rect().center();
+        click_at(&mut h, unused);
         assert_eq!(h.state().selected, 0, "a fixed tab still selects");
+        assert_eq!(h.state().closed, [1], "{scheme:?}");
+
+        click_at(&mut h, photo);
+        h.get_by_label("Unused").focus();
+        h.run();
+        h.key_press(Key::Enter);
+        h.run();
+        assert_eq!(h.state().selected, 0, "the label is keyboard-selectable");
+        assert_eq!(h.state().closed, [1], "{scheme:?}");
     }
 }
 
