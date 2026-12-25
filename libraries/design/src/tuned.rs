@@ -9,7 +9,9 @@
 //! that meets its floors comes back byte for byte.
 //!
 //! One untuned token moves: the weak fade, upward only and only while
-//! `chrome.text` is a live tune, because weak text is that tune faded.
+//! `chrome.text` is a live tune, because weak text is that tune faded. A
+//! tuned fill beside it is then kept too. Every ink floor is at least the weak
+//! floor, so a fade that passes always exists for an ink that passes.
 //!
 //! Two things are drawn that the role table does not name, and both are held
 //! to a floor only as far as the untuned design meets it, so neither asks
