@@ -453,6 +453,54 @@ fn independent_role_tunes_are_held_only_where_they_break_a_floor() {
     }
 }
 
+/// A text colour that is readable everywhere at full strength is the one the
+/// user sees, in every shipped scheme and mode.
+#[test]
+fn a_readable_text_tune_is_kept() {
+    let mut lost = Vec::new();
+    for context in contexts() {
+        let (roles, context, alphas) = follower(context);
+        let page = Page::new(&roles, &context);
+        let (mut passing, mut kept) = (0, 0);
+        for r in (0..=255u8).step_by(51) {
+            for g in (0..=255u8).step_by(51) {
+                for b in (0..=255u8).step_by(51) {
+                    let ink = StyleColour([r, g, b, 255]);
+                    let tunes = tune(&[("text", ink)]);
+                    let rows = page.colour_rows(&active(&tunes));
+                    if rows.iter().any(|row| row.ratio < row.floor) {
+                        continue;
+                    }
+                    passing += 1;
+                    let served = repair(&roles, &context, &tunes, alphas, alphas);
+                    if served.chrome["text"] == ink {
+                        kept += 1;
+                    }
+                }
+            }
+        }
+        if kept < passing {
+            lost.push(format!(
+                "{:?} {:?} {:?}: {kept} of {passing} kept, weak {}",
+                context.scheme, context.mode, context.contrast, alphas.weak
+            ));
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+#[test]
+fn the_yellow_text_tune_of_26_december() {
+    let (roles, context, alphas) = follower(DesignContext {
+        scheme: Scheme::Mono,
+        mode: Mode::Dark,
+        ..Default::default()
+    });
+    let yellow = StyleColour([0xff, 0xd7, 0x5f, 255]);
+    let served = repair(&roles, &context, &tune(&[("text", yellow)]), alphas, alphas);
+    assert_eq!(served.chrome["text"], yellow, "{:#?}", served.held);
+}
+
 #[test]
 fn nothing_tuned_measures_nothing() {
     let (roles, context, alphas) = follower(DesignContext::default());
