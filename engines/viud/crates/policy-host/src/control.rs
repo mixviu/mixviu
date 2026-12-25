@@ -610,7 +610,7 @@ fn title_bar(lp: &mut Loop, id: u64, generation: u64, show: bool, remember: bool
         Ok(target) => target,
         Err(reply) => return reply,
     };
-    let app = match bar::validate(&window, remember) {
+    let app = match bar::validate(&window, remember, show) {
         Ok(app) => app,
         Err((reason, hint)) => {
             return ControlReply::refused(

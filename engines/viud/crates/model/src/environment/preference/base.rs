@@ -1197,11 +1197,47 @@ pub fn read_field(name: &str) -> Option<serde_json::Value> {
 }
 
 const TITLE_BAR_HIDDEN_APPS: &str = "title_bar_hidden_apps";
+/// The longest app id the per-app title bar memory keeps, in bytes.
+pub const TITLE_BAR_APP_MAX_BYTES: usize = 255;
+/// The most apps the per-app title bar memory keeps.
+pub const TITLE_BAR_HIDDEN_APPS_MAX: usize = 256;
+
+/// The stored list, bounded however the file was written.
+fn bounded_title_bar_apps(value: Option<serde_json::Value>) -> std::collections::BTreeSet<String> {
+    value
+        .and_then(|value| serde_json::from_value::<std::collections::BTreeSet<String>>(value).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|app| app.len() <= TITLE_BAR_APP_MAX_BYTES)
+        .take(TITLE_BAR_HIDDEN_APPS_MAX)
+        .collect()
+}
+
+/// Add or drop `app`, refusing an over-long id or a full list.
+fn remember_in(
+    apps: &mut std::collections::BTreeSet<String>,
+    app: &str,
+    hide: bool,
+) -> Result<(), String> {
+    if !hide {
+        apps.remove(app);
+    } else if app.len() > TITLE_BAR_APP_MAX_BYTES {
+        return Err(format!(
+            "app id is {} bytes; at most {TITLE_BAR_APP_MAX_BYTES} are remembered",
+            app.len()
+        ));
+    } else if !apps.contains(app) && apps.len() >= TITLE_BAR_HIDDEN_APPS_MAX {
+        return Err(format!(
+            "{TITLE_BAR_HIDDEN_APPS_MAX} apps already hide their title bar"
+        ));
+    } else {
+        apps.insert(app.to_owned());
+    }
+    Ok(())
+}
 
 pub fn title_bar_hidden_apps() -> std::collections::BTreeSet<String> {
-    read_field(TITLE_BAR_HIDDEN_APPS)
-        .and_then(|value| serde_json::from_value(value).ok())
-        .unwrap_or_default()
+    bounded_title_bar_apps(read_field(TITLE_BAR_HIDDEN_APPS))
 }
 
 pub fn remember_title_bar(
@@ -1209,17 +1245,47 @@ pub fn remember_title_bar(
     hide: bool,
 ) -> Result<std::collections::BTreeSet<String>, String> {
     let mut apps = std::collections::BTreeSet::<String>::new();
+    let mut result = Ok(());
     update_fields_at(&path(), |document| {
-        apps = document
-            .remove(TITLE_BAR_HIDDEN_APPS)
-            .and_then(|value| serde_json::from_value(value).ok())
-            .unwrap_or_default();
-        if hide {
-            apps.insert(app.to_owned());
-        } else {
-            apps.remove(app);
-        }
+        apps = bounded_title_bar_apps(document.remove(TITLE_BAR_HIDDEN_APPS));
+        result = remember_in(&mut apps, app, hide);
         document.insert(TITLE_BAR_HIDDEN_APPS.into(), serde_json::json!(&apps));
     })?;
-    Ok(apps)
+    result.map(|()| apps)
+}
+
+#[cfg(test)]
+mod title_bar_memory_tests {
+    use super::*;
+
+    #[test]
+    fn the_hidden_app_list_is_bounded_in_length_and_size() {
+        let long = "a".repeat(TITLE_BAR_APP_MAX_BYTES + 1);
+        let edge = "b".repeat(TITLE_BAR_APP_MAX_BYTES);
+        let mut stored: Vec<String> = (0..TITLE_BAR_HIDDEN_APPS_MAX + 10)
+            .map(|n| format!("app.{n:04}"))
+            .collect();
+        stored.push(long.clone());
+        stored.push(edge.clone());
+        let loaded = bounded_title_bar_apps(Some(serde_json::json!(stored)));
+        assert_eq!(loaded.len(), TITLE_BAR_HIDDEN_APPS_MAX);
+        assert!(loaded.iter().all(|app| app.len() <= TITLE_BAR_APP_MAX_BYTES));
+        assert!(bounded_title_bar_apps(Some(serde_json::json!([edge.clone()]))).contains(&edge));
+
+        let mut apps = std::collections::BTreeSet::new();
+        assert!(remember_in(&mut apps, &long, true).is_err());
+        assert!(apps.is_empty());
+        remember_in(&mut apps, &edge, true).unwrap();
+        for n in 1..TITLE_BAR_HIDDEN_APPS_MAX {
+            remember_in(&mut apps, &format!("app.{n}"), true).unwrap();
+        }
+        assert_eq!(apps.len(), TITLE_BAR_HIDDEN_APPS_MAX);
+        let full = remember_in(&mut apps, "one.more", true).unwrap_err();
+        assert_eq!(full, "256 apps already hide their title bar");
+        assert!(!apps.contains("one.more"));
+        remember_in(&mut apps, &edge, true).unwrap();
+        remember_in(&mut apps, &edge, false).unwrap();
+        remember_in(&mut apps, "one.more", true).unwrap();
+        assert_eq!(apps.len(), TITLE_BAR_HIDDEN_APPS_MAX);
+    }
 }

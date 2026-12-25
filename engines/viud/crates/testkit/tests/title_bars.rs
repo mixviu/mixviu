@@ -96,12 +96,12 @@ fn title_bar_eligibility_geometry_and_app_memory() {
     );
     let (surface, xdg, top) = h.mapped_toplevel(300, 200);
     let w = window(&h, &surface);
-    assert_eq!(title_bar::validate(&w, false), Err(client));
+    assert_eq!(title_bar::validate(&w, false, false), Err(client));
     configure(&mut h, &surface, &w, Mode::ClientSide);
-    assert_eq!(title_bar::validate(&w, false), Err(client));
+    assert_eq!(title_bar::validate(&w, false, false), Err(client));
     configure(&mut h, &surface, &w, Mode::ServerSide);
     assert_eq!(
-        title_bar::validate(&w, true),
+        title_bar::validate(&w, true, false),
         Err((
             "This window has no app name",
             "omit remember to change this window only"
@@ -122,7 +122,7 @@ fn title_bar_eligibility_geometry_and_app_memory() {
     };
     base::save(&disabled).unwrap();
     assert_eq!(
-        title_bar::validate(&w, false),
+        title_bar::validate(&w, false, false),
         Err((
             "Title bars are off for all windows",
             "the decorations_ssd preference is off (decoration.enabled in the comp snapshot); turn it on and reopen the window, it applies to windows opened afterwards",
@@ -130,12 +130,12 @@ fn title_bar_eligibility_geometry_and_app_memory() {
     );
     base::save(&original).unwrap();
     mode::destroyed(w.toplevel().unwrap());
-    assert_eq!(title_bar::validate(&w, true), Err(client));
+    assert_eq!(title_bar::validate(&w, true, false), Err(client));
     assert_eq!(title_bar::choices(&w).person, Some(true));
     top.set_app_id("dev.mixos.term".into());
     h.roundtrip();
     configure(&mut h, &surface, &w, Mode::ServerSide);
-    assert_eq!(title_bar::validate(&w, true), Ok(Some("mix.term".into())));
+    assert_eq!(title_bar::validate(&w, true, false), Ok(Some("mix.term".into())));
     title_bar::remember("mix.term", true).unwrap();
     assert_eq!(title_bar::state(&w), "shown", "person overrides the app");
     top.destroy();
@@ -157,6 +157,25 @@ fn title_bar_eligibility_geometry_and_app_memory() {
     assert_eq!(title_bar::state(&reopened), "shown");
     assert!(base::title_bar_hidden_apps().is_empty());
 
+    // An over-long app id is refused for the app memory with a hint; the
+    // window-only choice still works, and the longest kept id is accepted.
+    top.set_app_id("a".repeat(base::TITLE_BAR_APP_MAX_BYTES + 1));
+    h.roundtrip();
+    for show in [false, true] {
+        assert_eq!(
+            title_bar::validate(&reopened, true, show),
+            Err(title_bar::APP_TOO_LONG)
+        );
+    }
+    assert_eq!(title_bar::validate(&reopened, false, false), Ok(None));
+    let longest = "a".repeat(base::TITLE_BAR_APP_MAX_BYTES);
+    top.set_app_id(longest.clone());
+    h.roundtrip();
+    assert_eq!(
+        title_bar::validate(&reopened, true, false),
+        Ok(Some(longest))
+    );
+
     // The X11 policy uses the live Motif hints, with no xdg-decoration mode.
     // SAFETY: Atoms stores only u32 ids and this fixture has no X11 connection.
     let atoms: Atoms = unsafe { std::mem::zeroed() };
@@ -174,5 +193,5 @@ fn title_bar_eligibility_geometry_and_app_memory() {
     let xwindow = Window::new_x11_window(x11.clone());
     check_frame(&xwindow);
     x11.set_motif_hints_offline([1 << 1, 0, 0, 0, 0]);
-    assert_eq!(title_bar::validate(&xwindow, false), Err(client));
+    assert_eq!(title_bar::validate(&xwindow, false, false), Err(client));
 }

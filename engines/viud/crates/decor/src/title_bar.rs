@@ -88,15 +88,52 @@ pub const NO_APP: (&str, &str) = (
     "omit remember to change this window only",
 );
 
+pub const APP_TOO_LONG: (&str, &str) = (
+    "This app's name is too long to remember",
+    "app names over 255 bytes are not remembered, to keep preferences small; omit remember to change this window only",
+);
+
+pub const TOO_MANY_APPS: (&str, &str) = (
+    "Too many apps hide their title bar",
+    "at most 256 apps are remembered, to keep preferences small; show the title bar again with remember on a window of an app you no longer hide, or omit remember to change this window only",
+);
+
+/// Why the per-app memory cannot take `app` (to hide when `hide`), if it cannot.
+pub fn remember_refusal(app: Option<&str>, hide: bool) -> Option<(&'static str, &'static str)> {
+    HIDDEN_APPS.with_borrow(|apps| remember_refusal_in(app, hide, apps))
+}
+
+fn remember_refusal_in(
+    app: Option<&str>,
+    hide: bool,
+    apps: &BTreeSet<String>,
+) -> Option<(&'static str, &'static str)> {
+    let Some(app) = app else {
+        return Some(NO_APP);
+    };
+    if app.len() > base::TITLE_BAR_APP_MAX_BYTES {
+        Some(APP_TOO_LONG)
+    } else if hide && !apps.contains(app) && apps.len() >= base::TITLE_BAR_HIDDEN_APPS_MAX {
+        Some(TOO_MANY_APPS)
+    } else {
+        None
+    }
+}
+
 pub fn validate(
     window: &Window,
     remember: bool,
+    show: bool,
 ) -> Result<Option<String>, (&'static str, &'static str)> {
     if let Some(reason) = refusal(window) {
         return Err(reason);
     }
     if remember {
-        return app(window).map(Some).ok_or(NO_APP);
+        let app = app(window);
+        return match remember_refusal(app.as_deref(), !show) {
+            Some(reason) => Err(reason),
+            None => Ok(app),
+        };
     }
     Ok(None)
 }
@@ -114,5 +151,38 @@ pub fn refusal(window: &Window) -> Option<(&'static str, &'static str)> {
         ))
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_memory_refuses_long_names_and_a_full_list_with_a_hint() {
+        let long = "a".repeat(base::TITLE_BAR_APP_MAX_BYTES + 1);
+        let none = BTreeSet::new();
+        assert_eq!(remember_refusal_in(None, true, &none), Some(NO_APP));
+        for hide in [true, false] {
+            assert_eq!(
+                remember_refusal_in(Some(&long), hide, &none),
+                Some(APP_TOO_LONG)
+            );
+        }
+        let edge = "a".repeat(base::TITLE_BAR_APP_MAX_BYTES);
+        assert_eq!(remember_refusal_in(Some(&edge), true, &none), None);
+        let full: BTreeSet<String> = (0..base::TITLE_BAR_HIDDEN_APPS_MAX)
+            .map(|n| format!("app.{n}"))
+            .collect();
+        assert_eq!(
+            remember_refusal_in(Some("new.app"), true, &full),
+            Some(TOO_MANY_APPS)
+        );
+        // A full list still shows an app again, and re-hides one it holds.
+        assert_eq!(remember_refusal_in(Some("app.7"), false, &full), None);
+        assert_eq!(remember_refusal_in(Some("app.7"), true, &full), None);
+        assert_eq!(remember_refusal_in(Some("new.app"), false, &full), None);
+        assert!(TOO_MANY_APPS.1.contains("omit remember"));
+        assert!(APP_TOO_LONG.1.contains("omit remember"));
     }
 }
