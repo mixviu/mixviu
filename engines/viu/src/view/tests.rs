@@ -2402,6 +2402,72 @@ fn escape_routes_to_the_dialog_or_the_edge() {
 }
 
 #[test]
+fn escape_after_clock_click_closes_calendar_and_keeps_topbar() {
+    use crate::runtime::escape_fixture::Bar;
+
+    let mut bar = Bar::new(edges::PanelInput::Pin);
+    bar.click_clock();
+    assert_eq!(bar.snapshot("right").target_fraction, 1.0);
+    let before = bar.snapshot("top");
+    assert_eq!(
+        bar.escape(),
+        vec![(
+            crate::dev_loop::scenes_service(),
+            "scenes.close".into(),
+            json!({"name":"calendar"}),
+        )],
+    );
+    bar.calendar_hold(false);
+    assert_eq!(bar.snapshot("right").target_fraction, 0.0);
+    assert_eq!(bar.snapshot("top"), before);
+}
+
+#[test]
+fn escape_closes_the_bars_context_menu_before_its_held_popup() {
+    use crate::runtime::escape_fixture::Bar;
+
+    let mut bar = Bar::new(edges::PanelInput::Pin);
+    bar.click_clock();
+    bar.open_apps_menu();
+    assert!(bar.menu_open());
+    let before = bar.snapshot("top");
+    assert!(bar.escape().is_empty());
+    assert!(!bar.menu_open());
+    assert_eq!(bar.snapshot("right").target_fraction, 1.0);
+    assert_eq!(bar.snapshot("top"), before);
+}
+
+#[test]
+fn escape_on_persistent_bar_with_nothing_open_does_nothing() {
+    use crate::runtime::escape_fixture::Bar;
+    use edges::PanelInput;
+
+    for input in [PanelInput::Dock, PanelInput::Pin] {
+        let mut bar = Bar::new(input);
+        let before = bar.snapshot("top");
+        assert_eq!(before.target_fraction, 1.0);
+        assert!(bar.escape().is_empty());
+        assert_eq!(bar.snapshot("top"), before, "{input:?}");
+    }
+}
+
+#[test]
+fn escape_hides_revealed_edge_until_the_holder_releases() {
+    use crate::runtime::escape_fixture::Bar;
+    use edges::PanelInput::{HolderConceal, HolderReveal};
+
+    let mut bar = Bar::new(HolderReveal);
+    assert_eq!(bar.snapshot("top").target_fraction, 1.0);
+    assert!(bar.escape().is_empty());
+    assert_eq!(bar.snapshot("top").target_fraction, 0.0);
+    bar.top_input(HolderReveal);
+    assert_eq!(bar.snapshot("top").target_fraction, 0.0);
+    bar.top_input(HolderConceal);
+    bar.top_input(HolderReveal);
+    assert_eq!(bar.snapshot("top").target_fraction, 1.0);
+}
+
+#[test]
 fn spacers_and_explicit_lengths_keep_their_sizes() {
     let rt = runtime(
         "---\nscene: 1\nname: sizes\ncitizen: c\n---\n```mix\nroot: {widget: \"row\", children: [\"fixed\", \"gap\", \"box\", \"grow\", \"tail\"]}\nfixed: {widget: \"text\", text: \"x\", width: 50}\ngap: {widget: \"spacer\", size: 12}\nbox: {widget: \"image\", src: \"\", w: 40, h: 30}\ngrow: {widget: \"spacer\"}\ntail: {widget: \"text\", text: \"end\"}\n```\n",

@@ -3,6 +3,8 @@
 //! Client furniture host. No compositor Loop, registry or input hooks.
 #[cfg(test)]
 mod corner_tests;
+#[cfg(test)]
+pub(crate) mod escape_fixture;
 mod mode;
 mod order;
 mod readback;
@@ -260,6 +262,36 @@ impl State {
         let page = hold.page.as_ref()?;
         let (name, content) = self.content(output, edge)?;
         (mount::page_id(&content.tree) == *page).then_some(name)
+    }
+
+    fn escape_edge(&mut self, output: &str, edge: &str, name: &str) -> Option<String> {
+        if window_menu::dismiss_scene(self, output, name) {
+            return None;
+        }
+        let mode = self.panel(output, edge).snapshot().mode;
+        let bar = matches!(edge, "top" | "bottom");
+        if (!bar || mode == PanelMode::Hidden)
+            && let Some(hold) = self.holds.get(&(output.into(), edge.into()))
+            && let Some(scene) = self.held_scene(output, edge, hold)
+        {
+            return Some(scene);
+        }
+        if bar {
+            // A bar click can keep keyboard focus while the loader holds the
+            // popup's page on another edge of this output.
+            for ((target_output, target_edge), hold) in &self.holds {
+                if target_output == output
+                    && target_edge != edge
+                    && let Some(scene) = self.held_scene(output, target_edge, hold)
+                {
+                    return Some(scene);
+                }
+            }
+        }
+        if mode == PanelMode::Hidden {
+            self.input(output, edge, PanelInput::Escape);
+        }
+        None
     }
 
     fn output_geometry(&self, output: &str) -> Option<edges::LogicalSize> {
@@ -746,6 +778,7 @@ enum Outgoing {
     Checkpoint(tokio::sync::oneshot::Sender<()>),
     Fire(String, String, Value),
     Register(String, String),
+    #[cfg(test)]
     Mode(String, String, String),
     Presented(String, String, u64),
     Frame(String, u32),
@@ -1224,7 +1257,6 @@ impl LayerProgram for Program {
             look,
             look_revision,
             fully_visible,
-            held_page,
             opacity,
         ) = {
             let mut state = self.state.lock().unwrap();
@@ -1257,10 +1289,6 @@ impl LayerProgram for Program {
                         let snap = panel.snapshot();
                         snap.mapped && snap.visible_fraction == 1.0
                     }),
-                state
-                    .holds
-                    .get(&(output.clone(), self.edge.clone()))
-                    .and_then(|hold| hold.page.clone()),
                 if self.edge == "right" {
                     state.notes_motion(&output).map_or(1.0, |snap| {
                         (toast::notes_fraction(&state, &output, &snap) * 2.0).min(1.0)
@@ -1306,8 +1334,6 @@ impl LayerProgram for Program {
             0.0,
             egui::Color32::from_rgba_unmultiplied(r, g, b, a),
         );
-        let held = held_page.is_some_and(|page| page == mount::page_id(&content.tree));
-        let mut close = false;
         let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
         content_ui.set_clip_rect(ui.clip_rect().intersect(content_rect));
         let origin = self.surface_origins.get(&output).copied();
@@ -1351,13 +1377,17 @@ impl LayerProgram for Program {
                     .send(Outgoing::Fire(service.into(), command.into(), body));
             }
             if matches!(message, SceneMessage::EscapeEdge) {
-                if held {
-                    close = true;
-                } else {
-                    let _ = self.send.send(Outgoing::Mode(
-                        output.clone(),
-                        self.edge.clone(),
-                        "hidden".into(),
+                let close = self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .escape_edge(&output, &self.edge, &name);
+                if let Some(scene) = close {
+                    let (command, body) = popup_close(&scene);
+                    let _ = self.send.send(Outgoing::Fire(
+                        crate::dev_loop::scenes_service(),
+                        command.into(),
+                        body,
                     ));
                 }
             }
@@ -1377,14 +1407,6 @@ impl LayerProgram for Program {
                 state.wake();
             }
             entry.1.update(message);
-        }
-        if close {
-            let (command, body) = popup_close(&name);
-            let _ = self.send.send(Outgoing::Fire(
-                crate::dev_loop::scenes_service(),
-                command.into(),
-                body,
-            ));
         }
         self.last.insert(output, (name, content.revision));
     }
@@ -2556,6 +2578,7 @@ async fn worker_connected(
                     Outgoing::Checkpoint(checkpoint)=>{outgoing_checkpoints.push(checkpoint);}
                     Outgoing::Fire(to,command,body)=>{let _=client.send(&to,&command,body).await;}
                     Outgoing::Register(output,edge)=>{state.lock().unwrap().panel(&output,&edge);reported.remove(&(output,edge));}
+                    #[cfg(test)]
                     Outgoing::Mode(output,edge,mode)=>{if let Some(mode)=PanelMode::parse(&mode) {state.lock().unwrap().input(&output,&edge,PanelInput::SetMode(mode));}}
                     Outgoing::Presented(name,_output,revision)=>{state.lock().unwrap().store.set_mounted(&name,Some(Mounted {handle:revision,revision}));}
                     Outgoing::Frame(name,time)=>{
