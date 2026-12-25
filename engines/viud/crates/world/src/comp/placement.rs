@@ -139,7 +139,9 @@ impl TileSlot {
         };
         let (top, bottom) = match self {
             Self::Top | Self::TopLeft | Self::TopRight => (0, (y - lead).max(0)),
-            Self::Bottom | Self::BottomLeft | Self::BottomRight => (y.saturating_add(trail).min(h), h),
+            Self::Bottom | Self::BottomLeft | Self::BottomRight => {
+                (y.saturating_add(trail).min(h), h)
+            }
             Self::Left | Self::Right => (0, h),
         };
         Rectangle::new(

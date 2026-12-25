@@ -1180,11 +1180,17 @@ pub fn parse_window_command(
                 let spec = object
                     .get("spec")
                     .and_then(crate::tiling::SplitSpec::parse)
-                    .ok_or_else(|| ControlReply::refused(
-                        "invalid_argument",
-                        json!({"argument": "spec", "hint": crate::tiling::SPLIT_FORMS}),
-                    ))?;
-                WindowOp::TilesSplit { output, workspace, spec }
+                    .ok_or_else(|| {
+                        ControlReply::refused(
+                            "invalid_argument",
+                            json!({"argument": "spec", "hint": crate::tiling::SPLIT_FORMS}),
+                        )
+                    })?;
+                WindowOp::TilesSplit {
+                    output,
+                    workspace,
+                    spec,
+                }
             } else {
                 WindowOp::TilesGet { output, workspace }
             }))
@@ -2541,13 +2547,11 @@ pub fn classify(command: &str, args: &Value, malformed: bool) -> Result<Request,
             generation,
         });
     }
-    if let Some(command_name) = window_command(command)
-        .or_else(|| match command {
-            "comp.tiles.get" => Some("comp.tiles.get"),
-            "comp.tiles.split" => Some("comp.tiles.split"),
-            _ => None,
-        })
-    {
+    if let Some(command_name) = window_command(command).or_else(|| match command {
+        "comp.tiles.get" => Some("comp.tiles.get"),
+        "comp.tiles.split" => Some("comp.tiles.split"),
+        _ => None,
+    }) {
         let parsed = if malformed {
             Err(invalid_argument("args", "JSON object", "{id, generation}"))
         } else {

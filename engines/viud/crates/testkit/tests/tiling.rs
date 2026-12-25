@@ -93,9 +93,21 @@ fn operation(h: &mut Harness, window: &Window, op: WindowOp) -> Value {
         WindowOp::TilesGet { output, workspace } => {
             geometry::tiles_get(&host.comp, &host.space.state, output.as_deref(), workspace)
         }
-        WindowOp::TilesSplit { output, workspace, spec } => {
-            match geometry::tiles_split(&mut host.comp, &host.space.state, output.as_deref(), workspace, spec) {
-                Ok(()) => geometry::tiles_get(&host.comp, &host.space.state, output.as_deref(), workspace),
+        WindowOp::TilesSplit {
+            output,
+            workspace,
+            spec,
+        } => {
+            match geometry::tiles_split(
+                &mut host.comp,
+                &host.space.state,
+                output.as_deref(),
+                workspace,
+                spec,
+            ) {
+                Ok(()) => {
+                    geometry::tiles_get(&host.comp, &host.space.state, output.as_deref(), workspace)
+                }
                 Err(reply) => reply,
             }
         }
@@ -136,26 +148,41 @@ fn restore_focused(h: &mut Harness, id: SurfaceId, generation: u64, window: &Win
     }
 }
 
-fn second_window(h: &mut Harness) -> (SurfaceId, u64, Window, wayland_client::protocol::wl_surface::WlSurface) {
+fn second_window(
+    h: &mut Harness,
+) -> (
+    SurfaceId,
+    u64,
+    Window,
+    wayland_client::protocol::wl_surface::WlSurface,
+) {
     use dispatcher::wire::trait_::surface_event::SurfaceHandle;
     let (surface, _, _) = h.mapped_toplevel(640, 480);
     let handle = h.handle_of(&surface);
     let id = h.comp().registry.id_for_handle(&handle).unwrap();
     let generation = h.comp().registry.get(id).unwrap().generation();
-    let window = h.wire.inner.space.state.elements()
+    let window = h
+        .wire
+        .inner
+        .space
+        .state
+        .elements()
         .find(|window| SurfaceHandle::of_window(window).as_ref() == Some(&handle))
-        .unwrap().clone();
+        .unwrap()
+        .clone();
     (id, generation, window, surface)
 }
 
 fn tile_events(h: &Harness) -> Vec<Value> {
     use comp_model::observation::ObservationRecord;
-    h.comp().take_placement_events().into_iter().filter_map(|record| {
-        match record {
+    h.comp()
+        .take_placement_events()
+        .into_iter()
+        .filter_map(|record| match record {
             ObservationRecord::TilesChanged { payload, .. } => Some(payload),
             _ => None,
-        }
-    }).collect()
+        })
+        .collect()
 }
 
 fn refresh_tiles(h: &mut Harness, windows: &[(SurfaceId, Window)]) {
@@ -168,31 +195,50 @@ fn aspect_split_reflows_and_emits_only_changed_tiles() {
     let (mut h, left, left_generation, left_window, left_surface, left_top) = fixture();
     let (right, right_generation, right_window, _) = second_window(&mut h);
     let windows = [(left, left_window.clone()), (right, right_window.clone())];
-    let split = |fill| json!({"output":"testkit-0", "workspace":1,
-        "spec":{"slot":"right","aspect":0.45,"fill":fill}});
+    let split = |fill| {
+        json!({"output":"testkit-0", "workspace":1,
+        "spec":{"slot":"right","aspect":0.45,"fill":fill}})
+    };
     for (id, generation, window, slot) in [
         (left, left_generation, &left_window, "left"),
         (right, right_generation, &right_window, "right"),
     ] {
-        assert_eq!(command(&mut h, window, "comp.window.place_as", json!({
-            "id":id.0, "generation":generation, "placement":"tiled", "slot":slot
-        }))["placement"], slot);
+        assert_eq!(
+            command(
+                &mut h,
+                window,
+                "comp.window.place_as",
+                json!({
+                    "id":id.0, "generation":generation, "placement":"tiled", "slot":slot
+                })
+            )["placement"],
+            slot
+        );
     }
     let spec = command(&mut h, &right_window, "comp.tiles.split", split(true))["spec"].clone();
-    assert_eq!(spec, json!({"slot":"right","aspect":0.45,"fill":true,"layout":"split"}));
+    assert_eq!(
+        spec,
+        json!({"slot":"right","aspect":0.45,"fill":true,"layout":"split"})
+    );
     refresh_tiles(&mut h, &windows);
     let events = tile_events(&h);
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0], json!({
-        "output":"o_testkit_0", "workspace":1, "spec":spec,
-        "windows":[
-            {"id":left.0,"slot":"left","rect":{"x":0,"y":0,"width":1434,"height":1080}},
-            {"id":right.0,"slot":"right","rect":{"x":1434,"y":0,"width":486,"height":1080}}
-        ]
-    }));
+    assert_eq!(
+        events[0],
+        json!({
+            "output":"o_testkit_0", "workspace":1, "spec":spec,
+            "windows":[
+                {"id":left.0,"slot":"left","rect":{"x":0,"y":0,"width":1434,"height":1080}},
+                {"id":right.0,"slot":"right","rect":{"x":1434,"y":0,"width":486,"height":1080}}
+            ]
+        })
+    );
     command(&mut h, &right_window, "comp.tiles.split", split(true));
     refresh_tiles(&mut h, &windows);
-    assert!(tile_events(&h).is_empty(), "repeating a split must not emit a delta");
+    assert!(
+        tile_events(&h).is_empty(),
+        "repeating a split must not emit a delta"
+    );
     let target = json!({"id":left.0,"generation":left_generation});
     for fill in [true, false] {
         command(&mut h, &right_window, "comp.tiles.split", split(fill));
@@ -203,7 +249,10 @@ fn aspect_split_reflows_and_emits_only_changed_tiles() {
         let events = tile_events(&h);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0]["windows"].as_array().unwrap().len(), 1);
-        assert_eq!(events[0]["windows"][0]["rect"]["width"], if fill { 1920 } else { 486 });
+        assert_eq!(
+            events[0]["windows"][0]["rect"]["width"],
+            if fill { 1920 } else { 486 }
+        );
         command(&mut h, &left_window, "comp.window.restore", target.clone());
         refresh_tiles(&mut h, &windows);
         let events = tile_events(&h);
@@ -213,19 +262,31 @@ fn aspect_split_reflows_and_emits_only_changed_tiles() {
     left_top.set_min_size(600, 0);
     h.client.commit(&left_surface);
     h.roundtrip();
-    let too_narrow = command(&mut h, &right_window, "comp.tiles.split", json!({
-        "spec":{"slot":"right","px":1500}
-    }));
+    let too_narrow = command(
+        &mut h,
+        &right_window,
+        "comp.tiles.split",
+        json!({
+            "spec":{"slot":"right","px":1500}
+        }),
+    );
     assert_eq!(too_narrow["error"], "split_too_narrow");
     assert!(too_narrow["hint"].as_str().unwrap().contains("fraction"));
 
-    h.wire.inner.comp.reserved.insert("testkit-0".into(), world::comp::usable::Reserved {
-        bottom: 77, ..Default::default()
-    });
+    h.wire.inner.comp.reserved.insert(
+        "testkit-0".into(),
+        world::comp::usable::Reserved {
+            bottom: 77,
+            ..Default::default()
+        },
+    );
     refresh_tiles(&mut h, &windows);
     let events = tile_events(&h);
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0]["windows"][1]["rect"], json!({"x":1468,"y":0,"width":452,"height":1003}));
+    assert_eq!(
+        events[0]["windows"][1]["rect"],
+        json!({"x":1468,"y":0,"width":452,"height":1003})
+    );
     refresh_tiles(&mut h, &windows);
     assert!(tile_events(&h).is_empty());
 }
@@ -238,7 +299,10 @@ fn hidden_title_bars_remove_the_tile_gap() {
     let windows = [(left, left_window.clone()), (right, right_window.clone())];
     // An SSD mode supplies a title bar. Keep chrome metrics out of this test
     // so the content rectangles measure the tile gap directly.
-    for (window, surface) in [(&left_window, &left_surface), (&right_window, &right_surface)] {
+    for (window, surface) in [
+        (&left_window, &left_surface),
+        (&right_window, &right_surface),
+    ] {
         let top = window.toplevel().unwrap();
         top.with_pending_state(|state| {
             state.decoration_mode = Some(Mode::ServerSide);
@@ -254,8 +318,16 @@ fn hidden_title_bars_remove_the_tile_gap() {
         (right, &right_window, world::comp::TileSlot::Right),
     ] {
         let host = &mut h.wire.inner;
-        geometry::set_placement(&mut host.comp, &mut host.space.state, id, window,
-            Placement::Tiled { slot: tile, output: "testkit-0".into() });
+        geometry::set_placement(
+            &mut host.comp,
+            &mut host.space.state,
+            id,
+            window,
+            Placement::Tiled {
+                slot: tile,
+                output: "testkit-0".into(),
+            },
+        );
     }
     for (show, gap) in [(true, 9), (false, 0)] {
         for (_, window) in &windows {
@@ -269,7 +341,10 @@ fn hidden_title_bars_remove_the_tile_gap() {
         let right_start = space.element_location(&right_window).unwrap().x;
         assert_eq!(right_start - left_end, gap);
         assert_eq!(space.element_location(&left_window).unwrap().x, 0);
-        assert_eq!(right_start + slot::decided_size(&right_window).unwrap().w, 1920);
+        assert_eq!(
+            right_start + slot::decided_size(&right_window).unwrap().w,
+            1920
+        );
     }
 }
 

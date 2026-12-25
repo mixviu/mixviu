@@ -60,7 +60,10 @@ fn workspace(comp: &CompState, id: SurfaceId) -> u32 {
 fn visible(comp: &CompState, space: &Space<Window>, id: SurfaceId, window: &Window) -> bool {
     space.element_location(window).is_some()
         && window.fullscreen().is_none()
-        && comp.registry.get(id).is_some_and(|record| record.mapped() && !record.minimized())
+        && comp
+            .registry
+            .get(id)
+            .is_some_and(|record| record.mapped() && !record.minimized())
 }
 
 fn gap(comp: &CompState, window: &Window) -> i32 {
@@ -111,25 +114,36 @@ pub(super) fn set_spec(
     let (horizontal, _, extent) = demand(spec.rule, area.size);
     let whole = if horizontal { area.size.w } else { area.size.h };
     if extent.ceil() < 1.0 || extent.ceil() >= f64::from(whole) {
-        return Err(ControlReply::refused("split_out_of_range", json!({"hint": SPLIT_FORMS})));
+        return Err(ControlReply::refused(
+            "split_out_of_range",
+            json!({"hint": SPLIT_FORMS}),
+        ));
     }
     let seam = boundaries(spec.rule, area.size);
     for (&id, (placement, window)) in &comp.placements {
         let Placement::Tiled { slot, output: name } = placement else {
             continue;
         };
-        if name != &output || workspace(comp, id) != index || space.element_location(window).is_none() {
+        if name != &output
+            || workspace(comp, id) != index
+            || space.element_location(window).is_none()
+        {
             continue;
         }
         let outer = slot.rectangle_at(area, seam, gap(comp, window));
         let content = decor::window::content_area(window, outer);
         let (min, _) = geometry::size_hints(window);
-        if (horizontal && content.size.w < min.0.max(1)) || (!horizontal && content.size.h < min.1.max(1)) {
-            return Err(ControlReply::refused("split_too_narrow", json!({
-                "id": id.0, "slot": slot.name(), "hint": SPLIT_FORMS,
-                "minimum": if horizontal { min.0.max(1) } else { min.1.max(1) },
-                "available": if horizontal { content.size.w } else { content.size.h },
-            })));
+        if (horizontal && content.size.w < min.0.max(1))
+            || (!horizontal && content.size.h < min.1.max(1))
+        {
+            return Err(ControlReply::refused(
+                "split_too_narrow",
+                json!({
+                    "id": id.0, "slot": slot.name(), "hint": SPLIT_FORMS,
+                    "minimum": if horizontal { min.0.max(1) } else { min.1.max(1) },
+                    "available": if horizontal { content.size.w } else { content.size.h },
+                }),
+            ));
         }
     }
     let key = (output, index);
@@ -149,7 +163,9 @@ pub(super) fn observe(
     let mut groups: BTreeMap<(String, u32), Vec<(u64, Value)>> = comp
         .tile_specs
         .keys()
-        .filter(|(output, index)| comp.usable.contains_key(output) && *index <= comp.workspaces.count)
+        .filter(|(output, index)| {
+            comp.usable.contains_key(output) && *index <= comp.workspaces.count
+        })
         .map(|key| (key.clone(), Vec::new()))
         .collect();
     for (id, window) in windows {
@@ -159,24 +175,39 @@ pub(super) fn observe(
         if !visible(comp, space, *id, window) {
             continue;
         }
-        let (Some(loc), Some(size)) = (space.element_location(window), slot::decided_size(window)) else {
+        let (Some(loc), Some(size)) = (space.element_location(window), slot::decided_size(window))
+        else {
             continue;
         };
-        groups.entry((output, workspace(comp, *id))).or_default().push((id.0, json!({
-            "id": id.0, "slot": tile.name(),
-            "rect": {"x": loc.x, "y": loc.y, "width": size.w, "height": size.h}
-        })));
+        groups
+            .entry((output, workspace(comp, *id)))
+            .or_default()
+            .push((
+                id.0,
+                json!({
+                    "id": id.0, "slot": tile.name(),
+                    "rect": {"x": loc.x, "y": loc.y, "width": size.w, "height": size.h}
+                }),
+            ));
     }
     let mut next = BTreeMap::new();
     for ((output, index), mut windows) in groups {
         windows.sort_unstable_by_key(|(id, _)| *id);
-        let payload = view(&output, index, comp.tile_spec(&output, index), windows.into_iter().map(|(_, window)| window).collect());
+        let payload = view(
+            &output,
+            index,
+            comp.tile_spec(&output, index),
+            windows.into_iter().map(|(_, window)| window).collect(),
+        );
         next.insert((output, index), payload);
     }
     let mut events = comp.placement_events.borrow_mut();
     for (key, payload) in &next {
         if comp.tile_views.get(key) != Some(payload) {
-            events.push(ObservationRecord::TilesChanged { payload: payload.clone(), event_seq: 0 });
+            events.push(ObservationRecord::TilesChanged {
+                payload: payload.clone(),
+                event_seq: 0,
+            });
         }
     }
     for (key, old) in &comp.tile_views {
@@ -184,7 +215,10 @@ pub(super) fn observe(
             let (output, index) = key;
             let payload = view(output, *index, comp.tile_spec(output, *index), Vec::new());
             if &payload != old {
-                events.push(ObservationRecord::TilesChanged { payload, event_seq: 0 });
+                events.push(ObservationRecord::TilesChanged {
+                    payload,
+                    event_seq: 0,
+                });
             }
         }
     }
@@ -209,9 +243,13 @@ mod tests {
                 subpixel: Subpixel::Unknown,
                 make: "Test".into(),
                 model: "Test".into(),
+                serial_number: String::new(),
             },
         );
-        let mode = Mode { size: (3840, 2160).into(), refresh: 60_000 };
+        let mode = Mode {
+            size: (3840, 2160).into(),
+            refresh: 60_000,
+        };
         for stop in 4..=12 {
             let scale = f64::from(stop) / 4.0;
             output.change_current_state(Some(mode), None, Some(Scale::Fractional(scale)), None);
@@ -221,29 +259,49 @@ mod tests {
             let area = Rectangle::new((-7, 23).into(), (size.w, size.h - 31).into());
             let (w, h) = (f64::from(area.size.w), f64::from(area.size.h));
             for (form, slot, extent) in [
-                (json!({"fraction":0.31}), TileSlot::Left, (w * 0.31).ceil() as i32),
-                (json!({"slot":"right","aspect":0.45}), TileSlot::Right, (h * 0.45).ceil() as i32),
-                (json!({"slot":"bottom","aspect":4.3}), TileSlot::Bottom, (w / 4.3).ceil() as i32),
+                (
+                    json!({"fraction":0.31}),
+                    TileSlot::Left,
+                    (w * 0.31).ceil() as i32,
+                ),
+                (
+                    json!({"slot":"right","aspect":0.45}),
+                    TileSlot::Right,
+                    (h * 0.45).ceil() as i32,
+                ),
+                (
+                    json!({"slot":"bottom","aspect":4.3}),
+                    TileSlot::Bottom,
+                    (w / 4.3).ceil() as i32,
+                ),
                 (json!({"slot":"right","px":345}), TileSlot::Right, 345),
                 (json!({"slot":"bottom","px":245}), TileSlot::Bottom, 245),
             ] {
                 let rule = SplitSpec::parse(&form).unwrap().rule;
                 let seam = boundaries(rule, area.size);
                 let [left, right, top, bottom] = [
-                    TileSlot::Left, TileSlot::Right, TileSlot::Top, TileSlot::Bottom,
-                ].map(|slot| slot.rectangle_at(area, seam, 0));
+                    TileSlot::Left,
+                    TileSlot::Right,
+                    TileSlot::Top,
+                    TileSlot::Bottom,
+                ]
+                .map(|slot| slot.rectangle_at(area, seam, 0));
                 assert_eq!(left.loc, area.loc);
                 assert_eq!(top.loc, area.loc);
                 assert_eq!(left.loc.x + left.size.w, right.loc.x);
                 assert_eq!(top.loc.y + top.size.h, bottom.loc.y);
                 assert_eq!(right.loc.x + right.size.w, area.loc.x + area.size.w);
                 assert_eq!(bottom.loc.y + bottom.size.h, area.loc.y + area.size.h);
-                assert_eq!(match slot {
-                    TileSlot::Left => left.size.w,
-                    TileSlot::Right => right.size.w,
-                    TileSlot::Bottom => bottom.size.h,
-                    _ => unreachable!(),
-                }, extent, "scale {scale}, {form}");
+                assert_eq!(
+                    match slot {
+                        TileSlot::Left => left.size.w,
+                        TileSlot::Right => right.size.w,
+                        TileSlot::Bottom => bottom.size.h,
+                        _ => unreachable!(),
+                    },
+                    extent,
+                    "scale {scale}, {form}"
+                );
             }
         }
     }

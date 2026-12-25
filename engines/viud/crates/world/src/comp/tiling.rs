@@ -357,8 +357,9 @@ pub fn armed(
         Placement::Floating => false,
     };
     let rectangle = match &placement {
-        Placement::Tiled { slot, output } =>
-            super::tile_layout::outer_rect(comp, space, id, window, output, *slot, area),
+        Placement::Tiled { slot, output } => {
+            super::tile_layout::outer_rect(comp, space, id, window, output, *slot, area)
+        }
         _ => area,
     };
     Some(Candidate {

@@ -33,7 +33,8 @@ pub const DECORATIONS_TOPIC_SUFFIX: &str = "window.decorations.changed";
 pub const TILES_TOPIC_SUFFIX: &str = "tiles.changed";
 /// Window extensions, after the lab ones: their own list, so a feature that
 /// adds a lab topic and this one never edit the same lines.
-pub const WINDOW_EXTENSION_TOPIC_SUFFIXES: [&str; 2] = [DECORATIONS_TOPIC_SUFFIX, TILES_TOPIC_SUFFIX];
+pub const WINDOW_EXTENSION_TOPIC_SUFFIXES: [&str; 2] =
+    [DECORATIONS_TOPIC_SUFFIX, TILES_TOPIC_SUFFIX];
 pub const WINDOW_MENU_LAYER: &str = "viu-window-menu";
 pub const OUTPUT_TOPIC_SUFFIX: &str = "output.changed";
 pub const CORNER_ENTERED_TOPIC_SUFFIX: &str = "corner.entered";
@@ -574,7 +575,9 @@ pub enum ObservationRecord {
 impl ObservationRecord {
     pub fn event_seq(&self) -> u64 {
         match self {
-            Self::PlacementRequested { event_seq, .. } | Self::TilesChanged { event_seq, .. } => *event_seq,
+            Self::PlacementRequested { event_seq, .. } | Self::TilesChanged { event_seq, .. } => {
+                *event_seq
+            }
             Self::DecorationsChanged { event_seq, .. } => *event_seq,
             Self::AgentStopped { event_seq } => *event_seq,
             Self::RecordState { event_seq, .. }
@@ -602,7 +605,9 @@ impl ObservationRecord {
     /// the outbox numbers each one as it is offered (`offer_next`).
     pub fn with_event_seq(mut self, seq: u64) -> Self {
         match &mut self {
-            Self::PlacementRequested { event_seq, .. } | Self::TilesChanged { event_seq, .. } => *event_seq = seq,
+            Self::PlacementRequested { event_seq, .. } | Self::TilesChanged { event_seq, .. } => {
+                *event_seq = seq
+            }
             Self::DecorationsChanged { event_seq, .. } => *event_seq = seq,
             Self::AgentStopped { event_seq } => *event_seq = seq,
             Self::RecordState { event_seq, .. }

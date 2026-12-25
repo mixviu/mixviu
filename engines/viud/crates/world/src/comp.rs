@@ -1122,7 +1122,10 @@ impl CompState {
 
     pub fn has_tile_layout(&self) -> bool {
         !self.tile_views.is_empty()
-            || self.placements.values().any(|(placement, _)| matches!(placement, Placement::Tiled { .. }))
+            || self
+                .placements
+                .values()
+                .any(|(placement, _)| matches!(placement, Placement::Tiled { .. }))
     }
 
     /// The inner gap between tiles, in logical pixels.

@@ -53,9 +53,14 @@ impl Default for SplitSpec {
 impl SplitSpec {
     pub fn parse(value: &Value) -> Option<Self> {
         let spec = value.as_object()?;
-        if spec.get("layout").is_some_and(|v| v.as_str() != Some("split"))
+        if spec
+            .get("layout")
+            .is_some_and(|v| v.as_str() != Some("split"))
             || spec.keys().any(|key| {
-                !matches!(key.as_str(), "layout" | "fill" | "fraction" | "slot" | "aspect" | "px")
+                !matches!(
+                    key.as_str(),
+                    "layout" | "fill" | "fraction" | "slot" | "aspect" | "px"
+                )
             })
         {
             return None;
@@ -80,7 +85,10 @@ impl SplitSpec {
             },
             (None, Some(slot), None, Some(value)) => SplitRule::Pixels {
                 slot: side(slot)?,
-                px: value.as_i64().and_then(|v| i32::try_from(v).ok()).filter(|v| *v > 0)?,
+                px: value
+                    .as_i64()
+                    .and_then(|v| i32::try_from(v).ok())
+                    .filter(|v| *v > 0)?,
             },
             _ => return None,
         };

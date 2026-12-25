@@ -7,7 +7,9 @@
 use std::{cmp::Reverse, collections::BTreeMap};
 
 use crate::camera::transform::translate::slot;
-use crate::comp::{CompState, FloatGeometry, Interactive, Placement, tile_layout, usable::Reserved};
+use crate::comp::{
+    CompState, FloatGeometry, Interactive, Placement, tile_layout, usable::Reserved,
+};
 use crate::window::interface::record::window::LoopWindow;
 use dispatcher::state::PopupWindowBounds;
 use protocols::window::shell;
@@ -252,7 +254,10 @@ fn tiles_target(
         name: o.name(),
     });
     let Some(key) = WorkspaceState::resolve_output(default.as_ref(), output) else {
-        return Err(ControlReply::refused("unknown_output", json!({"output": output})));
+        return Err(ControlReply::refused(
+            "unknown_output",
+            json!({"output": output}),
+        ));
     };
     let selected = selected.expect("resolved output");
     let output = selected.name();
@@ -264,7 +269,10 @@ fn tiles_target(
         ));
     }
     let Some(outer) = space.output_geometry(selected) else {
-        return Err(ControlReply::refused("unknown_output", json!({"output": output})));
+        return Err(ControlReply::refused(
+            "unknown_output",
+            json!({"output": output}),
+        ));
     };
     let reserved = comp.reserved.get(&output).copied().unwrap_or_default();
     Ok((output, workspace, usable_area(selected, outer, reserved)))
