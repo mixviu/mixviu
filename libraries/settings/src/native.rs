@@ -166,8 +166,19 @@ impl Consumer {
     /// Feed a multiplexed native command without taking over the app's receiver.
     /// Unrelated commands are ignored. The broker-authenticated authority stamp,
     /// exact topic and connection generation are checked before decoding.
+    ///
+    /// A drop marker from the broker is a lost delivery, not a malformed one:
+    /// it leads to one read, with no fault and no back-off.
     pub fn native_delivery(&mut self, command: &IncomingCommand) -> Option<Work> {
-        self.decoded_delivery(Decoded::from_command(self.binding(), command)?)
+        match Decoded::admit(self.binding(), command) {
+            Admission::Admitted(delivery) => self.decoded_delivery(*delivery),
+            Admission::Gap if self.generation() == Some(command.generation) => self.lost(),
+            Admission::Gap => {
+                self.drop_delivery();
+                None
+            }
+            Admission::Other | Admission::Refused(_) => None,
+        }
     }
 
     /// Complete decoding on the host's worker, then feed it on the UI loop.
@@ -224,6 +235,9 @@ impl Decoded {
             Some(_) => return Admission::Refused(REFUSED_WRONG_OWNER),
             None => return Admission::Refused(REFUSED_MISSING_OWNER),
         }
+        if command.header(GAP_HEADER) == Some("true") {
+            return Admission::Gap;
+        }
         Admission::Admitted(Box::new(Self::decode(binding, command)))
     }
 
@@ -231,7 +245,7 @@ impl Decoded {
     pub fn from_command(binding: &Binding, command: &IncomingCommand) -> Option<Self> {
         match Self::admit(binding, command) {
             Admission::Admitted(decoded) => Some(*decoded),
-            Admission::Other | Admission::Refused(_) => None,
+            Admission::Other | Admission::Refused(_) | Admission::Gap => None,
         }
     }
 
@@ -262,6 +276,10 @@ impl Decoded {
     }
 }
 
+/// Set to `true` by the broker on the record that stands for deliveries it had
+/// to drop. Its body is not a snapshot.
+const GAP_HEADER: &str = "gap";
+
 /// Stable reason codes for a refused delivery on our topic. They are logged and
 /// reported by hosts, so they never embed the peer-supplied header value.
 pub const REFUSED_MISSING_OWNER: &str = "missing_broker_service";
@@ -274,6 +292,8 @@ pub enum Admission {
     Other,
     /// On our topic but not owner-stamped by settingsd. Never decoded.
     Refused(&'static str),
+    /// The broker dropped deliveries on our topic; read the current state.
+    Gap,
     Admitted(Box<Decoded>),
 }
 
@@ -341,6 +361,25 @@ mod tests {
             Admission::Admitted(_)
         ));
         assert!(Decoded::from_command(&binding(), &frame).is_some());
+    }
+
+    /// The owner stamp is judged first, so only a stamped frame can be a gap.
+    #[test]
+    fn a_drop_marker_is_a_gap_and_is_never_decoded() {
+        let topic = topics::snapshot_topic("default");
+        let mut frame = delivery(&[
+            ("topic", &topic),
+            ("broker_service", "settingsd"),
+            ("gap", "true"),
+        ]);
+        frame.body = r#"{"gap":true,"lost_count":3}"#.into();
+        assert!(matches!(Decoded::admit(&binding(), &frame), Admission::Gap));
+        assert!(Decoded::from_command(&binding(), &frame).is_none());
+        frame.headers.remove("broker_service");
+        assert!(matches!(
+            Decoded::admit(&binding(), &frame),
+            Admission::Refused(REFUSED_MISSING_OWNER)
+        ));
     }
 
     /// A schema 3 body over the inline budget but within its bounded
