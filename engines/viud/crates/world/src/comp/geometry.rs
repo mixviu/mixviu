@@ -294,10 +294,7 @@ pub fn window_output(space: &Space<Window>, window: &Window) -> Option<Output> {
     stable_output(space, space.element_bbox(window)?)
 }
 
-pub(super) fn stable_output(
-    space: &Space<Window>,
-    bbox: Rectangle<i32, Logical>,
-) -> Option<Output> {
+fn stable_output(space: &Space<Window>, bbox: Rectangle<i32, Logical>) -> Option<Output> {
     // Use the gap between the two rectangles on each axis to measure distance.
     let gap = |start: i32, size: i32, other_start: i32, other_size: i32| {
         let start = i128::from(start);
@@ -318,6 +315,14 @@ pub(super) fn stable_output(
             (Reverse(area), dx * dx + dy * dy, output.name())
         })
         .map(|(output, _)| output.clone())
+}
+
+/// The output a frame belongs to, as `window_output` picks it for a window.
+pub(super) fn frame_output(
+    space: &Space<Window>,
+    frame: Rectangle<i32, Logical>,
+) -> Option<Output> {
+    stable_output(space, frame)
 }
 
 fn target(

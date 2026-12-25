@@ -243,7 +243,7 @@ fn interactive(
     }
     let extents = decor::window::extents(window);
     let frame = outer_frame(proposed, extents);
-    let Some(output) = geometry::stable_output(space, frame) else {
+    let Some(output) = geometry::frame_output(space, frame) else {
         return proposed;
     };
     let Some(area) = space.output_geometry(&output) else {
@@ -284,7 +284,7 @@ fn interactive(
             let other_frame = outer_frame(content, extents);
             let placement = comp.placement(other_id);
             let same_output = placement.output().map_or_else(
-                || geometry::stable_output(space, other_frame).as_ref() == Some(&output),
+                || geometry::frame_output(space, other_frame).as_ref() == Some(&output),
                 |owner| owner == name,
             );
             if same_output {
