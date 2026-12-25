@@ -45,6 +45,7 @@ pub mod recording;
 pub mod region;
 pub mod scenes;
 pub mod session_lock;
+pub mod snap;
 pub mod tiling;
 pub mod usable;
 pub mod visibility;
@@ -279,6 +280,7 @@ pub struct CompState {
     tile_splits: BTreeMap<(String, u32), TileSplit>,
     /// `window.gaps`: pixels between adjacent tiles (none at the screen edge).
     tile_gap: u32,
+    pub snap_zones: snap::Zones,
     placement_events: std::cell::RefCell<Vec<comp_model::observation::ObservationRecord>>,
     window_menu: Option<placement_menu::Target>,
     window_menu_escape: bool,
