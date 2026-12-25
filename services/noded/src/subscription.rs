@@ -28,6 +28,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bus::wire::BusMessage;
 use tokio::sync::{RwLock, mpsc};
 
+// Named, so it also resolves where `test-broker` includes this file by path.
+#[path = "subscription/gap.rs"]
 mod gap;
 
 /// Maximum cached snapshot body size in bytes (§ 3.11.2).
@@ -531,8 +533,7 @@ fn dispatch(
     verified_destination: bool,
     slot: Slot<'_>,
 ) -> Result<(), mpsc::error::TrySendError<String>> {
-    let observe =
-        observe.filter(|observe| class.protected() && observe.is_active());
+    let observe = observe.filter(|observe| class.protected() && observe.is_active());
     // A record lost behind a marker costs no allocation unless it is observed.
     if matches!(slot, Slot::BehindMarker) && observe.is_none() {
         return Err(if tx.is_closed() {

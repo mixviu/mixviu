@@ -126,7 +126,9 @@ async fn a_free_slot_before_the_waiter_runs_is_not_taken_by_a_later_record() {
 async fn one_waiter_serves_a_connections_markers_oldest_first() {
     let broker = SubscriptionBroker::new();
     let (tx, mut rx) = mpsc::channel(1);
-    broker.subscribe_topic("first.changed", "slow", tx.clone()).await;
+    broker
+        .subscribe_topic("first.changed", "slow", tx.clone())
+        .await;
     broker.subscribe_topic("second.changed", "slow", tx).await;
     publish(&broker, "first.changed", "a").await;
     publish(&broker, "second.changed", "a").await;
@@ -178,12 +180,16 @@ async fn a_new_subscription_gets_no_old_marker() {
 
     // A replacement connection under the same id starts clean too.
     let (old, old_rx) = mpsc::channel(1);
-    broker.subscribe_topic("replaced.changed", "slow", old).await;
+    broker
+        .subscribe_topic("replaced.changed", "slow", old)
+        .await;
     publish(&broker, "replaced.changed", "a").await;
     publish(&broker, "replaced.changed", "a").await;
     drop(old_rx);
     let (new, mut new_rx) = mpsc::channel(4);
-    broker.subscribe_topic("replaced.changed", "slow", new).await;
+    broker
+        .subscribe_topic("replaced.changed", "slow", new)
+        .await;
     settle().await;
     assert!(new_rx.try_recv().is_err());
 }
@@ -264,6 +270,7 @@ async fn a_marker_keeps_the_command_and_owner_of_the_lost_records() {
     assert_eq!(marker.get("topic"), Some("noded.props.changed"));
     assert_eq!(marker.get("type"), Some("event"));
     assert_eq!(marker.get("id"), None);
+    assert_eq!(marker.get("from"), None);
     // The broker's own statement: not the publisher's origin or identity.
     assert_eq!(marker.get("broker_origin"), Some("local"));
     assert_eq!(marker.get("broker_service"), Some("noded"));

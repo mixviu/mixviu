@@ -11,8 +11,8 @@
 //! nothing later on the subscription goes in front of it: later records are
 //! counted into it.
 //!
-//! The marker is the broker's own statement: no publisher principal or
-//! connection. It keeps the lost records' `command`, so it reaches the same
+//! The marker is the broker's own statement: no `from`, publisher principal
+//! or connection. It keeps the lost records' `command`, so it reaches the same
 //! handler, and their `broker_service` attestation on reserved topics, so a
 //! follower that trusts only the owner's records still sees it.
 //!
@@ -107,7 +107,6 @@ impl Gap {
             marker.set("command", &self.command);
         }
         marker.set("type", "event");
-        marker.set("from", "noded");
         stamp_broker_origin(&mut marker, BrokerOrigin::Local);
         if self.owner_stamped
             && let Some(owner) = crate::props_reservation::publisher_owner(topic)
@@ -215,9 +214,10 @@ async fn send_markers(broker: Markers, tx: mpsc::Sender<String>) {
         // Only entries that still hold this channel: a removed or replaced
         // subscription took its gap with it.
         let mine = || {
-            inner.subscriptions.values().filter_map(|sub| {
-                (sub.tx.same_channel(&tx) && lock(&sub.gap).pending()).then_some(sub)
-            })
+            inner
+                .subscriptions
+                .values()
+                .filter(|sub| sub.tx.same_channel(&tx) && lock(&sub.gap).pending())
         };
         let Some(sub) = mine().min_by_key(|sub| lock(&sub.gap).opened) else {
             retire(&broker.waiting, &tx);
