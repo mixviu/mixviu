@@ -181,6 +181,138 @@ impl mix::BusHandler for Accepted {
         Box::pin(async { None })
     }
 }
+struct Editor(i32, Value);
+impl mix::BusHandler for Editor {
+    fn subscribe_topic<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> mix::evaluator::BusFuture<'a, mix::MixResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn send<'a>(
+        &'a self,
+        target: &'a str,
+        command: &'a str,
+        _: &'a mix::value::Value,
+    ) -> mix::evaluator::BusFuture<'a, mix::MixResult<(i32, mix::value::Value)>> {
+        Box::pin(async move {
+            assert_eq!((target, command), ("edit", "edit.open"));
+            Ok((self.0, viu::runtime::from_json(self.1.clone())?))
+        })
+    }
+    fn emit<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: &'a mix::value::Value,
+    ) -> mix::evaluator::BusFuture<'a, mix::MixResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn port_exists<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> mix::evaluator::BusFuture<'a, mix::MixResult<bool>> {
+        Box::pin(async { Ok(true) })
+    }
+    fn next_incoming<'a>(
+        &'a self,
+    ) -> mix::evaluator::BusFuture<'a, Option<mix::evaluator::IncomingEvent>> {
+        Box::pin(async { None })
+    }
+}
+
+#[test]
+fn a_refused_open_is_an_answer_in_words_not_a_job_fault() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/ced/job.mix");
+    let gone = json!({"buffer":null,"error_code":"NOT_FOUND","message":"/tmp/gone.txt does not exist; pass create:true to start it","path":"/tmp/gone.txt","reason":"file_not_found","rev":null});
+    for (rc, answer, expected) in [
+        (
+            10,
+            gone,
+            json!({"error_code":"NOT_FOUND","message":"/tmp/gone.txt does not exist","reason":"file_not_found","path":"/tmp/gone.txt"}),
+        ),
+        (
+            -2,
+            Value::Null,
+            json!({"error_code":"UNAVAILABLE","message":"The editing service did not answer","reason":"no_reply","path":null}),
+        ),
+    ] {
+        for kind in ["open", "reattach"] {
+            let (tx, rx) = mpsc::channel();
+            let answer = answer.clone();
+            let mut runtime = Runtime::new(
+                4,
+                Arc::new(move || {
+                    let _ = tx.send(());
+                }),
+                Some(Box::new(move || {
+                    std::rc::Rc::new(Editor(rc, answer.clone()))
+                })),
+            );
+            runtime
+                .load(viu::runtime::Program {
+                    source: std::fs::read_to_string(&path).unwrap(),
+                    path: path.clone(),
+                    scene: "ced-worker".into(),
+                    citizen: "ced".into(),
+                })
+                .unwrap();
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(runtime.try_completion().unwrap().error.is_none());
+            runtime
+                .event(
+                    "job.run".into(),
+                    json!({"id":"ced-1","kind":kind,"payload":{"document":"1","args":{"path":"/tmp/gone.txt"}}}),
+                )
+                .unwrap();
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let done = runtime.try_completion().unwrap();
+            assert!(done.error.is_none(), "{:?}", done.error);
+            let reply = done.reply.unwrap();
+            assert_eq!(reply.rc, 10);
+            assert_eq!(reply.body, expected);
+        }
+    }
+}
+
+#[test]
+fn a_fault_while_opening_names_the_line_that_failed() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/ced/job.mix");
+    let source = std::fs::read_to_string(&path).unwrap();
+    let line = 1 + source
+        .lines()
+        .position(|line| line.contains("$reply.mail_missing=$missing"))
+        .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let mut runtime = Runtime::new(
+        4,
+        Arc::new(move || {
+            let _ = tx.send(());
+        }),
+        // Success with a body that is not a map: no service sends it.
+        Some(Box::new(|| std::rc::Rc::new(Editor(0, json!("odd"))))),
+    );
+    runtime
+        .load(viu::runtime::Program {
+            source,
+            path,
+            scene: "ced-worker".into(),
+            citizen: "ced".into(),
+        })
+        .unwrap();
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(runtime.try_completion().unwrap().error.is_none());
+    runtime
+        .event(
+            "job.run".into(),
+            json!({"id":"ced-1","kind":"open","payload":{"document":"1","args":{"path":"/tmp/a.txt"}}}),
+        )
+        .unwrap();
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let error = runtime.try_completion().unwrap().error.unwrap();
+    assert!(error.contains(&format!("job.mix:{line}:")), "{error}");
+}
+
 struct App {
     runtime: Runtime,
     ready: mpsc::Receiver<()>,
@@ -420,8 +552,16 @@ fn startup_placeholder_depends_on_the_launch_and_restored_tabs() {
     let mut app = load_session(&[file.into()], &path, None);
     let mut receipt = app.command("ced.open", json!({"paths":[file]}));
     let open = app.job("open");
-    app.complete_job(&open, 10, json!({"message":"File unavailable"}));
-    assert_eq!(receipt.try_recv().unwrap().0, 10);
+    app.complete_job(
+        &open,
+        10,
+        json!({"error_code":"NOT_FOUND","message":"File unavailable","reason":"file_not_found"}),
+    );
+    let (rc, body) = receipt.try_recv().unwrap();
+    assert_eq!(rc, 10);
+    assert_eq!(body["error_code"], "NOT_FOUND");
+    assert_eq!(body["message"], "File unavailable");
+    assert_eq!(body["hint"]["command"], "ced.new");
     assert!(app.jobs("open").is_empty());
     let (_, state) = app.answered("ced.specimen", json!({}));
     assert_eq!(state["tabs"], json!([]));
