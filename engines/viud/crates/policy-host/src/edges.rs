@@ -18,7 +18,7 @@
 //! - `props.changed`: while `comp.props.watch` holds a baseline, the leaves that
 //!   changed between it and a fresh projection (comp-model `diff`), one
 //!   record per leaf, cause [`CAUSE`]. While a window is dragged or resized by
-//!   hand its geometry is held to a few records a second ([`crate::moves`]).
+//!   hand that window's geometry is held to a few records a second ([`crate::moves`]).
 //! - `output.changed`: an output's geometry or usable area moved,
 //!   looked at every pass (outputs change without registry traffic).
 //! - `workspace.changed`: the workspace count, a current workspace or a
@@ -184,8 +184,8 @@ impl Edges {
         self.workspace_edge(workspaces, &mut records);
         let revision = lp.inner.comp.revision();
         let now = Instant::now();
-        let dragging = lp.inner.comp.interactive.is_some();
-        if self.revision == Some(revision) && !self.moves.owes(dragging, now) {
+        let grab = lp.inner.comp.interactive.map(|grab| grab.id.0);
+        if self.revision == Some(revision) && !self.moves.owes(grab, records.is_empty(), now) {
             return records;
         }
         self.revision = Some(revision);
@@ -196,14 +196,15 @@ impl Edges {
             let mut changes = PendingPropChanges::new();
             collect_snapshot_diff(baseline, &next, CAUSE, &mut changes);
             // Each path carries the cause noted for the most specific subtree
-            // that changed it (now or in a held pass), else viud's generic one.
+            // that changed it, else viud's generic one. A held change keeps the
+            // cause it was first noted with.
             let causes = &lp.inner.comp.causes;
             for (path, (_, _, cause)) in &mut changes {
-                if let Some(noted) = causes.resolve(path).or_else(|| self.moves.cause(path)) {
+                if let Some(noted) = self.moves.cause(path).or_else(|| causes.resolve(path)) {
                     *cause = noted;
                 }
             }
-            if self.moves.hold(&changes, dragging, now) {
+            if self.moves.hold(&changes, grab, records.is_empty(), now) {
                 return records;
             }
             let unix_ms = unix_millis();
