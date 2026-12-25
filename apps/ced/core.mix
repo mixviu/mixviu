@@ -87,8 +87,8 @@ fn startup_placeholder($s)
   -- Tab 0 is reserved for the startup scratch, keeping normal IDs from 1.
   return queue_placeholder($s,"0")
 end
-fn replace_last_tab($s,$closed)
-  if len($s.tabs)>0 or $closed.placeholder or $s.exit_after_save then return $s end
+fn replace_last_tab($s)
+  if len($s.tabs)>0 or $s.exit_after_save then return $s end
   if any(concat($s.queue,values($s.running)),fn($j)=$j.kind=="open") then return $s end
   $s.next_tab=$s.next_tab+1
   return queue_placeholder($s,to_string($s.next_tab))
