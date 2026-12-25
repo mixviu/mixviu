@@ -15,9 +15,33 @@ fn frame_kind($bytes)
   return if deep_eq(slice($bytes,$offset,$end-3),slice($bytes,$offset+3,$end)) then "flat" else "varied" end
 end
 
+-- The desk can draw its top bar without these two, so ask each for one small
+-- reply: Preferences needs settingsd, and the launcher needs apps.
+fn check_services($rpc)
+  $asks = [
+    {service:"settingsd",command:"settings.status",args:{binding:{instance:hostname(),profile:"default"}}},
+    {service:"apps",command:"apps.props.watch",args:{path:"apps.count"}}
+  ]
+  for $ask in $asks
+    try
+      $rpc($ask.service,$ask.command,$ask.args)
+    catch $message,$error
+      $details = $error.details ?? {}
+      $upstream = if type($details.upstream) == "map" then $details.upstream else {} end
+      -- wrong_target is settingsd naming the instance it serves: it is up.
+      if $upstream.status != "wrong_target" then
+        return $ask.service .. " did not answer " .. $ask.command .. ": " .. ($upstream.message ?? $message)
+      end
+    end
+  end
+  return nil
+end
+
 fn check_desktop($host,$rpc,$capture)
   $inventory = $rpc("scenes","scenes.list",{})
   if not $desktop.topbar_ready($inventory) then return "scenes.list did not report an enabled, mounted and ready topbar" end
+  $silent = check_services($rpc)
+  if $silent != nil then return $silent end
   $top = $rpc($host,"shell.panel.state",{edge:"top"})
   if type($top) != "map" or $top.page != "scene-topbar" or $top.mapped != true or $top.visible != true then
     return "shell.panel.state did not report a visible top bar"
