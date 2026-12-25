@@ -206,9 +206,9 @@ fn stage_test_noded_root($mix)
 end
 
 -- Gate stage test-blobd-bus.
--- Cost: 0.2 minutes on cbc2 with warm builds, building noded and blobd
---   included. A cold build has not been measured.
--- Owner: blobd lanes (L1-L6), hub plan _plan/briefs/2026-12-25-blobd-*
+-- Cost: under a minute with warm builds, building noded and blobd included.
+--   A cold build has not been measured.
+-- Owner: the blobd lanes work (L1-L6).
 -- Expiry: review on 15 Jan 2027, the lanes read backstop; drop it or make it
 --   permanent then.
 fn stage_test_blobd_bus()
