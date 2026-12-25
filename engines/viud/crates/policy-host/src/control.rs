@@ -285,12 +285,12 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             },
         ),
         WindowOp::SnapshotWindows => Some(match crate::remember::snapshot(lp) {
-            Ok(true) => {
+            Ok((true, kept)) => {
                 lp.inner.comp.places_saved = Some(std::time::Instant::now());
-                ControlReply::Body(serde_json::json!({"persisted":true}))
+                ControlReply::Body(serde_json::json!({"persisted":true,"kept":kept}))
             }
-            Ok(false) => ControlReply::Body(
-                serde_json::json!({"persisted":false,"reason":"no window to remember; kept the places saved before"}),
+            Ok((false, kept)) => ControlReply::Body(
+                serde_json::json!({"persisted":false,"kept":kept,"reason":"no window to remember; kept the places saved before"}),
             ),
             Err(error) => {
                 ControlReply::refused("persist_failed", serde_json::json!({"reason":error}))
