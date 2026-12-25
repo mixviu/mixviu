@@ -40,6 +40,8 @@ wayland-protocols = { version = "=0.32.13", features = ["client", "unstable", "s
 wayland-protocols-wlr = { version = "=0.3.12", features = ["client"] }
 
 [dev-dependencies]
+# An input-method client for the session-lock tests (as libraries/viu pins it).
+wayland-protocols-misc = { version = "=0.3.12", features = ["client"] }
 frames.workspace = true
 motion.workspace = true
 comp-model.workspace = true
@@ -47,5 +49,7 @@ design.workspace = true
 serde_json.workspace = true
 decor = { workspace = true }
 policy-host = { workspace = true }
+# The session-lock tests route input through viud's seat paths.
+seat = { workspace = true }
 # The offline X11 suite: smithay's offline setters.
 smithay = { workspace = true, features = ["offline_test"] }
