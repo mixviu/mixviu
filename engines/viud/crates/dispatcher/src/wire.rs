@@ -488,7 +488,8 @@ impl<A: WireTrait + 'static> Wire<A> {
     /// Sample the world before a client batch can request a popup configure.
     pub fn refresh_popup_windows(&mut self) {
         self.state.popup_windows.clear();
-        self.inner.snapshot_popup_windows(&mut self.state.popup_windows);
+        self.inner
+            .snapshot_popup_windows(&mut self.state.popup_windows);
     }
 
     pub fn drain_protocol(&mut self) {

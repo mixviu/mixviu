@@ -1980,15 +1980,22 @@ mod handler_impls {
         dispatch: &Dispatch,
         root: &WlSurface,
     ) -> Option<(Rectangle<i32, Logical>, Point<i32, Logical>)> {
-        if let Some(window) = dispatch.popup_windows.iter().find(|window| window.surface == *root) {
+        if let Some(window) = dispatch
+            .popup_windows
+            .iter()
+            .find(|window| window.surface == *root)
+        {
             return Some((window.area, window.origin));
         }
-        dispatch.outputs_snapshot.iter().find_map(|(output, geometry)| {
-            let map = layer_map_for_output(output);
-            let layer = map.layer_for_surface(root, WindowSurfaceType::TOPLEVEL)?;
-            let layer_geometry = map.layer_geometry(layer)?;
-            Some((*geometry, geometry.loc + layer_geometry.loc))
-        })
+        dispatch
+            .outputs_snapshot
+            .iter()
+            .find_map(|(output, geometry)| {
+                let map = layer_map_for_output(output);
+                let layer = map.layer_for_surface(root, WindowSurfaceType::TOPLEVEL)?;
+                let layer_geometry = map.layer_geometry(layer)?;
+                Some((*geometry, geometry.loc + layer_geometry.loc))
+            })
     }
 
     fn popup_target(
@@ -2007,9 +2014,7 @@ mod handler_impls {
         let target = find_popup_root_surface(&kind)
             .ok()
             .and_then(|root| popup_bounds(dispatch, &root))
-            .and_then(|(area, origin)| {
-                popup_target(area, origin, get_popup_toplevel_coords(&kind))
-            })
+            .and_then(|(area, origin)| popup_target(area, origin, get_popup_toplevel_coords(&kind)))
             .unwrap_or_else(|| {
                 Rectangle::new((-100_000, -100_000).into(), (200_000, 200_000).into())
             });
@@ -2086,11 +2091,14 @@ mod handler_impls {
                 );
                 let area = space.output_geometry(&output).unwrap();
                 assert_eq!(area.size, (width, height).into(), "scale {scale}");
-                let target =
-                    popup_target(area, (1640, 180).into(), (10, 20).into()).unwrap();
+                let target = popup_target(area, (1640, 180).into(), (10, 20).into()).unwrap();
                 let last_pixel =
                     Rectangle::<i32, Logical>::new((width - 51, height - 81).into(), (1, 1).into());
-                assert_eq!(target.intersection(last_pixel), Some(last_pixel), "scale {scale}");
+                assert_eq!(
+                    target.intersection(last_pixel),
+                    Some(last_pixel),
+                    "scale {scale}"
+                );
                 assert_eq!(target.loc.x + target.size.w, width - 50, "scale {scale}");
                 assert_eq!(target.loc.y + target.size.h, height - 80, "scale {scale}");
             }

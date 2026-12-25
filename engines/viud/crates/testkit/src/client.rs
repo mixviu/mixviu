@@ -914,7 +914,12 @@ impl Dispatch<XdgPopup, ()> for ClientState {
     ) {
         let id = protocol_id(popup);
         match event {
-            xdg_popup::Event::Configure { x, y, width, height } => {
+            xdg_popup::Event::Configure {
+                x,
+                y,
+                width,
+                height,
+            } => {
                 state.popup_configures.push((id, [x, y, width, height]));
             }
             xdg_popup::Event::Repositioned { token } => {

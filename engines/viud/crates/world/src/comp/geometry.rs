@@ -308,7 +308,11 @@ pub fn snapshot_popup_windows(
         let area = if fullscreen_owns(window) {
             geometry
         } else {
-            let reserved = comp.reserved.get(&output.name()).copied().unwrap_or_default();
+            let reserved = comp
+                .reserved
+                .get(&output.name())
+                .copied()
+                .unwrap_or_default();
             usable_area(&output, geometry, reserved)
         };
         Some(PopupWindowBounds {

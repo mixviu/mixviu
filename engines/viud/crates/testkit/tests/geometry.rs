@@ -96,7 +96,11 @@ fn popup_configures_use_the_window_work_area_and_layer_output() {
 
     let (surface, parent, _) = h.mapped_toplevel(640, 480);
     let (_, window) = window(&h, &surface);
-    h.wire.inner.space.state.map_element(window.clone(), (40, 20), false);
+    h.wire
+        .inner
+        .space
+        .state
+        .map_element(window.clone(), (40, 20), false);
 
     // The work area is y=30..800. The toplevel starts 20 pixels down.
     for (layer_parent, fullscreen, y, height, adjustment, expected) in [
