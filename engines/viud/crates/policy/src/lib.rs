@@ -30,6 +30,7 @@ pub mod bindings;
 pub mod corner;
 pub mod effect;
 pub mod panel;
+pub mod placement;
 pub mod pointer;
 pub mod user_keys;
 pub mod window;
