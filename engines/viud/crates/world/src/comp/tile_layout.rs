@@ -120,12 +120,15 @@ pub(super) fn can_fill(
             .and_then(|groups| groups.get(&index))
             .is_none_or(|lone| *lone == Some(id));
     }
-    !comp.placements.iter().any(|(&other_id, (placement, other))| {
-        other_id != id
-            && matches!(placement, Placement::Tiled { output: name, .. } if name == output)
-            && workspace(comp, other_id) == index
-            && visible(comp, space, other_id, other)
-    })
+    !comp
+        .placements
+        .iter()
+        .any(|(&other_id, (placement, other))| {
+            other_id != id
+                && matches!(placement, Placement::Tiled { output: name, .. } if name == output)
+                && workspace(comp, other_id) == index
+                && visible(comp, space, other_id, other)
+        })
 }
 
 pub(super) fn outer_rect(
