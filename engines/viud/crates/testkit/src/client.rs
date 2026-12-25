@@ -47,8 +47,11 @@ use wayland_protocols::xdg::activation::v1::client::{
 #[path = "tablet.rs"]
 pub mod tablet;
 use wayland_protocols::xdg::shell::client::{
-    xdg_popup::XdgPopup, xdg_positioner::XdgPositioner, xdg_surface, xdg_surface::XdgSurface,
-    xdg_toplevel::XdgToplevel, xdg_wm_base, xdg_wm_base::XdgWmBase,
+    xdg_popup::{self, XdgPopup},
+    xdg_positioner::XdgPositioner,
+    xdg_surface::{self, XdgSurface},
+    xdg_toplevel::XdgToplevel,
+    xdg_wm_base::{self, XdgWmBase},
 };
 use wayland_protocols_wlr::foreign_toplevel::v1::client::{
     zwlr_foreign_toplevel_handle_v1::{self, ZwlrForeignToplevelHandleV1},
@@ -87,6 +90,9 @@ pub struct ClientState {
     pub layer_configures: Vec<(u32, u32)>,
     /// Actual toplevel configure sizes/states, associated with their object.
     pub toplevel_configures: Vec<ToplevelConfigure>,
+    /// (popup protocol id, [x, y, width, height]) in receive order.
+    pub popup_configures: Vec<(u32, [i32; 4])>,
+    pub popup_repositioned: Vec<(u32, u32)>,
     /// The serial of the last `wl_pointer.enter`, on any bound seat.
     pub enter_serial: Option<u32>,
     /// Every `wl_pointer.button` received: `(serial, button, pressed, seat)`, with
@@ -371,13 +377,30 @@ impl TestClient {
 
     /// `surface` becomes an xdg popup of `parent`, 20x20 off its top-left.
     pub fn popup(&mut self, surface: &WlSurface, parent: &XdgSurface) -> (XdgSurface, XdgPopup) {
-        let wm_base = self.wm_base.as_ref().expect("globals bound");
-        let positioner: XdgPositioner = wm_base.create_positioner(&self.qh, ());
+        let positioner = self.positioner();
         positioner.set_size(20, 20);
         positioner.set_anchor_rect(0, 0, 1, 1);
-        let xdg = wm_base.get_xdg_surface(surface, &self.qh, ());
-        let popup = xdg.get_popup(Some(parent), &positioner, &self.qh, ());
+        let popup = self.popup_with_positioner(surface, Some(parent), &positioner);
         positioner.destroy();
+        popup
+    }
+
+    pub fn positioner(&self) -> XdgPositioner {
+        self.wm_base
+            .as_ref()
+            .expect("globals bound")
+            .create_positioner(&self.qh, ())
+    }
+
+    pub fn popup_with_positioner(
+        &self,
+        surface: &WlSurface,
+        parent: Option<&XdgSurface>,
+        positioner: &XdgPositioner,
+    ) -> (XdgSurface, XdgPopup) {
+        let wm_base = self.wm_base.as_ref().expect("globals bound");
+        let xdg = wm_base.get_xdg_surface(surface, &self.qh, ());
+        let popup = xdg.get_popup(parent, positioner, &self.qh, ());
         (xdg, popup)
     }
 
@@ -880,7 +903,32 @@ delegate_noop!(ClientState: ignore WlOutput);
 delegate_noop!(ClientState: ZwlrScreencopyManagerV1);
 delegate_noop!(ClientState: ignore WlShm);
 delegate_noop!(ClientState: ignore WlBuffer);
-delegate_noop!(ClientState: ignore XdgPopup);
+impl Dispatch<XdgPopup, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        popup: &XdgPopup,
+        event: xdg_popup::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        let id = protocol_id(popup);
+        match event {
+            xdg_popup::Event::Configure {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                state.popup_configures.push((id, [x, y, width, height]));
+            }
+            xdg_popup::Event::Repositioned { token } => {
+                state.popup_repositioned.push((id, token));
+            }
+            _ => {}
+        }
+    }
+}
 
 /// The client half of a proxy's id, for the server-side lookup.
 pub fn protocol_id(proxy: &impl Proxy) -> u32 {
