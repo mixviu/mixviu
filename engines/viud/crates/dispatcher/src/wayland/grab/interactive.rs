@@ -248,6 +248,20 @@ pub fn cancel_shortcut(dispatch: &mut Dispatch, time: u32) -> bool {
     true
 }
 
+/// The shortcut move or resize of `handle`'s window ends when that window
+/// unmaps or goes away, so a window that maps again before the release is
+/// never carried by the old drag. True when one was cancelled.
+pub fn cancel_shortcut_of(dispatch: &mut Dispatch, handle: &SurfaceHandle) -> bool {
+    if shortcut_window(dispatch).as_ref() != Some(handle) {
+        return false;
+    }
+    // The seat's time base (`world::seat::event_time_ms`).
+    let time = smithay::utils::Clock::<smithay::utils::Monotonic>::new()
+        .now()
+        .as_millis();
+    cancel_shortcut(dispatch, time)
+}
+
 pub fn release_shortcut(dispatch: &mut Dispatch, button: u32, serial: Serial, time: u32) {
     let Some(pointer) = dispatch.seat.seat.get_pointer() else {
         return;

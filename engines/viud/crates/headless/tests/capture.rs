@@ -5360,10 +5360,33 @@ fn super_window_actions_and_title_bar_bus_verb() {
         "viud draws no title bar here, so it cannot hide or show one; if the app has a 'use system title bar' setting, turn it on and reopen the window. Super+drag still moves it."
     );
 
-    // A drag whose window goes away ends at the next press, which is then
-    // judged like any other: it reaches the app under the pointer, and the
-    // drag's own release still reaches nobody.
+    // A drag whose window unmaps ends there, even when the window maps again
+    // before the release: the next press reaches the app, the window is not
+    // carried, and the drag's own release still reaches nobody.
     let (cx, cy) = coordinates(&csd);
+    point(cx + 90.0, cy + 60.0);
+    csd_app.roundtrip();
+    let csd_before = csd_app.state.pointer_buttons;
+    super_key("press");
+    button("left", "press");
+    super_key("release");
+    csd_app.remap();
+    let remapped = coordinates(&bus.window_for("super-csd", &mut [&mut csd_app]));
+    point(remapped.0 + 100.0, remapped.1 + 70.0);
+    csd_app.roundtrip();
+    button("right", "click");
+    button("left", "release");
+    csd_app.roundtrip();
+    assert_eq!(csd_app.state.pointer_buttons, csd_before + 2);
+    assert_eq!(
+        coordinates(&bus.window_for("super-csd", &mut [&mut csd_app])),
+        remapped
+    );
+
+    // A drag whose window goes away ends with it. The next press is judged
+    // like any other: it reaches the app under the pointer, and the drag's
+    // own release still reaches nobody.
+    let (cx, cy) = coordinates(&bus.window_for("super-csd", &mut [&mut csd_app]));
     point(cx + 90.0, cy + 60.0);
     csd_app.roundtrip();
     super_key("press");
@@ -5434,9 +5457,10 @@ fn super_window_actions_and_title_bar_bus_verb() {
         [&json!("hidden"), &json!("shown"), &json!("hidden")]
     );
 
-    // A drag under way when the session locks ends with the lock: the lock
-    // surface gets the next press and release as a pair, the window stays and
-    // the app sees nothing; after unlock a fresh drag works.
+    // A drag under way when the session locks ends with the lock: the window
+    // goes back to where the drag began, the lock surface gets the next press
+    // and release as a pair and the app sees nothing; after unlock a fresh
+    // drag works.
     let (ax, ay) = coordinates(&bus.window_for("super-window-actions", &mut [&mut app]));
     point(ax + 40.0, ay + 40.0);
     app.roundtrip();
@@ -5444,6 +5468,16 @@ fn super_window_actions_and_title_bar_bus_verb() {
     super_key("press");
     button("left", "press");
     super_key("release");
+    point(ax + 90.0, ay + 70.0);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let carried = coordinates(&bus.window_for("super-window-actions", &mut [&mut app]));
+        if carried == (ax + 50.0, ay + 30.0) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the drag did not carry the window: {carried:?}");
+        thread::sleep(Duration::from_millis(20));
+    }
     let log = process.root.join("super-lock.log");
     let file = fs::File::create(&log).unwrap();
     let mut locker = Command::new(binary("testkit-lock-client"))

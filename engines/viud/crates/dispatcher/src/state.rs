@@ -3548,6 +3548,10 @@ pub mod xwm_impls {
             {
                 warn!("x11 unmap failed: {err:?}");
             }
+            crate::wayland::grab::interactive::cancel_shortcut_of(
+                self,
+                &crate::wire::trait_::surface_event::SurfaceHandle::x11(&window),
+            );
             self.deferred
                 .push(Deferred::WindowWithdrawn(Box::new(window)));
             self.schedule_redraw(RedrawReason::Unmap);

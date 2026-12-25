@@ -18,9 +18,9 @@ pub(super) fn press(lp: &mut Loop, device: &str, button: u32, serial: Serial, ti
         return false;
     };
     // A drag never outlives the session lock or its window. The lock entry
-    // ends it too; this also covers a press that arrives first, and a window
-    // that unmapped mid-drag. This press is then judged like any other: under
-    // the lock it reaches the lock surface.
+    // and the window's unmap end it as they happen; this backstop covers a
+    // press that arrives first. This press is then judged like any other:
+    // under the lock it reaches the lock surface.
     if let Some(handle) = interactive::shortcut_window(&lp.state)
         && (world::comp::session_lock::active(lp) || !mapped(lp, &handle))
     {

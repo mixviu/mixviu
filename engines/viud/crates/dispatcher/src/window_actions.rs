@@ -47,16 +47,10 @@ impl ShortcutPresses {
     }
 
     /// The drag ended some other way (the lock, a VT switch, its window
-    /// gone). The presses it took keep their counts, so their releases still
-    /// reach no client.
+    /// unmapped or gone). The presses it took keep their counts, so their
+    /// releases still reach no client, even after a switch back to this VT.
     pub fn end_drag(&mut self) {
         self.drag = None;
-    }
-
-    /// Forget every press: a VT switch hands the held buttons' releases to
-    /// another session, so none of them will come back here.
-    pub fn clear(&mut self) {
-        *self = Self::default();
     }
 
     /// A release. `None` when this device has no taken press of this button
@@ -132,6 +126,18 @@ mod tests {
             }
         }
 
+        /// `native::wire::input::release_held` on a VT switch away: the drag
+        /// is cancelled (`cancel_shortcut` ends it here), then Smithay's held
+        /// buttons, which are only the ones the client saw pressed, each get a
+        /// synthesized release.
+        fn vt_pause(&mut self) {
+            self.presses.end_drag();
+            self.drag = None;
+            for held in self.client.values_mut() {
+                *held = 0;
+            }
+        }
+
         fn paired(&self) -> bool {
             self.lone_releases == 0 && self.client.values().all(|held| *held == 0)
         }
@@ -202,6 +208,66 @@ mod tests {
         assert_eq!(seat.client.get(&RIGHT), Some(&1));
         seat.release("mouse", RIGHT);
         assert!(seat.paired(), "{:?}", seat.client);
+    }
+
+    #[test]
+    fn a_taken_press_released_after_a_vt_switch_back_reaches_nobody() {
+        for button in [LEFT, RIGHT, MIDDLE] {
+            let mut seat = Seat {
+                logo: true,
+                ..Seat::default()
+            };
+            seat.press("mouse", button);
+            assert_eq!(seat.client.get(&button), None, "the client saw the press");
+            seat.vt_pause();
+            assert!(seat.paired(), "the pause synthesized a lone release");
+            // Back on this VT, the button is let go.
+            seat.release("mouse", button);
+            assert!(
+                seat.paired(),
+                "button {button:#x}: {:?}, {} lone",
+                seat.client,
+                seat.lone_releases
+            );
+            // And the button works as a plain click again.
+            seat.logo = false;
+            seat.press("mouse", button);
+            seat.release("mouse", button);
+            assert!(seat.paired(), "{:?}", seat.client);
+            assert_eq!(seat.client.get(&button), Some(&0), "the click reached the app");
+        }
+    }
+
+    #[test]
+    fn presses_taken_in_a_drag_stay_consumed_across_a_vt_switch() {
+        let mut seat = Seat {
+            logo: true,
+            ..Seat::default()
+        };
+        seat.press("mouse", LEFT);
+        // The drag takes the trackpad's press too.
+        seat.press("trackpad", RIGHT);
+        seat.vt_pause();
+        seat.release("trackpad", RIGHT);
+        seat.release("mouse", LEFT);
+        assert!(seat.paired(), "{:?}, {} lone", seat.client, seat.lone_releases);
+    }
+
+    #[test]
+    fn a_taken_press_released_on_another_vt_frees_at_its_next_press() {
+        let mut seat = Seat {
+            logo: true,
+            ..Seat::default()
+        };
+        seat.press("mouse", LEFT);
+        seat.vt_pause();
+        // The release went to the other VT; back here the next press of the
+        // same button is an ordinary click.
+        seat.logo = false;
+        seat.press("mouse", LEFT);
+        assert_eq!(seat.client.get(&LEFT), Some(&1), "the press reached the app");
+        seat.release("mouse", LEFT);
+        assert!(seat.paired(), "{:?}, {} lone", seat.client, seat.lone_releases);
     }
 
     #[test]
