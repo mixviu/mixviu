@@ -946,7 +946,15 @@ fn sending_a_tile_keeps_its_slot_and_uses_the_destination_workspace_split() {
     tile(&mut h, id, &window, TileSlot::BottomRight);
     let saved = h.comp().float_geometry(id);
     let placement = h.comp().placement(id);
-    *h.wire.inner.comp.tile_split("testkit-0", 2) = world::comp::TileSplit { x: 0.3, y: 0.7 };
+    let host = &mut h.wire.inner;
+    geometry::tiles_split(
+        &mut host.comp,
+        &host.space.state,
+        Some("testkit-0"),
+        Some(2),
+        comp_model::tiling::SplitSpec::parse(&serde_json::json!({"fraction":0.3})).unwrap(),
+    )
+    .unwrap();
     let comp = &mut h.wire.inner.comp;
     let output = comp.default_output.clone();
     comp.workspaces
@@ -964,9 +972,9 @@ fn sending_a_tile_keeps_its_slot_and_uses_the_destination_workspace_split() {
     assert_eq!(h.comp().float_geometry(id), saved);
     assert_eq!(
         h.wire.inner.space.state.element_location(&window),
-        Some((576, 756).into())
+        Some((576, 540).into())
     );
-    assert_eq!(slot::decided_size(&window), Some((1344, 324).into()));
+    assert_eq!(slot::decided_size(&window), Some((1344, 540).into()));
     let comp = &mut h.wire.inner.comp;
     comp.workspaces
         .switch(
@@ -981,8 +989,8 @@ fn sending_a_tile_keeps_its_slot_and_uses_the_destination_workspace_split() {
     assert!(!h.comp().hidden_id(id));
     assert_eq!(refresh(&mut h, id, &window), GeometryChange::default());
     assert_eq!(
-        h.comp().tile_split_for("testkit-0", 1),
-        world::comp::TileSplit::default()
+        h.comp().tile_spec("testkit-0", 1),
+        comp_model::tiling::SplitSpec::default()
     );
 }
 
