@@ -2518,6 +2518,13 @@ mod handler_impls {
             }
         }
         fn grab(&mut self, surface: PopupSurface, seat: WlSeat, serial: Serial) {
+            // While the session is locked, no popup takes the keyboard or the
+            // pointer: a popup grab ignores later focus changes, so it would hold
+            // the keyboard against the lock surface. Lock surfaces have no popups.
+            if self.session_lock.phase().active() {
+                surface.send_popup_done();
+                return;
+            }
             // viud (integration F2): while a layer holds the exclusive-keyboard
             // latch, a popup grab rooted anywhere else is denied.
             if let Some(latched) = self.exclusive_latch.as_ref() {

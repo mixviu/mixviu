@@ -309,7 +309,9 @@ fn a_popup_cannot_take_the_keyboard_or_pointer_while_the_session_is_locked() {
     // Every broken rule is reported, not only the first.
     let mut broken: Vec<String> = Vec::new();
     if let Some(serial) = h.client.state.keyboard_enter_serial {
-        broken.push(format!("the popup's client got a keyboard enter (serial {serial})"));
+        broken.push(format!(
+            "the popup's client got a keyboard enter (serial {serial})"
+        ));
     }
     if keyboard.current_focus() != Some(lock_surface.clone()) {
         broken.push(format!(
