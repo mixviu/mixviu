@@ -24,7 +24,7 @@
 
 use image::{ImageDecoder, ImageFormat, ImageReader, RgbaImage, imageops::FilterType};
 use std::fs::OpenOptions;
-use std::io::{BufRead, BufReader, Cursor, Read};
+use std::io::{BufRead, BufReader, Cursor, Read, Seek, SeekFrom};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -37,6 +37,11 @@ pub const MAX_SIDE: u32 = 16_384;
 pub const MAX_PIXELS: u64 = 32 * 1024 * 1024;
 /// Allocation the decoder may make in all, intermediates included.
 pub const MAX_ALLOC_BYTES: u64 = 256 * 1024 * 1024;
+/// Extended XMP pieces a JPEG may have. The decoder sorts and scans all it has
+/// so far after every marker, so its time grows with the square of their
+/// number. A full piece is 64 KiB, so [`MAX_FILE_BYTES`] holds about 512.
+const MAX_XMP_PIECES: usize = 1024;
+const XMP_PIECE: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
 /// The longest side kept: the texture target, larger images are downscaled.
 pub const TARGET_SIDE: u32 = 3840;
 
@@ -115,6 +120,42 @@ pub fn check_dimensions(width: u32, height: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Refuse a JPEG with more than [`MAX_XMP_PIECES`]; other data passes. Call it
+/// before giving a file to `image`, which parses them even for the dimensions.
+/// Every piece holds [`XMP_PIECE`], so counting that anywhere in the file finds
+/// them all, however loosely the decoder reads markers. `file` is left where
+/// it was.
+pub(crate) fn check_jpeg(file: &mut (impl BufRead + Seek)) -> Result<(), String> {
+    let error = |e: std::io::Error| e.to_string();
+    if !file.fill_buf().map_err(error)?.starts_with(b"\xff\xd8") {
+        return Ok(());
+    }
+    let start = file.stream_position().map_err(error)?;
+    let mut buf = vec![0; 64 * 1024];
+    let (mut kept, mut pieces) = (0, 0);
+    loop {
+        let read = file.read(&mut buf[kept..]).map_err(error)?;
+        if read == 0 {
+            break;
+        }
+        let len = kept + read;
+        pieces += buf[..len]
+            .windows(XMP_PIECE.len())
+            .filter(|w| w[0] == XMP_PIECE[0] && *w == XMP_PIECE)
+            .count();
+        if pieces > MAX_XMP_PIECES {
+            return Err(format!(
+                "this JPEG has more than {MAX_XMP_PIECES} Extended XMP pieces; save a copy without its metadata and open that"
+            ));
+        }
+        // The next name can start in this read and end in the next one.
+        kept = len.min(XMP_PIECE.len() - 1);
+        buf.copy_within(len - kept..len, 0);
+    }
+    file.seek(SeekFrom::Start(start)).map_err(error)?;
+    Ok(())
+}
+
 /// Decode an image under the limits, downscaled to the texture target.
 /// `shown` names the source in errors and can supply the AVIF extension.
 pub fn decode_bytes(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
@@ -167,6 +208,7 @@ pub(crate) fn decode_original_with_path(
             ));
         }
     };
+    check_jpeg(&mut Cursor::new(bytes)).map_err(|e| format!("{shown}: {e}"))?;
     // The header first: the dimensions are checked before any pixel buffer.
     let mut header = ImageReader::with_format(Cursor::new(bytes), format);
     header.limits(limits());
@@ -293,6 +335,7 @@ pub fn open_raster(path: &Path, max_pixels: u64) -> Result<RgbaImage, String> {
     if format == ImageFormat::Avif {
         return decode_avif_reader(reader, max_pixels, path);
     }
+    check_jpeg(&mut reader)?;
     let reader = ImageReader::with_format(reader, format);
     Ok(decode_bounded_upright(reader, limits(), max_pixels)?.into_rgba8())
 }
@@ -665,6 +708,52 @@ mod tests {
         std::fs::write(&path, png_header(4097, 4096)).unwrap();
         let error = crate::image_view::decode_surface(&path).unwrap_err();
         assert!(error.contains("16777216-pixel limit"), "{error}");
+    }
+
+    fn jpeg_with_xmp_pieces(pieces: usize) -> Vec<u8> {
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+            .encode_image(&image::RgbImage::new(2, 3))
+            .unwrap();
+        let mut file = jpeg[..2].to_vec();
+        // A 20-byte comment, so that one name straddles two 64 KiB reads.
+        file.extend([0xff, 0xfe, 0, 18]);
+        file.extend([b' '; 16]);
+        for _ in 0..pieces {
+            file.extend([0xff, 0xe1, 0, 77]);
+            file.extend(XMP_PIECE);
+            // An id, a total size that is never reached, and offset 0.
+            file.extend([b'0'; 32]);
+            file.extend([0xff; 4]);
+            file.extend([0; 4]);
+        }
+        file.extend(&jpeg[2..]);
+        file
+    }
+
+    #[test]
+    fn a_jpeg_with_too_many_xmp_pieces_is_refused_before_decoding() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pieces.jpg");
+        for (pieces, allowed) in [(MAX_XMP_PIECES, true), (MAX_XMP_PIECES + 1, false)] {
+            let bytes = jpeg_with_xmp_pieces(pieces);
+            std::fs::write(&path, &bytes).unwrap();
+            let results = [
+                ("bytes", decode_bytes(&bytes, "a").map(drop)),
+                ("file", open_raster(&path, 128).map(drop)),
+                ("surface", crate::image_view::decode_surface(&path).map(drop)),
+                ("preview", crate::media_preview::decode(&path, "image/jpeg").map(drop)),
+                ("document", crate::annotation::document::Document::open(&path).map(drop)),
+            ];
+            for (entry, result) in results {
+                if allowed {
+                    assert_eq!(result, Ok(()), "{entry}");
+                } else {
+                    let error = result.expect_err(entry);
+                    assert!(error.contains("Extended XMP pieces"), "{entry}: {error}");
+                }
+            }
+        }
     }
 
     #[test]
