@@ -402,8 +402,8 @@ fn desk() -> Desk {
 }
 
 /// A renderer-free policy `Loop` over the harness's output, as
-/// `tests/idle_inhibit.rs` builds one, with the window, canvas, surface
-/// and output-view slots the seat routing reads (as
+/// `tests/idle_inhibit.rs` builds one, with viud's main-world systems and
+/// the output-view slot the seat routing reads (as
 /// `tests/xdg_activation.rs`).
 fn policy_loop(h: &mut Harness) -> (Loop, EventLoop<'static, Loop>) {
     use dispatcher::wire::trait_::wire_trait::WireTrait;
@@ -413,10 +413,13 @@ fn policy_loop(h: &mut Harness) -> (Loop, EventLoop<'static, Loop>) {
         world::kind::build::base::spatial(
             world::world::manager::MAIN_WORLD,
             "main",
+            // viud's main-world systems (`main.rs`).
             vec![
+                Box::new(world::camera::system::base::CameraSystem),
                 Box::new(world::window::system::base::WindowSystem),
-                Box::new(world::canvas::system::base::CanvasSystem),
                 Box::new(world::surface::system::base::SurfaceSystem),
+                Box::new(world::canvas::system::base::CanvasSystem),
+                Box::new(world::seat::system::pointer::base::PointerSystem),
             ],
             &kernel,
         ),
@@ -1192,7 +1195,11 @@ fn input_right_after_a_lock_given_up_reaches_what_is_under_the_pointer() {
     assert!(theirs.axes > 0, "the scroll reaches the window under it");
     assert_eq!(theirs.buttons.len(), 2, "the click reaches it");
     let first = &d.h.client.state;
-    assert_eq!((first.axes, first.buttons.len()), (0, 0), "the first window");
+    assert_eq!(
+        (first.axes, first.buttons.len()),
+        (0, 0),
+        "the first window"
+    );
 }
 
 #[test]
