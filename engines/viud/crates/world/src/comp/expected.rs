@@ -129,7 +129,9 @@ fn rule_for(
         && named_output(space, name).is_none()
         && comp_model::rules::first_missing_output(name)
     {
-        logging::warn!(output = %name, app_id = ?app, "windows.rules output not found; using the default output");
+        warn!(
+            "windows.rules: no output {name:?} for app_id {app:?}; using the default output (correct the rule's output in settingsd)"
+        );
     }
     Some(spec)
 }

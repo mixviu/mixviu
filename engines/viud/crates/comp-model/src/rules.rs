@@ -187,7 +187,10 @@ mod tests {
 
     #[test]
     fn rules_query_names_the_refused_key_and_the_working_call() {
-        for (args, field) in [(json!({"path":"windows.rules"}), "path"), (json!([]), "args")] {
+        for (args, field) in [
+            (json!({"path":"windows.rules"}), "path"),
+            (json!([]), "args"),
+        ] {
             let reply = parse_window_command("comp.rules.list", &args)
                 .unwrap_err()
                 .wire_json();
@@ -214,9 +217,7 @@ mod tests {
 
     #[test]
     fn a_bad_entry_is_skipped_by_field_and_the_rest_apply() {
-        let geometry = |x: Value, y: Value, width: Value, height: Value| {
-            json!({"app_id":"bad","geometry":{"x":x,"y":y,"width":width,"height":height}})
-        };
+        let geometry = |x: Value, y: Value, width: Value, height: Value| json!({"app_id":"bad","geometry":{"x":x,"y":y,"width":width,"height":height}});
         let cases = [
             (json!("bad"), "entry"),
             (json!({"workspace":2}), "app_id"),
@@ -232,13 +233,34 @@ mod tests {
             (json!({"app_id":"bad","placement":"tiled"}), "placement"),
             (json!({"app_id":"bad","placement":true}), "placement"),
             (json!({"app_id":"bad","geometry":[1,2,3,4]}), "geometry"),
-            (json!({"app_id":"bad","geometry":{"x":1,"y":2,"w":3,"h":4}}), "geometry"),
-            (json!({"app_id":"bad","geometry":{"x":1,"y":2,"width":3}}), "geometry"),
-            (geometry(json!(0), json!(0), json!(0), json!(100)), "geometry"),
-            (geometry(json!(0), json!(0), json!(100), json!(-1)), "geometry"),
-            (geometry(json!("0"), json!(0), json!(100), json!(100)), "geometry"),
-            (geometry(json!(0), json!(0), json!(10.5), json!(100)), "geometry"),
-            (geometry(json!(0), json!(0), json!(1u64 << 40), json!(100)), "geometry"),
+            (
+                json!({"app_id":"bad","geometry":{"x":1,"y":2,"w":3,"h":4}}),
+                "geometry",
+            ),
+            (
+                json!({"app_id":"bad","geometry":{"x":1,"y":2,"width":3}}),
+                "geometry",
+            ),
+            (
+                geometry(json!(0), json!(0), json!(0), json!(100)),
+                "geometry",
+            ),
+            (
+                geometry(json!(0), json!(0), json!(100), json!(-1)),
+                "geometry",
+            ),
+            (
+                geometry(json!("0"), json!(0), json!(100), json!(100)),
+                "geometry",
+            ),
+            (
+                geometry(json!(0), json!(0), json!(10.5), json!(100)),
+                "geometry",
+            ),
+            (
+                geometry(json!(0), json!(0), json!(1u64 << 40), json!(100)),
+                "geometry",
+            ),
             (
                 json!({"app_id":"bad","placement":"maximized","geometry":{"x":0,"y":0,"width":1,"height":1}}),
                 "geometry",

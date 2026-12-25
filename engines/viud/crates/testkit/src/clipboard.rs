@@ -19,15 +19,14 @@ use wayland_client::protocol::{
     wl_surface::WlSurface,
 };
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
-use wayland_protocols::xdg::toplevel_drag::v1::client::{
-    xdg_toplevel_drag_manager_v1::XdgToplevelDragManagerV1,
-    xdg_toplevel_drag_v1::XdgToplevelDragV1,
-};
 use wayland_protocols::wp::primary_selection::zv1::client::{
     zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1,
     zwp_primary_selection_device_v1::{self, ZwpPrimarySelectionDeviceV1},
     zwp_primary_selection_offer_v1::{self, ZwpPrimarySelectionOfferV1},
     zwp_primary_selection_source_v1::{self, ZwpPrimarySelectionSourceV1},
+};
+use wayland_protocols::xdg::toplevel_drag::v1::client::{
+    xdg_toplevel_drag_manager_v1::XdgToplevelDragManagerV1, xdg_toplevel_drag_v1::XdgToplevelDragV1,
 };
 
 use crate::client::{ClientState, TestClient};
@@ -138,8 +137,7 @@ impl TestClient {
         origin: &WlSurface,
         serial: u32,
     ) -> (WlDataSource, XdgToplevelDragV1) {
-        let (name, _) =
-            crate::client::find_in(&self.state.globals, "xdg_toplevel_drag_manager_v1");
+        let (name, _) = crate::client::find_in(&self.state.globals, "xdg_toplevel_drag_manager_v1");
         let drags: XdgToplevelDragManagerV1 = self.registry().bind(name, 1, self.qh(), ());
         let manager = self.data_manager.as_ref().expect("bind_data_devices first");
         let source = manager.create_data_source(self.qh(), Vec::new());

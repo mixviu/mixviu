@@ -246,7 +246,10 @@ fn placement_window_rules() {
     };
     assert_eq!(dialog["placement"], "floating", "{dialog}");
     assert_eq!(dialog["workspace"], current(&f), "{dialog}");
-    assert_eq!((&dialog["width"], &dialog["height"]), (&json!(200), &json!(160)));
+    assert_eq!(
+        (&dialog["width"], &dialog["height"]),
+        (&json!(200), &json!(160))
+    );
 
     let updated = json!([{"app_id":"example.mail","workspace":1}]);
     set_rules(&mut f, updated.clone(), updated);

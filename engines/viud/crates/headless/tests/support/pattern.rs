@@ -1160,9 +1160,10 @@ impl Dispatch<XdgToplevel, ()> for State {
                 states.as_chunks::<4>().0.iter().any(|bytes| {
                     u32::from_ne_bytes(*bytes) == xdg_toplevel::State::Activated as u32
                 });
-            let maximized = states.as_chunks::<4>().0.iter().any(|bytes| {
-                u32::from_ne_bytes(*bytes) == xdg_toplevel::State::Maximized as u32
-            });
+            let maximized =
+                states.as_chunks::<4>().0.iter().any(|bytes| {
+                    u32::from_ne_bytes(*bytes) == xdg_toplevel::State::Maximized as u32
+                });
             state.configures.push((width, height, maximized));
             state.log_scale(ScaleEvent::Configure(
                 width,

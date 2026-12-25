@@ -162,7 +162,10 @@ fn a_shown_again_window_keeps_its_placement() {
     h.client.attach(&surface, 300, 200);
     h.roundtrip();
     h.tick_frame();
-    assert_eq!(h.record(&h.handle_of(&surface)).unwrap().workspace(), before);
+    assert_eq!(
+        h.record(&h.handle_of(&surface)).unwrap().workspace(),
+        before
+    );
 }
 
 #[test]
@@ -245,9 +248,7 @@ mod x11 {
             parent: None,
         });
         host.initialize_surface_data(window.clone());
-        host.space
-            .state
-            .map_element(window.clone(), (0, 0), false);
+        host.space.state.map_element(window.clone(), (0, 0), false);
         let id = host.comp.registry.id_for_handle(&handle).unwrap();
         host.comp.registry.set_pid(id, Some(pid)).unwrap();
         world::comp::expected::prepare_map(&mut host.comp, &host.space.state, &window);
