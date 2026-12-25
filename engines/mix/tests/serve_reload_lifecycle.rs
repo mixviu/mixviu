@@ -609,10 +609,7 @@ impl KeepFixture {
 #[ignore = "subprocess fixture"]
 fn keep_child_fixture() {
     // Put spaces and closing parentheses in field 2 of /proc/PID/stat.
-    assert_eq!(
-        unsafe { libc::prctl(libc::PR_SET_NAME, c"child ) [x]".as_ptr()) },
-        0
-    );
+    std::fs::write("/proc/self/comm", "child ) [x]").unwrap();
     let Ok(mut stream) = UnixStream::connect(std::env::var_os("REL_KEEP_SOCKET").unwrap()) else {
         return;
     };
