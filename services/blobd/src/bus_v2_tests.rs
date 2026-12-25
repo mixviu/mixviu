@@ -5,7 +5,8 @@
 //! signed inventory; alpha fetches from beta; gamma is a peer that beta
 //! has set to `none`. Gated like the other broker tests: run with
 //! `MIX_TEST_NODED_EXE` naming an exact-revision noded and `--ignored`,
-//! after building the tree's blobd (`MIX_TEST_BLOBD_EXE` overrides it).
+//! after `cargo build -p blobd -p noded`: no integration test builds the
+//! blobd binary for a `--lib` run (`MIX_TEST_BLOBD_EXE` overrides it).
 //!
 //! The members sit on loopback addresses, and the real blobd refuses a
 //! loopback lane bind (L1). So the real binary runs on beta for the Bus
@@ -275,7 +276,8 @@ impl Mesh {
             }
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "blobd with a loopback lane_bind did not exit"
+                "blobd with a loopback lane_bind did not exit: is {} built from this tree? (cargo build -p blobd)",
+                test_binaries::binary("blobd", env!("CARGO_MANIFEST_DIR")).display()
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         };

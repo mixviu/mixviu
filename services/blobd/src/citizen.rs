@@ -1876,13 +1876,13 @@ mod tests {
             .map(|r| reply_body(r).1)
             .filter(|body| body["error_code"] == "BUSY")
             .collect();
-        let served = replies
-            .iter()
-            .filter(|r| r.get("rc") == Some("0"))
-            .count();
+        let served = replies.iter().filter(|r| r.get("rc") == Some("0")).count();
         assert_eq!(served, 2, "{replies:?}");
         assert_eq!(busy.len(), 4, "{replies:?}");
-        assert!(busy.iter().all(|b| b["hint"].as_str().is_some_and(|h| !h.is_empty())));
+        assert!(
+            busy.iter()
+                .all(|b| b["hint"].as_str().is_some_and(|h| !h.is_empty()))
+        );
         stop_tx.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(3), service)
             .await
@@ -1920,7 +1920,10 @@ mod tests {
         let body: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(body["error"], "no_lane");
         let hint = body["hint"].as_str().unwrap();
-        assert!(hint.contains("blob.path") && hint.contains("blob.fetch"), "{hint}");
+        assert!(
+            hint.contains("blob.path") && hint.contains("blob.fetch"),
+            "{hint}"
+        );
         // A source inside the store names the store, not HELP.
         let hint = error_hint(&StoreError::SourceInsideStore);
         assert!(hint.contains("inside blobd's own store"), "{hint}");

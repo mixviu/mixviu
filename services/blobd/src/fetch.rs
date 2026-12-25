@@ -247,7 +247,11 @@ impl Roster {
             .iter()
             .filter_map(|peer| {
                 let name = peer.get("name").and_then(Value::as_str)?;
-                let addr = peer.get("mesh_addr").and_then(Value::as_str)?.parse().ok()?;
+                let addr = peer
+                    .get("mesh_addr")
+                    .and_then(Value::as_str)?
+                    .parse()
+                    .ok()?;
                 Some((name.to_string(), addr))
             })
             .collect();
@@ -2095,7 +2099,10 @@ mod tests {
         else {
             panic!("a hostile host is a mismatch");
         };
-        assert!(!message.contains('\n') && !message.contains('\u{1b}'), "{message}");
+        assert!(
+            !message.contains('\n') && !message.contains('\u{1b}'),
+            "{message}"
+        );
         assert!(message.contains("\\n\\u{1b}[31m"), "{message}");
         assert!(message.len() < 300, "{message}");
         assert_eq!(printable("a\nb"), "a\\nb");
@@ -2274,7 +2281,11 @@ mod tests {
             .await
             .expect("blob.fetched");
         assert_eq!(event["outcome"], "ok", "{event}");
-        assert_eq!(rosters.load(Ordering::SeqCst), 1, "noded.peers reads per attempt");
+        assert_eq!(
+            rosters.load(Ordering::SeqCst),
+            1,
+            "noded.peers reads per attempt"
+        );
     }
 
     // ---- The production wiring: ONE slot for Inner and every part ----
