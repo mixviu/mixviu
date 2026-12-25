@@ -90,6 +90,14 @@ sudo ./mixit try start
 sudo ./mixit try remove
 ```
 
+**Remove** deletes the trial with its home folder, `/home/mix`. Copy out anything
+you want to keep first; with the trial stopped it is at
+`/var/lib/machines/mixviu-try/home/mix` on the host, which needs `sudo` to read.
+
+A trial keeps the release it was made with. A newer `mixit` cannot upgrade it in
+place yet: it prints the command that starts the trial as it is, and the ones that
+replace it with the new release.
+
 ## Advanced
 
 Everything below is detail: what the script checks, what runs inside the
