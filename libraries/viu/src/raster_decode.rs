@@ -124,19 +124,32 @@ pub fn check_dimensions(width: u32, height: u32) -> Result<(), String> {
 /// before giving a file to `image`, which parses them even for the dimensions.
 /// Every piece holds [`XMP_PIECE`], so counting that anywhere in the file finds
 /// them all, however loosely the decoder reads markers. `file` is left where
-/// it was.
+/// it was, refused or not.
 pub(crate) fn check_jpeg(file: &mut (impl BufRead + Seek)) -> Result<(), String> {
     let error = |e: std::io::Error| e.to_string();
-    if !file.fill_buf().map_err(error)?.starts_with(b"\xff\xd8") {
+    let start = file.stream_position().map_err(error)?;
+    let mut magic = [0; 2];
+    let few = match file.read_exact(&mut magic) {
+        Ok(()) if magic == *b"\xff\xd8" => few_xmp_pieces(file).map_err(error)?,
+        // Another format, or too short to be any.
+        _ => true,
+    };
+    file.seek(SeekFrom::Start(start)).map_err(error)?;
+    if few {
         return Ok(());
     }
-    let start = file.stream_position().map_err(error)?;
+    Err(format!(
+        "this JPEG's metadata is in more than {MAX_XMP_PIECES} parts, too many to open; save a copy without its metadata (XMP) and open that"
+    ))
+}
+
+fn few_xmp_pieces(file: &mut impl Read) -> std::io::Result<bool> {
     let mut buf = vec![0; 64 * 1024];
     let (mut kept, mut pieces) = (0, 0);
     loop {
-        let read = file.read(&mut buf[kept..]).map_err(error)?;
+        let read = file.read(&mut buf[kept..])?;
         if read == 0 {
-            break;
+            return Ok(true);
         }
         let len = kept + read;
         pieces += buf[..len]
@@ -144,16 +157,12 @@ pub(crate) fn check_jpeg(file: &mut (impl BufRead + Seek)) -> Result<(), String>
             .filter(|w| w[0] == XMP_PIECE[0] && *w == XMP_PIECE)
             .count();
         if pieces > MAX_XMP_PIECES {
-            return Err(format!(
-                "this JPEG has more than {MAX_XMP_PIECES} Extended XMP pieces; save a copy without its metadata and open that"
-            ));
+            return Ok(false);
         }
         // The next name can start in this read and end in the next one.
         kept = len.min(XMP_PIECE.len() - 1);
         buf.copy_within(len - kept..len, 0);
     }
-    file.seek(SeekFrom::Start(start)).map_err(error)?;
-    Ok(())
 }
 
 /// Decode an image under the limits, downscaled to the texture target.
@@ -716,9 +725,9 @@ mod tests {
             .encode_image(&image::RgbImage::new(2, 3))
             .unwrap();
         let mut file = jpeg[..2].to_vec();
-        // A 20-byte comment, so that one name straddles two 64 KiB reads.
-        file.extend([0xff, 0xfe, 0, 18]);
-        file.extend([b' '; 16]);
+        // An 18-byte comment, so that one name straddles two 64 KiB reads.
+        file.extend([0xff, 0xfe, 0, 16]);
+        file.extend([b' '; 14]);
         for _ in 0..pieces {
             file.extend([0xff, 0xe1, 0, 77]);
             file.extend(XMP_PIECE);
@@ -738,6 +747,11 @@ mod tests {
         for (pieces, allowed) in [(MAX_XMP_PIECES, true), (MAX_XMP_PIECES + 1, false)] {
             let bytes = jpeg_with_xmp_pieces(pieces);
             std::fs::write(&path, &bytes).unwrap();
+            // One byte at a time, from a position that is not the start.
+            let mut slow = BufReader::with_capacity(1, Cursor::new([&b"ab"[..], &bytes].concat()));
+            slow.seek(SeekFrom::Start(2)).unwrap();
+            assert_eq!(check_jpeg(&mut slow).is_ok(), allowed);
+            assert_eq!(slow.stream_position().unwrap(), 2);
             let results = [
                 ("bytes", decode_bytes(&bytes, "a").map(drop)),
                 ("file", open_raster(&path, 128).map(drop)),
@@ -759,7 +773,7 @@ mod tests {
                     assert_eq!(result, Ok(()), "{entry}");
                 } else {
                     let error = result.expect_err(entry);
-                    assert!(error.contains("Extended XMP pieces"), "{entry}: {error}");
+                    assert!(error.contains("without its metadata"), "{entry}: {error}");
                 }
             }
         }
