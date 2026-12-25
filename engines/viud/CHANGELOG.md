@@ -53,6 +53,15 @@
 ## 0.2.0
 
 - Add `comp.window.place_as`, `comp.window.tile_key` and `comp.tiles.get`.
+- Add `comp.tiles.split {output, workspace, spec}` and the `tiles.changed`
+  window-extension topic.
+  The spec accepts a left fraction, a side's width/height aspect, or a side's logical pixel extent.
+  viud rounds the requested extent up once and assigns the exact remainder to its complement.
+  Set `fill: true` to give a lone visible tile the usable area. The default keeps its share.
+  `comp.tiles.get` returns the active spec. When the spec, membership or rectangles
+  change, each visible tile's `rect` gives its assigned logical content rectangle,
+  matching the `window_*` fields in `comp.windows.list`. Tiles without title bars
+  sit flush along the split, including when no split is set.
   Super+arrow uses the same tiling transition as agents, including mirrored
   slots across adjacent outputs. Super+PageUp toggles maximise,
   Super+PageDown minimises, and Super+Backspace restores and focuses.
