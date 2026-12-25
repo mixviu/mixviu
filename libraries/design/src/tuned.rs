@@ -8,6 +8,9 @@
 //! tuned values move: the compiled colours already meet every floor. A tune
 //! that meets its floors comes back byte for byte.
 //!
+//! One untuned token moves: the weak fade, upward only and only while
+//! `chrome.text` is a live tune, because weak text is that tune faded.
+//!
 //! Two things are drawn that the role table does not name, and both are held
 //! to a floor only as far as the untuned design meets it, so neither asks
 //! more of a tune than the shipped look gives:
@@ -201,7 +204,10 @@ pub fn repair(
     let (served_chrome, served_alphas) = loop {
         let served_chrome = page.repair_colours(chrome, &authored, &mut live);
         let served = active(&served_chrome);
-        match page.repair_alphas(&served, design, alphas) {
+        // Weak text is the text colour faded, so a tuned text colour may
+        // take a stronger fade than the design gives its own ink.
+        let ink_tuned = live.contains("chrome.text");
+        match page.repair_alphas(&served, design, alphas, ink_tuned) {
             Ok(served_alphas) => break (served_chrome, served_alphas),
             Err(row) => page.give_way_for_alpha(row, &served, design, &mut live),
         }
@@ -614,13 +620,16 @@ impl<'a> Page<'a> {
         rows
     }
 
-    /// Raise a tuned fade until it passes. If no candidate passes, try the
-    /// design token and return the failing row if even that cannot pass.
+    /// Raise a tuned fade until it passes, and the weak fade of a tuned text
+    /// colour too: the user chose the colour, and the fade follows it. If no
+    /// candidate passes, try the design token and return the failing row if
+    /// even that cannot pass.
     fn repair_alphas(
         &self,
         active: &Active,
         design: Alphas,
         authored: Alphas,
+        ink_tuned: bool,
     ) -> Result<Alphas, Measured> {
         let failure = |alphas: Alphas, name: &str| {
             self.alpha_rows(active, design, alphas)
@@ -628,7 +637,7 @@ impl<'a> Page<'a> {
                 .find(|row| row.foreground == name && row.ratio < row.floor)
         };
         let raised = |from: f64, original: f64, name: &str, with: &dyn Fn(f64) -> Alphas| {
-            if from != original
+            if (from != original || (ink_tuned && name == WEAK))
                 && let Some(alpha) = (0..=100)
                     .map(|step| (from + f64::from(step) / 100.0).min(1.0))
                     .find(|alpha| failure(with(*alpha), name).is_none())
