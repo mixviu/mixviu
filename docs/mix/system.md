@@ -1028,8 +1028,8 @@ builtin reads field 22 of `/proc/PID/stat`, the start time in kernel ticks since
 boot. The successor calls `proc_adopt(pid, {tag, start_ticks})` with the stored
 value. It opens the pidfd before checking the start time. A missing PID or
 different start time raises `PROC_GONE` without signalling the process. Use
-`on lifecycle.commit` to adopt after a reload. A PID already monitored or owned
-by another Mix reaper raises `PROC_OWNED`.
+`on lifecycle.commit` to adopt after a reload. A PID that another watch or Mix
+reaper still holds raises `PROC_OWNED`; a released child is free to adopt.
 
 Adoption shares the 128-slot limit and delivers one `proc.exited` event with
 `adopted:true`. If the Mix process is the kernel parent, it reaps the child
