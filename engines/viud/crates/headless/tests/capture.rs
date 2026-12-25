@@ -5475,7 +5475,10 @@ fn super_window_actions_and_title_bar_bus_verb() {
         if carried == (ax + 50.0, ay + 30.0) {
             break;
         }
-        assert!(Instant::now() < deadline, "the drag did not carry the window: {carried:?}");
+        assert!(
+            Instant::now() < deadline,
+            "the drag did not carry the window: {carried:?}"
+        );
         thread::sleep(Duration::from_millis(20));
     }
     let log = process.root.join("super-lock.log");

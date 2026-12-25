@@ -234,7 +234,11 @@ mod tests {
             seat.press("mouse", button);
             seat.release("mouse", button);
             assert!(seat.paired(), "{:?}", seat.client);
-            assert_eq!(seat.client.get(&button), Some(&0), "the click reached the app");
+            assert_eq!(
+                seat.client.get(&button),
+                Some(&0),
+                "the click reached the app"
+            );
         }
     }
 
@@ -250,7 +254,12 @@ mod tests {
         seat.vt_pause();
         seat.release("trackpad", RIGHT);
         seat.release("mouse", LEFT);
-        assert!(seat.paired(), "{:?}, {} lone", seat.client, seat.lone_releases);
+        assert!(
+            seat.paired(),
+            "{:?}, {} lone",
+            seat.client,
+            seat.lone_releases
+        );
     }
 
     #[test]
@@ -265,9 +274,18 @@ mod tests {
         // same button is an ordinary click.
         seat.logo = false;
         seat.press("mouse", LEFT);
-        assert_eq!(seat.client.get(&LEFT), Some(&1), "the press reached the app");
+        assert_eq!(
+            seat.client.get(&LEFT),
+            Some(&1),
+            "the press reached the app"
+        );
         seat.release("mouse", LEFT);
-        assert!(seat.paired(), "{:?}, {} lone", seat.client, seat.lone_releases);
+        assert!(
+            seat.paired(),
+            "{:?}, {} lone",
+            seat.client,
+            seat.lone_releases
+        );
     }
 
     #[test]
