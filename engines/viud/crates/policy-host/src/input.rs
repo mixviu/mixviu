@@ -750,6 +750,10 @@ fn targeted_button(
         );
         pointer.frame(&mut lp.state);
     }
+    // The session lock's rule at delivery (seat paths do the same).
+    if let Some(handle) = seat_of(lp, seat) {
+        lp.state.keep_seat_off_clients(&handle);
+    }
     note_hold(lp, seat, Hold::Button(button), pressed);
     injected(lp, seat);
     pointer.button(
@@ -1602,6 +1606,10 @@ fn inject_scroll(
                 }
             }
             if carries_anything && let Some(pointer) = agent_pointer(lp) {
+                // The session lock's rule at delivery (seat paths do the same).
+                if let Some(agent) = seat_of(lp, SeatKind::Agent) {
+                    lp.state.keep_seat_off_clients(&agent);
+                }
                 pointer.axis(&mut lp.state, frame);
                 pointer.frame(&mut lp.state);
             }

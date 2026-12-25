@@ -275,7 +275,8 @@ readback or a live protocol resource. No renderer or buffer semantics change.
 
 ## Input-method suspension and keyboard-grab identity (2026-12-25)
 
-Files: `wayland/input_method/{mod,input_method_handle,input_method_keyboard_grab}.rs`.
+Files: `wayland/input_method/{mod,input_method_handle,input_method_keyboard_grab}.rs`,
+`input/keyboard/mod.rs`, `input/pointer/mod.rs`.
 viud suspends both seats' input methods while the session is locked: an input
 method's keyboard grab receives every key on its seat whatever has focus, and
 text-input forwards the focused field's surrounding text to it.
@@ -300,6 +301,10 @@ text-input forwards the focused field's surrounding text to it.
   held keys whose press reached the focus (not intercepted). viud releases
   those to the old focus when a lock is accepted, before focus leaves it, so a
   key the user-key layer swallowed gets no stray release.
+- `PointerHandle::current_focus_with_location()` (`input/pointer/mod.rs`): the
+  pointer focus with its origin. viud keeps it when a lock is accepted, so a
+  lock given up before the policy enters it puts the pointer back on that
+  surface with no motion.
 
 Client-visible semantics (keep them; do not "repair" the silence by notifying
 or restoring grabs, which would reopen the leak): there is no protocol event
@@ -307,6 +312,15 @@ for a refused or ended grab. A grab object made while suspended is silent for
 good, even after resuming. An input method whose grab was ended at lock entry
 gets no more keys on that object and must grab again after unlock; destroying
 the old object then leaves the new grab alone.
+
+Known limitation: an input method that grabs the keyboard once and keeps the
+grab whatever has focus (rather than grabbing on `activate`) is not prompted
+to grab again after unlock when the restored focus has no text field (no
+`activate` is sent there), so it gets no keys until something activates it;
+the keys reach the focused client instead. There is no protocol event to tell
+it the grab ended. Re-installing the old grab object at unlock would need the
+seat keyboard and its current keymap and modifier state in the resume path;
+not done.
 
 Guard:
 `wayland::input_method::suspension_guard::a_suspended_input_method_cannot_grab_or_write_and_only_the_recorded_grab_ends`

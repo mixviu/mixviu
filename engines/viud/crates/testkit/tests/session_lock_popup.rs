@@ -10,7 +10,10 @@
 //!   Orphaned, either seat) is answered `popup_done` and takes nothing;
 //! - popup grabs and focus from before the lock end, on both seats;
 //!   text-input focus follows the keyboard off the window; a later focus on
-//!   either seat does not stick;
+//!   either seat does not stick, and input viud routes after one set past
+//!   its focus hook reaches no client even before the next pass;
+//! - a lock given up before `locked` gives the keyboard back at once (and,
+//!   before any pass, the pointer, so a click in place reaches the window);
 //! - input methods are suspended: no keyboard grab, no text-input forwards,
 //!   no commits; one that grabs again after unlock keeps its new grab when
 //!   it destroys the old object;
@@ -24,6 +27,8 @@
 //! the harness's dispatch state and comp state for the call and sees the
 //! harness's output and windows. Clicks on the lock surface are delivered to
 //! it directly: the locked hit test (`session_lock::hit`) is not exercised.
+//! Routed input goes through the seat crate's `inject::key_on` and
+//! `button_on` on that `Loop`, as the backends and `comp.input` deliver.
 
 use std::fs::File;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd};
@@ -438,6 +443,12 @@ fn policy_loop(h: &mut Harness) -> (Loop, EventLoop<'static, Loop>) {
 /// keyboards kept off client windows, the `locked` confirmation once every
 /// output presented.
 fn pass(d: &mut Desk) {
+    on_loop(d, world::comp::session_lock::service);
+}
+
+/// `f` on the policy `Loop`, given the harness's dispatch and comp state for
+/// the call, the policy space showing the harness's windows.
+fn on_loop(d: &mut Desk, f: impl FnOnce(&mut Loop)) {
     use dispatcher::wire::trait_::wire_trait::WireTrait;
     if d.policy.is_none() {
         d.policy = Some(policy_loop(&mut d.h));
@@ -453,7 +464,7 @@ fn pass(d: &mut Desk) {
     space.refresh();
     std::mem::swap(&mut lp.state, &mut d.h.wire.state);
     std::mem::swap(&mut lp.inner.comp, &mut d.h.wire.inner.comp);
-    world::comp::session_lock::service(lp);
+    f(lp);
     std::mem::swap(&mut lp.inner.comp, &mut d.h.wire.inner.comp);
     std::mem::swap(&mut lp.state, &mut d.h.wire.state);
     d.h.roundtrip();
@@ -570,6 +581,52 @@ fn forget(d: &mut Desk) {
     state.buttons.clear();
     state.keys.clear();
     state.popup_dones = 0;
+}
+
+/// `which` seats' keyboards and pointers put on the window by smithay's own
+/// calls, past viud's focus hook (as a path that skipped it would).
+fn stray_focus(d: &mut Desk, which: &[usize]) {
+    for &which in which {
+        let seat = seat(&d.h, which);
+        let window = d.server_window.clone();
+        let serial = SERIAL_COUNTER.next_serial();
+        let keyboard = seat.get_keyboard().unwrap();
+        keyboard.set_focus(&mut d.h.wire.state, Some(window.clone()), serial);
+        let pointer = seat.get_pointer().unwrap();
+        pointer.motion(
+            &mut d.h.wire.state,
+            Some((window, Point::from((0.0, 0.0)))),
+            &MotionEvent {
+                location: Point::from((10.0, 10.0)),
+                serial: SERIAL_COUNTER.next_serial(),
+                time: 0,
+            },
+        );
+        pointer.frame(&mut d.h.wire.state);
+    }
+    d.h.roundtrip();
+}
+
+/// A key on both seats and a click on the agent seat through viud's own
+/// routing (seat `inject::key_on` / `button_on`: where the backends and an
+/// admitted `comp.input` deliver), with no lock pass. Returns the keys and
+/// buttons the window's client got from them.
+fn routed_input(d: &mut Desk) -> (Vec<(u32, bool)>, usize) {
+    use surfaces::SeatKind;
+    forget(d);
+    let key = smithay::input::keyboard::Keycode::new(EV_A + 8);
+    on_loop(d, |lp| {
+        for kind in [SeatKind::Human, SeatKind::Agent] {
+            for pressed in [true, false] {
+                ::seat::inject::key_on(lp, kind, key, pressed, 0);
+            }
+        }
+        for pressed in [true, false] {
+            ::seat::inject::button_on(lp, SeatKind::Agent, BTN_LEFT, pressed, 0);
+        }
+    });
+    let client = &d.h.client.state;
+    (client.keys.clone(), client.buttons.len())
 }
 
 /// Every lock rule the seats break now: a seat, popup or input-method grab
@@ -810,6 +867,10 @@ fn grabs_and_focus_from_before_the_lock_end_when_it_begins_on_both_seats() {
 fn a_later_focus_on_either_seat_does_not_stick_while_locked() {
     let mut d = desk();
     let mut locker = Peer::connect(&mut d);
+    // Unlocked, viud's routing delivers to the window (the positive control).
+    let (keys, buttons) = routed_input(&mut d);
+    assert_eq!(keys.len(), 4, "both seats' keys reach the window: {keys:?}");
+    assert_eq!(buttons, 2, "the agent's click reaches the window");
     lock(&mut d, &mut locker, true);
     // Through viud's focus hook: refused at once, on both seats.
     let lock_surface = server_lock_surface(&d.h);
@@ -823,21 +884,30 @@ fn a_later_focus_on_either_seat_does_not_stick_while_locked() {
     let mut broken = seat_rules(&d, lock_surface);
     // Around the hook (smithay's own focus call), the next pass takes the
     // agent seat's keyboard and pointer back off the window.
-    d.h.focus_agent_keyboard(&d.window);
-    let pointer = seat(&d.h, AGENT).get_pointer().unwrap();
-    pointer.motion(
-        &mut d.h.wire.state,
-        Some((d.server_window.clone(), Point::from((0.0, 0.0)))),
-        &MotionEvent {
-            location: Point::from((10.0, 10.0)),
-            serial: SERIAL_COUNTER.next_serial(),
-            time: 0,
-        },
-    );
-    pointer.frame(&mut d.h.wire.state);
-    d.h.roundtrip();
+    stray_focus(&mut d, &[AGENT]);
     forget(&mut d);
     broken.extend(broken_rules(&mut d, Some(&mut locker), 0..=0));
+    // Around the hook again, on both seats, and input routed before any
+    // pass: delivery itself keeps each seat off the window. (`forget` drops
+    // only the enters the stray focus sent.)
+    stray_focus(&mut d, &[PRIMARY, AGENT]);
+    let (keys, buttons) = routed_input(&mut d);
+    if !keys.is_empty() || buttons != 0 {
+        broken.push(format!(
+            "routed input reached the window: keys {keys:?}, {buttons} button(s)"
+        ));
+    }
+    for which in [PRIMARY, AGENT] {
+        let seat = seat(&d.h, which);
+        let keyboard = seat.get_keyboard().unwrap().current_focus();
+        let pointer = seat.get_pointer().unwrap().current_focus();
+        let lock = &d.h.wire.state.session_lock;
+        for focus in [keyboard, pointer].into_iter().flatten() {
+            if !lock.owns(&focus) {
+                broken.push(format!("after routed input seat {which} is on {focus:?}"));
+            }
+        }
+    }
     assert_kept("a later focus", broken);
 }
 
@@ -927,29 +997,61 @@ fn an_input_method_that_grabs_again_after_unlock_keeps_its_new_grab() {
 }
 
 #[test]
-fn a_lock_given_up_before_any_pass_gives_the_keyboard_back() {
+fn a_lock_given_up_before_any_pass_gives_the_keyboard_and_pointer_back() {
     let mut d = desk();
     let mut locker = Peer::connect(&mut d);
     locker.lock(&mut d.h);
-    assert!(
-        seat(&d.h, PRIMARY)
-            .get_keyboard()
-            .unwrap()
-            .current_focus()
-            .is_none()
-    );
-    locker.unlock(&mut d.h);
     let primary = seat(&d.h, PRIMARY);
+    assert!(primary.get_keyboard().unwrap().current_focus().is_none());
+    assert!(primary.get_pointer().unwrap().current_focus().is_none());
+    locker.unlock(&mut d.h);
     assert_eq!(
         primary.get_keyboard().unwrap().current_focus(),
         Some(d.server_window.clone())
     );
+    assert_eq!(
+        primary.get_pointer().unwrap().current_focus(),
+        Some(d.server_window.clone()),
+        "the pointer is back on the window with no motion"
+    );
     assert!(!primary.input_method().is_suspended());
+    // A click where the pointer rests reaches the window.
+    forget(&mut d);
+    click_in_place(&mut d, PRIMARY);
+    let buttons = &d.h.client.state.buttons;
+    assert_eq!(buttons.len(), 2, "the click reaches the window: {buttons:?}");
     pass(&mut d);
     assert_eq!(
         primary.get_keyboard().unwrap().current_focus(),
         Some(d.server_window.clone())
     );
+}
+
+#[test]
+fn a_lock_given_up_after_lock_entry_gives_the_keyboard_back_at_once() {
+    let mut d = desk();
+    let mut locker = Peer::connect(&mut d);
+    // Accepted and entered by a policy pass, not yet `locked`.
+    lock(&mut d, &mut locker, false);
+    let primary = seat(&d.h, PRIMARY);
+    let keyboard = primary.get_keyboard().unwrap();
+    assert_ne!(keyboard.current_focus(), Some(d.server_window.clone()));
+    // The lock client gives up before `locked`: the keyboard is back on the
+    // window at once, not only at the policy's next pass.
+    locker.unlock(&mut d.h);
+    assert_eq!(
+        keyboard.current_focus(),
+        Some(d.server_window.clone()),
+        "the keyboard is back with no pass"
+    );
+    assert!(!primary.input_method().is_suspended());
+    // The next pass (the policy's `leave`) keeps it there, and keys reach it.
+    pass(&mut d);
+    assert_eq!(keyboard.current_focus(), Some(d.server_window.clone()));
+    forget(&mut d);
+    d.h.key(EV_A + 8, true, false);
+    d.h.key(EV_A + 8, false, false);
+    assert_eq!(d.h.client.state.keys, vec![(EV_A, true), (EV_A, false)]);
 }
 
 #[test]

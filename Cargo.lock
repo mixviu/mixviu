@@ -10521,6 +10521,7 @@ dependencies = [
  "policy-host",
  "protocols",
  "screencopy",
+ "seat",
  "serde_json",
  "smithay",
  "surfaces",

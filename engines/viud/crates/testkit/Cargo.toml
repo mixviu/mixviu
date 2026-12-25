@@ -49,5 +49,7 @@ design.workspace = true
 serde_json.workspace = true
 decor = { workspace = true }
 policy-host = { workspace = true }
+# The session-lock tests route input through viud's seat paths.
+seat = { workspace = true }
 # The offline X11 suite: smithay's offline setters.
 smithay = { workspace = true, features = ["offline_test"] }

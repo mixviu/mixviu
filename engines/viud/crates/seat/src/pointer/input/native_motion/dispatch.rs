@@ -128,6 +128,10 @@ pub fn dispatch_on(
             under_hit = Some((surface, origin));
         }
     }
+    // The session lock's rule at routing: locked, the motion focuses a lock
+    // surface or nothing, whatever target the hit test, a caller or a grab
+    // named (dispatcher `lock_admits`).
+    under_hit = under_hit.filter(|(surface, _)| _loop.state.lock_admits(surface));
 
     if seat == surfaces::SeatKind::Human
         && let Some(registry) = _loop.inner.surface_mut().registry.as_mut()

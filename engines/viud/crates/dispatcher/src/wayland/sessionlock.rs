@@ -29,6 +29,7 @@ use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_se
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, DisplayHandle, Resource};
+use smithay::utils::{Logical, Point};
 use smithay::wayland::session_lock::{
     LockSurface, LockSurfaceConfigure, SessionLockHandler, SessionLockManagerState, SessionLocker,
 };
@@ -76,9 +77,14 @@ pub struct SessionLock {
     /// the scene and the present path hold the loop shared.
     built: RefCell<BTreeSet<String>>,
     presented: RefCell<BTreeSet<String>>,
-    /// The main keyboard's focus when the lock was accepted, until the policy
-    /// takes it at lock entry ([`Self::take_prior_focus`]) or the lock aborts.
+    /// The main keyboard's focus when the lock was accepted, kept until the
+    /// lock ends: an abort gives it back at once, whether or not the policy
+    /// entered the lock (it holds its own copy for unlock, [`Self::entered`]).
     prior_focus: Option<WlSurface>,
+    /// The main pointer's focus and its origin when the lock was accepted,
+    /// until the policy enters the lock: from then the policy retargets the
+    /// pointer when the lock ends, so only an abort before that uses it.
+    prior_pointer: Option<(WlSurface, Point<f64, Logical>)>,
 }
 
 impl SessionLock {
@@ -94,13 +100,16 @@ impl SessionLock {
             built: RefCell::new(BTreeSet::new()),
             presented: RefCell::new(BTreeSet::new()),
             prior_focus: None,
+            prior_pointer: None,
         }
     }
 
-    /// The main keyboard's focus when the lock was accepted (taken once: the
-    /// policy restores it at unlock).
-    pub fn take_prior_focus(&mut self) -> Option<WlSurface> {
-        self.prior_focus.take()
+    /// The policy entered the lock: the main keyboard's focus when the lock
+    /// was accepted, for the policy to restore at unlock (the lock keeps its
+    /// own copy for an abort). The pointer is the policy's from here.
+    pub fn entered(&mut self) -> Option<WlSurface> {
+        self.prior_pointer = None;
+        self.prior_focus.clone()
     }
 
     pub fn phase(&self) -> Phase {
@@ -121,6 +130,16 @@ impl SessionLock {
         self.surfaces
             .values()
             .any(|lock| lock.wl_surface() == surface)
+    }
+
+    /// Whether `surface` is one of this lock's surfaces or a subsurface of
+    /// one (the locked hit test can put the pointer on either).
+    pub fn owns_tree(&self, surface: &WlSurface) -> bool {
+        let mut root = surface.clone();
+        while let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
+            root = parent;
+        }
+        self.owns(&root)
     }
 
     pub fn surfaces(&self) -> impl Iterator<Item = (&String, &LockSurface)> {
@@ -177,6 +196,7 @@ impl SessionLock {
         self.built.borrow_mut().clear();
         self.presented.borrow_mut().clear();
         self.prior_focus = None;
+        self.prior_pointer = None;
     }
 }
 
@@ -226,7 +246,9 @@ impl Dispatch {
     /// and its keyboard and pointer leave every surface; text-input focus
     /// follows the keyboard, so an input method can reach only a lock surface
     /// (and is suspended besides). Held keys the focus saw are released to it
-    /// before it loses the keyboard. Unlock restores the main keyboard only.
+    /// before it loses the keyboard. Unlock and an abort restore the main
+    /// keyboard; an abort before the policy entered the lock, the main
+    /// pointer too (after entry the policy retargets it when the lock ends).
     pub fn release_seats(&mut self, time: u32) {
         use smithay::desktop::PopupUngrabStrategy;
         use smithay::input::pointer::MotionEvent;
@@ -245,6 +267,19 @@ impl Dispatch {
             seat.input_method().forget_keyboard_grab();
             if let Some(keyboard) = seat.get_keyboard() {
                 keyboard.unset_grab(self);
+                // A delivery to a client other than the lock's after a lock
+                // is accepted, and deliberate: releases of keys this
+                // focus itself saw pressed before the lock (forwarded, not
+                // taken by a binding), so it does not come back to a stuck
+                // key. Nothing typed after the lock rides on it. Main sends
+                // the same releases at lock entry, phase already active:
+                // policy-host `input::release_keys_for_lock` (input.rs:130,
+                // "the client that still holds the keyboard gets the releases
+                // of every held non-modifier key now, before the lock takes
+                // focus away") runs seat `release_held_keys`
+                // (keyboard/input/keyboard.rs:17) when `session_lock::entering`
+                // — from viud's loop (main.rs:719) and Bus pass (comp.rs:516).
+                // Here it runs at accept instead, where focus now leaves.
                 release_held_keys(self, &keyboard, time);
                 let serial = SERIAL_COUNTER.next_serial();
                 self.focus_keyboard_guarded(&keyboard, None, serial);
@@ -270,25 +305,48 @@ impl Dispatch {
     }
 
     /// One locked pass for the agent seat (the main keyboard's is world's
-    /// `keep_keyboard_on_lock`): its keyboard and pointer are on a lock
-    /// surface or on nothing, whatever focused them since.
+    /// `keep_keyboard_on_lock`): the backstop behind
+    /// [`Self::keep_seat_off_clients`] at routing.
     pub fn keep_agent_seat_off_clients(&mut self) {
+        if let Some(agent) = self.seat.agent.clone() {
+            self.keep_seat_off_clients(&agent);
+        }
+    }
+
+    /// Whether, under the session lock, input may go to `surface`: always
+    /// unlocked; while a lock is active only to the lock's own surfaces and
+    /// their subsurfaces.
+    pub fn lock_admits(&self, surface: &WlSurface) -> bool {
+        !self.session_lock.phase.active() || self.session_lock.owns_tree(surface)
+    }
+
+    /// The lock rule at routing time, for one seat: called where a key,
+    /// button or axis event is delivered to `seat`, before the delivery.
+    /// While a lock is active the seat's keyboard and pointer are on a lock
+    /// surface or on nothing, whatever focused them (a focus set past
+    /// `focus_keyboard` included), so the event reaches no other client.
+    /// Motion filters its target with [`Self::lock_admits`] instead. A
+    /// no-op unlocked, and for a seat that already keeps the rule.
+    pub fn keep_seat_off_clients(&mut self, seat: &smithay::input::Seat<Self>) {
         use smithay::input::pointer::MotionEvent;
         use smithay::utils::SERIAL_COUNTER;
-        let Some(agent) = self.seat.agent.clone() else {
+        if !self.session_lock.phase.active() {
             return;
-        };
+        }
         let stray = |lock: &SessionLock, focus: Option<WlSurface>| {
-            focus.is_some_and(|surface| !lock.owns(&surface))
+            focus.is_some_and(|surface| !lock.owns_tree(&surface))
         };
-        if let Some(keyboard) = agent.get_keyboard()
+        if let Some(keyboard) = seat.get_keyboard()
             && stray(&self.session_lock, keyboard.current_focus())
         {
             self.focus_keyboard_guarded(&keyboard, None, SERIAL_COUNTER.next_serial());
         }
-        if let Some(pointer) = agent.get_pointer()
+        if let Some(pointer) = seat.get_pointer()
             && stray(&self.session_lock, pointer.current_focus())
         {
+            // A grab there would keep the focus: it ends too.
+            let time = event_time_ms();
+            pointer.unset_grab_without_focus_restore(self, SERIAL_COUNTER.next_serial(), time);
             let location = pointer.current_location();
             pointer.motion(
                 self,
@@ -296,7 +354,7 @@ impl Dispatch {
                 &MotionEvent {
                     location,
                     serial: SERIAL_COUNTER.next_serial(),
-                    time: event_time_ms(),
+                    time,
                 },
             );
             pointer.frame(self);
@@ -361,6 +419,11 @@ impl SessionLockHandler for Dispatch {
             .seat
             .get_keyboard()
             .and_then(|keyboard| keyboard.current_focus());
+        self.session_lock.prior_pointer = self
+            .seat
+            .seat
+            .get_pointer()
+            .and_then(|pointer| pointer.current_focus_with_location());
         self.suspend_input_methods(true);
         self.release_seats(event_time_ms());
         self.force_redraw(RedrawReason::Output);
@@ -426,16 +489,35 @@ impl SessionLockHandler for Dispatch {
         }
         match self.session_lock.phase {
             Phase::Locking => {
-                // Aborted. If the policy has not entered the lock yet, its
-                // prior focus is still here: give the keyboard back now.
-                let prior = self.session_lock.take_prior_focus();
+                // Aborted: the keyboard goes back now, whether or not the
+                // policy entered the lock (its `leave` at the next pass then
+                // finds it there already). The pointer goes back only if the
+                // policy never entered: after entry the policy retargets it
+                // when the lock ends (viud comp `lock_ended`), and a stored
+                // origin could be stale by then.
+                let prior = self.session_lock.prior_focus.take();
+                let pointer_prior = self.session_lock.prior_pointer.take();
                 self.session_lock.clear();
                 self.suspend_input_methods(false);
+                let serial = smithay::utils::SERIAL_COUNTER.next_serial();
                 if let Some(keyboard) = self.seat.seat.get_keyboard()
                     && let Some(prior) = prior.filter(Resource::is_alive)
                 {
-                    let serial = smithay::utils::SERIAL_COUNTER.next_serial();
                     self.focus_keyboard_guarded(&keyboard, Some(prior), serial);
+                }
+                if let Some(pointer) = self.seat.seat.get_pointer()
+                    && pointer.current_focus().is_none()
+                    && let Some(focus) = pointer_prior.filter(|(surface, _)| surface.is_alive())
+                {
+                    let location = pointer.current_location();
+                    let time = event_time_ms();
+                    let event = smithay::input::pointer::MotionEvent {
+                        location,
+                        serial: smithay::utils::SERIAL_COUNTER.next_serial(),
+                        time,
+                    };
+                    pointer.motion(self, Some(focus), &event);
+                    pointer.frame(self);
                 }
             }
             Phase::Locked => {

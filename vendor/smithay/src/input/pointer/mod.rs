@@ -520,6 +520,15 @@ where
     pub fn current_focus(&self) -> Option<<D as SeatHandler>::PointerFocus> {
         self.inner.lock().unwrap().focus.clone().map(|(focus, _)| focus)
     }
+
+    /// The current pointer focus with its location in the global space, as
+    /// the last motion gave it (compd patch, see PATCHES.md): what a
+    /// compositor needs to put the pointer back on that focus later.
+    pub fn current_focus_with_location(
+        &self,
+    ) -> Option<(<D as SeatHandler>::PointerFocus, Point<f64, Logical>)> {
+        self.inner.lock().unwrap().focus.clone()
+    }
 }
 
 /// This inner handle is accessed from inside a pointer grab logic, and directly

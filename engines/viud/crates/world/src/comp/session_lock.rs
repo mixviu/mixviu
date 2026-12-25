@@ -114,7 +114,7 @@ fn enter(lp: &mut Loop) {
     lp.inner.comp.drag = None;
     // The seats were released when the lock was accepted (the dispatcher kept
     // the keyboard's focus from then); release them again in case.
-    lp.inner.comp.lock.prior_focus = lp.state.session_lock.take_prior_focus();
+    lp.inner.comp.lock.prior_focus = lp.state.session_lock.entered();
     lp.state.release_seats(crate::seat::event_time_ms());
     // Every popup of every window and layer surface is dismissed (the lock
     // tears down what the unlocked session had open).
