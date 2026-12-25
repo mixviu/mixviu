@@ -493,7 +493,6 @@ fn independent_role_tunes_are_held_only_where_they_break_a_floor() {
 /// A text colour that is readable everywhere at full strength is the one the
 /// user sees, in every shipped scheme and mode.
 #[test]
-#[ignore = "about a minute in a debug build; every_context_keeps_a_readable_ink is the quick one"]
 fn a_grid_of_readable_text_tunes_is_kept() {
     let mut lost = Vec::new();
     for context in contexts() {
@@ -578,7 +577,13 @@ fn every_context_keeps_a_readable_ink() {
         let page = Page::new(&roles, &context);
         let mut inks = vec![weakest_grey(&page, "text", context.mode)];
         inks.extend(colours.iter().filter(|c| readable(&page, "text", **c)));
-        assert!(inks.len() >= 2, "{context:?}: {inks:?}");
+        // At high contrast only a near-white or near-black ink is readable.
+        let least = if context.contrast == Contrast::High {
+            1
+        } else {
+            2
+        };
+        assert!(inks.len() >= least, "{context:?}: {inks:?}");
         let mut fade = 0.0_f64;
         for ink in inks {
             let served = repair(&roles, &context, &tune(&[("text", ink)]), alphas, alphas);
