@@ -19,10 +19,11 @@ use smithay::backend::renderer::{ImportAll, ImportDma, ImportMem, Renderer, Text
 use smithay::desktop::{Space, Window, layer_map_for_output};
 use smithay::output::Output;
 use smithay::reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface};
-use smithay::utils::{Physical, Rectangle, Scale, Size};
+use smithay::utils::{IsAlive, Physical, Rectangle, Scale, Size};
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::wlr_layer::{ExclusiveZone, Layer, LayerSurfaceCachedState};
-use world::comp::{CompState, placement::Placement};
+use world::camera::transform::translate::slot;
+use world::comp::{CompState, fullscreen, geometry, placement::Placement};
 use world::state::{Loop, StatusSession};
 use world::window::interface::record::window::LoopWindow;
 
@@ -32,6 +33,7 @@ type Rect = Rectangle<i32, Physical>;
 struct Coverage {
     revision: u64,
     covered: HashSet<WlSurface>,
+    own_cover: HashMap<Window, Vec<Rect>>,
     deferred: bool,
 }
 
@@ -71,67 +73,102 @@ fn output_geometry(output: &Output, size: Size<i32, Physical>) -> (Rect, Scale<f
     )
 }
 
-pub(super) fn sample<R>(
-    lp: &Loop,
-    renderer: &mut R,
-    size: Size<i32, Physical>,
-    plan: Plan<R>,
-) -> (Vec<SceneElement<R>>, Vec<dispatcher::frame::ElementMeta>)
-where
-    R: Renderer + ImportAll + ImportDma + ImportMem + SceneDispatch,
-    R::TextureId: Texture + Clone + Send + 'static,
-{
+pub(super) fn pending_revision(lp: &Loop) -> Option<u64> {
     let output = lp.inner.current_output();
     let revision = lp
         .state
         .redraw
         .coverage_revision_for(&world::state::output_key(output));
-    if matches!(lp.inner.status_session, StatusSession::Paused)
-        || BACKGROUNDS.with_borrow(|state| {
+    (!matches!(lp.inner.status_session, StatusSession::Paused)
+        && BACKGROUNDS.with_borrow(|state| {
             state
                 .by_output
                 .get(output)
-                .is_some_and(|entry| entry.revision == revision)
-        })
-    {
-        return plan.lower(renderer);
-    }
+                .is_none_or(|entry| entry.revision != revision)
+        }))
+    .then_some(revision)
+}
+
+pub(super) fn sample<R>(
+    lp: &Loop,
+    renderer: &mut R,
+    size: Size<i32, Physical>,
+    plan: Plan<R>,
+    revision: u64,
+) -> (Vec<SceneElement<R>>, Vec<dispatcher::frame::ElementMeta>)
+where
+    R: Renderer + ImportAll + ImportDma + ImportMem + SceneDispatch,
+    R::TextureId: Texture + Clone + Send + 'static,
+{
     lp.state.redraw.trace_coverage_sample();
+    let output = lp.inner.current_output();
     let (bounds, scale) = output_geometry(output, size);
     let comp = &lp.inner.comp;
     let space = &lp.inner.space_state().state;
-    let mut opaque = HashMap::<Window, Vec<Rect>>::new();
-    let mut covered = HashSet::new();
-    let result = plan.lower_observing_coverage(
-        renderer,
-        Some(&mut |owner, elements| match owner {
-            CoverageOwner::Window(window) => {
-                if cover_window(comp, space, &window, output) {
-                    opaque
-                        .entry(window)
-                        .or_default()
-                        .extend(opaque_pixels(elements, scale, bounds));
-                }
-            }
-            CoverageOwner::Background(surface) => {
-                if background_area(output, &surface, bounds, scale, elements)
-                    .is_some_and(|area| opaque.values().any(|rects| fully_covered(area, rects)))
-                {
-                    covered.insert(surface);
-                }
-            }
-        }),
-    );
     BACKGROUNDS.with_borrow_mut(|state| {
         let entry = state.by_output.entry(output.clone()).or_default();
+        let mut opaque = HashMap::<Window, Vec<Rect>>::new();
+        let mut culled = Vec::new();
+        let mut covered = HashSet::new();
+        let mut own_cover = HashMap::<Window, Vec<Rect>>::new();
+        let result = plan.lower_observing_coverage(
+            renderer,
+            Some(&mut |owner, elements| match owner {
+                CoverageOwner::Window(window) => {
+                    let eligible = cover_window(comp, space, &window, output);
+                    let rects = opaque.entry(window).or_default();
+                    if eligible {
+                        rects.extend(opaque_pixels(elements, scale, bounds));
+                    }
+                }
+                CoverageOwner::CulledWindow(window, reach) => {
+                    if entry.own_cover.contains_key(&window)
+                        && cover_window(comp, space, &window, output)
+                    {
+                        culled.push((window, reach));
+                    }
+                }
+                CoverageOwner::Background(surface) => {
+                    let Some(area) = background_area(output, &surface, bounds, scale, elements)
+                    else {
+                        return;
+                    };
+                    let mut hidden = false;
+                    for (window, rects) in &opaque {
+                        if fully_covered(area, rects) {
+                            let areas = own_cover.entry(window.clone()).or_default();
+                            if !areas.contains(&area) {
+                                areas.push(area);
+                            }
+                            hidden = true;
+                        }
+                    }
+                    if hidden
+                        || culled.iter().any(|(window, reach)| {
+                            reach.contains_rect(area)
+                                && !opaque.contains_key(window)
+                                && entry.own_cover[window].contains(&area)
+                        })
+                    {
+                        covered.insert(surface);
+                    }
+                }
+            }),
+        );
+        entry
+            .own_cover
+            .retain(|window, _| window.alive() && !opaque.contains_key(window));
+        entry.own_cover.extend(own_cover);
         entry.revision = revision;
         // The same cover after unlock still needs to replace Locked.
         state.sampled |= std::mem::take(&mut entry.deferred) || entry.covered != covered;
         entry.covered = covered;
-    });
-    result
+        result
+    })
 }
 
+// The residual disclosure is the cover window's frame-callback bit: a window
+// stacked above it can still change the callback cadence seen by its owner.
 fn cover_window(comp: &CompState, space: &Space<Window>, window: &Window, output: &Output) -> bool {
     let Some(id) =
         SurfaceHandle::of_window(window).and_then(|handle| comp.registry.id_for_handle(&handle))
@@ -141,18 +178,22 @@ fn cover_window(comp: &CompState, space: &Space<Window>, window: &Window, output
     if window.is_fullscreen() {
         return space.output_geometry(output).is_some_and(|area| {
             space.element_location(window) == Some(area.loc)
-                && world::camera::transform::translate::slot::expected_size(window)
-                    == Some(area.size)
-                && world::comp::fullscreen::output_in_space(
-                    space,
-                    window,
-                    comp.fullscreen.selected(id),
-                )
-                .as_ref()
+                && slot::expected_size(window) == Some(area.size)
+                && fullscreen::output_in_space(space, window, comp.fullscreen.selected(id)).as_ref()
                     == Some(output)
         });
     }
-    matches!(comp.placement(id), Placement::Maximized { output: name } if name == output.name())
+    let Placement::Maximized { output: name } = comp.placement(id) else {
+        return false;
+    };
+    space
+        .outputs()
+        .find(|candidate| candidate.name() == name && space.output_geometry(candidate).is_some())
+        == Some(output)
+        && geometry::placement_area(comp, space, id, window).is_some_and(|area| {
+            space.element_location(window) == Some(area.loc)
+                && slot::decided_size(window) == Some(area.size)
+        })
 }
 
 fn opaque_pixels(

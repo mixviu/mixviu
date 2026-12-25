@@ -122,7 +122,8 @@ fn visibility_only_sends_boolean_edges_and_retains_snapshot_reasons() {
 
 mod render {
     use super::*;
-    use crate::client::protocol_id;
+    use crate::client::{TestClient, protocol_id};
+    use comp_model::request::{ClipRect, VisualAttributes};
     use dispatcher::state::RedrawReason;
     use dispatcher::wayland::compositor::dispatch::wire::WindowPlacedMarker;
     use dispatcher::wire::trait_::surface_event::SurfaceHandle;
@@ -137,8 +138,10 @@ mod render {
     use wayland_client::protocol::wl_surface::WlSurface;
     use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
     use world::camera::transform::translate::slot;
-    use world::comp::geometry;
+    use world::comp::{TileSlot, fullscreen, geometry, placement::Placement};
+    use world::order::track::base::DrawLayer;
     use world::state::Loop;
+    use world::window::interface::record::window::LoopWindow;
 
     fn renderer() -> GlesRenderer {
         let display = unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }.unwrap();
@@ -189,7 +192,28 @@ mod render {
 
     fn window(h: &mut Harness, width: i32, height: i32) -> (WlSurface, SurfaceId, Window) {
         let (surface, _, _) = h.mapped_toplevel(width, height);
-        let handle = h.handle_of(&surface);
+        let (id, window) = placed_window(h, h.handle_of(&surface));
+        (surface, id, window)
+    }
+
+    fn extra_window(
+        h: &mut Harness,
+        client: usize,
+        width: i32,
+        height: i32,
+    ) -> (WlSurface, SurfaceId, Window) {
+        let surface = h.extra_clients[client].create_surface();
+        let (_xdg, _top) = h.extra_clients[client].toplevel(&surface);
+        surface.commit();
+        h.roundtrip_client(client);
+        h.extra_clients[client].attach(&surface, width, height);
+        h.roundtrip_client(client);
+        h.tick_frame();
+        let (id, window) = placed_window(h, h.handle_of_client(client, &surface));
+        (surface, id, window)
+    }
+
+    fn placed_window(h: &Harness, handle: SurfaceHandle) -> (SurfaceId, Window) {
         let id = h.comp().registry.id_for_handle(&handle).unwrap();
         let window = h
             .wire
@@ -202,7 +226,7 @@ mod render {
             .clone();
         // TestHost services the initial map without the production placement hook.
         window.user_data().insert_if_missing(|| WindowPlacedMarker);
-        (surface, id, window)
+        (id, window)
     }
 
     fn maximize(h: &mut Harness, id: SurfaceId, window: &Window) -> (i32, i32) {
@@ -216,12 +240,24 @@ mod render {
         (size.w, size.h)
     }
 
-    fn render(h: &mut Harness, lp: &mut Loop, renderer: &mut GlesRenderer) {
+    fn attach_opaque(client: &mut TestClient, surface: &WlSurface, width: i32, height: i32) {
+        client.set_opaque_rect(surface, Some((0, 0, width, height)));
+        client.attach(surface, width, height);
+    }
+
+    fn stack(lp: &mut Loop, windows: &[&Window]) {
+        for window in windows {
+            lp.inner
+                .register_drawable(window.uuid().unwrap(), DrawLayer::CONTENT);
+        }
+    }
+
+    fn render(h: &mut Harness, lp: &mut Loop, renderer: &mut GlesRenderer) -> Vec<Window> {
         lp.state.redraw.request_for(RedrawReason::Commit);
         std::mem::swap(&mut lp.inner.comp, &mut h.wire.inner.comp);
         world::camera::pin::pin(&mut lp.inner);
         let mode = h.wire.inner.output.current_mode().unwrap();
-        scene(
+        let result = scene(
             lp,
             renderer,
             mode.size,
@@ -236,6 +272,7 @@ mod render {
         background_visibility::service(lp, false, false);
         std::mem::swap(&mut lp.inner.comp, &mut h.wire.inner.comp);
         h.roundtrip();
+        result.visible_window
     }
 
     fn visibility(h: &Harness, wallpaper: &WlSurface) -> Reason {
@@ -254,16 +291,17 @@ mod render {
     #[test]
     #[ignore = "needs surfaceless GLES"]
     fn maximized_native_titlebar_covers_below_a_fractional_top_panel() {
-        check_fractional_panel(1.25, 30, Anchor::Top, Transform::Normal, (0, 38));
+        check_fractional_panel((800, 800), 1.25, 30, Anchor::Top, Transform::Normal, (0, 38));
     }
 
     #[test]
     #[ignore = "needs surfaceless GLES"]
     fn maximized_native_titlebar_covers_beside_a_fractional_left_panel_on_a_rotated_output() {
-        check_fractional_panel(2.5, 51, Anchor::Left, Transform::_90, (128, 0));
+        check_fractional_panel((1600, 800), 2.5, 51, Anchor::Left, Transform::_90, (128, 0));
     }
 
     fn check_fractional_panel(
+        mode: (i32, i32),
         scale: f64,
         zone: i32,
         edge: Anchor,
@@ -271,7 +309,7 @@ mod render {
         expected_offset: (i32, i32),
     ) {
         let mut h = Harness::new();
-        output(&h, (800, 800), scale, transform);
+        output(&h, mode, scale, transform);
         let (anchors, w, height) = if edge == Anchor::Top {
             (edge | Anchor::Left | Anchor::Right, 0, zone)
         } else {
@@ -311,19 +349,24 @@ mod render {
     #[ignore = "needs surfaceless GLES"]
     fn fullscreen_covers_wallpaper_at_a_non_round_tripping_scale() {
         let mut h = Harness::new();
-        output(&h, (900, 1200), 2.25, Transform::Normal);
+        output(&h, (3840, 2160), 2.75, Transform::Normal);
         let wallpaper = background(&mut h, -1);
         let (surface, _, window) = window(&mut h, 160, 120);
+        let mut lp = h.policy_loop();
         let host = &mut h.wire.inner;
         let area = host.space.state.output_geometry(&host.output).unwrap();
-        assert_eq!(area.size.h, 534);
+        assert_eq!((area.size.w, area.size.h), (1397, 786));
+        std::mem::swap(&mut lp.inner.comp, &mut host.comp);
+        let target = fullscreen::target(&mut lp, &window);
+        std::mem::swap(&mut lp.inner.comp, &mut host.comp);
+        assert_eq!(target, Some((area.loc, area.size)));
         assert!(
             world::window::interface::draw::fullscreen::fullscreen_set_in_space(
                 &host.comp,
                 &mut host.space.state,
                 &window,
                 true,
-                Some((area.loc, area.size)),
+                target,
                 false,
             )
         );
@@ -333,15 +376,215 @@ mod render {
         h.client.attach(&surface, area.size.w, area.size.h);
         h.roundtrip();
 
-        let mut lp = h.policy_loop();
+        lp.inner
+            .host_space_mut()
+            .state
+            .map_element(window, area.loc, false);
         let mut renderer = renderer();
         render(&mut h, &mut lp, &mut renderer);
         assert_eq!(visibility(&h, &wallpaper), Reason::Covered);
-        for (width, height) in [(1, 1), (399, 533)] {
+        for (width, height) in [(1, 1), (area.size.w - 2, area.size.h - 2)] {
             h.client.attach(&wallpaper, width, height);
             h.roundtrip();
             render(&mut h, &mut lp, &mut renderer);
             assert_eq!(visibility(&h, &wallpaper), Reason::Exposed);
+        }
+    }
+
+    #[test]
+    #[ignore = "needs surfaceless GLES"]
+    fn wallpaper_keeps_cover_under_a_floating_window_and_two_tiled_halves() {
+        check_whole_window_cull(true);
+    }
+
+    #[test]
+    #[ignore = "needs surfaceless GLES"]
+    fn wallpaper_stays_exposed_when_a_translucent_maximized_window_is_culled() {
+        check_whole_window_cull(false);
+    }
+
+    fn check_whole_window_cull(opaque: bool) {
+        let mut h = Harness::new();
+        output(&h, (320, 240), 1.0, Transform::Normal);
+        let wallpaper = background(&mut h, 0);
+        let (cover, id, maximized) = window(&mut h, 320, 240);
+        let (w, height) = maximize(&mut h, id, &maximized);
+        if opaque {
+            attach_opaque(&mut h.client, &cover, w, height);
+            h.roundtrip();
+        }
+        let (surface, _, floating) = window(&mut h, w, height);
+        attach_opaque(&mut h.client, &surface, w, height);
+        let output_name = h.wire.inner.output.name();
+        h.wire.inner.comp.set_tile_gap(0);
+        let mut halves = Vec::new();
+        for tile in [TileSlot::Left, TileSlot::Right] {
+            let (surface, id, half) = window(&mut h, w / 2, height);
+            let host = &mut h.wire.inner;
+            assert!(
+                geometry::set_placement(
+                    &mut host.comp,
+                    &mut host.space.state,
+                    id,
+                    &half,
+                    Placement::Tiled {
+                        slot: tile,
+                        output: output_name.clone(),
+                    },
+                )
+                .windows
+            );
+            h.roundtrip();
+            assert_eq!(slot::decided_size(&half), Some((w / 2, height).into()));
+            attach_opaque(&mut h.client, &surface, w / 2, height);
+            h.roundtrip();
+            let at = h.wire.inner.space.state.element_location(&half).unwrap();
+            halves.push((half, at));
+        }
+
+        let mut lp = h.policy_loop();
+        stack(&mut lp, &[&maximized, &floating, &halves[0].0, &halves[1].0]);
+        let mut renderer = renderer();
+        let reason = if opaque { Reason::Covered } else { Reason::Exposed };
+        for (whole, tiled) in [(false, false), (true, false), (false, true), (false, false)] {
+            let space = &mut lp.inner.host_space_mut().state;
+            space.map_element(floating.clone(), (if whole { 0 } else { w }, 0), false);
+            for (half, at) in &halves {
+                let mut at = *at;
+                if !tiled {
+                    at.x += w;
+                }
+                space.map_element(half.clone(), at, false);
+            }
+            let visible = render(&mut h, &mut lp, &mut renderer);
+            assert_eq!(visible.contains(&maximized), !(whole || tiled));
+            assert_eq!(visibility(&h, &wallpaper), reason);
+        }
+    }
+
+    #[test]
+    #[ignore = "needs surfaceless GLES"]
+    fn wallpaper_only_client_keeps_cover_when_another_client_culls_it() {
+        let mut h = Harness::new();
+        output(&h, (320, 240), 1.0, Transform::Normal);
+        let wallpaper = background(&mut h, 0);
+        let watcher = watch(&h, &wallpaper);
+        let cover_client = h.add_client();
+        let floating_client = h.add_client();
+        let (surface, id, maximized) = extra_window(&mut h, cover_client, 320, 240);
+        let (w, height) = maximize(&mut h, id, &maximized);
+        h.roundtrip_client(cover_client);
+        attach_opaque(&mut h.extra_clients[cover_client], &surface, w, height);
+        h.roundtrip_client(cover_client);
+        let (surface, _, floating) = extra_window(&mut h, floating_client, w, height);
+        attach_opaque(&mut h.extra_clients[floating_client], &surface, w, height);
+        h.roundtrip_client(floating_client);
+
+        let mut lp = h.policy_loop();
+        stack(&mut lp, &[&maximized, &floating]);
+        let mut renderer = renderer();
+        for x in [1, 0, 1] {
+            lp.inner
+                .host_space_mut()
+                .state
+                .map_element(floating.clone(), (x, 0), false);
+            let visible = render(&mut h, &mut lp, &mut renderer);
+            assert_eq!(visible.contains(&maximized), x != 0);
+            assert_eq!(visibility(&h, &wallpaper), Reason::Covered, "x={x}");
+        }
+        assert_eq!(*watcher.data::<Events>().unwrap().lock().unwrap(), [0, 1, 0]);
+    }
+
+    #[test]
+    #[ignore = "needs surfaceless GLES"]
+    fn wallpaper_keeps_cover_when_another_client_plugs_a_one_pixel_hole() {
+        let mut h = Harness::new();
+        output(&h, (33, 25), 1.0, Transform::Normal);
+        let wallpaper = background(&mut h, 0);
+        let watcher = watch(&h, &wallpaper);
+        let (surface, id, maximized) = window(&mut h, 33, 25);
+        let (w, height) = maximize(&mut h, id, &maximized);
+        attach_opaque(&mut h.client, &surface, w, height);
+        h.roundtrip();
+
+        // The 1:1 fit of a small, transparent buffer leaves a one-pixel hole
+        // in the opaque letterbox fill. That fill participates in the real cull.
+        let (_, id, with_hole) = window(&mut h, 1, 1);
+        assert_eq!(maximize(&mut h, id, &with_hole), (w, height));
+        let floating_client = h.add_client();
+        let (pixel, _, floating) = extra_window(&mut h, floating_client, 1, 1);
+        attach_opaque(&mut h.extra_clients[floating_client], &pixel, 1, 1);
+        h.roundtrip_client(floating_client);
+
+        let mut lp = h.policy_loop();
+        stack(&mut lp, &[&maximized, &with_hole, &floating]);
+        let mut renderer = renderer();
+        for dx in [1, 0, 1] {
+            lp.inner
+                .host_space_mut()
+                .state
+                .map_element(floating.clone(), (w / 2 + dx, height / 2), false);
+            let visible = render(&mut h, &mut lp, &mut renderer);
+            assert_eq!(visible.contains(&maximized), dx != 0);
+            assert!(visible.contains(&with_hole));
+            assert_eq!(visibility(&h, &wallpaper), Reason::Covered, "dx={dx}");
+        }
+        assert_eq!(*watcher.data::<Events>().unwrap().lock().unwrap(), [0, 1, 0]);
+    }
+
+    #[test]
+    #[ignore = "needs surfaceless GLES"]
+    fn wallpaper_stays_exposed_with_a_maximized_label_and_an_auto_slot() {
+        let mut h = Harness::new();
+        output(&h, (320, 240), 1.0, Transform::Normal);
+        let wallpaper = background(&mut h, 0);
+        let (surface, id, maximized) = window(&mut h, 320, 240);
+        let host = &mut h.wire.inner;
+        host.comp.set_placement(
+            id,
+            &maximized,
+            Placement::Maximized {
+                output: host.output.name(),
+            },
+        );
+        host.space.state.map_element(maximized.clone(), (0, 0), false);
+        slot::set_expected_auto(&maximized);
+        assert_eq!(slot::expected_size(&maximized), Some((320, 240).into()));
+        assert_eq!(slot::decided_size(&maximized), None);
+        attach_opaque(&mut h.client, &surface, 320, 240);
+        h.roundtrip();
+
+        let mut lp = h.policy_loop();
+        render(&mut h, &mut lp, &mut renderer());
+        assert_eq!(visibility(&h, &wallpaper), Reason::Exposed);
+    }
+
+    #[test]
+    #[ignore = "needs surfaceless GLES"]
+    fn wallpaper_stays_exposed_with_a_visually_translucent_or_clipped_maximized_window() {
+        let mut h = Harness::new();
+        output(&h, (320, 240), 1.0, Transform::Normal);
+        let wallpaper = background(&mut h, 0);
+        let (surface, id, maximized) = window(&mut h, 320, 240);
+        let (w, height) = maximize(&mut h, id, &maximized);
+        attach_opaque(&mut h.client, &surface, w, height);
+        h.roundtrip();
+        let mut lp = h.policy_loop();
+        let mut renderer = renderer();
+        let visual = maximized.user_data().get_or_insert_threadsafe(|| {
+            Mutex::new(VisualAttributes::default())
+        });
+        for (attributes, reason) in [
+            (VisualAttributes::default(), Reason::Covered),
+            (VisualAttributes { opacity: 0.5, ..Default::default() }, Reason::Exposed),
+            (VisualAttributes {
+                clip: Some(ClipRect { x: 0.0, y: 0.0, width: 319.0, height: 240.0 }),
+                ..Default::default()
+            }, Reason::Exposed),
+        ] {
+            *visual.lock().unwrap() = attributes;
+            render(&mut h, &mut lp, &mut renderer);
+            assert_eq!(visibility(&h, &wallpaper), reason);
         }
     }
 
