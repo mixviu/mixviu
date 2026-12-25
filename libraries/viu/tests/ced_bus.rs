@@ -275,6 +275,44 @@ fn a_refused_open_is_an_answer_in_words_not_a_job_fault() {
     }
 }
 
+#[test]
+fn a_fault_while_opening_names_the_line_that_failed() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/ced/job.mix");
+    let source = std::fs::read_to_string(&path).unwrap();
+    let line = 1 + source
+        .lines()
+        .position(|line| line.contains("$reply.mail_missing=$missing"))
+        .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let mut runtime = Runtime::new(
+        4,
+        Arc::new(move || {
+            let _ = tx.send(());
+        }),
+        // Success with a body that is not a map: no service sends it.
+        Some(Box::new(|| std::rc::Rc::new(Editor(0, json!("odd"))))),
+    );
+    runtime
+        .load(viu::runtime::Program {
+            source,
+            path,
+            scene: "ced-worker".into(),
+            citizen: "ced".into(),
+        })
+        .unwrap();
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(runtime.try_completion().unwrap().error.is_none());
+    runtime
+        .event(
+            "job.run".into(),
+            json!({"id":"ced-1","kind":"open","payload":{"document":"1","args":{"path":"/tmp/a.txt"}}}),
+        )
+        .unwrap();
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let error = runtime.try_completion().unwrap().error.unwrap();
+    assert!(error.contains(&format!("job.mix:{line}:")), "{error}");
+}
+
 struct App {
     runtime: Runtime,
     ready: mpsc::Receiver<()>,
