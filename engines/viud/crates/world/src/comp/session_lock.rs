@@ -146,50 +146,48 @@ fn enter(lp: &mut Loop) {
 /// The seat half of lock entry, on both seats: no grab survives into the
 /// lock. Each seat's popup grab is ended (its popups get `popup_done`) and its
 /// keyboard and pointer grabs are unset, whatever they are; a popup grab
-/// would otherwise hold the keyboard against [`keep_keyboard_on_lock`]. The
-/// primary seat's keyboard and pointer leave every surface. The agent seat's
-/// focus is left where it is: the agent clear that follows a lock beginning
-/// (`policy_host::input::clear_agent`, from viud's control pass) releases its
-/// held keys there and then clears it, and agent input is refused while
-/// locked.
+/// would otherwise hold the keyboard against [`keep_keyboard_on_lock`]. Both
+/// seats' keyboards and pointers then leave every surface, which also takes
+/// each seat's text-input focus (it follows the keyboard), so an input
+/// method can commit text only to a lock surface. Unlock restores the
+/// primary keyboard only (`leave`); the agent seat starts unfocused, as the
+/// agent clear at lock begin (`policy_host::input::clear_agent`) leaves it.
+/// A client treats `wl_keyboard.leave` as releasing its held keys.
 pub fn release_seats(state: &mut Dispatch, time: u32) {
     use smithay::desktop::PopupUngrabStrategy;
-    let serial = SERIAL_COUNTER.next_serial();
-    if let Some(mut grab) = state.popup_grab.take() {
-        let _ = grab.ungrab(PopupUngrabStrategy::All);
-    }
-    let seat = state.seat.seat.clone();
-    if let Some(keyboard) = seat.get_keyboard() {
-        keyboard.unset_grab(state);
-        state.focus_keyboard_guarded(&keyboard, None, serial);
-    }
-    if let Some(pointer) = seat.get_pointer() {
-        pointer.unset_grab(state, serial, time);
-        let location = pointer.current_location();
-        pointer.motion(
-            state,
-            None,
-            &MotionEvent {
-                location,
-                serial,
-                time,
-            },
-        );
-        pointer.frame(state);
-    }
-    if let Some(mut grab) = state.agent_popup_grab.take() {
-        let _ = grab.ungrab(PopupUngrabStrategy::All);
-    }
-    let Some(agent) = state.seat.agent.clone() else {
-        return;
-    };
-    if let Some(keyboard) = agent.get_keyboard() {
-        keyboard.unset_grab(state);
-    }
-    if let Some(pointer) = agent.get_pointer()
-        && pointer.is_grabbed()
+    for mut grab in [state.popup_grab.take(), state.agent_popup_grab.take()]
+        .into_iter()
+        .flatten()
     {
-        pointer.unset_grab_without_focus_restore(state, SERIAL_COUNTER.next_serial(), time);
+        let _ = grab.ungrab(PopupUngrabStrategy::All);
+    }
+    let seats: Vec<_> = std::iter::once(state.seat.seat.clone())
+        .chain(state.seat.agent.clone())
+        .collect();
+    for seat in seats {
+        use smithay::wayland::input_method::InputMethodSeat;
+        let serial = SERIAL_COUNTER.next_serial();
+        // An input method's keyboard grab is ended with the seat's (it would
+        // receive the keys typed into the lock surface).
+        seat.input_method().forget_keyboard_grab();
+        if let Some(keyboard) = seat.get_keyboard() {
+            keyboard.unset_grab(state);
+            state.focus_keyboard_guarded(&keyboard, None, serial);
+        }
+        if let Some(pointer) = seat.get_pointer() {
+            pointer.unset_grab(state, serial, time);
+            let location = pointer.current_location();
+            pointer.motion(
+                state,
+                None,
+                &MotionEvent {
+                    location,
+                    serial,
+                    time,
+                },
+            );
+            pointer.frame(state);
+        }
     }
 }
 

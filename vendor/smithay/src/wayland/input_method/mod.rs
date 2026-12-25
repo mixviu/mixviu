@@ -102,6 +102,15 @@ pub trait InputMethodHandler {
 
     /// Sets the parent location so the popup surface can be placed correctly
     fn parent_geometry(&self, parent: &WlSurface) -> Rectangle<i32, Logical>;
+
+    /// Whether an input method may grab its seat's keyboard now (compd:
+    /// input-method keyboard grab hook). Consulted in `grab_keyboard` before
+    /// the seat grab is set; a refused
+    /// grab object is created but never installed or recorded, so it receives
+    /// no keys. Default: `true`.
+    fn can_grab_keyboard(&mut self) -> bool {
+        true
+    }
 }
 
 /// Extends [Seat] with input method functionality
@@ -225,5 +234,36 @@ where
             }
             _ => unreachable!(),
         }
+    }
+}
+
+// compd input-method keyboard grab hook guard: `grab_keyboard` consults
+// `can_grab_keyboard` before it installs or records the grab, and a refused
+// grab object's destruction leaves the keyboard's grab alone. A source guard;
+// viud's testkit (`session_lock_popup`) drives the behaviour with a live
+// input-method client.
+#[cfg(test)]
+mod can_grab_keyboard_guard {
+    #[test]
+    fn grab_keyboard_consults_can_grab_keyboard_before_the_grab() {
+        let src = include_str!("input_method_handle.rs");
+        let arm = src
+            .find("zwp_input_method_v2::Request::GrabKeyboard")
+            .expect("GrabKeyboard arm");
+        let body = &src[arm..];
+        let at = |needle: &str| body.find(needle).unwrap_or_else(|| panic!("{needle} missing"));
+        let check = at("state.can_grab_keyboard()");
+        assert!(check < at("set_grab"), "refusal must precede the seat grab");
+        assert!(
+            check < at("keyboard.grab = Some"),
+            "refusal must precede the grab record"
+        );
+        let grab = include_str!("input_method_keyboard_grab.rs");
+        let destroyed = grab.find("fn destroyed").expect("destroyed");
+        let body = &grab[destroyed..];
+        assert!(
+            body.find("grab.take().is_none()").unwrap() < body.find("unset_grab").unwrap(),
+            "an unrecorded grab must not unset the keyboard grab"
+        );
     }
 }

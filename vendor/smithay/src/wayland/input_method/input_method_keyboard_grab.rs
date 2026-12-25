@@ -100,7 +100,11 @@ impl<D: SeatHandler> fmt::Debug for InputMethodKeyboardUserData<D> {
 
 impl<D: SeatHandler + 'static> Dispatch2<ZwpInputMethodKeyboardGrabV2, D> for InputMethodKeyboardUserData<D> {
     fn destroyed(&self, state: &mut D, _client: ClientId, _object: &ZwpInputMethodKeyboardGrabV2) {
-        self.handle.inner.lock().unwrap().grab = None;
+        // compd: a grab refused by `can_grab_keyboard` was never recorded; its
+        // destruction must not unset whatever grab the keyboard holds now.
+        if self.handle.inner.lock().unwrap().grab.take().is_none() {
+            return;
+        }
         self.keyboard_handle.unset_grab(state);
     }
 

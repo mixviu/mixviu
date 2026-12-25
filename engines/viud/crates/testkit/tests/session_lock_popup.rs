@@ -1,23 +1,24 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-//! While the session is locked, a popup cannot take the keyboard or the
-//! pointer, and no drag starts.
+//! While the session is locked, no client but the lock's gets the keyboard
+//! or the pointer:
 //!
-//! - A client that asks for a grabbing `xdg_popup` on its own window while
-//!   locked (in the Locking, Locked and Orphaned phases) is answered
-//!   `popup_done`, gets no keyboard enter and none of the keys typed into the
-//!   lock surface; no seat grab is set.
-//! - A popup grab taken before the lock, on either seat, is ended at lock entry.
-//! - A drag naming the serial of a press on the lock surface does not start.
+//! - a grabbing `xdg_popup` asked for while locked (Locking, Locked and
+//!   Orphaned, either seat) is answered `popup_done` and takes nothing;
+//! - popup grabs and focus from before the lock end at lock entry, on both
+//!   seats; text-input focus follows the keyboard off the window, and agent
+//!   keys reach nothing;
+//! - an input method's keyboard grab is not installed while locked, and one
+//!   from before the lock is ended;
+//! - a drag, an xdg move or resize and a window menu do not start while
+//!   locked, even naming a press held since before the lock.
 //!
-//! The lock client is a second, minimal connection (ext-session-lock-v1, a
-//! keyboard and a pointer on every seat). The harness has no world loop (its
-//! host is a `TestHost`, not the `Orchestrator` the loop functions take), so
-//! the test calls the production seat functions of lock entry and of each
-//! locked pass, `world::comp::session_lock::release_seats` and
-//! `keep_keyboard_on_lock`, and confirms the lock as the policy does. For the
-//! same reason the click is delivered to the lock surface directly, not
-//! through `session_lock::hit`.
+//! Lock entry and each locked pass are production `session_lock::service`
+//! (`enter`, so `release_seats`, then `keep_keyboard_on_lock` and the
+//! `locked` confirmation), run on a renderer-free policy `Loop` that is given
+//! the harness's dispatch state for the call and sees the harness's output
+//! and windows. Clicks are delivered to the lock surface directly: the locked
+//! hit test (`session_lock::hit`) is not exercised here.
 
 use std::fs::File;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd};
@@ -25,11 +26,16 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use dispatcher::state::Dispatch as Engine;
+use dispatcher::wayland::grab::interactive::InteractiveGrab;
 use dispatcher::wayland::sessionlock::Phase;
-use smithay::input::keyboard::KeyboardHandle;
+use dispatcher::wire::trait_::surface_event::WindowRequest;
+use smithay::input::keyboard::{FilterResult, KeyboardHandle};
 use smithay::input::pointer::{ButtonEvent, MotionEvent};
+use smithay::reexports::calloop::EventLoop;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface as ServerSurface;
 use smithay::utils::{Point, SERIAL_COUNTER, Serial};
+use smithay::wayland::input_method::InputMethodSeat;
+use smithay::wayland::text_input::TextInputSeat;
 use testkit::Harness;
 use wayland_client::backend::WaylandError;
 use wayland_client::protocol::{
@@ -44,16 +50,28 @@ use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
     ext_session_lock_v1::{self, ExtSessionLockV1},
 };
-use wayland_protocols::xdg::shell::client::{xdg_popup::XdgPopup, xdg_surface::XdgSurface};
+use wayland_protocols::xdg::shell::client::{
+    xdg_popup::XdgPopup,
+    xdg_surface::XdgSurface,
+    xdg_toplevel::{ResizeEdge, XdgToplevel},
+};
+use wayland_protocols_misc::zwp_input_method_v2::client::{
+    zwp_input_method_keyboard_grab_v2::{self, ZwpInputMethodKeyboardGrabV2},
+    zwp_input_method_manager_v2::ZwpInputMethodManagerV2,
+    zwp_input_method_v2::ZwpInputMethodV2,
+};
+use world::state::{Loader, Loop, Orchestrator};
 
 const EV_A: u32 = 30;
 const BTN_LEFT: u32 = 0x110;
+const BTN_RIGHT: u32 = 0x111;
 /// The harness client's seats ([`testkit::TestClient::seat`]).
 const PRIMARY: usize = 0;
 const AGENT: usize = 1;
 
+/// What a second client (the lock client, or an input method) records.
 #[derive(Default)]
-struct LockState {
+struct PeerState {
     globals: Vec<(u32, String, u32)>,
     syncs: u64,
     locked: bool,
@@ -65,38 +83,46 @@ struct LockState {
     pointer_enters: u64,
     /// `(button, pressed)`.
     buttons: Vec<(u32, bool)>,
+    /// Keys an input method's keyboard grab received.
+    grabbed_keys: Vec<u32>,
 }
 
-struct LockClient {
+/// A second client on its own connection: the lock client, or an input
+/// method.
+struct Peer {
     conn: Connection,
-    queue: EventQueue<LockState>,
-    qh: QueueHandle<LockState>,
-    state: LockState,
+    queue: EventQueue<PeerState>,
+    qh: QueueHandle<PeerState>,
+    state: PeerState,
     registry: WlRegistry,
     syncs_sent: u64,
     files: Vec<File>,
     /// The lock, its surface and its lock surface, once [`Self::lock`] ran.
-    objects: Option<(ExtSessionLockV1, WlSurface, ExtSessionLockSurfaceV1)>,
+    lock: Option<(ExtSessionLockV1, WlSurface, ExtSessionLockSurfaceV1)>,
+    input_method: Option<ZwpInputMethodV2>,
+    grabs: Vec<ZwpInputMethodKeyboardGrabV2>,
 }
 
-impl LockClient {
+impl Peer {
     fn connect(h: &mut Harness) -> Self {
         let (server_end, client_end) = UnixStream::pair().expect("socketpair");
         h.attach_external(server_end);
         client_end.set_nonblocking(true).unwrap();
         let conn = Connection::from_socket(client_end).expect("wayland-client");
-        let queue = conn.new_event_queue::<LockState>();
+        let queue = conn.new_event_queue::<PeerState>();
         let qh = queue.handle();
         let registry = conn.display().get_registry(&qh, ());
         let mut client = Self {
             conn,
             queue,
             qh,
-            state: LockState::default(),
+            state: PeerState::default(),
             registry,
             syncs_sent: 0,
             files: Vec::new(),
-            objects: None,
+            lock: None,
+            input_method: None,
+            grabs: Vec::new(),
         };
         client.settle(h);
         client
@@ -117,7 +143,7 @@ impl LockClient {
             match guard.read() {
                 Ok(_) => {}
                 Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(e) => panic!("lock client read failed: {e}"),
+                Err(e) => panic!("peer read failed: {e}"),
             }
         }
         self.queue.dispatch_pending(&mut self.state).unwrap();
@@ -132,7 +158,7 @@ impl LockClient {
             let _ = self.conn.flush();
             h.pump();
             self.read();
-            assert!(Instant::now() < deadline, "lock client sync timed out");
+            assert!(Instant::now() < deadline, "peer sync timed out");
             std::thread::sleep(Duration::from_millis(1));
         }
         h.roundtrip();
@@ -162,18 +188,21 @@ impl LockClient {
         buffer
     }
 
-    /// Lock the session and give the harness output a drawn lock surface,
-    /// with a keyboard and a pointer on every seat.
-    fn lock(&mut self, h: &mut Harness) {
-        let seats: Vec<(u32, u32)> = self
-            .state
+    /// Every seat this client sees, bound, the primary first.
+    fn seats(&self) -> Vec<WlSeat> {
+        self.state
             .globals
             .iter()
             .filter(|(_, interface, _)| interface == "wl_seat")
-            .map(|(name, _, version)| (*name, *version))
-            .collect();
-        for (name, version) in seats {
-            let seat: WlSeat = self.registry.bind(name, version.min(7), &self.qh, ());
+            .map(|(name, _, version)| self.registry.bind(*name, (*version).min(7), &self.qh, ()))
+            .collect()
+    }
+
+    /// Ask to lock the session and give the harness output a drawn lock
+    /// surface, with a keyboard and a pointer on every seat. The lock is
+    /// accepted (Locking); the policy has not entered it yet.
+    fn lock(&mut self, h: &mut Harness) {
+        for seat in self.seats() {
             seat.get_keyboard(&self.qh, ());
             seat.get_pointer(&self.qh, ());
         }
@@ -197,7 +226,8 @@ impl LockClient {
         surface.damage_buffer(0, 0, width as i32, height as i32);
         surface.commit();
         self.settle(h);
-        self.objects = Some((lock, surface, lock_surface));
+        self.lock = Some((lock, surface, lock_surface));
+        assert_eq!(h.wire.state.session_lock.phase(), Phase::Locking);
     }
 
     /// The lock client dies without unlocking: its connection is shut.
@@ -211,6 +241,22 @@ impl LockClient {
         );
         drop(self);
     }
+
+    /// Become the primary seat's input method.
+    fn input_method(&mut self, h: &mut Harness) {
+        let seat = self.seats().remove(0);
+        let (name, _) = self.global("zwp_input_method_manager_v2");
+        let manager: ZwpInputMethodManagerV2 = self.registry.bind(name, 1, &self.qh, ());
+        self.input_method = Some(manager.get_input_method(&seat, &self.qh, ()));
+        self.settle(h);
+    }
+
+    /// The input method asks to grab its seat's keyboard.
+    fn grab_keyboard(&mut self, h: &mut Harness) {
+        let method = self.input_method.as_ref().expect("an input method");
+        self.grabs.push(method.grab_keyboard(&self.qh, ()));
+        self.settle(h);
+    }
 }
 
 /// The server's lock surface (the first output's), if the lock has one.
@@ -223,11 +269,16 @@ fn server_lock_surface(h: &Harness) -> Option<ServerSurface> {
         .map(|(_, lock)| lock.wl_surface().clone())
 }
 
-/// The window's client, its window, and the serial of its keyboard enter.
+/// The window's client, its window, and the serial of its keyboard enter;
+/// the policy `Loop`, made at the first pass.
 struct Desk {
     h: Harness,
+    window: WlSurface,
     xdg: XdgSurface,
+    toplevel: XdgToplevel,
     serial: u32,
+    // The Loop before its event loop: fields drop in order.
+    policy: Option<(Loop, EventLoop<'static, Loop>)>,
 }
 
 fn desk() -> Desk {
@@ -236,7 +287,7 @@ fn desk() -> Desk {
     h.client.bind_data_devices();
     h.roundtrip();
     assert_eq!(h.client.seat_count(), 2, "the primary and the agent seat");
-    let (window, xdg, _toplevel) = h.mapped_toplevel(64, 48);
+    let (window, xdg, toplevel) = h.mapped_toplevel(64, 48);
     h.focus_keyboard(&window);
     h.focus_agent_keyboard(&window);
     let serial = h
@@ -244,7 +295,75 @@ fn desk() -> Desk {
         .state
         .keyboard_enter_serial
         .expect("the window had the keyboard");
-    Desk { h, xdg, serial }
+    Desk {
+        h,
+        window,
+        xdg,
+        toplevel,
+        serial,
+        policy: None,
+    }
+}
+
+/// A renderer-free policy `Loop` over the harness's output and windows, as
+/// `tests/idle_inhibit.rs` builds one. Its own dispatch state advertises a
+/// second set of globals, so it is made only once every client has bound.
+fn policy_loop(h: &mut Harness) -> (Loop, EventLoop<'static, Loop>) {
+    let event_loop: EventLoop<'static, Loop> = EventLoop::try_new().unwrap();
+    let kernel = Default::default();
+    let worlds = world::world::manager::WorldManager::new(
+        world::kind::build::base::spatial(
+            world::world::manager::MAIN_WORLD,
+            "main",
+            vec![],
+            &kernel,
+        ),
+        world::kind::build::base::overlay(world::world::manager::KERNEL, "kernel", vec![], &kernel),
+        &kernel,
+    );
+    let dh = h.wire.state.output.display_handle.clone();
+    let inner = Orchestrator::new(
+        world::environment::type_::base::Environment {
+            gpu: String::new(),
+            desktop_name: "testkit".into(),
+        },
+        false,
+        Loader {
+            socket_name: "testkit-lock".into(),
+            display_handle: dh.clone(),
+            loop_signal: event_loop.get_signal(),
+        },
+        kernel,
+        worlds,
+    );
+    let mut lp = Loop::new(inner, &dh, None, event_loop.handle());
+    let space = &mut lp.inner.host_space_mut().state;
+    space.map_output(&h.wire.inner.output, (0, 0));
+    for window in h.wire.inner.space.state.elements() {
+        space.map_element(
+            window.clone(),
+            h.wire.inner.space.state.element_location(window).unwrap(),
+            false,
+        );
+    }
+    space.refresh();
+    h.roundtrip();
+    (lp, event_loop)
+}
+
+/// One production lock pass, `world::comp::session_lock::service`, on the
+/// harness's dispatch state: lock entry on the first pass of a lock, the
+/// keyboard kept on the lock surface, the `locked` confirmation once every
+/// output presented.
+fn pass(d: &mut Desk) {
+    if d.policy.is_none() {
+        d.policy = Some(policy_loop(&mut d.h));
+    }
+    let (lp, _) = d.policy.as_mut().unwrap();
+    std::mem::swap(&mut lp.state, &mut d.h.wire.state);
+    world::comp::session_lock::service(lp);
+    std::mem::swap(&mut lp.state, &mut d.h.wire.state);
+    d.h.roundtrip();
 }
 
 /// A grabbing popup of the window on `seat`, asked for as a client does:
@@ -259,24 +378,25 @@ fn grabbing_popup(d: &mut Desk, seat: usize) -> (WlSurface, XdgSurface, XdgPopup
     (surface, xdg, popup)
 }
 
-/// Lock entry as the policy runs it on the seats (production
-/// `release_seats`, then the locked pass's `keep_keyboard_on_lock`), and, if
-/// `confirm`, the `locked` confirmation once the lock frame presented.
-fn lock(d: &mut Desk, locker: &mut LockClient, confirm: bool) {
+/// The lock is asked for and entered by a policy pass; if `confirm`, its
+/// frame presented first, so that pass confirms it (`locked`).
+fn lock(d: &mut Desk, locker: &mut Peer, confirm: bool) {
     locker.lock(&mut d.h);
-    let state = &mut d.h.wire.state;
-    assert!(state.session_lock.phase().active(), "the lock was accepted");
-    world::comp::session_lock::release_seats(state, 0);
-    world::comp::session_lock::keep_keyboard_on_lock(state);
     if confirm {
         let output = d.h.wire.inner.output.name();
         let lock = &mut d.h.wire.state.session_lock;
         lock.mark_built(&output);
         lock.mark_presented(&output);
-        assert!(lock.confirm_if_presented([output.as_str()]));
     }
+    pass(d);
     locker.settle(&mut d.h);
     assert_eq!(locker.state.locked, confirm);
+    let expected = if confirm {
+        Phase::Locked
+    } else {
+        Phase::Locking
+    };
+    assert_eq!(d.h.wire.state.session_lock.phase(), expected);
 }
 
 /// One pointer edge on `surface` (where the locked hit test puts the
@@ -313,6 +433,29 @@ fn button(d: &mut Desk, surface: &ServerSurface, pressed: bool) -> Serial {
     serial
 }
 
+fn agent_keyboard(d: &Desk) -> KeyboardHandle<Engine> {
+    let agent = d.h.wire.state.seat.agent.as_ref().expect("the agent seat");
+    agent.get_keyboard().expect("the agent keyboard")
+}
+
+/// A key edge on the agent seat's keyboard, forwarded to its focus.
+fn agent_key(d: &mut Desk, pressed: bool) {
+    let keyboard = agent_keyboard(d);
+    keyboard.input::<(), _>(
+        &mut d.h.wire.state,
+        smithay::input::keyboard::Keycode::new(EV_A + 8),
+        if pressed {
+            smithay::backend::input::KeyState::Pressed
+        } else {
+            smithay::backend::input::KeyState::Released
+        },
+        SERIAL_COUNTER.next_serial(),
+        0,
+        |_, _, _| FilterResult::Forward,
+    );
+    d.h.roundtrip();
+}
+
 /// Clear what the window's client has seen from the seats.
 fn forget(d: &mut Desk) {
     let state = &mut d.h.client.state;
@@ -323,41 +466,53 @@ fn forget(d: &mut Desk) {
     state.popup_dones = 0;
 }
 
-/// Every lock rule broken since [`forget`]: the window's client got a
-/// keyboard enter, pointer input or a key; a seat grab is in force; the
-/// primary keyboard is off the lock surface (or nothing, with none); the
-/// lock surface missed the key. `popup_dones` is what the window's client
-/// must have been sent. A key is typed on the primary seat.
-fn broken_rules(d: &mut Desk, locker: Option<&mut LockClient>, popup_dones: u64) -> Vec<String> {
+/// Every lock rule broken since [`forget`], after one more policy pass: a
+/// seat, popup or input-method grab is in force; the primary keyboard or its
+/// text input is off the lock surface; the agent keyboard, text input or
+/// pointer is on anything; the window's client got a keyboard enter, pointer
+/// input or a key typed on either seat, or a `popup_done` count outside
+/// `popup_dones`; the lock surface missed the primary seat's key.
+fn broken_rules(
+    d: &mut Desk,
+    locker: Option<&mut Peer>,
+    popup_dones: std::ops::RangeInclusive<u64>,
+) -> Vec<String> {
     let mut broken: Vec<String> = Vec::new();
-    // The locked pass that follows.
-    world::comp::session_lock::keep_keyboard_on_lock(&mut d.h.wire.state);
-    d.h.roundtrip();
+    pass(d);
     let state = &d.h.wire.state;
     let lock_surface = server_lock_surface(&d.h);
-    let keyboard = state.seat.seat.get_keyboard().unwrap();
-    if keyboard.current_focus() != lock_surface {
+    let primary = &state.seat.seat;
+    let agent = state.seat.agent.as_ref().expect("the agent seat");
+    let focus = primary.get_keyboard().unwrap().current_focus();
+    if focus != lock_surface {
         broken.push(format!(
-            "the keyboard is on {:?}, not the lock surface {lock_surface:?}",
-            keyboard.current_focus()
+            "the keyboard is on {focus:?}, not the lock surface {lock_surface:?}"
         ));
     }
-    for (name, seat) in [
-        ("primary", Some(&state.seat.seat)),
-        ("agent", state.seat.agent.as_ref()),
-    ] {
-        let seat = seat.expect("the seat exists");
-        if seat
-            .get_keyboard()
-            .is_some_and(|keyboard| keyboard.is_grabbed())
-        {
+    if primary.text_input().focus() != lock_surface {
+        broken.push(format!(
+            "text input is on {:?}, not the lock surface",
+            primary.text_input().focus()
+        ));
+    }
+    if let Some(focus) = agent.get_keyboard().unwrap().current_focus() {
+        broken.push(format!("the agent keyboard is on {focus:?}"));
+    }
+    if let Some(focus) = agent.text_input().focus() {
+        broken.push(format!("agent text input is on {focus:?}"));
+    }
+    if let Some(focus) = agent.get_pointer().and_then(|p| p.current_focus()) {
+        broken.push(format!("the agent pointer is on {focus:?}"));
+    }
+    for (name, seat) in [("primary", primary), ("agent", agent)] {
+        if seat.get_keyboard().is_some_and(|k| k.is_grabbed()) {
             broken.push(format!("a keyboard grab is in force on the {name} seat"));
         }
-        if seat
-            .get_pointer()
-            .is_some_and(|pointer| pointer.is_grabbed())
-        {
+        if seat.get_pointer().is_some_and(|p| p.is_grabbed()) {
             broken.push(format!("a pointer grab is in force on the {name} seat"));
+        }
+        if seat.input_method().keyboard_grabbed() {
+            broken.push(format!("an input method holds the {name} keyboard"));
         }
     }
     if state.popup_grab.is_some() || state.agent_popup_grab.is_some() {
@@ -366,6 +521,8 @@ fn broken_rules(d: &mut Desk, locker: Option<&mut LockClient>, popup_dones: u64)
     let keys_before = locker.as_ref().map_or(0, |locker| locker.state.keys.len());
     d.h.key(EV_A + 8, true, true);
     d.h.key(EV_A + 8, false, true);
+    agent_key(d, true);
+    agent_key(d, false);
     let client = &d.h.client.state;
     if let Some(serial) = client.keyboard_enter_serial {
         broken.push(format!(
@@ -384,9 +541,9 @@ fn broken_rules(d: &mut Desk, locker: Option<&mut LockClient>, popup_dones: u64)
             client.enter_serial, client.buttons
         ));
     }
-    if client.popup_dones != popup_dones {
+    if !popup_dones.contains(&client.popup_dones) {
         broken.push(format!(
-            "the window's client got {} popup_done, not {popup_dones}",
+            "the window's client got {} popup_done, not {popup_dones:?}",
             client.popup_dones
         ));
     }
@@ -400,11 +557,6 @@ fn broken_rules(d: &mut Desk, locker: Option<&mut LockClient>, popup_dones: u64)
     broken
 }
 
-fn agent_keyboard(d: &Desk) -> KeyboardHandle<Engine> {
-    let agent = d.h.wire.state.seat.agent.as_ref().expect("the agent seat");
-    agent.get_keyboard().expect("the agent keyboard")
-}
-
 fn assert_kept(phase: &str, broken: Vec<String>) {
     assert!(
         broken.is_empty(),
@@ -416,15 +568,14 @@ fn assert_kept(phase: &str, broken: Vec<String>) {
 #[test]
 fn a_popup_cannot_take_the_keyboard_or_pointer_while_the_session_is_locked() {
     let mut d = desk();
-    let mut locker = LockClient::connect(&mut d.h);
+    let mut locker = Peer::connect(&mut d.h);
     lock(&mut d, &mut locker, true);
-    assert_eq!(d.h.wire.state.session_lock.phase(), Phase::Locked);
     assert_eq!(locker.state.keyboard_enters, 1);
     forget(&mut d);
 
     // A popup asking for the primary seat, with a serial from before the lock.
     let _popup = grabbing_popup(&mut d, PRIMARY);
-    let mut broken = broken_rules(&mut d, Some(&mut locker), 1);
+    let mut broken = broken_rules(&mut d, Some(&mut locker), 1..=1);
 
     // A click on the lock surface reaches it.
     let lock_surface = server_lock_surface(&d.h).unwrap();
@@ -450,49 +601,40 @@ fn a_popup_cannot_take_the_keyboard_or_pointer_while_the_session_is_locked() {
 #[test]
 fn a_popup_on_the_agent_seat_is_refused_while_the_session_is_locked() {
     let mut d = desk();
-    let mut locker = LockClient::connect(&mut d.h);
+    let mut locker = Peer::connect(&mut d.h);
     lock(&mut d, &mut locker, true);
     forget(&mut d);
-    let agent = agent_keyboard(&d);
-    let before = agent.current_focus();
     let _popup = grabbing_popup(&mut d, AGENT);
-    let mut broken = broken_rules(&mut d, Some(&mut locker), 1);
-    if agent.current_focus() != before {
-        broken.push(format!(
-            "the agent keyboard moved to {:?}",
-            agent.current_focus()
-        ));
-    }
+    let broken = broken_rules(&mut d, Some(&mut locker), 1..=1);
     assert_kept("locked, agent seat", broken);
 }
 
 #[test]
 fn a_popup_is_refused_while_the_lock_waits_for_its_confirmation() {
     let mut d = desk();
-    let mut locker = LockClient::connect(&mut d.h);
+    let mut locker = Peer::connect(&mut d.h);
     lock(&mut d, &mut locker, false);
-    assert_eq!(d.h.wire.state.session_lock.phase(), Phase::Locking);
     forget(&mut d);
     let _popup = grabbing_popup(&mut d, PRIMARY);
-    let broken = broken_rules(&mut d, Some(&mut locker), 1);
+    let broken = broken_rules(&mut d, Some(&mut locker), 1..=1);
     assert_kept("locking", broken);
 }
 
 #[test]
 fn a_popup_is_refused_after_the_lock_client_dies() {
     let mut d = desk();
-    let mut locker = LockClient::connect(&mut d.h);
+    let mut locker = Peer::connect(&mut d.h);
     lock(&mut d, &mut locker, true);
     locker.die(&mut d.h);
     assert!(server_lock_surface(&d.h).is_none());
     forget(&mut d);
     let _popup = grabbing_popup(&mut d, PRIMARY);
-    let broken = broken_rules(&mut d, None, 1);
+    let broken = broken_rules(&mut d, None, 1..=1);
     assert_kept("orphaned", broken);
 }
 
 #[test]
-fn popup_grabs_from_before_the_lock_end_when_it_begins_on_both_seats() {
+fn grabs_and_focus_from_before_the_lock_end_when_it_begins_on_both_seats() {
     let mut d = desk();
     let _primary = grabbing_popup(&mut d, PRIMARY);
     let _agent = grabbing_popup(&mut d, AGENT);
@@ -500,35 +642,75 @@ fn popup_grabs_from_before_the_lock_end_when_it_begins_on_both_seats() {
         let state = &d.h.wire.state;
         assert!(state.popup_grab.is_some() && state.agent_popup_grab.is_some());
         assert!(state.seat.seat.get_keyboard().unwrap().is_grabbed());
-        let agent = state.seat.agent.as_ref().unwrap();
-        assert!(agent.get_keyboard().unwrap().is_grabbed());
+        assert!(agent_keyboard(&d).is_grabbed());
     }
-    let mut locker = LockClient::connect(&mut d.h);
+    let mut locker = Peer::connect(&mut d.h);
     forget(&mut d);
     lock(&mut d, &mut locker, true);
-    // Both popups were dismissed at lock entry.
-    let broken = broken_rules(&mut d, Some(&mut locker), 2);
+    // Production lock entry ends each popup grab (`popup_done` to its popup)
+    // and then dismisses every popup by root again; a second `popup_done` for
+    // one popup is harmless to clients, so 2 to 4 are accepted for the two.
+    let broken = broken_rules(&mut d, Some(&mut locker), 2..=4);
     assert_kept("grabs from before the lock", broken);
+}
+
+#[test]
+fn an_input_method_cannot_grab_the_keyboard_while_the_session_is_locked() {
+    let mut d = desk();
+    let mut method = Peer::connect(&mut d.h);
+    method.input_method(&mut d.h);
+    // Unlocked, the grab is installed and gets the keys (the positive control).
+    method.grab_keyboard(&mut d.h);
+    assert!(d.h.wire.state.seat.seat.input_method().keyboard_grabbed());
+    d.h.key(EV_A + 8, true, false);
+    d.h.key(EV_A + 8, false, false);
+    method.settle(&mut d.h);
+    assert_eq!(method.state.grabbed_keys, vec![EV_A, EV_A]);
+
+    // Lock entry ends that grab; one asked for while locked is not installed.
+    let mut locker = Peer::connect(&mut d.h);
+    forget(&mut d);
+    lock(&mut d, &mut locker, true);
+    method.grab_keyboard(&mut d.h);
+    method.state.grabbed_keys.clear();
+    let mut broken = broken_rules(&mut d, Some(&mut locker), 0..=0);
+    method.settle(&mut d.h);
+    if !method.state.grabbed_keys.is_empty() {
+        broken.push(format!(
+            "the input method got keys typed while locked: {:?}",
+            method.state.grabbed_keys
+        ));
+    }
+    // Releasing its grab objects (one refused) leaves the seats alone.
+    for grab in method.grabs.drain(..) {
+        grab.release();
+    }
+    method.settle(&mut d.h);
+    broken.extend(broken_rules(&mut d, Some(&mut locker), 0..=0));
+    assert_kept("input method", broken);
 }
 
 #[test]
 fn a_drag_cannot_start_from_the_lock_surface_press() {
     let mut d = desk();
-    let mut locker = LockClient::connect(&mut d.h);
+    let mut locker = Peer::connect(&mut d.h);
     lock(&mut d, &mut locker, true);
     let lock_surface = server_lock_surface(&d.h).unwrap();
-    // A press on the lock surface opens the seat's only implicit grab; the
-    // window's client names its serial for a drag from its own window.
+    // A press on the lock surface opens the primary seat's only implicit
+    // grab; the window's client names its serial for a drag from its own
+    // window, on each seat.
     let press = button(&mut d, &lock_surface, true);
-    let origin = d.h.client.create_surface();
-    d.h.client
-        .start_drag(PRIMARY, &origin, u32::from(press), b"payload");
+    for seat in [PRIMARY, AGENT] {
+        d.h.client
+            .start_drag(seat, &d.window, u32::from(press), b"payload");
+    }
     d.h.roundtrip();
     locker.settle(&mut d.h);
     let mut broken = Vec::new();
-    let dnd = &d.h.wire.state.dnd;
-    if dnd.for_seat(surfaces::SeatKind::Human).active {
-        broken.push("a drag started".to_string());
+    for kind in [surfaces::SeatKind::Human, surfaces::SeatKind::Agent] {
+        if d.h.wire.state.dnd.for_seat(kind).active {
+            broken.push(format!("a drag started on the {kind:?} seat"));
+        }
     }
     button(&mut d, &lock_surface, false);
     locker.settle(&mut d.h);
@@ -541,7 +723,80 @@ fn a_drag_cannot_start_from_the_lock_surface_press() {
     assert_kept("drag", broken);
 }
 
-impl Dispatch<WlRegistry, ()> for LockState {
+/// The window menu requests the harness passed on to the window registry.
+fn menu_requests(d: &mut Desk) -> usize {
+    d.h.wire
+        .inner
+        .comp
+        .take_requests()
+        .into_iter()
+        .filter(|(_, request)| matches!(request, WindowRequest::Menu(_)))
+        .count()
+}
+
+/// A press held on the window since before the lock: its serial names the
+/// implicit grab that move and resize ride on, and the menu press. Requests
+/// naming it once the lock is accepted (before any policy pass has run)
+/// start nothing.
+#[test]
+fn a_press_held_across_the_lock_cannot_move_resize_or_open_a_menu() {
+    let mut d = desk();
+    let server_window = d
+        .h
+        .wire
+        .inner
+        .space
+        .state
+        .elements()
+        .next()
+        .unwrap()
+        .toplevel()
+        .unwrap()
+        .wl_surface()
+        .clone();
+    // Unlocked, a window menu request after a press is passed on (the
+    // positive control for the menu check below).
+    let menu_press = d.h.press(&d.window, BTN_RIGHT);
+    d.h.wire.state.note_window_menu_press(
+        server_window.clone(),
+        Serial::from(menu_press),
+        BTN_RIGHT,
+    );
+    d.toplevel
+        .show_window_menu(d.h.client.seat(PRIMARY), menu_press, 5, 5);
+    d.h.roundtrip();
+    assert_eq!(menu_requests(&mut d), 1, "unlocked, the menu is passed on");
+    d.h.release(&d.window, BTN_RIGHT);
+
+    let press = d.h.press(&d.window, BTN_LEFT);
+    d.h.wire
+        .state
+        .note_window_menu_press(server_window, Serial::from(press), BTN_LEFT);
+    let mut locker = Peer::connect(&mut d.h);
+    locker.lock(&mut d.h);
+
+    let seat = d.h.client.seat(PRIMARY).clone();
+    d.toplevel._move(&seat, press);
+    d.toplevel.resize(&seat, press, ResizeEdge::BottomRight);
+    d.toplevel.show_window_menu(&seat, press, 5, 5);
+    d.h.roundtrip();
+
+    let mut broken = Vec::new();
+    let pointer = d.h.wire.state.seat.seat.get_pointer().unwrap();
+    if pointer.with_grab(|_, grab| grab.is::<InteractiveGrab>()) == Some(true) {
+        broken.push("an interactive move/resize grab is in force".to_string());
+    }
+    if d.h.comp().interactive.is_some() {
+        broken.push("an interactive move/resize began".to_string());
+    }
+    let menus = menu_requests(&mut d);
+    if menus != 0 {
+        broken.push(format!("{menus} window menu request(s) passed on"));
+    }
+    assert_kept("press held across the lock", broken);
+}
+
+impl Dispatch<WlRegistry, ()> for PeerState {
     fn event(
         state: &mut Self,
         _: &WlRegistry,
@@ -561,7 +816,7 @@ impl Dispatch<WlRegistry, ()> for LockState {
     }
 }
 
-impl Dispatch<WlCallback, ()> for LockState {
+impl Dispatch<WlCallback, ()> for PeerState {
     fn event(
         state: &mut Self,
         _: &WlCallback,
@@ -576,7 +831,7 @@ impl Dispatch<WlCallback, ()> for LockState {
     }
 }
 
-impl Dispatch<ExtSessionLockV1, ()> for LockState {
+impl Dispatch<ExtSessionLockV1, ()> for PeerState {
     fn event(
         state: &mut Self,
         _: &ExtSessionLockV1,
@@ -591,7 +846,7 @@ impl Dispatch<ExtSessionLockV1, ()> for LockState {
     }
 }
 
-impl Dispatch<ExtSessionLockSurfaceV1, ()> for LockState {
+impl Dispatch<ExtSessionLockSurfaceV1, ()> for PeerState {
     fn event(
         state: &mut Self,
         surface: &ExtSessionLockSurfaceV1,
@@ -612,7 +867,7 @@ impl Dispatch<ExtSessionLockSurfaceV1, ()> for LockState {
     }
 }
 
-impl Dispatch<WlKeyboard, ()> for LockState {
+impl Dispatch<WlKeyboard, ()> for PeerState {
     fn event(
         state: &mut Self,
         _: &WlKeyboard,
@@ -636,7 +891,7 @@ impl Dispatch<WlKeyboard, ()> for LockState {
     }
 }
 
-impl Dispatch<WlPointer, ()> for LockState {
+impl Dispatch<WlPointer, ()> for PeerState {
     fn event(
         state: &mut Self,
         _: &WlPointer,
@@ -660,11 +915,28 @@ impl Dispatch<WlPointer, ()> for LockState {
     }
 }
 
-delegate_noop!(LockState: WlCompositor);
-delegate_noop!(LockState: WlShmPool);
-delegate_noop!(LockState: ExtSessionLockManagerV1);
-delegate_noop!(LockState: ignore WlShm);
-delegate_noop!(LockState: ignore WlBuffer);
-delegate_noop!(LockState: ignore WlSurface);
-delegate_noop!(LockState: ignore WlSeat);
-delegate_noop!(LockState: ignore WlOutput);
+impl Dispatch<ZwpInputMethodKeyboardGrabV2, ()> for PeerState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpInputMethodKeyboardGrabV2,
+        event: zwp_input_method_keyboard_grab_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_input_method_keyboard_grab_v2::Event::Key { key, .. } = event {
+            state.grabbed_keys.push(key);
+        }
+    }
+}
+
+delegate_noop!(PeerState: WlCompositor);
+delegate_noop!(PeerState: WlShmPool);
+delegate_noop!(PeerState: ExtSessionLockManagerV1);
+delegate_noop!(PeerState: ZwpInputMethodManagerV2);
+delegate_noop!(PeerState: ignore ZwpInputMethodV2);
+delegate_noop!(PeerState: ignore WlShm);
+delegate_noop!(PeerState: ignore WlBuffer);
+delegate_noop!(PeerState: ignore WlSurface);
+delegate_noop!(PeerState: ignore WlSeat);
+delegate_noop!(PeerState: ignore WlOutput);

@@ -273,3 +273,21 @@ transform for ongoing touches, including motion outside the surface bounds.
 reference so compositor lifecycle snapshots retain server chrome without a
 readback or a live protocol resource. No renderer or buffer semantics change.
 
+## Input-method keyboard grab hook (2026-12-25)
+
+`InputMethodHandler::can_grab_keyboard() -> bool` (default `true`) is
+consulted first in `zwp_input_method_v2.grab_keyboard`
+(`wayland/input_method/{mod,input_method_handle}.rs`). A refused grab object is
+created, as the request requires, but never set on the keyboard or recorded,
+so it receives no keys and `keyboard_grabbed` stays false. Its destruction
+(`input_method_keyboard_grab.rs`) now unsets the keyboard grab only when the
+grab was recorded, so a refused object cannot end another grab. New
+`InputMethodHandle::forget_keyboard_grab()` drops the record (the caller unsets
+the seat keyboard's grab), so `keyboard_grabbed` reads false after a
+compositor-side release. viud refuses while the session is locked and ends a
+grab from before the lock at lock entry: an input method's grab receives every
+key on its seat, whatever has focus. Guard:
+`wayland::input_method::can_grab_keyboard_guard::grab_keyboard_consults_can_grab_keyboard_before_the_grab`
+(source guard; viud's testkit `session_lock_popup` drives a live input-method
+client).
+

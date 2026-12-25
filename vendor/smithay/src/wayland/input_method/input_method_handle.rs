@@ -100,6 +100,16 @@ impl InputMethodHandle {
         keyboard.grab.is_some()
     }
 
+    /// compd: forget the input method's keyboard grab record, so
+    /// [`Self::keyboard_grabbed`] reads false. The seat keyboard's grab is the
+    /// caller's to unset. The client keeps its grab object, which receives no
+    /// keys; its later destruction is inert. Returns whether a grab was recorded.
+    pub fn forget_keyboard_grab(&self) -> bool {
+        let inner = self.inner.lock().unwrap();
+        let mut keyboard = inner.keyboard_grab.inner.lock().unwrap();
+        keyboard.grab.take().is_some()
+    }
+
     pub(crate) fn set_text_input_rectangle<D: SeatHandler + 'static>(
         &self,
         state: &mut D,
@@ -274,6 +284,19 @@ where
                 }
             }
             zwp_input_method_v2::Request::GrabKeyboard { keyboard } => {
+                // compd: input-method keyboard grab hook. A refused grab object is
+                // created (the request makes it) but never installed or recorded:
+                // it receives no keys and `keyboard_grabbed` stays false.
+                if !state.can_grab_keyboard() {
+                    data_init.init(
+                        keyboard,
+                        InputMethodKeyboardUserData {
+                            handle: InputMethodKeyboardGrab::default(),
+                            keyboard_handle: self.keyboard_handle.clone(),
+                        },
+                    );
+                    return;
+                }
                 let input_method = self.handle.inner.lock().unwrap();
                 self.keyboard_handle.set_grab(
                     state,
