@@ -1017,8 +1017,10 @@ on props.changed
     return
   end
   if $event.headers.topic == $NODED .. ".props.changed" then
-    if gap($event) or $a.path == "services.registered" then
-      notification_service_back($a, gap($event))
+    notification_service_back($a, gap($event))
+    if gap($event) then
+      queue_registry()
+    elif $a.path == "services.registered" then
       queue_registry()
     end
     return
