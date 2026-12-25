@@ -141,10 +141,7 @@ pub fn apply(lp: &mut Loop, requested: BTreeMap<String, u32>) -> (bool, Vec<(Str
     let agent = lp.inner.comp.injection.agent_pointer.and_then(|(x, y)| {
         // The far edges count: a clamped pointer may rest exactly on them.
         outputs.iter().find_map(|(output, geometry)| {
-            let (local_x, local_y) = (
-                x - f64::from(geometry.loc.x),
-                y - f64::from(geometry.loc.y),
-            );
+            let (local_x, local_y) = (x - f64::from(geometry.loc.x), y - f64::from(geometry.loc.y));
             ((0.0..=f64::from(geometry.size.w)).contains(&local_x)
                 && (0.0..=f64::from(geometry.size.h)).contains(&local_y))
             .then(|| (output.clone(), local_x, local_y))

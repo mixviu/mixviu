@@ -333,19 +333,24 @@ fn open_popups_close_when_the_scale_changes() {
 }
 
 #[test]
-fn a_rotated_output_keeps_its_far_corner_under_the_resting_pointer() {
-    for percent in [175, 225, 275] {
-        let mut desk = Desk::new(250, Transform::_90);
-        // 2160 wide and 3840 high as the person sees it.
-        desk.lp.inner.pointer_mut().motion = (2160.0, 3840.0).into();
-        desk.scale(&[("left", percent)]);
-        let size = desk.geometry(&desk.output).size;
-        assert!(size.h > size.w, "{size:?}");
-        assert_eq!(
-            desk.lp.inner.comp.corners.contact(),
-            Some(policy::corner::Corner::BottomRight),
-            "at {percent}%"
-        );
+fn a_resting_pointer_keeps_its_far_corner_also_on_a_rotated_output() {
+    // The far corner in physical pixels, as the person sees the screen.
+    for (transform, far) in [
+        (Transform::Normal, (3840.0, 2160.0)),
+        (Transform::_90, (2160.0, 3840.0)),
+    ] {
+        for percent in [100, 125, 150, 175, 200, 225, 275, 300] {
+            let mut desk = Desk::new(250, transform);
+            desk.lp.inner.pointer_mut().motion = far.into();
+            desk.scale(&[("left", percent)]);
+            let size = desk.geometry(&desk.output).size;
+            assert_eq!(size.w > size.h, transform == Transform::Normal);
+            assert_eq!(
+                desk.lp.inner.comp.corners.contact(),
+                Some(policy::corner::Corner::BottomRight),
+                "{transform:?} at {percent}%"
+            );
+        }
     }
 }
 

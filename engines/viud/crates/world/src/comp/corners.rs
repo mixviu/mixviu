@@ -481,9 +481,12 @@ pub fn clamp_to_last_output_pixel(
     point: Point<f64, Physical>,
     screen: (f64, f64),
 ) -> Point<f64, Physical> {
+    // Wide enough to stay inside once divided by the scale: the next float
+    // below 3840 divided by 1.75 can round back to the edge itself.
+    const INSET: f64 = 1.0 / 1024.0;
     Point::from((
-        point.x.clamp(0.0, screen.0.next_down().max(0.0)),
-        point.y.clamp(0.0, screen.1.next_down().max(0.0)),
+        point.x.clamp(0.0, (screen.0 - INSET).max(0.0)),
+        point.y.clamp(0.0, (screen.1 - INSET).max(0.0)),
     ))
 }
 
