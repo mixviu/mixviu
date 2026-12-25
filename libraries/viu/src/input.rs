@@ -304,6 +304,23 @@ fn finite_point(x: f64, y: f64) -> Result<egui::Pos2, String> {
     Ok(point)
 }
 impl Input {
+    /// Give an addressed Bus batch logical focus for this pass only. Leave
+    /// unfocused native events in their own pass with their original focus.
+    pub(crate) fn inject(&mut self, raw: &mut egui::RawInput) -> bool {
+        if !raw.focused && !raw.events.is_empty() {
+            return false;
+        }
+        if !self.now.is_empty() {
+            raw.events.append(&mut self.now);
+        } else if let Some(mut events) = self.later.pop_front() {
+            raw.events.append(&mut events);
+        } else {
+            return false;
+        }
+        raw.focused = true;
+        true
+    }
+
     pub fn queue(&mut self, command: &str, a: &Value, view: &mut SceneView) -> Result<(), String> {
         if !self.now.is_empty() || !self.later.is_empty() {
             return Err("BUSY: native input gesture in progress".into());
