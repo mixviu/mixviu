@@ -104,9 +104,10 @@ fn open_refused($why)
   try $e=json_parse($why) catch $message $e=nil end
   if type($e)!="map" then return {error_code:"UNAVAILABLE",message:"The editing service did not answer",reason:"no_reply",path:nil} end
   -- editd offers create:true, which neither ced.open nor a person can pass on.
-  $message=if $e.reason=="file_not_found" then ($e.path ?? "The file").." does not exist"
+  $path=if type($e.path)=="string" and $e.path!="" then $e.path else nil end
+  $message=if $e.reason=="file_not_found" then ($path ?? "The file").." does not exist"
     elif type($e.message)=="string" then $e.message else "The document could not be opened" end
-  return {error_code:$e.error_code ?? "UNAVAILABLE",message:$message,reason:$e.reason,path:$e.path}
+  return {error_code:$e.error_code ?? "UNAVAILABLE",message:$message,reason:$e.reason,path:$path}
 end
 fn open_failure($error)
   if type($error)!="map" then $error={} end
@@ -115,8 +116,8 @@ fn open_failure($error)
   if $code=="JOB_FAILED" then $code="UNAVAILABLE" end
   $body={error_code:$code,message:$error.message ?? "The document could not be opened",reason:$error.reason,path:$error.path}
   if $error.reason=="file_not_found" then
-    $save=json_encode({id:"file.save_as",params:{args:{path:$error.path ?? "/absolute/path"}}})
-    $body.hint={command:"ced.new",body:{},reason:"Start a new document, then save it there with ced.execute "..$save}
+    $save=if $error.path==nil then "" else ", then save it there with ced.execute "..json_encode({id:"file.save_as",params:{args:{path:$error.path}}}) end
+    $body.hint={command:"ced.new",body:{},reason:"Start a new document"..$save}
   end
   return $body
 end

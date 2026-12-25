@@ -54,6 +54,11 @@ for $why in ["null","\"timed out\"","not json"]
 end
 check(deep_eq($io.open_refused(json_encode({error_code:"BUSY"})),{error_code:"BUSY",message:"The document could not be opened",reason:nil,path:nil}),"an answer without words is still an answer")
 check($io.open_refused(json_encode({reason:"file_not_found",message:"gone; pass create:true to start it"})).message=="The file does not exist","create advice never gets through")
+for each $path in [nil,"",7]
+  $nowhere=$io.open_refused(json_encode({error_code:"NOT_FOUND",reason:"file_not_found",path:$path}))
+  check($nowhere.message=="The file does not exist" and $nowhere.path==nil,"a missing file without a usable path is still said in words")
+  check($io.open_failure($nowhere).hint.reason=="Start a new document","no path is made up for the save")
+end
 $failure=$io.open_failure($gone)
 check($failure.error_code=="NOT_FOUND" and $failure.message=="/tmp/gone.txt does not exist" and $failure.path=="/tmp/gone.txt","a caller gets the code, the words and the path")
 check($failure.hint.command=="ced.new" and contains($failure.hint.reason,"\"path\":\"/tmp/gone.txt\""),"the hint gives the whole save command")
