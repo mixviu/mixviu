@@ -277,6 +277,7 @@ impl Document {
             return Err("image input must be a regular file".into());
         }
         let mut file = BufReader::new(file);
+        crate::raster_decode::check_jpeg(&mut file)?;
         if let Some(rgba) = crate::raster_decode::read_avif(&mut file, path, MAX_PIXELS)? {
             return Self::new(rgba);
         }

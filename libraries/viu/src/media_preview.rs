@@ -18,6 +18,7 @@ pub fn decode(path: &Path, mime: &str) -> Result<egui::ColorImage, String> {
             Some(path),
         )?)
     } else {
+        crate::raster_decode::check_jpeg(&mut std::io::Cursor::new(&bytes))?;
         let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), kind);
         let mut limits = image::Limits::default();
         limits.max_image_width = Some(8192);
