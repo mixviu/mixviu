@@ -106,7 +106,7 @@ fn rpc($host, $command, $body)
   end
   if $command == "shell.scene.unload" and type($host_state.dialog) == "map" and $host_state.dialog.scene == $body.scene then $host_state.dialog = nil end
   if $command == "shell.scene.patch" then
-    if $body.value.refuse == true then raise("SCENES_UPSTREAM", "refused model", {rc:10, upstream:{error_code:"DOCUMENT_TOO_LARGE", message:"large"}}) end
+    if type($body.value) == "map" and $body.value.refuse == true then raise("SCENES_UPSTREAM", "refused model", {rc:10, upstream:{error_code:"DOCUMENT_TOO_LARGE", message:"large"}}) end
     return {revision:100 + len(calls("shell.scene.patch"))}
   end
   if $command == "shell.props.get" then return fixture_snapshot() end
@@ -302,12 +302,15 @@ fn model_publications($s)
   for $extra in [{base:$base}, {path:["clock"]}, {base:$base,path:["clock"]}]
     check(contains(model_refused($s, "model", merge($whole,$extra), "SCENES_MODEL"), "scenes.model.patch"), "direct partials to patch verb")
   end
+  $_ = model_refused($s, "model", merge($whole,{extra:true}), "SCENES_MODEL")
   for $bad in [delete($a,"base"),delete($a,"path"),delete($a,"value"),merge($a,{extra:1}),merge($a,{base:to_string($base)}),merge($a,{value:nil})]
     $_ = model_refused($s, "model.patch", $bad, "SCENES_MODEL")
   end
   $s.scenes.probe.model[""] = 1
   $s.scenes.probe.model["clock.time"] = 2
-  for $path in ["clock",[],[1],[""],["clock.time"],["missing"],["clock","time","x"]]
+  $s.scenes.probe.model["1"] = 1
+  $s.scenes.probe.model.nullable = nil
+  for $path in ["clock",[],[1],[""],["clock.time"],["missing"],["nullable"],["clock","time","x"]]
     $_ = model_refused($s, "model.patch", merge($a,{path:$path}), "SCENES_MODEL")
   end
   $s.scenes.probe.model = $old
