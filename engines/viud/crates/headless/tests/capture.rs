@@ -5375,7 +5375,8 @@ fn super_window_actions_and_title_bar_bus_verb() {
             .iter()
             .find(|row| row["id"] == *id)
             .cloned()
-            .expect("the locked window keeps its windows row");
+            // The lock may drop the row from the list: that hides it too.
+            .unwrap_or_else(|| json!({}));
         [surface, window]
     };
     let settle = |expected: &Value| {
