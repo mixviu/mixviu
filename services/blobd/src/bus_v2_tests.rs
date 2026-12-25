@@ -4,7 +4,21 @@
 //! 25 Dec lanes ruling, section 7, L2): three brokers admit each other by a
 //! signed inventory; alpha fetches from beta; gamma is a peer that beta
 //! has set to `none`. Gated like the other broker tests: run with
-//! `MIX_TEST_NODED_EXE` naming an exact-revision noded and `--ignored`.
+//! `MIX_TEST_NODED_EXE` naming an exact-revision noded and `--ignored`,
+//! after building the tree's blobd (`MIX_TEST_BLOBD_EXE` overrides it).
+//!
+//! The members sit on loopback addresses, and the real blobd refuses a
+//! loopback lane bind (L1). So the real binary runs on beta for the Bus
+//! side with no lane, one more spawn proves that refusal, and beta's lane
+//! is served in-process: a real Store and Citizen from this crate, and the
+//! lane module on a listener this test binds on beta's address. That is
+//! why this test lives in the crate: only `#[cfg(test)]` code can hand
+//! the lane an unproven listener, and production has no such knob.
+use crate::citizen::{Citizen, serve_until};
+use crate::core::store::{PutOptions, Store};
+use crate::fetch::test_support::{NullPeers, NullResolver, TestSink};
+use crate::fetch::{ClientSlot, FetchConfig, Fetcher};
+use crate::lane::MeshProvenBind;
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use bus::native_client::{
     BrokerAccount, IncomingCommand, NodedClient, UnixConnectOptions, UnixConnectOutcome,
@@ -80,7 +94,6 @@ struct Mesh {
     root: tempfile::TempDir,
     roots: Vec<PathBuf>,
     processes: Vec<Process>,
-    lane_port: u16,
 }
 impl Drop for Mesh {
     fn drop(&mut self) {
@@ -147,7 +160,6 @@ impl Mesh {
             roots: NAMES.iter().map(|n| root.path().join(n)).collect(),
             root,
             processes: Vec::new(),
-            lane_port: free_port(&ip(BETA)),
         };
         for (i, name) in NAMES.iter().enumerate() {
             let broker = mesh.roots[i].clone();
@@ -216,26 +228,118 @@ impl Mesh {
         ))
     }
 
-    /// A blobd under test on broker `i`; beta's serves a lane.
+    /// The real blobd binary on broker `i`, with no lane.
     fn blobd(&mut self, i: usize) {
-        let root = &self.roots[i];
-        let mut config = format!(
-            "root: {}\ncas_group: blobd-test-no-such-group\n",
-            root.join("blobs").display()
-        );
-        if i == BETA {
-            config.push_str(&format!("lane_bind: {}:{}\n", ip(BETA), self.lane_port));
-        }
-        let path = root.join("etc/blobd.conf.mix");
-        fs::write(&path, config).unwrap();
+        let path = self.blobd_config(i, "blobd", None);
         let process = self.spawn(
             i,
             "blobd",
-            Command::new(env!("CARGO_BIN_EXE_blobd"))
+            Command::new(test_binaries::binary("blobd", env!("CARGO_MANIFEST_DIR")))
                 .arg("-c")
                 .arg(&path),
         );
         self.processes.push(process);
+    }
+
+    fn blobd_config(&self, i: usize, label: &str, lane_bind: Option<&str>) -> PathBuf {
+        let root = &self.roots[i];
+        let mut config = format!(
+            "root: {}\ncas_group: blobd-test-no-such-group\n",
+            root.join(format!("{label}-blobs")).display()
+        );
+        if let Some(bind) = lane_bind {
+            config.push_str(&format!("lane_bind: {bind}\n"));
+        }
+        let path = root.join(format!("etc/{label}.conf.mix"));
+        fs::write(&path, config).unwrap();
+        path
+    }
+
+    /// The real binary given beta's own loopback address as its lane: L1
+    /// refuses it, exit 2, with the class named.
+    async fn loopback_lane_is_refused(&self) {
+        let bind = format!("{}:{}", ip(BETA), free_port(&ip(BETA)));
+        let path = self.blobd_config(BETA, "loopback", Some(&bind));
+        let mut process = self.spawn(
+            BETA,
+            "loopback",
+            Command::new(test_binaries::binary("blobd", env!("CARGO_MANIFEST_DIR")))
+                .arg("-c")
+                .arg(&path),
+        );
+        let child = process.0.as_mut().unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "blobd with a loopback lane_bind did not exit"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let log = fs::read_to_string(self.roots[BETA].join("loopback.log")).unwrap();
+        assert_eq!(status.code(), Some(2), "{log}");
+        assert!(
+            log.contains(&format!("lane_bind {bind} is refused as loopback")),
+            "{log}"
+        );
+    }
+
+    /// beta's lane, in-process: a real Store with the blob at `source`,
+    /// the lane module on a listener bound on beta's address, and a real
+    /// Citizen registered on beta's broker as `blobd-lane`. Returns the
+    /// lane's port.
+    async fn lane_in_process(&self, source: &std::path::Path) -> u16 {
+        let store = Arc::new(
+            Store::open(
+                self.roots[BETA].join("lane-blobs"),
+                crate::lane::test_support::options_for("beta"),
+            )
+            .unwrap(),
+        );
+        store.put(source, &PutOptions::new("filesd")).unwrap();
+        let listener = tokio::net::TcpListener::bind((ip(BETA).as_str(), 0))
+            .await
+            .unwrap();
+        let bind = listener.local_addr().unwrap();
+        tokio::spawn(crate::lane::serve_lane(
+            MeshProvenBind::unproven_for_tests(listener),
+            Arc::clone(&store),
+            4,
+            Duration::from_secs(60),
+        ));
+        let fetcher = Fetcher::new(
+            Arc::clone(&store),
+            FetchConfig::default(),
+            Some(bind),
+            "lane".into(),
+            ClientSlot::default(),
+            Arc::new(NullResolver),
+            Arc::new(NullPeers),
+            Arc::new(TestSink::default()),
+        );
+        let citizen = Arc::new(Citizen::new(
+            store,
+            "blobd-lane".into(),
+            "lane".into(),
+            Some(bind),
+            Arc::new(fetcher),
+        ));
+        let options = self.options(BETA);
+        tokio::spawn(async move {
+            serve_until(
+                citizen,
+                2,
+                std::future::pending(),
+                crate::shutdown::Shutdown::default(),
+                "ws://127.0.0.1:1/ws",
+                &options,
+            )
+            .await
+        });
+        bind.port()
     }
 
     fn options(&self, i: usize) -> UnixConnectOptions {
@@ -472,12 +576,15 @@ async fn blobd_v2_remote_reach_owner_lane_host_and_frame_budget() {
         let alpha = mesh.client(ALPHA, "tester").await;
         let beta = mesh.client(BETA, "tester").await;
         let gamma = mesh.client(GAMMA, "tester").await;
+        // L1: the real binary refuses a loopback lane, whatever mesh_addr says.
+        mesh.loopback_lane_is_refused().await;
         mesh.blobd(ALPHA);
         mesh.blobd(BETA);
         until_ok(&alpha, "blobd", "blob.info", json!({})).await;
         until_ok(&beta, "blobd", "blob.info", json!({})).await;
 
-        // A blob held on beta, put by a local caller.
+        // A blob held on beta, put by a local caller; the in-process lane
+        // holds the same bytes.
         let source = mesh.roots[BETA].join("home/source.bin");
         let bytes: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
         fs::write(&source, &bytes).unwrap();
@@ -489,15 +596,22 @@ async fn blobd_v2_remote_reach_owner_lane_host_and_frame_budget() {
         )
         .await;
         let id = put["blob"].as_str().unwrap().to_string();
+        let lane_port = mesh.lane_in_process(&source).await;
 
-        // Free to every admitted member: blob.has and blob.lane.get.
+        // Free to every admitted member: blob.has and blob.lane.get. The
+        // real binary has no lane: its refusal still passes the gate.
         let has = until_ok(&alpha, "blobd.beta", "blob.has", json!({"blobs": [id]})).await;
         assert_eq!(has["present"], json!([id]));
-        let lane = until_ok(&alpha, "blobd.beta", "blob.lane.get", json!({"blob": id})).await;
-        assert_eq!(lane, json!({"port": mesh.lane_port}));
-        // blobd's own refusal still passes the gate, with a hint.
+        let (rc, body) = call(&alpha, "blobd.beta", "blob.lane.get", json!({"blob": id})).await;
+        assert_eq!(rc, 10, "{body}");
+        assert_eq!(body["error"], "no_lane", "{body}");
+        assert!(body["hint"].as_str().is_some_and(|h| !h.is_empty()), "{body}");
+        let lane = until_ok(&alpha, "blobd-lane.beta", "blob.lane.get", json!({"blob": id})).await;
+        assert_eq!(lane, json!({"port": lane_port}));
+        // blobd's own refusal passes the gate, with a hint.
         let missing = format!("b3:{}", "ab".repeat(32));
-        let (rc, body) = call(&alpha, "blobd.beta", "blob.lane.get", json!({"blob": missing})).await;
+        let (rc, body) =
+            call(&alpha, "blobd-lane.beta", "blob.lane.get", json!({"blob": missing})).await;
         assert_eq!(rc, 10, "{body}");
         assert_eq!(body["error"], "not_held");
         assert!(body["hint"].as_str().is_some_and(|h| !h.is_empty()), "{body}");
@@ -608,7 +722,13 @@ async fn blobd_v2_remote_reach_owner_lane_host_and_frame_budget() {
             assert_eq!(ack.get("rc"), Some("0"), "{}", ack.body);
             observers.push(observer);
         }
-        let reply = until_ok(&alpha, "blobd", "blob.fetch", json!({"blob": id, "from": "beta"})).await;
+        let reply = until_ok(
+            &alpha,
+            "blobd",
+            "blob.fetch",
+            json!({"blob": {"blob": id, "origin": "beta", "instance": "lane"}}),
+        )
+        .await;
         assert_eq!(reply["accepted"], true, "{reply}");
         let event = fetched(&mut events, &id).await;
         assert_eq!(event["outcome"], "ok", "{event}");

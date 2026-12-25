@@ -29,7 +29,7 @@ use bus::native_session::{Caller, RemoteKind};
 use mds::blob::{self, PutMode};
 use mds::types::BlobHash;
 use serde_json::{Value, json};
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tracing::{debug, error, info, warn};
 
 use crate::core::reference::{self};
@@ -126,13 +126,26 @@ fn admits(command: &str, caller: &CallerId) -> bool {
         }
 }
 
-fn caller_required(command: &str) -> (u8, String, Vec<BusEvent>) {
+fn caller_required(command: &str, caller: &CallerId) -> (u8, String, Vec<BusEvent>) {
+    let (cause, hint) = match caller {
+        CallerId::Remote { node, .. } => (
+            "unresolved_account",
+            format!(
+                "The calling node {node} vouched for no account name for this caller, so blobd cannot name an owner. Call from an account that exists by name on {node}, or use blob.has and blob.lane.get, which need none."
+            ),
+        ),
+        _ => (
+            "no_broker_identity",
+            "This delivery carries no broker identity. Call over the local Unix Bus socket; for mesh calls, the destination node needs noded.remote_policy=enforce and an allow for this command. blob.has and blob.lane.get need none.".to_string(),
+        ),
+    };
     (
         10,
         json!({
             "error": "caller identity required",
+            "cause": cause,
             "command": command,
-            "hint": "Use the local Unix Bus socket. For mesh calls, the destination node needs noded.remote_policy=enforce and an allow for this command; blob.has and blob.lane.get need none.",
+            "hint": hint,
         })
         .to_string(),
         Vec::new(),
@@ -156,6 +169,11 @@ fn owner_for(command: &IncomingCommand, args: &Value, caller: &CallerId) -> Stri
     }
 }
 
+/// Most ids one `blob.has` may ask about. It is free to every member, so
+/// its cost per call is bounded; today's callers (the fetch fan-out) ask
+/// about one id.
+pub(crate) const MAX_HAS_IDS: usize = 256;
+
 /// One `retain: false` publication queued by a dispatch or a fetch
 /// completion.
 pub struct BusEvent {
@@ -171,6 +189,9 @@ pub struct Citizen {
     instance: String,
     lane_bind: Option<SocketAddr>,
     fetcher: Arc<Fetcher>,
+    /// Commands admitted at once on a connection ([`MAX_IN_FLIGHT`];
+    /// tests lower it).
+    pub(crate) max_in_flight: usize,
     /// TEST ONLY (M2): per-command artificial dispatch latency, slept at
     /// the top of `dispatch` (on the blocking pool) so the connection
     /// loop's concurrency test can hold one command without a multi-GiB
@@ -193,6 +214,7 @@ impl Citizen {
             instance,
             lane_bind,
             fetcher,
+            max_in_flight: MAX_IN_FLIGHT,
             #[cfg(test)]
             slow_commands: BTreeMap::new(),
         }
@@ -211,7 +233,7 @@ impl Citizen {
             std::thread::sleep(*delay);
         }
         if !admits(&command.command, caller) {
-            return caller_required(&command.command);
+            return caller_required(&command.command, caller);
         }
         self.dispatch_inner(command, caller)
             .unwrap_or_else(|e| (10, error_body(&e), Vec::new()))
@@ -363,9 +385,12 @@ impl Citizen {
 
     fn command_url(&self, args: Option<&Value>) -> Result<(u8, String, Vec<BusEvent>), StoreError> {
         let hash = blob_arg(args)?;
-        let lane = self.lane_bind.as_ref().ok_or_else(|| {
-            StoreError::BadRequest("lane_bind is not configured; blob.url needs it".into())
-        })?;
+        let Some(lane) = self.lane_bind.as_ref() else {
+            return Ok(refusal(
+                "no_lane",
+                "This blobd has no byte lane (lane_bind is unset), so it has no URL to give. On this node, read the bytes at the path from blob.path; from another node, blob.fetch the blob there.",
+            ));
+        };
         // The URL is only truthful while this node holds the bytes.
         self.store.path(&hash)?;
         let url = format!("http://{lane}/blob/{}", blob::hex(&hash));
@@ -379,6 +404,15 @@ impl Citizen {
             .get("blobs")
             .and_then(Value::as_array)
             .ok_or_else(|| StoreError::BadRequest("blob.has requires blobs: [ids]".into()))?;
+        if ids.len() > MAX_HAS_IDS {
+            return Ok(refusal(
+                "too_many_blobs",
+                &format!(
+                    "blob.has takes at most {MAX_HAS_IDS} ids per call (got {}). Split the list into calls of {MAX_HAS_IDS} or fewer.",
+                    ids.len()
+                ),
+            ));
+        }
         let mut hashes = Vec::with_capacity(ids.len());
         for id in ids {
             let id = id.as_str().ok_or_else(|| {
@@ -790,8 +824,9 @@ fn error_hint(e: &StoreError) -> &'static str {
         StoreError::QuotaOwner { .. } | StoreError::QuotaTotal { .. } => {
             "Free space with blob.unpin and blob.gc, or raise quota_owner or quota_total_bytes in this node's blobd config."
         }
-        StoreError::BadRequest(_) | StoreError::SourceInsideStore => {
-            "Send HELP to blobd for each command's arguments."
+        StoreError::BadRequest(_) => "Send HELP to blobd for each command's arguments.",
+        StoreError::SourceInsideStore => {
+            "The path is inside blobd's own store. Copy the file somewhere outside the store root, then blob.put that copy."
         }
         StoreError::Busy(_) => "Retry after the running work finishes.",
         StoreError::UploadMissing
@@ -936,6 +971,8 @@ pub(crate) fn broker_options() -> Result<(UnixConnectOptions, String)> {
         .resolve()
         .context("resolve the verified Unix Bus endpoint")?;
     options.require_native_session = true;
+    // The verified lane is bounded: past it the library refuses BUSY.
+    options.incoming_capacity = Some(MAX_IN_FLIGHT);
     Ok((options, url))
 }
 
@@ -1057,7 +1094,27 @@ async fn run_connection(
 }
 
 /// A command and the caller the broker vouched for on this connection.
-type Incoming = (IncomingCommand, CallerId);
+/// A command, the caller the broker vouched for, and its in-flight slot
+/// (none on the test path), released when the reply is written.
+type Incoming = (IncomingCommand, CallerId, Option<OwnedSemaphorePermit>);
+
+/// Commands admitted at once, queued or dispatching, from every caller.
+/// Free queries take no `command_max_concurrent` permit, so this is what
+/// bounds them: beyond it a command is refused `BUSY` at once. It is also
+/// the verified lane's capacity, so the library refuses past it too.
+pub(crate) const MAX_IN_FLIGHT: usize = 128;
+
+/// The refusal for a command past [`MAX_IN_FLIGHT`] or the verified
+/// lane's capacity: the library's `BUSY` shape, with a hint.
+fn busy_body() -> String {
+    json!({
+        "error": "busy",
+        "error_code": "BUSY",
+        "message": "incoming command queue is full",
+        "hint": "blobd has as many commands in flight as it admits. Retry after a short backoff; batch blob.has ids into one call rather than many.",
+    })
+    .to_string()
+}
 
 async fn run_connection_inner(
     citizen: &Arc<Citizen>,
@@ -1067,33 +1124,39 @@ async fn run_connection_inner(
 ) {
     // The verified lane is the only receive path: each delivery carries
     // its caller, parsed on the transport, never from a request header.
+    // The channel is unbounded in type but holds at most `in_flight`
+    // entries: each carries one of its permits.
     let (tx, incoming) = mpsc::unbounded_channel::<Incoming>();
+    let in_flight = Arc::new(Semaphore::new(citizen.max_in_flight));
     let reader = Arc::clone(client);
     let forward = crate::shutdown::AbortTask(tokio::spawn(async move {
         while let Some(delivery) = reader.recv_shared().await {
             let command = delivery.command();
-            match delivery.delivery() {
+            let slot = match delivery.delivery() {
                 Delivery::Command if command.is_topic_delivery() => continue,
-                Delivery::Command => {}
-                // The bounded lane is not used; answer a refusal anyway
-                // rather than leave its caller to time out.
-                Delivery::Refuse => {
-                    let _ = reader
-                        .client()
-                        .respond_parts(
-                            &command.from,
-                            &command.command,
-                            command.id.as_deref(),
-                            10,
-                            &json!({"error": "busy", "hint": "blobd's command lane is full; retry shortly."}).to_string(),
-                        )
-                        .await;
-                    continue;
-                }
+                Delivery::Command => Arc::clone(&in_flight).try_acquire_owned().ok(),
+                // The library's lane was full: it owes this caller a refusal.
+                Delivery::Refuse => None,
                 Delivery::Gap => continue,
-            }
+            };
+            let Some(slot) = slot else {
+                let _ = reader
+                    .client()
+                    .respond_parts(
+                        &command.from,
+                        &command.command,
+                        command.id.as_deref(),
+                        10,
+                        &busy_body(),
+                    )
+                    .await;
+                continue;
+            };
             let caller = CallerId::from_caller(delivery.caller());
-            if tx.send((clone_command(command), caller)).is_err() {
+            if tx
+                .send((clone_command(command), caller, Some(slot)))
+                .is_err()
+            {
                 break;
             }
         }
@@ -1148,7 +1211,7 @@ async fn serve_commands<S: ReplySink>(
     let (tx, incoming) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         while let Some(command) = local.recv().await {
-            if tx.send((command, CallerId::Local)).is_err() {
+            if tx.send((command, CallerId::Local, None)).is_err() {
                 break;
             }
         }
@@ -1172,7 +1235,7 @@ async fn serve_commands_until<S: ReplySink>(
 ) {
     let mut tasks = tokio::task::JoinSet::new();
     loop {
-        let (command, caller) = tokio::select! {
+        let (command, caller, slot) = tokio::select! {
             biased;
             _ = lifecycle.stop.cancelled() => break,
             command = incoming.recv() => match command {
@@ -1184,6 +1247,9 @@ async fn serve_commands_until<S: ReplySink>(
         let sink = Arc::clone(&sink);
         let permits = Arc::clone(&permits);
         tasks.spawn(async move {
+            // The in-flight slot is held until the reply and its events
+            // are written.
+            let _slot = slot;
             // Beyond command_max_concurrent a slow command waits here: its
             // reply is late, never lost. Quick commands take no permit,
             // so eight slow ones can never starve them (M2a).
@@ -1201,7 +1267,11 @@ async fn serve_commands_until<S: ReplySink>(
                 error!("dispatch of {} panicked: {panic}", command.command);
                 (
                     10,
-                    json!({"error": "internal dispatch failure"}).to_string(),
+                    json!({
+                        "error": "internal dispatch failure",
+                        "hint": "blobd failed inside this command. Check this node's blobd log for the panic, then retry; the store is unchanged unless blob.stat says otherwise.",
+                    })
+                    .to_string(),
                     Vec::new(),
                 )
             });
@@ -1531,12 +1601,28 @@ mod tests {
         probes: Vec<BusMessage>,
         done: tokio::sync::oneshot::Sender<(Vec<Value>, Vec<BusMessage>)>,
     ) {
+        broker_double(listener, probes, false, done).await
+    }
+
+    /// As [`fake_broker`]; with `burst`, every probe goes out at once
+    /// and the replies come back in any order.
+    async fn broker_double(
+        listener: tokio::net::UnixListener,
+        probes: Vec<BusMessage>,
+        burst: bool,
+        done: tokio::sync::oneshot::Sender<(Vec<Value>, Vec<BusMessage>)>,
+    ) {
         use futures_util::{SinkExt, StreamExt};
         use tokio_tungstenite::tungstenite::Message;
         let (stream, _) = listener.accept().await.unwrap();
         let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
         let mut kinds: Option<Vec<Value>> = None;
-        let mut probes = probes.into_iter();
+        let mut burst_ids: std::collections::BTreeSet<String> = probes
+            .iter()
+            .filter_map(|p| p.get("id").map(String::from))
+            .collect();
+        let mut burst_probes = if burst { probes.clone() } else { Vec::new() };
+        let mut probes = if burst { Vec::new() } else { probes }.into_iter();
         let mut answers = Vec::new();
         let mut waiting: Option<String> = None;
         let mut done = Some(done);
@@ -1548,7 +1634,17 @@ mod tests {
             };
             let message = bus::parse(&wire).unwrap();
             if message.message_type() == Some("response") {
-                if waiting.is_some() && waiting.as_deref() == message.get("id") {
+                if burst {
+                    if message.get("id").is_some_and(|id| burst_ids.remove(id)) {
+                        answers.push(message);
+                        if burst_ids.is_empty()
+                            && let Some(done) = done.take()
+                        {
+                            done.send((kinds.clone().unwrap(), std::mem::take(&mut answers)))
+                                .unwrap();
+                        }
+                    }
+                } else if waiting.is_some() && waiting.as_deref() == message.get("id") {
                     answers.push(message);
                     waiting = None;
                 }
@@ -1581,7 +1677,16 @@ mod tests {
                     .await
                     .unwrap();
             }
-            if kinds.is_some() && waiting.is_none() {
+            if burst {
+                if kinds.is_some() && !burst_probes.is_empty() {
+                    for probe in std::mem::take(&mut burst_probes) {
+                        socket
+                            .send(Message::Text(probe.to_wire().into()))
+                            .await
+                            .unwrap();
+                    }
+                }
+            } else if kinds.is_some() && waiting.is_none() {
                 match probes.next() {
                     Some(probe) => {
                         waiting = probe.get("id").map(String::from);
@@ -1687,11 +1792,15 @@ mod tests {
             panic!("expected seven replies, got {replies:?}");
         };
         assert_eq!(reply_body(info).0, Some("0"));
-        for refused in [unresolved, list] {
+        for (refused, cause, names) in [
+            (unresolved, "unresolved_account", "account name"),
+            (list, "no_broker_identity", "allow"),
+        ] {
             let (rc, body) = reply_body(refused);
             assert_eq!(rc, Some("10"), "{body}");
             assert_eq!(body["error"], "caller identity required");
-            assert!(body["hint"].as_str().unwrap().contains("allow"), "{body}");
+            assert_eq!(body["cause"], cause, "{body}");
+            assert!(body["hint"].as_str().unwrap().contains(names), "{body}");
         }
         // A remote owner argument is ignored; a local one is honoured.
         assert_eq!(reply_body(remote_pin).1["owner"], "operator@alpha");
@@ -1713,6 +1822,108 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn free_queries_past_the_in_flight_bound_are_refused_busy() {
+        // Remote blob.has takes no command permit; the in-flight bound is
+        // what stops a burst of them queueing without limit.
+        let (_dir, mut citizen) = citizen();
+        citizen.max_in_flight = 2;
+        citizen
+            .slow_commands
+            .insert("blob.has".into(), Duration::from_millis(400));
+        let socket_dir = tempfile::Builder::new()
+            .prefix("blobd-bus-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let endpoint = socket_dir.path().join("broker.sock");
+        let listener = tokio::net::UnixListener::bind(&endpoint).unwrap();
+        let none = format!("b3:{}", "ab".repeat(32));
+        let probes: Vec<BusMessage> = (0..6)
+            .map(|i| {
+                remote(
+                    probe(&format!("has-{i}"), "blob.has", json!({"blobs": [none]})),
+                    true,
+                )
+            })
+            .collect();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let broker = tokio::spawn(broker_double(listener, probes, true, done_tx));
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+        let options = unix_options(&endpoint);
+        let service = tokio::spawn(async move {
+            serve_until(
+                Arc::new(citizen),
+                2,
+                async {
+                    stop_rx.await.unwrap();
+                    Ok(())
+                },
+                crate::shutdown::Shutdown::default(),
+                "ws://127.0.0.1:1/ws",
+                &options,
+            )
+            .await
+        });
+        let (_, replies) = tokio::time::timeout(Duration::from_secs(10), done_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(replies.len(), 6, "every caller is answered");
+        let busy: Vec<Value> = replies
+            .iter()
+            .map(|r| reply_body(r).1)
+            .filter(|body| body["error_code"] == "BUSY")
+            .collect();
+        let served = replies
+            .iter()
+            .filter(|r| r.get("rc") == Some("0"))
+            .count();
+        assert_eq!(served, 2, "{replies:?}");
+        assert_eq!(busy.len(), 4, "{replies:?}");
+        assert!(busy.iter().all(|b| b["hint"].as_str().is_some_and(|h| !h.is_empty())));
+        stop_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), service)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), broker)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[test]
+    fn blob_has_takes_a_bounded_list() {
+        let (_dir, c) = citizen();
+        let id = format!("b3:{}", "ab".repeat(32));
+        let ids = |n: usize| json!({"blobs": vec![id.clone(); n]});
+        let (rc, body, _) = c.dispatch(&command("blob.has", "t", ids(MAX_HAS_IDS)));
+        assert_eq!(rc, 0, "{body}");
+        let (rc, body, _) = c.dispatch(&command("blob.has", "t", ids(MAX_HAS_IDS + 1)));
+        assert_eq!(rc, 10, "{body}");
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["error"], "too_many_blobs");
+        assert!(body["hint"].as_str().unwrap().contains("Split"), "{body}");
+    }
+
+    #[test]
+    fn refusals_name_their_real_cause() {
+        let (_dir, mut c) = citizen();
+        // blob.url with no lane names blob.path and blob.fetch.
+        c.lane_bind = None;
+        let id = format!("b3:{}", "ab".repeat(32));
+        let (rc, body, _) = c.dispatch(&command("blob.url", "t", json!({"blob": id})));
+        assert_eq!(rc, 10, "{body}");
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["error"], "no_lane");
+        let hint = body["hint"].as_str().unwrap();
+        assert!(hint.contains("blob.path") && hint.contains("blob.fetch"), "{hint}");
+        // A source inside the store names the store, not HELP.
+        let hint = error_hint(&StoreError::SourceInsideStore);
+        assert!(hint.contains("inside blobd's own store"), "{hint}");
     }
 
     #[test]

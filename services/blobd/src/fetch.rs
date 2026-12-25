@@ -120,6 +120,9 @@ pub enum FetchOutcome {
     /// A source named a lane host other than its signed-inventory
     /// address. No connection was opened to it.
     LaneHostMismatch,
+    /// A source's lane answered with a redirect. blobd follows none: a
+    /// redirect could send the fetch to a host outside the inventory.
+    LaneRedirect,
 }
 
 impl FetchOutcome {
@@ -132,6 +135,7 @@ impl FetchOutcome {
             Self::Quota => "quota",
             Self::Io => "io",
             Self::LaneHostMismatch => "lane_host_mismatch",
+            Self::LaneRedirect => "lane_redirect",
         }
     }
 
@@ -158,6 +162,9 @@ impl FetchOutcome {
             Self::LaneHostMismatch => {
                 "The source named a lane host other than its signed-inventory address. Its lane_bind must use the node's mesh_addr."
             }
+            Self::LaneRedirect => {
+                "The source's lane answered with a redirect, and blobd follows none. Its blobd must serve the bytes itself on its mesh_addr; check for a proxy in front of its lane."
+            }
         }
     }
 }
@@ -181,19 +188,117 @@ pub enum ResolveError {
     HostMismatch(String),
 }
 
-/// Resolves a node's byte-lane base URL (`http://<mesh-addr>:<port>`)
-/// for one blob. Production wires noded: the host from the signed
-/// inventory in the local `noded.peers`, the port from the free query
-/// `blob.lane.get` (the citizen's `blob.*` namespace — the service is
-/// `blobd`, the command never carries the `blobd.` prefix) addressed
-/// `blobd[-<instance>].<node>` through the local broker.
+/// Asks a source for its lane: the reply to the free query
+/// `blob.lane.get {blob}` (the citizen's `blob.*` namespace — the
+/// service is `blobd`, the command never carries the `blobd.` prefix)
+/// addressed `blobd[-<instance>].<node>` through the local broker. The
+/// reply is the peer's word, used for the port only: the [`Fetcher`]
+/// takes the host from the [`Roster`] and checks the reply against it
+/// ([`lane_url_from`]).
 pub trait Resolver: Send + Sync {
-    fn lane_url<'a>(
+    fn lane_reply<'a>(
         &'a self,
         node: &'a str,
         instance: Option<&'a str>,
         hash: &'a BlobHash,
-    ) -> BoxFuture<'a, Result<String, ResolveError>>;
+    ) -> BoxFuture<'a, Result<Value, String>>;
+}
+
+/// The members and their lane hosts, read once per fetch attempt from
+/// the local `noded.peers` and reused for the first try and the whole
+/// holder fan-out.
+#[derive(Debug, Clone, Default)]
+pub struct Roster {
+    /// Every peer, for the `blob.has` fan-out.
+    names: Vec<String>,
+    /// Each member's signed-inventory address; empty unless the roster
+    /// came from the signed inventory.
+    hosts: HashMap<String, std::net::IpAddr>,
+    /// Why [`Self::host`] has no answer for any node (an unsigned roster).
+    unsigned: Option<String>,
+}
+
+impl Roster {
+    /// A roster from a `noded.peers` reply. Hosts are taken only from a
+    /// reply whose source is the signed inventory.
+    pub fn from_peers(peers: &Value) -> Self {
+        let rows = peers
+            .get("peers")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let names = rows
+            .iter()
+            .filter_map(|peer| peer.get("name").and_then(Value::as_str))
+            .map(String::from)
+            .collect();
+        let source = peers.get("source").and_then(Value::as_str).unwrap_or("");
+        if source != SIGNED_INVENTORY {
+            return Self {
+                names,
+                hosts: HashMap::new(),
+                unsigned: Some(format!(
+                    "the local broker's roster is {:?}, not the signed inventory",
+                    printable(source)
+                )),
+            };
+        }
+        let hosts = rows
+            .iter()
+            .filter_map(|peer| {
+                let name = peer.get("name").and_then(Value::as_str)?;
+                let addr = peer.get("mesh_addr").and_then(Value::as_str)?.parse().ok()?;
+                Some((name.to_string(), addr))
+            })
+            .collect();
+        Self {
+            names,
+            hosts,
+            unsigned: None,
+        }
+    }
+
+    /// TESTS ONLY: a signed roster from names and hosts.
+    #[cfg(test)]
+    pub(crate) fn signed(names: Vec<String>, hosts: HashMap<String, std::net::IpAddr>) -> Self {
+        Self {
+            names,
+            hosts,
+            unsigned: None,
+        }
+    }
+
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    /// The lane host for `node`: its signed-inventory address. Never the
+    /// peer's own word.
+    pub fn host(&self, node: &str) -> Result<std::net::IpAddr, String> {
+        if let Some(reason) = &self.unsigned {
+            return Err(format!("{reason}; no lane host for {node}"));
+        }
+        self.hosts.get(node).copied().ok_or_else(|| {
+            format!("{node} is not an active member with a mesh_addr in the signed inventory")
+        })
+    }
+}
+
+/// Longest peer-supplied text quoted in a log line or an event.
+const QUOTED_MAX: usize = 128;
+
+/// Peer-supplied text made safe to quote: at most [`QUOTED_MAX`] bytes,
+/// every control or non-ASCII character escaped.
+pub(crate) fn printable(text: &str) -> String {
+    let mut end = text.len().min(QUOTED_MAX);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out: String = text[..end].chars().flat_map(char::escape_default).collect();
+    if end < text.len() {
+        out.push_str("...");
+    }
+    out
 }
 
 /// The command [`NodedResolver`] sends — `blob.lane.get`, the citizen's
@@ -206,45 +311,15 @@ pub(crate) const RESOLVER_LANE_COMMAND: &str = "blob.lane.get";
 /// The roster source the lane host must come from.
 const SIGNED_INVENTORY: &str = "signed-inventory";
 
-/// The lane host for `node`: its `mesh_addr` in a `noded.peers` reply
-/// whose source is the signed inventory. Never the peer's own word.
-pub(crate) fn inventory_host(peers: &Value, node: &str) -> Result<std::net::IpAddr, String> {
-    let source = peers.get("source").and_then(Value::as_str).unwrap_or("");
-    if source != SIGNED_INVENTORY {
-        return Err(format!(
-            "the local broker's roster is {source:?}, not the signed inventory; no lane host for {node}"
-        ));
-    }
-    let member = peers
-        .get("peers")
-        .and_then(Value::as_array)
-        .and_then(|peers| {
-            peers
-                .iter()
-                .find(|peer| peer.get("name").and_then(Value::as_str) == Some(node))
-        })
-        .ok_or_else(|| format!("{node} is not an active member of the signed inventory"))?;
-    member
-        .get("mesh_addr")
-        .and_then(Value::as_str)
-        .and_then(|addr| addr.parse().ok())
-        .ok_or_else(|| format!("{node} has no mesh_addr in the signed inventory"))
-}
-
 /// The lane URL from the inventory host and a `blob.lane.get` reply. The
 /// reply supplies only the port; a `host` or `bind` that names any other
-/// address is a [`ResolveError::HostMismatch`].
+/// address is a [`ResolveError::HostMismatch`], checked before the port
+/// so a wrong host is reported as such whatever else the reply says.
 pub(crate) fn lane_url_from(
     host: std::net::IpAddr,
     to: &str,
     reply: &Value,
 ) -> Result<String, ResolveError> {
-    let port = reply
-        .get("port")
-        .and_then(Value::as_u64)
-        .and_then(|port| u16::try_from(port).ok())
-        .filter(|port| *port != 0)
-        .ok_or_else(|| ResolveError::Unreachable(format!("{to} named no lane port")))?;
     let claimed = [
         reply
             .get("host")
@@ -261,10 +336,17 @@ pub(crate) fn lane_url_from(
     for claimed in claimed.into_iter().flatten() {
         if claimed.parse::<std::net::IpAddr>().ok() != Some(host) {
             return Err(ResolveError::HostMismatch(format!(
-                "{to} named lane host {claimed}; its signed-inventory address is {host}"
+                "{to} named lane host \"{}\"; its signed-inventory address is {host}",
+                printable(&claimed)
             )));
         }
     }
+    let port = reply
+        .get("port")
+        .and_then(Value::as_u64)
+        .and_then(|port| u16::try_from(port).ok())
+        .filter(|port| *port != 0)
+        .ok_or_else(|| ResolveError::Unreachable(format!("{to} named no lane port")))?;
     Ok(format!("http://{}", SocketAddr::new(host, port)))
 }
 
@@ -279,12 +361,12 @@ pub(crate) fn resolver_to(node: &str, instance: Option<&str>) -> String {
     }
 }
 
-/// The fallback roster. Production wires noded: `noded.peers` for the
-/// list, mesh-open `blob.has` per peer for presence. `has` takes
-/// `self: Arc<Self>` so the fan-out can run it bounded-concurrent on
-/// the runtime.
+/// The roster and the fallback. Production wires noded: one
+/// `noded.peers` per fetch attempt for the [`Roster`], mesh-open
+/// `blob.has` per peer for presence. `has` takes `self: Arc<Self>` so
+/// the fan-out can run it bounded-concurrent on the runtime.
 pub trait PeerSource: Send + Sync {
-    fn peers(&self) -> BoxFuture<'static, Result<Vec<String>, String>>;
+    fn roster(&self) -> BoxFuture<'static, Result<Roster, String>>;
     fn has(
         self: Arc<Self>,
         node: String,
@@ -395,9 +477,8 @@ impl PendingEvents {
 
 // ---- Production wiring (noded through the client slot) ----
 
-/// Resolves lane URLs through the local noded: the host from the signed
-/// inventory (`noded.peers`), the port from `blob.lane.get` on the
-/// source (the citizen's `blob.*` command namespace).
+/// Asks a source for its lane port with `blob.lane.get` through the
+/// local noded (the citizen's `blob.*` command namespace).
 pub struct NodedResolver {
     client: ClientSlot,
 }
@@ -431,54 +512,30 @@ async fn bus_call(
 }
 
 impl Resolver for NodedResolver {
-    fn lane_url<'a>(
+    fn lane_reply<'a>(
         &'a self,
         node: &'a str,
         instance: Option<&'a str>,
         hash: &'a BlobHash,
-    ) -> BoxFuture<'a, Result<String, ResolveError>> {
+    ) -> BoxFuture<'a, Result<Value, String>> {
         Box::pin(async move {
             let to = resolver_to(node, instance);
-            debug!(to = %to, command_name = RESOLVER_LANE_COMMAND, "resolving remote lane");
-            let result = async {
-                let connection = self.client.get().ok_or_else(|| {
-                    ResolveError::Unreachable("not connected to the broker".into())
-                })?;
-                let client = connection.client();
-                // The host first: a node outside the signed inventory is
-                // never asked for a port.
-                let peers = bus_call(client, "noded", "noded.peers", json!({}))
-                    .await
-                    .map_err(ResolveError::Unreachable)?;
-                let host = inventory_host(&peers, node).map_err(ResolveError::Unreachable)?;
-                let reply = bus_call(
-                    client,
-                    &to,
-                    RESOLVER_LANE_COMMAND,
-                    json!({"blob": reference::blob_id(hash)}),
-                )
-                .await
-                .map_err(ResolveError::Unreachable)?;
-                lane_url_from(host, &to, &reply)
-            }
-            .await;
-            match &result {
-                Ok(url) => {
-                    debug!(to = %to, command_name = RESOLVER_LANE_COMMAND, rc = 0, url = %url, "lane resolved")
-                }
-                Err(ResolveError::HostMismatch(message)) => {
-                    warn!(to = %to, command_name = RESOLVER_LANE_COMMAND, message = %message, "lane_host_mismatch; no connection opened")
-                }
-                Err(ResolveError::Unreachable(message)) => {
-                    debug!(to = %to, command_name = RESOLVER_LANE_COMMAND, rc = 10, message = %message, "lane resolution failed")
-                }
-            }
-            result
+            let connection = self
+                .client
+                .get()
+                .ok_or_else(|| "not connected to the broker".to_string())?;
+            bus_call(
+                connection.client(),
+                &to,
+                RESOLVER_LANE_COMMAND,
+                json!({"blob": reference::blob_id(hash)}),
+            )
+            .await
         })
     }
 }
 
-/// The fallback roster from `noded.peers` + mesh-open `blob.has`.
+/// The roster from `noded.peers` + mesh-open `blob.has`.
 pub struct NodedPeers {
     client: ClientSlot,
 }
@@ -490,20 +547,12 @@ impl NodedPeers {
 }
 
 impl PeerSource for NodedPeers {
-    fn peers(&self) -> BoxFuture<'static, Result<Vec<String>, String>> {
+    fn roster(&self) -> BoxFuture<'static, Result<Roster, String>> {
         let client = self.client.get();
         Box::pin(async move {
             let connection = client.ok_or_else(|| "not connected to the broker".to_string())?;
             let value = bus_call(connection.client(), "noded", "noded.peers", json!({})).await?;
-            let mut out = Vec::new();
-            if let Some(peers) = value.get("peers").and_then(Value::as_array) {
-                for peer in peers {
-                    if let Some(name) = peer.get("name").and_then(Value::as_str) {
-                        out.push(name.to_string());
-                    }
-                }
-            }
-            Ok(out)
+            Ok(Roster::from_peers(&value))
         })
     }
 
@@ -951,11 +1000,15 @@ impl Inner {
         let mut holder_failed = None; // a holder was reached but the transfer failed
         let mut too_slow = None; // a source outlived fetch_deadline_secs (m6)
         let mut mismatch = None; // a source named a host the inventory does not
+        let mut redirected = None; // a source's lane answered with a redirect
+
+        // One roster read for the whole attempt: the first try and the
+        // fan-out take their hosts and names from it.
+        let roster = self.peers.roster().await;
 
         let first = match &target {
             Some(target) => match self
-                .resolver
-                .lane_url(&target.node, target.instance.as_deref(), &hash)
+                .lane_url(&roster, &target.node, target.instance.as_deref(), &hash)
                 .await
             {
                 Ok(url) => Some(url),
@@ -983,12 +1036,16 @@ impl Inner {
                 // outcome if nothing else serves them.
                 SourceOutcome::StreamErr(error) => holder_failed = Some(error),
                 SourceOutcome::Deadline(error) => too_slow = Some(error),
+                SourceOutcome::Redirect(error) => redirected = Some(error),
                 SourceOutcome::NetErr(_) => {}
             }
         }
 
         // Fallback: one round of `blob.has` over the roster, bounded.
-        let peers = self.peers.peers().await.unwrap_or_default();
+        let peers = roster
+            .as_ref()
+            .map(|roster| roster.names().to_vec())
+            .unwrap_or_default();
         let mut holders = Vec::new();
         for chunk in peers.chunks(FANOUT_CONCURRENCY) {
             let mut round = tokio::task::JoinSet::new();
@@ -1016,7 +1073,7 @@ impl Inner {
         }
 
         for peer in &holders {
-            match self.resolver.lane_url(peer, None, &hash).await {
+            match self.lane_url(&roster, peer, None, &hash).await {
                 Ok(url) => match self.try_source(&url, &hash, &owner).await {
                     SourceOutcome::Fetched {
                         size,
@@ -1035,6 +1092,7 @@ impl Inner {
                         holder_failed = Some(error)
                     }
                     SourceOutcome::Deadline(error) => too_slow = Some(error),
+                    SourceOutcome::Redirect(error) => redirected = Some(error),
                 },
                 Err(ResolveError::HostMismatch(error)) => mismatch = Some(error),
                 Err(ResolveError::Unreachable(_)) => continue,
@@ -1042,11 +1100,14 @@ impl Inner {
         }
 
         // Exhausted. Classify. A source that named a host outside the
-        // signed inventory is reported first: it is the loudest fault.
-        // A source that only failed by outliving the deadline never
-        // served in time: unreachable, not io (m6).
+        // signed inventory, or redirected the fetch, is reported first:
+        // those are the loudest faults. A source that only failed by
+        // outliving the deadline never served in time: unreachable, not
+        // io (m6).
         if let Some(error) = mismatch {
             Attempt::failed(FetchOutcome::LaneHostMismatch, error)
+        } else if let Some(error) = redirected {
+            Attempt::failed(FetchOutcome::LaneRedirect, error)
         } else if let Some(error) = too_slow
             && holder_failed.is_none()
         {
@@ -1071,6 +1132,46 @@ impl Inner {
         }
     }
 
+    /// The lane URL for `node`: the host from the attempt's roster (a
+    /// node outside the signed inventory is never asked for a port), the
+    /// port from the source's `blob.lane.get` reply, checked against the
+    /// host by [`lane_url_from`].
+    async fn lane_url(
+        &self,
+        roster: &Result<Roster, String>,
+        node: &str,
+        instance: Option<&str>,
+        hash: &BlobHash,
+    ) -> Result<String, ResolveError> {
+        let to = resolver_to(node, instance);
+        let result = async {
+            let host = roster
+                .as_ref()
+                .map_err(|e| ResolveError::Unreachable(format!("noded.peers: {e}")))?
+                .host(node)
+                .map_err(ResolveError::Unreachable)?;
+            let reply = self
+                .resolver
+                .lane_reply(node, instance, hash)
+                .await
+                .map_err(ResolveError::Unreachable)?;
+            lane_url_from(host, &to, &reply)
+        }
+        .await;
+        match &result {
+            Ok(url) => {
+                debug!(to = %to, command_name = RESOLVER_LANE_COMMAND, rc = 0, url = %url, "lane resolved")
+            }
+            Err(ResolveError::HostMismatch(message)) => {
+                warn!(to = %to, command_name = RESOLVER_LANE_COMMAND, message = %message, "lane_host_mismatch; no connection opened")
+            }
+            Err(ResolveError::Unreachable(message)) => {
+                debug!(to = %to, command_name = RESOLVER_LANE_COMMAND, rc = 10, message = %message, "lane resolution failed")
+            }
+        }
+        result
+    }
+
     /// One `GET http://<lane>/blob/<hex>`: quota-checked from
     /// `Content-Length` before the first byte, streamed into mds
     /// staging (never buffered whole), the landed hash verified.
@@ -1087,6 +1188,9 @@ impl Inner {
             .get_or_init(|| {
                 reqwest::Client::builder()
                     .connect_timeout(CONNECT_TIMEOUT)
+                    // A lane serves the bytes itself. Following a redirect
+                    // would connect to a host the inventory never named.
+                    .redirect(reqwest::redirect::Policy::none())
                     .build()
                     .expect("build the fetch HTTP client")
             })
@@ -1114,6 +1218,17 @@ impl Inner {
             reqwest::StatusCode::NOT_FOUND => {
                 debug!(url = %target, status = 404, "lane GET");
                 return SourceOutcome::Lane404;
+            }
+            status if status.is_redirection() => {
+                let location = response
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .map(|v| printable(&String::from_utf8_lossy(v.as_bytes())))
+                    .unwrap_or_default();
+                warn!(url = %target, status = status.as_u16(), location = %location, "lane_redirect; not followed");
+                return SourceOutcome::Redirect(format!(
+                    "lane answered {status} for {target} (location \"{location}\"); redirects are not followed"
+                ));
             }
             status => {
                 debug!(url = %target, status = status.as_u16(), "lane GET");
@@ -1462,6 +1577,9 @@ enum SourceOutcome {
     /// slow to count as serving. Try the next source; with none, the
     /// outcome is `origin_unreachable` naming the deadline.
     Deadline(String),
+    /// The lane answered with a redirect, which is never followed — try
+    /// the next source; with none, the outcome is `lane_redirect`.
+    Redirect(String),
     /// Local store failure; terminal.
     Local(String),
 }
@@ -1561,19 +1679,36 @@ pub(crate) mod test_support {
     use std::collections::HashSet;
     use std::time::Instant;
 
-    /// A static node → lane-URL map; nodes in `unreachable` always
-    /// fail (the `Service 'blobd' not found` shape, from the
-    /// fetcher's point of view).
+    /// Each node's `blob.lane.get` reply. `map(node, "http://ip:port")`
+    /// answers `{port}` and records `ip` as the node's signed-inventory
+    /// address for [`ListPeers::covering`]; `reply` sets any reply;
+    /// nodes in `unreachable` always fail (the `Service 'blobd' not
+    /// found` shape, from the fetcher's point of view).
     #[derive(Default)]
     pub(crate) struct MapResolver {
-        urls: HashMap<String, String>,
+        replies: HashMap<String, Value>,
+        hosts: HashMap<String, std::net::IpAddr>,
         unreachable: HashSet<String>,
-        mismatched: HashSet<String>,
     }
 
     impl MapResolver {
         pub(crate) fn map(mut self, node: &str, url: impl Into<String>) -> Self {
-            self.urls.insert(node.to_string(), url.into());
+            let url = url.into();
+            let addr: SocketAddr = url
+                .trim_start_matches("http://")
+                .parse()
+                .expect("a test lane URL is http://ip:port");
+            self.replies
+                .insert(node.to_string(), json!({"port": addr.port()}));
+            self.hosts.insert(node.to_string(), addr.ip());
+            self
+        }
+
+        /// `node` is a member at `host` and answers `blob.lane.get`
+        /// with `reply`, word for word.
+        pub(crate) fn reply(mut self, node: &str, host: &str, reply: Value) -> Self {
+            self.replies.insert(node.to_string(), reply);
+            self.hosts.insert(node.to_string(), host.parse().unwrap());
             self
         }
 
@@ -1581,33 +1716,24 @@ pub(crate) mod test_support {
             self.unreachable.insert(node.to_string());
             self
         }
-
-        /// `node` answers with a lane host outside the signed inventory.
-        pub(crate) fn mismatched(mut self, node: &str) -> Self {
-            self.mismatched.insert(node.to_string());
-            self
-        }
     }
 
     impl Resolver for MapResolver {
-        fn lane_url<'a>(
+        fn lane_reply<'a>(
             &'a self,
             node: &'a str,
             _instance: Option<&'a str>,
             _hash: &'a BlobHash,
-        ) -> BoxFuture<'a, Result<String, ResolveError>> {
+        ) -> BoxFuture<'a, Result<Value, String>> {
             Box::pin(std::future::ready(if self.unreachable.contains(node) {
-                Err(ResolveError::Unreachable(format!(
+                Err(format!(
                     "Service 'blobd' not found on {node} (test resolver)"
-                )))
-            } else if self.mismatched.contains(node) {
-                Err(ResolveError::HostMismatch(format!(
-                    "blobd.{node} named lane host 192.0.2.99 (test resolver)"
-                )))
+                ))
             } else {
-                self.urls.get(node).cloned().ok_or_else(|| {
-                    ResolveError::Unreachable(format!("no lane mapped for {node} (test resolver)"))
-                })
+                self.replies
+                    .get(node)
+                    .cloned()
+                    .ok_or_else(|| format!("no lane mapped for {node} (test resolver)"))
             }))
         }
     }
@@ -1616,38 +1742,64 @@ pub(crate) mod test_support {
     pub(crate) struct NullResolver;
 
     impl Resolver for NullResolver {
-        fn lane_url<'a>(
+        fn lane_reply<'a>(
             &'a self,
             node: &'a str,
             _instance: Option<&'a str>,
             _hash: &'a BlobHash,
-        ) -> BoxFuture<'a, Result<String, ResolveError>> {
-            Box::pin(std::future::ready(Err(ResolveError::Unreachable(format!(
+        ) -> BoxFuture<'a, Result<Value, String>> {
+            Box::pin(std::future::ready(Err(format!(
                 "Service 'blobd' not found on {node} (null resolver)"
-            )))))
+            ))))
         }
     }
 
-    /// A fixed roster whose `blob.has` answers by checking the peer's
-    /// real store — exactly what production's mesh-open `blob.has`
-    /// would say.
+    /// A fixed signed roster whose `blob.has` answers by checking the
+    /// peer's real store — exactly what production's mesh-open
+    /// `blob.has` would say. Fan-out peers sit on loopback, where the
+    /// test lanes listen. `rosters` counts the roster reads.
     #[derive(Default)]
     pub(crate) struct ListPeers {
         peers: Vec<String>,
+        hosts: HashMap<String, std::net::IpAddr>,
         stores: HashMap<String, Arc<Store>>,
+        pub(crate) rosters: Arc<AtomicU64>,
     }
 
     impl ListPeers {
         pub(crate) fn with_peer(mut self, node: &str, store: Arc<Store>) -> Self {
             self.peers.push(node.to_string());
+            self.hosts
+                .entry(node.to_string())
+                .or_insert(std::net::Ipv4Addr::LOCALHOST.into());
             self.stores.insert(node.to_string(), store);
+            self
+        }
+
+        /// `node` is a member at `host` in the signed inventory, outside
+        /// the fan-out list.
+        pub(crate) fn host(mut self, node: &str, host: std::net::IpAddr) -> Self {
+            self.hosts.insert(node.to_string(), host);
+            self
+        }
+
+        /// Every node `resolver` maps is a member at the host its URL
+        /// names, as the signed inventory would list it.
+        pub(crate) fn covering(mut self, resolver: &MapResolver) -> Self {
+            for (node, host) in &resolver.hosts {
+                self.hosts.insert(node.clone(), *host);
+            }
             self
         }
     }
 
     impl PeerSource for ListPeers {
-        fn peers(&self) -> BoxFuture<'static, Result<Vec<String>, String>> {
-            Box::pin(std::future::ready(Ok(self.peers.clone())))
+        fn roster(&self) -> BoxFuture<'static, Result<Roster, String>> {
+            self.rosters.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::ready(Ok(Roster::signed(
+                self.peers.clone(),
+                self.hosts.clone(),
+            ))))
         }
 
         fn has(
@@ -1667,8 +1819,8 @@ pub(crate) mod test_support {
     pub(crate) struct NullPeers;
 
     impl PeerSource for NullPeers {
-        fn peers(&self) -> BoxFuture<'static, Result<Vec<String>, String>> {
-            Box::pin(std::future::ready(Ok(Vec::new())))
+        fn roster(&self) -> BoxFuture<'static, Result<Roster, String>> {
+            Box::pin(std::future::ready(Ok(Roster::default())))
         }
 
         fn has(
@@ -1757,6 +1909,7 @@ mod tests {
         peers: ListPeers,
     ) -> (Citizen, Fetcher, TestSink) {
         let sink = TestSink::default();
+        let peers = peers.covering(&resolver);
         let fetcher = Fetcher::new(
             Arc::clone(&store),
             FetchConfig::default(),
@@ -1867,8 +2020,8 @@ mod tests {
         // The port only: the host is the reader's, from the inventory.
         assert_eq!(reply, json!({"port": 4210}));
         assert_eq!(
-            lane_url_from("10.42.0.9".parse().unwrap(), "blobd.B", &reply),
-            Ok("http://10.42.0.9:4210".to_string())
+            lane_url_from("192.0.2.9".parse().unwrap(), "blobd.B", &reply),
+            Ok("http://192.0.2.9:4210".to_string())
         );
 
         // A blob this node does not hold, and a malformed request, are
@@ -1905,13 +2058,48 @@ mod tests {
     #[test]
     fn lane_host_comes_from_the_signed_inventory_only() {
         let peers = json!({"source": "signed-inventory",
-            "peers": [{"name": "A", "mesh_addr": "192.0.2.5"}]});
-        let host = inventory_host(&peers, "A").unwrap();
+            "peers": [{"name": "A", "mesh_addr": "192.0.2.5"}, {"name": "B"}]});
+        let roster = Roster::from_peers(&peers);
+        assert_eq!(roster.names(), ["A", "B"]);
+        let host = roster.host("A").unwrap();
         assert_eq!(host.to_string(), "192.0.2.5");
-        assert!(inventory_host(&peers, "Z").is_err());
-        let roster = json!({"source": "etc-roster-fallback",
-            "peers": [{"name": "A", "mesh_addr": "192.0.2.5"}]});
-        assert!(inventory_host(&roster, "A").is_err());
+        assert!(roster.host("B").is_err(), "a member with no mesh_addr");
+        assert!(roster.host("Z").is_err());
+        // An unsigned roster still lists peers for the fan-out, but
+        // names no lane host.
+        let unsigned = Roster::from_peers(&json!({"source": "etc-roster-fallback",
+            "peers": [{"name": "A", "mesh_addr": "192.0.2.5"}]}));
+        assert_eq!(unsigned.names(), ["A"]);
+        assert!(unsigned.host("A").is_err());
+
+        // A wrong host is a mismatch whatever the port says: the host is
+        // checked first.
+        for reply in [
+            json!({"host": "192.0.2.6"}),
+            json!({"host": "192.0.2.6", "port": 0}),
+            json!({"bind": "198.51.100.7:4210", "port": "x"}),
+        ] {
+            assert!(
+                matches!(
+                    lane_url_from(host, "blobd.A", &reply),
+                    Err(ResolveError::HostMismatch(_))
+                ),
+                "{reply}"
+            );
+        }
+
+        // A peer-supplied host is bounded and escaped before it is quoted.
+        let hostile = format!("\n\u{1b}[31m{}é", "h".repeat(200));
+        let Err(ResolveError::HostMismatch(message)) =
+            lane_url_from(host, "blobd.A", &json!({"port": 4210, "host": hostile}))
+        else {
+            panic!("a hostile host is a mismatch");
+        };
+        assert!(!message.contains('\n') && !message.contains('\u{1b}'), "{message}");
+        assert!(message.contains("\\n\\u{1b}[31m"), "{message}");
+        assert!(message.len() < 300, "{message}");
+        assert_eq!(printable("a\nb"), "a\\nb");
+        assert_eq!(printable(&"x".repeat(200)).len(), 128 + 3);
 
         // The port only, or a host that agrees with the inventory.
         for reply in [
@@ -1961,8 +2149,22 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_lane_host_mismatch_is_its_own_outcome_with_a_hint() {
+        // A is a member at 127.0.0.1 and names 127.0.0.2 as its lane host,
+        // with a port that is listening on both: the fetcher's own check
+        // refuses before any connection.
+        let decoy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = decoy.local_addr().unwrap().port();
+        let named = std::net::TcpListener::bind(("127.0.0.2", port)).ok();
+        decoy.set_nonblocking(true).unwrap();
+        if let Some(named) = &named {
+            named.set_nonblocking(true).unwrap();
+        }
         let (_dir_b, store_b) = bare_store("B");
-        let resolver = MapResolver::default().mismatched("A");
+        let resolver = MapResolver::default().reply(
+            "A",
+            "127.0.0.1",
+            json!({"port": port, "host": "127.0.0.2"}),
+        );
         let (citizen, _fetcher, sink) =
             fetch_setup(Arc::clone(&store_b), None, resolver, ListPeers::default()).await;
         let id = reference::blob_id(&blob::hash_bytes(b"held elsewhere"));
@@ -1980,7 +2182,7 @@ mod tests {
             )
             .await
             .expect("blob.fetched");
-        assert_eq!(event["outcome"], "lane_host_mismatch");
+        assert_eq!(event["outcome"], "lane_host_mismatch", "{event}");
         assert!(event["hint"].as_str().unwrap().contains("mesh_addr"));
         assert!(
             !store_b
@@ -1988,6 +2190,91 @@ mod tests {
                 .unwrap()
                 .present
         );
+        // No connection to either address.
+        assert!(decoy.accept().is_err(), "connected to the inventory host");
+        if let Some(named) = named {
+            assert!(named.accept().is_err(), "connected to the named host");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lane_redirect_is_never_followed() {
+        // A's lane answers 302 to another listener. Following it would
+        // connect to a host the inventory never named.
+        let elsewhere = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        elsewhere.set_nonblocking(true).unwrap();
+        let target = elsewhere.local_addr().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let _ = read_head(&mut stream).await;
+                let head = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://{target}/blob/x\r\n\
+                     Content-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+            }
+        });
+        let (_dir_b, store_b) = bare_store("B");
+        let resolver = MapResolver::default().map("A", format!("http://{addr}"));
+        let (citizen, _fetcher, sink) =
+            fetch_setup(Arc::clone(&store_b), None, resolver, ListPeers::default()).await;
+        let id = reference::blob_id(&blob::hash_bytes(b"redirected"));
+        let (rc, body, _) = citizen.dispatch(&command(
+            "blob.fetch",
+            "maild",
+            json!({"blob": id, "from": "A"}),
+        ));
+        assert_eq!(rc, 0, "{body}");
+        let event = sink
+            .wait(
+                TOPIC_FETCHED,
+                |v| v["blob"] == id.as_str(),
+                Duration::from_secs(10),
+            )
+            .await
+            .expect("blob.fetched");
+        assert_eq!(event["outcome"], "lane_redirect", "{event}");
+        assert!(event["hint"].as_str().unwrap().contains("redirect"));
+        assert!(elsewhere.accept().is_err(), "the redirect was followed");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_roster_read_serves_the_first_try_and_the_fan_out() {
+        let (dir_c, store_c, addr_c, _lane_c) = counted_lane(options_for("C")).await;
+        let (_dir_d, store_d) = bare_store("D");
+        let src = dir_c.path().join("held");
+        std::fs::write(&src, pseudo_random(4096, 0x0A11)).unwrap();
+        let held = store_c.put(&src, &PutOptions::new("filesd")).unwrap();
+        let id = reference::blob_id(&held.reference.hash);
+        let (_dir_b, store_b) = bare_store("B");
+        let resolver = MapResolver::default()
+            .unreachable("A")
+            .map("C", format!("http://{addr_c}"));
+        let peers = ListPeers::default()
+            .with_peer("D", store_d)
+            .with_peer("C", Arc::clone(&store_c))
+            .host("A", std::net::Ipv4Addr::LOCALHOST.into());
+        let rosters = Arc::clone(&peers.rosters);
+        let (citizen, _fetcher, sink) =
+            fetch_setup(Arc::clone(&store_b), None, resolver, peers).await;
+        let (rc, body, _) = citizen.dispatch(&command(
+            "blob.fetch",
+            "maild",
+            json!({"blob": id, "from": "A"}),
+        ));
+        assert_eq!(rc, 0, "{body}");
+        let event = sink
+            .wait(
+                TOPIC_FETCHED,
+                |v| v["blob"] == id.as_str(),
+                Duration::from_secs(10),
+            )
+            .await
+            .expect("blob.fetched");
+        assert_eq!(event["outcome"], "ok", "{event}");
+        assert_eq!(rosters.load(Ordering::SeqCst), 1, "noded.peers reads per attempt");
     }
 
     // ---- The production wiring: ONE slot for Inner and every part ----
@@ -2646,6 +2933,7 @@ mod tests {
             queue_max: 1,
             ..FetchConfig::default()
         };
+        let peers = ListPeers::default().covering(&resolver);
         let fetcher = Fetcher::new(
             Arc::clone(&store_b),
             config,
@@ -2653,7 +2941,7 @@ mod tests {
             "default".into(),
             ClientSlot::default(),
             Arc::new(resolver),
-            Arc::new(ListPeers::default()),
+            Arc::new(peers),
             Arc::new(sink.clone()),
         );
         let citizen = Citizen::new(
@@ -2794,7 +3082,7 @@ mod tests {
             "default".into(),
             ClientSlot::default(),
             Arc::new(MapResolver::default().map("A", format!("http://{addr}"))),
-            Arc::new(ListPeers::default()),
+            Arc::new(ListPeers::default().host("A", addr.ip())),
             Arc::new(GatedSink {
                 inner: sink.clone(),
                 gate: gate_rx,
@@ -2983,7 +3271,7 @@ mod tests {
             "default".into(),
             ClientSlot::default(),
             Arc::new(MapResolver::default().map("A", format!("http://{addr}"))),
-            Arc::new(ListPeers::default()),
+            Arc::new(ListPeers::default().host("A", addr.ip())),
             Arc::new(sink.clone()),
         );
         fetcher.spawn_dispatcher().await;
