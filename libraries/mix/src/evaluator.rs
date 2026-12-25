@@ -1098,6 +1098,8 @@ pub struct IncomingEvent {
 }
 
 const TOPIC_FALLBACK: &str = "topic.*";
+/// The handler for a broker drop marker, whatever command the lost records had.
+const TOPIC_GAP: &str = "bus.gap";
 
 /// SPEC 18 Phase 2 WS3-C.7c — opaque per-citizen invocation id.
 ///
@@ -6930,6 +6932,12 @@ impl Evaluator {
         // at once (UNKNOWN_COMMAND) rather than dropped: dropping it left
         // the caller waiting out its whole timeout and then blaming the
         // mesh for a mistyped command. Topic deliveries stay silent.
+        //
+        // A drop marker (the broker lost records on a topic) names only the
+        // latest lost command, so `on bus.gap` takes it ahead of that
+        // command's handler. One chain runs either way. The test is on
+        // `type`, not on a missing `id`: the viu scene worker gives every
+        // event an id of its own.
         let entries: Vec<HandlerEntry> = {
             let globals = self.globals.borrow();
             let handlers = &globals.handlers;
@@ -6940,8 +6948,13 @@ impl Evaluator {
                     event.headers.get("type").map(String::as_str),
                     None | Some("event")
                 );
-            handlers
-                .get(&event.command)
+            let is_drop_marker = event.headers.contains_key("topic")
+                && event.headers.get("gap").map(String::as_str) == Some("true")
+                && event.headers.get("type").map(String::as_str) == Some("event");
+            is_drop_marker
+                .then(|| handlers.get(TOPIC_GAP))
+                .flatten()
+                .or_else(|| handlers.get(&event.command))
                 .filter(|_| event.command != TOPIC_FALLBACK)
                 .or_else(|| is_topic.then(|| handlers.get(TOPIC_FALLBACK)).flatten())
                 .cloned()

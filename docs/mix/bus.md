@@ -775,6 +775,22 @@ deliveries reach a matching `on` handler; `unsubscribe("topic.name")` drops it.
 Declare `on "topic.*"` to handle topic deliveries that have no exact command
 handler. The topic and command stay available in `$event`. The fallback is
 omitted from the command manifest and HELP.
+
+A broker that had to drop records for a slow subscriber says so with one
+marker on the topic: `$event.headers.gap` is `"true"` and the body is
+`{"gap":true,"lost_count":n}`. The marker carries the command of the latest
+lost record only. A script that follows a topic with more than one command
+declares `on bus.gap`, which takes every marker, and reads the state again for
+`$event.headers.topic`. Without it, a marker goes to the handler for its
+command, or to `topic.*`, and that handler tests `$event.headers.gap` before
+it uses any field of the record. A marker runs one of these, never two.
+
+```mix
+on bus.gap
+  if $event.headers.topic == "notify.changed" then $stale = true end
+end
+```
+
 Both are builtins that require a live broker — unlike `send`/`emit`, they
 **raise** rather than no-op when no broker is reachable (a script must not believe
 it subscribed when it didn't).

@@ -78,6 +78,121 @@ end
     );
 }
 
+/// Deliver one event and return the handlers it ran, in order.
+async fn handlers_run(source: &str, command: &str, headers: &[(&str, &str)]) -> Vec<String> {
+    let mut eval = Evaluator::new();
+    exec(&mut eval, source).await.unwrap();
+    eval.dispatch_event(IncomingEvent {
+        caller: None,
+        generation: 0,
+        command: command.into(),
+        headers: headers
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect(),
+        body: String::new(),
+    })
+    .await
+    .unwrap();
+    let Value::String(seen) = exec(&mut eval, r#"join($seen, " ")"#).await.unwrap() else {
+        panic!("not a string");
+    };
+    seen.split_whitespace().map(str::to_string).collect()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_drop_marker_runs_exactly_one_chain() {
+    const GAP: &str = r#"
+on bus.gap
+    push($seen, "gap:" .. $event.headers.topic)
+end
+"#;
+    const EXACT: &str = r#"
+on notification.closed
+    push($seen, "exact")
+end
+"#;
+    const FALLBACK: &str = r#"
+on "topic.*"
+    push($seen, "fallback")
+end
+"#;
+    let marker = [
+        ("type", "event"),
+        ("topic", "notify.changed"),
+        ("topic_seq", "7"),
+        ("gap", "true"),
+    ];
+    let command = "notification.closed";
+    let all = format!("$seen = []{GAP}{EXACT}{FALLBACK}");
+
+    // Its own handler, else the lost command's, else the fallback.
+    assert_eq!(
+        handlers_run(&all, command, &marker).await,
+        ["gap:notify.changed"]
+    );
+    let source = format!("$seen = []{EXACT}{FALLBACK}");
+    assert_eq!(handlers_run(&source, command, &marker).await, ["exact"]);
+    let source = format!("$seen = []{FALLBACK}");
+    assert_eq!(handlers_run(&source, command, &marker).await, ["fallback"]);
+
+    // A command the script has no handler for still reaches `bus.gap`.
+    assert_eq!(
+        handlers_run(&all, "notification.forgotten", &marker).await,
+        ["gap:notify.changed"]
+    );
+    // The scene worker stamps its own id on every event.
+    let mut stamped = marker.to_vec();
+    stamped.push(("id", "12"));
+    assert_eq!(
+        handlers_run(&all, command, &stamped).await,
+        ["gap:notify.changed"]
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn only_a_drop_marker_reaches_the_gap_handler() {
+    let source = r#"
+$seen = []
+on bus.gap
+    push($seen, "gap")
+end
+on notification.closed
+    push($seen, "exact")
+end
+"#;
+    let not_markers: [&[(&str, &str)]; 5] = [
+        // an ordinary record
+        &[
+            ("type", "event"),
+            ("topic", "notify.changed"),
+            ("topic_seq", "7"),
+        ],
+        &[
+            ("type", "event"),
+            ("topic", "notify.changed"),
+            ("gap", "false"),
+        ],
+        // a directed event
+        &[("type", "event"), ("gap", "true")],
+        // a request, whatever headers it brings
+        &[
+            ("type", "request"),
+            ("id", "1"),
+            ("topic", "notify.changed"),
+            ("gap", "true"),
+        ],
+        &[("id", "1"), ("topic", "notify.changed"), ("gap", "true")],
+    ];
+    for headers in not_markers {
+        assert_eq!(
+            handlers_run(source, "notification.closed", headers).await,
+            ["exact"],
+            "{headers:?}"
+        );
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn fs_wait_timeout_and_cancel_preserve_watch() {
     let d = Directory::new();
