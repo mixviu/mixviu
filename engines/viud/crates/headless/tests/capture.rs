@@ -5293,6 +5293,20 @@ fn super_window_actions_and_title_bar_bus_verb() {
     assert_eq!(resized["window_height"], 215.0);
     assert_eq!(app.state.pointer_buttons, prior + 2);
 
+    // A second button during the drag belongs to the drag: the app sees
+    // neither its press nor its later release.
+    super_key("press");
+    button("left", "press");
+    super_key("release");
+    button("right", "press");
+    button("left", "release");
+    button("right", "release");
+    app.roundtrip();
+    assert_eq!(app.state.pointer_buttons, prior + 2);
+    button("right", "click");
+    app.roundtrip();
+    assert_eq!(app.state.pointer_buttons, prior + 4);
+
     for show in [false, false, true] {
         let reply = bus.call("comp.window.decorations", set(&resized, show, false));
         let state = if show { "shown" } else { "hidden" };

@@ -13,10 +13,19 @@ use super::touch::backend::{BTN_MIDDLE as MIDDLE, BTN_RIGHT as RIGHT};
 const LEFT: u32 = super::chrome::BTN_LEFT;
 
 pub(super) fn press(lp: &mut Loop, button: u32, serial: Serial) -> bool {
+    // A new press proves the last one ended, even if its release was lost
+    // (a VT switch, an unplugged mouse): its release must not be taken.
+    lp.state.window_action_buttons.remove(&button);
     let seat = &lp.state.seat.seat;
     let (Some(pointer), Some(keyboard)) = (seat.get_pointer(), seat.get_keyboard()) else {
         return false;
     };
+    // The drag takes every button until its own is released, so no client sees
+    // the release of a press it never got.
+    if interactive::shortcut_active(&lp.state) {
+        lp.state.window_action_buttons.insert(button);
+        return true;
+    }
     let (_, mods) = crate::keyboard::input::keyboard::nested_shortcut_view(
         lp,
         Keysym::new(0),
@@ -46,6 +55,10 @@ pub(super) fn press(lp: &mut Loop, button: u32, serial: Serial) -> bool {
     let Some(window) = hit.window() else {
         return false;
     };
+    // Nothing to move or resize: the app keeps the button.
+    if !menu && protocols::window::ident::states(window).fullscreen {
+        return false;
+    }
     let Some(handle) = SurfaceHandle::of_window(window) else {
         return false;
     };
