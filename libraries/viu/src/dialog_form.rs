@@ -461,14 +461,15 @@ pub(crate) fn draw(
             // or a long list would have two scroll bars.
             let max_body_height = body_height(ui).min(ui.available_height());
             let available_width = ui.available_width();
+            let dialog_width = available_width.min(ui.clip_rect().width());
             // The button row already takes the available width. Without it,
             // fill only the dialog's minimum so the scroll area cannot widen it.
             let body_width = if footer.is_empty() {
                 width
                     .unwrap_or_else(|| toolkit::dialog::width_of(ui.ctx()).min)
-                    .min(available_width)
+                    .min(dialog_width)
             } else {
-                available_width
+                dialog_width
             };
             if fresh {
                 toolkit::dialog::rewind(ui, draft.dialog.with("body"));
@@ -484,7 +485,6 @@ pub(crate) fn draw(
                 .id_salt(draft.dialog.with("body"))
                 .max_height(max_body_height)
                 .show_viewport(ui, |ui, viewport| {
-                    let body_top = ui.next_widget_position().y;
                     if (draft.field.is_none() || widget.properties["presentation"] == "form")
                         && !text(value, "body").is_empty()
                     {
@@ -657,22 +657,18 @@ pub(crate) fn draw(
                     }
                     if let Some(items) = items {
                         let list_height = |ui: &Ui| {
-                            let mut height = ui.available_height();
-                            if let Some(text) = value["footer"].as_str() {
-                                let footer = egui::WidgetText::from(egui::RichText::new(text).weak())
-                                    .into_galley(
-                                        ui,
-                                        None,
-                                        ui.available_width(),
-                                        egui::TextStyle::Body,
-                                    );
-                                let used = ui.next_widget_position().y - body_top;
-                                height = height
-                                    .min(viewport.height().min(ui.clip_rect().height()) - used)
-                                    - footer.size().y
-                                    - ui.spacing().item_spacing.y;
-                            }
-                            height.max(0.0)
+                            let footer_height = value["footer"].as_str().map_or(0.0, |text| {
+                                let label = egui::RichText::new(text).weak();
+                                let label = egui::WidgetText::from(label);
+                                let galley = label.into_galley(
+                                    ui,
+                                    None,
+                                    ui.available_width(),
+                                    egui::TextStyle::Body,
+                                );
+                                galley.size().y + ui.spacing().item_spacing.y
+                            });
+                            (ui.available_height() - footer_height).max(0.0)
                         };
                         let selectable = value["row_layout"] == "selectable";
                         let mut row_choices = |ui: &mut Ui, row: &Value| {

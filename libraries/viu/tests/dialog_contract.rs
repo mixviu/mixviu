@@ -197,7 +197,9 @@ fn a_short_dialog_keeps_the_footer_below_a_single_scrolling_list() {
         .collect();
     h.state_mut().widget.initial["footer"] = json!("The end");
     h.run_steps(4);
-    let bars = h.query_all_by_role(egui::accesskit::Role::ScrollBar).count();
+    let bars = h
+        .query_all_by_role(egui::accesskit::Role::ScrollBar)
+        .count();
     let row = h.state().widgets.geometry["dialog.choice.open-3"];
     let footer = h.get_by_label("The end").rect();
     wheel_down(&mut h, row.center());
@@ -213,7 +215,8 @@ fn a_short_dialog_keeps_the_footer_below_a_single_scrolling_list() {
     assert_eq!(end, footer);
     assert_eq!(bars, 1);
     assert_eq!(
-        h.query_all_by_role(egui::accesskit::Role::ScrollBar).count(),
+        h.query_all_by_role(egui::accesskit::Role::ScrollBar)
+            .count(),
         1
     );
 }
