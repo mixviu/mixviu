@@ -7,12 +7,15 @@ use std::time::{Duration, Instant};
 
 use comp_model::observation::{ObservationRecord, PropValue};
 use comp_model::snapshot::{InteractiveSnapshot, PortSnapshot};
-use dispatcher::wire::trait_::surface_event::{InteractiveOp, InteractiveSource, SurfaceEvent};
+use dispatcher::wayland::grab::interactive;
+use dispatcher::wire::trait_::surface_event::InteractiveSource;
 use dispatcher::wire::trait_::wire_trait::WireTrait;
 use policy_host::moves::INTERVAL;
 use policy_host::{Edges, Identity};
 use smithay::desktop::Window;
+use smithay::input::pointer::MotionEvent;
 use smithay::reexports::calloop::EventLoop;
+use smithay::utils::SERIAL_COUNTER;
 use testkit::Harness;
 use world::comp::Interactive;
 use world::state::{Loader, Loop, Orchestrator};
@@ -102,12 +105,28 @@ fn a_drag_publishes_a_few_positions_a_second_and_always_the_last_one() {
     std::mem::swap(&mut lp.inner.comp, &mut h.wire.inner.comp);
     let space = &mut lp.inner.host_space_mut().state;
     space.map_output(&output, (0, 0));
-    space.map_element(window.clone(), (0, 0), false);
+    // Keep this drag away from the snap bands and tiling zones.
+    space.map_element(window.clone(), (400, 300), false);
     space.refresh();
 
+    let pointer = lp.state.seat.seat.get_pointer().unwrap();
+    let motion = |lp: &mut Loop, x: i32| {
+        pointer.motion(
+            &mut lp.state,
+            None,
+            &MotionEvent {
+                location: (450.0 + f64::from(x), 350.0).into(),
+                serial: SERIAL_COUNTER.next_serial(),
+                time: 0,
+            },
+        );
+        lp.flush_surface_events();
+        policy_host::control::apply_interactive(lp);
+        lp.inner.host_space_mut().state.refresh();
+    };
     let move_to = |lp: &mut Loop, x: i32| {
         let space = &mut lp.inner.host_space_mut().state;
-        space.map_element(window.clone(), (x, 0), false);
+        space.map_element(window.clone(), (400 + x, 300), false);
         space.refresh();
         lp.inner.comp.settings_changed("windows", "comp.window");
     };
@@ -141,40 +160,49 @@ fn a_drag_publishes_a_few_positions_a_second_and_always_the_last_one() {
         op: "move",
         edges: 0,
         seat: "human",
-        source: "client",
+        source: "shortcut",
     }));
     let absent = PropValue::Interactive(None);
     let assert_interactive = |records: Vec<ObservationRecord>, before, after| {
-        let changes: Vec<_> = records.into_iter().filter_map(|record| match record {
-            ObservationRecord::PropsChanged { path, old, new, .. } if path == interactive_path => {
-                Some((old, new))
-            }
-            _ => None,
-        }).collect();
+        let changes: Vec<_> = records
+            .into_iter()
+            .filter_map(|record| match record {
+                ObservationRecord::PropsChanged { path, old, new, .. }
+                    if path == interactive_path =>
+                {
+                    Some((old, new))
+                }
+                _ => None,
+            })
+            .collect();
         assert_eq!(changes, [(before, after)]);
     };
-    lp.inner.comp.apply(SurfaceEvent::Interactive {
-        handle: handle.clone(),
-        op: InteractiveOp::Begin {
-            edges: 0,
-            pointer: (0.0, 0.0).into(),
-            source: InteractiveSource::Client,
-        },
-    });
-    assert_interactive(observe(&mut edges, &mut lp), absent.clone(), active.clone());
+    const BTN_LEFT: u32 = 0x110;
+    motion(&mut lp, 0);
+    assert!(interactive::start_shortcut(
+        &mut lp.state,
+        &window,
+        0,
+        BTN_LEFT
+    ));
+    lp.flush_surface_events();
+    policy_host::control::apply_interactive(&mut lp);
+    assert_interactive(
+        observe(&mut edges, &mut lp),
+        absent.clone(),
+        active.clone(),
+    );
     let started = Instant::now();
     let mut heard = Vec::new();
     let mut window_deltas = 0;
     for x in 1..=60 {
-        lp.inner.comp.apply(SurfaceEvent::Interactive {
-            handle: handle.clone(),
-            op: InteractiveOp::Update { dx: f64::from(x), dy: 0.0 },
-        });
-        move_to(&mut lp, x);
+        motion(&mut lp, x);
         let records = observe(&mut edges, &mut lp);
         for record in &records {
             if let ObservationRecord::PropsChanged { path, .. } = record
-                && let Some(leaf) = path.strip_prefix("windows.").and_then(|path| path.split('.').nth(1))
+                && let Some(leaf) = path
+                    .strip_prefix("windows.")
+                    .and_then(|path| path.split('.').nth(1))
             {
                 assert!(matches!(leaf, "x" | "window_x"), "motion published {path}");
                 window_deltas += 1;
@@ -182,9 +210,17 @@ fn a_drag_publishes_a_few_positions_a_second_and_always_the_last_one() {
         }
         heard.extend(window_x(&records));
     }
-    assert_eq!(window_deltas, 2 * heard.len(), "only the two X geometry leaves change");
+    assert_eq!(
+        window_deltas,
+        2 * heard.len(),
+        "only the two X geometry leaves change"
+    );
     let intervals = started.elapsed().as_millis() / INTERVAL.as_millis();
-    assert_eq!(heard[0].1, PropValue::F32(1.0), "the first move is prompt");
+    assert_eq!(
+        heard[0].1,
+        PropValue::F32(401.0),
+        "the first move is prompt"
+    );
     assert!(
         heard.len() as u128 <= 1 + intervals,
         "60 moves published {} positions in {intervals} intervals: a drag changes a leaf that \
@@ -199,21 +235,24 @@ fn a_drag_publishes_a_few_positions_a_second_and_always_the_last_one() {
         );
         heard.extend(pass(&mut edges, &mut lp));
     }
-    assert_eq!(heard.last().unwrap().1, PropValue::F32(60.0));
+    assert_eq!(heard.last().unwrap().1, PropValue::F32(460.0));
     assert!(edges.deadline().is_none());
 
     // Moved again, then released in the same pass: no wait.
-    move_to(&mut lp, 61);
+    motion(&mut lp, 61);
     pass(&mut edges, &mut lp);
-    move_to(&mut lp, 62);
+    // Preserve a specific cause through the held final motion.
+    motion(&mut lp, 62);
+    lp.inner.comp.settings_changed("windows", "comp.window");
     heard.extend(pass(&mut edges, &mut lp));
-    lp.inner.comp.apply(SurfaceEvent::Interactive { handle, op: InteractiveOp::End });
-    lp.inner.comp.interactive = None;
+    interactive::release_shortcut(&mut lp.state, BTN_LEFT, SERIAL_COUNTER.next_serial(), 0);
+    lp.flush_surface_events();
+    policy_host::control::apply_interactive(&mut lp);
     let records = observe(&mut edges, &mut lp);
     heard.extend(window_x(&records));
     assert_interactive(records, active, absent);
     let last = heard.last().unwrap();
-    assert_eq!(last.1, PropValue::F32(62.0));
+    assert_eq!(last.1, PropValue::F32(462.0));
     assert_eq!(last.2, "comp.window", "a held change keeps its cause");
     assert!(edges.deadline().is_none());
 

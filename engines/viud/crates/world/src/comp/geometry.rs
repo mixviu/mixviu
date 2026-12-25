@@ -935,7 +935,8 @@ fn move_window(
     tile_zone: Option<&super::tiling::Candidate>,
 ) -> bool {
     let constrained_resize = grab.edges != 0 && comp.placement(grab.id).constrained();
-    if fullscreen_owns(window) || (constrained_resize && grab.source != InteractiveSource::Shortcut) {
+    let refuses_resize = constrained_resize && grab.source != InteractiveSource::Shortcut;
+    if fullscreen_owns(window) || refuses_resize {
         grab.ended = true;
         return false;
     }
