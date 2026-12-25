@@ -1324,16 +1324,12 @@ fn a_reply_capped_by_the_terminal_does_not_shorten_the_renewal_interval() {
     assert_eq!(due(None), Duration::from_secs(10));
 }
 
-/// The resident against a real broker, over a window of 12 s by default.
-/// `MIX_RENEW_WINDOW_S=62` makes the printed count the rate per minute.
+/// The resident against a real broker, for `WINDOW_S` seconds.
 #[tokio::test]
 async fn resident_renews_at_two_thirds_of_the_granted_lease() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use test_broker::{Broker, session_fd::LaunchFd};
-    let window: u64 = std::env::var("MIX_RENEW_WINDOW_S")
-        .ok()
-        .and_then(|seconds| seconds.parse().ok())
-        .unwrap_or(12);
+    const WINDOW_S: u64 = 12;
     let broker = Broker::start();
     let UnixConnectOutcome::VerifiedUnix(parent) =
         NodedClient::connect_unix("", &broker.url, &broker.options(), None)
@@ -1411,11 +1407,11 @@ async fn resident_renews_at_two_thirds_of_the_granted_lease() {
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
-    tokio::time::sleep(Duration::from_secs(window)).await;
+    tokio::time::sleep(Duration::from_secs(WINDOW_S)).await;
     let renewals = sent.load(Ordering::SeqCst);
-    println!("renews={renewals} in {window}s");
+    println!("renews={renewals} in {WINDOW_S}s");
     // One every 10 s, the first sooner if the attach reply read short.
-    assert_eq!(renewals as u64, (window - 2) / 10);
+    assert_eq!(renewals as u64, (WINDOW_S - 2) / 10);
     let current = parent.session_self(bound.record_id).await.unwrap().record;
     assert_eq!(current.state, BindingState::Attached);
     assert_eq!(current.reference(), bound.reference());
