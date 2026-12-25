@@ -183,7 +183,18 @@ fn a_tab_torn_off_in_a_drag_is_not_placed_by_the_rule() {
     assert_unruled(&configures, workspace);
 
     // Once the drag is over, the application's next window is ruled again.
-    h.release(&origin, 0x110);
+    // The drag grab takes the release, so `Harness::release` cannot see it.
+    let pointer = h.wire.state.seat.seat.get_pointer().unwrap();
+    pointer.button(
+        &mut h.wire.state,
+        &smithay::input::pointer::ButtonEvent {
+            serial: smithay::utils::SERIAL_COUNTER.next_serial(),
+            time: 0,
+            button: 0x110,
+            state: smithay::backend::input::ButtonState::Released,
+        },
+    );
+    pointer.frame(&mut h.wire.state);
     h.roundtrip();
     let (configures, workspace) = open(&mut h, "app");
     assert!(configures[0].states.contains(&MAXIMIZED), "{configures:?}");
