@@ -686,10 +686,9 @@ fn button_pointer(
     output: &smithay::output::Output,
     local: Point<f64, Physical>,
 ) -> Option<ButtonPointer> {
-    let mode = output.current_mode()?;
     Some(ButtonPointer {
         output: output.name(),
-        size: (f64::from(mode.size.w), f64::from(mode.size.h)),
+        size: super::output_scale::physical_size(output)?,
         scale: output.current_scale().fractional_scale(),
         local,
     })

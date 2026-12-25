@@ -1985,11 +1985,18 @@ pub fn retarget_pointer(lp: &mut Loop) {
     try_retarget_pointer(lp);
 }
 
+/// Finish a scale change for the human pointer once the session can take it:
+/// a paused or locked one, or a held constraint, leaves it pending.
+pub fn service_scaled_pointer(lp: &mut Loop) {
+    if lp.inner.output_scales.pointer_pending {
+        lp.inner.output_scales.pointer_pending = !seat::pointer::input::retarget_scaled(lp);
+    }
+}
+
 pub fn retarget_scaled_pointers(lp: &mut Loop) {
-    seat::pointer::input::retarget_scaled(lp);
+    service_scaled_pointer(lp);
     if let Some(position) = lp.inner.comp.injection.agent_pointer
         && let Some(pointer) = agent_pointer(lp)
-        && !pointer.is_grabbed()
         && !world::comp::session_lock::active(lp)
     {
         let focus = agent_hit(lp, None, position).ok().flatten();

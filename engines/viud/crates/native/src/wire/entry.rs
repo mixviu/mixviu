@@ -82,7 +82,7 @@ pub fn wire(
                 .user_data()
                 .insert_if_missing(|| world::comp::output_scale::ScaleConnector(connector));
         }
-        let _ = _loop.inner.output_scales.apply(&output);
+        _loop.inner.output_scales.apply_or_report(&output);
         display.output = output;
     }
     let renderer = crate::assemble::renderer::assemble(
