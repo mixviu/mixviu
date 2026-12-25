@@ -720,9 +720,8 @@ on viu.job.completed
     $state.busy=false;$state.read_at=monotonic()
     if $d.rc==0 and $d.body.op=="read" then
       $b=$d.body
-      if type($b.catalog.keys)!="list" or len($b.catalog.keys)>2048 or type($b.read.values)!="map" or type($b.read.revision)!="string" or not re_match($b.read.revision,"^(0|[1-9][0-9]*)$") or type($b.read.incarnation)!="string" then raise("REPLY","Malformed or oversized settings reply") end
-      $state.catalog=filter($b.catalog.keys,fn($k)=not contains($k.path,"<"))
-      $state.catalog_all=$b.catalog.keys
+      if type($b.read.values)!="map" or type($b.read.revision)!="string" or not re_match($b.read.revision,"^(0|[1-9][0-9]*)$") or type($b.read.incarnation)!="string" then raise("REPLY","Malformed or oversized settings reply") end
+      $state=$core.load_catalogue($state,$b)
       $state.values=$core.read_values($state.values,$b)
       if $b.prefix!="wallpaper" then
         $state.look.catalog=$state.catalog
@@ -753,7 +752,7 @@ on viu.job.completed
         $state=start_read($state,$core.tick_read($state))
       else $state=refresh_prefs($state) end
     elif $answer.status=="wrong_target" and not $state.retargeted and ($answer.binding ?? {}).profile=="default" then
-      $state.binding=$answer.binding;$state.catalog=[];$state.catalog_all=[];$state.look.catalog=[];$state.incarnation=nil;$state.retargeted=true;$state=refresh_prefs($state)
+      $state.binding=$answer.binding;$state.catalog=[];$state.catalog_all=[];$state.catalogue_digest=nil;$state.look.catalog=[];$state.incarnation=nil;$state.retargeted=true;$state=refresh_prefs($state)
     else
       $state.status="Settings failed: "..json_encode($d.body)
       if $state.pending.op=="read" then

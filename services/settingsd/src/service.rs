@@ -162,7 +162,7 @@ fn describe(body: &str) -> Result<Value, Value> {
     Ok(described)
 }
 pub fn dispatch(authority: &mut Authority, command_name: &str, body: &str) -> Result<Value, Value> {
-    match command_name {
+    let mut answer = match command_name {
         "HELP" => Ok(json!(manifest())),
         "settings.describe" => describe(body),
         "settings.get" => {
@@ -198,7 +198,16 @@ pub fn dispatch(authority: &mut Authority, command_name: &str, body: &str) -> Re
             "message": format!("unknown command {command_name}"),
             "command": command_name,
         })),
+    }?;
+    if matches!(command_name, "settings.describe" | "settings.status") {
+        // The registry is compiled in and shared by all profiles and roles.
+        // Hash the complete catalogue once, even when the caller asks for a prefix.
+        static REGISTRY_DIGEST: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            settings::digest(&settings::registry::describe(None)).expect("serialisable registry")
+        });
+        answer["registry_digest"] = REGISTRY_DIGEST.as_str().into();
     }
+    Ok(answer)
 }
 
 /// Publish every pending topic. Each topic is marked published as it goes;
