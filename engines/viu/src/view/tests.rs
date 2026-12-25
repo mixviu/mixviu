@@ -2411,7 +2411,11 @@ fn escape_after_clock_click_closes_calendar_and_keeps_topbar() {
     let before = bar.snapshot("top");
     assert_eq!(
         bar.escape(),
-        vec![(crate::dev_loop::scenes_service(), "scenes.close".into(), json!({"name":"calendar"}))],
+        vec![(
+            crate::dev_loop::scenes_service(),
+            "scenes.close".into(),
+            json!({"name":"calendar"}),
+        )],
     );
     bar.calendar_hold(false);
     assert_eq!(bar.snapshot("right").target_fraction, 0.0);

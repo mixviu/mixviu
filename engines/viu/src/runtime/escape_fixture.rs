@@ -91,9 +91,12 @@ impl Bar {
             pressed: true,
             modifiers: egui::Modifiers::NONE,
         }]);
-        assert!(calls.iter().any(|(_, command, args)| {
-            command == "calendar" && args["node"] == "clock" && args["activation"] == "pointer"
-        }), "{calls:?}");
+        assert!(
+            calls.iter().any(|(_, command, args)| {
+                command == "calendar" && args["node"] == "clock" && args["activation"] == "pointer"
+            }),
+            "{calls:?}"
+        );
         self.draw(vec![egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
@@ -134,10 +137,19 @@ impl Bar {
     }
 
     pub(crate) fn top_input(&mut self, input: PanelInput) {
-        self.program.state.lock().unwrap().input("test", "top", input);
+        self.program
+            .state
+            .lock()
+            .unwrap()
+            .input("test", "top", input);
     }
 
     pub(crate) fn snapshot(&mut self, edge: &str) -> edges::PanelSnapshot {
-        self.program.state.lock().unwrap().panel("test", edge).snapshot()
+        self.program
+            .state
+            .lock()
+            .unwrap()
+            .panel("test", edge)
+            .snapshot()
     }
 }
