@@ -18,6 +18,36 @@ pub mod touch;
 /// No accumulator, velocity, corner sample or relative delta is manufactured.
 /// False retains a pending geometry notification until input can resume.
 pub fn retarget_stationary(lp: &mut world::state::Loop) -> bool {
+    retarget_stationary_at(lp, None)
+}
+
+/// Reproject the same hardware cursor after a change in output scale. False
+/// while the session cannot take it: the caller keeps the change pending.
+pub fn retarget_scaled(lp: &mut world::state::Loop) -> bool {
+    use dispatcher::wire::trait_::wire_trait::WireTrait;
+    use smithay::utils::Point;
+    use world::camera::transform::translate::transform::Transform;
+    use world::state::CoordinateTrait;
+
+    if lp.inner.host_space().state.outputs().next().is_none() {
+        return false;
+    }
+
+    let raw = lp.inner.pointer().motion;
+    let Some(screen) = world::comp::output_scale::physical_size(lp.inner.current_output()) else {
+        return false;
+    };
+    let physical =
+        world::comp::corners::clamp_to_last_output_pixel(Point::from((raw.x, raw.y)), screen);
+    let context = lp.pointer_context(physical);
+    let point: Transform = (physical, context).into();
+    retarget_stationary_at(lp, Some(point.into_storage_point_f64()))
+}
+
+fn retarget_stationary_at(
+    lp: &mut world::state::Loop,
+    location: Option<smithay::utils::Point<f64, smithay::utils::Logical>>,
+) -> bool {
     use dispatcher::wire::trait_::wire_trait::WireTrait;
     if matches!(lp.inner.status_session, world::state::StatusSession::Paused)
         || world::comp::session_lock::active(lp)
@@ -45,10 +75,12 @@ pub fn retarget_stationary(lp: &mut world::state::Loop) -> bool {
     let Some(pointer) = lp.state.seat.seat.get_pointer() else {
         return false;
     };
-    if pointer.is_grabbed() {
+    // A grab keeps its focus and follows the cursor to its new position. Left
+    // behind, it would jump there at the next motion or when it ends.
+    if pointer.is_grabbed() && location.is_none() {
         return false;
     }
-    let location = pointer.current_location();
+    let location = location.unwrap_or_else(|| pointer.current_location());
     let time = world::seat::event_time_ms();
     native_motion::dispatch::dispatch(
         lp, time, None, // Geometry reconciliation is not a user input event.

@@ -36,6 +36,7 @@ pub(crate) mod input_geometry;
 pub mod latch;
 pub mod lifecycle_motion;
 pub mod occlusion;
+pub mod output_scale;
 pub mod panels;
 pub mod placement;
 pub mod placement_menu;

@@ -352,7 +352,9 @@ pub fn relative<I: InputBackend>(
         // No constraint. The cursor may have left this output's bounds — `extent`
         // decides what that push MEANS (cross to the monitor across that edge, pan
         // the camera by it, or just pin the cursor); see `extent.rs` for the policy.
-        let (pw, ph) = screen.screen_size_physical;
+        // A rotated output swaps the axes of its mode.
+        let (pw, ph) = world::comp::output_scale::physical_size(_loop.inner.current_output())
+            .unwrap_or(screen.screen_size_physical);
         let mx = _loop.inner.pointer_mut().motion.x;
         let my = _loop.inner.pointer_mut().motion.y;
         // AT or past an extent. `>=`, not `>`: the accumulator was clamped exactly
@@ -442,7 +444,8 @@ pub fn relative<I: InputBackend>(
                 } else {
                     ctx
                 };
-                let t: Transform = (pt, ctx).into();
+                let sample = world::comp::corners::clamp_to_last_output_pixel(pt, (pw, ph));
+                let t: Transform = (sample, ctx).into();
                 t.into_storage_point_f64()
             }
         }

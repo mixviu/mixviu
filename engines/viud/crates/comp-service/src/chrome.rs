@@ -86,10 +86,16 @@ pub struct Update {
     agent_seat: Option<comp_model::agent_seat::Policy>,
     screen_off: Option<Option<u64>>,
     focus_policy: Option<decor::window::FocusPolicy>,
+    output_scales: Option<BTreeMap<String, u32>>,
     services: BTreeSet<String>,
     bars: BTreeMap<String, Value>,
 }
 impl Update {
+    pub(crate) fn take_output_scales(&mut self) -> Option<BTreeMap<String, u32>> {
+        (self.live.load(Ordering::Acquire) == self.generation).then_some(())?;
+        self.output_scales.take()
+    }
+
     pub(crate) fn screen_off(&self) -> Option<Option<u64>> {
         (self.live.load(Ordering::Acquire) == self.generation)
             .then_some(self.screen_off)
@@ -187,6 +193,7 @@ pub(crate) async fn run(
         let mut agent_seat = None;
         let mut screen_off = None;
         let mut focus_policy = None;
+        let mut output_scales = None;
         let pending = consumer.pending().cloned();
         if let Some(update) = &pending {
             screen_off = Some(
@@ -197,6 +204,13 @@ pub(crate) async fn run(
                     .and_then(Value::as_u64),
             );
             use settings::view::View;
+            output_scales = Some(
+                settings::view::Displays::of(&update.snapshot().values)
+                    .0
+                    .into_iter()
+                    .filter_map(|(connector, display)| Some((connector, display.scale?)))
+                    .collect(),
+            );
             let window = settings::view::Window::of(&update.snapshot().values);
             focus_policy = Some(decor::window::FocusPolicy {
                 follows: window.focus_follows_cursor,
@@ -328,6 +342,7 @@ pub(crate) async fn run(
                     agent_seat,
                     screen_off,
                     focus_policy,
+                    output_scales,
                     services: services.clone(),
                     bars,
                 })
@@ -820,6 +835,7 @@ mod tests {
                 agent_seat: None,
                 screen_off: None,
                 focus_policy: None,
+                output_scales: None,
                 services: BTreeSet::from(["unexpected".into()]),
                 bars: BTreeMap::new()
             }
