@@ -12,15 +12,17 @@ check("one list and a pager at the end of the scrolling column",
   $nodes.n_list.scroll == false and $nodes.n_list.rows == "= $model.rows" and
   $nodes.n_pager.hidden == "= not ($model.newer or $model.older)")
 
-$functions = before(after($source, "fn snapshot("), "\non refresh async")
+$functions = before(after($source, "fn read_notifications("), "\non refresh async")
 $input = before(after($source, "fn disarm("), "\nfn close_note")
 $clear = before(after($source, "on notes_clear async\n"), "\nend")
+$events = before(after($source, "fn notification_event("), "\non \"topic.*\"")
 $fixture = '$m = require(' .. data_encode(realpath($dir .. "/../lib/models.mix")) .. ')
+$notifications = require(' .. data_encode(realpath($dir .. "/../lib/notify-cache.mix")) .. ')
 $n = require(' .. data_encode(realpath($dir .. "/../../../services/notifyd/scripts/lib/notify.mix")) .. ')
 $NOTIFY = "notify"
 $ctx = {host: "shell"}
-$state = {ready: true, sequence: 0, offset: 0, settle_until: 0, arm_token: 0}
-$db = {store: $n.new_state()}
+$state = {ready: true, sequence: 0, offset: 0, settle_until: 0, arm_token: 0, notify: $notifications.empty(true)}
+$db = {store: $n.new_state(), seq: 0}
 $calls = []
 $r = {
   ensure_ready: fn($ctx, $ready) = true,
@@ -33,12 +35,28 @@ fn bus($verb, $args)
   push($calls, {verb: $verb, args: $args})
   if $verb == "shell.panel.state" then return {ok: true, value: {visible: true, page: "scene-notes"}} end
   if $verb == "notify.list" then return {ok: true, value: $n.list($db.store, $args)} end
-  if $verb == "notify.action" then $db.store = $n.settle($db.store, $args.id, "action", $args.action, "now").state end
-  if $verb == "notify.read" then $db.store = $n.mark_read($db.store, $args.id).state end
+  if $verb == "notify.action" then
+    $out = $n.settle($db.store, $args.id, "action", $args.action, "now")
+    $db.store = $out.state
+    deliver("notification.answered", $n.view($out.record))
+  end
+  if $verb == "notify.read" then
+    $out = $n.mark_read($db.store, $args.id)
+    $db.store = $out.state
+    deliver("notification.read", $n.view($out.record))
+  end
   return {ok: true, value: {}}
 end
 fn schedule()
   $state.sequence = $state.sequence + 1
+end
+fn arm_notification_confirm() end
+fn deliver($command, $args)
+  $db.seq = $db.seq + 1
+  notification_event({command: $command, args: $args, headers: {topic: "notify.changed", topic_seq: to_string($db.seq)}})
+end
+fn lists()
+  return len(filter($calls, fn($call) = $call.verb == "notify.list"))
 end
 fn check($name, $ok)
   if not $ok then raise("NOTES_TEST", $name) end
@@ -50,13 +68,21 @@ end
 fn clear_panel()
 ' .. $clear .. '
 end
-fn snapshot(' .. $functions .. '
+fn read_notifications(' .. $functions .. '
 fn disarm(' .. $input .. '
+fn notification_event(' .. $events .. '
 check("empty panel has no pager", refresh().ok and $state.model.empty and not $state.model.older and not $state.model.newer)
+check("initial read seeds the retained history", lists() == 1 and deep_eq($calls[1].args, {all: true}))
 for $i = 1 to 105
   $actions = $i == 104 ? [{id: "other", label: "Other"}, {id: "default", label: "Open"}] : []
-  $db.store = $n.add($db.store, {summary: "Notice " .. to_string($i), actions: $actions}, $i, "now").state
-  if $i % 2 == 0 and $i < 104 then $db.store = $n.settle($db.store, $i, "closed", nil, "now").state end
+  $out = $n.add($db.store, {summary: "Notice " .. to_string($i), actions: $actions}, $i, "now")
+  $db.store = $out.state
+  deliver("notification.created", $n.view($out.record))
+  if $i % 2 == 0 and $i < 104 then
+    $out = $n.settle($db.store, $i, "closed", nil, "now")
+    $db.store = $out.state
+    deliver("notification.closed", $n.view($out.record))
+  end
   if $i == 50 then
     check("50 notices fit without a pager", refresh().ok and len(ids()) == 50 and not $state.model.older and not $state.model.newer)
   end
@@ -64,14 +90,15 @@ end
 check("page combines open and settled records newest first", refresh().ok and
   len(ids()) == 50 and ids()[0] == "105" and ids()[49] == "56" and
   ends_with($state.model.rows[2].cells[0], " · New") and ends_with($state.model.rows[3].cells[0], " · closed"))
-check("query requests one lookahead record", deep_eq($calls[len($calls) - 1].args, {all: true, offset: 0, limit: 51}))
+check("creates and closes render without listing", lists() == 1)
 check("only Older on the first page", $state.model.older and not $state.model.newer)
 $first = ids()
 check("card activates its default action", read_note("104", time() + 2).ok and
   $calls[len($calls) - 1].verb == "notify.action" and $calls[len($calls) - 1].args.action == "default")
 check("action marks the notice read in place", refresh().ok and deep_eq(ids(), $first) and
   $n.find($db.store, 104).read and ends_with($state.model.rows[1].cells[0], " · Open"))
-check("clicking the settled card cannot repeat the action", read_note("104", time() + 2).ok and $calls[len($calls) - 1].verb == "notify.list")
+$seen = len($calls)
+check("clicking the settled card cannot repeat the action", read_note("104", time() + 2).ok and len($calls) == $seen)
 check("card without a default is marked read in place", read_note("105", time() + 2).ok and
   $calls[len($calls) - 1].verb == "notify.read" and refresh().ok and deep_eq(ids(), $first) and
   $n.find($db.store, 105).read and $n.find($db.store, 105).outcome == nil)
@@ -80,6 +107,21 @@ check("Older pages by 50", change_page(1).ok and refresh().ok and
 check("last page offers only Newer", change_page(1).ok and refresh().ok and
   len(ids()) == 5 and ids()[0] == "5" and ids()[4] == "1" and not $state.model.older and $state.model.newer)
 check("Newer returns to the preceding page", change_page(-1).ok and refresh().ok and ids()[0] == "55")
+check("answer, read and page navigation stay list-free", lists() == 1)
+$state.offset = 0
+$state.featured = 2
+check("a featured card can be outside the first page", refresh().ok and ids()[0] == "2")
+$db.store = $n.forget($db.store, {ids: [2]}).state
+deliver("notification.forgotten", {ids: [2]})
+check("forgotten featured card disappears without listing", refresh().ok and ids()[0] == "105" and lists() == 1)
+$db.store = $n.forget($db.store, {ids: [104]}).state
+$db.seq = $db.seq + 1
+deliver("notification.read", $n.view($n.find($db.store, 105)))
+check("a missed forget is recovered by exactly one list", refresh().ok and refresh().ok and
+  not contains(ids(), "104") and lists() == 2)
+$seen = $state.sequence
+registry_changed({path: "services.registered", old: ["notify"], new: ["notify", "prefs"]})
+check("steady registry churn schedules no read", $state.sequence == $seen and refresh().ok and lists() == 2)
 clear_panel()
 check("Clear all closes and forgets through one call", $calls[len($calls) - 1].verb == "notify.close_all" and $calls[len($calls) - 1].args.forget)
 '

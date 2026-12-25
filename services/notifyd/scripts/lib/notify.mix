@@ -89,20 +89,22 @@ end
 -- Drop the oldest answered records past the cap; open ones are never dropped.
 fn _trim($state)
   $extra = len($state.records) - $RECORDS_MAX
-  if $extra <= 0 then return $state end
+  if $extra <= 0 then return {state: $state, forgotten: []} end
   $kept = []
+  $forgotten = []
   for each $r in $state.records
     if $extra > 0 and not is_open($r) then
       $extra = $extra - 1
+      push($forgotten, $r.id)
     else
       push($kept, $r)
     end
   end
   $state.records = $kept
-  return $state
+  return {state: $state, forgotten: $forgotten}
 end
 
--- notify.send: validate $args, add the record. Returns {state, record}.
+-- notify.send: validate $args, add the record. Returns {state, record, forgotten}.
 fn add($state, $args, $now, $now_iso)
   if type($args) != "map" then _usage("the body must be a JSON object") end
   $summary = _text($args, "summary", $SUMMARY_MAX, true)
@@ -146,7 +148,9 @@ fn add($state, $args, $now, $now_iso)
   $records = $state.records
   push($records, $rec)
   $state.records = $records
-  return {state: _trim($state), record: $rec}
+  $out = _trim($state)
+  $out.record = $rec
+  return $out
 end
 
 -- Give record $id its one outcome. $action is the button id for kind

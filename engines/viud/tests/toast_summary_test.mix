@@ -8,7 +8,7 @@ $test_bins = require("../../../tests/lib/binaries.mix")
 $root = realpath(dirname(realpath($0)) .. "/../../..")
 $source = read_file($root .. "/share/scenes/toast/behaviour.mix")
 $start = index_of($source, "fn model_of(")
-$stop = index_of($source, "\nfn refresh()")
+$stop = index_of($source, "\nfn read_notifications()")
 if $start < 0 or $stop < $start then raise("TOAST_TEST", "model_of not found in the toast behaviour") end
 $pure = "$p = require(" .. json_encode($root .. "/share/scenes/lib/plain.mix") .. ")\n" .. slice($source, $start, $stop)
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/toast-summary.XXXXXXXX"]))
@@ -28,6 +28,63 @@ check(deep_eq($m.shown, [false, false, false, false]) and deep_eq($m.labels, [""
 $m = model_of({id: 2}, 0)
 check($m.summary == "" and $m.body == "", "missing summary and body are empty")
 print("toast summary: OK")
+'
+$checks = $checks .. '
+$notifications = require(' .. json_encode($root .. "/share/scenes/lib/notify-cache.mix") .. ')
+$runtime = require(' .. json_encode($root .. "/share/scenes/lib/runtime.mix") .. ')
+$NOTIFY = "notify"
+$state = {ready: true, notify: $notifications.empty(), shown_id: 1, sequence: 0}
+$fixture = {lists: 0, rows: [{id: 1, urgency: "critical"}]}
+fn list_fixture()
+  $fixture.lists = $fixture.lists + 1
+  return {ok: true, value: $fixture.rows}
+end
+$r = {call: fn($target, $verb, $args) = list_fixture(), event_args: fn($e) = $runtime.event_args($e)}
+fn schedule() $state.sequence = $state.sequence + 1 end
+fn arm_notification_confirm() end
+fn forget_shown($id) if $state.shown_id == $id then $state.shown_id = 0 end end
+fn deliver($seq, $command, $args)
+  notification_event({command: $command, args: $args, headers: {topic: "notify.changed", topic_seq: to_string($seq)}})
+  check(read_notifications().ok, "refresh notification cache")
+end
+fn chosen()
+  $choice = pick($notifications.ordered($state.notify), nil, time())
+  return $choice == nil ? nil : $choice.note.id
+end
+' .. "\nfn pick(" .. before(after($source, "fn pick("), "\nfn model_of(") ..
+  "\nfn read_notifications()" .. before(after($source, "fn read_notifications()"), "\nfn refresh()") ..
+  "\nfn notification_event(" .. before(after($source, "fn notification_event("), "\non \"topic.*\"") ..
+  "\nfn registry_changed(" .. before(after($source, "fn registry_changed("), "\non props.changed") .. '
+check(read_notifications().ok and chosen() == 1 and $fixture.lists == 1, "one initial read")
+deliver(1, "notification.created", {id: 2, urgency: "critical"})
+check(chosen() == 1, "oldest critical card still wins")
+deliver(2, "notification.closed", {id: 1, outcome: {kind: "closed"}})
+check(chosen() == 2 and $state.shown_id == 0, "close advances and clears the shown ID")
+deliver(3, "notification.answered", {id: 2, outcome: {kind: "action"}})
+deliver(4, "notification.forgotten", {ids: [1, 2]})
+check(chosen() == nil and $fixture.lists == 1, "answer and forget stay list-free")
+$fixture.rows = [{id: 3, urgency: "critical"}, {id: 4, urgency: "critical"}]
+deliver(6, "notification.created", {id: 4, urgency: "critical"})
+check(chosen() == 3 and read_notifications().ok and $fixture.lists == 2, "a gap reads exactly once")
+$seen = $state.sequence
+registry_changed({path: "services.registered", old: ["notify"], new: ["notify", "prefs"]})
+check($state.sequence == $seen and read_notifications().ok and $fixture.lists == 2, "registry churn stays list-free")
+
+-- A record that arrives during a read must survive installation of its reply.
+$cache = $notifications.begin_read($notifications.empty())
+$cache = $notifications.receive($cache, {command: "notification.created", args: {id: 7},
+  headers: {topic_seq: "1"}}, 0)
+$cache = $notifications.finish_read($cache, 0, [])
+check($cache.rows["7"].id == 7, "replay over a snapshot taken before a delta")
+for $i = 2 to 32
+  $cache = $notifications.receive($cache, {command: "notification.read", args: {id: 7, read: true},
+    headers: {topic_seq: to_string($i)}}, 0.01 * $i)
+end
+check($notifications.should_confirm($cache), "a dense run arms confirmation")
+$cache.confirming = true
+check(not $notifications.should_confirm($cache) and $notifications.quiet_remaining($cache, 1) > 0 and
+  $notifications.quiet_remaining($cache, 1.33) == 0, "one timer waits for a quiet second")
+print("PASS toast deltas, gap recovery, registry churn, replay and dense-run confirmation")
 '
 try
   write_file($tmp .. "/check.mix", $pure .. $checks)

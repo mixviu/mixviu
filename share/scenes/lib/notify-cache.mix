@@ -1,0 +1,97 @@
+-- Follow one unfiltered notify.changed topic. Only Notes keeps settled rows,
+-- since it can page through the bounded history and feature any retained card.
+$DENSE = 32
+$QUIET = 1
+
+fn empty($history = false)
+  return {history: $history, rows: {}, seq: nil, dirty: true, revision: 0,
+    reading: false, pending: [], run: 0, at: 0, confirming: false}
+end
+
+fn invalidate($cache)
+  $cache.revision = $cache.revision + 1
+  $cache.dirty = true
+  $cache.pending = []
+  $cache.run = 0
+  return $cache
+end
+
+fn reconnect($cache)
+  $cache.seq = nil
+  return invalidate($cache)
+end
+
+fn begin_read($cache)
+  $cache.reading = true
+  return $cache
+end
+
+fn list_args($cache)
+  return $cache.history ? {all: true} : {}
+end
+
+fn finish_read($cache, $revision, $rows)
+  $cache.reading = false
+  if $revision == $cache.revision and type($rows) == "list" then
+    $cache.rows = {}
+    for each $row in $rows
+      $cache.rows[to_string($row.id)] = $row
+    end
+    -- The reply can be older than events delivered while the call yielded.
+    for each $change in $cache.pending
+      $cache.rows = fold($cache.rows, $cache.history, $change.command, $change.args)
+    end
+    $cache.dirty = false
+  end
+  $cache.pending = []
+  return $cache
+end
+
+fn fold($rows, $history, $command, $args)
+  if $command == "notification.forgotten" then
+    for $id in $args.ids
+      $rows = delete($rows, to_string($id))
+    end
+  elif $history or $args.outcome == nil then
+    $rows[to_string($args.id)] = $args
+  else
+    $rows = delete($rows, to_string($args.id))
+  end
+  return $rows
+end
+
+fn receive($cache, $event, $now)
+  $args = type($event.args) == "map" ? $event.args : {}
+  $seq = to_number($event.headers.topic_seq)
+  $hole = $seq != nil and $cache.seq != nil and $seq != $cache.seq + 1
+  if $seq != nil then $cache.seq = $seq end
+  if $hole or $event.headers.gap == "true" or $args.gap == true then
+    $cache = invalidate($cache)
+  end
+  $cache.run = $now - $cache.at < $QUIET ? $cache.run + 1 : 1
+  $cache.at = $now
+  $command = $event.command
+  $record = contains(["notification.created", "notification.closed", "notification.answered",
+    "notification.read", "notification.presented"], $command) and type($args.id) == "number"
+  if $record or ($command == "notification.forgotten" and type($args.ids) == "list") then
+    if $cache.reading then
+      $cache.pending = push($cache.pending, {command: $command, args: $args})
+    end
+    $cache.rows = fold($cache.rows, $cache.history, $command, $args)
+  end
+  return $cache
+end
+
+-- A silently dropped tail leaves no sequence jump. After a dense run, arm
+-- one confirmation for the first quiet second, with no timer on idle topics.
+fn should_confirm($cache)
+  return $cache.run >= $DENSE and not $cache.confirming
+end
+
+fn quiet_remaining($cache, $now)
+  return $cache.run >= $DENSE ? max(0, $cache.at + $QUIET - $now) : 0
+end
+
+fn ordered($cache)
+  return sort_by(values($cache.rows), fn($row) = $row.id)
+end
