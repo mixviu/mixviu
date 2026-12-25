@@ -14,6 +14,17 @@ pub mod pinch;
 pub mod tablet;
 pub mod touch;
 
+/// A lock given up before the policy entered it owes the main pointer a
+/// retarget (dispatcher `SessionLock::retarget_owed`). Settled by the next
+/// policy pass, or first by input delivery, so a click or scroll in the same
+/// dispatch as the abort finds what is under the pointer, not nothing. (A
+/// motion settles it itself: `native_motion::dispatch_on`.)
+pub fn settle_lock_retarget(lp: &mut world::state::Loop) {
+    if lp.state.session_lock.retarget_owed() && retarget_stationary(lp) {
+        lp.state.session_lock.retargeted();
+    }
+}
+
 /// Reconcile the stationary human pointer through its existing routing owner.
 /// No accumulator, velocity, corner sample or relative delta is manufactured.
 /// False retains a pending geometry notification until input can resume.

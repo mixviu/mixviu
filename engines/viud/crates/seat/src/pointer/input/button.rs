@@ -48,6 +48,8 @@ pub fn button_on<I: InputBackend>(
     _loop: &mut Loop,
     seat: surfaces::SeatKind,
 ) {
+    // A retarget a given-up lock owes the pointer comes first.
+    crate::pointer::input::settle_lock_retarget(_loop);
     // The session lock's rule at routing, before any path below delivers:
     // locked, the button reaches a lock surface or nothing, whatever
     // focused this seat's pointer.

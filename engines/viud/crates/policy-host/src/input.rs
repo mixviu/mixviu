@@ -139,9 +139,7 @@ pub fn release_keys_for_lock(lp: &mut Loop) {
 /// until the routing can run. The host calls this before
 /// `world::comp::session_lock::service`.
 pub fn retarget_after_given_up_lock(lp: &mut Loop) {
-    if lp.state.session_lock.retarget_owed() && try_retarget_pointer(lp) {
-        lp.state.session_lock.retargeted();
-    }
+    seat::pointer::input::settle_lock_retarget(lp);
 }
 
 /// Input authority was lost (a VT switch / session pause): the agent seat
@@ -733,6 +731,8 @@ fn targeted_button(
     ) {
         return;
     }
+    // A retarget a given-up lock owes the main pointer comes first.
+    seat::pointer::input::settle_lock_retarget(lp);
     let Some(pointer) = seat_of(lp, seat).and_then(|handle| handle.get_pointer()) else {
         return;
     };
@@ -1622,7 +1622,9 @@ fn inject_scroll(
                 }
             }
             if carries_anything && let Some(pointer) = agent_pointer(lp) {
-                // The session lock's rule at delivery (seat paths do the same).
+                // An owed retarget first, then the session lock's rule at
+                // delivery (seat paths do the same).
+                seat::pointer::input::settle_lock_retarget(lp);
                 if let Some(agent) = seat_of(lp, SeatKind::Agent) {
                     lp.state.keep_seat_off_clients(&agent);
                 }

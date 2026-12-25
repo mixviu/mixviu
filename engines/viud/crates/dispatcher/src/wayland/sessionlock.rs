@@ -83,9 +83,10 @@ pub struct SessionLock {
     /// Accepted and not yet entered by the policy.
     before_entry: bool,
     /// A lock was given up before the policy entered it: the main pointer
-    /// owes a retarget to what is under it now, which the policy runs
-    /// (policy-host `input::retarget_after_given_up_lock`; a lock the policy
-    /// entered is retargeted at viud's `lock_ended` instead).
+    /// owes a retarget to what is under it now, settled by the next pass or
+    /// first by pointer input (seat `pointer::input::settle_lock_retarget`;
+    /// a lock the policy entered is retargeted at viud's `lock_ended`).
+    /// Cleared when a lock is accepted, so none fires into the next lock.
     retarget_owed: bool,
 }
 

@@ -132,6 +132,11 @@ pub fn dispatch_on(
     // surface or nothing, whatever target the hit test, a caller or a grab
     // named (dispatcher `lock_admits`).
     under_hit = under_hit.filter(|(surface, _)| _loop.state.lock_admits(surface));
+    // A human motion resolves the pointer from what is under it: any retarget
+    // a given-up lock owed is settled by it.
+    if seat == surfaces::SeatKind::Human {
+        _loop.state.session_lock.retargeted();
+    }
 
     if seat == surfaces::SeatKind::Human
         && let Some(registry) = _loop.inner.surface_mut().registry.as_mut()

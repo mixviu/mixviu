@@ -95,6 +95,8 @@ pub struct ClientState {
     /// `seat` an index into the client's bound seats ([`TestClient::seat`]). The
     /// serial and that seat are what `xdg_toplevel.move` / `.resize` must name.
     pub buttons: Vec<(u32, u32, bool, usize)>,
+    /// How many `wl_pointer.axis` events arrived, on any bound seat.
+    pub axes: usize,
     /// Every screencopy frame's events, by the index [`TestClient::capture`] returned.
     pub frames: Vec<FrameEvents>,
     /// Dock-facing handles and their advertised app IDs.
@@ -801,6 +803,7 @@ impl Dispatch<WlPointer, usize> for ClientState {
                     crate::clipboard::primary_middle_press(state, serial, *seat);
                 }
             }
+            wl_pointer::Event::Axis { .. } => state.axes += 1,
             _ => {}
         }
     }

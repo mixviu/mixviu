@@ -75,8 +75,10 @@ pub fn input_received<I: InputBackend>(
         }
     }
 
-    // The session lock's rule at delivery: locked, the scroll reaches a lock
-    // surface or nothing (dispatcher `keep_seat_off_clients`).
+    // A retarget a given-up lock owes the pointer first; then the session
+    // lock's rule at delivery: locked, the scroll reaches a lock surface or
+    // nothing (dispatcher `keep_seat_off_clients`).
+    crate::pointer::input::settle_lock_retarget(_loop);
     let human = _loop.state.seat.seat.clone();
     _loop.state.keep_seat_off_clients(&human);
     pointer.axis(&mut _loop.state, frame);
