@@ -13,7 +13,7 @@ use crate::mirroring::{
     self, AttachRequest, Attached, Mode, NOTICE_REVISION, Notice, RevisionPush,
 };
 use crate::store::Store;
-use bus::native_client::{ConnState, IncomingCommand, SupervisedClient};
+use bus::native_client::{ConnState, IncomingCommand, SupervisedClient, UnixConnectOptions};
 use bus::native_session::{Caller, RemoteKind};
 use bus::{BoundedDeliveryEvent, CommandManifestEntry, SupervisedDelivery};
 use serde::Deserialize;
@@ -880,7 +880,8 @@ pub async fn serve(
 /// The production authority loop with an explicit broker endpoint. This also
 /// lets native integration tests isolate the broker without process-global env.
 pub async fn serve_at(root: PathBuf, binding: Binding, noded_url: String) -> anyhow::Result<()> {
-    serve_at_until(root, binding, noded_url, std::future::pending()).await
+    let options = broker_options(&noded_url)?;
+    serve_at_until(root, binding, noded_url, options, std::future::pending()).await
 }
 
 /// Embedded authority lifetime with the same draining shutdown as SIGTERM.
@@ -890,6 +891,7 @@ pub async fn serve_at_until(
     root: PathBuf,
     binding: Binding,
     noded_url: String,
+    options: UnixConnectOptions,
     shutdown: impl std::future::Future<Output = ()> + Send,
 ) -> anyhow::Result<()> {
     let opened = root.clone();
@@ -898,7 +900,7 @@ pub async fn serve_at_until(
         Authority::new(store, accepted)
     })
     .await??;
-    let client = connect_service(&noded_url).await?;
+    let client = connect_service(&noded_url, options).await?;
     run(authority, root, client, None, shutdown).await
 }
 
@@ -916,7 +918,7 @@ pub async fn serve_mirror_at(
         mirroring::valid_node(&node),
         "invalid authority node {node:?}"
     );
-    let client = connect_service(&noded_url).await?;
+    let client = connect_service(&noded_url, broker_options(&noded_url)?).await?;
     let (opened, mirror_client) = (root.clone(), client.clone());
     let runtime = tokio::runtime::Handle::current();
     let (authority, bootstrap) = tokio::task::spawn_blocking(move || {
@@ -983,11 +985,18 @@ async fn first_cache(
     Ok((own, answer))
 }
 
-async fn connect_service(noded_url: &str) -> anyhow::Result<Arc<SupervisedClient>> {
+fn broker_options(noded_url: &str) -> anyhow::Result<UnixConnectOptions> {
     let (mut options, _) = bus::client_helpers::BrokerEnvironment::capture().resolve()?;
     if let Some(endpoint) = noded_url.strip_prefix("unix://") {
         options.endpoint = Some(endpoint.into());
     }
+    Ok(options)
+}
+
+async fn connect_service(
+    noded_url: &str,
+    mut options: UnixConnectOptions,
+) -> anyhow::Result<Arc<SupervisedClient>> {
     options.require_native_session = true;
     let build = buildinfo::build_info!();
     let provenance = bus::RegisterProvenance::from_parts(
