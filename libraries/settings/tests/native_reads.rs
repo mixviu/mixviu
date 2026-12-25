@@ -30,10 +30,8 @@ fn binding() -> Binding {
 }
 
 fn snapshot(revision: u64, incarnation: &str, text_scale: f64) -> Snapshot {
-    let values = settings::registry::Values::from([(
-        "accessibility.text_scale".into(),
-        json!(text_scale),
-    )]);
+    let values =
+        settings::registry::Values::from([("accessibility.text_scale".into(), json!(text_scale))]);
     Snapshot {
         schema: settings::SCHEMA,
         interpretation_revision: design::INTERPRETATION_REVISION,
@@ -119,8 +117,7 @@ async fn broker(
             reply.body = "{}".into();
             if command == "settings.get" {
                 let current = authority.lock().unwrap().clone();
-                reply.body =
-                    json!({"status":"current", "snapshot": compact(&current)}).to_string();
+                reply.body = json!({"status":"current", "snapshot": compact(&current)}).to_string();
             }
             let wire = reply.to_wire();
             if command == "settings.get" {
@@ -175,7 +172,12 @@ async fn a_delivered_revision_is_applied_without_a_read() {
         let authority = Arc::new(Mutex::new(snapshot(1, "a", 1.0)));
         let counters = Arc::new(Counters::default());
         let (push, pushed) = mpsc::unbounded_channel();
-        let broker = tokio::spawn(broker(listener, authority.clone(), counters.clone(), pushed));
+        let broker = tokio::spawn(broker(
+            listener,
+            authority.clone(),
+            counters.clone(),
+            pushed,
+        ));
         let reads = || counters.reads.load(Ordering::SeqCst);
 
         let client = native::Client::connect("fixture", &url).await.unwrap();
@@ -199,7 +201,10 @@ async fn a_delivered_revision_is_applied_without_a_read() {
         let delivery_bytes = frame.len();
         push.send(Push::Frame(frame)).ok().unwrap();
         let command = next(&mut incoming).await;
-        assert!(consumer.native_delivery(&command).is_none(), "no read asked");
+        assert!(
+            consumer.native_delivery(&command).is_none(),
+            "no read asked"
+        );
         activate(&mut consumer);
         assert_eq!(consumer.applied().unwrap(), &second);
         assert_eq!(reads(), 1, "a delivered revision is not re-read");
