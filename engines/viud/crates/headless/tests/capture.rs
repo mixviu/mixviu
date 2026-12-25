@@ -5363,17 +5363,26 @@ fn super_window_actions_and_title_bar_bus_verb() {
     // The session lock redacts the person's choice to null (unknown) on both
     // row families, never a value; unlocked readers see it again.
     bus.call("comp.window.decorations", set(&resized, false, false));
-    let row = |family: &str| {
-        let path = format!("{family}.s{}", resized["id"]);
-        bus.call("comp.props.get", json!({ "path": path }))
+    let rows = || {
+        let id = &resized["id"];
+        let surfaces = bus.call("comp.props.get", json!({"path":"surfaces"}));
+        let surface = surfaces[format!("s{id}")].clone();
+        assert!(surface.is_object(), "no surfaces row s{id}");
+        let windows = bus.call("comp.windows.list", json!({}));
+        let window = windows["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == *id)
+            .cloned()
+            .expect("the locked window keeps its windows row");
+        [surface, window]
     };
     let settle = |expected: &Value| {
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
-            let seen = ["surfaces", "windows"].map(|family| {
-                let row = row(family);
-                (row["title_bar"].clone(), row["title_bar_reason"].clone())
-            });
+            let seen =
+                rows().map(|row| (row["title_bar"].clone(), row["title_bar_reason"].clone()));
             if seen
                 .iter()
                 .all(|(bar, reason)| bar == expected && reason.is_null())
