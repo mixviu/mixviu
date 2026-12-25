@@ -109,6 +109,7 @@ fn enter(lp: &mut Loop) {
     crate::window::draw::ghost::clear();
     lp.inner.comp.panels.focus_owed.clear();
     lp.inner.comp.panels.corner_focus.clear();
+    super::region::finish(lp, super::region::Outcome::Locked);
     if let Some(grab) = lp.inner.comp.interactive.take() {
         lp.inner.close_interactive_resize(grab);
     }

@@ -1959,11 +1959,14 @@ fn a_lock_given_up_before_any_pass_ends_the_region_selection() {
     use world::comp::region::Outcome;
     let mut d = desk();
     let mut locker = Peer::connect(&mut d);
+    let keyboard = seat(&d.h, PRIMARY).get_keyboard().unwrap();
+    assert_eq!(keyboard.current_focus(), Some(d.server_window.clone()));
     on_loop(&mut d, |lp| {
         policy_host::region::start(lp, None, Duration::from_secs(10), Instant::now(), false)
             .expect("a region selection can begin");
     });
     assert!(d.h.comp().region.suspended());
+    assert_eq!(keyboard.current_focus(), None, "the selection took focus");
     locker.lock(&mut d.h);
     give_up_before_entry(&mut d, &mut locker);
     pass(&mut d);
@@ -1971,7 +1974,6 @@ fn a_lock_given_up_before_any_pass_ends_the_region_selection() {
         d.h.comp().region.run.as_ref().unwrap().result,
         Some(Outcome::Locked)
     );
-    let keyboard = seat(&d.h, PRIMARY).get_keyboard().unwrap();
     assert_eq!(keyboard.current_focus(), Some(d.server_window.clone()));
 }
 
@@ -2057,8 +2059,8 @@ fn resizing_window(d: &mut Desk) -> smithay::desktop::Window {
 
 fn assert_resize_finished(d: &Desk) {
     let configures = &d.h.client.state.toplevel_configures;
-    let last = configures.last().expect("a closing configure");
-    assert!(!last.states.contains(&(State::Resizing as u32)));
+    assert_eq!(configures.len(), 1, "exactly one closing configure");
+    assert!(!configures[0].states.contains(&(State::Resizing as u32)));
     assert!(d.h.comp().interactive.is_none(), "no host grab");
 }
 
@@ -2069,6 +2071,7 @@ fn lock_entry_sends_the_client_a_closing_resize_configure() {
     resizing_window(&mut d);
     lock(&mut d, &mut locker, false);
     assert_resize_finished(&d);
+    assert!(!interactive_grab(&d), "no dispatcher grab");
 }
 
 #[test]

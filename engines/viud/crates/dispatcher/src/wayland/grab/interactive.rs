@@ -74,7 +74,9 @@ fn cancel_matching(
     true
 }
 
-/// Drop the interactive grab if it matches. Unsetting it reports End.
+/// Drop the interactive grab if it matches. Unsetting queues End. A caller
+/// can queue Abandon immediately after it, so the host drains both before
+/// applying the move and the zone never commits.
 fn revoke_matching(
     dispatch: &mut Dispatch,
     matches: impl FnOnce(&InteractiveGrab) -> bool,
