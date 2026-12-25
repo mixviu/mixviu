@@ -256,7 +256,11 @@ fn a_translucent_menu_highlight_is_measured_over_the_sidebar_and_menu_card() {
                 .map(|bg| contrast_of(p.menu_highlight_text, drawn(p.menu_highlight, bg)))
         };
         let [window, on_sidebar, on_card] = contrast(authored);
-        assert_ne!(window, on_sidebar.min(on_card), "the backdrop affects the floor");
+        assert_ne!(
+            window,
+            on_sidebar.min(on_card),
+            "the backdrop affects the floor"
+        );
         assert_eq!(row.ratio, window.min(on_sidebar).min(on_card), "{card:?}");
         for ratio in contrast(Chrome::for_theme(&theme).palette) {
             assert!(ratio >= row.floor, "{ratio} < {}", row.floor);

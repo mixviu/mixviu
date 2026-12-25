@@ -243,13 +243,22 @@ fn a_background_that_breaks_weak_text_gives_way_before_viable_ink() {
     let ink = StyleColour([239, 239, 239, 255]);
     let page = Page::new(&roles, &context);
     let text_only = tune(&[("text", ink)]);
-    assert!(measure(&roles, &context, &text_only, alphas, alphas)
-        .iter().all(|row| row.ratio >= row.floor));
+    assert!(
+        measure(&roles, &context, &text_only, alphas, alphas)
+            .iter()
+            .all(|row| row.ratio >= row.floor)
+    );
     let tunes = (47..90)
         .find_map(|byte| {
-            let tunes = tune(&[("text", ink), ("card", StyleColour([byte, byte, byte, 255]))]);
+            let tunes = tune(&[
+                ("text", ink),
+                ("card", StyleColour([byte, byte, byte, 255])),
+            ]);
             let live = active(&tunes);
-            (page.colour_rows(&live).iter().all(|row| row.ratio >= row.floor)
+            (page
+                .colour_rows(&live)
+                .iter()
+                .all(|row| row.ratio >= row.floor)
                 && page.alpha_rows(&live, alphas, alphas).iter().any(|row| {
                     row.foreground == WEAK && row.background == CARD && row.ratio < row.floor
                 }))
@@ -259,8 +268,11 @@ fn a_background_that_breaks_weak_text_gives_way_before_viable_ink() {
     let served = repair(&roles, &context, &tunes, alphas, alphas);
     assert_eq!(served.chrome["text"], ink);
     assert_eq!(served.chrome["card"], compiled(&roles, "card"));
-    assert!(measure(&roles, &context, &served.chrome, alphas, served.alphas)
-        .iter().all(|row| row.ratio >= row.floor));
+    assert!(
+        measure(&roles, &context, &served.chrome, alphas, served.alphas)
+            .iter()
+            .all(|row| row.ratio >= row.floor)
+    );
 }
 
 #[test]

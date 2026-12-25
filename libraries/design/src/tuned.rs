@@ -690,11 +690,13 @@ impl<'a> Page<'a> {
             .find(|&&(_, name, role)| {
                 let mut trial = served.clone();
                 trial.insert(name, from_bytes(self.compiled(role).to_srgba8()));
-                self.alpha_rows(&trial, design, design).into_iter().any(|check| {
-                    check.foreground == row.foreground
-                        && check.background == row.background
-                        && check.ratio >= check.floor
-                })
+                self.alpha_rows(&trial, design, design)
+                    .into_iter()
+                    .any(|check| {
+                        check.foreground == row.foreground
+                            && check.background == row.background
+                            && check.ratio >= check.floor
+                    })
             })
             .map(|(_, name, _)| *name);
         live.remove(cleared.unwrap_or(fallback));
