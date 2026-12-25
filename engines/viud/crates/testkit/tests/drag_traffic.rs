@@ -283,7 +283,11 @@ fn resize_motion_only_publishes_geometry_after_resizing_starts() {
 
     let mut h = Harness::new();
     let (surface, _, _) = h.mapped_toplevel(640, 480);
-    let id = h.comp().registry.id_for_handle(&h.handle_of(&surface)).unwrap();
+    let id = h
+        .comp()
+        .registry
+        .id_for_handle(&h.handle_of(&surface))
+        .unwrap();
     let (mut lp, _event_loop, window) = drag_loop(&mut h);
     let mut edges = Edges::new();
     edges.watch(&lp, identity(), true);

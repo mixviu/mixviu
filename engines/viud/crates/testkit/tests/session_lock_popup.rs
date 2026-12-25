@@ -2153,17 +2153,37 @@ fn a_title_bar_press_and_drag_reports_the_chrome_source() {
     let title_bar_y = -f64::from(extents.top) / 2.0;
     let hit = decor::window::hit(&window, (320.0, title_bar_y), window.geometry().size).unwrap();
     assert_eq!(hit.part, decor::ChromePart::TitlebarDrag);
-    let at = (720.0, 300.0 + title_bar_y);
-
     assert_window_operation(&mut d, Value::Null, false);
-    move_pointer(&mut d, None, at);
-    on_loop(&mut d, |lp| ::seat::inject::button(lp, BTN_LEFT, true, 0));
+    let mut at = (0.0, 0.0);
+    on_loop(&mut d, |lp| {
+        use dispatcher::wire::trait_::wire_trait::WireTrait;
+        use world::surface::interface::hit::{SurfaceHit, surface_under_filtered};
+
+        let space = &lp.inner.host_space_mut().state;
+        let origin = space.element_location(&window).unwrap();
+        at = (
+            f64::from(origin.x) + 320.0,
+            f64::from(origin.y) + title_bar_y,
+        );
+        let under = surface_under_filtered(lp, at.into(), &|_| true);
+        assert!(
+            matches!(
+                under,
+                Some(SurfaceHit::WindowChrome { chrome: Some(chrome), .. })
+                    if chrome.part == decor::ChromePart::TitlebarDrag
+            ),
+            "the policy hit test reaches the title bar at {at:?}"
+        );
+        ::seat::inject::pointer_to(lp, at.into(), 0);
+        ::seat::inject::button(lp, BTN_LEFT, true, 0);
+    });
+    assert!(interactive_grab(&d), "the native title-bar press starts a grab");
     let before = apply_interactive(&mut d, &window);
     let active = json!({"op":"move","edges":0,"seat":"human","source":"chrome"});
     assert_window_operation(&mut d, active.clone(), false);
     interactive_motion(&mut d, (at.0 + 60.0, at.1 + 20.0));
     let after = apply_interactive(&mut d, &window);
-    assert_ne!(after.1, before.1);
+    assert_ne!(after.1.unwrap(), before.1.unwrap());
     assert_window_operation(&mut d, active, false);
     on_loop(&mut d, |lp| ::seat::inject::button(lp, BTN_LEFT, false, 0));
     apply_interactive(&mut d, &window);
