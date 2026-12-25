@@ -228,7 +228,8 @@ async fn create_submission(
     let hash = record.blob_hash;
     let blob_hash = tokio::task::spawn_blocking(move || -> Result<_> {
         let bytes = ms.read_blob(hash)?;
-        let stripped = crate::sieve::delivery::strip_headers(&bytes, |n| {
+        let (clean, _) = crate::smtp::headers::strip_own_results(&bytes, ms.authserv_id());
+        let stripped = crate::sieve::delivery::strip_headers(&clean, |n| {
             n.eq_ignore_ascii_case("Bcc") || n.eq_ignore_ascii_case("Resent-Bcc")
         });
         if stripped == bytes {
