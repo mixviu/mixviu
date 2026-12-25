@@ -24,7 +24,9 @@ use std::os::fd::{AsFd, AsRawFd, FromRawFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
+use dispatcher::state::Dispatch as Engine;
 use dispatcher::wayland::sessionlock::Phase;
+use smithay::input::keyboard::KeyboardHandle;
 use smithay::input::pointer::{ButtonEvent, MotionEvent};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface as ServerSurface;
 use smithay::utils::{Point, SERIAL_COUNTER, Serial};
@@ -340,12 +342,21 @@ fn broken_rules(d: &mut Desk, locker: Option<&mut LockClient>, popup_dones: u64)
             keyboard.current_focus()
         ));
     }
-    for (name, seat) in [("primary", Some(&state.seat.seat)), ("agent", state.seat.agent.as_ref())] {
+    for (name, seat) in [
+        ("primary", Some(&state.seat.seat)),
+        ("agent", state.seat.agent.as_ref()),
+    ] {
         let seat = seat.expect("the seat exists");
-        if seat.get_keyboard().is_some_and(|keyboard| keyboard.is_grabbed()) {
+        if seat
+            .get_keyboard()
+            .is_some_and(|keyboard| keyboard.is_grabbed())
+        {
             broken.push(format!("a keyboard grab is in force on the {name} seat"));
         }
-        if seat.get_pointer().is_some_and(|pointer| pointer.is_grabbed()) {
+        if seat
+            .get_pointer()
+            .is_some_and(|pointer| pointer.is_grabbed())
+        {
             broken.push(format!("a pointer grab is in force on the {name} seat"));
         }
     }
@@ -387,6 +398,11 @@ fn broken_rules(d: &mut Desk, locker: Option<&mut LockClient>, popup_dones: u64)
         }
     }
     broken
+}
+
+fn agent_keyboard(d: &Desk) -> KeyboardHandle<Engine> {
+    let agent = d.h.wire.state.seat.agent.as_ref().expect("the agent seat");
+    agent.get_keyboard().expect("the agent keyboard")
 }
 
 fn assert_kept(phase: &str, broken: Vec<String>) {
@@ -437,7 +453,7 @@ fn a_popup_on_the_agent_seat_is_refused_while_the_session_is_locked() {
     let mut locker = LockClient::connect(&mut d.h);
     lock(&mut d, &mut locker, true);
     forget(&mut d);
-    let agent = d.h.wire.state.seat.agent.clone().unwrap().get_keyboard().unwrap();
+    let agent = agent_keyboard(&d);
     let before = agent.current_focus();
     let _popup = grabbing_popup(&mut d, AGENT);
     let mut broken = broken_rules(&mut d, Some(&mut locker), 1);
@@ -510,14 +526,8 @@ fn a_drag_cannot_start_from_the_lock_surface_press() {
     d.h.roundtrip();
     locker.settle(&mut d.h);
     let mut broken = Vec::new();
-    if d
-        .h
-        .wire
-        .state
-        .dnd
-        .for_seat(surfaces::SeatKind::Human)
-        .active
-    {
+    let dnd = &d.h.wire.state.dnd;
+    if dnd.for_seat(surfaces::SeatKind::Human).active {
         broken.push("a drag started".to_string());
     }
     button(&mut d, &lock_surface, false);
