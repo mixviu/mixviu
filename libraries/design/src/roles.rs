@@ -422,8 +422,14 @@ fn repair_lightness_at_alpha(
         }
     }
     best.map(|(_, colour)| colour).unwrap_or_else(|| {
-        let white = LinearRgba { alpha, ..LinearRgba::WHITE };
-        let black = LinearRgba { alpha, ..LinearRgba::BLACK };
+        let white = LinearRgba {
+            alpha,
+            ..LinearRgba::WHITE
+        };
+        let black = LinearRgba {
+            alpha,
+            ..LinearRgba::BLACK
+        };
         if score(white) >= score(black) {
             white
         } else {
@@ -498,7 +504,11 @@ impl Repair<'_> {
             let source = values[pair.foreground].colour;
             let score = |colour| {
                 let candidate = |name: &str| {
-                    if name == pair.foreground { colour } else { values[name].colour }
+                    if name == pair.foreground {
+                        colour
+                    } else {
+                        values[name].colour
+                    }
                 };
                 requirements
                     .iter()
@@ -516,8 +526,7 @@ impl Repair<'_> {
         for _ in 0..pairs.len() {
             let mut changed = false;
             for pair in pairs {
-                if measure(pair, &|name| values[name].colour) >= pair.floor_at(contrast)
-                {
+                if measure(pair, &|name| values[name].colour) >= pair.floor_at(contrast) {
                     continue;
                 }
                 for name in [pair.background, pair.foreground] {
@@ -527,11 +536,17 @@ impl Repair<'_> {
                     let source = values[name].colour;
                     let score = |colour| {
                         let candidate = |key: &str| {
-                            if key == name { colour } else { values[key].colour }
+                            if key == name {
+                                colour
+                            } else {
+                                values[key].colour
+                            }
                         };
                         pairs
                             .iter()
-                            .filter(|p| p.foreground == name || p.background == name || backdrop(p, name))
+                            .filter(|p| {
+                                p.foreground == name || p.background == name || backdrop(p, name)
+                            })
                             .map(|p| measure(p, &candidate) / p.floor_at(contrast))
                             .fold(f64::INFINITY, f64::min)
                     };
@@ -543,9 +558,10 @@ impl Repair<'_> {
                     }
                 }
             }
-            if pairs.iter().all(|p| {
-                measure(p, &|name| values[name].colour) >= p.floor_at(contrast)
-            }) {
+            if pairs
+                .iter()
+                .all(|p| measure(p, &|name| values[name].colour) >= p.floor_at(contrast))
+            {
                 return Ok(());
             }
             if !changed {

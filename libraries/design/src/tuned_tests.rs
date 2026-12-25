@@ -165,12 +165,20 @@ fn a_translucent_primary_fill_gives_way_when_no_hover_alpha_passes() {
     for row in page.colour_rows(&active(&tunes)) {
         assert!(row.ratio >= row.floor, "the resting fill passes: {row:?}");
     }
-    let authored = Alphas { primary_hover: 0.7, ..design };
+    let authored = Alphas {
+        primary_hover: 0.7,
+        ..design
+    };
     for step in 0..=100 {
-        let alphas = Alphas { primary_hover: f64::from(step) / 100.0, ..authored };
-        assert!(measure(&roles, &context, &tunes, design, alphas)
-            .iter()
-            .any(|row| row.foreground == PRIMARY_HOVER && row.ratio < row.floor));
+        let alphas = Alphas {
+            primary_hover: f64::from(step) / 100.0,
+            ..authored
+        };
+        assert!(
+            measure(&roles, &context, &tunes, design, alphas)
+                .iter()
+                .any(|row| row.foreground == PRIMARY_HOVER && row.ratio < row.floor)
+        );
     }
     let served = repair(&roles, &context, &tunes, design, authored);
     assert_eq!(served.chrome["primary_bg"], compiled(&roles, "primary_bg"));
@@ -203,16 +211,22 @@ fn a_colour_tune_gives_way_before_an_untuned_weak_alpha_moves() {
             let page = Page::new(&roles, &context);
             let live = active(&tunes);
             (page.colour_rows(&live).iter().all(|r| r.ratio >= r.floor)
-                && page.alpha_rows(&live, alphas, alphas).iter().any(|r| {
-                    r.foreground == WEAK && r.ratio < r.floor
-                }))
+                && page
+                    .alpha_rows(&live, alphas, alphas)
+                    .iter()
+                    .any(|r| r.foreground == WEAK && r.ratio < r.floor))
             .then_some((ink, tunes))
         })
         .expect("an ink that passes at full strength and fails faded");
     let served = repair(&roles, &context, &tunes, alphas, alphas);
     assert_eq!(served.alphas, alphas);
     assert_ne!(served.chrome["text"], ink);
-    assert!(served.held.iter().any(|row| row.foreground == WEAK && row.served >= row.floor));
+    assert!(
+        served
+            .held
+            .iter()
+            .any(|row| row.foreground == WEAK && row.served >= row.floor)
+    );
 }
 
 #[test]
@@ -227,8 +241,11 @@ fn a_moved_translucent_ink_keeps_its_alpha_when_lightness_can_fix_it() {
     let served = repair(&roles, &context, &tunes, alphas, alphas);
     assert_ne!(served.chrome["text_dim"], ink);
     assert_eq!(served.chrome["text_dim"].0[3], ink.0[3]);
-    assert!(measure(&roles, &context, &served.chrome, alphas, served.alphas)
-        .iter().all(|row| row.ratio >= row.floor));
+    assert!(
+        measure(&roles, &context, &served.chrome, alphas, served.alphas)
+            .iter()
+            .all(|row| row.ratio >= row.floor)
+    );
 }
 
 #[test]

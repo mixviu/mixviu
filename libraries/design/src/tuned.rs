@@ -279,7 +279,11 @@ impl<'a> Page<'a> {
 
     fn settings_surfaces(&self, window: LinearRgba) -> [LinearRgba; 3] {
         let page = over(self.containers[0].1, window);
-        [page, over(self.containers[1].1, page), over(self.containers[2].1, page)]
+        [
+            page,
+            over(self.containers[1].1, page),
+            over(self.containers[2].1, page),
+        ]
     }
 
     /// Chrome fills sit on the window. Popups and fields can also sit on
@@ -302,13 +306,15 @@ impl<'a> Page<'a> {
                     *slot = Some(over(fill, bg));
                 }
             }
-            fills[0] = Some(if let Some(i) = self.containers.iter().position(|(n, _)| *n == name) {
-                self.settings_surfaces(window)[i]
-            } else if name != WINDOW && name.starts_with("chrome.") {
-                over(fill, window)
-            } else {
-                over(fill, self.surface)
-            });
+            fills[0] = Some(
+                if let Some(i) = self.containers.iter().position(|(n, _)| *n == name) {
+                    self.settings_surfaces(window)[i]
+                } else if name != WINDOW && name.starts_with("chrome.") {
+                    over(fill, window)
+                } else {
+                    over(fill, self.surface)
+                },
+            );
         }
         fills.into_iter().flatten()
     }
@@ -363,7 +369,11 @@ impl<'a> Page<'a> {
                     }
                 }
                 if pair.background == "surface" && pair.kind == PairKind::Contrast {
-                    for ((name, fill), bg) in self.containers.into_iter().zip(self.settings_surfaces(self.surface)) {
+                    for ((name, fill), bg) in self
+                        .containers
+                        .into_iter()
+                        .zip(self.settings_surfaces(self.surface))
+                    {
                         if tuned || (active.contains_key(WINDOW) && fill.alpha < 1.0) {
                             let untuned = ratio(over(self.compiled(pair.foreground), bg), bg);
                             pairs.push(with(foreground, name, floor.min(untuned)));
@@ -405,7 +415,16 @@ impl<'a> Page<'a> {
         let values = loop {
             let initial = authored
                 .iter()
-                .map(|(&name, &colour)| (name, if live.contains(name) { colour } else { fallback(name) }))
+                .map(|(&name, &colour)| {
+                    (
+                        name,
+                        if live.contains(name) {
+                            colour
+                        } else {
+                            fallback(name)
+                        },
+                    )
+                })
                 .collect();
             let mut values = self.values(&initial);
             let repaired = Repair {
@@ -421,9 +440,7 @@ impl<'a> Page<'a> {
             }
             let failing: Vec<_> = pairs
                 .iter()
-                .filter(|p| {
-                    self.drawn(p, &|name| values[name].colour) < p.floor_at(self.contrast)
-                })
+                .filter(|p| self.drawn(p, &|name| values[name].colour) < p.floor_at(self.contrast))
                 .collect();
             let mut give_way: BTreeSet<_> = failing
                 .iter()
@@ -438,11 +455,9 @@ impl<'a> Page<'a> {
                     .collect();
             }
             if give_way.is_empty() {
-                give_way.extend(
-                    [CARD, WINDOW]
-                        .into_iter()
-                        .filter(|name| live.contains(name) && failing.iter().any(|p| self.backdrop(p, name))),
-                );
+                give_way.extend([CARD, WINDOW].into_iter().filter(|name| {
+                    live.contains(name) && failing.iter().any(|p| self.backdrop(p, name))
+                }));
             }
             assert!(!give_way.is_empty(), "compiled colours meet their floors");
             live.retain(|name| !give_way.contains(name));
@@ -475,23 +490,20 @@ impl<'a> Page<'a> {
         let primary_text = colour("chrome.primary_text", "on.accent");
         let ink = self.compiled("ink");
         let window = over(colour(WINDOW, "surface"), self.surface);
-        let surfaces =
-            std::iter::once(("surface", self.surface, self.surface))
-                .chain(
-                    active
-                        .iter()
-                        .filter(|(name, _)| {
-                            slot(name).is_some_and(|(_, _, role)| *role == "surface")
-                        })
-                        .map(|(name, fill)| (*name, *fill, self.surface)),
-                )
-                .chain(
-                    self.containers
-                        .into_iter()
-                        .zip(self.settings_surfaces(window))
-                        .zip(self.settings_surfaces(self.surface))
-                        .map(|(((name, _), drawn), compiled)| (name, drawn, compiled)),
-                );
+        let surfaces = std::iter::once(("surface", self.surface, self.surface))
+            .chain(
+                active
+                    .iter()
+                    .filter(|(name, _)| slot(name).is_some_and(|(_, _, role)| *role == "surface"))
+                    .map(|(name, fill)| (*name, *fill, self.surface)),
+            )
+            .chain(
+                self.containers
+                    .into_iter()
+                    .zip(self.settings_surfaces(window))
+                    .zip(self.settings_surfaces(self.surface))
+                    .map(|(((name, _), drawn), compiled)| (name, drawn, compiled)),
+            );
         let weak_floor = pair_floor("ink.faint", "surface", self.contrast);
         let primary_floor = pair_floor("on.accent", "accent", self.contrast);
         let icon_floor = pair_floor("icon", "surface", self.contrast);
@@ -518,7 +530,9 @@ impl<'a> Page<'a> {
                 WEAK,
                 weak_floor,
                 weak(ink, design.weak, compiled),
-                drawn().map(|bg| weak(text, alphas.weak, bg)).fold(f64::INFINITY, f64::min),
+                drawn()
+                    .map(|bg| weak(text, alphas.weak, bg))
+                    .fold(f64::INFINITY, f64::min),
             );
             for (name, was, now) in [
                 (PRIMARY_HOVER, design.primary_hover, alphas.primary_hover),
@@ -533,14 +547,18 @@ impl<'a> Page<'a> {
                         was,
                         compiled,
                     ),
-                    drawn().map(|bg| primary(primary_bg, primary_text, now, bg)).fold(f64::INFINITY, f64::min),
+                    drawn()
+                        .map(|bg| primary(primary_bg, primary_text, now, bg))
+                        .fold(f64::INFINITY, f64::min),
                 );
             }
             row(
                 ICON_MASK,
                 icon_floor,
                 icon(ink, design.icon_mask, compiled),
-                drawn().map(|bg| icon(text, alphas.icon_mask, bg)).fold(f64::INFINITY, f64::min),
+                drawn()
+                    .map(|bg| icon(text, alphas.icon_mask, bg))
+                    .fold(f64::INFINITY, f64::min),
             );
         }
         rows
@@ -548,7 +566,12 @@ impl<'a> Page<'a> {
 
     /// Raise a tuned fade until it passes. If no candidate passes, try the
     /// design token and return the failing row if even that cannot pass.
-    fn repair_alphas(&self, active: &Active, design: Alphas, authored: Alphas) -> Result<Alphas, Measured> {
+    fn repair_alphas(
+        &self,
+        active: &Active,
+        design: Alphas,
+        authored: Alphas,
+    ) -> Result<Alphas, Measured> {
         let failure = |alphas: Alphas, name: &str| {
             self.alpha_rows(active, design, alphas)
                 .into_iter()
@@ -565,19 +588,28 @@ impl<'a> Page<'a> {
             failure(with(original), name).map_or(Ok(original), Err)
         };
         let mut served = authored;
-        served.weak = raised(authored.weak, design.weak, WEAK, &|weak| Alphas { weak, ..served })?;
-        served.primary_hover = raised(authored.primary_hover, design.primary_hover, PRIMARY_HOVER, &|primary_hover| {
-            Alphas {
+        served.weak = raised(authored.weak, design.weak, WEAK, &|weak| Alphas {
+            weak,
+            ..served
+        })?;
+        served.primary_hover = raised(
+            authored.primary_hover,
+            design.primary_hover,
+            PRIMARY_HOVER,
+            &|primary_hover| Alphas {
                 primary_hover,
                 ..served
-            }
-        })?;
-        served.primary_press = raised(authored.primary_press, design.primary_press, PRIMARY_PRESS, &|primary_press| {
-            Alphas {
+            },
+        )?;
+        served.primary_press = raised(
+            authored.primary_press,
+            design.primary_press,
+            PRIMARY_PRESS,
+            &|primary_press| Alphas {
                 primary_press,
                 ..served
-            }
-        })?;
+            },
+        )?;
         if failure(served, ICON_MASK).is_some() {
             served.icon_mask = design.icon_mask;
             if let Some(row) = failure(served, ICON_MASK) {
@@ -594,14 +626,18 @@ impl<'a> Page<'a> {
             ["chrome.text", row.background]
         };
         let parent_card = (row.background == FIELD).then_some(CARD);
-        let parent_window = (row.background != "surface" && row.background != WINDOW).then_some(WINDOW);
+        let parent_window =
+            (row.background != "surface" && row.background != WINDOW).then_some(WINDOW);
         let removed = direct
             .into_iter()
             .chain([row.background])
             .chain(parent_card)
             .chain(parent_window)
             .any(|name| live.remove(name));
-        assert!(removed, "compiled alpha tokens meet their capped floors: {row:?}");
+        assert!(
+            removed,
+            "compiled alpha tokens meet their capped floors: {row:?}"
+        );
     }
 }
 

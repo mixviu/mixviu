@@ -194,10 +194,16 @@ fn a_translucent_card_is_measured_over_the_tuned_window() {
     let authored = Chrome::for_theme(&base)
         .palette
         .with_roles(&theme.overlay().chrome);
-    let row = design::tuned::measure(&roles, theme.context(), &theme.overlay().chrome, alphas, alphas)
-        .into_iter()
-        .find(|row| row.foreground == "ink" && row.background == "chrome.card")
-        .unwrap();
+    let row = design::tuned::measure(
+        &roles,
+        theme.context(),
+        &theme.overlay().chrome,
+        alphas,
+        alphas,
+    )
+    .into_iter()
+    .find(|row| row.foreground == "ink" && row.background == "chrome.card")
+    .unwrap();
     let contrasts = |text, card, window| {
         let on = |bg| contrast_of(text, drawn(card, bg));
         std::iter::once(window)
@@ -206,7 +212,10 @@ fn a_translucent_card_is_measured_over_the_tuned_window() {
             .fold(f64::INFINITY, f64::min)
     };
     let over_window = contrast_of(authored.text, drawn(authored.card, authored.chrome));
-    assert_eq!(contrasts(authored.text, authored.card, authored.chrome), over_window);
+    assert_eq!(
+        contrasts(authored.text, authored.card, authored.chrome),
+        over_window
+    );
     assert_eq!(row.ratio, over_window);
 
     let served = Chrome::for_theme(&theme).palette;
