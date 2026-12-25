@@ -31,6 +31,7 @@ end
 --   --pool-jobs N, --pool-test-threads N: override the core-derived pool budget.
 --   STAGE: fmt | env-registry | env | mix-services | mix-hygiene | clippy | viud | foreign | test | mix-lint | mix-lint-baseline | release-mix | all
 --   env-registry needs only the running Mix and git; --mix never bootstraps it.
+--   test-inputd-startup (in all and test): check v2 registration against the workspace noded.
 --   test-noded-root (in all): run the ignored second-UID noded process test as root.
 --     Measured cost: 0.2 minutes on cbc3. Review: 5 January 2027.
 --   test-headless-input (in all, test and delta): the ignored input tests of
@@ -64,7 +65,7 @@ end
 
 $o = getopt(args(), {engines: {arg: true}, base: {arg: true}, changed: {arg: true}, "no-capture": {}, resume: {arg: true}, manifest: {arg: true}, json: {}, mix: {arg: true}, dir: {arg: true}, "quarantine-dir": {arg: true}, "pool-jobs": {arg: true}, "pool-test-threads": {arg: true}})
 if len($o.errors) > 0 or len($o.rest) != 1 then
-  eprint("usage: mix tools/ci.mix fmt|env-registry|env|mix-services|mix-hygiene|clippy|viud|foreign|test|test-noded-root|test-headless-input|stage-smoke|mix-lint|mix-lint-baseline|release-mix|stage-install|scenes-smoke|delta|all [--mix PATH] [--changed FILE] [--no-capture] [--dir DIR] [--quarantine-dir DIR]")
+  eprint("usage: mix tools/ci.mix fmt|env-registry|env|mix-services|mix-hygiene|clippy|viud|foreign|test|test-inputd-startup|test-noded-root|test-headless-input|stage-smoke|mix-lint|mix-lint-baseline|release-mix|stage-install|scenes-smoke|delta|all [--mix PATH] [--changed FILE] [--no-capture] [--dir DIR] [--quarantine-dir DIR]")
   exit(64)
 end
 $stage = $o.rest[0]
@@ -177,6 +178,19 @@ fn require_noded_root()
   end
 end
 
+fn stage_test_inputd_startup()
+  $q = require("ci/quarantine.mix")
+  $name = "registers_principal_v2_and_preserves_local_unix_queries"
+  $argv = ["cargo", "test", "--locked", "--color", "never", "-p", "inputd", "--test", "startup", "--", "--ignored", "--exact", $name]
+  print(join($argv, " "))
+  $test_env = {MIX_TEST_NODED_EXE: recipe_path("target/debug/noded")}
+  $r = run_argv($argv, {env: $test_env, stderr: "stdout", timeout: 540})
+  if $q.classification($r) != "pass" then
+    raise("INPUTD_STARTUP_TEST", "expected one passing test from " .. $name .. ":\n" .. $r.stdout)
+  end
+  print($r.stdout)
+end
+
 fn stage_test_noded_root($mix)
   $started = monotonic()
   require_noded_root()
@@ -276,6 +290,9 @@ fn stage_test($mix)
   -- target/debug, and later stages must find the workspace build there.
   internal_step("test-headless-input", $test_env)
   run_step(concat(concat([$mix, "tools/ci/test_pool.mix"], $pool_options), ["--quarantine-out", path_join($records, "workspace.jsonl"), "--", "--locked", "--workspace", "--exclude", "mix"]), $test_env)
+  -- The workspace pool builds noded for its process tests. Use that exact
+  -- binary to check inputd registration on a private broker.
+  internal_step("test-inputd-startup")
   if $stage == "all" then
     internal_step("test-noded-root", $test_env)
   elif env("GITHUB_ACTIONS") == "true" then
@@ -1232,6 +1249,8 @@ elif $stage == "clippy" then
   stage_clippy()
 elif $stage == "test" then
   stage_test($mix)
+elif $stage == "test-inputd-startup" then
+  stage_test_inputd_startup()
 elif $stage == "test-noded-root" then
   stage_test_noded_root($mix)
 elif $stage == "test-headless-input" then
