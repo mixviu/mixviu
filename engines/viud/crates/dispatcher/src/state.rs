@@ -1980,15 +1980,22 @@ mod handler_impls {
         dispatch: &Dispatch,
         root: &WlSurface,
     ) -> Option<(Rectangle<i32, Logical>, Point<i32, Logical>)> {
-        if let Some(window) = dispatch.popup_windows.iter().find(|window| window.surface == *root) {
+        if let Some(window) = dispatch
+            .popup_windows
+            .iter()
+            .find(|window| window.surface == *root)
+        {
             return Some((window.area, window.origin));
         }
-        dispatch.outputs_snapshot.iter().find_map(|(output, geometry)| {
-            let map = layer_map_for_output(output);
-            let layer = map.layer_for_surface(root, WindowSurfaceType::TOPLEVEL)?;
-            let layer_geometry = map.layer_geometry(layer)?;
-            Some((*geometry, geometry.loc + layer_geometry.loc))
-        })
+        dispatch
+            .outputs_snapshot
+            .iter()
+            .find_map(|(output, geometry)| {
+                let map = layer_map_for_output(output);
+                let layer = map.layer_for_surface(root, WindowSurfaceType::TOPLEVEL)?;
+                let layer_geometry = map.layer_geometry(layer)?;
+                Some((*geometry, geometry.loc + layer_geometry.loc))
+            })
     }
 
     fn popup_target(
@@ -2007,9 +2014,7 @@ mod handler_impls {
         let target = find_popup_root_surface(&kind)
             .ok()
             .and_then(|root| popup_bounds(dispatch, &root))
-            .and_then(|(area, origin)| {
-                popup_target(area, origin, get_popup_toplevel_coords(&kind))
-            })
+            .and_then(|(area, origin)| popup_target(area, origin, get_popup_toplevel_coords(&kind)))
             .unwrap_or_else(|| {
                 Rectangle::new((-100_000, -100_000).into(), (200_000, 200_000).into())
             });
@@ -2068,11 +2073,21 @@ mod handler_impls {
             );
             let mut space = Space::<Window>::default();
             space.map_output(&output, (1600, 120));
+            // All nine stops (Mark, 2026-12-12). smithay's output_geometry
+            // rounds the logical size up (`to_i32_ceil`), so 1.75, 2.25 and
+            // 2.75 give 2195x1235, 1707x960 and 1397x786 on 3840x2160.
+            // This can extend up to 1.75 physical pixels past the mode
+            // (1397 × 2.75 = 3841.75). Rounding up avoids losing the last
+            // logical column or row at the edge (#430).
             for (scale, width, height) in [
                 (1.0, 3840, 2160),
+                (1.25, 3072, 1728),
                 (1.5, 2560, 1440),
+                (1.75, 2195, 1235),
                 (2.0, 1920, 1080),
+                (2.25, 1707, 960),
                 (2.5, 1536, 864),
+                (2.75, 1397, 786),
                 (3.0, 1280, 720),
             ] {
                 output.change_current_state(
@@ -2086,13 +2101,17 @@ mod handler_impls {
                 );
                 let area = space.output_geometry(&output).unwrap();
                 assert_eq!(area.size, (width, height).into(), "scale {scale}");
-                let target =
-                    popup_target(area, (1640, 180).into(), (10, 20).into()).unwrap();
+                let target = popup_target(area, (1640, 180).into(), (10, 20).into()).unwrap();
                 let last_pixel =
                     Rectangle::<i32, Logical>::new((width - 51, height - 81).into(), (1, 1).into());
-                assert_eq!(target.intersection(last_pixel), Some(last_pixel), "scale {scale}");
+                assert_eq!(
+                    target.intersection(last_pixel),
+                    Some(last_pixel),
+                    "scale {scale}"
+                );
                 assert_eq!(target.loc.x + target.size.w, width - 50, "scale {scale}");
                 assert_eq!(target.loc.y + target.size.h, height - 80, "scale {scale}");
+                assert!(!target.contains((width - 50, height - 80)), "scale {scale}");
             }
         }
     }

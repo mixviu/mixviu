@@ -71,7 +71,11 @@ impl WireTrait for Orchestrator {
     fn snapshot_popup_windows(&self, snapshot: &mut Vec<PopupWindowBounds>) {
         for world in self.worlds.iter() {
             if let Some(space) = world.storage().try_get(&crate::host::space::base::SPACE) {
-                crate::comp::geometry::snapshot_popup_windows(&self.comp, &space.inner.state, snapshot);
+                crate::comp::geometry::snapshot_popup_windows(
+                    &self.comp,
+                    &space.inner.state,
+                    snapshot,
+                );
             }
         }
     }
