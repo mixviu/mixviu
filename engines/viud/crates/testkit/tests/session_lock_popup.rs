@@ -539,7 +539,9 @@ fn click_in_place(d: &mut Desk, which: usize) {
 }
 
 fn agent_keyboard(d: &Desk) -> KeyboardHandle<Engine> {
-    seat(&d.h, AGENT).get_keyboard().expect("the agent keyboard")
+    seat(&d.h, AGENT)
+        .get_keyboard()
+        .expect("the agent keyboard")
 }
 
 /// A key edge on the agent seat's keyboard, forwarded to its focus.
@@ -929,11 +931,13 @@ fn a_lock_given_up_before_any_pass_gives_the_keyboard_back() {
     let mut d = desk();
     let mut locker = Peer::connect(&mut d);
     locker.lock(&mut d.h);
-    assert!(seat(&d.h, PRIMARY)
-        .get_keyboard()
-        .unwrap()
-        .current_focus()
-        .is_none());
+    assert!(
+        seat(&d.h, PRIMARY)
+            .get_keyboard()
+            .unwrap()
+            .current_focus()
+            .is_none()
+    );
     locker.unlock(&mut d.h);
     let primary = seat(&d.h, PRIMARY);
     assert_eq!(

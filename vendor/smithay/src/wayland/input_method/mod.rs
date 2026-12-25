@@ -261,8 +261,7 @@ mod suspension_guard {
         let destroyed = grab.find("fn destroyed").expect("destroyed");
         let body = &grab[destroyed..];
         assert!(
-            body.find("inner.grab.as_ref() != Some(object)").unwrap()
-                < body.find("unset_grab").unwrap(),
+            body.find("inner.grab.as_ref() != Some(object)").unwrap() < body.find("unset_grab").unwrap(),
             "only the recorded grab object may unset the keyboard grab"
         );
     }

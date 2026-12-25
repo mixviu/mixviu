@@ -251,7 +251,9 @@ impl Dispatch {
             }
             let serial = SERIAL_COUNTER.next_serial();
             if let Some(pointer) = seat.get_pointer() {
-                pointer.unset_grab(self, serial, time);
+                // Without the focus restore: an ended grab would otherwise
+                // hand the pointer back to the window it was over first.
+                pointer.unset_grab_without_focus_restore(self, serial, time);
                 let location = pointer.current_location();
                 pointer.motion(
                     self,
