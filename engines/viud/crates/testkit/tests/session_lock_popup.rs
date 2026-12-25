@@ -2141,6 +2141,9 @@ fn a_title_bar_press_and_drag_reports_the_chrome_source() {
     ));
     let space = &mut d.h.wire.inner.space.state;
     let window = space.elements().next().unwrap().clone();
+    // The test host maps the buffer without the production placement step that
+    // sets the content slot used by the native chrome hit test.
+    world::camera::transform::translate::slot::set_expected_size(&window, window.geometry().size);
     space.map_element(window.clone(), (400, 300), false);
     space.refresh();
     let toplevel = window.toplevel().unwrap();
@@ -2177,7 +2180,10 @@ fn a_title_bar_press_and_drag_reports_the_chrome_source() {
         ::seat::inject::pointer_to(lp, at.into(), 0);
         ::seat::inject::button(lp, BTN_LEFT, true, 0);
     });
-    assert!(interactive_grab(&d), "the native title-bar press starts a grab");
+    assert!(
+        interactive_grab(&d),
+        "the native title-bar press starts a grab"
+    );
     let before = apply_interactive(&mut d, &window);
     let active = json!({"op":"move","edges":0,"seat":"human","source":"chrome"});
     assert_window_operation(&mut d, active.clone(), false);
