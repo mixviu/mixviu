@@ -1,0 +1,223 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Fixture for ../../status-test.mix, which appends the shipped panel functions and
+-- calls fold_cases with them. A recorded compositor answers; no Bus and no
+-- desktop.
+-- lint: globals t
+$COMP = "comp"
+$NODED = "noded"
+$TRAY = "tray"
+$NOTIFY = "notify"
+$seen = {calls: [], scheduled: 0, resyncs: 0, during: nil, props: nil, tasks: [], between: nil}
+$seen.listed = [
+  {id: 1, generation: 1, band: "normal", title: "One", app_id: "one", focused: true, minimized: false, workspace: 1, x: 0, width: 640, height: 480},
+  {id: 2, generation: 1, band: "normal", title: "Two", app_id: "two", focused: false, minimized: false, workspace: 1, x: 0, width: 640, height: 480},
+  {id: 3, generation: 1, band: "overlay", title: "Bar", app_id: "bar", focused: false, minimized: false, workspace: 1, x: 0, width: 640, height: 48}
+]
+$spaces = {count: 2, current: 1, list: [{index: 1, windows: 2, name: "Home"}, {index: 2, windows: 0, name: nil}]}
+$state = {windows: [], ws_count: 1, ws_current: 1, ws_names: [], windows_dirty: true, windows_watch_dirty: true,
+  windows_retrying: false, windows_delay: 0.25, comp: $t.comp_state([], {}), comp_reads: 0, comp_log: [], comp_lost: 0, comp_seq: nil,
+  comp_run: 0, comp_at: 0, comp_confirming: false, comp_read_no: 0}
+
+fn answer($command)
+  $seen.calls = push($seen.calls, $command)
+  if $command == "comp.windows.list" then
+    -- What the compositor held when it answered; newer changes overtake it.
+    $reply = $seen.listed
+    if $seen.during != nil then $seen.during() end
+    return {ok: true, rc: 0, value: {windows: $reply}}
+  end
+  if $command == "comp.workspaces.list" and $seen.between != nil then
+    $reply = $spaces
+    $seen.between()
+    return {ok: true, rc: 0, value: $reply}
+  end
+  if $command == "comp.workspaces.list" then return {ok: true, rc: 0, value: $spaces} end
+  return {ok: true, rc: 0, value: {}}
+end
+$r = {call: fn($target, $command, $args) = answer($command), event_args: fn($event) = $event.args ?? {}}
+
+-- The shipped start_confirm calls this instead of the task service.
+fn asked($name, $body) $seen.tasks = push($seen.tasks, [$name, $body]) end
+fn schedule() $seen.scheduled = $seen.scheduled + 1 end
+fn resync() $seen.resyncs = $seen.resyncs + 1 end
+fn queue_registry() return nil end
+fn service_seen($name) return nil end
+fn fetch_tray() return nil end
+fn fetch_notes() return nil end
+
+fn check($ok, $what)
+  if not $ok then raise("PANEL_FOLD", $what .. ": " .. json_encode({calls: $seen.calls, scheduled: $seen.scheduled, state: $state})) end
+end
+fn changed($path, $new, $headers = {})
+  $seen.props({headers: merge({topic: "comp.props.changed"}, $headers), args: {path: $path, new: $new}})
+end
+fn titles() = map($state.windows, fn($w) = $w.title)
+fn quiet($what)
+  check(len($seen.calls) == 0 and not $state.windows_dirty, $what .. " asks the compositor nothing")
+end
+
+fn fold_cases($props, $fetch, $read, $confirm, $workspace)
+  $seen.props = $props
+  $seen.fetch = $fetch
+  check($fetch() and deep_eq($seen.calls, ["comp.props.watch", "comp.windows.list", "comp.workspaces.list"]), "a start lists once")
+  check(deep_eq(titles(), ["One", "Two"]) and $state.ws_count == 2 and $state.ws_names[0] == "Home", "a start shows the lists")
+  $seen.calls = []
+
+  changed("windows.s1.focused", false)
+  changed("windows.s2.focused", true)
+  changed("windows.s2.title", "Renamed")
+  check($seen.scheduled == 3 and deep_eq(titles(), ["One", "Renamed"]) and $state.windows[1].focused and not $state.windows[0].focused, "focus and title are applied")
+  quiet("a focus or title change")
+
+  $seen.scheduled = 0
+  changed("windows.s1.x", 40)
+  for $path in ["windows.s1.occluded", "surfaces.s1.x", "surfaces.s9", "stack", "focus.keyboard", "outputs.o_a.usable", "workspaces.o_a.current"]
+    changed($path, 1)
+  end
+  check($seen.scheduled == 0 and $state.comp.rows.s1.x == 40, "changes the panel does not show redraw nothing")
+  quiet("a move or a surface change")
+
+  changed("windows.s4", {id: 4, generation: 1, band: "normal", title: "Four", app_id: "four", focused: true, minimized: false, workspace: 2})
+  check(deep_eq(titles(), ["One", "Renamed", "Four"]), "an opened window appears")
+  changed("windows.s1", nil)
+  check(deep_eq(titles(), ["Renamed", "Four"]), "a closed window goes")
+  changed("windows.s3.band", "normal")
+  check(deep_eq(titles(), ["Renamed", "Bar", "Four"]), "a window that joins the normal band appears")
+  changed("windows.s2.title", nil)
+  check($state.windows[0].title == nil, "a title can go away")
+  changed("workspaces.current", 2)
+  changed("workspaces.count", 3)
+  changed("workspaces.list", [{index: 1, windows: 1, name: "Home"}, {index: 2, windows: 1, name: "Mail"}, {index: 3, windows: 0, name: nil}])
+  check($state.ws_current == 2 and $state.ws_count == 3 and $state.ws_names[1] == "Mail" and $state.ws_names[2] == nil, "workspaces are applied")
+  quiet("opening, closing or a workspace change")
+
+  -- The lists are older than two changes that overtake them.
+  $seen.during = fn() = overtake()
+  check($fetch() and deep_eq(titles(), ["One", "Newer"]), "a change that overtakes the lists is kept")
+  check($state.comp_reads == 0 and len($state.comp_log) == 0, "the log is dropped after the read")
+  -- Window 7 opens after the lists were made and its record is lost. The read
+  -- serves its caller, but the panel must know that it is not done.
+  $seen.scheduled = 0
+  $seen.during = fn() = lose()
+  check($fetch() and deep_eq(titles(), ["One", "Two"]), "a gap during a read does not fail the read")
+  check($state.windows_dirty and $seen.scheduled == 1, "a gap during a read asks for another")
+  $seen.during = nil
+  check($fetch() and deep_eq(titles(), ["One", "Two", "Seven"]) and not $state.windows_dirty, "the next read finds the lost window")
+  $seen.listed = slice($seen.listed, 0, 3)
+  $seen.during = fn() = raise("LOST", "connection closed")
+  try
+    $read()
+  catch $ignored
+  end
+  check($state.comp_reads == 0 and len($state.comp_log) == 0, "a failed read drops the log too")
+  $seen.during = nil
+
+  $fetch()
+  $seen.scheduled = 0
+  $gaps = $seen.resyncs
+  changed("windows.s77.title", "Unknown")
+  check($state.windows_dirty and $seen.scheduled == 1, "a change to a window the panel lacks lists again")
+  $fetch()
+  changed("windows.s1.title", "Late", {gap: "true"})
+  check($state.windows_dirty and $seen.resyncs == $gaps + 1, "a gap lists again")
+  $fetch()
+  $seen.scheduled = 0
+  changed("windows.s1.x", 42, {topic_seq: "7"})
+  check($state.windows_dirty and $seen.scheduled == 1, "the first number lists again: a drop before it would not show")
+  $fetch()
+  $seen.scheduled = 0
+  changed("windows.s1.x", 43, {topic_seq: "8"})
+  check(not $state.windows_dirty and $seen.scheduled == 0, "records in order list nothing")
+  changed("windows.s1.x", 44, {topic_seq: "10"})
+  check($state.windows_dirty and $seen.scheduled == 1, "a dropped record, seen only by its missing number, lists again")
+  $fetch()
+  changed("windows.s1.x", 45, {topic_seq: "1"})
+  check($state.windows_dirty, "a new broker lists again")
+  $fetch()
+  changed("windows.s1.x", 46, {topic_seq: "2"})
+  check(not $state.windows_dirty, "and then counts on")
+  -- A number is missing while the lists are on their way: the read serves its
+  -- caller, and the windows stay marked.
+  $seen.during = fn() = jump()
+  check($fetch() and $state.windows_dirty, "a missing number during a read asks for another")
+  $seen.during = nil
+  $fetch()
+
+  -- The last record of a dense run is dropped and nothing follows it.
+  $state.comp_run = 0
+  $state.comp_confirming = false
+  $seen.calls = []
+  $seen.tasks = []
+  for $n = 1 to 31
+    changed("windows.s1.x", $n, {topic_seq: to_string($state.comp_seq + 1)})
+  end
+  check(len($seen.tasks) == 0, "an ordinary run asks for no confirming read")
+  changed("windows.s1.x", 32, {topic_seq: to_string($state.comp_seq + 1)})
+  changed("windows.s1.x", 33, {topic_seq: to_string($state.comp_seq + 1)})
+  check(deep_eq($seen.tasks, [["windows.confirm", "{}"]]) and $state.comp_confirming, "a dense run asks for one confirming read")
+  quiet("a dense run in order")
+  $seen.listed = slice($seen.listed, 0, 1)
+  check(len($state.windows) == 2, "nothing shows that the last record was dropped")
+  $confirm({headers: {topic: "windows.confirm"}})
+  check(len($seen.calls) == 0 and $state.comp_confirming, "only the panel's own task runs the confirming read")
+  -- The last record came 0.8 seconds ago: the read waits for the rest.
+  $begin = monotonic()
+  $state.comp_at = $begin - 0.8
+  $confirm({headers: {}})
+  check(monotonic() - $begin >= 0.19, "the confirming read waits for a quiet second")
+  check(deep_eq($seen.calls, ["comp.windows.list", "comp.workspaces.list"]) and deep_eq(titles(), ["One"]), "the confirming read finds the closed window")
+  check(not $state.comp_confirming and $state.comp_run == 0, "the next dense run can ask again")
+
+  $seen.calls = []
+  $spaces.current = 2
+  $workspace({headers: {topic: "comp.workspace.changed"}, args: {}})
+  check(deep_eq($seen.calls, ["comp.workspaces.list"]) and $state.ws_current == 2, "a workspace change reads the workspaces only")
+  -- Lists that start and finish while the workspaces are read may be newer.
+  $spaces.current = 1
+  $seen.between = fn() = relist()
+  $workspace({headers: {topic: "comp.workspace.changed"}, args: {}})
+  $seen.between = nil
+  check($state.windows_dirty and $state.ws_current == 2, "a workspace reply does not replace lists that may be newer")
+  $fetch()
+  check($state.ws_current == 2 and not $state.windows_dirty, "and the next lists settle it")
+  $seen.between = fn() = raise("LOST", "connection closed")
+  $workspace({headers: {topic: "comp.workspace.changed"}, args: {}})
+  $seen.between = nil
+  check($state.windows_dirty, "a failed workspace read lists again")
+
+  -- A window closes before the lists are made; its record comes during them.
+  $seen.during = fn() = close_gone()
+  check($fetch() and deep_eq(titles(), ["One"]), "closing a window that the lists already lack does no harm")
+  $seen.during = nil
+  print("PASS panel applies compositor changes; only a start, a lost record, an unknown window or a dense run lists again")
+end
+
+fn relist()
+  $seen.between = nil
+  $spaces.current = 2
+  $seen.fetch()
+  return nil
+end
+
+fn close_gone()
+  changed("windows.s99", nil)
+  return nil
+end
+
+fn jump()
+  changed("windows.s1.x", 47, {topic_seq: to_string($state.comp_seq + 2)})
+  return nil
+end
+
+fn lose()
+  $seen.listed = push($seen.listed, {id: 7, generation: 1, band: "normal", title: "Seven", app_id: "seven", focused: false, minimized: false, workspace: 1})
+  changed("windows.s1.x", 41, {gap: "true"})
+  return nil
+end
+
+fn overtake()
+  changed("windows.s2.title", "Newer")
+  changed("windows.s5", {id: 5, generation: 1, band: "normal", title: "Brief", app_id: "five", focused: false, minimized: false, workspace: 1})
+  changed("windows.s5", nil)
+  return nil
+end
