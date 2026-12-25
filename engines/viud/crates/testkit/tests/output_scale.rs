@@ -2,7 +2,7 @@
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 use smithay::desktop::layer_map_for_output;
 use smithay::output::{Mode, Scale};
-use testkit::Harness;
+use testkit::{Harness, client::protocol_id};
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
 use world::comp::{corners::clamp_to_last_output_pixel, output_scale::OutputScales};
 
@@ -60,7 +60,7 @@ fn live_output_scale_keeps_panels_and_pointer_on_the_last_logical_pixel() {
         h.client.state.fractional_scales.clear();
         h.client.state.output_scales.clear();
         h.client.state.output_sizes.clear();
-        h.client.state.layer_configures.clear();
+        h.client.state.layer_sizes.clear();
         settings.requested.insert(connector.clone(), percent);
         assert_eq!(settings.apply(&output), Ok(true));
         h.roundtrip();
@@ -75,7 +75,22 @@ fn live_output_scale_keeps_panels_and_pointer_on_the_last_logical_pixel() {
             "integer scale at {percent}%"
         );
         assert_eq!(h.client.state.output_sizes, [(width, height)]);
-        assert!(!h.client.state.layer_configures.is_empty());
+        assert!(
+            h.client
+                .state
+                .layer_sizes
+                .contains(&(protocol_id(&panel), width as u32, 30))
+        );
+        assert!(h.client.state.layer_sizes.contains(&(
+            protocol_id(&edge),
+            30,
+            (height - 30) as u32
+        )));
+        // An ACK alone leaves the old buffer on screen. Draw the next buffer at
+        // the size viud configured before checking the painted geometry.
+        h.client.attach(&bottom, width, 30);
+        h.client.attach(&right, 30, height - 30);
+        h.roundtrip();
 
         let geometry = h.wire.inner.space.state.output_geometry(&output).unwrap();
         assert_eq!((geometry.size.w, geometry.size.h), (width, height));
