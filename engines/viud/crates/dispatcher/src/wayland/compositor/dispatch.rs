@@ -4,7 +4,7 @@ pub mod wire {
     pub use crate::wayland::compositor::place::WindowPlacedMarker;
     pub use crate::wayland::compositor::place::handle_commit;
     pub use crate::wayland::compositor::session::{
-        apply_commit, awaits_initial_configure, commit, compositor_state,
+        apply_commit, awaits_initial_configure, compositor_state,
     };
     pub use protocols::compositor::client::client_compositor_state;
 }
