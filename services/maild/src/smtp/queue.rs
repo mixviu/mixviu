@@ -666,9 +666,10 @@ mod cleanup_regressions {
         )
         .await?;
         db.migrate().await?;
-        let store = Arc::new(crate::mailstore::SqliteMailStore::new(Arc::new(
-            mds::SqliteCasMds::open(dir.path().join("mds"))?,
-        )));
+        let store = Arc::new(crate::mailstore::SqliteMailStore::new(
+            Arc::new(mds::SqliteCasMds::open(dir.path().join("mds"))?),
+            "mail.example.org",
+        ));
         for id in 1..=60 {
             let conn = db.conn.lock().unwrap();
             conn.execute("INSERT INTO smtp_queue_audit(id,queue_id,actor,action) VALUES(?1,?1,'test','cancel')",[id])?;
@@ -706,9 +707,10 @@ mod cleanup_regressions {
         )
         .await?;
         db.migrate().await?;
-        let store = Arc::new(crate::mailstore::SqliteMailStore::new(Arc::new(
-            mds::SqliteCasMds::open(dir.path().join("mds"))?,
-        )));
+        let store = Arc::new(crate::mailstore::SqliteMailStore::new(
+            Arc::new(mds::SqliteCasMds::open(dir.path().join("mds"))?),
+            "mail.example.org",
+        ));
         db.conn.lock().unwrap().execute_batch("INSERT INTO smtp_queue_audit(id,queue_id,actor,action) VALUES(1,999,'test','cancel'); INSERT INTO smtp_cancel_payload(audit_id,blob_hash) VALUES(1,'poison');")?;
         let hash = store.mds().put_blob(b"good cleanup")?;
         let id = enqueue(&db.conn, "", &["remote@example.net".into()], hash).await?;
@@ -961,9 +963,10 @@ mod round7_tests {
         )
         .await?;
         db.migrate().await?;
-        let store = Arc::new(crate::mailstore::SqliteMailStore::new(Arc::new(
-            mds::SqliteCasMds::open(tmp.path().join("mds"))?,
-        )));
+        let store = Arc::new(crate::mailstore::SqliteMailStore::new(
+            Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds"))?),
+            "mail.example.org",
+        ));
         let to = vec!["same@example.net".into()];
         let old = enqueue_submission(&db.conn, "", &to, BlobHash([1; 32]), Uuid::new_v4()).await?;
         recipient_result(&db.conn, old, &to[0], "delivered", "250 old").await?;
