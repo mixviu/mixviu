@@ -225,6 +225,44 @@ async fn tail_lone_cr_on_final_line_preserved() {
     assert_eq!(out, "a|b\rEND");
 }
 
+/// Lines that cross many 64 KiB blocks come back whole and in order.
+#[tokio::test]
+async fn tail_across_many_blocks_matches_read_lines() {
+    let body: String = (0..60_000).map(|i| format!("line {i} é\n")).collect();
+    let p = fixture("tail-many-blocks", body.as_bytes());
+    for n in [1, 5_000, 59_999, 60_000, 70_000] {
+        let out = run_ok(&format!(
+            r#"print(deep_eq(tail("{0}", {n}), take(read_lines("{0}"), -{n})))"#,
+            p.display()
+        ))
+        .await;
+        assert_eq!(out, "true", "n = {n}");
+    }
+    let _ = std::fs::remove_file(&p);
+}
+
+/// The cost grows with the lines returned, not with their square. head() on
+/// the same file is the yardstick, so a busy machine slows both alike.
+#[tokio::test]
+async fn tail_of_a_whole_large_file_costs_about_the_same_as_head() {
+    let body = "0123456789012345678901234567890\n".repeat(16 * 32 * 1024);
+    let p = fixture("tail-linear", body.as_bytes());
+    let out = run_ok(&format!(
+        r#"$n = 524288
+$t = monotonic()
+$h = length(head("{0}", $n))
+$head = monotonic() - $t
+$t = monotonic()
+$l = length(tail("{0}", $n))
+$tail = monotonic() - $t
+print(if $h != $n or $l != $n then "lines " .. $h .. " " .. $l elif $tail < 10 * $head then "ok" else "head " .. $head .. " s, tail " .. $tail .. " s" end)"#,
+        p.display()
+    ))
+    .await;
+    let _ = std::fs::remove_file(&p);
+    assert_eq!(out, "ok");
+}
+
 // ---------------------------------------------------------------------------
 // line_count — streaming rewrite parity
 // ---------------------------------------------------------------------------
