@@ -50,7 +50,9 @@ pub fn decode(path: &Path) -> Option<egui::ColorImage> {
     limits.max_image_height = Some(max);
     limits.max_alloc = Some(DECODE_MAX_ALLOC);
     reader.limits(limits);
-    let image = reader.decode().ok()?.to_rgba8();
+    let image = crate::raster_decode::guard_decode(|| reader.decode())
+        .ok()?
+        .to_rgba8();
     let size = [image.width() as usize, image.height() as usize];
     Some(egui::ColorImage::from_rgba_unmultiplied(
         size,
@@ -61,6 +63,23 @@ pub fn decode(path: &Path) -> Option<egui::ColorImage> {
 /// A finished decode: the caller's key, and the image, or `None` when the
 /// cache entry would not decode.
 pub type Decoded<K, T = Option<egui::ColorImage>> = (K, T);
+
+/// How a decoder reports a failure when its callback unwinds before replying.
+pub trait DecodeReply {
+    fn failed(message: String) -> Self;
+}
+
+impl<T> DecodeReply for Option<T> {
+    fn failed(_: String) -> Self {
+        None
+    }
+}
+
+impl<T> DecodeReply for Result<T, String> {
+    fn failed(message: String) -> Self {
+        Err(message)
+    }
+}
 
 /// One request: its identity (unique per decoder), the caller's key, the
 /// cache entry, and the context to repaint.
@@ -109,7 +128,7 @@ impl<K: Clone + PartialEq + Send + 'static> Decoder<K> {
     }
 }
 
-impl<K: Clone + PartialEq + Send + 'static, T: Send + 'static> Decoder<K, T> {
+impl<K: Clone + PartialEq + Send + 'static, T: DecodeReply + Send + 'static> Decoder<K, T> {
     pub fn with_decoder(name: &str, decode: fn(&Path) -> T) -> Self {
         let (tx, rx) = mpsc::channel();
         Self {
@@ -254,7 +273,7 @@ impl<K, T> Drop for Decoder<K, T> {
 
 /// The decoder thread: take the next request, decode it, reply, repaint;
 /// stop when the owner is gone.
-fn decode_requests<K, T>(
+fn decode_requests<K, T: DecodeReply>(
     shared: &Shared<K>,
     tx: &mpsc::Sender<(u64, Decoded<K, T>)>,
     decode: fn(&Path) -> T,
@@ -272,7 +291,8 @@ fn decode_requests<K, T>(
                 inbox = shared.ready.wait(inbox).unwrap_or_else(|e| e.into_inner());
             }
         };
-        let image = decode(&path);
+        let image = crate::raster_decode::guard_decode(|| Ok::<_, String>(decode(&path)))
+            .unwrap_or_else(T::failed);
         if tx.send((id, (key, image))).is_err() {
             return;
         }
@@ -358,6 +378,24 @@ mod tests {
             assert!(Instant::now() < deadline, "no answer");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn decoder_panic_answers_and_the_worker_continues() {
+        let ctx = egui::Context::default();
+        let mut decoder = Decoder::with_decoder("test-decoder", |path| {
+            assert_ne!(path, Path::new("bad"));
+            Some(42)
+        });
+        assert!(decoder.ask(&1, Path::new("bad"), &ctx));
+        assert!(decoder.ask(&2, Path::new("good"), &ctx));
+        let failed = wait(|| {
+            assert!(!decoder.thread.as_ref().unwrap().is_finished());
+            decoder.take(&1)
+        });
+        assert_eq!(failed, None);
+        assert_eq!(wait(|| decoder.take(&2)), Some(42));
+        assert!(!decoder.pending());
     }
 
     /// Replacing answers the latest request; one thread serves them all.

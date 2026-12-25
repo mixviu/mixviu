@@ -167,6 +167,7 @@ on fixture.stubborn
   reply(0, {child:$state.scenes.stubborn, boot:$state.upgrade_boot, armed:$state.upgrade_armed})
 end
 on fixture.boot
+  $boot_deadline = monotonic() + 2
   $state.upgrade_boot = true
   $state = schedule_upgrade($state)
   reply(0, {boot:$state.upgrade_boot, armed:$state.upgrade_armed})

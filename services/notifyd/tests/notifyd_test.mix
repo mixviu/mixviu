@@ -1,4 +1,5 @@
 $test_bins = require("../../../tests/lib/binaries.mix")
+$store = require("../scripts/lib/notify.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- notifyd_test: the notify.* commands over a real Bus. A private noded broker
@@ -7,13 +8,15 @@ $test_bins = require("../../../tests/lib/binaries.mix")
 -- action (first wins), dismiss, close, close_all, expiry, the published
 -- events, and a restart that keeps open records and re-arms their timeouts.
 -- Run from the checkout root: mix services/notifyd/tests/notifyd_test.mix [--noded PATH]
+-- Run just the cap-eviction case with --eviction.
 
 $pb = require("../../../tests/lib/private_bus.mix")
 $here = dirname(realpath($0))
 $citizen = realpath($here .. "/../scripts/notifyd.mix")
 $listener = realpath($here .. "/fixtures/listener.mix")
 $noded = $test_bins.binary("noded")
-$a = args()
+$eviction = contains(args(), "--eviction")
+$a = filter(args(), fn($arg) = $arg != "--eviction")
 if len($a) == 2 and $a[0] == "--noded" then $noded = $a[1] end
 $tmp = env("TMPDIR", "/tmp") .. "/notifyd-test." .. uuid()
 $results = []
@@ -71,16 +74,35 @@ fn saw($line)
   return false
 end
 
+fn history_at_cap($file)
+  $state = $store.new_state()
+  for $i = 1 to 200
+    $state = $store.add($state, {summary: "Cap fixture"}, $i, "now").state
+    -- The oldest record stays open. The next oldest should be evicted.
+    if $i > 1 then $state = $store.settle($state, $i, "closed", nil, "now").state end
+  end
+  mkdir(dirname($file), {parents: true})
+  write_file($file, json_encode($state))
+end
+
 $bus = nil
 mkdir($tmp, {parents: true})
 try
   $bus = $pb.start({dir: $tmp .. "/bus", name: "notifyd-test", noded: $noded})
   $env = merge($pb.client_env($bus), {HOME: $tmp .. "/home", MIX_NOTIFYD_STATE: $tmp .. "/state/state.json"})
+  if $eviction then history_at_cap($env.MIX_NOTIFYD_STATE) end
   push($pids, spawn([$test_bins.binary("mix"), "--serve", $listener, "--name", "listener"],
     {detach: true, env: merge($env, {NOTIFY_EVENTS: $tmp .. "/events"}), stdout: {file: $tmp .. "/listener.log"}, stderr: "stdout"}))
   push($pids, start_notifyd($env))
   send listener listener.ready timeout=2
   check("notifyd answers notify.list", wait_for("notify.list", {}))
+  if $eviction then
+    check("fixture starts at the cap", len(call("notify.list", {all: true}).v) == 200)
+    $p = call("notify.send", {summary: "Beyond the cap"})
+    check("send succeeds and preserves open history", $p.rc == 0 and $p.v.id == 201 and
+      call("notify.get", {id: 1}).v.status == "open" and call("notify.get", {id: 2}).rc == 14)
+    check("forgotten event names the cap eviction", saw("notification.forgotten [2]"))
+  else
   -- The listener subscribes during init; give the broker time to confirm.
   sleep(3)
 
@@ -170,6 +192,7 @@ try
   $ninth = call("notify.send", {summary: "Question", actions: [{id: "ok", label: "OK"}]})
   check("closing a question, the other way in the hint, makes room", $closed.rc == 0 and $ninth.rc == 0)
   check("explicit invalid urgency remains strict", call("notify.send", {summary: "Invalid urgency", urgency: "info", level: "warning"}).rc == 10)
+  end
 finally
   for each $p in $pids
     try

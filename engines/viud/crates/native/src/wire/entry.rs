@@ -61,6 +61,7 @@ pub fn wire(
             .kernel
             .get(&render_gles::format::registrar::FORMATS),
         session,
+        _loop.inner.output_scales.startup,
     );
     // The composite is GLES only. GLES consults no Vulkan device, so the `Render`
     // role has no renderable set to publish — SAY so rather than leaving it silent:
@@ -72,9 +73,16 @@ pub fn wire(
         output.change_current_state(
             Some(display.mode),
             Some(display.output.current_transform()),
-            Some(display.output.current_scale()),
+            None,
             Some((0, 0).into()),
         );
+        if display.output.name() != output.name() {
+            let connector = display.output.name();
+            output
+                .user_data()
+                .insert_if_missing(|| world::comp::output_scale::ScaleConnector(connector));
+        }
+        _loop.inner.output_scales.apply_or_report(&output);
         display.output = output;
     }
     let renderer = crate::assemble::renderer::assemble(
@@ -274,6 +282,7 @@ pub fn wire(
             mode: display.mode,
             output: display.output.clone(),
             drm_output: Some(renderer.drm_output),
+            submission: Default::default(),
             hdr_caps,
             hdr_active,
             hdr_pass: None,

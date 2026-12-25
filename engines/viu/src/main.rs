@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 fn main() -> eframe::Result {
+    let started = std::time::Instant::now();
     viu::register_build_snapshot();
     viu::furniture_palette::register(furniture::view::panel_palette_preview);
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -14,6 +15,6 @@ fn main() -> eframe::Result {
         }
         Ok(())
     } else {
-        viu::app_host::run(args)
+        viu::app_host::run_from(args, started)
     }
 }

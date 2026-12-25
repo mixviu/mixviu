@@ -156,6 +156,20 @@ pub fn declared() -> Vec<Transition> {
             remaps: vec![],
             retired: vec![],
         },
+        Transition {
+            from: 9,
+            defaults: ["window.snap.edge_px", "window.snap.window_px"]
+                .into_iter()
+                .map(|key| DefaultChange {
+                    key,
+                    old: Value::Null,
+                    new: 10.into(),
+                    policy: Policy::Adopt,
+                })
+                .collect(),
+            remaps: vec![],
+            retired: vec![],
+        },
     ]
 }
 /// Require every intervening version, exactly once and in order.

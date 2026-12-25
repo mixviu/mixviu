@@ -123,7 +123,12 @@ fn bring_up(
         .redraw
         .release(&world::state::output_key(&ctx.pipe().output));
     crate::render::execute::blank::retire(ctx.pipe_mut());
-    ctx.pipe_mut().drm_output = None;
+    ctx.pipe_mut().submission.cancel("output replaced");
+    let row = crate::wire::handover::pipe("OutputDrop", ctx.pipe());
+    let _ = crate::wire::handover::run(vec![row], || {
+        ctx.pipe_mut().drm_output = None;
+        Ok(())
+    });
     // Built against the `Output` this pipe will actually keep — `build` sizes the
     // primary plane from it to pass the atomic test.
     let output = match replace {
@@ -173,6 +178,7 @@ fn bring_up(
             new_mode,
             None,
             (position.x, position.y),
+            state.inner.output_scales.startup,
         );
         let global = output.create_global::<dispatcher::state::Dispatch>(&ctx.display_handle);
         ctx.pipe_mut().global = Some(global);
@@ -339,13 +345,16 @@ fn add_output(
     let x: i32 = ctx
         .outputs
         .iter()
-        .map(|p| {
-            let s = p.output.current_scale().fractional_scale();
-            (f64::from(p.mode.size.w) / if s > 0.0 { s } else { 1.0 }).round() as i32
-        })
+        .filter_map(|p| p.output.logical_size().map(|size| size.w))
         .sum();
     let mode = Mode::from(built.drm_mode);
-    kms::output::physical::apply_initial_state(&output, mode, None, (x, 0));
+    kms::output::physical::apply_initial_state(
+        &output,
+        mode,
+        None,
+        (x, 0),
+        state.inner.output_scales.startup,
+    );
     // Keep the GlobalId so the pipe's `wl_output` can be destroyed when this output is
     // pruned (disconnect/deactivate) — otherwise a stale global lingers and re-adding
     // the monitor advertises a duplicate.
@@ -371,6 +380,7 @@ fn add_output(
         mode,
         output,
         drm_output: Some(built.drm_output),
+        submission: Default::default(),
         hdr_caps: built.hdr,
         hdr_active,
         hdr_pass: None,
@@ -408,7 +418,12 @@ fn go_dark_primary(state: &mut Loop, ctx: &mut NativeRenderContext) {
         .state
         .redraw
         .release(&world::state::output_key(&ctx.pipe().output));
-    ctx.outputs[0].drm_output = None;
+    ctx.outputs[0].submission.cancel("output disabled");
+    let row = crate::wire::handover::pipe("OutputDrop", &ctx.outputs[0]);
+    let _ = crate::wire::handover::run(vec![row], || {
+        ctx.outputs[0].drm_output = None;
+        Ok(())
+    });
     // Its colour state goes with the scanout: no client may keep being offered
     // a departed display's HDR volume (the pass is rebuilt on bring-up).
     ctx.outputs[0].hdr_pass = None;
@@ -507,7 +522,7 @@ pub fn reconcile(state: &mut Loop, ctx_rc: &Ctx) -> Option<OutputChange> {
             // Destroy this output's `wl_output` global so re-adding the monitor doesn't
             // advertise a duplicate (the switch reused ONE Output; add_output makes a
             // fresh one each time, so its global must be torn down here).
-            if let Some(gid) = removed.global {
+            if let Some(gid) = removed.global.take() {
                 ctx.display_handle
                     .remove_global::<dispatcher::state::Dispatch>(gid);
             }
@@ -523,7 +538,13 @@ pub fn reconcile(state: &mut Loop, ctx_rc: &Ctx) -> Option<OutputChange> {
             graphics::bridge::publish::retire::retire_output(&world::state::output_key(
                 &removed.output,
             ));
-            // `removed.drm_output` drops here → frees its CRTC.
+            removed.submission.cancel("output removed");
+            let row = crate::wire::handover::pipe("OutputDrop", &removed);
+            let _ = crate::wire::handover::run(vec![row], || {
+                drop(removed.drm_output.take());
+                Ok(())
+            });
+            // `removed.drm_output` has freed its CRTC.
         } else {
             i += 1;
         }
@@ -557,7 +578,7 @@ pub fn reconcile(state: &mut Loop, ctx_rc: &Ctx) -> Option<OutputChange> {
                 let mut i = 1;
                 while i < ctx.outputs.len() {
                     if ctx.outputs[i].connector == th && ctx.outputs[i].drm_output.is_some() {
-                        let removed = ctx.outputs.remove(i);
+                        let mut removed = ctx.outputs.remove(i);
                         crate::render::execute::hdr::publish(&removed.output.name(), None);
                         state
                             .state
@@ -569,7 +590,7 @@ pub fn reconcile(state: &mut Loop, ctx_rc: &Ctx) -> Option<OutputChange> {
                         // Every world's Space, not just the hosted one
                         // (`unmap_output_everywhere`).
                         state.inner.unmap_output_everywhere(&removed.output);
-                        if let Some(gid) = removed.global {
+                        if let Some(gid) = removed.global.take() {
                             ctx.display_handle
                                 .remove_global::<dispatcher::state::Dispatch>(gid);
                         }
@@ -577,6 +598,12 @@ pub fn reconcile(state: &mut Loop, ctx_rc: &Ctx) -> Option<OutputChange> {
                             "reconcile: evicted secondary {:?} so the primary can take it over",
                             removed.connector
                         );
+                        removed.submission.cancel("output removed");
+                        let row = crate::wire::handover::pipe("OutputDrop", &removed);
+                        let _ = crate::wire::handover::run(vec![row], || {
+                            drop(removed.drm_output.take());
+                            Ok(())
+                        });
                     } else {
                         i += 1;
                     }

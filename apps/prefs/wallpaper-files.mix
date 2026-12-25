@@ -38,9 +38,17 @@ fn check_media($path)
   end
 end
 
+fn check_image($path)
+  check_media($path)
+  if $media.video($path) and $media.still($path)==nil then
+    $hint=$media.poster_hint($path)
+    raise("WALLPAPER_MEDIA",$hint.reason.." Try "..$hint.command,{hint:$hint})
+  end
+  if $media.video($path) then $media.check_video($path) end
+end
 fn check_setting($key,$value)
   if $value==nil then return end
-  if image_key($key) then check_media($value)
+  if image_key($key) then check_image($value)
   elif contains(["wallpaper.slideshow.images","wallpaper.custom_images"],$key) and type($value)=="list" then
     for $path in $value check_media($path) end
   end

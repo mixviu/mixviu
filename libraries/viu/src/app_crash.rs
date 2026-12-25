@@ -6,10 +6,54 @@ use std::{
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
-        Once,
+        Mutex, Once,
         atomic::{AtomicI64, Ordering},
     },
+    time::{Duration, Instant},
 };
+
+/// A panic that repeats, such as a handler that fails on every tick, is
+/// recorded once in this time. The clock is monotonic: setting the date
+/// neither repeats a record nor holds one back.
+const REPEAT: Duration = Duration::from_secs(60);
+/// Places remembered at once. Past this the oldest is forgotten, and recorded
+/// again if it comes back: better than losing a panic at a new place.
+const PLACES: usize = 32;
+
+/// Where a panic happened and how it got there. Kept to compare with the next
+/// one, never sent. The calls are part of it, so a caught panic does not hide
+/// one at the same line that came another way and ended the app. The thread is
+/// not: a job that starts a new one each time would never repeat, and a worker
+/// already differs from the main thread by its calls.
+#[derive(PartialEq)]
+struct Place {
+    at: Option<String>,
+    trace: String,
+}
+
+/// The places recorded lately, oldest first.
+#[derive(Default)]
+struct Recent(Vec<(Place, Instant)>);
+
+impl Recent {
+    /// True unless this panic was recorded within the last minute.
+    fn due(&self, place: &Place, now: Instant) -> bool {
+        !self
+            .0
+            .iter()
+            .any(|(p, at)| p == place && now.saturating_duration_since(*at) < REPEAT)
+    }
+    /// Counts from a record that is safely on disk. Until then every panic
+    /// there is due: threads that fail at once may each record it, but none is
+    /// lost to a save that fails or never finishes.
+    fn saved(&mut self, place: Place, now: Instant) {
+        self.0.retain(|(p, _)| *p != place);
+        if self.0.len() == PLACES {
+            self.0.remove(0);
+        }
+        self.0.push((place, now));
+    }
+}
 
 fn directory(app: &str) -> Option<PathBuf> {
     if app.is_empty()
@@ -72,21 +116,26 @@ fn next_sequence(now: i64) -> i64 {
 
 pub fn install(app: &str) {
     static INSTALL: Once = Once::new();
+    static RECENT: Mutex<Recent> = Mutex::new(Recent(Vec::new()));
     let dir = directory(app);
     let app = app.to_owned();
     INSTALL.call_once(move || {
         // Do not chain the default hook: it prints the unredacted panic payload.
-        std::panic::set_hook(Box::new(move |_| {
-            if let Some(dir) = &dir {
+        std::panic::set_hook(Box::new(move |info| {
+            let place = Place {
+                at: info.location().map(ToString::to_string),
+                trace: std::backtrace::Backtrace::force_capture().to_string(),
+            };
+            let recent = || RECENT.lock().unwrap_or_else(|e| e.into_inner());
+            if !recent().due(&place, Instant::now()) {
+                return;
+            }
+            let saved = dir.as_ref().is_some_and(|dir| {
                 let hostname = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
-                let _ = save(
-                    dir,
-                    &record(
-                        &app,
-                        &hostname,
-                        std::backtrace::Backtrace::force_capture().to_string(),
-                    ),
-                );
+                save(dir, &record(&app, &hostname, place.trace.clone())).is_ok()
+            });
+            if saved {
+                recent().saved(place, Instant::now());
             }
             let _ = writeln!(
                 std::io::stderr().lock(),
@@ -313,12 +362,62 @@ mod tests {
     }
 
     #[test]
+    fn a_repeating_panic_is_due_once_a_minute() {
+        let place = |line: u32| Place {
+            at: Some(format!("handler.rs:{line}:1")),
+            trace: "called from a timer".into(),
+        };
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut recent = Recent::default();
+        // Due until a record is saved, however often it is asked.
+        assert!(recent.due(&place(1), start));
+        assert!(recent.due(&place(1), start));
+        recent.saved(place(1), start);
+        assert!(!recent.due(&place(1), start));
+        assert!(!recent.due(&place(1), at(59)));
+        // Another place has its own minute.
+        assert!(recent.due(&place(2), at(1)));
+        // So has the same line reached by other calls.
+        let other = Place {
+            trace: "called from a button".into(),
+            ..place(1)
+        };
+        assert!(recent.due(&other, at(1)));
+        recent.saved(place(2), at(1));
+        assert!(!recent.due(&place(1), at(59)));
+        // The next minute counts from the new record.
+        assert!(recent.due(&place(1), at(60)));
+        recent.saved(place(1), at(61));
+        assert!(!recent.due(&place(1), at(120)));
+        assert!(recent.due(&place(1), at(121)));
+        for line in 10..110 {
+            recent.saved(place(line), at(121));
+        }
+        assert_eq!(recent.0.len(), PLACES);
+        assert!(!recent.due(&place(109), at(122)));
+        assert!(recent.due(&place(10), at(122)));
+    }
+
+    #[test]
     fn installed_hook_redacts_panics_even_without_a_valid_app_id() {
         const APP: &str = "VIU_CRASH_HOOK_TEST_APP";
         const PAYLOAD: &str = "private panic payload marker";
         if let Ok(app) = std::env::var(APP) {
             install(&app);
-            assert!(std::panic::catch_unwind(|| panic!("{PAYLOAD}")).is_err());
+            #[inline(never)]
+            fn fail() {
+                panic!("{PAYLOAD}")
+            }
+            // The same failure three times leaves one record. Another call to
+            // the function that fails leaves its own.
+            let again = || {
+                fail();
+            };
+            for _ in 0..3 {
+                assert!(std::panic::catch_unwind(again).is_err());
+            }
+            assert!(std::panic::catch_unwind(fail).is_err());
             return;
         }
         for app in ["example", "../invalid"] {
@@ -340,7 +439,7 @@ mod tests {
             let crashes = dir.path().join("apps/example/crashes");
             if app == "example" {
                 let pending = pending_in(app, &crashes);
-                assert_eq!(pending.len(), 1);
+                assert_eq!(pending.len(), 2);
                 let value: Value =
                     serde_json::from_slice(&std::fs::read(&pending[0].0).unwrap()).unwrap();
                 assert_eq!(value["message"], "<redacted>");

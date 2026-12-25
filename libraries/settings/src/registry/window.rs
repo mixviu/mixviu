@@ -42,6 +42,26 @@ pub(super) const KEYS: &[K] = &[
         &[Layout],
     )
     .tier("main"),
+    k(
+        "window.snap.edge_px",
+        Int {
+            min: 0,
+            max: 64,
+            step: 1,
+        },
+        D::Int(10),
+        &[Input],
+    ),
+    k(
+        "window.snap.window_px",
+        Int {
+            min: 0,
+            max: 64,
+            step: 1,
+        },
+        D::Int(10),
+        &[Input],
+    ),
     k("window.controls.minimize", Bool, D::Bool(true), CHROME),
     k("window.controls.maximize", Bool, D::Bool(true), CHROME),
     k("window.clip_floating", Bool, D::Bool(true), &[Paint]),

@@ -37,7 +37,7 @@ pub(super) fn inferred(
 }
 
 fn apply(program: &mut impl LayerProgram, ctx: &egui::Context, event: Event) {
-    let Event::Visibility { visible, .. } = event;
+    let Event::Visibility { visible } = event;
     program.visibility(ctx, visible != 0);
 }
 

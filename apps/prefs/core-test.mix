@@ -141,6 +141,26 @@ $unloaded.values["appearance.mode"]="dark"
 if $c.framed($unloaded).theme_values["appearance.mode"]!="dark" then raise("MODE","Use the snapshot before describe loads") end
 print("prefs appearance: mode selection and palette inputs share every model update")
 
+-- The host installs a changed look only when the refresh key changes.
+$plain=$s
+$plain.look.current=nil
+$before=$c.framed($plain).theme_refresh_key
+for $input in [["tune.chrome.text","#808080"],["tune.style.row_height",30],
+               ["appearance.roundness","square"],["appearance.ink_tint",0.5],["appearance.border_tint",0.5],
+               ["appearance.icon_stroke",2],["appearance.accent","#ff0000"],["appearance.font_weight",500],
+               ["window.menu_style","bar"],["menu.narrow_form","sheet"],["accessibility.text_scale",1.5],
+               ["state.appearance.daylight",true],["apps.prefs.scheme","ocean"]]
+  $changed=$plain
+  $changed.values[$input[0]]=$input[1]
+  $after=$c.framed($changed)
+  if not deep_eq($after.theme_values[$input[0]],$input[1]) then raise("LOOK",$input[0].." must reach the installed values") end
+  if deep_eq($before,$after.theme_refresh_key) then raise("LOOK",$input[0].." must install the new look") end
+end
+$other=$plain
+$other.values["wallpaper.fit"]="fit"
+if not deep_eq($before,$c.framed($other).theme_refresh_key) then raise("LOOK","A wallpaper change must not reinstall the look") end
+print("prefs appearance: every look setting renews the installed look")
+
 $wall_files=require("wallpaper-files.mix")
 $wall_gallery=require("gallery.mix")
 $wall_media=require("../../share/scenes/lib/wallpaper-media.mix")
@@ -162,6 +182,10 @@ try
   mkdir(path_join($bundle,"mixart"),{parents:true})
   $welcome=path_join($bundle,"mixart/welcome-ailien.avif")
   write_file($welcome,"welcome")
+  if $wall_media.welcome($bundle)!=$welcome then raise("DEFAULT","Still fallback missing") end
+  $welcome=path_join($bundle,"mixart/welcome-ailien.webm")
+  $fixture=read_file_bytes(path_join(dirname(script_path()),"../../libraries/media/webm/tests/fixtures/rav1e.webm"))
+  write_file($welcome,$fixture)
   $first=path_join($wall_tmp,"A.jpg")
   mkdir(path_join($wall_tmp,"other"))
   $clash=path_join($wall_tmp,"other/A.jpg")
@@ -218,6 +242,21 @@ try
   $view=$wall_gallery.view($wall_state)
   if $view.groups[0].label!="MixViu" or $view.groups[1].label!="Yours" or $view.default!=$welcome then raise("GALLERY","Expected bundled and personal groups and welcome default") end
   $webm=path_join($personal,"clip.webm")
+  $rejected=false
+  try $wall_gallery.action($wall_state,"pick_image",$webm)
+  catch $message $rejected=contains($message,"clip.avif") end
+  if not $rejected then raise("POSTER","Picker must explain how to create a missing poster") end
+  if $wall_gallery.action($wall_state,"pick_image",$welcome).changes["wallpaper.image"]!=$welcome then raise("POSTER","Picker must select the film with its bundled poster") end
+  $wrong=path_join($wall_tmp,"wrong.WEBM")
+  write_file(path_join($wall_tmp,"wrong.png"),"poster")
+  $vp9=buffer($fixture)
+  $offset=bytes_find($fixture,"V_AV1")
+  for $i,$byte in [86,80,57] buffer_set($vp9,$offset+2+$i,$byte) end
+  write_file($wrong,$vp9)
+  $rejected=false
+  try $wall_gallery.action($wall_state,"pick_image",$wrong)
+  catch $message $rejected=contains($message,"V_AV1") and contains($message,"V_VP9") and contains($message,"ffmpeg") end
+  if not $rejected then raise("VIDEO","Reject VP9 before committing a wallpaper change") end
   $plan=$wall_gallery.action($wall_state,"slide",{path:$webm,checked:true})
   if not deep_eq($plan.changes["wallpaper.slideshow.images"],[$webm]) or not $wall_media.supported($webm) then raise("SLIDES","Expected a selectable WebM") end
   $wall_state.nav.page="wallpaper"
