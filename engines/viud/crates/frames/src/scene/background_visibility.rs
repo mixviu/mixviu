@@ -202,8 +202,15 @@ fn background_area(
         ExclusiveZone::Neutral => layer_map_for_output(output)
             .non_exclusive_zone()
             .to_physical_precise_round(scale),
-        _ => Rectangle::<i32, _>::from_size(bounds.size.to_f64().to_logical(scale).to_i32_round())
-            .to_physical_precise_round(scale),
+        ExclusiveZone::DontCare => Rectangle::from_size(
+            bounds
+                .size
+                .to_f64()
+                .to_logical(scale)
+                .to_i32_round::<i32>(),
+        )
+        .to_physical_precise_round(scale),
+        ExclusiveZone::Exclusive(_) => bounds,
     }
     .intersection(bounds)?;
     let root = root.geometry(scale).intersection(bounds)?;
