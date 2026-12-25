@@ -280,10 +280,13 @@ impl Roster {
     /// peer's own word.
     pub fn host(&self, node: &str) -> Result<std::net::IpAddr, String> {
         if let Some(reason) = &self.unsigned {
-            return Err(format!("{reason}; no lane host for {node}"));
+            return Err(format!("{reason}; no lane host for {}", printable(node)));
         }
         self.hosts.get(node).copied().ok_or_else(|| {
-            format!("{node} is not an active member with a mesh_addr in the signed inventory")
+            format!(
+                "{} is not an active member with a mesh_addr in the signed inventory",
+                printable(node)
+            )
         })
     }
 }
@@ -324,6 +327,8 @@ pub(crate) fn lane_url_from(
     to: &str,
     reply: &Value,
 ) -> Result<String, ResolveError> {
+    // The address names a peer-supplied node or instance: quote it safely.
+    let to = printable(to);
     let claimed = [
         reply
             .get("host")
@@ -830,8 +835,11 @@ impl Fetcher {
         let outcome = self.submit_inner(hash, target.as_ref(), &owner);
         debug!(
             blob = reference::blob_id(&hash),
-            origin = target.as_ref().map(|t| t.node.as_str()),
-            instance = target.as_ref().and_then(|t| t.instance.as_deref()),
+            origin = ?target.as_ref().map(|t| printable(&t.node)),
+            instance = ?target
+                .as_ref()
+                .and_then(|t| t.instance.as_deref())
+                .map(printable),
             owner = owner,
             outcome = ?outcome,
             "blob.fetch submitted"
@@ -1148,6 +1156,8 @@ impl Inner {
         hash: &BlobHash,
     ) -> Result<String, ResolveError> {
         let to = resolver_to(node, instance);
+        // Logged below; the node and instance may come from the caller.
+        let shown = printable(&to);
         let result = async {
             let host = roster
                 .as_ref()
@@ -1164,13 +1174,13 @@ impl Inner {
         .await;
         match &result {
             Ok(url) => {
-                debug!(to = %to, command_name = RESOLVER_LANE_COMMAND, rc = 0, url = %url, "lane resolved")
+                debug!(to = %shown, command_name = RESOLVER_LANE_COMMAND, rc = 0, url = %url, "lane resolved")
             }
             Err(ResolveError::HostMismatch(message)) => {
-                warn!(to = %to, command_name = RESOLVER_LANE_COMMAND, message = %message, "lane_host_mismatch; no connection opened")
+                warn!(to = %shown, command_name = RESOLVER_LANE_COMMAND, message = %message, "lane_host_mismatch; no connection opened")
             }
             Err(ResolveError::Unreachable(message)) => {
-                debug!(to = %to, command_name = RESOLVER_LANE_COMMAND, rc = 10, message = %message, "lane resolution failed")
+                debug!(to = %shown, command_name = RESOLVER_LANE_COMMAND, rc = 10, message = %message, "lane resolution failed")
             }
         }
         result
@@ -1195,6 +1205,9 @@ impl Inner {
                     // A lane serves the bytes itself. Following a redirect
                     // would connect to a host the inventory never named.
                     .redirect(reqwest::redirect::Policy::none())
+                    // Nor a proxy from HTTP_PROXY and the like: the GET
+                    // goes to the inventory host and nowhere else.
+                    .no_proxy()
                     .build()
                     .expect("build the fetch HTTP client")
             })
@@ -2107,6 +2120,9 @@ mod tests {
         assert!(message.len() < 300, "{message}");
         assert_eq!(printable("a\nb"), "a\\nb");
         assert_eq!(printable(&"x".repeat(200)).len(), 128 + 3);
+        // A multi-byte character across byte 128 is dropped whole.
+        let across = format!("{}é{}", "x".repeat(127), "y".repeat(10));
+        assert_eq!(printable(&across), format!("{}...", "x".repeat(127)));
 
         // The port only, or a host that agrees with the inventory.
         for reply in [
@@ -2202,6 +2218,76 @@ mod tests {
         if let Some(named) = named {
             assert!(named.accept().is_err(), "connected to the named host");
         }
+    }
+
+    /// Set only in the child process [`the_fetch_ignores_proxy_variables`]
+    /// starts: proxy variables are process-wide, so they are set there,
+    /// never in this test process.
+    const PROXY_CHILD: &str = "BLOBD_TEST_PROXY_CHILD";
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn proxy_child_fetch_ignores_the_proxy() {
+        if std::env::var_os(PROXY_CHILD).is_none() {
+            return;
+        }
+        let (dir_a, store_a, addr_a, lane_a) = counted_lane(options_for("A")).await;
+        let src = dir_a.path().join("held");
+        std::fs::write(&src, pseudo_random(4096, 0x9A0C)).unwrap();
+        let held = store_a.put(&src, &PutOptions::new("filesd")).unwrap();
+        let id = reference::blob_id(&held.reference.hash);
+        let (_dir_b, store_b) = bare_store("B");
+        let resolver = MapResolver::default().map("A", format!("http://{addr_a}"));
+        let (citizen, _fetcher, sink) =
+            fetch_setup(Arc::clone(&store_b), None, resolver, ListPeers::default()).await;
+        let (rc, body, _) = citizen.dispatch(&command(
+            "blob.fetch",
+            "maild",
+            json!({"blob": id, "from": "A"}),
+        ));
+        assert_eq!(rc, 0, "{body}");
+        let event = sink
+            .wait(
+                TOPIC_FETCHED,
+                |v| v["blob"] == id.as_str(),
+                Duration::from_secs(10),
+            )
+            .await
+            .expect("blob.fetched");
+        assert_eq!(event["outcome"], "ok", "{event}");
+        assert_eq!(lane_a.gets(), 1);
+    }
+
+    #[test]
+    fn the_fetch_ignores_proxy_variables() {
+        // A proxy that only counts: a fetch that honoured HTTP_PROXY would
+        // send its GET here, a host the inventory never named.
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        proxy.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", proxy.local_addr().unwrap());
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "fetch::tests::proxy_child_fetch_ignores_the_proxy",
+                "--nocapture",
+                "--test-threads",
+                "1",
+            ])
+            .env(PROXY_CHILD, "1")
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy");
+        for name in ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
+            child.env(name, &url);
+        }
+        let out = child.output().unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "{text}");
+        assert!(text.contains("1 passed"), "{text}");
+        assert!(proxy.accept().is_err(), "the fetch connected to the proxy");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
