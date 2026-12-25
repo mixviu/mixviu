@@ -13798,7 +13798,10 @@ fn builtin_tail(args: Vec<Value>) -> MixResult<Option<Value>> {
         return Ok(Some(Value::list(Vec::new())));
     }
     const CHUNK: u64 = 64 * 1024;
-    let mut suffix: Vec<u8> = Vec::new();
+    // Newest block first. Joining them once, after the loop, keeps the cost
+    // linear in the bytes read.
+    let mut blocks: Vec<Vec<u8>> = Vec::new();
+    let mut newlines = 0usize;
     let mut pos = len;
     loop {
         let read_size = CHUNK.min(pos);
@@ -13806,14 +13809,17 @@ fn builtin_tail(args: Vec<Value>) -> MixResult<Option<Value>> {
         file.seek(SeekFrom::Start(pos)).map_err(err)?;
         let mut block = vec![0u8; read_size as usize];
         file.read_exact(&mut block).map_err(err)?;
-        block.extend_from_slice(&suffix);
-        suffix = block;
+        newlines += block.iter().filter(|&&b| b == b'\n').count();
+        blocks.push(block);
         // N+1 newlines guarantee at least N complete lines after the
         // first one, whatever the trailing-newline situation at EOF.
-        if pos == 0 || suffix.iter().filter(|&&b| b == b'\n').count() > n {
+        if pos == 0 || newlines > n {
             break;
         }
     }
+    blocks.reverse();
+    let mut suffix = blocks.concat();
+    drop(blocks);
     if pos > 0 {
         // Reading stopped mid-line: drop the partial first line (also
         // removes any torn multi-byte character at the block boundary).
