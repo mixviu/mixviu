@@ -17,7 +17,8 @@
 //!   until viud has a latch to report.
 //! - `props.changed`: while `comp.props.watch` holds a baseline, the leaves that
 //!   changed between it and a fresh projection (comp-model `diff`), one
-//!   record per leaf, cause [`CAUSE`].
+//!   record per leaf, cause [`CAUSE`]. While a window is dragged or resized by
+//!   hand its geometry is held to a few records a second ([`crate::moves`]).
 //! - `output.changed`: an output's geometry or usable area moved,
 //!   looked at every pass (outputs change without registry traffic).
 //! - `workspace.changed`: the workspace count, a current workspace or a
@@ -31,7 +32,7 @@
 //! increasing across topics.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use comp_model::diff::collect_snapshot_diff;
 use comp_model::observation::{ObservationRecord, PendingPropChanges, SurfaceEdgeWindow};
@@ -41,6 +42,7 @@ use policy::corner::CornerTopic;
 use surfaces::SurfaceRecord;
 use world::state::Loop;
 
+use crate::moves::MoveHold;
 use crate::project::{Identity, project, project_focus, window_wl_surface};
 
 /// The `cause` of every `props.changed` record viud publishes: the diff runs
@@ -99,6 +101,8 @@ pub struct Edges {
     latch: Option<u64>,
     /// The `props.changed` baseline, while a watch holds one.
     baseline: Option<CompSnapshot>,
+    /// Geometry held back from that baseline during a drag.
+    moves: MoveHold,
     /// The output rows observers last heard (`output.changed`); `None` until
     /// the first pass seeds them.
     outputs: Option<BTreeMap<String, OutputSnapshot>>,
@@ -149,10 +153,16 @@ impl Edges {
     pub fn watch(&mut self, lp: &Loop, identity: Identity, active: bool) -> bool {
         if !active {
             self.baseline = None;
+            self.moves.reset();
         } else if self.baseline.is_none() {
             self.baseline = Some(project(lp, identity, &ReadScopes::All));
         }
         true
+    }
+
+    /// When the next pass must run even if nothing else wakes the loop.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.moves.deadline()
     }
 
     /// One pass: the records owed since the last one, numbered 0.
@@ -173,7 +183,9 @@ impl Edges {
         self.output_edges(rows, &mut records);
         self.workspace_edge(workspaces, &mut records);
         let revision = lp.inner.comp.revision();
-        if self.revision == Some(revision) {
+        let now = Instant::now();
+        let dragging = lp.inner.comp.interactive.is_some();
+        if self.revision == Some(revision) && !self.moves.owes(dragging, now) {
             return records;
         }
         self.revision = Some(revision);
@@ -183,12 +195,19 @@ impl Edges {
             let next = project(lp, identity(), &ReadScopes::All);
             let mut changes = PendingPropChanges::new();
             collect_snapshot_diff(baseline, &next, CAUSE, &mut changes);
-            let unix_ms = unix_millis();
             // Each path carries the cause noted for the most specific subtree
-            // that changed it, else viud's generic one.
+            // that changed it (now or in a held pass), else viud's generic one.
             let causes = &lp.inner.comp.causes;
+            for (path, (_, _, cause)) in &mut changes {
+                if let Some(noted) = causes.resolve(path).or_else(|| self.moves.cause(path)) {
+                    *cause = noted;
+                }
+            }
+            if self.moves.hold(&changes, dragging, now) {
+                return records;
+            }
+            let unix_ms = unix_millis();
             records.extend(changes.into_iter().map(|(path, (old, new, cause))| {
-                let cause = causes.resolve(&path).unwrap_or(cause);
                 ObservationRecord::PropsChanged {
                     path,
                     old,

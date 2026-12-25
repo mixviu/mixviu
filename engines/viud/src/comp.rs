@@ -305,6 +305,8 @@ pub struct Bus {
     motions: Vec<MotionRun>,
     motion_timer: OneShot,
     agent_pointer_timer: OneShot,
+    /// Publishes a drag's held position when the pointer rests mid-drag.
+    move_timer: OneShot,
     motion_clock: motion_clock::MotionClock,
     sequences: sequence::Sequences,
     pointer: PointerWatch,
@@ -459,6 +461,7 @@ impl Bus {
             motions: Vec::new(),
             motion_timer: OneShot::default(),
             agent_pointer_timer: OneShot::default(),
+            move_timer: OneShot::default(),
             motion_clock: motion_clock::MotionClock::default(),
             sequences: sequence::Sequences::new(wake),
             pointer: PointerWatch {
@@ -653,6 +656,8 @@ impl Bus {
                 .offer_next(move |event_seq| record.with_event_seq(event_seq));
         }
         lp.inner.comp.causes.clear();
+        self.move_timer
+            .rearm(&self.handle, self.edges.deadline(), |_| {});
         // Arm after direct commands as well as sequence steps: a quiet loop
         // must still wake to clear the last hover.
         let pointer_deadline = if self.sequences.uses_agent() {
