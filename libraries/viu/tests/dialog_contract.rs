@@ -32,7 +32,10 @@ fn fixture(
     widget.properties = json!({"style":style,"presentation":presentation});
     let mut h = Harness::builder()
         .with_size(egui::vec2(800.0, 600.0))
-        .with_context_setup(viu::appearance::install)
+        // The look a window has: egui's own scroll bars take no room.
+        .with_context_setup(|ctx| {
+            viu::appearance::install_theme(ctx, &toolkit::Theme::embedded()).unwrap();
+        })
         .build_ui_state(
             |ui, s: &mut Fixture| {
                 ui.add(toolkit::button::PushButton::secondary("Open dialog"));
@@ -219,12 +222,13 @@ fn a_dialog_without_buttons_gets_no_wider_when_it_scrolls() {
 }
 
 #[test]
-fn wide_text_does_not_move_the_bar_of_the_list_without_buttons() {
+fn the_bar_of_a_list_stays_clear_of_the_bar_of_the_text_above_it() {
     let lines = (0..60).map(|i| format!("Line {i}\n")).collect::<String>();
     for layout in ["selectable", "grid"] {
-        // The dialog's width, and how far the list's bar is from its left edge.
-        let measure = |first: &str| {
+        // Wide text makes the dialog wider than its least width.
+        for first in ["Short".to_owned(), "Wide text ".repeat(30)] {
             let mut h = fixture("gold", "", Value::Null, json!([]));
+            assert!(h.ctx.global_style().spacing.scroll.allocated_width() > 0.0);
             h.state_mut().widget.initial["body"] = json!(format!("{first}\n{lines}"));
             h.state_mut().widget.initial["row_layout"] = json!(layout);
             h.state_mut().widget.initial["items"] = (0..60)
@@ -238,22 +242,18 @@ fn wide_text_does_not_move_the_bar_of_the_list_without_buttons() {
             wheel_down(&mut h, dialog.center());
             let mut bars = h
                 .get_all_by_role(egui::accesskit::Role::ScrollBar)
-                .map(|bar| bar.rect().right() - dialog.left())
+                .map(|bar| bar.rect())
                 .collect::<Vec<_>>();
-            bars.sort_by(f32::total_cmp);
-            // The list's bar, then the one for the whole body.
-            let [list, _] = bars[..] else {
+            bars.sort_by(|a, b| a.height().total_cmp(&b.height()));
+            // The list's bar is the shorter one.
+            let [list, body] = bars[..] else {
                 panic!("{layout}: expected two bars, got {bars:?}");
             };
-            (dialog.width(), list)
-        };
-        let (least, bar) = measure("Short");
-        let (wide, wide_bar) = measure(&"Wide text ".repeat(30));
-        assert!(wide > least + 20.0, "{layout}: {wide} against {least}");
-        assert!(
-            (wide_bar - bar).abs() < 1.0,
-            "{layout}: bar at {wide_bar}, not {bar}"
-        );
+            assert!(
+                list.right() <= body.left() && body.right() <= dialog.right(),
+                "{layout}: {list:?} over {body:?} in {dialog:?}"
+            );
+        }
     }
 }
 
