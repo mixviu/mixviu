@@ -693,7 +693,11 @@ end
 -- A quick restart is over before the roster is read, so both reads hold
 -- notifyd. The event still says that it came back; a lost one may have.
 fn notification_service_back($args, $lost = false)
-  if $lost or $r.arrived($args, $NOTIFY) then $state.notify = $notifications.invalidate($state.notify) end
+  if not $lost and not $r.arrived($args, $NOTIFY) then return end
+  $state.notify = $notifications.invalidate($state.notify)
+  -- Read now: a retry from before may still sleep for up to 30 s.
+  $state.notes_retrying = false
+  $state.notes_delay = 0.25
 end
 
 -- ── the clock: one wall-clock deadline per displayed minute ──────────────

@@ -133,7 +133,12 @@ notification_service_back({gap: true, lost_count: 1}, true)
 check(read_notifications().ok and read_notifications().ok and snapshot().notes_count == 2 and $lists.count == 4)
 -- notifyd leaves, returns and is read; the next record is lost.
 notification_service_changed(["notify", "prefs"], ["prefs"])
+$state.notes_retrying = true
+$state.notes_delay = 30
+notification_service_back({path: "services.registered", old: ["prefs"], new: ["prefs", "sound"]})
+check($state.notes_retrying and $state.notes_delay == 30)
 notification_service_back({path: "services.registered", old: ["prefs"], new: ["notify", "prefs"]})
+check(not $state.notes_retrying and $state.notes_delay == 0.25)
 check(read_notifications().ok and $lists.count == 5)
 deliver(8, "notification.read", {id: 6, read: true})
 check($lists.count == 6)
