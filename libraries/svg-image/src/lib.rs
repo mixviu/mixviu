@@ -90,7 +90,9 @@ fn validate_xml(doc: &roxmltree::Document<'_>, text: &Text) -> Result<bool, Stri
                 _ => {}
             }
             // The two places usvg takes CSS from, read as it reads them.
-            let sheet = node.has_tag_name("style").then(|| node.text()).flatten();
+            let is_css = node.has_tag_name("style")
+                && matches!(node.attribute("type"), None | Some("text/css"));
+            let sheet = is_css.then(|| node.text()).flatten();
             for css in [sheet, node.attribute("style")].into_iter().flatten() {
                 style_cost += (css.len() as u64).pow(2);
                 if style_cost > (MAX_STYLE_BLOCK as u64).pow(2) {
@@ -304,6 +306,18 @@ mod tests {
     fn many_short_style_attributes_are_not_a_long_block() {
         // Drawing programs write one on every shape: 800 KB in all here.
         assert_eq!(styled(&[], &[400; 2000]), Ok(()));
+    }
+
+    #[test]
+    fn a_style_element_that_is_not_css_costs_nothing() {
+        let text = " ".repeat(super::MAX_STYLE_BLOCK + 1);
+        for (kind, loads) in [("text/plain", true), ("text/css", false)] {
+            let source = format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>\
+                 <style type='{kind}'>{text}</style></svg>"
+            );
+            assert_eq!(Svg::read(source.as_bytes()).is_ok(), loads, "{kind}");
+        }
     }
 
     #[test]
