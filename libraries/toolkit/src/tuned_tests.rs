@@ -195,10 +195,11 @@ fn the_repair_runs_once_per_theme_change() {
         let _ = crate::chrome::dark_base(&theme);
     }
     for _ in 0..5 {
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.label("frame");
             let _ = Chrome::of(ui.ctx());
         });
+        output.textures_delta.clear();
     }
     // The installed theme's clones carry the answer with them.
     let _ = Chrome::for_theme(&theme.clone());
