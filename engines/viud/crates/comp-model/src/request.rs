@@ -60,6 +60,7 @@ pub enum StatsTarget {
 /// window is named; only `restore` may name none (most recently minimised).
 #[derive(Clone, Debug, PartialEq)]
 pub enum WindowOp {
+    ListRules,
     SnapshotWindows,
     RememberedWindows {
         app_id: Option<String>,
@@ -201,6 +202,8 @@ pub enum WindowOp {
 /// One-shot launch hint, consumed by a new toplevel before its first configure.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExpectPlacement {
+    /// A saved session place is a fallback below per-app rules.
+    pub remembered: bool,
     pub keep_above: bool,
     pub all_workspaces: bool,
     pub pid: Option<u32>,
@@ -964,6 +967,22 @@ pub fn parse_window_command(
 ) -> Result<WindowCommand, ControlReply> {
     let empty = serde_json::Map::new();
     match command_name {
+        "comp.rules.list" => {
+            args_object(args, &empty, &[]).map_err(|refusal| {
+                let field = match refusal {
+                    ControlReply::InvalidArgs { field, .. } => field,
+                    _ => "args".to_owned(),
+                };
+                let hint = format!(
+                    "{field} is not supported. Call comp.rules.list with {{}} to read the active window rules."
+                );
+                ControlReply::refused(
+                    "invalid_args",
+                    json!({"field":field,"allowed":[],"hint":hint}),
+                )
+            })?;
+            Ok(WindowCommand::Op(WindowOp::ListRules))
+        }
         "comp.display.blank" => {
             let object = args_object(args, &empty, &["on"])?;
             let on = object
@@ -1008,6 +1027,7 @@ pub fn parse_window_command(
                     "ttl_ms",
                     "geometry",
                     "ordinal",
+                    "remembered",
                     "keep_above",
                     "all_workspaces",
                 ],
@@ -1068,6 +1088,7 @@ pub fn parse_window_command(
                 None
             };
             Ok(WindowCommand::Op(WindowOp::Expect(ExpectPlacement {
+                remembered: bool_arg(o, "remembered", false)?,
                 keep_above: bool_arg(o, "keep_above", false)?,
                 all_workspaces: bool_arg(o, "all_workspaces", false)?,
                 pid,

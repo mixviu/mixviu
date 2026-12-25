@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-//! The `comp.*` catalogue: 67 commands in three families and 14 base topics.
+//! The `comp.*` catalogue: 68 commands in three families and 14 base topics.
 
 pub use crate::observation::{
     CORNER_CLICKED_TOPIC_SUFFIX, CORNER_CLICKED_V2_TOPIC_SUFFIX, CORNER_ENTERED_TOPIC_SUFFIX,
@@ -66,6 +66,7 @@ pub fn command_class(command: &str) -> Option<CommandClass> {
         | "comp.props.list"
         | "comp.props.describe"
         | "comp.windows.remembered"
+        | "comp.rules.list"
         | "comp.windows.list"
         | "comp.workspaces.list"
         | "comp.tiles.get"
@@ -133,6 +134,7 @@ pub fn command_class(command: &str) -> Option<CommandClass> {
 /// than reading the current snapshot. This is discovery metadata, not routing.
 pub fn read_only(command: &str) -> bool {
     command == "comp.actions"
+        || command == "comp.rules.list"
         || command == "comp.record.status"
         || command == "comp.callers"
         || READ_COMMANDS.contains(&command)
@@ -184,12 +186,12 @@ pub const DIRECT_COMMANDS: &[&str] = &[
     "comp.workspaces.list",
 ];
 
-/// The 23 window-family commands (`{id, generation}`-addressed, plus the
-/// workspace switch, count and rename).
+/// Window, workspace and placement commands handled on the compositor thread.
 pub const WINDOW_COMMANDS: &[&str] = &[
     "comp.display.blank",
     "comp.windows.snapshot",
     "comp.windows.remembered",
+    "comp.rules.list",
     "comp.windows.forget",
     "comp.window.expect",
     "comp.window.place_as",
@@ -256,6 +258,9 @@ pub fn actions() -> serde_json::Value {
                 } else {
                     "Show this window on all workspaces of its output; omit on to toggle. A workspace move clears it. Returns both placement flags."
                 }})
+        } else if name == "comp.rules.list" {
+            json!({"type":"object","additionalProperties":false,"properties":{},
+                "description":"List active window rules and skipped entries."})
         } else if name == "comp.window.placement_menu" {
             json!({"type":"object","additionalProperties":false,"required":["id"],
                 "properties":{"id":{"type":"integer","minimum":1}},
@@ -314,7 +319,7 @@ mod tests {
         assert_eq!(
             counts,
             std::collections::BTreeMap::from([
-                ("read", 19),
+                ("read", 20),
                 ("window", 36),
                 ("input", 7),
                 ("capture", 4),
@@ -325,12 +330,12 @@ mod tests {
     }
 
     #[test]
-    fn the_surface_is_67_commands_and_14_base_topics() {
+    fn the_surface_is_68_commands_and_14_base_topics() {
         assert_eq!(DIRECT_COMMANDS.len(), 29);
-        assert_eq!(WINDOW_COMMANDS.len(), 32);
+        assert_eq!(WINDOW_COMMANDS.len(), 33);
         assert_eq!(INPUT_COMMANDS.len(), 6);
         let commands = all_commands().collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(commands.len(), 67, "no command is in two families");
+        assert_eq!(commands.len(), 68, "no command is in two families");
         assert!(commands.iter().all(|command| command.starts_with("comp.")));
         assert!(
             READ_COMMANDS

@@ -910,7 +910,8 @@ impl<A: WireTrait + 'static> Wire<A> {
             let committed = find::in_space(&self.inner.owning_space(surface).state, surface);
             let initial = committed.is_some() && commit::awaits_initial_configure(surface);
             if initial && let Some(window) = committed.as_ref() {
-                self.inner.prepare_initial_placement(window);
+                let dragged = self.state.toplevel_drag.is_dragging(surface);
+                self.inner.prepare_initial_placement(window, dragged);
             }
             let restore_size = initial
                 .then(|| self.inner.session_restore_size(surface))
