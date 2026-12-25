@@ -367,7 +367,7 @@ mod render {
         let mut renderer = renderer();
         for opaque in [None, Some((0, 0, 32, height)), None] {
             h.client.set_opaque_rect(&edge, opaque);
-            edge.commit();
+            h.client.attach(&edge, 32, height);
             h.roundtrip();
             render(&mut h, &mut lp, &mut renderer);
             assert_eq!(visibility(&h, &wallpaper), Reason::Exposed);
@@ -410,7 +410,7 @@ mod render {
         let mut renderer = renderer();
         for opaque in [None, Some((0, 0, 32, 32)), None] {
             h.client.set_opaque_rect(&surface, opaque);
-            surface.commit();
+            h.client.attach(&surface, 32, 32);
             h.roundtrip();
             render(&mut h, &mut lp, &mut renderer);
             assert_eq!(visibility(&h, &wallpaper), Reason::Exposed);
