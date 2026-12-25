@@ -70,6 +70,13 @@ fn fold_cases($props, $fetch, $read, $confirm, $workspace)
   quiet("a focus or title change")
 
   $seen.scheduled = 0
+  changed("windows.s2.title_bar", "hidden")
+  check($seen.scheduled == 1 and $state.windows[1].title_bar == "hidden", "title bar changes redraw the task menu")
+  changed("windows.s2.title_bar_reason", "This app draws its own title bar")
+  check($seen.scheduled == 2 and $state.windows[1].title_bar_reason != nil, "title bar refusals redraw the task menu")
+  quiet("title bar changes")
+
+  $seen.scheduled = 0
   changed("windows.s1.x", 40)
   for $path in ["windows.s1.occluded", "surfaces.s1.x", "surfaces.s9", "stack", "focus.keyboard", "outputs.o_a.usable", "workspaces.o_a.current"]
     changed($path, 1)
