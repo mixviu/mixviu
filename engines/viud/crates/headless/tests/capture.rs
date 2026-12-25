@@ -5293,6 +5293,7 @@ fn super_window_actions_and_title_bar_bus_verb() {
         true,
     );
     app.wait_callback(0);
+    app.allow_resize();
     bus.ready();
     let observer = BlankObserver::start(&bus);
     let original = bus.window_for("super-window-actions", &mut [&mut app]);
