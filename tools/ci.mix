@@ -228,7 +228,7 @@ end
 fn stage_test_blobd_bus()
   $blobd = require("ci/blobd_bus.mix")
   if not is_file($blobd.test_file) then
-    raise("BLOBD_BUS_TEST", "this tree has no " .. $blobd.test_file .. "; if the branch is older than the test, merge main, and if the test moved, change test_file in tools/ci/blobd_bus.mix with it")
+    raise("BLOBD_BUS_TEST", "this tree has no " .. $blobd.test_file .. "; if the branch is older than the test, merge main. To move the test, first land a tools-only PR whose tools/ci/blobd_bus.mix takes both paths: the gate uses the tools on main")
   end
   -- The exact-revision noded and blobd the test drives, built from this tree.
   run_step($blobd.build)
