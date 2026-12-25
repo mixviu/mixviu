@@ -22,7 +22,12 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 const RPC_BUDGET: Duration = Duration::from_secs(2);
-const RENEW: Duration = Duration::from_secs(5);
+/// Renewal period when a session record states no lease.
+const RENEW_UNSTATED: Duration = Duration::from_secs(10);
+const RENEW_FLOOR: Duration = Duration::from_secs(2);
+const RENEW_CEILING: Duration = Duration::from_secs(60);
+/// Tick period without a live own lease, when the tick is the recovery path.
+const RECOVERY: Duration = Duration::from_secs(5);
 /// Verified deliveries the broker may hold for this recipient before the reader
 /// starts refusing them. Bounded so stamped authority never accumulates
 /// unserved.
@@ -676,6 +681,8 @@ impl Supervisor {
                         #[cfg(test)]
                         grant_creates: 0,
                         #[cfg(test)]
+                        renews: 0,
+                        #[cfg(test)]
                         faults: TestFaults::default(),
                     };
                     // Cancellation interrupts even a long reconciliation batch.
@@ -830,6 +837,9 @@ impl PendingGrant {
 struct Actor {
     #[cfg(test)]
     grant_creates: usize,
+    /// Own-attachment renewals sent.
+    #[cfg(test)]
+    renews: usize,
     #[cfg(test)]
     faults: TestFaults,
     options: UnixConnectOptions,
@@ -858,6 +868,8 @@ struct TestFaults {
     memfd: bool,
     create_ack: bool,
     fetch: bool,
+    /// Renewals to fail as timeouts.
+    renew: u8,
     grant_ack_gate: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 }
 
@@ -868,6 +880,13 @@ async fn bounded<T>(
     tokio::time::timeout(RPC_BUDGET, future)
         .await
         .unwrap_or(Err(SessionFailure::InvalidResponse))
+}
+/// Two thirds of the granted lease: the last third is left for a slow or
+/// retried renewal.
+fn renew_interval(lease_remaining_ms: Option<u64>) -> Duration {
+    lease_remaining_ms.map_or(RENEW_UNSTATED, |lease| {
+        Duration::from_millis(lease.saturating_mul(2) / 3).clamp(RENEW_FLOOR, RENEW_CEILING)
+    })
 }
 fn forbidden(error: &SessionFailure) -> bool {
     matches!(error, SessionFailure::Refused { error, .. } if error.error_code == ErrorCode::Forbidden)
@@ -943,13 +962,30 @@ impl Actor {
     /// control lane reads can never be older than the lease that authorises
     /// it; a failed renew drops it rather than leaving stale authority behind.
     async fn renew_parent(&mut self) -> bool {
-        let refreshed = if let (Some(connection), Some(parent)) = (&self.connection, &self.parent) {
-            bounded(connection.session_renew_lease(parent.reference()))
-                .await
-                .ok()
-        } else {
-            None
-        };
+        let mut refreshed = None;
+        // One immediate retry, so contention does not cost the attachment. A
+        // refusal is an answer about this attachment and is not retried.
+        for _ in 0..2 {
+            let (Some(connection), Some(parent)) = (&self.connection, &self.parent) else {
+                break;
+            };
+            #[cfg(test)]
+            {
+                self.renews += 1;
+                if self.faults.renew > 0 {
+                    self.faults.renew -= 1;
+                    continue;
+                }
+            }
+            match bounded(connection.session_renew_lease(parent.reference())).await {
+                Ok(renewed) => {
+                    refreshed = Some(renewed);
+                    break;
+                }
+                Err(SessionFailure::Refused { .. }) => break,
+                Err(_) => {}
+            }
+        }
         match refreshed {
             Some((result, hello, deadline)) => {
                 self.parent = Some(result.record);
@@ -961,6 +997,18 @@ impl Actor {
                 false
             }
         }
+    }
+    /// How long after one renew tick the next is due.
+    fn renew_period(&self) -> Duration {
+        if self.own_lease.is_none() {
+            return RECOVERY;
+        }
+        renew_interval(
+            self.parent
+                .as_ref()
+                .and_then(|parent| parent.lease_remaining_ms)
+                .map(|lease| lease.0),
+        )
     }
     fn launch_fd(&mut self, grant: &GrantResult) -> std::io::Result<LaunchFd> {
         #[cfg(test)]
@@ -1473,8 +1521,8 @@ impl Actor {
                 }
                 self.reconcile().await;
                 // Re-earn the deadline now rather than at the next renew tick.
-                // Without this a reconnect denies every protected request for
-                // up to five seconds even though the attachment is already
+                // Without this a reconnect denies every protected request until
+                // the next tick even though the attachment is already
                 // live; reconcile only renews when it had children to visit.
                 self.renew_parent().await;
                 let mut shared = self.shared.lock().unwrap();
@@ -1817,7 +1865,7 @@ impl Actor {
             .collect();
         for id in ids {
             // Scheduled retries spend their budget before even fetching, so a
-            // transport failure cannot become a five-second fetch/re-mint loop.
+            // transport failure cannot become a per-tick fetch/re-mint loop.
             if !self.children.get_mut(&id).unwrap().retry.take(now) {
                 continue;
             }
@@ -1872,8 +1920,8 @@ impl Actor {
                 .await;
             }
         });
-        let mut renew = tokio::time::interval(RENEW);
-        renew.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // The last renew tick; none yet makes the first one due at once.
+        let mut ticked: Option<tokio::time::Instant> = None;
         // Revocation wakes this lane; it is never woken by a clock. The wake
         // appears once the render thread installs the control surface, so it
         // is picked up lazily rather than required at actor startup.
@@ -1882,9 +1930,13 @@ impl Actor {
             if control_wake.is_none() {
                 control_wake = self.control().map(|control| control.wake());
             }
+            // Recomputed every turn: the period follows the granted lease, and
+            // losing the own lease anywhere brings the next tick forward.
+            let due = ticked.map_or_else(tokio::time::Instant::now, |at| at + self.renew_period());
             tokio::select! {
                 biased;
-                _ = renew.tick() => {
+                _ = tokio::time::sleep_until(due) => {
+                    ticked = Some(tokio::time::Instant::now());
                     if !self.renew_parent().await { self.connect().await; }
                     // Notices schedule retries; this tick does not poll grants.
                     self.retry_due(Instant::now()).await;
@@ -2224,6 +2276,7 @@ pub(crate) mod tests {
     fn test_actor(broker: &Broker) -> Actor {
         Actor {
             grant_creates: 0,
+            renews: 0,
             faults: TestFaults::default(),
             options: broker.options(),
             url: broker.url.clone(),

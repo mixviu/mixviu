@@ -792,6 +792,7 @@
         runtime().block_on(async {
             let mut actor = Actor {
                 grant_creates: 0,
+                renews: 0,
                 faults: TestFaults::default(),
                 options: broker.options(),
                 url: broker.url.clone(),
@@ -844,6 +845,108 @@
             assert_eq!(reconciled.record.record_id, grant.record.record_id);
             actor.close_child(1).await;
             actor.connection.as_ref().unwrap().client().close().await;
+        });
+    }
+
+    #[test]
+    fn renew_interval_is_two_thirds_of_the_granted_lease() {
+        for (lease, seconds) in [
+            (Some(15_000), 10),
+            (Some(30_000), 20),
+            (Some(90_000), 60),
+            (Some(120_000), 60),
+            (Some(1_000), 2),
+            (None, 10),
+        ] {
+            assert_eq!(
+                renew_interval(lease),
+                Duration::from_secs(seconds),
+                "{lease:?}"
+            );
+        }
+    }
+
+    /// The real run loop against the real broker's 15 s lease. A window of 58 s
+    /// (`TERM_RENEW_WINDOW_S=58`) makes the printed count the rate per minute.
+    #[test]
+    fn run_loop_renews_at_two_thirds_of_the_brokers_lease() {
+        let window: u64 = std::env::var("TERM_RENEW_WINDOW_S")
+            .ok()
+            .and_then(|seconds| seconds.parse().ok())
+            .unwrap_or(12);
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            // No user presence: an idle attachment with no pool mints.
+            actor.activity.store(0, Ordering::Release);
+            actor.renews = 0;
+            let (_requests, receiver) = tokio::sync::mpsc::unbounded_channel();
+            let _ = tokio::time::timeout(Duration::from_secs(window), actor.run(receiver)).await;
+            println!("renews={} in {window}s", actor.renews);
+            // One at once, then one every 10 s.
+            assert_eq!(actor.renews as u64, window.div_ceil(10));
+            assert!(actor.own_lease.is_some());
+            actor.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn one_failed_renewal_is_retried_on_the_same_attachment() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            actor.renews = 0;
+            actor.faults.renew = 1;
+            assert!(actor.renew_parent().await);
+            assert_eq!(actor.renews, 2);
+            assert!(actor.own_lease.is_some());
+            assert_eq!(actor.renew_period(), Duration::from_secs(10));
+            actor.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn two_failed_renewals_reconnect_from_the_run_loop() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            actor.activity.store(0, Ordering::Release);
+            actor.faults.renew = 2;
+            assert!(!actor.renew_parent().await);
+            assert!(actor.own_lease.is_none());
+            // The lost lease brings the next tick forward.
+            assert_eq!(actor.renew_period(), RECOVERY);
+            let before = actor.connection.clone().unwrap();
+            actor.faults.renew = 2;
+            let (_requests, receiver) = tokio::sync::mpsc::unbounded_channel();
+            let _ = tokio::time::timeout(Duration::from_secs(2), actor.run(receiver)).await;
+            assert!(!Arc::ptr_eq(&before, actor.connection.as_ref().unwrap()));
+            assert!(actor.own_lease.is_some());
+            actor.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn a_refused_renewal_is_not_retried() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            let parent = actor.parent.as_ref().unwrap().reference();
+            actor
+                .connection
+                .as_ref()
+                .unwrap()
+                .session_revoke(parent)
+                .await
+                .unwrap();
+            actor.renews = 0;
+            assert!(!actor.renew_parent().await);
+            assert_eq!(actor.renews, 1);
+            actor.shutdown().await;
         });
     }
 
