@@ -935,7 +935,7 @@
             assert_eq!(actor.renews, 2);
             assert!(actor.own_lease.is_some());
             let next = actor.renew_due - tokio::time::Instant::now();
-            assert!(next > Duration::from_secs(9) && next <= Duration::from_secs(10));
+            assert!(next > Duration::from_secs(6) && next <= Duration::from_secs(10));
             actor.shutdown().await;
         });
     }
@@ -953,7 +953,7 @@
             let before = actor.connection.clone().unwrap();
             actor.faults.renew = 2;
             let (_requests, receiver) = tokio::sync::mpsc::unbounded_channel();
-            let _ = tokio::time::timeout(Duration::from_secs(2), actor.run(receiver)).await;
+            let _ = tokio::time::timeout(Duration::from_secs(4), actor.run(receiver)).await;
             assert!(!Arc::ptr_eq(&before, actor.connection.as_ref().unwrap()));
             assert!(actor.own_lease.is_some());
             actor.shutdown().await;

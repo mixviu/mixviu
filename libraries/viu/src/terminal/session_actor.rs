@@ -853,7 +853,7 @@ struct Actor {
     /// to, refreshed by the renew cadence so no protected request ever
     /// establishes it inside its own resolution (PROP-024).
     own_lease: Option<(Hello, Deadline)>,
-    /// When the own lease is next to be renewed; a lost one is due at once.
+    /// When the own lease is next to be renewed. A lost one waits for the tick.
     renew_due: tokio::time::Instant,
     children: HashMap<u64, Child>,
     shared: Arc<std::sync::Mutex<Shared>>,
@@ -1915,7 +1915,8 @@ impl Actor {
                 .await;
             }
         });
-        // The last tick; none yet makes the first one due at once.
+        // When the last tick finished; none yet makes the first one due at once.
+        // Counting from its end leaves the other arms a turn after a slow one.
         let mut ticked: Option<tokio::time::Instant> = None;
         // Revocation wakes this lane; it is never woken by a clock. The wake
         // appears once the render thread installs the control surface, so it
@@ -1937,7 +1938,6 @@ impl Actor {
             tokio::select! {
                 biased;
                 _ = tokio::time::sleep_until(due) => {
-                    ticked = Some(tokio::time::Instant::now());
                     let renew = self.own_lease.is_none()
                         || tokio::time::Instant::now() >= self.renew_due;
                     if renew && !self.renew_parent().await { self.connect().await; }
@@ -1952,6 +1952,7 @@ impl Actor {
                     if let (Some(control), Some(connection)) = (self.control(), &self.connection) {
                         control.flush_notices(connection).await;
                     }
+                    ticked = Some(tokio::time::Instant::now());
                 }
                 _ = async { match &control_wake { Some(wake) => wake.notified().await, None => std::future::pending().await } } => {
                     if let (Some(control), Some(connection)) = (self.control(), &self.connection) {
