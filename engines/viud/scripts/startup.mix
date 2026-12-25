@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- version: 0.1.0
+-- version: 0.1.1
 -- Transient Bus citizen: apps@ ExecStartPost runs it once per session.
 -- The readiness subscription exists only until all required ports register.
 $startup = require("lib/startup.mix")
@@ -14,8 +14,20 @@ fn rpc($target, $command, $body)
 end
 subscribe("world.noded")
 on noded
-  $ports = $event.args.services.registered ?? []
-  if not all(["comp", "apps", "settingsd"], fn($name) = contains($ports, $name)) then return end
+  -- The event only says that something changed. noded refreshes the retained
+  -- snapshot at most once a second, so after a quick session restart it can
+  -- still list the last session's services. Ask the broker itself, once, so all
+  -- three are there at the same moment; a port that is missing now brings
+  -- another event when it registers.
+  $ask = fn() = rpc("noded", "noded.props.get", {path: "services.registered"})
+  $live = $ask()
+  -- This may be the last change of the start, so try once more.
+  if $live.rc != 0 then $live = $ask() end
+  if $live.rc != 0 then
+    eprint("apps-startup: no service list from noded; waiting for the next change")
+    return
+  end
+  if not all(["comp", "apps", "settingsd"], fn($name) = contains($live.body, $name)) then return end
   unsubscribe("world.noded")
   try
     $migrated = $apps.migrate_mimeapps()
