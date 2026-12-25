@@ -797,6 +797,7 @@
                 url: broker.url.clone(),
                 key: fresh_key().unwrap(),
                 connection: None,
+                lost: LostRequestLog::default(),
                 parent: None,
                 own_lease: None,
                 children: HashMap::new(),
