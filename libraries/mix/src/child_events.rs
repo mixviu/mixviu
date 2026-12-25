@@ -642,6 +642,27 @@ mod linux {
         }))
     }
 
+    /// Lock the monitors once none of them holds `pid` for an earlier process.
+    /// A process with another parent can be reaped, and its number given to a
+    /// new one, before our worker has taken its own entry. That worker's pidfd
+    /// is ready, so it needs only the lock to finish.
+    fn monitors_for(
+        pid: i32,
+    ) -> MixResult<std::sync::MutexGuard<'static, std::collections::BTreeMap<i32, Monitor>>> {
+        loop {
+            let monitors = CHILDREN.lock().unwrap();
+            let stale = match monitors.get(&pid) {
+                Some(monitor) => !still_names(&monitor.pidfd, pid)?,
+                None => false,
+            };
+            if !stale {
+                return Ok(monitors);
+            }
+            drop(monitors);
+            thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     fn wait_pidfd(pidfd: &OwnedFd, flags: i32) -> std::io::Result<libc::siginfo_t> {
         loop {
             let mut info = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
@@ -747,7 +768,7 @@ mod linux {
                         format!("managed spawn requires pidfd: {e}"),
                     )
                 })?;
-                let mut monitors = CHILDREN.lock().unwrap();
+                let mut monitors = monitors_for(pid)?;
                 crate::builtins::register_managed_pid(pid);
                 Self::start(
                     &mut monitors,
@@ -770,7 +791,7 @@ mod linux {
         }
 
         pub fn adopt(pid: i32, ticks: u64, tag: String, queue: Arc<Queue>) -> MixResult<Self> {
-            let mut monitors = CHILDREN.lock().unwrap();
+            let mut monitors = monitors_for(pid)?;
             let pidfd = open_pidfd(pid).map_err(|e| match e.raw_os_error() {
                 Some(libc::ESRCH) => gone(pid),
                 Some(libc::ENOSYS) => {
@@ -922,6 +943,43 @@ mod linux {
                 let _ = cancel.shutdown(std::net::Shutdown::Write);
                 let _ = worker.join();
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::{process::Command, time::Duration};
+
+        /// Kernel PID reuse cannot be forced here, so the entry of a reaped
+        /// process is filed under the number of a live one.
+        #[test]
+        fn a_reused_pid_waits_for_the_earlier_monitor() {
+            let mut gone = Command::new("true").spawn().unwrap();
+            let earlier = Arc::new(open_pidfd(gone.id() as i32).unwrap());
+            gone.wait().unwrap();
+            let child = Command::new("sleep").arg("60").spawn().unwrap();
+            let pid = child.id() as i32;
+            CHILDREN.lock().unwrap().insert(
+                pid,
+                Monitor {
+                    pidfd: earlier.clone(),
+                    child: None,
+                    target: None,
+                    keep_wake: None,
+                },
+            );
+            let worker = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(100));
+                let own = CHILDREN.lock().unwrap().remove(&pid).unwrap();
+                Arc::ptr_eq(&own.pidfd, &earlier)
+            });
+            let watch = ChildWatch::new(child, "next".into(), false, Arc::default()).unwrap();
+            assert!(worker.join().unwrap(), "the earlier worker lost its entry");
+            assert!(!watch.finished());
+            assert!(watch.signal(0, false));
+            drop(watch);
+            assert!(!CHILDREN.lock().unwrap().contains_key(&pid));
         }
     }
 }
