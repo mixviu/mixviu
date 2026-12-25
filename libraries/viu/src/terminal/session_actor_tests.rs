@@ -800,6 +800,7 @@
                 connection: None,
                 parent: None,
                 own_lease: None,
+                renew_due: tokio::time::Instant::now(),
                 children: HashMap::new(),
                 shared: Arc::new(std::sync::Mutex::new(Shared::default())),
                 provisioned: None,
@@ -866,8 +867,34 @@
         }
     }
 
-    /// The real run loop against the real broker's 15 s lease. A window of 58 s
-    /// (`TERM_RENEW_WINDOW_S=58`) makes the printed count the rate per minute.
+    /// Counts the housekeeping ticks that flush aged input permits.
+    #[derive(Default)]
+    struct FlushCounter {
+        wake: Arc<tokio::sync::Notify>,
+        flushes: AtomicU64,
+    }
+    impl ControlLane for FlushCounter {
+        fn wake(&self) -> Arc<tokio::sync::Notify> {
+            self.wake.clone()
+        }
+        fn invalidate(&self, _: Option<&RecordRef>) {}
+        fn flush_notices<'a>(&'a self, _: &'a VerifiedConnection) -> LaneFuture<'a, ()> {
+            self.flushes.fetch_add(1, Ordering::AcqRel);
+            Box::pin(async {})
+        }
+        fn dispatch<'a>(
+            &'a self,
+            _: &'a VerifiedConnection,
+            _: &'a SessionRecord,
+            _: &'a (Hello, Deadline),
+            _: &'a ::bus::native_client::VerifiedCommand,
+        ) -> LaneFuture<'a, ControlReply> {
+            unreachable!("no request is sent to this lane")
+        }
+    }
+
+    /// The real run loop against the real broker's 15 s lease. A window of 62 s
+    /// (`TERM_RENEW_WINDOW_S=62`) makes the printed count the rate per minute.
     #[test]
     fn run_loop_renews_at_two_thirds_of_the_brokers_lease() {
         let window: u64 = std::env::var("TERM_RENEW_WINDOW_S")
@@ -881,11 +908,16 @@
             // No user presence: an idle attachment with no pool mints.
             actor.activity.store(0, Ordering::Release);
             actor.renews = 0;
+            let lane = Arc::new(FlushCounter::default());
+            let control: Arc<dyn ControlLane> = lane.clone();
+            actor.shared.lock().unwrap().control = Some(Arc::downgrade(&control));
             let (_requests, receiver) = tokio::sync::mpsc::unbounded_channel();
             let _ = tokio::time::timeout(Duration::from_secs(window), actor.run(receiver)).await;
             println!("renews={} in {window}s", actor.renews);
-            // One at once, then one every 10 s.
-            assert_eq!(actor.renews as u64, window.div_ceil(10));
+            // Connecting renewed, so then one every 10 s.
+            assert_eq!(actor.renews as u64, (window - 2) / 10);
+            // Housekeeping is still every 5 s.
+            assert_eq!(lane.flushes.load(Ordering::Acquire), window.div_ceil(5));
             assert!(actor.own_lease.is_some());
             actor.shutdown().await;
         });
@@ -902,7 +934,8 @@
             assert!(actor.renew_parent().await);
             assert_eq!(actor.renews, 2);
             assert!(actor.own_lease.is_some());
-            assert_eq!(actor.renew_period(), Duration::from_secs(10));
+            let next = actor.renew_due - tokio::time::Instant::now();
+            assert!(next > Duration::from_secs(9) && next <= Duration::from_secs(10));
             actor.shutdown().await;
         });
     }
@@ -917,8 +950,6 @@
             actor.faults.renew = 2;
             assert!(!actor.renew_parent().await);
             assert!(actor.own_lease.is_none());
-            // The lost lease brings the next tick forward.
-            assert_eq!(actor.renew_period(), RECOVERY);
             let before = actor.connection.clone().unwrap();
             actor.faults.renew = 2;
             let (_requests, receiver) = tokio::sync::mpsc::unbounded_channel();
