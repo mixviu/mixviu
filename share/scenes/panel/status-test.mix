@@ -70,6 +70,7 @@ $expected = {
   firefox:"icon:globe", "org.mozilla.Thunderbird-symbolic":"icon:mail", "ai.storyteller.photocraft":"icon:image",
   "/icons/colour.png":""
 }
+$state.notify = $notifications.empty()
 $state.tray = map(keys($expected), fn($name) = {key:$name, icon_name:$name, title:$name})
 $state.windows = [
   {id:1,app_id:"firefox",title:"Firefox",band:"normal",workspace:1},

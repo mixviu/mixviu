@@ -79,7 +79,7 @@ fn empty_icons()
   return {themed: {}, plain: {}, windows: {}, names: {}}
 end
 
-$state = {ready: false, windows: [], ws_count: 1, ws_current: 1, ws_names: [], tray: [], notify: $notifications.empty(),
+$state = {ready: false, windows: [], ws_count: 1, ws_current: 1, ws_names: [], tray: [], notes_count: 0,
   net: {loading: true, up: false, wireless: false}, vol: {loading: true, ok: false, level: 0, muted: false},
   open: {launcher: false, calendar: false, notes: false, network: false, volume: false, settings: false},
   icons: empty_icons(), services: [], dirty: false, rebuilding: false, clock_armed: false, status_refreshing: false,
@@ -89,11 +89,12 @@ $state = {ready: false, windows: [], ws_count: 1, ws_current: 1, ws_names: [], t
   registry_dirty: false, registry_retrying: false, registry_delay: 0.25, registry_queued: false,
   tray_rejected: false,
   tray_dirty: false, tray_retrying: false, tray_delay: 0.25,
-  notes_retrying: false, notes_delay: 0.25, windows_dirty: true,
+  notes_dirty: false, notes_retrying: false, notes_delay: 0.25, windows_dirty: true,
   windows_watch_dirty: true, windows_retrying: false, windows_delay: 0.25}
 $first = read_settings()
 $state.tasks_scope = $first.scope ?? "all"
 if $first.scope == nil then eprint("panel: " .. $SETTINGS .. ": " .. $first.why .. "; using \"all\"") end
+$state.notify = $notifications.empty()
 
 -- ── status: network + volume, pushed by the kernel and PipeWire ─────────
 -- rtnetlink link events and a `pactl subscribe` stream (net_watch /
@@ -484,8 +485,9 @@ fn resolve_icons()
 end
 
 fn snapshot()
+  $state.notes_count = len(keys($state.notify.rows))
   return {windows: $state.windows, ws_count: $state.ws_count, ws_current: $state.ws_current, ws_names: $state.ws_names,
-    tasks_scope: $state.tasks_scope, tray: $state.tray, notes_count: len(keys($state.notify.rows)), net: $state.net, vol: $state.vol,
+    tasks_scope: $state.tasks_scope, tray: $state.tray, notes_count: $state.notes_count, net: $state.net, vol: $state.vol,
     open: $state.open, clock_24h: $state.clock.h24}
 end
 
@@ -1000,7 +1002,8 @@ fn gap($event)
   return $event.headers.gap == "true" or ($r.event_args($event).gap == true)
 end
 
--- Compositor and tray diffs and broker registrations use props.changed.
+-- Compositor (windows, workspaces), tray and notification diffs all arrive
+-- with the inner command props.changed; broker registrations too.
 on props.changed
   $a = $r.event_args($event)
   if $event.headers.topic == $NOTIFY .. ".changed" then
