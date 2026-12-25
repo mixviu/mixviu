@@ -477,20 +477,13 @@ fn resolve_icons()
   end
 end
 
-fn snapshot()
-  return {windows: $state.windows, ws_count: $state.ws_count, ws_current: $state.ws_current, ws_names: $state.ws_names,
-    tasks_scope: $state.tasks_scope, tray: $state.tray, notes_count: $state.notes_count, net: $state.net, vol: $state.vol,
-    open: $state.open, clock_24h: $state.clock.h24}
-end
-
 fn title_bar_menu($window)
+  $menu = [{label:"Activate", id:"task"}, {label:"Bring here", id:"task_here"}]
+  if $window == nil then return $menu end
   $bar = $window.title_bar
-  return [
-    {label:"Activate", id:"task"},
-    {label:"Bring here", id:"task_here"},
-    {label:$window.title_bar_reason ?? ($bar == "hidden" ? "Show title bar" : "Hide title bar"),
-      id:"task_title_bar", enabled:$bar == "hidden" or $bar == "shown"}
-  ]
+  push($menu, {label:$window.title_bar_reason ?? ($bar == "hidden" ? "Show title bar" : "Hide title bar"),
+    id:"task_title_bar", enabled:$bar == "hidden" or $bar == "shown"})
+  return $menu
 end
 
 fn task_title_bars($tasks, $windows)
@@ -500,13 +493,19 @@ fn task_title_bars($tasks, $windows)
   end
   for $i = 0 to len($tasks) - 1
     $window = $by_id[to_string($tasks[$i].window)]
-    -- A task can outlive its window row until the next fetch: no bar menu.
-    if $window != nil then
-      $tasks[$i].show_title_bar = $window.title_bar == "hidden"
-      $tasks[$i].context_menu = title_bar_menu($window)
-    end
+    -- A task can outlive its window row until the next fetch: it keeps no
+    -- title bar choice or entry from an earlier rebuild.
+    $tasks[$i].show_title_bar = nil
+    if $window != nil then $tasks[$i].show_title_bar = $window.title_bar == "hidden" end
+    $tasks[$i].context_menu = title_bar_menu($window)
   end
   return $tasks
+end
+
+fn snapshot()
+  return {windows: $state.windows, ws_count: $state.ws_count, ws_current: $state.ws_current, ws_names: $state.ws_names,
+    tasks_scope: $state.tasks_scope, tray: $state.tray, notes_count: $state.notes_count, net: $state.net, vol: $state.vol,
+    open: $state.open, clock_24h: $state.clock.h24}
 end
 
 -- ── one queued rebuild (dirty-state batching, no debounce sleep) ────────
