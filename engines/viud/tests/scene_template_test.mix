@@ -183,6 +183,10 @@ fn read($clock)
   return merge($clock,{show_date:not $seen.changed,changed:$seen.changed})
 end
 $r={ready:fn($c)={ok:true},read_clock:fn($c)=read($c)}
+-- What the lifted reconnect handler reads: a second connection, and the
+-- notification cache where the panel has one.
+$event={headers:{},args:{generation:2}}
+$notifications={reconnect:fn($cache)=$cache}
 $state={ready:true,model:{},services:$seen.live,tray:[],tray_dirty:false,tray_delay:0,tray_rejected:false,icons:{},registry_dirty:false,registry_delay:1,clock:{show_date:true,changed:false}}
 fn empty_icons()={}
 fn fetch_notes() end
