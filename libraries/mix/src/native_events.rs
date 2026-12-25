@@ -1408,13 +1408,30 @@ impl NativeEvents {
             || self.processes.values().any(|process| !process.finished())
     }
 
+    pub fn child_start_ticks(&self, pid: i32) -> MixResult<u64> {
+        if let Some(child) = self.children.iter().rev().find(|c| c.pid == pid as u32) {
+            return child.start_ticks();
+        }
+        if self.has_pending_child_exit(pid as u32) {
+            return Err(refusal(
+                "PROC_GONE",
+                format!("process {pid} already exited"),
+            ));
+        }
+        crate::child_events::start_ticks(pid)
+    }
+
     pub fn signal_child(&self, pid: u32, signal: i32, liveness: bool) -> Option<bool> {
         // A freshly admitted child can reuse a reaped worker's PID before
         // that old worker finishes publishing its terminal record.
         if let Some(child) = self.children.iter().rev().find(|c| c.pid == pid) {
             return Some(child.signal(signal, liveness));
         }
-        // A reaped child's event may still be queued after slot reclamation.
+        self.has_pending_child_exit(pid).then_some(false)
+    }
+
+    // A reaped child's event may still be queued after slot reclamation.
+    fn has_pending_child_exit(&self, pid: u32) -> bool {
         self.queue
             .pending
             .lock()
@@ -1422,7 +1439,6 @@ impl NativeEvents {
             .children
             .iter()
             .any(|v| v["pid"].as_u64() == Some(pid as u64))
-            .then_some(false)
     }
 
     /// `ws_on`: move a ws_connect handle into a subscription reader owned

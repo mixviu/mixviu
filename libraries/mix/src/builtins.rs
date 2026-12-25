@@ -627,7 +627,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> MixResult<Option<Value>> {
         "run" => builtin_run(args),
         "lastpos" => builtin_lastpos(args),
         "spawn" => builtin_spawn(args),
-        "proc_start_ticks" => builtin_proc_start_ticks(args),
+        "proc_start_ticks" => proc_start_ticks_native(&args, None).map(Some),
         "kill" => builtin_kill(args),
         "process_alive" => builtin_process_alive(args),
         "panic" => builtin_panic(args),
@@ -5587,16 +5587,22 @@ fn positive_pid_arg(caller: &str, value: &Value) -> MixResult<i32> {
     Ok(pid)
 }
 
-fn builtin_proc_start_ticks(args: Vec<Value>) -> MixResult<Option<Value>> {
-    let [value] = args.as_slice() else {
+pub(crate) fn proc_start_ticks_native(
+    args: &[Value],
+    native: Option<&crate::native_events::NativeEvents>,
+) -> MixResult<Value> {
+    let [value] = args else {
         return Err(opt_invalid(
             "proc_start_ticks",
             "expected one argument, pid",
         ));
     };
     let pid = positive_pid_arg("proc_start_ticks", value)?;
-    let ticks = crate::child_events::start_ticks(pid)?;
-    Ok(Some(Value::Number(ticks as f64)))
+    let ticks = match native {
+        Some(native) => native.child_start_ticks(pid)?,
+        None => crate::child_events::start_ticks(pid)?,
+    };
+    Ok(Value::Number(ticks as f64))
 }
 
 pub(crate) fn proc_adopt_native(

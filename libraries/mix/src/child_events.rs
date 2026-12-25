@@ -894,20 +894,28 @@ mod linux {
             }
             signal_leader(&self.pidfd, signal)
         }
+
+        pub fn start_ticks(&self) -> MixResult<u64> {
+            let pid = self.pid as i32;
+            let ticks = start_ticks(pid)?;
+            if !still_names(&self.pidfd, pid)? {
+                return Err(gone(pid));
+            }
+            Ok(ticks)
+        }
     }
 
     impl Drop for ChildWatch {
         fn drop(&mut self) {
-            if self.release {
-                if let Some(monitor) = CHILDREN.lock().unwrap().get_mut(&(self.pid as i32))
-                    && Arc::ptr_eq(&monitor.pidfd, &self.pidfd)
-                {
-                    monitor.target = None;
-                    // Dropping the wake peer would cancel the worker. Keep
-                    // it alive in the monitor until exit or final reap.
-                    if let Some((cancel, _)) = self.worker.take() {
-                        monitor.keep_wake = Some(cancel);
-                    }
+            if self.release
+                && let Some(monitor) = CHILDREN.lock().unwrap().get_mut(&(self.pid as i32))
+                && Arc::ptr_eq(&monitor.pidfd, &self.pidfd)
+            {
+                monitor.target = None;
+                // Dropping the wake peer would cancel the worker. Keep
+                // it alive in the monitor until exit or final reap.
+                if let Some((cancel, _)) = self.worker.take() {
+                    monitor.keep_wake = Some(cancel);
                 }
             }
             if let Some((cancel, worker)) = self.worker.take() {
@@ -975,5 +983,8 @@ impl ChildWatch {
     }
     pub fn signal(&self, _: i32, _: bool) -> bool {
         false
+    }
+    pub fn start_ticks(&self) -> MixResult<u64> {
+        start_ticks(self.pid as i32)
     }
 }

@@ -3247,6 +3247,8 @@ pub(crate) const INLINE_SPECIAL_FORMS: &[&str] = &[
     "script_version",
     "script_path",
     "is_reload_candidate",
+    "proc_adopt",
+    "proc_start_ticks",
     "fs_watch",
     "fs_unwatch",
     "timer_once",
@@ -14506,6 +14508,13 @@ impl Evaluator {
                         }
                         crate::builtins::proc_adopt_native(&eval_args, &mut globals.native_events)?;
                         return Ok(Value::Nil);
+                    }
+                    if name == "proc_start_ticks" {
+                        self.check_capability(name)?;
+                        return crate::builtins::proc_start_ticks_native(
+                            &eval_args,
+                            Some(&self.globals.borrow().native_events),
+                        );
                     }
                     if matches!(name.as_str(), "kill" | "process_alive") && !eval_args.is_empty() {
                         self.check_capability(name)?;

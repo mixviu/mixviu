@@ -266,15 +266,17 @@ async fn call(c: &VerifiedConnection, cmd: &str, args: Value) -> Result<Value, S
         .map_err(|e| format!("{e:#}"))
 }
 
-async fn wait_service(c: &VerifiedConnection, timeout: Duration) {
+async fn wait_service(c: &VerifiedConnection, dir: &Dir, timeout: Duration) {
     let deadline = Instant::now() + timeout;
     loop {
-        if call(c, "rel.state", json!({})).await.is_ok() {
+        let result = call(c, "rel.state", json!({})).await;
+        if result.is_ok() {
             return;
         }
         assert!(
             Instant::now() < deadline,
-            "service {SVC} never answered within {timeout:?}"
+            "service {SVC} never answered within {timeout:?}: {result:?}\nstderr:\n{}",
+            dir.read("citizen.stderr")
         );
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
@@ -342,7 +344,7 @@ if not is_reload_candidate() then start_watch() end
     let node_conf = dir.write("node.conf.mix", &node_conf_text(&broker));
     let mut citizen = Citizen::spawn(bin, &dir, &node_conf, &script_path);
     let c = connect(&broker).await;
-    wait_service(&c, HARD).await;
+    wait_service(&c, &dir, HARD).await;
     let first = wait_lines(&dir, "watch", 1, HARD)[0].fields["pid"]
         .as_i64()
         .unwrap();
@@ -640,10 +642,13 @@ async fn kept_children_are_released_and_the_successor_can_adopt() {
 $a = {tracked}
 $b = {forgotten}
 $c = {survivor}
--- Wait for the fixtures to set their process names before reading stat.
-write_file(env("REL_STATE"), json_encode({{tracked: $a, forgotten: $b, survivor: $c}}))
+$saved = {{
+    tracked: $a, forgotten: $b, survivor: $c,
+    tracked_ticks: proc_start_ticks($a), survivor_ticks: proc_start_ticks($c)
+}}
+write_file(env("REL_STATE"), json_encode($saved))
 on rel.state
-    reply(0, read_file(env("REL_STATE")))
+    reply(0, json_encode($saved))
 end
 "#,
             tracked = tracked.spawn_line(),
@@ -658,7 +663,7 @@ end
         &script,
     );
     let c = connect(&broker).await;
-    wait_service(&c, HARD).await;
+    wait_service(&c, &dir, HARD).await;
     let mut tracked_pipe = tracked.accept();
     let mut forgotten_pipe = forgotten.accept();
     let mut survivor_pipe = survivor.accept();
@@ -669,11 +674,10 @@ end
 
     dir.write(
         "svc.mix",
-        &format!(
-            r#"
-proc_adopt({tracked_pid}, {{start_ticks: proc_start_ticks({tracked_pid})}})
-"#
-        ),
+        r#"
+$saved = json_parse(read_file(env("REL_STATE")))
+proc_adopt($saved.tracked, {start_ticks: $saved.tracked_ticks})
+"#,
     );
     assert!(call(&c, "RELOAD", json!({})).await.is_ok());
     wait_stderr(
@@ -687,12 +691,10 @@ proc_adopt({tracked_pid}, {{start_ticks: proc_start_ticks({tracked_pid})}})
 
     dir.write("svc.mix", &format!(r#"
 $pids = json_parse(read_file(env("REL_STATE")))
-$tracked_ticks = proc_start_ticks($pids.tracked)
-$survivor_ticks = proc_start_ticks($pids.survivor)
 $fresh = nil
 on lifecycle.commit
-    proc_adopt($pids.tracked, {{tag: "tracked", start_ticks: $tracked_ticks}})
-    proc_adopt($pids.survivor, {{tag: "survivor", start_ticks: $survivor_ticks}})
+    proc_adopt($pids.tracked, {{tag: "tracked", start_ticks: $pids.tracked_ticks}})
+    proc_adopt($pids.survivor, {{tag: "survivor", start_ticks: $pids.survivor_ticks}})
     $fresh = {fresh}
     append_file(env("REL_TRACE"), "adopt|" .. json_encode({{tracked: process_alive($pids.tracked), survivor: process_alive($pids.survivor)}}) .. "|t=0" .. chr(10))
 end
@@ -811,7 +813,7 @@ async fn invalid_parse_and_raising_candidate_leave_the_boot_generation_running()
     };
     let (_node_conf, _citizen) = boot(&variant, &dir, &broker);
     let c = connect(&broker).await;
-    wait_service(&c, HARD).await;
+    wait_service(&c, &dir, HARD).await;
 
     let boot = wait_lines(&dir, "boot", 1, HARD);
     assert_eq!(boot.len(), 1, "boot generation launches exactly once");
@@ -900,7 +902,7 @@ async fn committed_reload_retires_old_children_then_launches_one_successor() {
     };
     let (_node_conf, _citizen) = boot(&variant, &dir, &broker);
     let c = connect(&broker).await;
-    wait_service(&c, HARD).await;
+    wait_service(&c, &dir, HARD).await;
 
     let boot = wait_lines(&dir, "boot", 1, HARD);
     let legacy = boot[0].fields["legacy"].as_i64().unwrap();
@@ -975,7 +977,7 @@ async fn wire_spoofed_lifecycle_commit_is_refused_without_side_effects() {
     };
     let (_node_conf, _citizen) = boot(&variant, &dir, &broker);
     let c = connect(&broker).await;
-    wait_service(&c, HARD).await;
+    wait_service(&c, &dir, HARD).await;
 
     let err = call(&c, "lifecycle.commit", json!({"generation": 0}))
         .await
@@ -1020,7 +1022,7 @@ async fn broker_cut_during_candidate_prep_commit_dispatches_and_reconciles() {
     };
     let (_node_conf, mut citizen) = boot(&variant, &dir, &broker);
     let c = connect(&broker).await;
-    wait_service(&c, HARD).await;
+    wait_service(&c, &dir, HARD).await;
     let boot = wait_lines(&dir, "boot", 1, HARD);
     let legacy = boot[0].fields["legacy"].as_i64().unwrap();
     let managed = boot[0].fields["managed"].as_i64().unwrap();
@@ -1051,7 +1053,7 @@ async fn broker_cut_during_candidate_prep_commit_dispatches_and_reconciles() {
     // the supervisor reconnects and re-registers on the native path.
     broker.bounce();
     let c2 = connect(&broker).await;
-    wait_service(&c2, RECONCILE).await;
+    wait_service(&c2, &dir, RECONCILE).await;
     let st = state(&c2).await;
     assert_eq!(
         st["generation"].as_i64().unwrap(),
@@ -1094,7 +1096,7 @@ async fn sigterm_shuts_down_the_child_group_from_prep_and_from_the_dispatching_h
     };
     let (_node_conf, mut citizen_a) = boot(&prep, &dir, &broker);
     let c = connect(&broker).await;
-    wait_service(&c, HARD).await;
+    wait_service(&c, &dir, HARD).await;
     let boot_a = wait_lines(&dir, "boot", 1, HARD);
     let legacy_a = boot_a[0].fields["legacy"].as_i64().unwrap();
     let managed_a = boot_a[0].fields["managed"].as_i64().unwrap();
@@ -1134,7 +1136,7 @@ async fn sigterm_shuts_down_the_child_group_from_prep_and_from_the_dispatching_h
         &script_b,
     );
     let cb = connect(&broker).await;
-    wait_service(&cb, HARD).await;
+    wait_service(&cb, &dir, HARD).await;
     let boot_b = wait_lines(&dir, "boot", 2, HARD);
     assert_eq!(
         boot_b.len(),
@@ -1184,7 +1186,7 @@ async fn offloaded_grace_keeps_reactor_responsive_while_sweeping_a_term_ignoring
     };
     let (_node_conf, _citizen) = boot(&variant, &dir, &broker);
     let c = connect(&broker).await;
-    wait_service(&c, HARD).await;
+    wait_service(&c, &dir, HARD).await;
     wait_trace(&dir, "legacy-ready|", HARD);
     let boot = wait_lines(&dir, "boot", 1, HARD);
     let legacy = boot[0].fields["legacy"].as_i64().unwrap();
