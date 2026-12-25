@@ -50,7 +50,7 @@ pub(super) fn boundaries(rule: SplitRule, size: Size<i32, Logical>) -> (i32, i32
     }
 }
 
-pub(super) fn workspace(comp: &CompState, id: SurfaceId) -> u32 {
+fn workspace(comp: &CompState, id: SurfaceId) -> u32 {
     comp.registry
         .get(id)
         .and_then(|record| record.workspace())
@@ -105,7 +105,7 @@ impl FillOccupancy {
 
 /// With no visible tiles a hidden tile still gets its prospective fill
 /// geometry. One visible tile fills by itself, and stacked tiles count too.
-pub(super) fn can_fill(
+fn can_fill(
     comp: &CompState,
     space: &Space<Window>,
     id: SurfaceId,
@@ -133,11 +133,18 @@ pub(super) fn can_fill(
 
 pub(super) fn outer_rect(
     comp: &CompState,
+    space: &Space<Window>,
+    id: SurfaceId,
     window: &Window,
-    tile: TileSlot,
+    (output, tile): (&str, TileSlot),
     area: Rectangle<i32, Logical>,
-    spec: SplitSpec,
+    occupancy: Option<&FillOccupancy>,
 ) -> Rectangle<i32, Logical> {
+    let index = workspace(comp, id);
+    let spec = comp.tile_spec(output, index);
+    if spec.fill && can_fill(comp, space, id, output, index, occupancy) {
+        return area;
+    }
     tile.rectangle_at(area, boundaries(spec.rule, area.size), gap(comp, window))
 }
 

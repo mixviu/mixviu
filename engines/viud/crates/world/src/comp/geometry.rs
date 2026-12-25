@@ -632,15 +632,10 @@ fn placement_area_with_occupancy(
             Some(Rectangle::new(area.loc, (w, h).into()))
         }
         Placement::Tiled { slot: tile, output } => {
-            let index = tile_layout::workspace(comp, id);
-            let spec = comp.tile_spec(&output, index);
-            let tile_rect =
-                if spec.fill && tile_layout::can_fill(comp, space, id, &output, index, occupancy) {
-                    outer
-                } else {
-                    tile_layout::outer_rect(comp, window, tile, outer, spec)
-                };
-            let area = decor::window::content_area(window, tile_rect);
+            let area = decor::window::content_area(
+                window,
+                tile_layout::outer_rect(comp, space, id, window, (&output, tile), outer, occupancy),
+            );
             let (w, h) = clamp_size((area.size.w, area.size.h), size_hints(window));
             let usable = decor::window::content_area(window, outer);
             let right = matches!(
