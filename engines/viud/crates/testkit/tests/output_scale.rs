@@ -75,12 +75,11 @@ fn live_output_scale_keeps_panels_and_pointer_on_the_last_logical_pixel() {
             "integer scale at {percent}%"
         );
         assert_eq!(h.client.state.output_sizes, [(width, height)]);
-        assert!(
-            h.client
-                .state
-                .layer_configure_sizes
-                .contains(&(protocol_id(&panel), width as u32, 30))
-        );
+        assert!(h.client.state.layer_configure_sizes.contains(&(
+            protocol_id(&panel),
+            width as u32,
+            30
+        )));
         assert!(h.client.state.layer_configure_sizes.contains(&(
             protocol_id(&edge),
             30,

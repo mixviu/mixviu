@@ -81,6 +81,8 @@ pub struct ClientState {
     pub output_scales: Vec<i32>,
     pub output_sizes: Vec<(i32, i32)>,
     pub fractional_scales: Vec<u32>,
+    /// `(layer_surface protocol id, width, height)` in receive order.
+    pub layer_configure_sizes: Vec<(u32, u32, u32)>,
     pub keyboard_enter_serial: Option<u32>,
     pub activation_tokens: Vec<String>,
     pub idle_events: Vec<bool>,
@@ -100,8 +102,6 @@ pub struct ClientState {
     pub xdg_configures: Vec<(u32, u32)>,
     /// `(layer_surface protocol id, serial)` in receive order.
     pub layer_configures: Vec<(u32, u32)>,
-    /// `(layer_surface protocol id, width, height)` in receive order.
-    pub layer_configure_sizes: Vec<(u32, u32, u32)>,
     /// Latest configured width and height by layer surface protocol id.
     pub layer_sizes: HashMap<u32, (u32, u32)>,
     /// Actual toplevel configure sizes/states, associated with their object.
@@ -844,10 +844,13 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for ClientState {
         {
             let id = protocol_id(layer);
             state.layer_configures.push((id, serial));
-            state.layer_configure_sizes.push((id, width, height));
             state.layer_sizes.insert(id, (width, height));
             layer.ack_configure(serial);
             state.configures += 1;
+        }
+        if let zwlr_layer_surface_v1::Event::Configure { width, height, .. } = event {
+            let size = (protocol_id(layer), width, height);
+            state.layer_configure_sizes.push(size);
         }
     }
 }

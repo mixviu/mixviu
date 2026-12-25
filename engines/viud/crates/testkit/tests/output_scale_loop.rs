@@ -1,0 +1,463 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
+//! A live scale change through the loop-level `output_scale::apply`: what
+//! happens to windows, neighbouring outputs, popups, corners, refusals and
+//! pointers. Real clients, no renderer and no backend.
+use std::collections::BTreeMap;
+
+use dispatcher::wire::trait_::surface_event::{InteractiveOp, SurfaceEvent, SurfaceHandle};
+use dispatcher::wire::trait_::wire_trait::WireTrait;
+use smithay::desktop::{PopupManager, Window};
+use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
+use smithay::reexports::calloop::EventLoop;
+use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Transform};
+use smithay::wayland::seat::WaylandFocus;
+use testkit::Harness;
+use world::comp::{output_scale, usable::Reserved};
+use world::state::{Loader, Loop, Orchestrator, StatusSession};
+use world::window::interface::data::WindowFullscreen;
+use world::window::interface::record::window::LoopWindow;
+
+const DOCK: i32 = 30;
+
+struct Desk {
+    h: Harness,
+    lp: Loop,
+    output: Output,
+    _event_loop: EventLoop<'static, Loop>,
+}
+
+fn output(name: &str, percent: u32, transform: Transform) -> Output {
+    let output = Output::new(
+        name.into(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Example".into(),
+            model: "Panel".into(),
+            serial_number: name.into(),
+        },
+    );
+    output.change_current_state(
+        Some(Mode {
+            size: (3840, 2160).into(),
+            refresh: 60_000,
+        }),
+        Some(transform),
+        Some(Scale::Fractional(f64::from(percent) / 100.0)),
+        Some((0, 0).into()),
+    );
+    output
+}
+
+impl Desk {
+    /// One 3840x2160 output, `left`, started at `percent`.
+    fn new(percent: u32, transform: Transform) -> Self {
+        let h = Harness::new();
+        let event_loop: EventLoop<'static, Loop> = EventLoop::try_new().unwrap();
+        let kernel = Default::default();
+        let worlds = world::world::manager::WorldManager::new(
+            world::kind::build::base::spatial(
+                world::world::manager::MAIN_WORLD,
+                "main",
+                vec![
+                    Box::new(world::camera::system::base::CameraSystem),
+                    Box::new(world::window::system::base::WindowSystem),
+                    Box::new(world::surface::system::base::SurfaceSystem),
+                    Box::new(world::canvas::system::base::CanvasSystem),
+                    Box::new(world::seat::system::pointer::base::PointerSystem),
+                ],
+                &kernel,
+            ),
+            world::kind::build::base::overlay(
+                world::world::manager::KERNEL,
+                "kernel",
+                vec![],
+                &kernel,
+            ),
+            &kernel,
+        );
+        let dh = h.wire.state.output.display_handle.clone();
+        let inner = Orchestrator::new(
+            world::environment::type_::base::Environment {
+                gpu: String::new(),
+                desktop_name: "testkit".into(),
+            },
+            false,
+            Loader {
+                socket_name: "testkit-scale".into(),
+                display_handle: dh.clone(),
+                loop_signal: event_loop.get_signal(),
+            },
+            kernel,
+            worlds,
+        );
+        let mut lp = Loop::new(inner, &dh, None, event_loop.handle());
+        let output = output("left", percent, transform);
+        lp.inner.map_output_everywhere(&output, (0, 0).into());
+        lp.inner.cursor_output = Some(world::state::output_key(&output));
+        lp.inner.comp.reserved.insert(
+            "left".into(),
+            Reserved {
+                bottom: DOCK,
+                ..Reserved::default()
+            },
+        );
+        world::camera::pin::pin(&mut lp.inner);
+        Self {
+            h,
+            lp,
+            output,
+            _event_loop: event_loop,
+        }
+    }
+
+    /// A client window of this size at `at`, in the loop's Space.
+    fn window(&mut self, at: (i32, i32), size: (i32, i32)) -> Window {
+        let (surface, _, _) = self.h.mapped_toplevel(size.0, size.1);
+        let handle = self.h.handle_of(&surface);
+        let window = self
+            .h
+            .wire
+            .inner
+            .space
+            .state
+            .elements()
+            .find(|window| SurfaceHandle::of_window(window).as_ref() == Some(&handle))
+            .unwrap()
+            .clone();
+        assert_eq!(window.geometry().size, size.into());
+        self.lp
+            .inner
+            .host_space_mut()
+            .state
+            .map_element(window.clone(), at, false);
+        window
+    }
+
+    fn scale(&mut self, scales: &[(&str, u32)]) -> (bool, Vec<(String, u32)>) {
+        let scales: BTreeMap<_, _> = scales.iter().map(|(n, p)| (n.to_string(), *p)).collect();
+        // The registry the clients' windows live in.
+        std::mem::swap(
+            &mut self.lp.inner.comp.registry,
+            &mut self.h.wire.inner.comp.registry,
+        );
+        let result = output_scale::apply(&mut self.lp, scales);
+        std::mem::swap(
+            &mut self.lp.inner.comp.registry,
+            &mut self.h.wire.inner.comp.registry,
+        );
+        result
+    }
+
+    fn at(&self, window: &Window) -> (i32, i32) {
+        let at = self
+            .lp
+            .inner
+            .host_space()
+            .state
+            .element_location(window)
+            .unwrap();
+        (at.x, at.y)
+    }
+
+    fn geometry(&self, output: &Output) -> Rectangle<i32, Logical> {
+        self.lp
+            .inner
+            .host_space()
+            .state
+            .output_geometry(output)
+            .unwrap()
+    }
+
+    fn put(&mut self, window: &Window, at: (i32, i32)) {
+        self.lp
+            .inner
+            .host_space_mut()
+            .state
+            .relocate_element(window, at);
+    }
+
+    fn pointer(&self) -> Point<f64, Logical> {
+        let pointer = self.lp.state.seat.seat.get_pointer().unwrap();
+        pointer.current_location()
+    }
+}
+
+#[test]
+fn floating_windows_out_of_reach_come_back_and_return_when_untouched() {
+    for (percent, width, height) in [
+        (175, 2195, 1235),
+        (225, 1707, 960),
+        (250, 1536, 864),
+        (275, 1397, 786),
+    ] {
+        let mut desk = Desk::new(100, Transform::Normal);
+        let (w, h) = (340, 200);
+        let far = desk.window((3400, 1900), (w, h));
+        let right = desk.window((width + 24, 40), (w, h));
+        let low = desk.window((50, height - DOCK - 10), (w, h));
+        let untouched = desk.window((10, 20), (w, h));
+        // Enough of it shows to take hold of, so it stays.
+        let partly = desk.window((width - 100, 300), (w, h));
+        let minimized = desk.window((3000, 100), (w, h));
+        let id = desk
+            .h
+            .comp()
+            .registry
+            .id_for_handle(&SurfaceHandle::of_window(&minimized).unwrap())
+            .unwrap();
+        desk.lp.inner.comp.note_minimized(id, true);
+        let first: Vec<_> = [&far, &right, &low, &untouched, &partly, &minimized]
+            .map(|window| desk.at(window))
+            .into();
+
+        assert!(desk.scale(&[("left", percent)]).0);
+        assert_eq!(
+            desk.geometry(&desk.output).size,
+            (width, height).into(),
+            "at {percent}%"
+        );
+        let (end_x, end_y) = (width - w, height - DOCK - h);
+        assert_eq!(desk.at(&far), (end_x, end_y), "at {percent}%");
+        assert_eq!(desk.at(&right), (end_x, 40), "at {percent}%");
+        assert_eq!(desk.at(&low), (50, end_y), "at {percent}%");
+        assert_eq!(desk.at(&untouched), first[3], "at {percent}%");
+        assert_eq!(desk.at(&partly), first[4], "at {percent}%");
+        assert_eq!(desk.at(&minimized), (end_x, 100), "at {percent}%");
+
+        // Through a second stop, and one window moved by a person on the way.
+        desk.scale(&[("left", 300)]);
+        assert_eq!(desk.at(&far), (1280 - w, 720 - DOCK - h));
+        desk.put(&right, (60, 70));
+        desk.scale(&[]);
+        assert_eq!(desk.at(&right), (60, 70), "a moved window stays");
+        for (window, at) in [&far, &low, &untouched, &partly, &minimized]
+            .into_iter()
+            .zip([first[0], first[2], first[3], first[4], first[5]])
+        {
+            assert_eq!(desk.at(window), at, "back from {percent}%");
+        }
+    }
+}
+
+#[test]
+fn a_fullscreen_window_covers_the_new_size_and_leaves_to_a_reachable_place() {
+    for (percent, size) in [(175, (2195, 1235)), (225, (1707, 960)), (275, (1397, 786))] {
+        let mut desk = Desk::new(100, Transform::Normal);
+        let window = desk.window((0, 0), (3840, 2160));
+        window.set_fullscreen(Some(WindowFullscreen {
+            restore_loc: (3400, 100).into(),
+            restore_size: (340, 200).into(),
+        }));
+        desk.scale(&[("left", percent)]);
+        assert_eq!(desk.at(&window), (0, 0));
+        assert_eq!(
+            world::camera::transform::translate::slot::decided_size(&window),
+            Some(size.into()),
+            "at {percent}%"
+        );
+        let restore = window.fullscreen().unwrap();
+        assert_eq!(restore.restore_loc, (size.0 - 340, 100).into());
+        desk.scale(&[]);
+        let restore = window.fullscreen().unwrap();
+        assert_eq!(restore.restore_loc, (3400, 100).into());
+    }
+}
+
+#[test]
+fn a_neighbouring_output_stays_edge_to_edge_and_keeps_its_windows() {
+    let mut desk = Desk::new(250, Transform::Normal);
+    let right = output("right", 100, Transform::Normal);
+    desk.lp
+        .inner
+        .map_output_everywhere(&right, (1536, 0).into());
+    let window = desk.window((1536 + 400, 50), (340, 200));
+    desk.lp.inner.comp.injection.agent_pointer = Some((1536.0 + 200.0, 90.0));
+    for (percent, width) in [(175, 2195), (225, 1707), (275, 1397), (200, 1920)] {
+        desk.scale(&[("left", percent)]);
+        assert_eq!(desk.geometry(&desk.output).loc, (0, 0).into());
+        assert_eq!(desk.geometry(&desk.output).size.w, width);
+        assert_eq!(desk.geometry(&right).loc, (width, 0).into());
+        assert_eq!(right.current_location(), (width, 0).into());
+        assert_eq!(desk.at(&window), (width + 400, 50), "at {percent}%");
+        assert_eq!(
+            desk.lp.inner.comp.injection.agent_pointer,
+            Some((f64::from(width) + 200.0, 90.0))
+        );
+    }
+}
+
+#[test]
+fn an_agent_pointer_on_the_far_edge_ends_inside_the_output() {
+    let mut desk = Desk::new(250, Transform::Normal);
+    desk.lp.inner.comp.injection.agent_pointer = Some((1536.0, 864.0));
+    desk.scale(&[("left", 275)]);
+    let (x, y) = desk.lp.inner.comp.injection.agent_pointer.unwrap();
+    assert!(x < 1397.0 && x > 1396.0, "{x}");
+    assert!(y < 786.0 && y > 785.0, "{y}");
+}
+
+#[test]
+fn open_popups_close_when_the_scale_changes() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let (surface, xdg, _) = desk.h.mapped_toplevel(340, 200);
+    let menu = desk.h.client.create_surface();
+    let _popup = desk.h.client.popup(&menu, &xdg);
+    desk.h.client.commit(&menu);
+    desk.h.roundtrip();
+    desk.h.client.attach(&menu, 20, 20);
+    desk.h.roundtrip();
+    let handle = desk.h.handle_of(&surface);
+    let window = desk
+        .h
+        .wire
+        .inner
+        .space
+        .state
+        .elements()
+        .find(|window| SurfaceHandle::of_window(window).as_ref() == Some(&handle))
+        .unwrap()
+        .clone();
+    desk.lp
+        .inner
+        .host_space_mut()
+        .state
+        .map_element(window.clone(), (100, 100), false);
+    let root = window.wl_surface().unwrap().into_owned();
+    assert_eq!(PopupManager::popups_for_surface(&root).count(), 1);
+    assert!(!desk.scale(&[]).0);
+    assert_eq!(PopupManager::popups_for_surface(&root).count(), 1);
+    assert!(desk.scale(&[("left", 225)]).0);
+    assert_eq!(PopupManager::popups_for_surface(&root).count(), 0);
+}
+
+#[test]
+fn a_resting_pointer_keeps_its_far_corner_also_on_a_rotated_output() {
+    // The far corner in physical pixels, as the person sees the screen.
+    for (transform, far) in [
+        (Transform::Normal, (3840.0, 2160.0)),
+        (Transform::_90, (2160.0, 3840.0)),
+    ] {
+        for percent in [100, 125, 150, 175, 200, 225, 275, 300] {
+            let mut desk = Desk::new(250, transform);
+            desk.lp.inner.pointer_mut().motion = far.into();
+            desk.scale(&[("left", percent)]);
+            let size = desk.geometry(&desk.output).size;
+            assert_eq!(size.w > size.h, transform == Transform::Normal);
+            assert_eq!(
+                desk.lp.inner.comp.corners.contact(),
+                Some(policy::corner::Corner::BottomRight),
+                "{transform:?} at {percent}%"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_refused_scale_is_reported_once_when_its_output_appears() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    assert_eq!(desk.scale(&[("late", 130)]), (false, vec![]));
+    let late = output("late", 100, Transform::Normal);
+    desk.lp.inner.map_output_everywhere(&late, (3840, 0).into());
+    let refused = vec![("late".to_string(), 130)];
+    assert_eq!(desk.lp.inner.output_scales.take_refused(), refused);
+    // The same value again, or the same output again, says nothing new.
+    assert_eq!(desk.scale(&[("late", 130)]), (false, vec![]));
+    desk.lp.inner.unmap_output_everywhere(&late);
+    desk.lp.inner.map_output_everywhere(&late, (3840, 0).into());
+    assert_eq!(desk.lp.inner.output_scales.take_refused(), vec![]);
+    // A good value in between makes it news again.
+    assert_eq!(desk.scale(&[("late", 200)]), (true, vec![]));
+    assert_eq!(desk.scale(&[("late", 130)]), (false, refused));
+}
+
+#[test]
+fn a_paused_session_moves_the_pointer_inside_when_it_resumes() {
+    for (percent, width, height) in [(175, 2195, 1235), (225, 1707, 960), (275, 1397, 786)] {
+        let mut desk = Desk::new(100, Transform::Normal);
+        desk.lp.inner.pointer_mut().motion = (3840.0, 2160.0).into();
+        desk.lp.inner.output_scales.pointer_pending = true;
+        policy_host::input::service_scaled_pointer(&mut desk.lp);
+        assert!(desk.pointer().x > 3839.0);
+
+        desk.lp.inner.status_session = StatusSession::Paused;
+        desk.scale(&[("left", percent)]);
+        policy_host::input::retarget_scaled_pointers(&mut desk.lp);
+        assert!(desk.pointer().x > 3839.0, "a paused seat takes no motion");
+        desk.lp.inner.status_session = StatusSession::Active;
+        policy_host::input::service_scaled_pointer(&mut desk.lp);
+        let at = desk.pointer();
+        assert_eq!(
+            (at.x.floor() as i32, at.y.floor() as i32),
+            (width - 1, height - 1),
+            "at {percent}%"
+        );
+        assert!(!desk.lp.inner.output_scales.pointer_pending);
+    }
+}
+
+#[test]
+fn a_held_button_follows_the_cursor_and_its_release_moves_nothing() {
+    use smithay::backend::input::ButtonState;
+    use smithay::input::pointer::ButtonEvent;
+    for percent in [175, 225, 275] {
+        let mut desk = Desk::new(100, Transform::Normal);
+        desk.lp.inner.pointer_mut().motion = (3000.0, 1000.0).into();
+        let pointer = desk.lp.state.seat.seat.get_pointer().unwrap();
+        let mut button = |lp: &mut Loop, state| {
+            pointer.button(
+                &mut lp.state,
+                &ButtonEvent {
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: 1,
+                    button: 0x110,
+                    state,
+                },
+            );
+        };
+        button(&mut desk.lp, ButtonState::Pressed);
+        assert!(pointer.is_grabbed());
+        desk.scale(&[("left", percent)]);
+        policy_host::input::retarget_scaled_pointers(&mut desk.lp);
+        let held = desk.pointer();
+        let scale = f64::from(percent) / 100.0;
+        assert!((held.x - 3000.0 / scale).abs() < 0.01, "{held:?}");
+        assert!((held.y - 1000.0 / scale).abs() < 0.01, "{held:?}");
+        button(&mut desk.lp, ButtonState::Released);
+        assert!(!pointer.is_grabbed());
+        assert_eq!(desk.pointer(), held);
+    }
+}
+
+#[test]
+fn a_window_move_ends_where_it_stands() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let window = desk.window((100, 100), (340, 200));
+    let handle = SurfaceHandle::of_window(&window).unwrap();
+    let interactive = |desk: &mut Desk, op| {
+        desk.h.wire.inner.comp.apply(SurfaceEvent::Interactive {
+            handle: handle.clone(),
+            op,
+        });
+    };
+    interactive(
+        &mut desk,
+        InteractiveOp::Begin {
+            edges: 0,
+            pointer: (110.0, 110.0).into(),
+        },
+    );
+    interactive(&mut desk, InteractiveOp::Update { dx: 900.0, dy: 0.0 });
+    desk.lp.inner.comp.interactive = desk.h.wire.inner.comp.interactive.take();
+    desk.scale(&[("left", 225)]);
+    let grab = desk.lp.inner.comp.interactive.unwrap();
+    assert!(grab.ended && !grab.updated && !grab.cancelled);
+    std::mem::swap(
+        &mut desk.lp.inner.comp.registry,
+        &mut desk.h.wire.inner.comp.registry,
+    );
+    policy_host::control::apply_interactive(&mut desk.lp);
+    assert!(desk.lp.inner.comp.interactive.is_none());
+    assert_eq!(desk.at(&window), (100, 100));
+}

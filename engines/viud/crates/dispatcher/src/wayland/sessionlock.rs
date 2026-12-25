@@ -180,12 +180,13 @@ pub fn output_scale_changed(dispatch: &Dispatch, output: &Output) {
     ) else {
         return;
     };
-    surface.with_pending_state(|state| state.size = Some(size.into()));
-    surface.send_configure();
+    // As for layers: the scale is known before the size asks for a buffer.
     protocols::fractional::state::emit_to_surfaces(
         output.current_scale().fractional_scale(),
         [surface.wl_surface()],
     );
+    surface.with_pending_state(|state| state.size = Some(size.into()));
+    surface.send_configure();
 }
 
 impl SessionLockHandler for Dispatch {

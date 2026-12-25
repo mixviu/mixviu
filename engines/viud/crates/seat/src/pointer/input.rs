@@ -22,14 +22,22 @@ pub fn retarget_stationary(lp: &mut world::state::Loop) -> bool {
     retarget_stationary_at(lp, None)
 }
 
-/// Reproject the same hardware cursor after a change in output scale.
+/// Reproject the same hardware cursor after a change in output scale. False
+/// while the session cannot take it: the caller keeps the change pending.
 pub fn retarget_scaled(lp: &mut world::state::Loop) -> bool {
+    use dispatcher::wire::trait_::wire_trait::WireTrait;
     use smithay::utils::Point;
     use world::camera::transform::translate::transform::Transform;
     use world::state::CoordinateTrait;
 
+    if lp.inner.host_space().state.outputs().next().is_none() {
+        return false;
+    }
+
     let raw = lp.inner.pointer().motion;
-    let screen = lp.size_ctx_all().screen_size_physical;
+    let Some(screen) = world::comp::output_scale::physical_size(lp.inner.current_output()) else {
+        return false;
+    };
     let physical =
         world::comp::corners::clamp_to_last_output_pixel(Point::from((raw.x, raw.y)), screen);
     let context = lp.pointer_context(physical);
@@ -68,7 +76,9 @@ fn retarget_stationary_at(
     let Some(pointer) = lp.state.seat.seat.get_pointer() else {
         return false;
     };
-    if pointer.is_grabbed() {
+    // A grab keeps its focus and follows the cursor to its new position. Left
+    // behind, it would jump there at the next motion or when it ends.
+    if pointer.is_grabbed() && location.is_none() {
         return false;
     }
     let location = location.unwrap_or_else(|| pointer.current_location());

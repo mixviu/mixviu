@@ -563,8 +563,8 @@ impl Orchestrator {
         output: &smithay::output::Output,
         location: smithay::utils::Point<i32, smithay::utils::Logical>,
     ) {
-        let _ = self.output_scales.apply(output);
-        self.for_each_space(|space| {
+        self.output_scales.apply_or_report(output);
+        self.for_each_space(|_, space| {
             space.map_output(output, location);
             space.refresh_outputs_with(|_window, _output| Some(unclipped()));
         });
@@ -577,7 +577,7 @@ impl Orchestrator {
     /// from the list, and the retain pass inside `refresh_outputs_with` is what turns
     /// that into `wl_surface.leave`.
     pub fn unmap_output_everywhere(&mut self, output: &smithay::output::Output) {
-        self.for_each_space(|space| {
+        self.for_each_space(|_, space| {
             space.unmap_output(output);
             space.refresh_outputs_with(|_window, _output| Some(unclipped()));
         });
@@ -585,7 +585,10 @@ impl Orchestrator {
 
     /// Run `f` against every world's window Space. Overlay worlds hold none and are
     /// skipped.
-    fn for_each_space(&mut self, mut f: impl FnMut(&mut smithay::desktop::Space<Window>)) {
+    pub(crate) fn for_each_space(
+        &mut self,
+        mut f: impl FnMut(uuid::Uuid, &mut smithay::desktop::Space<Window>),
+    ) {
         for id in self.worlds.ids() {
             if let Some(host) = self
                 .worlds
@@ -593,7 +596,7 @@ impl Orchestrator {
                 .storage_mut()
                 .try_get_mut(&crate::host::space::base::SPACE_MUT)
             {
-                f(&mut host.inner.state);
+                f(id, &mut host.inner.state);
             }
         }
     }
@@ -1161,7 +1164,7 @@ impl Orchestrator {
     ///   entered, and `output_leave` sends its own leaves — so a parked world is still
     ///   owed nothing.
     pub fn refresh_space(&mut self) {
-        self.for_each_space(|space| {
+        self.for_each_space(|_, space| {
             space.refresh_alive();
         });
         // The X11 configures staged this frame, once per presented frame — see
