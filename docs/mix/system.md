@@ -1018,8 +1018,31 @@ protection. The [generation lifetime](serve.md#native-events-and-generation-life
 governs reload, shutdown and descendant cleanup. Managed retirement does not
 deliver a terminal event to another evaluator generation.
 
+`spawn(argv, {exit_event:true, keep:true})` releases the child and its process
+group on evaluator retirement without signalling them or delivering an exit
+event. `keep` defaults to false, requires `exit_event:true` and conflicts with
+`die_with_parent:true`.
+
+Record the PID and `proc_start_ticks(pid)` immediately after spawn. This Linux
+builtin reads field 22 of `/proc/PID/stat`, the start time in kernel ticks since
+boot. The successor calls `proc_adopt(pid, {tag, start_ticks})` with the stored
+value. It opens the pidfd before checking the start time. A missing PID or
+different start time raises `PROC_GONE` without signalling the process. Use
+`on lifecycle.commit` to adopt after a reload. A PID already monitored or owned
+by another Mix reaper raises `PROC_OWNED`.
+
+Adoption shares the 128-slot limit and delivers one `proc.exited` event with
+`adopted:true`. If the Mix process is the kernel parent, it reaps the child
+and includes the real exit status, even when the child was already a zombie at
+adoption. For a process with another parent, both status fields are nil.
+Retirement releases adopted processes without signalling them. A released child
+that still belongs to the Mix process keeps a silent pidfd reaper. If a later
+adoption succeeds before that reaper collects the exit, the same worker
+delivers the status to the adopter.
+
 `kill($pid, signal)` and `process_alive($pid)` use the registered pidfd while the
-child is retained, without competing for its exit status. After the exit has
+child is retained, without competing for its exit status. For an adopted
+process, `process_alive` reports false as soon as its pidfd signals exit. After the exit has
 been delivered and the slot reclaimed, the numeric PID is no longer an owned
 identity: discard it. Negative PID/group operations keep their existing raw
 meaning. Do not reap managed children from an embedding application's SIGCHLD
