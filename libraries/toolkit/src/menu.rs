@@ -2198,6 +2198,9 @@ fn render_picked(
             };
             (layout, height)
         };
+        // A level taller than its room scrolls, and its bar takes width too.
+        let bar_width = ui.spacing().scroll.allocated_width();
+        let gutter_for = |height: f32, room: f32| if height > room { bar_width } else { 0.0 };
         let mut level = 0;
         // The bottom edge the current level may grow to: the window's, or
         // its opener row's top when a submenu with no room beside its parent
@@ -2215,11 +2218,7 @@ fn render_picked(
                 level_bottom - origin.y
             };
             let header = searching(&st).filter(|_| level == search_level);
-            let gutter = if layout.size.y + header_height + margin.sum().y > room {
-                ui.spacing().scroll.allocated_width()
-            } else {
-                0.0
-            };
+            let gutter = gutter_for(layout.size.y + header_height + margin.sum().y, room);
             let max_width = max_width.map(|width| width.min(layout.size.x + gutter));
             let mut outer = layout.size + margin.sum() + vec2(gutter, header_height);
             if let Some(width) = compact_width {
@@ -2341,11 +2340,13 @@ fn render_picked(
                 let (layout, header_height) = measure(&st, level + 1, e);
                 layout.size + margin.sum() + vec2(0.0, header_height)
             });
-            let mut child = child.unwrap_or(Vec2::ZERO);
-            child.y = child.y.min(tallest);
-            if let Some(width) = compact_width {
-                child.x = child.x.min(width);
-            }
+            let content = child.unwrap_or(Vec2::ZERO);
+            // The width it will take in its own turn, given that much room.
+            let width_in = |room: f32| {
+                (content.x + gutter_for(content.y, room))
+                    .min(compact_width.unwrap_or(f32::INFINITY))
+            };
+            let child = vec2(width_in(bottom - bar_bottom), content.y.min(tallest));
             let beside = shown.frame.right() + metrics.submenu_gap;
             let flipped = shown.frame.left() - metrics.submenu_gap - child.x;
             level_bottom = bottom;
@@ -2370,18 +2371,18 @@ fn render_picked(
                 // clamp would slide it over the parent and cover the row
                 // that opened it. Open below that row, or above it when
                 // that side has more room; a tall one scrolls in its room.
-                let x = row
-                    .left()
-                    .min(screen.right() - metrics.edge_gap - child.x)
-                    .max(screen.left());
                 let below = bottom - row.bottom();
                 let above = row.top() - bar_bottom;
-                let y = if below >= child.y || below >= above {
-                    row.bottom()
+                let (y, room) = if below >= child.y || below >= above {
+                    (row.bottom(), below)
                 } else {
                     level_bottom = row.top();
-                    (row.top() - child.y).max(bar_bottom)
+                    ((row.top() - child.y).max(bar_bottom), above)
                 };
+                let x = row
+                    .left()
+                    .min(screen.right() - metrics.edge_gap - width_in(room))
+                    .max(screen.left());
                 origin = pos2(x, y);
             }
             level += 1;
