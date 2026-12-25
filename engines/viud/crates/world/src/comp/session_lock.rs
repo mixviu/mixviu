@@ -114,6 +114,9 @@ fn enter(lp: &mut Loop) {
     super::region::finish(lp, super::region::Outcome::Locked);
     lp.inner.comp.interactive = None;
     lp.inner.comp.drag = None;
+    // A Super/Alt drag ends with the lock (Cancel, before the generic grab
+    // teardown below): no press under the lock feeds it.
+    dispatcher::wayland::grab::interactive::cancel_shortcut(&mut lp.state, time);
     let seat = lp.state.seat.seat.clone();
     if let Some(keyboard) = seat.get_keyboard() {
         lp.inner.comp.lock.prior_focus = keyboard.current_focus();

@@ -17,6 +17,15 @@ pub(super) fn press(lp: &mut Loop, device: &str, button: u32, serial: Serial, ti
     let (Some(pointer), Some(keyboard)) = (seat.get_pointer(), seat.get_keyboard()) else {
         return false;
     };
+    // A drag never outlives the session lock or its window. The lock entry
+    // ends it too; this also covers a press that arrives first, and a window
+    // that unmapped mid-drag. This press is then judged like any other: under
+    // the lock it reaches the lock surface.
+    if let Some(handle) = interactive::shortcut_window(&lp.state)
+        && (world::comp::session_lock::active(lp) || !mapped(lp, &handle))
+    {
+        interactive::cancel_shortcut(&mut lp.state, time);
+    }
     // The drag takes every press until it ends, so no client sees the release
     // of a press it never got. Its own button pressed again ends it: a second
     // device, or a release that was lost.
@@ -99,6 +108,14 @@ pub(super) fn press(lp: &mut Loop, device: &str, button: u32, serial: Serial, ti
     }
     lp.state.window_action_buttons.take(device, button, !menu);
     true
+}
+
+fn mapped(lp: &Loop, handle: &SurfaceHandle) -> bool {
+    let registry = &lp.inner.comp.registry;
+    registry
+        .id_for_handle(handle)
+        .and_then(|id| registry.get(id))
+        .is_some_and(|record| record.mapped())
 }
 
 /// True when the release is of a press the shortcuts took: it is consumed,

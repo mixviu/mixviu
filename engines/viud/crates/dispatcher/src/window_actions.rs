@@ -46,6 +46,19 @@ impl ShortcutPresses {
         self.taken.insert(key, 1);
     }
 
+    /// The drag ended some other way (the lock, a VT switch, its window
+    /// gone). The presses it took keep their counts, so their releases still
+    /// reach no client.
+    pub fn end_drag(&mut self) {
+        self.drag = None;
+    }
+
+    /// Forget every press: a VT switch hands the held buttons' releases to
+    /// another session, so none of them will come back here.
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
     /// A release. `None` when this device has no taken press of this button
     /// outstanding: the release belongs to whoever saw the press. `Some(ends)`
     /// when it is consumed; `ends` when it releases the press that started

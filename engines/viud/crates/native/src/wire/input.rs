@@ -391,6 +391,13 @@ pub fn register(
 /// while grabs and focused clients can still consume them.
 pub(super) fn release_held(state: &mut world::state::Loop) {
     seat::keyboard::input::keyboard::release_held_keys(state);
+    // A Super/Alt drag ends, and the presses it took are forgotten: their
+    // releases go to the other VT.
+    dispatcher::wayland::grab::interactive::cancel_shortcut(
+        &mut state.state,
+        world::seat::event_time_ms(),
+    );
+    state.state.window_action_buttons.clear();
     seat::pointer::input::tablet::revoke::flush(state, 0);
     if let Some(pointer) = state.state.seat.seat.get_pointer() {
         for button in pointer.current_pressed() {

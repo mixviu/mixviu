@@ -5350,15 +5350,34 @@ fn super_window_actions_and_title_bar_bus_verb() {
         thread::sleep(Duration::from_millis(20));
     }
 
-    let mut csd = Pattern::sized(connect(&mut process), "super-csd", (180, 120), false);
-    csd.wait_callback(0);
-    let csd = bus.window_for("super-csd", &mut [&mut csd]);
+    let mut csd_app = Pattern::sized(connect(&mut process), "super-csd", (180, 120), false);
+    csd_app.wait_callback(0);
+    let csd = bus.window_for("super-csd", &mut [&mut csd_app]);
     let refusal = bus.call_rc("comp.window.decorations", set(&csd, false, false), 10);
     assert_eq!(refusal["reason"], "This app draws its own title bar");
     assert_eq!(
         refusal["hint"],
         "viud draws no title bar here, so it cannot hide or show one; if the app has a 'use system title bar' setting, turn it on and reopen the window. Super+drag still moves it."
     );
+
+    // A drag whose window goes away ends at the next press, which is then
+    // judged like any other: it reaches the app under the pointer, and the
+    // drag's own release still reaches nobody.
+    let (cx, cy) = coordinates(&csd);
+    point(cx + 90.0, cy + 60.0);
+    csd_app.roundtrip();
+    super_key("press");
+    button("left", "press");
+    super_key("release");
+    csd_app.destroy_window();
+    let (ax, ay) = coordinates(&bus.window_for("super-window-actions", &mut [&mut app]));
+    point(ax + 20.0, ay + 20.0);
+    app.roundtrip();
+    let before = app.state.pointer_buttons;
+    button("right", "click");
+    button("left", "release");
+    app.roundtrip();
+    assert_eq!(app.state.pointer_buttons, before + 2);
 
     // The session lock redacts the person's choice to null (unknown) on both
     // row families, never a value; unlocked readers see it again.
@@ -5397,9 +5416,75 @@ fn super_window_actions_and_title_bar_bus_verb() {
     settle(&json!("hidden"));
     let lock = app.lock_session();
     settle(&Value::Null);
+    // No title bar changes while locked, and no event about one.
+    let refused = bus.call_rc("comp.window.decorations", set(&resized, true, false), 10);
+    assert_eq!(refused["error"], "locked");
     lock.unlock_and_destroy();
     app.roundtrip();
     settle(&json!("hidden"));
+    let events = observer.request(&bus, "observer.decorations");
+    let titles: Vec<&Value> = events["body"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| &event["title_bar"])
+        .collect();
+    assert_eq!(titles, [&json!("hidden"), &json!("shown"), &json!("hidden")]);
+
+    // A drag under way when the session locks ends with the lock: the lock
+    // surface gets the next press and release as a pair, the window stays and
+    // the app sees nothing; after unlock a fresh drag works.
+    let (ax, ay) = coordinates(&bus.window_for("super-window-actions", &mut [&mut app]));
+    point(ax + 40.0, ay + 40.0);
+    app.roundtrip();
+    let before = app.state.pointer_buttons;
+    super_key("press");
+    button("left", "press");
+    super_key("release");
+    let log = process.root.join("super-lock.log");
+    let file = fs::File::create(&log).unwrap();
+    let mut locker = Command::new(binary("testkit-lock-client"))
+        .args(["--hold", "20"])
+        .env("XDG_RUNTIME_DIR", &process.root)
+        .env("WAYLAND_DISPLAY", "wayland-headless-test")
+        .stdout(std::process::Stdio::from(file.try_clone().unwrap()))
+        .stderr(file)
+        .spawn()
+        .unwrap();
+    let wait = |text: &str| {
+        let until = Instant::now() + Duration::from_secs(5);
+        while !fs::read_to_string(&log).unwrap().contains(text) {
+            assert!(Instant::now() < until, "lock client did not report {text}");
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+    wait("locked");
+    point(ax + 140.0, ay + 100.0);
+    button("left", "release");
+    button("left", "click");
+    wait("button 272 released");
+    let log_text = fs::read_to_string(&log).unwrap();
+    let buttons: Vec<&str> = log_text
+        .lines()
+        .filter(|line| line.starts_with("button "))
+        .collect();
+    assert_eq!(buttons, ["button 272 pressed", "button 272 released"]);
+    assert_eq!(unsafe { libc::kill(locker.id() as i32, libc::SIGUSR1) }, 0);
+    wait("unlocked");
+    assert!(locker.wait().unwrap().success());
+    app.roundtrip();
+    assert_eq!(app.state.pointer_buttons, before);
+    let row = bus.window_for("super-window-actions", &mut [&mut app]);
+    assert_eq!(coordinates(&row), (ax, ay));
+    point(ax + 40.0, ay + 40.0);
+    super_key("press");
+    button("left", "press");
+    super_key("release");
+    point(ax + 60.0, ay + 50.0);
+    button("left", "release");
+    let row = bus.window_for("super-window-actions", &mut [&mut app]);
+    assert_eq!(coordinates(&row), (ax + 20.0, ay + 10.0));
+    assert_eq!(app.state.pointer_buttons, before);
 }
 
 #[test]

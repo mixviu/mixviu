@@ -220,6 +220,34 @@ pub fn shortcut_button(dispatch: &Dispatch) -> Option<u32> {
     })?
 }
 
+/// The window of the move or resize [`start_shortcut`] has under way.
+pub fn shortcut_window(dispatch: &Dispatch) -> Option<SurfaceHandle> {
+    dispatch.seat.seat.get_pointer()?.with_grab(|_, grab| {
+        grab.downcast_ref::<InteractiveGrab>()
+            .filter(|grab| grab.shortcut)
+            .map(|grab| grab.handle.clone())
+    })?
+}
+
+/// End a shortcut move or resize that must not outlive the session lock, a
+/// VT switch or its window: Cancel, so the host commits no zone, and the
+/// presses it took keep their counts. True when one was under way.
+pub fn cancel_shortcut(dispatch: &mut Dispatch, time: u32) -> bool {
+    dispatch.window_action_buttons.end_drag();
+    let Some(handle) = shortcut_window(dispatch) else {
+        return false;
+    };
+    let Some(pointer) = dispatch.seat.seat.get_pointer() else {
+        return false;
+    };
+    pointer.unset_grab_without_focus_restore(dispatch, SERIAL_COUNTER.next_serial(), time);
+    dispatch.push_surface_event(SurfaceEvent::Interactive {
+        handle,
+        op: InteractiveOp::Cancel,
+    });
+    true
+}
+
 pub fn release_shortcut(dispatch: &mut Dispatch, button: u32, serial: Serial, time: u32) {
     let Some(pointer) = dispatch.seat.seat.get_pointer() else {
         return;
