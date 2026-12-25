@@ -33,6 +33,8 @@ fn check_services($rpc)
     try
       $rpc($ask.service,$ask.command,$ask.args)
     catch $message,$error
+      -- Out of time means the service was never asked: do not blame it.
+      if $error.code == "DESK_TIME" then raise($error.code,$message,$error.details) end
       $details = $error.details ?? {}
       -- A refusal is a map. A send that timed out leaves its reason as text.
       $upstream = $details.upstream

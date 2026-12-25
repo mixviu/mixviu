@@ -42,7 +42,7 @@ for $service in ["settingsd","apps"]
   -- A send that times out leaves its reason as text, not a map.
   $cases = [
     [{error_code:"SERVICE_NOT_FOUND",message:$gone},$gone],
-    ["timeout: send exceeded 5s","timeout: send exceeded 5s"],
+    ["timeout: send to " .. $service .. " exceeded 5s","timeout: send to " .. $service .. " exceeded 5s"],
     [{status:"starting"},"starting"],
     [nil,"scene host refused request"]
   ]
@@ -60,13 +60,17 @@ if said("neither",nil) != nil then raise("TEST","a desk with both services was r
 $later = monotonic() + 60
 $early = fn($t,$c,$a)=$check.ask_in_time(fn($x,$y,$z)=rpc($x,$y,$z),$later,$t,$c,$a)
 if $check.check_desktop("shell",$early,fn()="varied") != nil then raise("TEST","a desk with time left was refused") end
-$stopped = ""
-try
-  $check.ask_in_time(fn($t,$c,$a)=raise("TEST","asked after the time ran out"),monotonic() - 1,"settingsd","settings.status",{})
-catch $message,$error
-  $stopped = $error.code
+$stop = {apps:monotonic() - 1}
+fn part_way($target,$command,$args)
+  return $check.ask_in_time(fn($t,$c,$a)=rpc($t,$c,$a),$stop[$target] ?? $later,$target,$command,$args)
 end
-if $stopped != "DESK_TIME" then raise("TEST","a late request was not stopped: " .. $stopped) end
+$stopped = "nothing"
+try
+  $stopped = to_string($check.check_desktop("shell",fn($t,$c,$a)=part_way($t,$c,$a),fn()="varied"))
+catch $message,$error
+  $stopped = $error.code .. " " .. $error.details.command
+end
+if $stopped != "DESK_TIME apps.props.watch" then raise("TEST","a check out of time blamed a service or went on: " .. $stopped) end
 $top.mounted = false
 if not contains($check.check_desktop("shell",fn($t,$c,$a)=rpc($t,$c,$a),fn()=raise("TEST","capture ran before mounting")),"scenes.list") then raise("TEST","unmounted top bar accepted") end
 print("Desktop readiness tests PASS")
