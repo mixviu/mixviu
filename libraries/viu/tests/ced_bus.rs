@@ -664,6 +664,41 @@ fn closing_the_last_file_opens_a_new_placeholder() {
 }
 
 #[test]
+fn a_file_closed_before_the_unused_tab_it_replaced_still_leaves_a_document() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = load_session(&[], &root.path().join("session.json"), None);
+    attach_placeholder(&mut app);
+    let mut opened = app.command("ced.open", json!({"paths":["/tmp/ced-brief.txt"]}));
+    let open = app.job("open");
+    app.attach(&open);
+    assert_eq!(opened.try_recv().unwrap().0, 0);
+    let unused = app.job("close");
+    assert_eq!(unused["payload"]["document"], "0");
+    assert_eq!(unused["payload"]["placeholder"], true);
+
+    let mut closed = app.command("ced.execute", json!({"id":"file.close","params":{"tab":1}}));
+    let file = app
+        .jobs("close")
+        .into_iter()
+        .find(|job| job["payload"]["document"] == "1")
+        .unwrap();
+    app.complete_job(&file, 0, json!({}));
+    assert_eq!(closed.try_recv().unwrap().0, 0);
+    assert!(app.jobs("open").is_empty());
+    app.complete_job(&unused, 0, json!({}));
+
+    let open = app.job("open");
+    assert_eq!(open["payload"]["document"], "2");
+    assert_eq!(open["payload"]["placeholder"], true);
+    app.attach(&open);
+    assert!(app.jobs("close").is_empty());
+    let (_, tabs) = app.answered("ced.tabs", json!({}));
+    assert_eq!(tabs["active"], 2);
+    assert_eq!(tabs["tabs"].as_array().unwrap().len(), 1);
+    assert_eq!(tabs["tabs"][0]["placeholder"], true);
+}
+
+#[test]
 fn closing_the_only_unused_tab_is_disabled_and_refused_on_the_bus() {
     let root = tempfile::tempdir().unwrap();
     let mut app = load_session(&[], &root.path().join("session.json"), None);
