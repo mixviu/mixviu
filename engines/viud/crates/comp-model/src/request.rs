@@ -2547,7 +2547,7 @@ pub fn classify(command: &str, args: &Value, malformed: bool) -> Result<Request,
             generation,
         });
     }
-    if let Some(command_name) = window_command(command).or_else(|| match command {
+    if let Some(command_name) = window_command(command).or(match command {
         "comp.tiles.get" => Some("comp.tiles.get"),
         "comp.tiles.split" => Some("comp.tiles.split"),
         _ => None,

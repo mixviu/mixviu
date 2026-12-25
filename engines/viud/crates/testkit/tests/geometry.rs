@@ -1372,8 +1372,8 @@ fn all_tiles_anchor_oversized_clients_before_and_after_their_min_size_commit() {
             assert_eq!(h.comp().placement(id).name(), tiled.name());
             assert_eq!(h.comp().float_geometry(id), saved);
             assert_eq!(
-                h.comp().tile_split_for("testkit-0", 1),
-                world::comp::TileSplit::default()
+                h.comp().tile_spec("testkit-0", 1),
+                comp_model::tiling::SplitSpec::default()
             );
             let before = count(&h, &top);
             assert!(!refresh(&mut h, id, &window).windows);
