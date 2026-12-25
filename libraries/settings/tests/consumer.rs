@@ -724,6 +724,21 @@ fn a_drop_marker_reads_once_without_a_fault_or_back_off() {
     assert!(state.is_confirmed());
     assert!(state.fault().is_none());
     assert_eq!(state.current().unwrap().revision, Revision(4));
+
+    // A back-off that is already running keeps its deadline.
+    let mut malformed = marker.clone();
+    malformed.headers.remove("gap");
+    malformed.body = "malformed".into();
+    assert!(state.native_delivery(&malformed).is_none());
+    let deadline = state.retry_deadline().expect("back-off");
+    for _ in 0..100 {
+        assert!(state.native_delivery(&marker).is_none());
+        assert_eq!(state.retry_deadline(), Some(deadline));
+    }
+    let read = state.retry().expect("the read at the deadline");
+    assert!(state.complete(&read, Ok(Some(snapshot(5, "a")))).is_none());
+    assert!(state.is_confirmed());
+    assert_eq!(state.current().unwrap().revision, Revision(5));
 }
 #[cfg(feature = "native")]
 #[test]
