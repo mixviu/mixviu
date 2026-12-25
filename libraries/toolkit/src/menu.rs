@@ -3132,31 +3132,34 @@ mod tests {
 
     /// A tall submenu takes a scroll bar's width as well. Sweep the window's
     /// width so that every edge falls within that width at some step, and its
-    /// height across the point where a shorter submenu starts to scroll.
+    /// height across the point where a shorter submenu starts to scroll. Rows
+    /// before the one that opens it put that row low in the window.
     #[test]
     fn a_scrolling_submenu_stays_in_the_window_and_off_its_parent_row() {
         let ctx = Context::default();
         crate::install(&ctx, &crate::Theme::embedded());
         let edge = Chrome::of(&ctx).metrics.edge_gap;
-        let menus = |rows: usize| {
-            let rows = (0..rows)
-                .map(|n| Entry::Row(Row::command("row", format!("Row {n}"), None, true)))
-                .collect();
+        let plain = |n: usize| Entry::Row(Row::command("row", format!("Row {n}"), None, true));
+        let menus = |before: usize, rows: usize| {
+            let more = Entry::Row(Row::submenu("More", (0..rows).map(plain).collect()));
             [Menu {
                 title: "File".into(),
-                entries: vec![Entry::Row(Row::submenu("More", rows))],
+                entries: (0..before).map(plain).chain([more]).collect(),
             }]
         };
-        let tall = (200..700).step_by(3).map(|width| (40, width, 300));
+        let tall = (200..700).step_by(3).map(|width| (0, 40, width, 300));
         let near = (150..330)
             .step_by(7)
-            .flat_map(|height| (200..700).step_by(23).map(move |width| (8, width, height)));
-        let cases: Vec<(usize, i32, i32)> = tall.chain(near).collect();
-        let mut placed = [0; 3];
+            .flat_map(|height| (200..700).step_by(23).map(move |width| (0, 8, width, height)));
+        let low = (200..700).step_by(5).map(|width| (6, 8, width, 300));
+        let cases: Vec<(usize, usize, i32, i32)> = tall.chain(near).chain(low).collect();
+        let mut placed = [0; 4];
+        // From the parent's bottom edge to the middle of its last row.
+        let mut last_row = 0.0;
         let mut scrolled = [0; 2];
         for at_right in [false, true] {
-            for &(rows, width, height) in &cases {
-                let menus = menus(rows);
+            for &(before, rows, width, height) in &cases {
+                let menus = menus(before, rows);
                 let size = vec2(width as f32, height as f32);
                 let draw = || {
                     let input = egui::RawInput {
@@ -3183,8 +3186,12 @@ mod tests {
                     panic!("both levels show at {size:?}: {frames:?}");
                 };
                 let case =
-                    format!("{rows} rows in {size:?}, at right {at_right}: {parent:?} {child:?}");
-                if rows == 8 {
+                    format!("{before}+{rows} rows, {size:?}, right {at_right}: {parent:?} {child:?}");
+                if before == 0 {
+                    last_row = parent.height() * 0.5;
+                }
+                let opener = parent.bottom() - last_row;
+                if before == 0 && rows == 8 {
                     let content = 8.0 * Chrome::of(&ctx).metrics.menu_row_height;
                     scrolled[usize::from(child.height() < content)] += 1;
                 }
@@ -3192,15 +3199,15 @@ mod tests {
                     child.right() <= size.x - edge + 0.5,
                     "past the edge, {case}"
                 );
-                // Beside its parent on either side, or clear of the parent's one row.
+                // Beside its parent on either side, or below or above its opener row.
                 if child.left() >= parent.right() {
                     placed[0] += 1;
                 } else if child.right() <= parent.left() {
                     placed[1] += 1;
                 } else {
-                    placed[2] += 1;
+                    placed[if child.top() > opener { 2 } else { 3 }] += 1;
                     assert!(
-                        !child.y_range().contains(parent.center().y),
+                        !child.y_range().contains(opener),
                         "over the row that opened it, {case}"
                     );
                 }
@@ -3208,7 +3215,7 @@ mod tests {
         }
         assert!(
             placed.iter().all(|n| *n > 0),
-            "all three places tried: {placed:?}"
+            "all four places tried: {placed:?}"
         );
         assert!(
             scrolled.iter().all(|n| *n > 0),
