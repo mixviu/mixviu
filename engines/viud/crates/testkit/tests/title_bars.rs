@@ -135,7 +135,10 @@ fn title_bar_eligibility_geometry_and_app_memory() {
     top.set_app_id("dev.mixos.term".into());
     h.roundtrip();
     configure(&mut h, &surface, &w, Mode::ServerSide);
-    assert_eq!(title_bar::validate(&w, true, false), Ok(Some("mix.term".into())));
+    assert_eq!(
+        title_bar::validate(&w, true, false),
+        Ok(Some("mix.term".into()))
+    );
     title_bar::remember("mix.term", true).unwrap();
     assert_eq!(title_bar::state(&w), "shown", "person overrides the app");
     top.destroy();

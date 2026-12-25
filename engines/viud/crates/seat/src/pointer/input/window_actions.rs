@@ -12,13 +12,7 @@ use super::touch::backend::{BTN_MIDDLE as MIDDLE, BTN_RIGHT as RIGHT};
 
 const LEFT: u32 = super::chrome::BTN_LEFT;
 
-pub(super) fn press(
-    lp: &mut Loop,
-    device: &str,
-    button: u32,
-    serial: Serial,
-    time: u32,
-) -> bool {
+pub(super) fn press(lp: &mut Loop, device: &str, button: u32, serial: Serial, time: u32) -> bool {
     let seat = &lp.state.seat.seat;
     let (Some(pointer), Some(keyboard)) = (seat.get_pointer(), seat.get_keyboard()) else {
         return false;
@@ -27,7 +21,11 @@ pub(super) fn press(
     // of a press it never got. Its own button pressed again ends it: a second
     // device, or a release that was lost.
     if let Some(own) = interactive::shortcut_button(&lp.state) {
-        if lp.state.window_action_buttons.press_in_drag(device, button, own) {
+        if lp
+            .state
+            .window_action_buttons
+            .press_in_drag(device, button, own)
+        {
             interactive::release_shortcut(&mut lp.state, button, serial, time);
         }
         return true;
@@ -105,13 +103,7 @@ pub(super) fn press(
 
 /// True when the release is of a press the shortcuts took: it is consumed,
 /// and if it is the press that started the drag, the drag ends.
-pub(super) fn release(
-    lp: &mut Loop,
-    device: &str,
-    button: u32,
-    serial: Serial,
-    time: u32,
-) -> bool {
+pub(super) fn release(lp: &mut Loop, device: &str, button: u32, serial: Serial, time: u32) -> bool {
     match lp.state.window_action_buttons.release(device, button) {
         None => false,
         Some(ends) => {

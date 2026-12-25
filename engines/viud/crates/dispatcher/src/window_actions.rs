@@ -206,6 +206,10 @@ mod tests {
         seat.press("mouse", LEFT);
         seat.release("mouse", LEFT);
         assert!(seat.paired(), "{:?}", seat.client);
-        assert_eq!(seat.client.get(&LEFT), Some(&0), "the click reached the app");
+        assert_eq!(
+            seat.client.get(&LEFT),
+            Some(&0),
+            "the click reached the app"
+        );
     }
 }

@@ -1269,7 +1269,11 @@ mod title_bar_memory_tests {
         stored.push(edge.clone());
         let loaded = bounded_title_bar_apps(Some(serde_json::json!(stored)));
         assert_eq!(loaded.len(), TITLE_BAR_HIDDEN_APPS_MAX);
-        assert!(loaded.iter().all(|app| app.len() <= TITLE_BAR_APP_MAX_BYTES));
+        assert!(
+            loaded
+                .iter()
+                .all(|app| app.len() <= TITLE_BAR_APP_MAX_BYTES)
+        );
         assert!(bounded_title_bar_apps(Some(serde_json::json!([edge.clone()]))).contains(&edge));
 
         let mut apps = std::collections::BTreeSet::new();
