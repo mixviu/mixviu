@@ -2073,11 +2073,18 @@ mod handler_impls {
             );
             let mut space = Space::<Window>::default();
             space.map_output(&output, (1600, 120));
+            // All nine stops (Mark, 2026-12-12). smithay's output_geometry
+            // rounds the logical size up (`to_i32_ceil`), so 1.75, 2.25 and
+            // 2.75 give 2195x1235, 1707x960 and 1397x786 on 3840x2160.
             for (scale, width, height) in [
                 (1.0, 3840, 2160),
+                (1.25, 3072, 1728),
                 (1.5, 2560, 1440),
+                (1.75, 2195, 1235),
                 (2.0, 1920, 1080),
+                (2.25, 1707, 960),
                 (2.5, 1536, 864),
+                (2.75, 1397, 786),
                 (3.0, 1280, 720),
             ] {
                 output.change_current_state(
