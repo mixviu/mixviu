@@ -863,6 +863,42 @@ fn closing_while_an_open_is_running_does_not_open_a_placeholder() {
 }
 
 #[test]
+fn a_failed_open_that_a_close_waited_for_still_leaves_a_document() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = load_session(
+        &[],
+        &root.path().join("session.json"),
+        Some("/tmp/ced-last.txt"),
+    );
+    let open = app.job("open");
+    app.attach(&open);
+    let _opened = app.command(
+        "ced.open",
+        json!({"paths":["/tmp/ced-gone-a.txt","/tmp/ced-gone-b.txt"]}),
+    );
+    let failing = app.jobs("open");
+    assert_eq!(failing.len(), 2);
+    let mut closed = app.command("ced.execute", json!({"id":"file.close","params":{"tab":1}}));
+    let close = app.job("close");
+    app.complete_job(&close, 0, json!({}));
+    assert_eq!(closed.try_recv().unwrap().0, 0);
+
+    app.complete_job(&failing[0], 10, json!({"message":"File unavailable"}));
+    assert_eq!(app.jobs("open"), vec![failing[1].clone()]);
+    app.complete_job(&failing[1], 10, json!({"message":"File unavailable"}));
+    let open = app.job("open");
+    assert_eq!(open["payload"]["document"], "4");
+    assert_eq!(open["payload"]["placeholder"], true);
+    app.attach(&open);
+    let (_, tabs) = app.answered("ced.tabs", json!({}));
+    assert_eq!(tabs["active"], 4);
+    assert_eq!(tabs["tabs"].as_array().unwrap().len(), 1);
+    assert_eq!(tabs["tabs"][0]["placeholder"], true);
+    let (_, state) = app.answered("ced.specimen", json!({}));
+    assert_eq!(state["status"], "Failed: File unavailable");
+}
+
+#[test]
 fn a_refused_replacement_open_leaves_the_window_empty_without_retrying() {
     let root = tempfile::tempdir().unwrap();
     let mut app = load_session(
