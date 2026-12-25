@@ -54,6 +54,9 @@ fn rpc($host, $command, $body)
   if $command == $host_state.nil_command then return nil end
   if $command == $host_state.refuse_command then return {accepted:false, error_code:"PANEL_NOT_APPLIED"} end
   if $command == "noded.props.get" then return {services:{registered:$host_state.names}} end
+  if $command == "noded.list" then
+    return [{name:"test-shell", binary:"viu", version:"1", git_dirty:false, git_sha:"abcd1234", build_time:$host_state.build_time ?? "one"}]
+  end
   if $command == "shell.info" and $host_state.info_commands != nil then return {commands:$host_state.info_commands} end
   if $command == "shell.scene.unload" and $body.scene == $host_state.unload_error then raise("SCENES_UPSTREAM", "unload refused", {}) end
   -- A refusal whose body was not JSON: upstream is the raw string.
@@ -419,6 +422,190 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
     launch:fn($a,$b,$c,$d,$e) = launch($a,$b,$c,$d,$e),
     stop:fn($a,$b) = stop($a,$b), notify:fn($a) = notify($a), upgrade_guard:fn($a) = upgrade_guard($a),
     upgrade_swapped:fn($a) = upgrade_swapped($a), upgrade_verified:fn($a) = upgrade_verified($a)}
+  $native_io = require("../scripts/lib/scenes_io.mix")
+  $io.boot_validation = $native_io.boot_validation
+  -- Recreate the loader across boots, retaining only its on-disk records.
+  export MIX_ETC = $tmp .. "/etc"
+  mkdir($tmp .. "/etc")
+  $theme = $tmp .. "/etc/theme.conf.mix"
+  $catalogue = $tmp .. "/boot-templates"
+  mkdir($catalogue)
+  $boot = se_fresh("boot", $catalogue)
+  for $n in ["changed", "steady", "edited", "broken"]
+    install_fixture($catalogue, $n, true)
+    $boot = $l.request($boot, "install", {template:$n})
+    $boot = $l.request($boot, "enable", {name:$n})
+    check($boot.rc == 0, "boot fixture enabled " .. $n)
+  end
+  for $round in [1, 2, 3, 4, 5, 6, 7, 8]
+    if $round == 2 then
+      for $n in ["changed", "edited", "broken"]
+        write_file($catalogue .. "/" .. $n .. "/scene.mix", fixture_source($n, $n == "broken" ? "BROKEN" : "updated"))
+      end
+      write_file($boot.root .. "/edited/scene.mix", fixture_source("edited", "local"))
+    elif $round == 3 then
+      mkdir($catalogue .. "/lib")
+      write_file($catalogue .. "/lib/helper.mix", "-- shared change\n")
+    elif $round == 4 then
+      write_file($boot.root .. "/.boot-validation", "old format")
+    elif $round == 5 then
+      $host_state.build_time = "two"
+    end
+    $boot = $l.initial($boot.root, $catalogue, "test-shell", "test-scenes", $io)
+    $boot.upgrade_boot = true
+    $boot.first_run_enabled = false
+    $mark = log_mark()
+    $boot = $l.services($boot, ["test-shell"], false)
+    $early = map(since($mark, "launch"), fn($r) = $r.body.name)
+    if $round == 6 then
+      check(contains($early, "steady"), "steady has a validation proof before the library edit")
+      write_file($catalogue .. "/lib/helper.mix", "-- edited after planning\n")
+    elif $round == 7 then
+      check($boot.boot_proofs.steady != nil and $boot.scenes.changed.pid != nil and not $boot.scenes.changed.converged, "proved scene while another child awaits confirmation")
+      write_file($catalogue .. "/steady/scene.mix", fixture_source("steady", "replaced"))
+    elif $round == 8 then
+      check($boot.boot_proofs.changed != nil, "proof before desk theme edit")
+      write_file($theme, "{mode:'light'}\n")
+    end
+    $boot.upgrade_boot = false
+    $boot = $l.upgrade($boot)
+    $starts = map(since($mark, "launch"), fn($r) = $r.body.name)
+    $staged = map(since($mark, "shell.scene.validate"), fn($r) = $l.document($r.body.source).name)
+    if $round == 1 then
+      check(len(since($mark, "noded.list")) == 2, "cold pass brackets staging with two context checks")
+    elif $round == 2 then
+      check(deep_eq($early, ["steady"]), "only unchanged behaviour starts before upgrade " .. json_encode($early))
+      check(not contains($staged, "steady"), "unchanged scene bypasses staging")
+      check(deep_eq(sort($starts), ["broken","changed","edited","steady"]) and len(since($mark,"stop")) == 0, "one launch per settled scene")
+      check(contains($boot.scenes.changed.source, "updated"), "changed scene mounted")
+      check($boot.upgrades.edited.error_code == "SCENES_EDITED" and contains($boot.upgrades.edited.reason, "Reset or Keep"), "edited scene flagged")
+      check($boot.upgrades.broken != nil and contains($boot.scenes.broken.source, "hello"), "failed upgrade runs prior scene")
+      $proofs = json_parse(read_file($boot.root .. "/.boot-validation"))
+      check($proofs.changed != nil and $proofs.edited == nil and $proofs.broken == nil, "only settled templates earn proofs")
+    elif $round == 3 then
+      check(contains($staged, "steady"), "changed shared library invalidates validation")
+    elif $round == 4 then
+      check(contains($staged, "steady"), "unknown validation format forces a full check")
+    elif $round == 5 then
+      check(contains($staged, "steady"), "a new host build invalidates validation")
+    elif $round == 6 then
+      check(contains($staged, "steady"), "a library edit after the plan invalidates validation")
+    elif $round == 7 then
+      check(contains($staged, "steady") and $boot.upgrades.steady.error_code == "SCENES_UPDATE_AVAILABLE" and len(since($mark,"stop")) == 0, "replacement after planning is staged and flagged without restarting the live child")
+    elif $round == 8 then
+      check(contains($staged, "changed"), "a new desk theme invalidates write admission")
+    end
+  end
+  -- A warm, unmodified boot does not write or recheck the cache a third
+  -- time. A valid proof reached through a link is still a cache miss.
+  $cache = se_fresh("proof-count", $catalogue)
+  $cache = $l.request($cache, "install", {template:"steady", enable:true})
+  $hint = $cache.root .. "/.boot-validation"
+  for $mode in ["cold","warm","link","dirty"]
+    if $mode == "link" then
+      rename($hint, $tmp .. "/saved-proof")
+      symlink($tmp .. "/saved-proof", $hint)
+    elif $mode == "dirty" then
+      $host_state.nil_command = "noded.list"
+    end
+    $cache = $l.initial($cache.root, $catalogue, "test-shell", "test-scenes", $io)
+    $cache.first_run_enabled = false
+    $cache.upgrade_boot = true
+    $mark = log_mark()
+    $cache = $l.services($cache, ["test-shell"], false)
+    if $mode != "warm" then check(len(since($mark,"noded.list")) == 0, "no planning context without usable hints: " .. $mode) end
+    check(($cache.boot_proofs.steady != nil) == ($mode == "warm"), "proof match for " .. $mode)
+    $cache.upgrade_boot = false
+    $cache = $l.upgrade($cache)
+    check(len(since($mark,"noded.list")) == ($mode == "dirty" ? 1 : 2), "context checks for " .. $mode)
+    if $mode == "link" then check(stat($hint,{follow_symlinks:false}).is_symlink, "cache link left untouched") end
+  end
+  $host_state.nil_command = nil
+  -- A blocked shared library needs a group reload before a single scene
+  -- can be reloaded. Only the named scene may start during that request.
+  $scope = se_fresh("scope", $catalogue)
+  for $n in ["probe", "peer", "target", "other"]
+    install_fixture($catalogue, $n, true)
+    $scope = $l.request($scope, "install", {template:$n, enable:$n != "probe"})
+  end
+  $scope = $l.request($scope, "fork", {name:"target", enable:false})
+  check($scope.rc == 0, "fork before promotion during boot")
+  write_file($catalogue .. "/probe/scene.mix", fixture_source("probe", "disabled update"))
+  $scope = $l.initial($scope.root, $catalogue, "test-shell", "test-scenes", $io)
+  $scope.upgrade_boot = true
+  $scope = $l.services($scope, ["test-shell"], false)
+  check(not probe_row($scope).boot_held and $scope.boot_held.peer and $scope.boot_held.target, "disabled origin is never held")
+  $mark = log_mark()
+  $scope = $l.request($scope, "promote", {from:"target-sandbox"})
+  check($scope.rc == 0 and $scope.scenes.target.pid != nil and $scope.boot_held.peer and $scope.boot_held.other and len(since($mark,"launch")) == 1, "promotion starts only its held target")
+  $scope.reload_blocked = ["peer","other"]
+  $mark = log_mark()
+  $scope = $l.request($scope, "quoin.reload", {scope:"scene", name:"peer"})
+  $launched = map(since($mark,"launch"), fn($r) = $r.body.name)
+  check($scope.rc == 0 and $scope.scenes.peer.pid != nil and $scope.boot_held.other and $scope.scenes.other.pid == nil and len(filter($launched, fn($n) = $n == "peer")) == 1, "named reload preserves unrelated holds and starts the target once: " .. json_encode($launched))
+  $scope = $l.request($scope, "quoin.reload", {scope:"all"})
+  check($scope.rc == 0 and $scope.scenes.other.pid != nil, "all reload starts the remaining held scene")
+  $scope.upgrade_boot = false
+  $scope = $l.upgrade($scope)
+  check(contains(read_file($scope.root .. "/probe/scene.mix"), "disabled update") and $scope.scenes.probe.pid == nil, "disabled scene still compared and updated")
+  -- A command starts its replacement now. Retiring the boot plan later
+  -- must neither reapply the template nor launch a second child.
+  install_fixture($catalogue, "claimed", true)
+  for $action in ["enable", "reset", "reload", "install", "upgrade", "all"]
+    $claim = se_fresh("claim-" .. $action, $catalogue)
+    if $action != "install" then
+      $claim = $l.request($claim, "install", {template:"claimed", enable:true})
+      $claim = $l.initial($claim.root, $catalogue, "test-shell", "test-scenes", $io)
+      $claim.first_run_enabled = false
+    end
+    $claim.upgrade_boot = true
+    $claim = $l.services($claim, ["test-shell"], true)
+    if $action == "install" then $claim.boot_held = {claimed:true} end
+    check($claim.boot_held.claimed == true, "hold before " .. $action)
+    $mark = log_mark()
+    $args = $action == "install" ? {template:"claimed", enable:true} : {name:"claimed"}
+    if $action == "all" then
+      $claim = $l.request($claim, "upgrade", {})
+    else
+      $claim = $l.request($claim, $action, $args)
+    end
+    check($claim.rc == 0 and len(since($mark,"launch")) == 1, "immediate start for " .. $action .. ": " .. json_encode($claim.response))
+    if $claim.upgrade_boot then
+      $claim.upgrade_boot = false
+      $claim = $l.upgrade($claim)
+    end
+    check($claim.boot_held == nil and len(since($mark,"launch")) == 1 and len(since($mark,"stop")) == 0, "single start for " .. $action)
+  end
+  -- A command can start a held child and an install can add another one
+  -- before the original task takes the writer back.
+  $window = se_fresh("boot-window", $catalogue)
+  install_fixture($catalogue, "early", true)
+  install_fixture($catalogue, "late", true)
+  $window = $l.request($window, "install", {template:"early", enable:true})
+  write_file($catalogue .. "/early/scene.mix", fixture_source("early", "updated"))
+  $window = $l.initial($window.root, $catalogue, "test-shell", "test-scenes", $io)
+  $window.first_run_enabled = false
+  $window.upgrade_boot = true
+  $window = $l.services($window, ["test-shell"], false)
+  check($window.boot_held.early == true, "changed template held before manual start")
+  $window = $l.request_inner($window, "quoin.reload", {scope:"lib"})
+  check($window.rc == 0 and $window.boot_held.early == true and $window.scenes.early.pid == nil, "internal library recovery respects the hold")
+  $window = $l.request($window, "reload", {name:"early"})
+  $window = $l.request($window, "install", {template:"late", enable:true})
+  check($window.rc == 0 and $window.scenes.early.pid != nil and $window.scenes.late.pid != nil, "manual start and mid-boot install")
+  $late_pid = $window.scenes.late.pid
+  write_file($catalogue .. "/late/scene.mix", fixture_source("late", "advanced"))
+  $window.upgrade_boot = false
+  $window = $l.upgrade($window)
+  $compared = contains(read_file($window.root .. "/early/scene.mix"), "updated") or $window.upgrades.early != nil
+  $intact = $window.scenes.late.pid == $late_pid and $window.boot_held == nil
+  check($compared and $intact, "boot window " .. json_encode({released_compared:$compared, live_install_preserved:$intact}))
+  for $row in $l.inventory($window).scenes
+    check($row.stale and $row.upgrade.error_code == "SCENES_UPDATE_AVAILABLE", "visible update for " .. $row.name)
+  end
+  $window = $l.request($window, "upgrade", {name:"early"})
+  check(contains(read_file($window.root .. "/early/scene.mix"), "updated") and $window.upgrades.early == nil, "explicit upgrade applies the pending update")
+  write_file($log, "")
   -- All shipped templates use the desk loader's admission. The host RPC is
   -- injected above; the Rust store tests independently exercise its real port.
   $shipped = dirname(script_path()) .. "/../../../share/scenes"
@@ -1066,6 +1253,13 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   mkdir($tpl .. "/lib")
   $shipped_digest = tree_digest($tpl .. "/editor")
 
+  $held_editor = se_fresh("held-editor", $tpl)
+  $held_editor.boot_held = {editor:true}
+  $m = log_mark()
+  $held_editor = $l.request($held_editor, "editor.open", {safe:true})
+  $held_editor = $l.release_boot($held_editor)
+  check($held_editor.rc == 0 and len(since($m, "launch")) == 1 and $held_editor.scenes.editor.safe, "safe editor wins over a boot hold")
+
   -- E1: no user copy -> shipped, a pre-empting dialog load, behaviour in place.
   $s = se_fresh("e1", $tpl)
   check($s.scenes.editor.reserved and not $s.scenes.editor.enabled and not $s.scenes.editor.mounted, "E1: editor reserved and idle at start")
@@ -1336,12 +1530,14 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   mkdir($root)
   $x = $l.initial($root, $tpl, "test-shell", "test-scenes", $io)
   check($x.first_run_enabled, "FR: on by default")
+  $x.boot_held = {editor:true}
   $x = $l.rescan($x, false)
   $host_state.dialog = nil
   $m = log_mark()
   $x = $l.services($x, ["test-shell"], false)
   $commands = map(since($m, nil), fn($c) = $c.command)
   check(len(since($m, "shell.dialog.show")) == 1 and $x.scenes.editor.first_run and $x.scenes.editor.view == "gallery" and $x.scenes.editor.request_seq == 1, "FR1: first run opens the gallery")
+  check($x.scenes.editor.pid != nil and $x.boot_held.editor == nil and index_of($commands, "launch") < index_of($commands, "shell.dialog.show"), "first run starts the held editor before showing the gallery")
   check(index_of($commands, "shell.scenes.list") < index_of($commands, "shell.props.get") and index_of($commands, "shell.props.get") < index_of($commands, "shell.dialog.show"), "FR1: opened after the remount: " .. json_encode($commands))
   $x = $l.services($x, ["test-shell"], false)
   check(len(since($m, "shell.dialog.show")) == 1, "FR1: opens once")
