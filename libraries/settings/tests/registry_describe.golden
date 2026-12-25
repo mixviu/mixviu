@@ -142,7 +142,7 @@
 {"class":"stored","default":null,"domains":["shell"],"kind":"bool","label":"settings-time-format-24h","page":"time-language/date-time","path":"time.format.24h","since":"1.0.0"}
 {"class":"stored","default":null,"domains":["shell"],"kind":"enum","label":"settings-time-format-first-day","page":"time-language/date-time","path":"time.format.first_day","since":"1.0.0","variants":["monday","friday","saturday","sunday"]}
 {"class":"stored","default":true,"domains":["shell"],"kind":"bool","label":"settings-time-applet-show-date","page":"time-language/date-time","path":"time.applet.show_date","since":"1.0.0"}
-{"class":"stored","default":false,"domains":["shell"],"kind":"bool","label":"settings-time-applet-show-weekday","page":"time-language/date-time","path":"time.applet.show_weekday","since":"1.0.0"}
+{"class":"stored","default":true,"domains":["shell"],"kind":"bool","label":"settings-time-applet-show-weekday","page":"time-language/date-time","path":"time.applet.show_weekday","since":"1.0.0"}
 {"class":"stored","default":false,"domains":["shell"],"kind":"bool","label":"settings-time-applet-show-seconds","page":"time-language/date-time","path":"time.applet.show_seconds","since":"1.0.0"}
 {"class":"applied","default_from":"the host's languages at migration","domains":["system"],"kind":"list","label":"settings-region-languages","max_items":8,"min_items":1,"of":{"grammar":"locale","kind":"string","max_bytes":64},"owner":"hostd","page":"time-language/region","path":"region.languages","since":"1.0.0"}
 {"class":"applied","default_from":"the host's formats at migration","domains":["system"],"grammar":"locale","kind":"string","label":"settings-region-formats","max_bytes":64,"owner":"hostd","page":"time-language/region","path":"region.formats","since":"1.0.0"}

@@ -38,11 +38,12 @@ fn call($target, $command, $args)
   return {ok: true, rc: 0, value: $body}
 end
 
--- The "24-hour time" and "First day of the week" settings, as {h24, first_day}.
--- nil when settingsd did not answer: the caller keeps what it shows. Read at start, on CLOCK_TOPIC and when arrived().
+-- Only the panel requests the second-line switches. All scenes share the
+-- existing time topic and read on startup, on its events and when arrived().
 $CLOCK_TOPIC = "settingsd.desktop.keys.default.time"
-fn clock_format()
+fn clock_format($panel = false)
   $want = {binding: {instance: env("MIX_INSTANCE", "desktop"), profile: "default"}, view: "values", keys: ["time.format.24h", "time.format.first_day"]}
+  if $panel then $want.keys = concat($want.keys, ["time.applet.show_date", "time.applet.show_weekday"]) end
   try
     $out = call("settingsd", "settings.get", $want)
     $context = type($out.value) == "map" ? ($out.value.context ?? {}) : {}
@@ -53,21 +54,31 @@ fn clock_format()
     end
     if not $out.ok or type($out.value) != "map" then return nil end
     $values = $out.value.values ?? {}
-    return {h24: $values["time.format.24h"] == true, first_day: $values["time.format.first_day"] ?? "monday"}
+    $format = {h24: $values["time.format.24h"] == true, first_day: $values["time.format.first_day"] ?? "monday"}
+    if $panel then
+      $format.show_date = $values["time.applet.show_date"] ?? true
+      $format.show_weekday = $values["time.applet.show_weekday"] ?? true
+    end
+    return $format
   catch $message
     eprint("clock setting: " .. to_string($message))
     return nil
   end
 end
 
--- A scene's clock format, read again: {h24, first_day, owed, changed}. An
--- unanswered read keeps both and is owed: the clock asks again ($again) at the next three
--- minutes, for a settingsd that is still starting, and then stops.
+-- An unanswered read keeps the last format, so a settingsd restart changes no
+-- clock, and is asked again on the next three minute ticks. The panel starts
+-- from $PANEL_CLOCK, the look of an untouched desk.
 $CLOCK = {h24: false, first_day: "monday", owed: 0, changed: false}
+$PANEL_CLOCK = merge($CLOCK, {show_date: true, show_weekday: true})
 fn read_clock($clock, $again = false)
-  $new = clock_format()
+  $panel = has_key($clock, "show_date")
+  $new = clock_format($panel)
   if $new == nil then return merge($clock, {owed: $again ? $clock.owed - 1 : 3, changed: false}) end
-  return merge($new, {owed: 0, changed: $new.h24 != $clock.h24 or $new.first_day != $clock.first_day})
+  $changed = $new.h24 != $clock.h24
+  if $panel then $changed = $changed or $new.show_date != $clock.show_date or $new.show_weekday != $clock.show_weekday
+  else $changed = $changed or $new.first_day != $clock.first_day end
+  return merge($new, {owed: 0, changed: $changed})
 end
 
 -- Whether a props.changed delivery says that $name has just registered.
