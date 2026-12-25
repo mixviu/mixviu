@@ -223,6 +223,7 @@ pub struct Interactive {
     pub id: SurfaceId,
     /// 0 = move; else the `xdg_toplevel.resize_edge` bits.
     pub edges: u32,
+    pub float_on_resize: bool,
     pub delta: (f64, f64),
     pub start: Option<(Point<i32, Logical>, Size<i32, Logical>)>,
     /// Immutable dispatcher pointer position at grab start, in Space coordinates.
@@ -546,7 +547,7 @@ impl CompState {
                     return;
                 };
                 match op {
-                    InteractiveOp::Begin { edges, pointer } => {
+                    InteractiveOp::Begin { edges, pointer, float_on_resize } => {
                         self.drag = (edges == 0).then(|| {
                             tiling::Drag::new(self.placement(id), self.float_geometry(id))
                         });
@@ -554,6 +555,7 @@ impl CompState {
                         self.interactive = Some(Interactive {
                             id,
                             edges,
+                            float_on_resize,
                             delta: (0.0, 0.0),
                             start: None,
                             pointer_start: pointer,
@@ -1052,6 +1054,24 @@ impl CompState {
         self.placement_events.borrow_mut().push(
             comp_model::observation::ObservationRecord::PlacementRequested {
                 payload,
+                event_seq: 0,
+            },
+        );
+    }
+
+    pub fn queue_decorations_changed(
+        &self,
+        id: SurfaceId,
+        generation: u64,
+        title_bar: &'static str,
+        by: &'static str,
+    ) {
+        self.placement_events.borrow_mut().push(
+            comp_model::observation::ObservationRecord::DecorationsChanged {
+                id: id.0,
+                generation,
+                title_bar,
+                by,
                 event_seq: 0,
             },
         );

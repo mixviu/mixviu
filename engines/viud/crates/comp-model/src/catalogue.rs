@@ -116,6 +116,7 @@ pub fn command_class(command: &str) -> Option<CommandClass> {
         | "comp.window.all_workspaces"
         | "comp.window.close"
         | "comp.window.menu"
+        | "comp.window.decorations"
         | "comp.window.action"
         | "comp.window.place"
         | "comp.window.stats.reset"
@@ -206,6 +207,7 @@ pub const WINDOW_COMMANDS: &[&str] = &[
     "comp.window.all_workspaces",
     "comp.window.close",
     "comp.window.menu",
+    "comp.window.decorations",
     "comp.window.action",
     "comp.window.place",
     "comp.window.wait",
@@ -251,6 +253,11 @@ pub fn actions() -> serde_json::Value {
             json!({"type":"object","additionalProperties":false,"required":["id"],
                 "properties":{"id":{"type":"integer","minimum":1}},
                 "description":"Request the Mix window menu through window.menu.changed."})
+        } else if name == "comp.window.decorations" {
+            json!({"type":"object","additionalProperties":false,"required":["id","generation","show"],
+                "properties":{"id":{"type":"integer","minimum":1},"generation":{"type":"integer","minimum":1},
+                    "show":{"type":"boolean"},"remember":{"type":"boolean"}},
+                "description":"Show or hide the title bar on a compositor-decorated window. With remember, update the default for its app."})
         } else { serde_json::Value::Null }
     })).collect::<Vec<_>>()})
 }

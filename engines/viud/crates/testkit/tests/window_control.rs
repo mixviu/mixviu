@@ -718,6 +718,7 @@ fn interactive_grab_events_fold_into_one_record() {
         op: InteractiveOp::Begin {
             edges: 10,
             pointer: (1.0, 1.0).into(),
+            float_on_resize: false,
         },
     });
     for (dx, dy) in [(5.0, 1.0), (12.0, -3.0)] {

@@ -243,6 +243,10 @@ pub struct SurfaceSnapshot {
     /// every other role and before the first map.
     pub workspace: Option<u32>,
     pub decoration: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_bar: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_bar_reason: Option<&'static str>,
     /// Actual SSD menu eligibility, using chrome's live service lookup.
     pub menu_button: bool,
     pub action_count: usize,
@@ -352,6 +356,8 @@ impl LayerVisibilityReason {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct WindowSnapshot {
+    pub title_bar: &'static str,
+    pub title_bar_reason: Option<&'static str>,
     pub wayland_surface_id: u32,
     pub content_clipped: bool,
     pub fullscreen_pending: bool,
@@ -915,6 +921,8 @@ macro_rules! window_snapshot {
 }
 
 window_snapshot!(
+    title_bar,
+    title_bar_reason,
     wayland_surface_id,
     content_clipped,
     agent_seat,
@@ -1120,6 +1128,8 @@ impl SurfaceSnapshot {
             ["minimized"] => serialise_selected(&self.minimized),
             ["workspace"] => serialise_selected(&self.workspace),
             ["decoration"] => serialise_selected(&self.decoration),
+            ["title_bar"] => serialise_selected(&self.title_bar),
+            ["title_bar_reason"] => serialise_selected(&self.title_bar_reason),
             ["menu_button"] => serialise_selected(&self.menu_button),
             ["action_count"] => serialise_selected(&self.action_count),
             ["layer"] => serialise_selected(&self.layer),
@@ -1138,7 +1148,7 @@ impl SurfaceSnapshot {
                 | "keep_above" | "all_workspaces" | "sequence" | "tree_index" | "parent" | "output"
                 | "title" | "app_id" | "focused" | "activated" | "maximized" | "fullscreen"
                 | "minimized" | "workspace" | "decoration" | "menu_button" | "action_count"
-                | "foreign_id" | "generation",
+                | "title_bar" | "title_bar_reason" | "foreign_id" | "generation",
             ] => Some(SnapshotNodeKind::Leaf),
             ["layer"] => Some(if self.layer.is_some() {
                 SnapshotNodeKind::Object
@@ -1154,6 +1164,8 @@ impl SurfaceSnapshot {
 /// The `windows.*` row of a mapped managed toplevel's `surfaces.*` row.
 pub fn project_window_row(surface: &SurfaceSnapshot) -> WindowSnapshot {
     WindowSnapshot {
+        title_bar: surface.title_bar.unwrap_or("client"),
+        title_bar_reason: surface.title_bar_reason,
         agent_seat: false,
         placement: if surface.maximized {
             "maximized"

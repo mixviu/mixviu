@@ -74,6 +74,9 @@ pub fn button_on<I: InputBackend>(
     // A relative pointer's continuous pan is untouched — see `extent::release_absolute`.
     if event.state() == ButtonState::Released {
         crate::pointer::input::extent::release_absolute(_loop);
+        if super::window_actions::release(_loop, event.button_code(), serial, event.time_msec()) {
+            return;
+        }
     }
 
     // Shared by winit and udev: reserved corner squares take presses BEFORE
@@ -209,6 +212,9 @@ pub fn button_on<I: InputBackend>(
     if event.state() == ButtonState::Pressed {
         let under_cursor = _loop.inner.viewports().pointer;
         _loop.inner.viewports_mut().active = under_cursor;
+        if super::window_actions::press(_loop, event.button_code(), serial) {
+            return;
+        }
     }
 
     let pointer = &_loop.state.seat.seat.get_pointer().unwrap();

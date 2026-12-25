@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use std::sync::{Arc, Weak, atomic::AtomicBool};
+
+use decor::{ChromePart, ChromeStyle, ChromeTheme, ResizeEdge, title_bar};
+use dispatcher::wayland::xdg::decoration::mode;
+use dispatcher::wire::trait_::wire_trait::WireTrait;
+use model::environment::preference::base;
+use smithay::backend::renderer::pixman::PixmanRenderer;
+use smithay::desktop::Window;
+use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode;
+use smithay::utils::{Rectangle, Size};
+use smithay::xwayland::{X11Surface, xwm::Atoms};
+use testkit::Harness;
+use wayland_client::protocol::wl_surface::WlSurface;
+
+fn window(h: &Harness, surface: &WlSurface) -> Window {
+    world::comp::window_for_handle(h.comp(), h.wire.inner.all_world_spaces(), &h.handle_of(surface))
+        .unwrap()
+}
+
+fn configure(h: &mut Harness, surface: &WlSurface, window: &Window, requested: Mode) {
+    mode::configure(window.toplevel().unwrap(), Some(requested));
+    h.roundtrip();
+    h.client.commit(surface);
+    h.roundtrip();
+}
+
+fn check_frame(window: &Window) {
+    use smithay::utils::{Logical, Physical};
+
+    let mut renderer = PixmanRenderer::new().unwrap();
+    let size = Size::<i32, Logical>::from((300, 200));
+    let mut painted = |scale, content: Rectangle<i32, Physical>, clip| {
+        decor::render::elements(
+            &mut renderer, window, content, size, scale, clip, decor::render::Pass::Presented, 1.0,
+        )
+    };
+    for stop in 4..=12 {
+        let scale = f64::from(stop) / 4.0;
+        let pixels = |n| (f64::from(n) * scale).round() as i32;
+        let content = Rectangle::new(
+            (pixels(640 - size.w), pixels(480 - size.h)).into(),
+            (pixels(size.w), pixels(size.h)).into(),
+        );
+        let clip = Rectangle::from_size((pixels(640), pixels(480)).into());
+        title_bar::set_person(window, false);
+        assert_eq!(title_bar::state(window), "hidden");
+        assert!(decor::window::decorated(window));
+        let hidden = decor::window::extents(window).unwrap();
+        let hidden_paint = painted(scale, content, clip);
+        assert!(!hidden_paint.front.is_empty(), "the outline remains");
+        let hidden_clip = hidden_paint.clip.unwrap().rect;
+        let hit = decor::window::hit(window, (150.0, -f64::from(hidden.top) - 1.0), size)
+            .expect("invisible top resize band");
+        assert_eq!(hit.part, ChromePart::Resize(ResizeEdge::Top));
+
+        title_bar::set_person(window, true);
+        let shown = decor::window::extents(window).unwrap();
+        let shown_paint = painted(scale, content, clip);
+        assert!(shown_paint.front.len() > hidden_paint.front.len());
+        let shown_clip = shown_paint.clip.unwrap().rect;
+        let band = (f64::from(shown.top) * scale).round() as i32
+            - (f64::from(hidden.top) * scale).round() as i32;
+        assert!(band > 0);
+        assert_eq!(shown_clip.loc.y + band, hidden_clip.loc.y, "scale {scale}");
+        assert_eq!(shown_clip.size.h, hidden_clip.size.h + band, "scale {scale}");
+        assert_eq!(shown_clip.loc.x, hidden_clip.loc.x);
+        assert_eq!(shown_clip.size.w, hidden_clip.size.w);
+    }
+}
+
+#[test]
+fn title_bar_eligibility_geometry_and_app_memory() {
+    let mut h = Harness::new();
+    let original = base::load();
+    decor::window::install(ChromeTheme::from_source(ChromeStyle::Win11, None));
+    let client = (
+        "This app draws its own title bar",
+        "viud draws no title bar here, so it cannot hide or show one; if the app has a 'use system title bar' setting, turn it on and reopen the window. Super+drag still moves it.",
+    );
+    let (surface, xdg, top) = h.mapped_toplevel(300, 200);
+    let w = window(&h, &surface);
+    assert_eq!(title_bar::validate(&w, false), Err(client));
+    configure(&mut h, &surface, &w, Mode::ClientSide);
+    assert_eq!(title_bar::validate(&w, false), Err(client));
+    configure(&mut h, &surface, &w, Mode::ServerSide);
+    assert_eq!(
+        title_bar::validate(&w, true),
+        Err(("This window has no app name", "omit remember to change this window only"))
+    );
+    let origin = h.wire.inner.space.state.element_location(&w).unwrap();
+    let configures = h.client.state.configures;
+    check_frame(&w);
+    h.roundtrip();
+    assert!(mode::server_side(w.toplevel().unwrap()));
+    assert_eq!(h.client.state.configures, configures);
+    assert_eq!(h.wire.inner.space.state.element_location(&w), Some(origin));
+
+    let disabled = base::Preference { decorations_ssd: false, ..base::load() };
+    base::save(&disabled).unwrap();
+    assert_eq!(title_bar::validate(&w, false), Err((
+        "Title bars are off for all windows",
+        "the decorations_ssd preference is off (decoration.enabled in the comp snapshot); turn it on and reopen the window, it applies to windows opened afterwards",
+    )));
+    base::save(&original).unwrap();
+    mode::destroyed(w.toplevel().unwrap());
+    assert_eq!(title_bar::validate(&w, true), Err(client));
+    assert_eq!(title_bar::choices(&w).person, Some(true));
+    top.set_app_id("dev.mixos.term".into());
+    h.roundtrip();
+    configure(&mut h, &surface, &w, Mode::ServerSide);
+    assert_eq!(title_bar::validate(&w, true), Ok(Some("mix.term".into())));
+    title_bar::remember("mix.term", true).unwrap();
+    assert_eq!(title_bar::state(&w), "shown", "person overrides the app");
+    top.destroy();
+    xdg.destroy();
+    surface.destroy();
+    h.roundtrip();
+    let saved = policy_host::remember::capture_windows(h.comp(), h.wire.inner.all_world_spaces(), &[]);
+    assert_eq!(saved, serde_json::json!({}));
+    policy_host::remember::store(saved).unwrap();
+    assert!(base::title_bar_hidden_apps().contains("mix.term"));
+    let (surface, _, top) = h.mapped_toplevel(300, 200);
+    top.set_app_id("mix.term".into());
+    h.roundtrip();
+    let reopened = window(&h, &surface);
+    configure(&mut h, &surface, &reopened, Mode::ServerSide);
+    assert_eq!(title_bar::state(&reopened), "hidden");
+    title_bar::remember("mix.term", false).unwrap();
+    assert_eq!(title_bar::state(&reopened), "shown");
+    assert!(base::title_bar_hidden_apps().is_empty());
+
+    // The X11 policy uses the live Motif hints, with no xdg-decoration mode.
+    // SAFETY: Atoms stores only u32 ids and this fixture has no X11 connection.
+    let atoms: Atoms = unsafe { std::mem::zeroed() };
+    let x11 = X11Surface::new(
+        None, 2, false, Weak::new(), atoms, None,
+        Rectangle::new((0, 0).into(), (300, 200).into()),
+        Arc::new(AtomicBool::new(false)),
+    );
+    x11.set_wl_surface_offline(Some(reopened.toplevel().unwrap().wl_surface().clone()));
+    let xwindow = Window::new_x11_window(x11.clone());
+    check_frame(&xwindow);
+    x11.set_motif_hints_offline([1 << 1, 0, 0, 0, 0]);
+    assert_eq!(title_bar::validate(&xwindow, false), Err(client));
+}
