@@ -448,8 +448,9 @@ pub(crate) fn draw(
     let mut edits = serde_json::Map::new();
     let mut field_changed = false;
     let mut dialog = Dialog::new(draft.dialog, text(value, "title"));
-    if let Some(width) = value["width"].as_f64() {
-        dialog = dialog.width(egui::Rangef::new(width as f32, width as f32));
+    let width = value["width"].as_f64().map(|width| width as f32);
+    if let Some(width) = width {
+        dialog = dialog.width(egui::Rangef::new(width, width));
     }
     let shown = dialog
         .enabled(ui.is_enabled())
@@ -459,6 +460,16 @@ pub(crate) fn draw(
             // The dialog scrolls a body with more than its room: stay inside it,
             // or a long list would have two scroll bars.
             let max_body_height = body_height(ui).min(ui.available_height());
+            let available_width = ui.available_width();
+            // The button row already takes the available width. Without it,
+            // fill only the dialog's minimum so the scroll area cannot widen it.
+            let body_width = if footer.is_empty() {
+                width
+                    .unwrap_or_else(|| toolkit::dialog::width_of(ui.ctx()).min)
+                    .min(available_width)
+            } else {
+                available_width
+            };
             if fresh {
                 toolkit::dialog::rewind(ui, draft.dialog.with("body"));
             }
@@ -472,7 +483,8 @@ pub(crate) fn draw(
             body_scroll
                 .id_salt(draft.dialog.with("body"))
                 .max_height(max_body_height)
-                .show(ui, |ui| {
+                .show_viewport(ui, |ui, viewport| {
+                    let body_top = ui.next_widget_position().y;
                     if (draft.field.is_none() || widget.properties["presentation"] == "form")
                         && !text(value, "body").is_empty()
                     {
@@ -601,7 +613,7 @@ pub(crate) fn draw(
                         ui.label(lines);
                     }
                     if let Some(commands) = value.get("shortcuts") {
-                        crate::command_palette::shortcuts(ui, commands);
+                        crate::command_palette::shortcuts(ui, commands, fresh);
                     }
                     if let Some(rows) = value["grid"].as_array() {
                         egui::Grid::new(draft.dialog.with("grid"))
@@ -644,6 +656,24 @@ pub(crate) fn draw(
                         ui.label(label);
                     }
                     if let Some(items) = items {
+                        let list_height = |ui: &Ui| {
+                            let mut height = ui.available_height();
+                            if let Some(text) = value["footer"].as_str() {
+                                let footer = egui::WidgetText::from(egui::RichText::new(text).weak())
+                                    .into_galley(
+                                        ui,
+                                        None,
+                                        ui.available_width(),
+                                        egui::TextStyle::Body,
+                                    );
+                                let used = ui.next_widget_position().y - body_top;
+                                height = height
+                                    .min(viewport.height().min(ui.clip_rect().height()) - used)
+                                    - footer.size().y
+                                    - ui.spacing().item_spacing.y;
+                            }
+                            height.max(0.0)
+                        };
                         let selectable = value["row_layout"] == "selectable";
                         let mut row_choices = |ui: &mut Ui, row: &Value| {
                             for c in row["choices"].as_array().into_iter().flatten() {
@@ -680,7 +710,8 @@ pub(crate) fn draw(
                         match text(value, "row_layout") {
                             "selectable" => {
                                 scroll(ui, draft.dialog.with("selectable-items"), fresh)
-                                    .max_height(ui.available_height().min(320.0))
+                                    .max_height(list_height(ui).min(320.0))
+                                    .min_scrolled_height(0.0)
                                     .show(ui, |ui| {
                                         for row in items {
                                             row_choices(ui, row);
@@ -697,7 +728,8 @@ pub(crate) fn draw(
                             }
                             _ => {
                                 scroll(ui, draft.dialog.with("items-scroll"), fresh)
-                                    .max_height(ui.available_height().min(360.0))
+                                    .max_height(list_height(ui).min(360.0))
+                                    .min_scrolled_height(0.0)
                                     .show(ui, |ui| {
                                         egui::Grid::new(draft.dialog.with("items"))
                                             .striped(true)
@@ -761,6 +793,13 @@ pub(crate) fn draw(
                             });
                     } else {
                         footer.clone_from_slice(&choices);
+                    }
+                    if items.is_some()
+                        && value["row_layout"] == "inline"
+                        && ui.min_size().y > viewport.height()
+                    {
+                        let scroll_gutter = available_width - viewport.width();
+                        ui.set_min_width((body_width - scroll_gutter).max(0.0));
                     }
                 });
         });

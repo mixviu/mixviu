@@ -161,7 +161,6 @@ fn a_long_list_of_items_scrolls_above_the_buttons_and_opens_at_its_top() {
 #[test]
 fn the_wheel_scrolls_beside_short_inline_rows_without_widening_the_dialog() {
     let mut h = fixture("gold", "", Value::Null, choices());
-    let width = h.state().widgets.geometry["dialog"].width();
     h.state_mut().widget.initial["row_layout"] = json!("inline");
     h.state_mut().widget.initial["items"] = (0..60)
         .map(|i| {
@@ -171,6 +170,7 @@ fn the_wheel_scrolls_beside_short_inline_rows_without_widening_the_dialog() {
         .collect();
     h.run_steps(4);
     let dialog = h.state().widgets.geometry["dialog"];
+    assert_eq!(dialog.width(), 458.0, "width on origin/main");
     let row = h.state().widgets.geometry["dialog.choice.open-3"];
     let at = egui::pos2(dialog.right() - 30.0, row.center().y);
     assert!(at.x > row.right() && dialog.contains(at));
@@ -181,7 +181,8 @@ fn the_wheel_scrolls_beside_short_inline_rows_without_widening_the_dialog() {
         last.bottom() <= save.top(),
         "{last:?} below {save:?} in {dialog:?}"
     );
-    assert_eq!(dialog.width(), width);
+    let bar = h.get_by_role(egui::accesskit::Role::ScrollBar).rect();
+    assert!(bar.left() > at.x && bar.right() <= dialog.right());
 }
 
 #[test]
@@ -203,10 +204,12 @@ fn a_short_dialog_keeps_the_footer_below_a_single_scrolling_list() {
     let last = h.state().widgets.geometry["dialog.choice.open-59"];
     let save = h.get_by_label("Save").rect();
     let end = h.get_by_label("The end").rect();
+    let dialog = h.state().widgets.geometry["dialog"];
     assert!(
         last.bottom() <= end.top() && end.bottom() <= save.top(),
         "last {last:?}, footer {end:?}, Save {save:?}, {bars} initial bars"
     );
+    assert!(dialog.contains_rect(end));
     assert_eq!(end, footer);
     assert_eq!(bars, 1);
     assert_eq!(
