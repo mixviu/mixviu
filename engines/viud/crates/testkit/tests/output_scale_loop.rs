@@ -700,7 +700,8 @@ fn windows_placed_at_the_i32_limits_settle_within_reach() {
 fn a_window_whose_geometry_sits_at_the_i32_limits_comes_back_like_any_other() {
     let mut desk = Desk::new(100, Transform::Normal);
     let far = desk.window_with_geometry_at(i32::MAX - 340, (3400, 1900));
-    // Smithay's own placement sums allow this low only near the left edge.
+    // Smithay's Space sums saturate: this low, only a window near the left
+    // edge keeps an exact bounding box to choose its output by.
     let low = desk.window_with_geometry_at(i32::MIN + 1000, (500, 1900));
     assert!(desk.scale(&[("left", 250)]).0);
     let (end_x, end_y) = (1536 - 340, 864 - DOCK - 200);
