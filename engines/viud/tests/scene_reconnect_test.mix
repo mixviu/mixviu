@@ -90,9 +90,19 @@ end
     reply(0, read_file($dir .. "/notes"))
   end
 end
+$shown = {id: nil}
+-- As notifyd does: the card this one replaces is closed first.
 on create
   $notes = json_parse(read_file(env("FIXTURE_DIR") .. "/notes"))
+  if $shown.id != nil then
+    $_ = publish("notify-stub.changed", json_encode({id: $shown.id, outcome: {kind: "closed"}}), {command: "notification.closed"})
+  end
+  $shown.id = $notes[0].id
   $_ = publish("notify-stub.changed", json_encode($notes[0]), {command: "notification.created"})
+  reply(0, "{}")
+end
+on lose
+  $_ = publish("notify-stub.changed", json_encode({gap: true}), {command: "notification.presented"})
   reply(0, "{}")
 end
 ')
@@ -110,12 +120,12 @@ end
   wait_service("scene-toast")
   check(call("scene-toast", "refresh").rc == 0, "initial readiness")
 
-  -- Queue a refresh with a valid event while notify.list returns a map
+  -- A lost record makes the toast list again, while notify.list returns a map
   -- where the contract requires a list. A later event must still schedule work.
   write_file($tmp .. "/notes", json_encode([{id: 900, summary: "Malformed list reply", body: "",
     actions: [{id: "ok", label: "OK"}]}]))
   write_file($tmp .. "/malformed-list", "")
-  check(call("notify-stub", "create").rc == 0, "publish event during malformed list reply")
+  check(call("notify-stub", "lose").rc == 0, "publish a gap during malformed list reply")
   $failed = call("scene-toast", "refresh")
   check($failed.rc == 10 and $failed.value.error_code == "notify_invalid_reply", "malformed list reply must be refused")
   write_file($tmp .. "/notes", json_encode([{id: 901, summary: "After malformed list reply", body: "",

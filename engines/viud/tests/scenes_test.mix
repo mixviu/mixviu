@@ -376,7 +376,8 @@ try
   $transition=replace($transition,'task_start("toast_ensure", "{}")','toast_start()')
   $transition=replace($transition,'eprint(', 'toast_log(')
   $transition=replace($transition,"fn services_changed($live)","fn services_changed($live)\n  global $state")
-  write_file($tmp.."/panel-transition.mix", '$state={services:[],ready:true,registry_dirty:true,registry_delay:30}
+  write_file($tmp.."/panel-transition.mix", '$notifications=require('..json_encode(realpath(dirname(script_path()).."/../../../share/scenes/lib/notify-cache.mix"))..')
+$state={services:[],ready:true,registry_dirty:true,registry_delay:30,notify:$notifications.empty()}
 $TRAY="tray";$NOTIFY="notify";$APPS="apps";$COMP="comp"
 $probe={fail:true,started:0,scheduled:0,messages:[]}
 fn fetch_notes() end
