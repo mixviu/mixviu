@@ -9,6 +9,7 @@ use std::{cmp::Reverse, collections::BTreeMap};
 use crate::camera::transform::translate::slot;
 use crate::comp::{CompState, FloatGeometry, Interactive, Placement, usable::Reserved};
 use crate::window::interface::record::window::LoopWindow;
+use dispatcher::state::PopupWindowBounds;
 use protocols::window::shell;
 use smithay::desktop::{Space, Window};
 use smithay::output::Output;
@@ -292,6 +293,30 @@ pub fn usable_area(
 /// with the output layout before any viewport pan or zoom.
 pub fn window_output(space: &Space<Window>, window: &Window) -> Option<Output> {
     stable_output(space, space.element_bbox(window)?)
+}
+
+pub fn snapshot_popup_windows(
+    comp: &CompState,
+    space: &Space<Window>,
+    snapshot: &mut Vec<PopupWindowBounds>,
+) {
+    snapshot.extend(space.elements().filter_map(|window| {
+        let toplevel = window.toplevel()?;
+        let origin = space.element_geometry(window)?.loc;
+        let output = window_output(space, window)?;
+        let geometry = space.output_geometry(&output)?;
+        let area = if fullscreen_owns(window) {
+            geometry
+        } else {
+            let reserved = comp.reserved.get(&output.name()).copied().unwrap_or_default();
+            usable_area(&output, geometry, reserved)
+        };
+        Some(PopupWindowBounds {
+            surface: toplevel.wl_surface().clone(),
+            area,
+            origin,
+        })
+    }));
 }
 
 fn stable_output(space: &Space<Window>, bbox: Rectangle<i32, Logical>) -> Option<Output> {
