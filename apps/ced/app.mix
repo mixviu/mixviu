@@ -114,7 +114,6 @@ on viu.job.completed
       elif $job.kind=="probe" then
         if $state.edit.epoch!=$completion.body.epoch then
           $state.reattach_wait={};$state.reattach_told={}
-          if $state.status_failure=="reattach" then $state.status="";$state.status_failure=nil end
         end
         $state.edit=$completion.body
         for $t in $state.tabs
@@ -147,10 +146,10 @@ on viu.job.completed
         $message=if type($completion.body)=="map" then $completion.body?.message else nil end
         $words="Failed: "..if type($message)=="string" then $message else "The operation failed." end
         -- A document whose file is gone is tried again every 30 s, because the
-        -- file may come back. Say the same thing about it only once.
-        $told=$job.kind=="reattach" and $state.reattach_told[$job.payload.document]==$words
-        if $job.kind=="reattach" then $state.reattach_told[$job.payload.document]=$words end
-        if not $told then $state.status=$words;$state.status_failure=$job.kind end
+        -- file may come back. Its warning is kept with the document, never in
+        -- the shared status, where it would replace a newer message.
+        if $job.kind=="reattach" then $state.reattach_told[$job.payload.document]=$words
+        else $state.status=$words;$state.status_failure=$job.kind end
       end
       if $job.kind=="preview" then $state.preview_requested=delete($state.preview_requested,$job.payload.document) end
       if $job.kind=="open" then

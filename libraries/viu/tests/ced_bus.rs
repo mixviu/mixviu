@@ -1048,23 +1048,23 @@ fn a_file_that_stays_gone_is_reported_once_while_ced_keeps_trying() {
             body,
         );
     }
-    fn status(app: &mut App) -> Value {
-        app.answered("ced.specimen", json!({})).1["status"].clone()
-    }
+    let newer = "Failed: Something newer";
     let gone = json!({"message":"/tmp/contract.rs does not exist","reason":"file_not_found"});
     let retry = json!({"value":{"kind":"reattach","document":"1"}});
     let mut app = App::new();
     finish(&mut app, "probe", 0, json!({"epoch":"87654321"}));
     let job = app.job("reattach");
     app.complete_job(&job, 10, gone.clone());
-    assert_eq!(status(&mut app), "Failed: /tmp/contract.rs does not exist");
+    let missing = "Failed: /tmp/contract.rs does not exist";
+    assert_eq!(app.status_line(), missing);
 
+    let both = format!("{newer} · {missing}");
     finish(&mut app, "show", 10, json!({"message":"Something newer"}));
     for _ in 0..2 {
         app.event("viu.timer", retry.clone());
         let job = app.job("reattach");
         app.complete_job(&job, 10, gone.clone());
-        assert_eq!(status(&mut app), "Failed: Something newer");
+        assert_eq!(app.status_line(), both);
     }
 
     app.event(
@@ -1077,22 +1077,20 @@ fn a_file_that_stays_gone_is_reported_once_while_ced_keeps_trying() {
     app.event("viu.timer", retry.clone());
     let job = app.job("reattach");
     app.complete_job(&job, 10, gone);
-    assert_eq!(status(&mut app), "Failed: Something newer");
+    assert_eq!(app.status_line(), both);
 
     app.event("viu.timer", retry);
     let job = app.job("reattach");
     app.complete_job(&job, 10, json!({"message":"Permission denied"}));
-    assert_eq!(status(&mut app), "Failed: Permission denied");
+    let denied = format!("{newer} · Failed: Permission denied");
+    assert_eq!(app.status_line(), denied);
 
-    // A new edit service is a new event, so its failure is worth saying.
+    // A new edit service starts afresh: nothing is missing until it says so.
     finish(&mut app, "probe", 0, json!({"epoch":"abcdef12"}));
+    assert_eq!(app.status_line(), newer);
     let job = app.job("reattach");
     app.complete_job(&job, 10, json!({"message":"Permission denied"}));
-    finish(&mut app, "show", 10, json!({"message":"Something newer"}));
-    finish(&mut app, "probe", 0, json!({"epoch":"12ab34cd"}));
-    let job = app.job("reattach");
-    app.complete_job(&job, 10, json!({"message":"Permission denied"}));
-    assert_eq!(status(&mut app), "Failed: Permission denied");
+    assert_eq!(app.status_line(), denied);
 }
 
 #[test]
@@ -1115,7 +1113,15 @@ fn two_missing_files_stay_in_the_status_until_each_recovers() {
     for job in &jobs {
         let path = job["payload"]["args"]["path"].as_str().unwrap();
         app.complete_job(job, 10, json!({"message":format!("{path} does not exist")}));
+        app.event("test.job", json!({"kind":"show"}));
+        app.complete_job(
+            &json!({"id":"status-test","kind":"show","payload":{}}),
+            10,
+            json!({"message":"Something newer"}),
+        );
     }
+    let newer = "Failed: Something newer";
+    assert!(app.status_line().starts_with(newer), "{}", app.status_line());
     assert!(
         app.status_line().contains(contract),
         "{}",
@@ -1133,7 +1139,7 @@ fn two_missing_files_stay_in_the_status_until_each_recovers() {
     app.docs.call("reattach", "1", open.body).unwrap();
     fixture::settle(&app.docs, "1", &mut server);
     app.complete_job(&reattach, 0, json!({}));
-    assert_eq!(app.status_line(), other);
+    assert_eq!(app.status_line(), format!("{newer} · {other}"));
 
     app.docs.call("epoch", "1", json!({})).unwrap();
     app.event("viu.timer", retry);
