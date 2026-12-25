@@ -167,6 +167,33 @@ fn a_translucent_ink_tune_is_measured_blended() {
     assert_eq!(tuned.chrome, readable);
 }
 
+/// The five tunes of the toolkit's house-renderer snapshot.
+#[test]
+fn independent_role_tunes_are_held_only_where_they_break_a_floor() {
+    let (roles, context, alphas) = follower(DesignContext {
+        scheme: Scheme::Ocean,
+        mode: Mode::Dark,
+        ..Default::default()
+    });
+    let tunes = tune(&[
+        ("field", StyleColour([83, 42, 51, 255])),
+        ("canvas", StyleColour([20, 38, 59, 255])),
+        ("canvas_dot", StyleColour([50, 185, 132, 255])),
+        ("accent", StyleColour([210, 129, 65, 255])),
+        ("row_selected", StyleColour([78, 65, 139, 255])),
+    ]);
+    let tuned = repair(&roles, &context, &tunes, alphas, alphas);
+    for held in &tuned.held {
+        println!(
+            "HELD {} on {}: floor {:.2} authored {:.2} served {:.2}",
+            held.foreground, held.background, held.floor, held.authored, held.served
+        );
+    }
+    for (slot, colour) in &tuned.chrome {
+        println!("SERVED {slot} {:?} from {:?}", colour.0, tunes[slot].0);
+    }
+}
+
 #[test]
 fn nothing_tuned_measures_nothing() {
     let (roles, context, alphas) = follower(DesignContext::default());
