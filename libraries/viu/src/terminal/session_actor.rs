@@ -987,7 +987,7 @@ impl Actor {
                     refreshed = Some(renewed);
                     break;
                 }
-                Err(SessionFailure::Refused { .. }) => break,
+                Err(SessionFailure::Refused { .. } | SessionFailure::LeaseExpired) => break,
                 Err(_) => {}
             }
         }
@@ -1551,6 +1551,13 @@ impl Actor {
         retry_now: Instant,
         prepaid: bool,
     ) -> ResultSession<GrantResult> {
+        // A fetch and a create can hold this task for two RPC budgets. Renew
+        // first if the lease falls due meanwhile, so neither eats its margin.
+        if self.own_lease.is_some()
+            && tokio::time::Instant::now() + 2 * RPC_BUDGET >= self.renew_due
+        {
+            self.renew_parent().await;
+        }
         let result = self.grant_inner(id, retry_now, prepaid).await;
         let expired = {
             let mut shared = self.shared.lock().unwrap();

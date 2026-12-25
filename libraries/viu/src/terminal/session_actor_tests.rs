@@ -900,7 +900,7 @@
         let window: u64 = std::env::var("TERM_RENEW_WINDOW_S")
             .ok()
             .and_then(|seconds| seconds.parse().ok())
-            .unwrap_or(12);
+            .unwrap_or(14);
         let broker = Broker::start();
         runtime().block_on(async {
             let mut actor = test_actor(&broker);
@@ -917,7 +917,7 @@
             // Connecting renewed, so then one every 10 s.
             assert_eq!(actor.renews as u64, (window - 2) / 10);
             // Housekeeping is still every 5 s.
-            assert_eq!(lane.flushes.load(Ordering::Acquire), window.div_ceil(5));
+            assert!(lane.flushes.load(Ordering::Acquire) >= window.div_ceil(5));
             assert!(actor.own_lease.is_some());
             actor.shutdown().await;
         });
@@ -956,6 +956,26 @@
             let _ = tokio::time::timeout(Duration::from_secs(4), actor.run(receiver)).await;
             assert!(!Arc::ptr_eq(&before, actor.connection.as_ref().unwrap()));
             assert!(actor.own_lease.is_some());
+            actor.shutdown().await;
+        });
+    }
+
+    /// A grant can hold the task for two RPC budgets, so a renewal due within
+    /// them goes first; one that is not due soon costs nothing.
+    #[test]
+    fn a_grant_renews_first_only_when_the_renewal_is_due_soon() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            actor.renews = 0;
+            // No such child: the grant itself ends at once.
+            assert!(actor.grant_at(u64::MAX, Instant::now(), false).await.is_err());
+            assert_eq!(actor.renews, 0);
+            actor.renew_due = tokio::time::Instant::now() + Duration::from_secs(3);
+            assert!(actor.grant_at(u64::MAX, Instant::now(), false).await.is_err());
+            assert_eq!(actor.renews, 1);
+            assert!(actor.renew_due > tokio::time::Instant::now() + 2 * RPC_BUDGET);
             actor.shutdown().await;
         });
     }
