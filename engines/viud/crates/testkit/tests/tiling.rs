@@ -771,6 +771,160 @@ fn fill_split_checks_the_usable_width_of_a_lone_tile() {
     assert_eq!(events[0]["windows"][0]["rect"]["width"], 1920);
 }
 
+fn fill_workspace_two(h: &mut Harness, id: SurfaceId, generation: u64, window: &Window) {
+    h.wire.inner.comp.registry.set_workspace(id, 2).unwrap();
+    tile_left(h, id, generation, window);
+    assert_eq!(
+        command(
+            h,
+            window,
+            "comp.tiles.split",
+            json!({"workspace":2,"spec":{"fraction":0.5,"fill":true}}),
+        )["spec"]["fill"],
+        true
+    );
+}
+
+fn right_tile_on_workspace_two(h: &mut Harness) -> (SurfaceId, u64, Window) {
+    let (id, generation, window, _) = second_window(h);
+    h.wire.inner.comp.registry.set_workspace(id, 2).unwrap();
+    assert_eq!(
+        command(
+            h,
+            &window,
+            "comp.window.place_as",
+            json!({"id":id.0,"generation":generation,"placement":"tiled","slot":"right"}),
+        )["placement"],
+        "right"
+    );
+    (id, generation, window)
+}
+
+fn switch_workspace(h: &mut Harness, to: u32) {
+    use policy::workspaces::{DefaultOutput, WorkspaceTarget};
+
+    let comp = &mut h.wire.inner.comp;
+    let output = comp.default_output.get_or_insert_with(|| DefaultOutput {
+        key: "o_testkit_0".into(),
+        name: "testkit-0".into(),
+    });
+    comp.workspaces
+        .switch(
+            &comp.registry,
+            Some(output),
+            None,
+            WorkspaceTarget::Index(to),
+            false,
+            None,
+        )
+        .unwrap();
+    comp.workspaces_changed();
+    assert_eq!(comp.current_workspace(), to);
+}
+
+#[test]
+fn workspace_fill_keeps_both_client_sizes_on_switch() {
+    let (mut h, left, generation, left_window, _, _) = fixture();
+    fill_workspace_two(&mut h, left, generation, &left_window);
+    let (right, _, right_window) = right_tile_on_workspace_two(&mut h);
+    let windows = [(left, left_window), (right, right_window)];
+
+    switch_workspace(&mut h, 2);
+    refresh_tiles(&mut h, &windows);
+    h.roundtrip();
+    let sizes = || {
+        windows
+            .each_ref()
+            .map(|(_, window)| slot::decided_size(window))
+    };
+    let split_sizes = [Some((960, 1080).into()); 2];
+    assert_eq!(sizes(), split_sizes);
+    let shown = tile_events(&mut h);
+    assert_eq!(shown[0]["windows"].as_array().unwrap().len(), 2);
+    let mut configure_count = h.client.state.toplevel_configures.len();
+
+    for workspace in [1, 2] {
+        switch_workspace(&mut h, workspace);
+        refresh_tiles(&mut h, &windows);
+        h.roundtrip();
+        let configures = &h.client.state.toplevel_configures;
+        for configure in &configures[configure_count..] {
+            assert_eq!(configure.size, (960, 1080));
+        }
+        configure_count = configures.len();
+        assert_eq!(sizes(), split_sizes);
+        let events = tile_events(&mut h);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["workspace"], 2);
+        assert_eq!(
+            events[0]["windows"].as_array().unwrap().len(),
+            if workspace == 2 { 2 } else { 0 }
+        );
+    }
+}
+
+#[test]
+fn workspace_fill_refuses_a_split_below_the_background_tiles_minimum() {
+    let (mut h, left, generation, window, surface, top) = fixture();
+    top.set_min_size(600, 0);
+    h.client.commit(&surface);
+    h.roundtrip();
+    fill_workspace_two(&mut h, left, generation, &window);
+    let (right, _, _) = right_tile_on_workspace_two(&mut h);
+    assert_eq!(h.comp().current_workspace(), 1);
+    assert!(h.comp().hidden_id(left) && h.comp().hidden_id(right));
+
+    let reply = command(
+        &mut h,
+        &window,
+        "comp.tiles.split",
+        json!({"workspace":2,"spec":{"slot":"left","px":400,"fill":true}}),
+    );
+    assert_eq!(reply["error"], "split_too_narrow");
+    assert_eq!(reply["id"], left.0);
+}
+
+#[test]
+fn workspace_fill_keeps_a_lone_tile_full_on_switch() {
+    let (mut h, id, generation, window, _, _) = fixture();
+    fill_workspace_two(&mut h, id, generation, &window);
+    let windows = [(id, window)];
+
+    for workspace in [2, 1, 2] {
+        switch_workspace(&mut h, workspace);
+        refresh_tiles(&mut h, &windows);
+        assert_eq!(slot::decided_size(&windows[0].1), Some((1920, 1080).into()));
+    }
+}
+
+#[test]
+fn workspace_fill_expands_when_its_background_neighbour_is_minimised() {
+    let (mut h, left, generation, left_window, _, _) = fixture();
+    fill_workspace_two(&mut h, left, generation, &left_window);
+    let (right, right_generation, right_window) = right_tile_on_workspace_two(&mut h);
+    let windows = [(left, left_window), (right, right_window)];
+    switch_workspace(&mut h, 2);
+    refresh_tiles(&mut h, &windows);
+    assert_eq!(slot::decided_size(&windows[0].1), Some((960, 1080).into()));
+
+    switch_workspace(&mut h, 1);
+    refresh_tiles(&mut h, &windows);
+    assert_eq!(
+        command(
+            &mut h,
+            &windows[1].1,
+            "comp.window.minimize",
+            json!({"id":right.0,"generation":right_generation}),
+        )["changed"],
+        true
+    );
+    refresh_tiles(&mut h, &windows);
+    assert_eq!(slot::decided_size(&windows[0].1), Some((1920, 1080).into()));
+    switch_workspace(&mut h, 2);
+    refresh_tiles(&mut h, &windows);
+    assert_eq!(slot::decided_size(&windows[0].1), Some((1920, 1080).into()));
+}
+
 #[test]
 fn tile_event_and_window_list_report_the_content_rect_with_a_title_bar() {
     use comp_model::snapshot::{PortSnapshot, ReadScopes, dispatch_read};
