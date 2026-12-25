@@ -160,7 +160,11 @@ fn a_translucent_primary_fill_gives_way_when_no_hover_alpha_passes() {
     });
     // Keep the compiled roles and put a primary button on a darker settings sidebar.
     context.tints.container_bg = Some(crate::Colour8([0, 0, 0, 255]));
-    let tunes = tune(&[("primary_bg", StyleColour([255, 255, 255, 95]))]);
+    let tunes = tune(&[("primary_bg", StyleColour([255, 255, 255, 112]))]);
+    let page = Page::new(&roles, &context);
+    for row in page.colour_rows(&active(&tunes)) {
+        assert!(row.ratio >= row.floor, "the resting fill passes: {row:?}");
+    }
     let authored = Alphas { primary_hover: 0.7, ..design };
     for step in 0..=100 {
         let alphas = Alphas { primary_hover: f64::from(step) / 100.0, ..authored };
@@ -169,6 +173,7 @@ fn a_translucent_primary_fill_gives_way_when_no_hover_alpha_passes() {
             .any(|row| row.foreground == PRIMARY_HOVER && row.ratio < row.floor));
     }
     let served = repair(&roles, &context, &tunes, design, authored);
+    assert_eq!(served.chrome["primary_bg"], compiled(&roles, "primary_bg"));
     for row in measure(&roles, &context, &served.chrome, design, served.alphas) {
         assert!(row.ratio >= row.floor, "{row:?}");
     }

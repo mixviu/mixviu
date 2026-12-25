@@ -184,7 +184,7 @@ fn a_translucent_card_is_measured_over_the_tuned_window() {
     let theme = tuned(
         &base,
         &[
-            ("chrome", Color32::from_gray(16)),
+            ("chrome", Color32::from_gray(100)),
             ("card", Color32::from_rgba_unmultiplied(70, 70, 70, 128)),
         ],
         &[],
@@ -198,12 +198,20 @@ fn a_translucent_card_is_measured_over_the_tuned_window() {
         .into_iter()
         .find(|row| row.foreground == "ink" && row.background == "chrome.card")
         .unwrap();
-    let fill = drawn(authored.card, authored.chrome);
-    assert_eq!(row.ratio, contrast_of(authored.text, fill));
+    let contrasts = |text, card, window| {
+        let on = |bg| contrast_of(text, drawn(card, bg));
+        std::iter::once(window)
+            .chain(containers(&theme).map(|(_, bg)| bg))
+            .map(on)
+            .fold(f64::INFINITY, f64::min)
+    };
+    let over_window = contrast_of(authored.text, drawn(authored.card, authored.chrome));
+    assert_eq!(contrasts(authored.text, authored.card, authored.chrome), over_window);
+    assert_eq!(row.ratio, over_window);
 
     let served = Chrome::for_theme(&theme).palette;
-    let fill = drawn(served.card, drawn(served.chrome, Chrome::for_theme(&base).palette.chrome));
-    assert!(contrast_of(served.text, fill) >= row.floor);
+    let window = drawn(served.chrome, Chrome::for_theme(&base).palette.chrome);
+    assert!(contrasts(served.text, served.card, window) >= row.floor);
 }
 
 #[test]

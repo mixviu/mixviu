@@ -282,16 +282,8 @@ impl<'a> Page<'a> {
         [page, over(self.containers[1].1, page), over(self.containers[2].1, page)]
     }
 
-    fn lookup(&self, roles: &BTreeMap<&'static str, Role>, name: &str) -> LinearRgba {
-        if matches!(name, WINDOW | CARD) && !roles.contains_key(name) {
-            self.surface
-        } else {
-            roles[name].colour
-        }
-    }
-
-    /// Chrome fills sit on the window. Text fields also sit inside cards,
-    /// including the settings page's derived containers.
+    /// Chrome fills sit on the window. Popups and fields can also sit on
+    /// the settings containers, and fields can sit inside chrome cards.
     fn backgrounds(
         &self,
         name: &str,
@@ -304,6 +296,8 @@ impl<'a> Page<'a> {
             let window = over(colour(WINDOW), self.surface);
             if name == FIELD {
                 fills[1] = Some(over(fill, over(colour(CARD), window)));
+            }
+            if matches!(name, CARD | FIELD) {
                 for (slot, bg) in fills[2..].iter_mut().zip(self.settings_surfaces(window)) {
                     *slot = Some(over(fill, bg));
                 }
@@ -334,6 +328,7 @@ impl<'a> Page<'a> {
     fn values(&self, active: &Active) -> BTreeMap<&'static str, Role> {
         let fixed = |colour| Role { colour, step: None };
         let mut values = self.roles.values.clone();
+        values.extend([WINDOW, CARD].map(|name| (name, fixed(self.surface))));
         values.extend(self.containers.map(|(name, colour)| (name, fixed(colour))));
         values.extend(active.iter().map(|(name, colour)| (*name, fixed(*colour))));
         values
@@ -388,7 +383,7 @@ impl<'a> Page<'a> {
                 foreground: pair.foreground,
                 background: pair.background,
                 floor: pair.floor_at(self.contrast),
-                ratio: self.drawn(pair, &|name| self.lookup(&values, name)),
+                ratio: self.drawn(pair, &|name| values[name].colour),
             })
             .collect()
     }
@@ -415,13 +410,7 @@ impl<'a> Page<'a> {
             let mut values = self.values(&initial);
             let repaired = Repair {
                 pairs: &pairs,
-                measure: &|p, colour| self.drawn(p, &|name| {
-                    if matches!(name, WINDOW | CARD) && !authored.contains_key(name) {
-                        fallback(name)
-                    } else {
-                        colour(name)
-                    }
-                }),
+                measure: &|p, colour| self.drawn(p, colour),
                 backdrop: &|pair, name| self.backdrop(pair, name),
                 movable: &|name| live.contains(name),
                 passing_only: true,
@@ -433,7 +422,7 @@ impl<'a> Page<'a> {
             let failing: Vec<_> = pairs
                 .iter()
                 .filter(|p| {
-                    self.drawn(p, &|name| self.lookup(&values, name)) < p.floor_at(self.contrast)
+                    self.drawn(p, &|name| values[name].colour) < p.floor_at(self.contrast)
                 })
                 .collect();
             let mut give_way: BTreeSet<_> = failing
@@ -475,7 +464,7 @@ impl<'a> Page<'a> {
     /// The floors the alpha tokens and the icon mask bear on. The surfaces
     /// are the role surface, each tuned surface and the page containers.
     fn alpha_rows(&self, active: &Active, design: Alphas, alphas: Alphas) -> Vec<Measured> {
-        let colour = |name: &'static str, role: &str| {
+        let colour = |name: &str, role: &str| {
             active
                 .get(name)
                 .copied()
