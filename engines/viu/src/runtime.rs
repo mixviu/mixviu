@@ -264,7 +264,10 @@ impl State {
         (mount::page_id(&content.tree) == *page).then_some(name)
     }
 
-    fn escape_edge(&mut self, output: &str, edge: &str) -> Option<String> {
+    fn escape_edge(&mut self, output: &str, edge: &str, name: &str) -> Option<String> {
+        if window_menu::dismiss_scene(self, output, name) {
+            return None;
+        }
         let mode = self.panel(output, edge).snapshot().mode;
         let bar = matches!(edge, "top" | "bottom");
         if (!bar || mode == PanelMode::Hidden)
@@ -1374,7 +1377,11 @@ impl LayerProgram for Program {
                     .send(Outgoing::Fire(service.into(), command.into(), body));
             }
             if matches!(message, SceneMessage::EscapeEdge) {
-                let close = self.state.lock().unwrap().escape_edge(&output, &self.edge);
+                let close = self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .escape_edge(&output, &self.edge, &name);
                 if let Some(scene) = close {
                     let (command, body) = popup_close(&scene);
                     let _ = self.send.send(Outgoing::Fire(

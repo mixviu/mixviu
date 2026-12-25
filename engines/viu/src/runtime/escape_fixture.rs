@@ -126,6 +126,24 @@ impl Bar {
         assert_eq!(rc, 0, "{reply}");
     }
 
+    pub(crate) fn open_apps_menu(&self) {
+        let mut state = self.program.state.lock().unwrap();
+        let (_, content) = state.content("test", "top").unwrap();
+        let tree = &content.tree;
+        let route = view::Route::new(tree, "apps_btn", &tree.nodes["apps_btn"]);
+        window_menu::open_scene(
+            &mut state,
+            "o_test".into(),
+            egui::Pos2::ZERO,
+            &route,
+            Vec::new(),
+        );
+    }
+
+    pub(crate) fn menu_open(&self) -> bool {
+        self.program.state.lock().unwrap().window_menu.is_some()
+    }
+
     pub(crate) fn escape(&mut self) -> Vec<(String, String, Value)> {
         self.draw(vec![egui::Event::Key {
             key: egui::Key::Escape,
