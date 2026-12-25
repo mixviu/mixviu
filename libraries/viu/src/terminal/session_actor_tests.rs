@@ -935,14 +935,8 @@
         runtime().block_on(async {
             let mut actor = test_actor(&broker);
             actor.connect().await;
-            let parent = actor.parent.as_ref().unwrap().reference();
-            actor
-                .connection
-                .as_ref()
-                .unwrap()
-                .session_revoke(parent)
-                .await
-                .unwrap();
+            // A stale reference: the broker answers, and the answer is no.
+            actor.parent.as_mut().unwrap().binding_generation.0 += 1;
             actor.renews = 0;
             assert!(!actor.renew_parent().await);
             assert_eq!(actor.renews, 1);
