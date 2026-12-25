@@ -24,6 +24,7 @@ try
   fixture("icons/hicolor/scalable/apps/unaliased.png", "")
   fixture("icons/hicolor/scalable/apps/unaliased-symbolic.svg", "")
   fixture("icons/parent/scalable/apps/unaliased-symbolic.svg", "")
+  fixture("icons/hicolor/scalable/apps/symbolic-only-symbolic.svg", "")
   fixture("absolute.png", "")
   $ctx = {icon_dirs: [$tmp .. "/icons"], pixmaps: $tmp .. "/pixmaps", cache: {}}
   for $name in ["firefox", "org.mozilla.Thunderbird", "thunderbird"]
@@ -39,6 +40,10 @@ try
   check($r.hit != nil and $r.hit.path == $tmp .. "/icons/hicolor/scalable/apps/firefox.png", "another theme keeps original artwork")
   $r = $a.resolve_icon($ctx, "unaliased", 48, 1, "hicolor")
   check($r.hit != nil and $r.hit.path == $tmp .. "/icons/hicolor/scalable/apps/unaliased.png", "a package's symbolic file in hicolor must not replace its artwork")
+  $r = $a.resolve_icon($ctx, "symbolic-only", 48, 1, "hicolor")
+  check($r.hit != nil and $r.hit.path == $tmp .. "/icons/hicolor/scalable/apps/symbolic-only-symbolic.svg", "an app with only a symbolic file lost its icon")
+  $r = $a.resolve_icon($ctx, "no-such-app", 48, 1, "hicolor")
+  check($r.hit == nil, "a missing icon must stay missing")
   $r = $a.resolve_icon($ctx, "firefox-symbolic", 48, 1, "selected")
   check($r.hit != nil and $r.hit.path == $tmp .. "/icons/selected/scalable/apps/firefox-symbolic.svg", "explicit symbolic name")
   $r = $a.resolve_icon($ctx, $tmp .. "/absolute.png", 48, 1, "selected")
