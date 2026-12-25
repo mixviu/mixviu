@@ -1975,6 +1975,50 @@ fn a_lock_given_up_before_any_pass_ends_the_region_selection() {
     assert_eq!(keyboard.current_focus(), Some(d.server_window.clone()));
 }
 
+#[test]
+fn lock_entry_ends_a_region_selection_started_after_accept() {
+    use world::comp::region::{self, Outcome, Run};
+    let mut d = desk();
+    let mut locker = Peer::connect(&mut d);
+    locker.lock(&mut d.h);
+    let output = d.h.wire.inner.output.name();
+    on_loop(&mut d, |lp| {
+        assert!(world::comp::session_lock::entering(lp));
+        let now = Instant::now();
+        assert!(matches!(
+            policy_host::region::start(lp, None, Duration::from_secs(10), now, false),
+            Err(ControlReply::Locked)
+        ));
+        // Seed the world directly to exercise entry's backstop after the
+        // request path has already refused a selection.
+        let run = Run::new(
+            lp.inner.comp.region.next_id(),
+            lp.inner.comp.output_generation(&output),
+            output.clone(),
+            None,
+            (1920.0, 1080.0),
+            1.0,
+            (10.0, 10.0),
+            now + Duration::from_secs(10),
+            now + Duration::from_secs(13),
+        );
+        region::begin(lp, run);
+    });
+    assert!(d.h.comp().region.suspended());
+    d.h.wire.state.session_lock.mark_built(&output);
+    d.h.wire.state.session_lock.mark_presented(&output);
+    pass(&mut d);
+    locker.settle(&mut d.h);
+    assert!(locker.state.locked);
+    assert_eq!(
+        d.h.comp().region.run.as_ref().unwrap().result,
+        Some(Outcome::Locked)
+    );
+    locker.unlock(&mut d.h);
+    pass(&mut d);
+    assert!(!d.h.comp().region.suspended());
+}
+
 fn resizing_window(d: &mut Desk) -> smithay::desktop::Window {
     let window =
         d.h.wire
