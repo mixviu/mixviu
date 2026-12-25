@@ -134,9 +134,10 @@ mod render {
     use smithay::desktop::{Window, layer_map_for_output};
     use smithay::output::{Mode, Scale};
     use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
-    use smithay::utils::Transform;
+    use smithay::utils::{IsAlive, Transform};
     use surfaces::SurfaceId;
     use wayland_client::protocol::wl_surface::WlSurface;
+    use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1;
     use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
     use world::camera::transform::translate::slot;
     use world::comp::{TileSlot, fullscreen, geometry, placement::Placement};
@@ -177,7 +178,13 @@ mod render {
         surface
     }
 
-    fn panel(h: &mut Harness, anchor: Anchor, zone: i32, w: i32, height: i32) -> WlSurface {
+    fn panel(
+        h: &mut Harness,
+        anchor: Anchor,
+        zone: i32,
+        w: i32,
+        height: i32,
+    ) -> (WlSurface, ZwlrLayerSurfaceV1) {
         let surface = h.client.create_surface();
         let layer = h.client.layer(&surface, "panel");
         layer.set_anchor(anchor);
@@ -188,7 +195,7 @@ mod render {
         let (w, height) = h.client.state.layer_sizes[&protocol_id(&layer)];
         h.client.attach(&surface, w as i32, height as i32);
         h.roundtrip();
-        surface
+        (surface, layer)
     }
 
     fn window(h: &mut Harness, width: i32, height: i32) -> (WlSurface, SurfaceId, Window) {
@@ -244,6 +251,15 @@ mod render {
     fn attach_opaque(client: &mut TestClient, surface: &WlSurface, width: i32, height: i32) {
         client.set_opaque_rect(surface, Some((0, 0, width, height)));
         client.attach(surface, width, height);
+    }
+
+    fn opaque_floater(h: &mut Harness) -> Window {
+        let client = h.add_client();
+        let (surface, _, window) = extra_window(h, client, 320, 240);
+        slot::set_expected_size(&window, (320, 240).into());
+        attach_opaque(&mut h.extra_clients[client], &surface, 320, 240);
+        h.roundtrip_client(client);
+        window
     }
 
     fn stack(lp: &mut Loop, windows: &[&Window]) {
@@ -549,6 +565,309 @@ mod render {
 
     #[test]
     #[ignore = "needs surfaceless GLES"]
+    fn wallpaper_keeps_cover_when_a_panel_changes_its_area() {
+        for with_floater in [false, true] {
+            for start_with_panel in [false, true] {
+                let mut h = Harness::new();
+                output(&h, (320, 240), 1.0, Transform::Normal);
+                let anchors = Anchor::Left | Anchor::Top | Anchor::Bottom;
+                let mut reservation = start_with_panel.then(|| panel(&mut h, anchors, 20, 20, 0));
+                let wallpaper = background(&mut h, 0);
+                let watcher = watch(&h, &wallpaper);
+                let cover_client = h.add_client();
+                let (surface, id, maximized) = extra_window(&mut h, cover_client, 320, 240);
+                let floating = with_floater.then(|| opaque_floater(&mut h));
+                let mut lp = h.policy_loop();
+                stack(&mut lp, &[&maximized]);
+                if let Some(floating) = &floating {
+                    stack(&mut lp, &[floating]);
+                    lp.inner
+                        .host_space_mut()
+                        .state
+                        .map_element(floating.clone(), (320, 0), false);
+                }
+                let mut renderer = renderer();
+                for step in 0..3 {
+                    if step != 0 {
+                        if let Some((surface, layer)) = reservation.take() {
+                            layer.destroy();
+                            surface.destroy();
+                            h.roundtrip();
+                        } else {
+                            reservation = Some(panel(&mut h, anchors, 20, 20, 0));
+                        }
+                    }
+                    let width = if reservation.is_some() { 300 } else { 320 };
+                    let zone = layer_map_for_output(&h.wire.inner.output).non_exclusive_zone();
+                    assert_eq!(zone.size, (width, 240).into());
+                    h.client.attach(&wallpaper, width, 240);
+                    h.roundtrip();
+                    assert_eq!(maximize(&mut h, id, &maximized), (width, 240));
+                    h.roundtrip_client(cover_client);
+                    attach_opaque(&mut h.extra_clients[cover_client], &surface, width, 240);
+                    h.roundtrip_client(cover_client);
+                    lp.inner
+                        .host_space_mut()
+                        .state
+                        .map_element(maximized.clone(), zone.loc, false);
+                    if step == 0 {
+                        assert!(render(&mut h, &mut lp, &mut renderer).contains(&maximized));
+                        assert_eq!(visibility(&h, &wallpaper), Reason::Covered);
+                        if let Some(floating) = &floating {
+                            lp.inner.host_space_mut().state.map_element(
+                                floating.clone(),
+                                (0, 0),
+                                false,
+                            );
+                        }
+                    }
+                    let visible = render(&mut h, &mut lp, &mut renderer);
+                    assert_eq!(visible.contains(&maximized), !with_floater);
+                    assert_eq!(
+                        visibility(&h, &wallpaper),
+                        Reason::Covered,
+                        "step={step}, with_floater={with_floater}, start_with_panel={start_with_panel}",
+                    );
+                    assert_eq!(*watcher.data::<Events>().unwrap().lock().unwrap(), [0]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs surfaceless GLES"]
+    fn wallpaper_forgets_cover_when_the_window_leaves_the_workspace_or_output() {
+        for move_output in [false, true] {
+            let mut h = Harness::two_outputs();
+            output(&h, (320, 240), 1.0, Transform::Normal);
+            let primary = h.wire.inner.output.clone();
+            let secondary = h
+                .wire
+                .inner
+                .space
+                .state
+                .outputs()
+                .find(|o| **o != primary)
+                .unwrap()
+                .clone();
+            secondary.change_current_state(primary.current_mode(), None, None, None);
+            let wallpaper = background(&mut h, 0);
+            let (surface, id, maximized) = window(&mut h, 320, 240);
+            let (width, height) = maximize(&mut h, id, &maximized);
+            attach_opaque(&mut h.client, &surface, width, height);
+            h.roundtrip();
+            let floating = opaque_floater(&mut h);
+            let mut lp = h.policy_loop();
+            lp.inner
+                .host_space_mut()
+                .state
+                .map_output(&secondary, (1920, 0));
+            stack(&mut lp, &[&maximized, &floating]);
+            let mut renderer = renderer();
+            for (x, reason) in [(320, Reason::Covered), (0, Reason::Covered)] {
+                lp.inner
+                    .host_space_mut()
+                    .state
+                    .map_element(floating.clone(), (x, 0), false);
+                let visible = render(&mut h, &mut lp, &mut renderer);
+                assert_eq!(visible.contains(&maximized), x != 0);
+                assert_eq!(visibility(&h, &wallpaper), reason);
+            }
+            assert!(background_visibility::has_own_cover(&primary, &maximized));
+            assert!(!background_visibility::has_own_cover(
+                &secondary, &maximized
+            ));
+            let workspace = h.comp().registry.get(id).unwrap().workspace().unwrap();
+            for away in [true, false] {
+                if move_output {
+                    let target = if away { &secondary } else { &primary };
+                    let host = &mut h.wire.inner;
+                    assert!(
+                        geometry::set_maximized_on(
+                            &mut host.comp,
+                            &mut host.space.state,
+                            id,
+                            &maximized,
+                            true,
+                            Some(&target.name()),
+                        )
+                        .windows
+                    );
+                    let at = host.space.state.element_location(&maximized).unwrap();
+                    assert_eq!(at.x, if away { 1920 } else { 0 });
+                    lp.inner
+                        .host_space_mut()
+                        .state
+                        .map_element(maximized.clone(), at, false);
+                    h.roundtrip();
+                } else {
+                    let target = if away { workspace + 1 } else { workspace };
+                    h.wire
+                        .inner
+                        .comp
+                        .registry
+                        .set_workspace(id, target)
+                        .unwrap();
+                }
+                assert!(!render(&mut h, &mut lp, &mut renderer).contains(&maximized));
+                assert_eq!(visibility(&h, &wallpaper), Reason::Exposed);
+                assert!(!background_visibility::has_own_cover(&primary, &maximized));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs surfaceless GLES"]
+    fn wallpaper_needs_a_drawn_answer_from_a_window_first_seen_culled() {
+        let mut h = Harness::new();
+        output(&h, (320, 240), 1.0, Transform::Normal);
+        let wallpaper = background(&mut h, 0);
+        let floating = opaque_floater(&mut h);
+        let mut lp = h.policy_loop();
+        let mut renderer = renderer();
+        lp.inner
+            .host_space_mut()
+            .state
+            .map_element(floating.clone(), (0, 0), false);
+        assert!(render(&mut h, &mut lp, &mut renderer).contains(&floating));
+
+        let (surface, id, maximized) = window(&mut h, 320, 240);
+        let (w, height) = maximize(&mut h, id, &maximized);
+        attach_opaque(&mut h.client, &surface, w, height);
+        h.roundtrip();
+        lp.inner
+            .host_space_mut()
+            .state
+            .map_element(maximized.clone(), (0, 0), false);
+        stack(&mut lp, &[&maximized, &floating]);
+        for (x, reason) in [
+            (0, Reason::Exposed),
+            (320, Reason::Covered),
+            (0, Reason::Covered),
+        ] {
+            lp.inner
+                .host_space_mut()
+                .state
+                .map_element(floating.clone(), (x, 0), false);
+            let visible = render(&mut h, &mut lp, &mut renderer);
+            assert_eq!(visible.contains(&maximized), x != 0);
+            assert_eq!(visibility(&h, &wallpaper), reason);
+        }
+    }
+
+    #[test]
+    #[ignore = "needs surfaceless GLES"]
+    fn wallpaper_keeps_the_drawn_answer_after_a_hidden_opacity_commit() {
+        let mut h = Harness::new();
+        output(&h, (320, 240), 1.0, Transform::Normal);
+        let wallpaper = background(&mut h, 0);
+        let (surface, id, maximized) = window(&mut h, 320, 240);
+        let (w, height) = maximize(&mut h, id, &maximized);
+        attach_opaque(&mut h.client, &surface, w, height);
+        h.roundtrip();
+        let floating = opaque_floater(&mut h);
+        let mut lp = h.policy_loop();
+        stack(&mut lp, &[&maximized, &floating]);
+        let mut renderer = renderer();
+        for (step, (x, reason)) in [
+            (320, Reason::Covered),
+            (0, Reason::Covered),
+            (0, Reason::Covered),
+            (320, Reason::Exposed),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            lp.inner
+                .host_space_mut()
+                .state
+                .map_element(floating.clone(), (x, 0), false);
+            let visible = render(&mut h, &mut lp, &mut renderer);
+            assert_eq!(visible.contains(&maximized), x != 0);
+            assert_eq!(visibility(&h, &wallpaper), reason);
+            if step == 1 {
+                // Accepted residual: the hidden commit does not replace the
+                // window's last drawn answer until it can be drawn again.
+                h.client.set_opaque_rect(&surface, Some((0, 0, 1, 1)));
+                h.client.attach(&surface, w, height);
+                h.roundtrip();
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs surfaceless GLES"]
+    fn wallpaper_keeps_separate_answers_for_the_two_panel_zones() {
+        let mut h = Harness::new();
+        output(&h, (320, 240), 1.0, Transform::Normal);
+        panel(
+            &mut h,
+            Anchor::Top | Anchor::Left | Anchor::Right,
+            20,
+            0,
+            20,
+        );
+        let neutral = background(&mut h, 0);
+        let full = background(&mut h, -1);
+        let (surface, id, maximized) = window(&mut h, 320, 240);
+        let (w, height) = maximize(&mut h, id, &maximized);
+        attach_opaque(&mut h.client, &surface, w, height);
+        h.roundtrip();
+        let floating = opaque_floater(&mut h);
+        let mut lp = h.policy_loop();
+        stack(&mut lp, &[&maximized, &floating]);
+        let mut renderer = renderer();
+        for x in [320, 0] {
+            lp.inner
+                .host_space_mut()
+                .state
+                .map_element(floating.clone(), (x, 0), false);
+            let visible = render(&mut h, &mut lp, &mut renderer);
+            assert_eq!(visible.contains(&maximized), x != 0);
+            assert_eq!(visibility(&h, &neutral), Reason::Covered);
+            assert_eq!(visibility(&h, &full), Reason::Exposed);
+        }
+    }
+
+    #[test]
+    #[ignore = "needs surfaceless GLES"]
+    fn wallpaper_forgets_cover_when_the_hidden_window_is_destroyed() {
+        let mut h = Harness::new();
+        output(&h, (320, 240), 1.0, Transform::Normal);
+        let wallpaper = background(&mut h, 0);
+        let (surface, xdg, toplevel) = h.mapped_toplevel(320, 240);
+        let (id, maximized) = placed_window(&h, h.handle_of(&surface));
+        let (w, height) = maximize(&mut h, id, &maximized);
+        attach_opaque(&mut h.client, &surface, w, height);
+        h.roundtrip();
+        let floating = opaque_floater(&mut h);
+        let mut lp = h.policy_loop();
+        stack(&mut lp, &[&maximized, &floating]);
+        let mut renderer = renderer();
+        for x in [320, 0] {
+            lp.inner
+                .host_space_mut()
+                .state
+                .map_element(floating.clone(), (x, 0), false);
+            let visible = render(&mut h, &mut lp, &mut renderer);
+            assert_eq!(visible.contains(&maximized), x != 0);
+            assert_eq!(visibility(&h, &wallpaper), Reason::Covered);
+        }
+        toplevel.destroy();
+        xdg.destroy();
+        surface.destroy();
+        h.roundtrip();
+        assert!(!maximized.alive());
+        assert!(!render(&mut h, &mut lp, &mut renderer).contains(&maximized));
+        assert_eq!(visibility(&h, &wallpaper), Reason::Exposed);
+        assert!(!background_visibility::has_own_cover(
+            &h.wire.inner.output,
+            &maximized
+        ));
+    }
+
+    #[test]
+    #[ignore = "needs surfaceless GLES"]
     fn wallpaper_stays_exposed_with_a_maximized_label_and_an_auto_slot() {
         let mut h = Harness::new();
         output(&h, (320, 240), 1.0, Transform::Normal);
@@ -572,8 +891,12 @@ mod render {
         h.roundtrip();
 
         let mut lp = h.policy_loop();
-        render(&mut h, &mut lp, &mut renderer());
+        let mut renderer = renderer();
+        assert!(render(&mut h, &mut lp, &mut renderer).contains(&maximized));
         assert_eq!(visibility(&h, &wallpaper), Reason::Exposed);
+        assert_eq!(maximize(&mut h, id, &maximized), (320, 240));
+        assert!(render(&mut h, &mut lp, &mut renderer).contains(&maximized));
+        assert_eq!(visibility(&h, &wallpaper), Reason::Covered);
     }
 
     #[test]
@@ -697,7 +1020,7 @@ mod render {
         let mut h = Harness::new();
         output(&h, (320, 240), 1.0, Transform::Normal);
         let anchors = Anchor::Top | Anchor::Left | Anchor::Right;
-        let top = panel(&mut h, anchors, 0, 0, 30);
+        let (top, _) = panel(&mut h, anchors, 0, 0, 30);
         let watcher = watch(&h, &top);
         let wallpaper = background(&mut h, 0);
         let mut lp = h.policy_loop();
