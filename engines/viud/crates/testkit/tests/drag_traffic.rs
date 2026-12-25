@@ -145,7 +145,9 @@ fn a_drag_publishes_a_few_positions_a_second_and_always_the_last_one() {
 
     // The pointer rests: the timer's pass publishes with no further change.
     if let Some(due) = edges.deadline() {
-        std::thread::sleep(due.saturating_duration_since(Instant::now()) + Duration::from_millis(1));
+        std::thread::sleep(
+            due.saturating_duration_since(Instant::now()) + Duration::from_millis(1),
+        );
         heard.extend(pass(&mut edges, &mut lp));
     }
     assert_eq!(heard.last().unwrap().1, PropValue::F32(60.0));
