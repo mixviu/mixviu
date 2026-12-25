@@ -26,12 +26,18 @@ impl Bar {
         });
         let calendar = include_str!("../../../../share/scenes/calendar/scene.mix")
             .replacen("\"edge\":\"right\"", &format!("\"edge\":\"{calendar_edge}\""), 1);
-        for (output, source) in [
+        for (output, source, accepted_at) in [
             (
                 "test",
                 include_str!("../../../../share/scenes/topbar/scene.mix"),
+                1,
             ),
-            (calendar_output, calendar.as_str()),
+            (
+                "test",
+                include_str!("../../../../share/scenes/launcher/scene.mix"),
+                1,
+            ),
+            (calendar_output, calendar.as_str(), 2),
         ] {
             state
                 .store
@@ -42,7 +48,7 @@ impl Bar {
                     Some(&SceneMount {
                         output,
                         owner: "scenes",
-                        accepted_at: 1,
+                        accepted_at,
                     }),
                 )
                 .unwrap();
@@ -167,6 +173,14 @@ impl Bar {
 
     pub(crate) fn menu_open(&self) -> bool {
         self.program.state.lock().unwrap().window_menu.is_some()
+    }
+
+    pub(crate) fn page(&self, edge: &str) -> Option<String> {
+        self.program
+            .state
+            .lock()
+            .unwrap()
+            .effective_page("test", edge)
     }
 
     pub(crate) fn escape(&mut self) -> Vec<(String, String, Value)> {

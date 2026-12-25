@@ -251,6 +251,11 @@ struct PanelHold {
     owner: String,
     page: Option<String>,
     anchor: Option<(f64, f64)>,
+    opened_at: u64,
+}
+
+fn is_bar(edge: &str) -> bool {
+    matches!(edge, "top" | "bottom")
 }
 
 impl State {
@@ -269,27 +274,32 @@ impl State {
             return None;
         }
         let mode = self.panel(output, edge).snapshot().mode;
-        let bar = matches!(edge, "top" | "bottom");
-        if (!bar || mode == PanelMode::Hidden)
+        let bar = is_bar(edge);
+        if !bar
             && let Some(hold) = self.holds.get(&(output.into(), edge.into()))
             && let Some(scene) = self.held_scene(output, edge, hold)
         {
             return Some(scene);
         }
         if bar {
-            // A bar click can keep keyboard focus while the loader holds the
-            // popup's page on another edge of this output.
-            for ((target_output, target_edge), hold) in &self.holds {
-                if target_output == output
-                    && target_edge != edge
-                    && let Some(scene) = self.held_scene(output, target_edge, hold)
-                {
-                    return Some(scene);
-                }
+            // Keyboard focus can stay on the bar when a popup opens.
+            let popup = self
+                .holds
+                .iter()
+                .filter(|((target_output, _), _)| target_output == output)
+                .filter_map(|((_, target_edge), hold)| {
+                    self.held_scene(output, target_edge, hold)
+                        .map(|scene| (hold.opened_at, scene))
+                })
+                .max_by_key(|(opened_at, _)| *opened_at);
+            if let Some((_, scene)) = popup {
+                return Some(scene);
             }
         }
         if mode == PanelMode::Hidden {
             self.input(output, edge, PanelInput::Escape);
+        } else if !bar {
+            self.input(output, edge, PanelInput::SetMode(PanelMode::Hidden));
         }
         None
     }
@@ -3003,12 +3013,31 @@ fn dispatch_inner(
                 if args.get("anchor").is_some() && (anchor.is_none() || page.is_none()) {
                     return (10, json!({"error_code":"BAD_ARGUMENT"}));
                 }
+                let page = page.and_then(Value::as_str);
+                // An idempotent hold or anchor update keeps its place.
+                let opened_at = shared
+                    .holds
+                    .get(&key)
+                    .filter(|hold| hold.page.as_deref() == page)
+                    .map_or_else(
+                        || {
+                            shared
+                                .holds
+                                .values()
+                                .map(|hold| hold.opened_at)
+                                .max()
+                                .unwrap_or(0)
+                                + 1
+                        },
+                        |hold| hold.opened_at,
+                    );
                 shared.holds.insert(
                     key,
                     PanelHold {
                         owner: owner.into(),
-                        page: page.and_then(Value::as_str).map(str::to_owned),
+                        page: page.map(str::to_owned),
                         anchor,
+                        opened_at,
                     },
                 );
             } else {
@@ -3017,10 +3046,11 @@ fn dispatch_inner(
                     let now = shared.started.elapsed();
                     let panel = shared.panel(&output, edge);
                     // A popup only borrows visibility. Dismiss the panel live,
-                    // even under the pointer, unless it already has a dock.
+                    // even under the pointer. Keep docks and pinned bars.
                     let mode = panel.snapshot().mode;
-                    dismiss = mode != PanelMode::Docked;
-                    if mode == PanelMode::Pinned {
+                    dismiss =
+                        mode == PanelMode::Hidden || (mode == PanelMode::Pinned && !is_bar(edge));
+                    if dismiss && mode == PanelMode::Pinned {
                         let _ = panel.apply(now, PanelInput::SetMode(PanelMode::Hidden));
                     }
                     if dismiss {

@@ -2409,17 +2409,19 @@ fn escape_after_clock_click_closes_calendar_and_keeps_topbar() {
     bar.click_clock();
     assert_eq!(bar.snapshot("right").target_fraction, 1.0);
     let before = bar.snapshot("top");
-    assert_eq!(
-        bar.escape(),
-        vec![(
-            crate::dev_loop::scenes_service(),
-            "scenes.close".into(),
-            json!({"name":"calendar"}),
-        )],
-    );
+    assert_eq!(bar.escape(), vec![close_calendar()]);
     bar.calendar_hold(false);
     assert_eq!(bar.snapshot("right").target_fraction, 0.0);
+    assert!(bar.escape().is_empty());
     assert_eq!(bar.snapshot("top"), before);
+}
+
+fn close_calendar() -> (String, String, serde_json::Value) {
+    (
+        crate::dev_loop::scenes_service(),
+        "scenes.close".into(),
+        json!({"name":"calendar"}),
+    )
 }
 
 #[test]
@@ -2434,7 +2436,63 @@ fn escape_closes_the_bars_context_menu_before_its_held_popup() {
     assert!(bar.escape().is_empty());
     assert!(!bar.menu_open());
     assert_eq!(bar.snapshot("right").target_fraction, 1.0);
+    assert_eq!(bar.escape(), vec![close_calendar()]);
+    bar.calendar_hold(false);
+    assert_eq!(bar.snapshot("right").target_fraction, 0.0);
     assert_eq!(bar.snapshot("top"), before);
+}
+
+#[test]
+fn escape_on_a_bar_leaves_a_popup_on_another_output_open() {
+    use crate::runtime::escape_fixture::Bar;
+
+    let mut bar = Bar::with_calendar(edges::PanelInput::Pin, "top", "other", "right");
+    bar.hold("o_other", "right", "scene-calendar", true);
+    let bar_before = bar.snapshot("top");
+    let popup_before = bar.snapshot_on("other", "right");
+    assert_eq!(popup_before.target_fraction, 1.0);
+    assert!(bar.escape().is_empty());
+    assert_eq!(bar.snapshot("top"), bar_before);
+    assert_eq!(bar.snapshot_on("other", "right"), popup_before);
+}
+
+#[test]
+fn escape_closes_a_popup_held_on_the_bar_and_restores_its_page() {
+    use crate::runtime::escape_fixture::Bar;
+    use edges::{PanelInput, PanelMode};
+
+    for (input, mode) in [
+        (PanelInput::Pin, PanelMode::Pinned),
+        (PanelInput::Dock, PanelMode::Docked),
+    ] {
+        let mut bar = Bar::with_calendar(input, "top", "test", "top");
+        assert_eq!(bar.page("top").as_deref(), Some("scene-topbar"));
+        bar.hold("o_test", "top", "scene-calendar", true);
+        assert_eq!(bar.page("top").as_deref(), Some("scene-calendar"));
+        assert_eq!(bar.escape(), vec![close_calendar()]);
+        bar.hold("o_test", "top", "scene-calendar", false);
+        let after = bar.snapshot("top");
+        assert_eq!(after.mode, mode);
+        assert_eq!(after.target_fraction, 1.0);
+        assert_eq!(bar.page("top").as_deref(), Some("scene-topbar"));
+    }
+}
+
+#[test]
+fn escape_on_a_bar_closes_the_most_recent_popup_on_its_output() {
+    use crate::runtime::escape_fixture::Bar;
+
+    let mut bar = Bar::new(edges::PanelInput::Pin);
+    bar.hold("o_test", "left", "scene-launcher", true);
+    bar.calendar_hold(true);
+    // Retrying the older hold does not reopen it.
+    bar.hold("o_test", "left", "scene-launcher", true);
+    assert_eq!(bar.snapshot("left").target_fraction, 1.0);
+    assert_eq!(bar.snapshot("right").target_fraction, 1.0);
+    assert_eq!(bar.escape(), vec![close_calendar()]);
+    bar.calendar_hold(false);
+    assert_eq!(bar.snapshot("right").target_fraction, 0.0);
+    assert_eq!(bar.snapshot("left").target_fraction, 1.0);
 }
 
 #[test]

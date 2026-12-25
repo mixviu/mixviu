@@ -730,6 +730,7 @@ mod tests {
                         owner: "scenes".into(),
                         page: Some("scene-launcher".into()),
                         anchor: None,
+                        opened_at: 1,
                     },
                 );
                 shared.input("test", "left", PanelInput::Hold(true));
