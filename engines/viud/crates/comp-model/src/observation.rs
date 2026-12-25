@@ -71,12 +71,13 @@ pub const TOPIC_SUFFIXES: [&str; 14] = [
     PLACEMENT_TOPIC_SUFFIX,
 ];
 /// Lab extensions; the frozen base catalogue remains byte-for-byte compatible.
-pub const EXTENSION_TOPIC_SUFFIXES: [&str; 5] = [
+pub const EXTENSION_TOPIC_SUFFIXES: [&str; 6] = [
     "corner.input",
     "chrome.action.hover",
     "record.state",
     "agent.stopped",
     PLACEMENT_REQUESTED_TOPIC_SUFFIX,
+    "output.scale.refused",
 ];
 
 pub fn topic_name(service: &str, suffix: &str) -> String {
@@ -505,6 +506,12 @@ pub enum ObservationRecord {
         row: OutputSnapshot,
         event_seq: u64,
     },
+    OutputScaleRefused {
+        connector: String,
+        percent: u32,
+        hint: &'static str,
+        event_seq: u64,
+    },
     /// The workspace model observers see: count, the default output's
     /// current, each output's current by `o_<key>`, and one name per
     /// workspace (`None` unnamed).
@@ -565,6 +572,7 @@ impl ObservationRecord {
             | Self::SurfaceUnmapped { event_seq, .. }
             | Self::FocusChanged { event_seq, .. }
             | Self::OutputChanged { event_seq, .. }
+            | Self::OutputScaleRefused { event_seq, .. }
             | Self::WorkspaceChanged { event_seq, .. }
             | Self::CornerEntered { event_seq, .. }
             | Self::CornerClicked { event_seq, .. }
@@ -591,6 +599,7 @@ impl ObservationRecord {
             | Self::SurfaceUnmapped { event_seq, .. }
             | Self::FocusChanged { event_seq, .. }
             | Self::OutputChanged { event_seq, .. }
+            | Self::OutputScaleRefused { event_seq, .. }
             | Self::WorkspaceChanged { event_seq, .. }
             | Self::CornerEntered { event_seq, .. }
             | Self::CornerClicked { event_seq, .. }
@@ -616,6 +625,7 @@ impl ObservationRecord {
             Self::SurfaceUnmapped { .. } => SURFACE_UNMAPPED_TOPIC_SUFFIX,
             Self::FocusChanged { .. } => FOCUS_TOPIC_SUFFIX,
             Self::OutputChanged { .. } => OUTPUT_TOPIC_SUFFIX,
+            Self::OutputScaleRefused { .. } => "output.scale.refused",
             Self::WorkspaceChanged { .. } => WORKSPACE_TOPIC_SUFFIX,
             Self::CornerEntered { .. } => CORNER_ENTERED_TOPIC_SUFFIX,
             Self::CornerLeft { .. } => CORNER_LEFT_TOPIC_SUFFIX,
@@ -760,6 +770,19 @@ impl ObservationRecord {
                     "height": row.height,
                 },
                 "usable": row.usable,
+                "event_seq": event_seq,
+            })
+            .to_string(),
+            Self::OutputScaleRefused {
+                connector,
+                percent,
+                hint,
+                event_seq,
+            } => json!({
+                "key": format!("displays.{connector}.scale"),
+                "value": percent,
+                "reason": "unsupported_scale",
+                "hint": hint,
                 "event_seq": event_seq,
             })
             .to_string(),
