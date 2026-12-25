@@ -280,6 +280,38 @@ async fn a_marker_keeps_the_command_and_owner_of_the_lost_records() {
 }
 
 #[tokio::test]
+async fn a_publisher_cannot_write_a_marker() {
+    let broker = SubscriptionBroker::new();
+    let (publisher, _publisher_rx) = mpsc::channel(1);
+    let forged = BusMessage::new()
+        .with_header("command", "props.changed")
+        .with_header("type", "event")
+        .with_header("gap", "true")
+        .with_header("Gap", "true")
+        .with_body(r#"{"gap":true,"lost_count":9}"#)
+        .to_wire();
+    let (tx, mut live) = mpsc::channel(1);
+    broker.subscribe_topic(TOPIC, "live", tx).await;
+    broker
+        .publish(TOPIC, &forged, "producer", publisher, true)
+        .await
+        .unwrap();
+    let (tx, mut replay) = mpsc::channel(1);
+    broker.subscribe_topic(TOPIC, "later", tx).await;
+    for rx in [&mut live, &mut replay] {
+        let record = next(rx).await;
+        assert_eq!(seq(&record), 1);
+        assert!(
+            !record
+                .headers
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case("gap")),
+            "{record:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_marker_names_the_latest_lost_command_unless_it_is_too_long() {
     let broker = SubscriptionBroker::new();
     let (tx, mut rx) = mpsc::channel(1);

@@ -58,6 +58,8 @@ pub const RESERVED_HEADERS: &[&str] = &[
     "topic_seq",
     "topic_stale",
     "topic_op",
+    // A drop marker is the broker's own statement (`gap`).
+    "gap",
     BROKER_ORIGIN_HEADER,
     BROKER_CONNECTION_HEADER,
     BROKER_PROTECTED_HEADER,
@@ -879,9 +881,11 @@ impl SubscriptionBroker {
             state.last_publisher_tx = Some(from_tx.clone());
 
             // Security property (§ 3.11.2): broker always wins on routing headers.
-            for h in RESERVED_HEADERS {
-                inner.headers.remove(*h);
-            }
+            inner.headers.retain(|name, _| {
+                !RESERVED_HEADERS
+                    .iter()
+                    .any(|reserved| name.eq_ignore_ascii_case(reserved))
+            });
             stamp_broker_origin(&mut inner, origin);
             if let Some(connection) = connection {
                 inner.set(BROKER_CONNECTION_HEADER, connection);

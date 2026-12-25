@@ -24,7 +24,9 @@
 //! The marker is the broker's own statement: no `from`, publisher principal
 //! or connection. It keeps the lost records' `command`, so it reaches the same
 //! handler, and their `broker_service` attestation on reserved topics, so a
-//! follower that trusts only the owner's records still sees it.
+//! follower that trusts only the owner's records still sees it. Its
+//! `broker_origin` describes the marker, not the records it stands for. A
+//! publisher cannot set the `gap` header: `publish` strips it.
 //!
 //! Every place that can open or extend a gap holds `inner.read`. The waiter
 //! works under `inner.write`, so no fan-out is half done when it reads the
