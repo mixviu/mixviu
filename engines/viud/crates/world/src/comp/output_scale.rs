@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use dispatcher::state::{Dispatch, RedrawReason};
 use dispatcher::wayland::{grab, layershell, sessionlock};
 use dispatcher::wire::trait_::surface_event::SurfaceHandle;
-use smithay::desktop::{PopupPointerGrab, PopupUngrabStrategy, Window};
+use smithay::desktop::{PopupKeyboardGrab, PopupPointerGrab, PopupUngrabStrategy, Window};
 use smithay::output::{Output, Scale};
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size};
 use uuid::Uuid;
@@ -117,6 +117,11 @@ impl OutputScales {
     pub fn forget(&mut self, window: Uuid) {
         self.rescued.remove(&window);
     }
+
+    /// Whether a scale change moved this window and keeps its first place.
+    pub fn remembers(&self, window: Uuid) -> bool {
+        self.rescued.contains_key(&window)
+    }
 }
 
 pub struct ScaleConnector(pub String);
@@ -201,25 +206,34 @@ pub fn apply(lp: &mut Loop, requested: BTreeMap<String, u32>) -> (bool, Vec<(Str
 /// keep the pointer and keyboard on a client that no longer has a menu open.
 /// A held button's own grab stays with the window it was pressed on.
 fn end_popup_grabs(lp: &mut Loop) {
-    for mut grab in [lp.state.popup_grab.take(), lp.state.agent_popup_grab.take()]
-        .into_iter()
-        .flatten()
-    {
-        grab.ungrab(PopupUngrabStrategy::All);
-    }
     let serial = SERIAL_COUNTER.next_serial();
     let time = crate::seat::event_time_ms();
-    let seats: Vec<_> = std::iter::once(lp.state.seat.seat.clone())
-        .chain(lp.state.seat.agent.clone())
-        .collect();
-    for seat in seats {
+    // Each seat with the popup stack it grabbed for.
+    let seats = [
+        (Some(lp.state.seat.seat.clone()), lp.state.popup_grab.take()),
+        (lp.state.seat.agent.clone(), lp.state.agent_popup_grab.take()),
+    ];
+    for (seat, grab) in seats {
+        // The menus are already dismissed, so this sends nothing more; what is
+        // left is the window the menus were opened from.
+        let root = grab.and_then(|mut grab| grab.ungrab(PopupUngrabStrategy::All));
+        let Some(seat) = seat else { continue };
         if let Some(pointer) = seat.get_pointer()
             && pointer
                 .with_grab(|_, grab| grab.is::<PopupPointerGrab<Dispatch>>())
                 .unwrap_or(false)
         {
-            // The popup pointer grab's `unset` also ends its keyboard grab.
+            // Its `unset` also ends the keyboard half and refocuses the root.
             pointer.unset_grab(&mut lp.state, serial, time);
+        }
+        // A keyboard grab the pointer did not take with it.
+        if let Some(keyboard) = seat.get_keyboard()
+            && keyboard
+                .with_grab(|_, grab| grab.is::<PopupKeyboardGrab<Dispatch>>())
+                .unwrap_or(false)
+        {
+            keyboard.unset_grab(&mut lp.state);
+            lp.state.focus_keyboard_guarded(&keyboard, root, serial);
         }
     }
 }
@@ -330,15 +344,17 @@ fn settle_windows(lp: &mut Loop, windows: Vec<Placed>) {
             && !window
                 .x11_surface()
                 .is_some_and(|x11| x11.is_override_redirect());
-        let carried = location + (geometry.loc - origin);
+        // Window places are taken as they are, at any i32: every sum saturates.
+        let none = Point::default();
+        let carried = shift(location, geometry.loc, origin);
         if let Some(mut restore) = window.fullscreen() {
             // It fills the output, and lands somewhere reachable when it leaves.
             space.relocate_element(&window, carried);
-            let (mut at, size) = (restore.restore_loc - origin, restore.restore_size);
+            let (mut at, size) = (shift(restore.restore_loc, none, origin), restore.restore_size);
             if floating {
                 at = settle(lp, &window, &name, at, size, geometry.loc, usable);
             }
-            restore.restore_loc = geometry.loc + at;
+            restore.restore_loc = shift(geometry.loc, at, none);
             window.set_fullscreen(Some(restore));
             super::fullscreen::refit(lp, &window);
             continue;
@@ -346,8 +362,9 @@ fn settle_windows(lp: &mut Loop, windows: Vec<Placed>) {
         let size = crate::camera::transform::translate::slot::size_of(&window)
             .unwrap_or_else(|| window.geometry().size);
         let to = if floating && size.w > 0 && size.h > 0 {
-            let at = location - origin;
-            geometry.loc + settle(lp, &window, &name, at, size, geometry.loc, usable)
+            let at = shift(location, none, origin);
+            let to = settle(lp, &window, &name, at, size, geometry.loc, usable);
+            shift(geometry.loc, to, none)
         } else {
             carried
         };
@@ -444,6 +461,16 @@ fn reachable(at: i64, extent: i64, low: i64, room: i64, reach: i64) -> i64 {
     }
 }
 
+/// `a + b - c`, saturating at the i32 limits.
+fn shift(
+    a: Point<i32, Logical>,
+    b: Point<i32, Logical>,
+    c: Point<i32, Logical>,
+) -> Point<i32, Logical> {
+    let axis = |a: i32, b: i32, c: i32| saturate(i64::from(a) + i64::from(b) - i64::from(c));
+    (axis(a.x, b.x, c.x), axis(a.y, b.y, c.y)).into()
+}
+
 fn saturate(value: i64) -> i32 {
     i32::try_from(value).unwrap_or(if value < 0 { i32::MIN } else { i32::MAX })
 }
@@ -485,23 +512,15 @@ mod tests {
         }
         assert_eq!(saturate(i64::from(i32::MAX) + 1), i32::MAX);
         assert_eq!(saturate(i64::from(i32::MIN) - 1), i32::MIN);
-    }
-
-    #[test]
-    fn a_destroyed_window_leaves_no_rescue_behind() {
-        let mut scales = OutputScales::default();
-        let window = Uuid::from_u128(1);
-        scales.rescued.insert(
-            window,
-            Rescue {
-                output: "left".into(),
-                from: (3400, 100).into(),
-                to: (1196, 100).into(),
-            },
+        let at = |x, y| Point::<i32, Logical>::from((x, y));
+        assert_eq!(
+            shift(at(i32::MAX, i32::MIN), at(659, -1), at(0, 0)),
+            at(i32::MAX, i32::MIN)
         );
-        scales.forget(Uuid::from_u128(2));
-        assert_eq!(scales.rescued.len(), 1);
-        scales.forget(window);
-        assert!(scales.rescued.is_empty());
+        assert_eq!(
+            shift(at(i32::MIN, i32::MAX), at(0, 0), at(1536, -1536)),
+            at(i32::MIN, i32::MAX)
+        );
+        assert_eq!(shift(at(100, 50), at(659, 0), at(1536, 0)), at(-777, 50));
     }
 }

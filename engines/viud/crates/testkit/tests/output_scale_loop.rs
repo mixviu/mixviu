@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use dispatcher::state::Dispatch;
 use dispatcher::wire::trait_::surface_event::{InteractiveOp, SurfaceEvent, SurfaceHandle};
 use dispatcher::wire::trait_::wire_trait::WireTrait;
-use smithay::desktop::{PopupManager, PopupPointerGrab, Window};
-use smithay::input::pointer::MotionEvent;
+use smithay::desktop::{PopupKeyboardGrab, PopupManager, PopupPointerGrab, Window};
+use smithay::input::pointer::{ClickGrab, MotionEvent};
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::EventLoop;
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Transform};
@@ -183,6 +183,35 @@ impl Desk {
     fn pointer(&self) -> Point<f64, Logical> {
         let pointer = self.lp.state.seat.seat.get_pointer().unwrap();
         pointer.current_location()
+    }
+
+    /// A 340x200 client window whose xdg window geometry starts at `x` in its
+    /// surface tree (a subsurface carries the tree out that far), placed at
+    /// `at` in the loop's Space.
+    fn window_with_geometry_at(&mut self, x: i32, at: (i32, i32)) -> Window {
+        let surface = self.h.client.create_surface();
+        let (xdg, _toplevel) = self.h.client.toplevel(&surface);
+        self.h.client.commit(&surface);
+        self.h.roundtrip();
+        let child = self.h.client.create_surface();
+        let subsurface = self.h.client.subsurface(&child, &surface);
+        subsurface.set_position(x, 0);
+        self.h.client.attach(&child, 340, 200);
+        xdg.set_window_geometry(x, 0, 340, 200);
+        self.h.client.attach(&surface, 340, 200);
+        self.h.roundtrip();
+        self.h.tick_frame();
+        let window = self.harness_window(&self.h.handle_of(&surface));
+        assert_eq!(
+            window.geometry(),
+            Rectangle::new((x, 0).into(), (340, 200).into())
+        );
+        self.lp
+            .inner
+            .host_space_mut()
+            .state
+            .map_element(window.clone(), at, false);
+        window
     }
 
     /// The harness's window for a client surface.
@@ -434,6 +463,12 @@ fn a_held_button_follows_the_cursor_and_its_release_moves_nothing() {
         button(&mut desk.lp, ButtonState::Pressed);
         assert!(pointer.is_grabbed());
         desk.scale(&[("left", percent)]);
+        // The press's own grab is not a popup's: it outlives the change.
+        assert!(
+            pointer
+                .with_grab(|_, grab| grab.is::<ClickGrab<Dispatch>>())
+                .unwrap_or(false)
+        );
         policy_host::input::retarget_scaled_pointers(&mut desk.lp);
         let held = desk.pointer();
         let scale = f64::from(percent) / 100.0;
@@ -492,11 +527,23 @@ fn a_dismissed_popup_lets_go_of_the_pointer_for_other_clients() {
     desk.h.client.attach(&menu, 20, 20);
     desk.h.roundtrip();
     let a = desk.harness_window(&desk.h.handle_of(&surface));
+    let root = a.wl_surface().unwrap().into_owned();
     desk.lp
         .inner
         .host_space_mut()
         .state
         .map_element(a, (100, 100), false);
+    let keyboard = desk.h.wire.state.seat.seat.get_keyboard().unwrap();
+    let keyboard_grab = |keyboard: &smithay::input::keyboard::KeyboardHandle<Dispatch>| {
+        keyboard
+            .with_grab(|_, grab| grab.is::<PopupKeyboardGrab<Dispatch>>())
+            .unwrap_or(false)
+    };
+    let focus = |keyboard: &smithay::input::keyboard::KeyboardHandle<Dispatch>| {
+        keyboard.current_focus().map(|surface| SurfaceHandle::wl(&surface))
+    };
+    assert!(keyboard_grab(&keyboard));
+    assert_eq!(focus(&keyboard), Some(desk.h.handle_of(&menu)));
     // Client B's window, elsewhere.
     let other = desk.h.add_client();
     let b = desk.h.extra_clients[other].create_surface();
@@ -534,6 +581,9 @@ fn a_dismissed_popup_lets_go_of_the_pointer_for_other_clients() {
     // Client A never destroys the dismissed menu; its grab is over anyway.
     assert!(!popup_grab(&pointer));
     assert!(!desk.h.wire.state.in_popup_grab());
+    // Nor do its keys: the keyboard is back on the window the menu came from.
+    assert!(!keyboard_grab(&keyboard));
+    assert_eq!(focus(&keyboard), Some(SurfaceHandle::wl(&root)));
 
     let dispatch = &mut desk.h.wire.state;
     pointer.motion(
@@ -616,4 +666,58 @@ fn a_locked_output_that_grows_shows_the_blank_where_its_lock_surface_does_not_re
         desk.h.client.state.lock_configure_sizes,
         vec![(960, 540), (1920, 1080)]
     );
+}
+
+#[test]
+fn windows_placed_at_the_i32_limits_settle_within_reach() {
+    let mut desk = Desk::new(250, Transform::Normal);
+    let right = output("right", 100, Transform::Normal);
+    desk.lp
+        .inner
+        .map_output_everywhere(&right, (1536, 0).into());
+    // On `right`, which moves 659 right when `left` goes to 175%.
+    let far = desk.window((i32::MAX - 100, 100), (340, 200));
+    // On `left`, which stays where it is.
+    let high = desk.window((100, i32::MIN + 100), (340, 200));
+    let full = desk.window((1536, 0), (3840, 2160));
+    full.set_fullscreen(Some(WindowFullscreen {
+        restore_loc: (i32::MAX - 50, i32::MIN + 50).into(),
+        restore_size: (340, 200).into(),
+    }));
+
+    assert!(desk.scale(&[("left", 175)]).0);
+    assert_eq!(desk.geometry(&right).loc, (2195, 0).into());
+    let end = 2195 + 3840 - 340;
+    assert_eq!(desk.at(&far), (end, 100));
+    assert_eq!(desk.at(&high), (100, 0));
+    assert_eq!(desk.at(&full), (2195, 0));
+    assert_eq!(full.fullscreen().unwrap().restore_loc, (end, 0).into());
+}
+
+#[test]
+fn a_window_whose_geometry_sits_at_the_i32_limits_comes_back_like_any_other() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let far = desk.window_with_geometry_at(i32::MAX - 340, (3400, 1900));
+    // Smithay's own placement sums allow this low only near the left edge.
+    let low = desk.window_with_geometry_at(i32::MIN + 1000, (500, 1900));
+    assert!(desk.scale(&[("left", 250)]).0);
+    let (end_x, end_y) = (1536 - 340, 864 - DOCK - 200);
+    assert_eq!(desk.at(&far), (end_x, end_y));
+    assert_eq!(desk.at(&low), (500, end_y));
+}
+
+#[test]
+fn a_destroyed_window_takes_its_remembered_place_with_it() {
+    use world::window::lifecycle::event::WindowLifecycleEvent;
+    let mut desk = Desk::new(100, Transform::Normal);
+    let window = desk.window((3400, 1900), (340, 200));
+    let uuid = window.uuid().unwrap();
+    assert!(desk.scale(&[("left", 250)]).0);
+    assert_eq!(desk.at(&window), (1536 - 340, 864 - DOCK - 200));
+    assert!(desk.lp.inner.output_scales.remembers(uuid));
+    desk.lp
+        .inner
+        .enqueue_window_lifecycle(WindowLifecycleEvent::Destroyed(uuid, Vec::new(), false));
+    frames::hook::window::interface::drain_lifecycle(&mut desk.lp);
+    assert!(!desk.lp.inner.output_scales.remembers(uuid));
 }
