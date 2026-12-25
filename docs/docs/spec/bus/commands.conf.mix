@@ -34,6 +34,10 @@
 -- schema 4 renamed: the list is `commands` and the registry is the command
 -- registry. The fields are unchanged.
 --
+-- The blobd reads below have contract class query. Under remote enforcement
+-- only blob.has and blob.lane.get are free; blob.list and the other reads are
+-- private and need an allow, as the writes and blob.fetch do.
+--
 -- Schema 4 added `schema` to every command and family, last: a serde request
 -- type deriving JsonSchema (crate::Type), none (no body or {}), or pending
 -- through 2026-11-30 inclusive in UTC. The gate refuses pending after that date.
@@ -122,6 +126,7 @@
     {name:"blob.path", owner:"blobd", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
     {name:"blob.url", owner:"blobd", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
     {name:"blob.has", owner:"blobd", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
+    {name:"blob.lane.get", owner:"blobd", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
     {name:"blob.pin", owner:"blobd", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"blob.unpin", owner:"blobd", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"blob.list", owner:"blobd", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},

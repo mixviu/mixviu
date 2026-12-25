@@ -271,6 +271,14 @@ impl MeshProvenBind {
         Ok(Self { listener })
     }
 
+    /// TESTS ONLY: a listener the test bound itself, without the proof:
+    /// the broker test serves a member's lane on that member's loopback
+    /// mesh address. Production has no way to build one.
+    #[cfg(test)]
+    pub(crate) fn unproven_for_tests(listener: TcpListener) -> Self {
+        Self { listener }
+    }
+
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.listener.local_addr()
     }
