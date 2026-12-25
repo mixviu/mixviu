@@ -58,8 +58,16 @@ fn workspace(comp: &CompState, id: SurfaceId) -> u32 {
 }
 
 fn visible(comp: &CompState, space: &Space<Window>, id: SurfaceId, window: &Window) -> bool {
+    !comp.hidden_id(id) && visible_on_workspace(comp, space, id, window)
+}
+
+fn visible_on_workspace(
+    comp: &CompState,
+    space: &Space<Window>,
+    id: SurfaceId,
+    window: &Window,
+) -> bool {
     window.fullscreen().is_none()
-        && !comp.hidden_id(id)
         && comp.visually_visible(id)
         && comp
             .registry
@@ -90,7 +98,7 @@ impl FillOccupancy {
                 continue;
             };
             let index = workspace(comp, id);
-            if comp.tile_spec(output, index).fill && visible(comp, space, id, window) {
+            if comp.tile_spec(output, index).fill && visible_on_workspace(comp, space, id, window) {
                 occupancy
                     .0
                     .entry(output.clone())
@@ -104,8 +112,9 @@ impl FillOccupancy {
     }
 }
 
-/// With no visible tiles a hidden tile still gets its prospective fill
-/// geometry. One visible tile fills by itself, and stacked tiles count too.
+/// Count tiles that would be visible on their workspace, including stacked
+/// tiles. A lone visible tile fills. If none would be visible, every tile
+/// gets its prospective fill geometry.
 fn can_fill(
     comp: &CompState,
     space: &Space<Window>,
@@ -128,7 +137,7 @@ fn can_fill(
             other_id != id
                 && matches!(placement, Placement::Tiled { output: name, .. } if name == output)
                 && workspace(comp, other_id) == index
-                && visible(comp, space, other_id, other)
+                && visible_on_workspace(comp, space, other_id, other)
         })
 }
 
