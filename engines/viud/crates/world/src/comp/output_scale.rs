@@ -211,7 +211,10 @@ fn end_popup_grabs(lp: &mut Loop) {
     // Each seat with the popup stack it grabbed for.
     let seats = [
         (Some(lp.state.seat.seat.clone()), lp.state.popup_grab.take()),
-        (lp.state.seat.agent.clone(), lp.state.agent_popup_grab.take()),
+        (
+            lp.state.seat.agent.clone(),
+            lp.state.agent_popup_grab.take(),
+        ),
     ];
     for (seat, grab) in seats {
         // The menus are already dismissed, so this sends nothing more; what is
@@ -350,7 +353,10 @@ fn settle_windows(lp: &mut Loop, windows: Vec<Placed>) {
         if let Some(mut restore) = window.fullscreen() {
             // It fills the output, and lands somewhere reachable when it leaves.
             space.relocate_element(&window, carried);
-            let (mut at, size) = (shift(restore.restore_loc, none, origin), restore.restore_size);
+            let (mut at, size) = (
+                shift(restore.restore_loc, none, origin),
+                restore.restore_size,
+            );
             if floating {
                 at = settle(lp, &window, &name, at, size, geometry.loc, usable);
             }

@@ -540,7 +540,9 @@ fn a_dismissed_popup_lets_go_of_the_pointer_for_other_clients() {
             .unwrap_or(false)
     };
     let focus = |keyboard: &smithay::input::keyboard::KeyboardHandle<Dispatch>| {
-        keyboard.current_focus().map(|surface| SurfaceHandle::wl(&surface))
+        keyboard
+            .current_focus()
+            .map(|surface| SurfaceHandle::wl(&surface))
     };
     assert!(keyboard_grab(&keyboard));
     assert_eq!(focus(&keyboard), Some(desk.h.handle_of(&menu)));
