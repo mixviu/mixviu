@@ -9,14 +9,16 @@ use protocols::window::shell;
 use smithay::desktop::Window;
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
-use smithay::utils::{Size, Transform};
+use smithay::utils::{Logical, Point, Rectangle, Size, Transform};
 use surfaces::SurfaceId;
 use testkit::{Harness, client::protocol_id};
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_protocols::xdg::shell::client::{
+    xdg_positioner::{Anchor, ConstraintAdjustment, Gravity},
     xdg_surface::XdgSurface,
     xdg_toplevel::{self, XdgToplevel},
 };
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 use world::camera::transform::translate::{fit::window_fit, slot};
 use world::comp::usable::Reserved;
 use world::window::interface::data::WindowFullscreen;
@@ -66,6 +68,208 @@ fn bottom(h: &mut Harness, px: i32) {
             ..Reserved::default()
         },
     );
+}
+
+#[test]
+fn popup_configures_use_the_window_work_area_and_layer_output() {
+    let mut h = Harness::new();
+    h.wire.inner.output.change_current_state(
+        Some(Mode {
+            size: (3840, 2160).into(),
+            refresh: 60_000,
+        }),
+        None,
+        Some(Scale::Fractional(2.5)),
+        None,
+    );
+    bottom(&mut h, 64);
+    let bar = h.client.create_surface();
+    let layer = h.client.layer(&bar, "test-panel");
+    use zwlr_layer_surface_v1::Anchor as LayerAnchor;
+    layer.set_anchor(LayerAnchor::Top | LayerAnchor::Left | LayerAnchor::Right);
+    layer.set_size(0, 30);
+    layer.set_exclusive_zone(30);
+    h.client.commit(&bar);
+    h.roundtrip();
+    h.client.attach(&bar, 1536, 30);
+    h.roundtrip();
+
+    let (surface, parent, _) = h.mapped_toplevel(640, 480);
+    let (_, window) = window(&h, &surface);
+    h.wire
+        .inner
+        .space
+        .state
+        .map_element(window.clone(), (40, 20), false);
+
+    // The work area is y=30..800. The toplevel starts 20 pixels down.
+    for (layer_parent, fullscreen, y, height, adjustment, expected) in [
+        (
+            false,
+            false,
+            0,
+            1000,
+            ConstraintAdjustment::ResizeY,
+            [10, 10, 120, 770],
+        ),
+        (
+            false,
+            false,
+            300,
+            500,
+            ConstraintAdjustment::FlipY | ConstraintAdjustment::SlideY,
+            [10, 280, 120, 500],
+        ),
+        (
+            false,
+            false,
+            20,
+            100,
+            ConstraintAdjustment::ResizeY,
+            [10, 20, 120, 100],
+        ),
+        (
+            true,
+            false,
+            0,
+            1000,
+            ConstraintAdjustment::ResizeY,
+            [10, 0, 120, 864],
+        ),
+        (
+            false,
+            true,
+            0,
+            1000,
+            ConstraintAdjustment::ResizeY,
+            [10, 0, 120, 864],
+        ),
+    ] {
+        if fullscreen {
+            let host = &mut h.wire.inner;
+            assert!(
+                world::window::interface::draw::fullscreen::fullscreen_set_in_space(
+                    &host.comp,
+                    &mut host.space.state,
+                    &window,
+                    true,
+                    Some(((0, 0).into(), (1536, 864).into())),
+                    false,
+                )
+            );
+            h.roundtrip();
+        }
+        let surface = h.client.create_surface();
+        let positioner = h.client.positioner();
+        positioner.set_size(120, height);
+        positioner.set_anchor_rect(10, y, 1, 1);
+        positioner.set_anchor(Anchor::TopLeft);
+        positioner.set_gravity(Gravity::BottomRight);
+        positioner.set_constraint_adjustment(adjustment);
+        let (xdg, popup) = h.client.popup_with_positioner(
+            &surface,
+            (!layer_parent).then_some(&parent),
+            &positioner,
+        );
+        if layer_parent {
+            layer.get_popup(&popup);
+        }
+        let id = protocol_id(&popup);
+        let start = h.client.state.popup_configures.len();
+        h.client.commit(&surface);
+        h.roundtrip();
+        assert_eq!(&h.client.state.popup_configures[start..], &[(id, expected)]);
+        h.client.attach(&surface, expected[2], expected[3]);
+        h.roundtrip();
+
+        positioner.set_offset(5, 0);
+        popup.reposition(&positioner, 42);
+        h.roundtrip();
+        assert_eq!(h.client.state.popup_repositioned.last(), Some(&(id, 42)));
+        let [x, y, width, height] = expected;
+        assert_eq!(
+            &h.client.state.popup_configures[start..],
+            &[(id, expected), (id, [x + 5, y, width, height])],
+        );
+        positioner.destroy();
+        popup.destroy();
+        xdg.destroy();
+        surface.destroy();
+        h.roundtrip();
+    }
+}
+
+#[test]
+fn fractional_popup_and_submenu_stop_at_usable_edges() {
+    let mut h = Harness::new();
+    h.wire.inner.output.change_current_state(
+        Some(Mode {
+            size: (3840, 2160).into(),
+            refresh: 60_000,
+        }),
+        None,
+        Some(Scale::Fractional(2.75)),
+        None,
+    );
+    bottom(&mut h, 40);
+    let (surface, mut parent, _) = h.mapped_toplevel(640, 360);
+    let (_, window) = window(&h, &surface);
+    let mut parent_origin = Point::<i32, Logical>::from((800, 410));
+    h.wire
+        .inner
+        .space
+        .state
+        .map_element(window, parent_origin, false);
+
+    let usable = Rectangle::<i32, Logical>::new((0, 0).into(), (1397, 746).into());
+    let horizontal = ConstraintAdjustment::ResizeX | ConstraintAdjustment::SlideX;
+    for (name, anchor, size, adjustment, expected) in [
+        // The anchor is seven pixels from the right edge. The menu is wider
+        // than the output, so it must slide left and then shrink.
+        (
+            "menu",
+            (590, 250),
+            (1500, 60),
+            horizontal,
+            [0, 660, 1397, 60],
+        ),
+        (
+            "submenu",
+            (1380, 50),
+            (100, 80),
+            horizontal | ConstraintAdjustment::ResizeY,
+            [1297, 710, 100, 36],
+        ),
+    ] {
+        let surface = h.client.create_surface();
+        let positioner = h.client.positioner();
+        positioner.set_size(size.0, size.1);
+        positioner.set_anchor_rect(anchor.0, anchor.1, 1, 1);
+        positioner.set_anchor(Anchor::TopLeft);
+        positioner.set_gravity(Gravity::BottomRight);
+        positioner.set_constraint_adjustment(adjustment);
+        let (xdg, popup) = h
+            .client
+            .popup_with_positioner(&surface, Some(&parent), &positioner);
+        positioner.destroy();
+        h.client.commit(&surface);
+        h.roundtrip();
+
+        let &(id, [x, y, width, height]) = h.client.state.popup_configures.last().unwrap();
+        assert_eq!(id, protocol_id(&popup));
+        let origin = parent_origin + Point::from((x, y));
+        let configured = Rectangle::new(origin, (width, height).into());
+        assert!(
+            usable.contains_rect(configured),
+            "{name} configure {configured:?} exceeds usable area {usable:?}",
+        );
+        assert_eq!([origin.x, origin.y, width, height], expected, "{name}");
+
+        h.client.attach(&surface, width, height);
+        h.roundtrip();
+        parent_origin = origin;
+        parent = xdg;
+    }
 }
 
 fn serial(h: &Harness, xdg: &XdgSurface) -> u32 {

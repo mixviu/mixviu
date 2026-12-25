@@ -383,6 +383,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .insert_source(
             Generic::new(display, Interest::READ, Mode::Level),
             |_, display, state| {
+                state.refresh_popup_windows();
                 // Safety: we don't drop the display
                 unsafe {
                     // `D = Dispatch`: the wayland dispatch type is the protocol

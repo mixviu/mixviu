@@ -4,7 +4,7 @@ use crate::camera::transform::translate::transform::Transform;
 use crate::state::{Orchestrator, StateDRMBinding};
 use crate::window::interface::record::data::{DiscardPlaceholder, WindowData};
 use crate::window::lifecycle::event::WindowLifecycleEvent;
-use dispatcher::state::Dispatch;
+use dispatcher::state::{Dispatch, PopupWindowBounds};
 use dispatcher::wire::trait_::wire_trait::{ActivationOrigin, WireTrait};
 use protocols::window::find;
 use protocols::window::ident;
@@ -66,6 +66,18 @@ impl WireTrait for Orchestrator {
                     .map(|w| &w.inner)
             })
             .collect()
+    }
+
+    fn snapshot_popup_windows(&self, snapshot: &mut Vec<PopupWindowBounds>) {
+        for world in self.worlds.iter() {
+            if let Some(space) = world.storage().try_get(&crate::host::space::base::SPACE) {
+                crate::comp::geometry::snapshot_popup_windows(
+                    &self.comp,
+                    &space.inner.state,
+                    snapshot,
+                );
+            }
+        }
     }
 
     fn remember_focus_of(&mut self, surface: &WlSurface) {
