@@ -54,6 +54,9 @@ for $why in ["null","\"timed out\"","not json"]
 end
 check(deep_eq($io.open_refused(json_encode({error_code:"BUSY"})),{error_code:"BUSY",message:"The document could not be opened",reason:nil,path:nil}),"an answer without words is still an answer")
 check($io.open_refused(json_encode({reason:"file_not_found",message:"gone; pass create:true to start it"})).message=="The file does not exist","create advice never gets through")
+for each $why in ["[]","42","true","{\"message\":\"\"}"]
+  check(deep_eq($io.open_refused($why),{error_code:"UNAVAILABLE",message:"The document could not be opened",reason:nil,path:nil}),"an answer without words is not called no answer: "..$why)
+end
 for each $path in [nil,"",7]
   $nowhere=$io.open_refused(json_encode({error_code:"NOT_FOUND",reason:"file_not_found",path:$path}))
   check($nowhere.message=="The file does not exist" and $nowhere.path==nil,"a missing file without a usable path is still said in words")
