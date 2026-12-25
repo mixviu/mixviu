@@ -303,6 +303,164 @@ async fn a_dropped_delete_notice_and_a_dropped_replay_are_marked() {
     assert_marker(&next(&mut rx).await, 2, 1);
 }
 
+fn principal() -> bus::native_session::BrokerPrincipal {
+    use bus::native_session::{Assurance, BrokerPrincipal, HexBytes, PrincipalVersion};
+    BrokerPrincipal {
+        version: PrincipalVersion::V1,
+        assurance: Assurance::LocalUnix,
+        owner_node: "node-a".into(),
+        unix_uid: 1000,
+        unix_gid: 1000,
+        peer_pid: 10,
+        broker_epoch: HexBytes([1; 16]),
+        connection_id: HexBytes([2; 16]),
+        session: None,
+    }
+}
+
+/// Publish one protected record: it carries a principal, so its traffic class
+/// is `NativeSession`.
+async fn publish_protected(broker: &SubscriptionBroker) -> PublishResult {
+    let (publisher, _rx) = mpsc::channel(1);
+    broker
+        .publish_with_context(
+            TOPIC,
+            &record("PRIVATE"),
+            "producer",
+            publisher,
+            BrokerOrigin::Local,
+            false,
+            Some(&principal()),
+            Some("connection-1"),
+        )
+        .await
+        .unwrap()
+}
+
+/// The marker for protected records names no publisher, and an observer sees
+/// its metadata only, as it does for the records themselves.
+#[tokio::test]
+async fn a_protected_marker_has_no_principal_and_is_observed_without_its_body() {
+    let observe = crate::observe::ObserveManager::new();
+    observe.spawn_drainer();
+    let (observer, mut observed) = mpsc::channel(32);
+    observe
+        .start(&observer, Some("start"), r#"{"body":"redacted"}"#)
+        .unwrap();
+    observed.recv().await.unwrap();
+    let broker = SubscriptionBroker::with_observe(observe);
+    let (tx, mut rx) = mpsc::channel(1);
+    broker
+        .subscribe_topic_verified(TOPIC, "slow", tx, None, true)
+        .await;
+    assert_eq!(publish_protected(&broker).await.delivered, 1);
+    assert_eq!(publish_protected(&broker).await.dropped, 1);
+
+    let first = next(&mut rx).await;
+    assert_eq!(
+        bus::native_session::read_principal(&first).unwrap(),
+        Some(principal())
+    );
+    let marker = next(&mut rx).await;
+    assert_marker(&marker, 2, 1);
+    assert_eq!(bus::native_session::read_principal(&marker).unwrap(), None);
+    assert_eq!(marker.get("broker_connection"), None);
+
+    // Two records and the marker, in that order.
+    let mut sizes = Vec::new();
+    for _ in 0..3 {
+        let event = next(&mut observed).await;
+        let wire = event.to_wire();
+        assert!(!wire.contains("PRIVATE"), "{wire}");
+        assert!(!wire.contains("lost_count"), "{wire}");
+        let body: serde_json::Value = serde_json::from_str(&event.body).unwrap();
+        assert_eq!(body["payload_omitted"], "native_session_protected");
+        assert!(body["payload"].is_null());
+        sizes.push(body["size"].as_u64().unwrap() as usize);
+    }
+    assert_eq!(sizes[2], marker.to_wire().len(), "the third is the marker");
+}
+
+/// A destination that is not verified gets the same marker as one that is.
+/// Neither the records nor the marker name the publisher to it.
+#[tokio::test]
+async fn an_unverified_destination_gets_the_marker_and_no_principal() {
+    let broker = SubscriptionBroker::new();
+    let (tx, mut rx) = mpsc::channel(1);
+    broker.subscribe_topic(TOPIC, "tcp", tx).await;
+    let (verified, mut verified_rx) = mpsc::channel(1);
+    broker
+        .subscribe_topic_verified(TOPIC, "unix", verified, None, true)
+        .await;
+    publish_protected(&broker).await;
+    publish_protected(&broker).await;
+
+    let first = next(&mut rx).await;
+    assert_eq!(seq(&first), 1);
+    assert_eq!(first.get("broker_principal"), None);
+    let marker = next(&mut rx).await;
+    assert_marker(&marker, 2, 1);
+    assert_eq!(marker.get("broker_principal"), None);
+    next(&mut verified_rx).await;
+    assert_eq!(
+        next(&mut verified_rx).await.to_wire(),
+        marker.to_wire(),
+        "one marker for both kinds of destination"
+    );
+}
+
+/// A reader that never catches up, while the publisher goes on. A marker takes
+/// the slot each read frees, so it is sent a run of them: at most one for each
+/// message it reads. Every record is either delivered or counted.
+#[tokio::test]
+async fn a_reader_that_stays_behind_is_told_of_every_loss() {
+    const PUBLISHED: u64 = 20_000;
+    const PER_READ: u64 = 10;
+    let broker = SubscriptionBroker::new();
+    let (tx, mut rx) = mpsc::channel(8);
+    broker.subscribe_topic(TOPIC, "slow", tx).await;
+
+    let (mut records, mut markers, mut lost, mut at) = (0u64, 0u64, 0u64, 0u64);
+    let mut take = |message: BusMessage| {
+        if message.get("gap") == Some("true") {
+            let body: serde_json::Value = serde_json::from_str(&message.body).unwrap();
+            let count = body["lost_count"].as_u64().unwrap();
+            assert_eq!(seq(&message), at + count, "a marker ends its own gap");
+            lost += count;
+            markers += 1;
+        } else {
+            assert_eq!(seq(&message), at + 1, "a hole with no marker");
+            records += 1;
+        }
+        at = seq(&message);
+    };
+
+    let started = Instant::now();
+    for n in 1..=PUBLISHED {
+        publish(&broker, TOPIC, "a").await;
+        if n % PER_READ == 0 {
+            take(next(&mut rx).await);
+            settle().await;
+        }
+    }
+    let elapsed = started.elapsed();
+    while let Ok(wire) = rx.try_recv() {
+        take(bus::parse(&wire).unwrap());
+        settle().await;
+    }
+
+    assert_eq!(at, PUBLISHED);
+    assert_eq!(records + lost, PUBLISHED);
+    assert_eq!(waiters(&broker), 0);
+    // One per read, and what the queue still held at the end.
+    assert!(markers <= PUBLISHED / PER_READ + 9, "{markers} markers");
+    println!(
+        "{PUBLISHED} records, one read for every {PER_READ}: {records} delivered, \
+         {lost} lost, {markers} markers, {:.0} markers/s",
+        markers as f64 / elapsed.as_secs_f64()
+    );
+}
+
 #[tokio::test]
 async fn a_million_drops_hold_one_count_and_one_waiter() {
     let broker = SubscriptionBroker::new();
