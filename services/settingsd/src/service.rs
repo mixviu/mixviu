@@ -554,7 +554,14 @@ impl Ctx {
                     // checks it just before sending; noded completes a reply
                     // only from the connection the request went to, so one
                     // that a reconnect lands on the new transport is dropped
-                    // there, never delivered as another request's answer.
+                    // there while that noded keeps running. Across a noded
+                    // restart it is not: broker ids start again at
+                    // `noded-1`, so a reply in the window between this
+                    // check and the send could answer a new request with
+                    // the same id. Only a BUSY or `remote_not_allowed`
+                    // refusal takes this path, never a receipt. The fix is
+                    // a generation-bound send with headers in libraries/bus
+                    // (TODO-bus).
                     let headers = BTreeMap::from([
                         ("type".into(), "response".into()),
                         ("id".into(), id),

@@ -31,7 +31,9 @@ pub const PUSH_TIMEOUT: Duration = Duration::from_secs(5);
 pub const FORWARD_TIMEOUT: Duration = Duration::from_secs(15);
 /// At most this many forwarded writes wait for the authority at once; the
 /// next is refused as busy, never queued. Each holds a body of at most
-/// 64 KiB (the receive lane) for at most [`FORWARD_TIMEOUT`].
+/// 64 KiB (the receive lane) while it waits: up to [`FORWARD_TIMEOUT`] for
+/// the authority, then for the reply's send to the caller, which has no
+/// timeout of its own (only a stuck socket write could hold it longer).
 pub const MAX_FORWARDS: usize = 16;
 /// At most this many mirrors attach to one authority: a machine has a few
 /// desks, and an attach is refused beyond it.
