@@ -5458,9 +5458,9 @@ fn super_window_actions_and_title_bar_bus_verb() {
     );
 
     // A drag under way when the session locks ends with the lock: the window
-    // goes back to where the drag began, the lock surface gets the next press
-    // and release as a pair and the app sees nothing; after unlock a fresh
-    // drag works.
+    // stays where the drag had carried it (the lock commits no zone and no
+    // further travel), the lock surface gets the next press and release as a
+    // pair and the app sees nothing; after unlock a fresh drag works.
     let (ax, ay) = coordinates(&bus.window_for("super-window-actions", &mut [&mut app]));
     point(ax + 40.0, ay + 40.0);
     app.roundtrip();
@@ -5514,16 +5514,18 @@ fn super_window_actions_and_title_bar_bus_verb() {
     assert!(locker.wait().unwrap().success());
     app.roundtrip();
     assert_eq!(app.state.pointer_buttons, before);
+    // The pointer's travel under the lock did not carry it on.
     let row = bus.window_for("super-window-actions", &mut [&mut app]);
-    assert_eq!(coordinates(&row), (ax, ay));
-    point(ax + 40.0, ay + 40.0);
+    let (lx, ly) = (ax + 50.0, ay + 30.0);
+    assert_eq!(coordinates(&row), (lx, ly));
+    point(lx + 40.0, ly + 40.0);
     super_key("press");
     button("left", "press");
     super_key("release");
-    point(ax + 60.0, ay + 50.0);
+    point(lx + 60.0, ly + 50.0);
     button("left", "release");
     let row = bus.window_for("super-window-actions", &mut [&mut app]);
-    assert_eq!(coordinates(&row), (ax + 20.0, ay + 10.0));
+    assert_eq!(coordinates(&row), (lx + 20.0, ly + 10.0));
     assert_eq!(app.state.pointer_buttons, before);
 }
 
