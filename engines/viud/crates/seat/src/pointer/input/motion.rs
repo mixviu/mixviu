@@ -442,7 +442,8 @@ pub fn relative<I: InputBackend>(
                 } else {
                     ctx
                 };
-                let t: Transform = (pt, ctx).into();
+                let sample = world::comp::corners::clamp_to_last_output_pixel(pt, (pw, ph));
+                let t: Transform = (sample, ctx).into();
                 t.into_storage_point_f64()
             }
         }

@@ -13,7 +13,7 @@ use std::os::fd::{AsFd, FromRawFd};
 use std::os::unix::net::UnixStream;
 
 use wayland_client::backend::WaylandError;
-use wayland_client::protocol::wl_output::WlOutput;
+use wayland_client::protocol::wl_output::{self, WlOutput};
 use wayland_client::protocol::{
     wl_buffer::WlBuffer,
     wl_callback::WlCallback,
@@ -37,6 +37,10 @@ use wayland_protocols::ext::idle_notify::v1::client::{
     ext_idle_notification_v1::{self, ExtIdleNotificationV1},
     ext_idle_notifier_v1::ExtIdleNotifierV1,
 };
+use wayland_protocols::wp::fractional_scale::v1::client::{
+    wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+    wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+};
 use wayland_protocols::wp::idle_inhibit::zv1::client::{
     zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
 };
@@ -52,6 +56,10 @@ use wayland_protocols::xdg::shell::client::{
     xdg_surface::{self, XdgSurface},
     xdg_toplevel::XdgToplevel,
     xdg_wm_base::{self, XdgWmBase},
+};
+use wayland_protocols::xdg::xdg_output::zv1::client::{
+    zxdg_output_manager_v1::ZxdgOutputManagerV1,
+    zxdg_output_v1::{self, ZxdgOutputV1},
 };
 use wayland_protocols_wlr::foreign_toplevel::v1::client::{
     zwlr_foreign_toplevel_handle_v1::{self, ZwlrForeignToplevelHandleV1},
@@ -69,6 +77,9 @@ use wayland_protocols_wlr::screencopy::v1::client::{
 /// What the client's event handlers record.
 #[derive(Default)]
 pub struct ClientState {
+    pub output_scales: Vec<i32>,
+    pub output_sizes: Vec<(i32, i32)>,
+    pub fractional_scales: Vec<u32>,
     pub keyboard_enter_serial: Option<u32>,
     pub activation_tokens: Vec<String>,
     pub idle_events: Vec<bool>,
@@ -88,6 +99,8 @@ pub struct ClientState {
     pub xdg_configures: Vec<(u32, u32)>,
     /// `(layer_surface protocol id, serial)` in receive order.
     pub layer_configures: Vec<(u32, u32)>,
+    /// `(layer_surface protocol id, width, height)` from configure.
+    pub layer_sizes: Vec<(u32, u32, u32)>,
     /// Actual toplevel configure sizes/states, associated with their object.
     pub toplevel_configures: Vec<ToplevelConfigure>,
     /// (popup protocol id, [x, y, width, height]) in receive order.
@@ -146,6 +159,22 @@ pub struct TestClient {
 }
 
 impl TestClient {
+    pub fn watch_fractional_scale(&self, surface: &WlSurface) -> WpFractionalScaleV1 {
+        let (name, _) = find_in(&self.state.globals, "wp_fractional_scale_manager_v1");
+        let manager: WpFractionalScaleManagerV1 = self.registry.bind(name, 1, &self.qh, ());
+        let scale = manager.get_fractional_scale(surface, &self.qh, ());
+        manager.destroy();
+        scale
+    }
+
+    pub fn watch_logical_output(&self) -> ZxdgOutputV1 {
+        let (name, version) = find_in(&self.state.globals, "zxdg_output_manager_v1");
+        let manager: ZxdgOutputManagerV1 = self.registry.bind(name, version.min(3), &self.qh, ());
+        let output = manager.get_xdg_output(self.output.as_ref().unwrap(), &self.qh, ());
+        manager.destroy();
+        output
+    }
+
     pub fn activation(&self) -> XdgActivationV1 {
         let (name, _) = find_in(&self.state.globals, "xdg_activation_v1");
         self.registry.bind(name, 1, &self.qh, ())
@@ -788,8 +817,15 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for ClientState {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
-        if let zwlr_layer_surface_v1::Event::Configure { serial, .. } = event {
-            state.layer_configures.push((protocol_id(layer), serial));
+        if let zwlr_layer_surface_v1::Event::Configure {
+            serial,
+            width,
+            height,
+        } = event
+        {
+            let id = protocol_id(layer);
+            state.layer_configures.push((id, serial));
+            state.layer_sizes.push((id, width, height));
             layer.ack_configure(serial);
             state.configures += 1;
         }
@@ -896,10 +932,56 @@ impl Dispatch<ExtIdleNotificationV1, ()> for ClientState {
 delegate_noop!(ClientState: WlShmPool);
 delegate_noop!(ClientState: XdgPositioner);
 delegate_noop!(ClientState: ZwlrLayerShellV1);
+delegate_noop!(ClientState: WpFractionalScaleManagerV1);
+delegate_noop!(ClientState: ZxdgOutputManagerV1);
+impl Dispatch<WpFractionalScaleV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            state.fractional_scales.push(scale);
+        }
+    }
+}
+
+impl Dispatch<ZxdgOutputV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZxdgOutputV1,
+        event: zxdg_output_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zxdg_output_v1::Event::LogicalSize { width, height } = event {
+            state.output_sizes.push((width, height));
+        }
+    }
+}
+
+impl Dispatch<WlOutput, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &WlOutput,
+        event: wl_output::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_output::Event::Scale { factor } = event {
+            state.output_scales.push(factor);
+        }
+    }
+}
+
 // Events the tests do not read.
 delegate_noop!(ClientState: ignore WlSurface);
 delegate_noop!(ClientState: ignore WlSeat);
-delegate_noop!(ClientState: ignore WlOutput);
 delegate_noop!(ClientState: ZwlrScreencopyManagerV1);
 delegate_noop!(ClientState: ignore WlShm);
 delegate_noop!(ClientState: ignore WlBuffer);
