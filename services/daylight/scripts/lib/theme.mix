@@ -360,7 +360,7 @@ fn drop_hint($ctx, $values)
   $names = take(tune_keys($values), 0 - min($over, $MAX_BATCH))
   return "a saved look holds " .. to_string($MAX_VALUES) .. " values and this one has " .. to_string(len(keys($values))) ..
     "; see them with `" .. command($ctx, ["list"]) .. "`, drop tunes you can spare (their values are not saved), for example `" ..
-    command($ctx, concat(["reset"], $names)) .. "`"
+    command($ctx, concat(["reset"], $names)) .. "`" .. (if $over > $MAX_BATCH then ", and do that again until it fits" else "" end)
 end
 
 -- Everything an apply would send: the file's values, a reset for every
@@ -510,7 +510,8 @@ fn reset($ctx)
 end
 
 -- Drop exactly the named keys: authored plain tunes, whose old values are
--- returned in `dropped`, and appearance.source, whose text is saved first.
+-- returned in `dropped`, and appearance.source, whose text is saved first. A
+-- write whose outcome is unknown may have dropped them, so it returns both too.
 fn drop_keys($ctx, $wanted)
   $state = read_state($ctx)
   if not $state.ok then return $state end
@@ -521,7 +522,8 @@ fn drop_keys($ctx, $wanted)
   $names = sort(unique($wanted))
   $other = filter($names, fn($k) = not (has_key($old.plain, $k) or ($k == "appearance.source" and $source != nil)))
   if len($other) > 0 then
-    return refusal("cannot_reset", "not an authored tune or design source here: " .. join($other, ", "),
+    $why = fn($k) = if contains($old.kept, $k) then "a tune no overlay carries" else "not set here, or not a tune" end
+    return refusal("cannot_reset", "cannot reset " .. join(map($other, fn($k) = $k .. " (" .. $why($k) .. ")"), ", "),
       "name keys as `" .. command($ctx, ["list"]) .. "` shows them; `" .. command($ctx, ["reset"]) .. "` alone resets the whole look", {calls: $calls})
   end
   $path = nil
@@ -530,11 +532,13 @@ fn drop_keys($ctx, $wanted)
     $saved = save($path, $source, $calls)
     if not $saved.ok then return $saved end
   end
-  $w = write($state.ctx, $state, {}, $names, $calls)
-  if not $w.ok then return merge($w, {previous: $path}) end
   $dropped = {}
   for $key in $names
     if has_key($old.plain, $key) then $dropped[$key] = $old.plain[$key] end
+  end
+  $w = write($state.ctx, $state, {}, $names, $calls)
+  if not $w.ok then
+    return merge($w, if $w.code == "outcome_unknown" then {previous: $path, dropped: $dropped} else {previous: $path} end)
   end
   return {ok: true, changed: true, revision: $w.revision, previous: $path, reset: $names, dropped: $dropped, calls: $w.calls}
 end

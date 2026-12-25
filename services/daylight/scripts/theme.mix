@@ -99,6 +99,10 @@ if not $r.ok then
   eprint("theme: " .. $r.message .. " [" .. $t.printable($r.code) .. "]")
   -- Saved before the write that failed, so the caller must hear where.
   if $r.previous != nil then eprint("  previous saved to " .. $t.printable($r.previous)) end
+  -- A named reset that may have landed: the values are saved nowhere else.
+  for $key in sort(keys($r.dropped ?? {}))
+    eprint("  was " .. $t.printable($key .. " = " .. to_string($r.dropped[$key])))
+  end
   if $r.hint != nil then eprint("  hint: " .. $r.hint) end
   exit(1)
 end
@@ -139,7 +143,7 @@ else
   if $r.changed then
     print((if $r.source_note == nil then "reset to the shipped look" else "reset the overlay values" end) .. " at revision " .. to_string($r.revision))
     print("previous look saved to " .. $t.printable($r.previous))
-    print("bring it back with `" .. $t.printable($t.command($ctx, ["apply", $r.previous])) .. "`")
+    print("bring it back with `" .. $t.printable($t.command($ctx, ["apply", $t.file_arg($r.previous)])) .. "`")
   else
     print(if $r.source_note == nil then "already the shipped look; nothing to reset" else "nothing an overlay carries to reset" end)
   end

@@ -369,13 +369,33 @@ try
     check("a reset whose write fails (" .. $how .. ") names the saved file", $r.exit_code == 1 and len($said) == 1 and is_file($said[0].groups[0]) and
       contains($r.stderr, if $how == "race" then "[conflict]" else "[outcome_unknown]" end))
   end
+
+  -- A named reset saves tunes nowhere, so an unknown outcome says what they were.
+  only({"tune.style.radius": 4})
+  $r = theme(["reset", "tune.style.radius"], {MIX_SETTINGS_SERVICE: "themefake"})
+  check("a named reset with an unknown outcome prints the old value", $r.exit_code == 1 and contains($r.stderr, "[outcome_unknown]") and
+    contains($r.stderr, "was tune.style.radius = 4"))
+  mode("race")
+  $r = theme(["reset", "tune.style.radius"], {MIX_SETTINGS_SERVICE: "themefake"})
+  check("one that was refused does not", $r.exit_code == 1 and contains($r.stderr, "[conflict]") and not contains($r.stderr, "was tune."))
   mode("pass")
+
+  -- One command drops at most 64 tunes; a larger look needs it more than once.
+  $many = {}
+  for $i = 1 to 121
+    $many["tune.x" .. to_string($i)] = 1
+  end
+  $few = $many
+  $few = delete($few, "tune.x121")
+  check("the hint says to repeat when one command cannot drop enough", contains($t.drop_hint($ctx, $many), "again until it fits") and
+    not contains($t.drop_hint($ctx, $few), "again until it fits"))
 
   -- Named resets reach only authored plain tunes and the design source.
   only({"tune.chrome.text": "#303030", "tune.style.radius": 4})
   $before = state().revision
   $r = $t.drop_keys($ctx, ["tune.style.radius", "tune.chrome.text"])
-  check("a named reset refuses a colour tune and writes nothing", not $r.ok and $r.code == "cannot_reset" and state().revision == $before)
+  check("a named reset refuses a colour tune and writes nothing", not $r.ok and $r.code == "cannot_reset" and
+    contains($r.message, "tune.chrome.text (a tune no overlay carries)") and state().revision == $before)
 
   -- A custom design source cannot travel in an overlay.
   only({})
