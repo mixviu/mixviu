@@ -10,10 +10,10 @@
 //! `PropsRouter` is built at startup *before* Bus `run()` can register
 //! with noded, and maild's Bus task now reconnects with backoff after
 //! initial failures or mid-life stream ends. A one-shot client slot
-//! would keep using the first, closed [`NodedClient`] after a broker
+//! would keep using the first, closed [`VerifiedConnection`] after a broker
 //! disconnect and leave watch grants broken until process restart.
 //!
-//! Maild therefore shares an `Arc<ArcSwapOption<NodedClient>>` between
+//! Maild therefore shares an `Arc<ArcSwapOption<VerifiedConnection>>` between
 //! the granter, the props publisher, and the verdict publisher.
 //! `bus::run` swaps in the freshly connected client on every successful
 //! registration and stores `None` while a reconnect is in flight. The
@@ -49,14 +49,14 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use ::bus::native_client::NodedClient;
+use ::bus::native_client::VerifiedConnection;
 use ::props::subscribe_granter::SubscribeGranter;
 use arc_swap::ArcSwapOption;
 
 /// Shared, refreshable broker handle. Cloned cheaply into the granter
 /// and publishers, updated by `bus::run` on every successful
 /// connect/disconnect.
-pub type SharedBrokerHandle = Arc<ArcSwapOption<NodedClient>>;
+pub type SharedBrokerHandle = Arc<ArcSwapOption<VerifiedConnection>>;
 
 /// Build a fresh empty broker handle. Used during maild startup before
 /// either the granter or the long-lived publisher tasks are created.
@@ -84,11 +84,11 @@ impl NodedSubscribeGranter {
         self.client.clone()
     }
 
-    /// Refresh the [`NodedClient`] used to issue
+    /// Refresh the verified connection used to issue
     /// `noded.props.subscribe_grant` RPCs. Called by `bus::run` on
     /// every successful broker registration; multiple calls are
     /// expected across reconnects.
-    pub fn install_client(&self, client: Arc<NodedClient>) {
+    pub fn install_client(&self, client: Arc<VerifiedConnection>) {
         self.client.store(Some(client));
     }
 
@@ -128,6 +128,7 @@ impl SubscribeGranter for NodedSubscribeGranter {
             // handler doesn't (yet) expose a revoke path; this lands
             // with the wider lifecycle story.
             let _resp = client
+                .client()
                 .call_with_headers("noded", "noded.props.subscribe_grant", &headers, "")
                 .await?;
             Ok(())

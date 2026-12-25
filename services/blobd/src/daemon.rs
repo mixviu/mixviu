@@ -90,6 +90,10 @@ async fn async_main() -> anyhow::Result<()> {
         }
     };
 
+    // The verified Unix endpoint and broker account, before any state
+    // opens: blobd registers at Bus principal v2 or not at all.
+    let (broker_options, broker_url) = crate::citizen::broker_options()?;
+
     let store = match Store::open_with_uploads(
         &root,
         StoreOptions::from_config(&cfg, origin),
@@ -126,18 +130,22 @@ async fn async_main() -> anyhow::Result<()> {
     }));
 
     // The byte lane. The bind proof runs before any socket is opened —
-    // fail closed: the bind IP must be this node's own mesh_addr, never
-    // unspecified, never loopback, never another interface (noded's
-    // bind_is_wg, copied). The listener is bound before the citizen is
-    // constructed, so lane.bind/lane.port props only exist once the
-    // socket is actually listening.
+    // fail closed: the bind IP must be a private inner address (RFC 1918,
+    // RFC 6598 or an IPv6 ULA) and this node's own mesh_addr — never
+    // unspecified, loopback, link-local, multicast or non-private, even
+    // when mesh_addr says so, and never another interface. The listener
+    // is bound before the citizen is constructed, so lane.bind/lane.port
+    // props only exist once the socket is actually listening.
     let mut lane_task = None;
     let lane = match cfg.lane_bind {
         Some(bind) => {
-            let listener = match crate::lane::WgProvenBind::bind(bind, &mesh_addr).await {
+            let listener = match crate::lane::MeshProvenBind::bind(bind, &mesh_addr).await {
                 Ok(listener) => listener,
-                Err(LaneBindError::NotWg) => {
-                    refusal::fatal(&refusal::not_wg(bind, &mesh_addr));
+                Err(LaneBindError::NotInner(class)) => {
+                    refusal::fatal(&refusal::not_inner(bind, class));
+                }
+                Err(LaneBindError::NotMesh) => {
+                    refusal::fatal(&refusal::not_mesh(bind, &mesh_addr));
                 }
                 Err(LaneBindError::Io(e)) => {
                     refusal::fatal(&refusal::lane_bind_io(bind, &e));
@@ -191,7 +199,8 @@ async fn async_main() -> anyhow::Result<()> {
         cfg.command_max_concurrent,
         signal,
         shutdown.clone(),
-        &bus::noded_url(),
+        &broker_url,
+        &broker_options,
     )
     .await;
     drop(sweep);

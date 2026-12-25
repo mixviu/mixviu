@@ -132,6 +132,7 @@ on viu.job.completed
         $v=viu_document("close",$job.payload.document,{})
         $state=$ced_core.closed_tab($state,$job.payload.document,$job.payload.placeholder ?? false)
         $state.mail=delete($state.mail,$job.payload.document);$state.classified=delete($state.classified,$job.payload.document)
+        $state=$ced_core.replace_last_tab($state,$job.payload)
       end
     else
       $state.last_job_error={kind:$job.kind,rc:$completion.rc,body:$completion.body}
@@ -167,6 +168,12 @@ on files.chosen
   end
 end
 on edit.changed
+  -- The broker dropped events. Its marker has no document event in it.
+  if $event.headers.gap=="true" then
+    for $t in $state.tabs $v=viu_document("suspect",$t.document,{}) end
+    $state=$ced_core.pump($state);$ced_core.publish_ced($state)
+    return
+  end
   $e=$event.args
   if $state.event_seq!=nil and $e.event_seq>$state.event_seq+1 then
     for $t in $state.tabs $v=viu_document("suspect",$t.document,{}) end

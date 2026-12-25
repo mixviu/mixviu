@@ -15,6 +15,8 @@ pub struct Window {
     pub hint_colour: String,
     /// The inner gap in pixels; the outer gap is always 0.
     pub gaps: u32,
+    pub snap_edge_px: u32,
+    pub snap_window_px: u32,
     pub controls: Controls,
     pub clip_floating: bool,
     pub clip_tiled: bool,
@@ -76,6 +78,8 @@ impl View for Window {
             active_hint: r.uint("window.active_hint"),
             hint_colour: r.text("window.hint_colour"),
             gaps: super::appearance::window_gaps(r),
+            snap_edge_px: r.uint("window.snap.edge_px"),
+            snap_window_px: r.uint("window.snap.window_px"),
             controls: Controls {
                 minimize: r.bool("window.controls.minimize"),
                 maximize: r.bool("window.controls.maximize"),

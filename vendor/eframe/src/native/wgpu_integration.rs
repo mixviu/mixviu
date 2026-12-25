@@ -658,7 +658,7 @@ impl WgpuWinitRunning<'_> {
         let mut frame_timer = crate::stopwatch::Stopwatch::new();
         frame_timer.start();
 
-        let (viewport_ui_cb, raw_input, is_visible, show_ui) = {
+        let (viewport_ui_cb, raw_input, is_visible, render_ui) = {
             profiling::scope!("Prepare");
             let mut shared_lock = shared.borrow_mut();
 
@@ -701,15 +701,10 @@ impl WgpuWinitRunning<'_> {
                 return Ok(EventResult::Wait);
             };
             egui_winit::update_viewport_info(info, &integration.egui_ctx, window, false);
-
-            // A hidden window is not painted, since nothing would be shown — unless someone
-            // wants the pixels anyway, e.g. to screenshot an app that is in the background:
-            let is_visible = (viewport.info.visible().unwrap_or(true)
-                && (viewport_id != ViewportId::ROOT || integration.root_visible))
-                || viewport
-                    .actions_requested
-                    .iter()
-                    .any(egui_winit::ActionRequested::wants_paint);
+            let wants_paint = viewport
+                .actions_requested
+                .iter()
+                .any(ActionRequested::wants_paint);
 
             {
                 profiling::scope!("set_window");
@@ -721,24 +716,51 @@ impl WgpuWinitRunning<'_> {
             };
             let mut raw_input = egui_winit.take_egui_input(window);
 
-            let show_ui = (mode == PassMode::Full
-                || (mode == PassMode::Offscreen
-                    && viewport
-                        .actions_requested
-                        .iter()
-                        .any(ActionRequested::wants_paint)))
-                && (is_visible || is_viewport_or_descendant_visible(viewports, viewport_id));
+            // Clipboard commands produce input even without a surface paint.
+            viewport.actions_requested.retain(|action| {
+                if action.wants_paint() {
+                    return true;
+                }
+                match action {
+                    ActionRequested::Cut => raw_input.events.push(egui::Event::Cut),
+                    ActionRequested::Copy => raw_input.events.push(egui::Event::Copy),
+                    ActionRequested::Paste => {
+                        if let Some(contents) = egui_winit.clipboard_text() {
+                            let contents = contents.replace("\r\n", "\n");
+                            if !contents.is_empty() {
+                                raw_input.events.push(egui::Event::Paste(contents));
+                            }
+                        } else if let Some(image) = egui_winit.clipboard_image() {
+                            raw_input
+                                .events
+                                .push(egui::Event::PasteImage(Arc::new(image)));
+                        }
+                    }
+                    _ => return true,
+                }
+                false
+            });
 
             integration.pre_update();
-
-            raw_input.time = Some(integration.beginning.elapsed().as_secs_f64());
             raw_input.viewports = viewports
                 .iter()
                 .map(|(id, viewport)| (*id, viewport.info.clone()))
                 .collect();
-
-            (viewport_ui_cb, raw_input, is_visible, show_ui)
+            let (is_visible, render_ui) = render_pass(
+                &integration.egui_ctx,
+                &mut raw_input,
+                viewports,
+                mode,
+                integration.root_visible,
+                wants_paint,
+            );
+            (viewport_ui_cb, raw_input, is_visible, render_ui)
         };
+
+        // The app hook can supply Bus input. Run it once, outside the shared
+        // borrow, before deciding whether widgets need to process this batch.
+        let (raw_input, show_ui) =
+            prepare_ui_input(integration, app.as_mut(), raw_input, render_ui);
 
         if !show_ui {
             // Nothing will be shown, so we run no egui pass at all.
@@ -895,36 +917,7 @@ impl WgpuWinitRunning<'_> {
                 )
             };
 
-            for action in viewport.actions_requested.drain(..) {
-                match action {
-                    ActionRequested::Screenshot { .. } | ActionRequested::PaintWhileHidden => {
-                        // Screenshots were handled above, and painting this frame is all that
-                        // `PaintWhileHidden` asked for.
-                    }
-                    ActionRequested::Cut => {
-                        egui_winit.egui_input_mut().events.push(egui::Event::Cut);
-                    }
-                    ActionRequested::Copy => {
-                        egui_winit.egui_input_mut().events.push(egui::Event::Copy);
-                    }
-                    ActionRequested::Paste => {
-                        if let Some(contents) = egui_winit.clipboard_text() {
-                            let contents = contents.replace("\r\n", "\n");
-                            if !contents.is_empty() {
-                                egui_winit
-                                    .egui_input_mut()
-                                    .events
-                                    .push(egui::Event::Paste(contents));
-                            }
-                        } else if let Some(image) = egui_winit.clipboard_image() {
-                            egui_winit
-                                .egui_input_mut()
-                                .events
-                                .push(egui::Event::PasteImage(std::sync::Arc::new(image)));
-                        }
-                    }
-                }
-            }
+            viewport.actions_requested.clear();
 
             if !offscreen {
                 integration.post_rendering(window);
@@ -1183,6 +1176,13 @@ impl Viewport {
                 window,
                 &mut self.actions_requested,
             );
+            if self
+                .actions_requested
+                .iter()
+                .any(|action| !action.wants_paint())
+            {
+                egui_ctx.request_repaint_of(self.ids.this);
+            }
         }
     }
 
@@ -1258,23 +1258,145 @@ fn create_window(
     Ok((window, viewport_builder))
 }
 
-/// Is this viewport, or any of its (transitive) descendant viewports, visible?
-///
-/// Immediate viewports are rendered inline while their parent's UI runs, so even
-/// if this viewport's window is occluded or minimized we must still run its UI to
-/// give any visible descendant a chance to be painted.
-fn is_viewport_or_descendant_visible(viewports: &Viewports, viewport_id: ViewportId) -> bool {
-    let Some(viewport) = viewports.get(&viewport_id) else {
-        return false;
+#[path = "compositor_hidden.rs"]
+mod compositor_hidden;
+
+fn prepare_ui_input(
+    integration: &mut EpiIntegration,
+    app: &mut dyn App,
+    input: egui::RawInput,
+    render_ui: bool,
+) -> (egui::RawInput, bool) {
+    let input = integration.prepare_raw_input(app, input);
+    let show_ui = render_ui
+        || !input.events.is_empty()
+        || !input.dropped_files.is_empty()
+        || !input.hovered_files.is_empty();
+    (input, show_ui)
+}
+
+// Apply all hints to this pass's snapshot only. Never overwrite native
+// occlusion or let a hidden immediate child keep its parent rendering.
+fn render_pass(
+    ctx: &egui::Context,
+    input: &mut egui::RawInput,
+    viewports: &Viewports,
+    mode: PassMode,
+    root_visible: bool,
+    wants_paint: bool,
+) -> (bool, bool) {
+    ctx.data(|data| {
+        #[expect(clippy::iter_over_hash_type, reason = "independent per-viewport hints")]
+        for (&id, info) in &mut input.viewports {
+            if data.get_temp::<bool>(compositor_hidden::key(id)) == Some(true) {
+                info.occluded = Some(true);
+            }
+        }
+    });
+    let visible = |id| {
+        input
+            .viewports
+            .get(&id)
+            .is_some_and(|info| info.visible().unwrap_or(true))
     };
-    if viewport.info.visible().unwrap_or(true) {
-        return true;
-    }
+    // Explicitly unmapped service roots still need to create their children.
+    let full = mode == PassMode::Full && visible(input.viewport_id);
+    let paint = (full && (input.viewport_id != ViewportId::ROOT || root_visible)) || wants_paint;
+    let render_ui = full
+        || wants_paint
+        || (mode == PassMode::Full && descendant_visible(viewports, input.viewport_id, &visible));
+    (paint, render_ui)
+}
+
+fn descendant_visible(
+    viewports: &Viewports,
+    parent: ViewportId,
+    visible: &impl Fn(ViewportId) -> bool,
+) -> bool {
     viewports.values().any(|child| {
-        child.ids.parent == viewport_id
-            && child.ids.this != viewport_id
-            && is_viewport_or_descendant_visible(viewports, child.ids.this)
+        child.ids.parent == parent
+            && child.ids.this != parent
+            && (visible(child.ids.this) || descendant_visible(viewports, child.ids.this, visible))
     })
+}
+
+#[test]
+fn hidden_viewports_run_logic_until_native_or_hook_input_arrives() {
+    #[derive(Default)]
+    struct Probe {
+        inject: Option<egui::Event>,
+        received: Vec<egui::Event>,
+    }
+    impl App for Probe {
+        fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+            input.events.extend(self.inject.take());
+        }
+
+        fn ui(&mut self, ui: &mut egui::Ui, _: &mut crate::Frame) {
+            ui.input(|i| self.received.extend_from_slice(&i.events));
+        }
+    }
+
+    let mut integration = EpiIntegration::for_test();
+    let mut app = Probe::default();
+    let root = ViewportId::ROOT;
+    let child = ViewportId::from_hash_of("child");
+    let mut viewports = Viewports::default();
+    viewports.insert(
+        child,
+        Viewport {
+            ids: ViewportIdPair::from_self_and_parent(child, root),
+            class: ViewportClass::Immediate,
+            builder: Default::default(),
+            deferred_commands: vec![],
+            info: Default::default(),
+            actions_requested: vec![],
+            viewport_ui_cb: None,
+            window: None,
+            egui_winit: None,
+            pending_delta: Default::default(),
+        },
+    );
+    let ctx = integration.egui_ctx.clone();
+    let hide = |id| ctx.data_mut(|data| data.insert_temp(compositor_hidden::key(id), true));
+    let pass = |mode, capture| {
+        let mut input = egui::RawInput::default();
+        input.viewports.insert(child, ViewportInfo::default());
+        let (paint, render) = render_pass(&ctx, &mut input, &viewports, mode, true, capture);
+        (input, paint, render)
+    };
+    hide(root);
+    assert!(pass(PassMode::Full, false).2, "visible child");
+    hide(child);
+    assert!(pass(PassMode::Offscreen, true).1, "explicit capture");
+    let (input, paint, render) = pass(PassMode::Full, false);
+    assert!(!paint);
+    let (input, show_ui) = prepare_ui_input(&mut integration, &mut app, input, render);
+    assert!(!show_ui);
+    let _ = integration.update_logic_only(&mut app, input);
+    let key = egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let paste = egui::Event::Paste("background".into());
+    for event in [key.clone(), paste.clone()] {
+        let (mut input, paint, render) = pass(PassMode::LogicOnly, false);
+        assert!(!paint && !render);
+        if event == key {
+            app.inject = Some(event);
+        } else {
+            input.events.push(event);
+        }
+        let (input, show_ui) = prepare_ui_input(&mut integration, &mut app, input, render);
+        assert!(show_ui);
+        integration
+            .update(&mut app, None, input)
+            .drop_without_applying_deltas();
+    }
+    assert_eq!(app.received, [key, paste]);
 }
 
 fn render_immediate_viewport(

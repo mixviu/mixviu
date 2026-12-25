@@ -72,6 +72,12 @@ pub struct WindowMenuPress {
     at: std::time::Instant,
 }
 
+pub struct PopupWindowBounds {
+    pub surface: WlSurface,
+    pub area: Rectangle<i32, Logical>,
+    pub origin: Point<i32, Logical>,
+}
+
 // ── Dispatch: the concrete, non-generic wayland protocol state ─────────────────
 // The wayland dispatch type `D` IS this struct now. It defers no trait bound to a generic handler type; the seat is
 // `Seat<Dispatch>`, so `impl SeatHandler for Dispatch` MUST live here (it is
@@ -81,6 +87,8 @@ pub struct Dispatch {
     pub hover: crate::hover::Hover,
     pub last_menu_press: Option<WindowMenuPress>,
     pub title_lower_pressed: bool,
+    /// Presses the window shortcuts took, by device and button, until their releases.
+    pub window_action_buttons: crate::window_actions::ShortcutPresses,
     pub dmabuf: protocols::dmabuf::state::DMABufState,
     pub clipboard: protocols::clipboard::state::Clipboard,
     pub seat: protocols::seat::state::Seat<Dispatch>,
@@ -212,12 +220,10 @@ pub struct Dispatch {
     /// `comp::latch`, integration F2): a popup grab rooted elsewhere is denied.
     pub exclusive_latch: Option<WlSurface>,
     pub geometries: HashMap<WlSurface, Rectangle<i32, Logical>>,
-    // Outputs (+ logical geometry) mirrored from the spatial world's Space each
-    // drain. Layer-shell popup constrain needs the parent layer's output/size
-    // synchronously inside the world-FREE `new_popup` handler (geometry must be set
-    // before the initial configure), and that handler can't reach the world Space —
-    // so the rim mirrors it here. Cheap: one or two outputs.
+    // Outputs and logical geometry mirrored from the host Space each drain.
     pub outputs_snapshot: Vec<(smithay::output::Output, Rectangle<i32, Logical>)>,
+    // Window bounds mirrored before Wayland dispatch for synchronous popup configures.
+    pub(crate) popup_windows: Vec<PopupWindowBounds>,
     // Primary popup stack, installed by `establish_popup_grab`. Query its
     // live ended state: Escape and client dismissal need no later button
     // to stop guarding focus. This also distinguishes it from DnD.
@@ -235,6 +241,20 @@ pub struct Dispatch {
     // the drain does the is-pointer-over check + `constraint.activate()` with the pointer
     // unlocked. `None` = nothing pending.
     pub pending_constraint_activation: Option<WlSurface>,
+}
+
+/// Timestamp for an input event the compositor produces itself, on libinput's
+/// clock (`CLOCK_MONOTONIC` milliseconds, wrapped to u32).
+///
+/// Every event a seat sends must share one time base. Real device events carry
+/// libinput's; so must synthesized releases, replayed motion, Bus-injected input
+/// and focus-loss key releases. Not wall-clock time and not time since viud
+/// started: either puts a synthesized event at an arbitrary offset from the
+/// real ones around it. `world::seat::event_time_ms` is this one.
+pub fn event_time_ms() -> u32 {
+    smithay::utils::Clock::<smithay::utils::Monotonic>::new()
+        .now()
+        .as_millis()
 }
 
 // ── Redraw scheduling (inlined; handlers call these on Dispatch) ──────────────
@@ -1972,47 +1992,143 @@ mod handler_impls {
 
     use super::Dispatch;
 
-    fn unconstrain_popup(popup: &PopupSurface) {
-        let infinite_target =
-            Rectangle::new((-100_000, -100_000).into(), (200_000, 200_000).into());
+    fn popup_bounds(
+        dispatch: &Dispatch,
+        root: &WlSurface,
+    ) -> Option<(Rectangle<i32, Logical>, Point<i32, Logical>)> {
+        if let Some(window) = dispatch
+            .popup_windows
+            .iter()
+            .find(|window| window.surface == *root)
+        {
+            return Some((window.area, window.origin));
+        }
+        dispatch
+            .outputs_snapshot
+            .iter()
+            .find_map(|(output, geometry)| {
+                let map = layer_map_for_output(output);
+                let layer = map.layer_for_surface(root, WindowSurfaceType::TOPLEVEL)?;
+                let layer_geometry = map.layer_geometry(layer)?;
+                Some((*geometry, geometry.loc + layer_geometry.loc))
+            })
+    }
+
+    fn popup_target(
+        area: Rectangle<i32, Logical>,
+        root_origin: Point<i32, Logical>,
+        parent_offset: Point<i32, Logical>,
+    ) -> Option<Rectangle<i32, Logical>> {
+        (area.size.w > 0 && area.size.h > 0)
+            .then(|| Rectangle::new(area.loc - root_origin - parent_offset, area.size))
+    }
+
+    /// The first commit may arrive in the same dispatch as `get_popup`. Set the
+    /// geometry here so that commit sends the constrained initial configure.
+    fn constrain_popup(dispatch: &Dispatch, popup: &PopupSurface) {
+        let kind = PopupKind::Xdg(popup.clone());
+        let target = find_popup_root_surface(&kind)
+            .ok()
+            .and_then(|root| popup_bounds(dispatch, &root))
+            .and_then(|(area, origin)| popup_target(area, origin, get_popup_toplevel_coords(&kind)))
+            .unwrap_or_else(|| {
+                Rectangle::new((-100_000, -100_000).into(), (200_000, 200_000).into())
+            });
         popup.with_pending_state(|state| {
-            state.geometry = state.positioner.get_unconstrained_geometry(infinite_target);
+            state.geometry = state.positioner.get_unconstrained_geometry(target);
         });
     }
 
-    /// Constrain a layer-shell popup to the OUTPUT its parent layer surface sits on,
-    /// so a menu off a bar flips/slides to stay on-screen instead of overflowing.
-    /// (Window popups stay unconstrained via `unconstrain_popup`; IME popups are
-    /// positioned by smithay against the text cursor — both intentionally unchanged.)
-    ///
-    /// The geometry MUST be set before the popup's initial configure, which the commit
-    /// handler sends on the popup's first commit — same dispatch as `get_popup` for GTK.
-    /// So this runs synchronously in the handler, not the drain, and reads the outputs
-    /// from `outputs_snapshot` (the world-free handler can't reach the world's Space).
-    fn constrain_layer_popup(dispatch: &Dispatch, parent: &LayerSurface, popup: &PopupSurface) {
-        for (output, output_geo) in &dispatch.outputs_snapshot {
-            let map = layer_map_for_output(output);
-            let Some(layer) =
-                map.layer_for_surface(parent.wl_surface(), WindowSurfaceType::TOPLEVEL)
-            else {
-                continue;
-            };
-            let Some(layer_geo) = map.layer_geometry(layer) else {
-                continue;
-            };
-            // Target = the output rect (output-local, so origin 0) expressed in the
-            // popup's parent-relative space: shift by −the layer's position on the
-            // output and −the offset from the layer down to this popup's immediate
-            // parent (non-zero only for nested submenus).
-            let offset = get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone()));
-            let target = Rectangle::new(
-                Point::from((0, 0)) - layer_geo.loc - offset,
-                output_geo.size,
+    #[cfg(test)]
+    mod popup_tests {
+        use super::popup_target;
+        use smithay::desktop::{Space, Window};
+        use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
+        use smithay::utils::{Logical, Rectangle};
+
+        #[test]
+        fn popup_target_uses_parent_relative_coordinates() {
+            // (area origin, area size, window origin, parent offset, target origin)
+            for (area, size, window, parent, target) in [
+                ((0, 0), (1536, 864), (0, 0), (0, 0), (0, 0)), // fullscreen
+                ((0, 0), (1536, 824), (0, 0), (0, 0), (0, 0)), // bottom panel
+                ((0, 32), (1536, 792), (80, 100), (0, 0), (-80, -68)),
+                ((0, 32), (1536, 792), (80, 100), (30, 50), (-110, -118)),
+                ((1600, -120), (1536, 864), (1720, -80), (0, 0), (-120, -40)),
+            ] {
+                assert_eq!(
+                    popup_target(
+                        Rectangle::new(area.into(), size.into()),
+                        window.into(),
+                        parent.into(),
+                    ),
+                    Some(Rectangle::new(target.into(), size.into())),
+                );
+            }
+            assert_eq!(
+                popup_target(
+                    Rectangle::new((0, 0).into(), (1536, 0).into()),
+                    (0, 0).into(),
+                    (0, 0).into(),
+                ),
+                None,
             );
-            popup.with_pending_state(|state| {
-                state.geometry = state.positioner.get_unconstrained_geometry(target);
-            });
-            return;
+        }
+
+        #[test]
+        fn popup_target_reaches_logical_right_and_bottom_edges() {
+            let output = Output::new(
+                "test".into(),
+                PhysicalProperties {
+                    size: (0, 0).into(),
+                    subpixel: Subpixel::Unknown,
+                    make: "test".into(),
+                    model: "test".into(),
+                    serial_number: "test".into(),
+                },
+            );
+            let mut space = Space::<Window>::default();
+            space.map_output(&output, (1600, 120));
+            // All nine stops (Mark, 2026-12-12). smithay's output_geometry
+            // rounds the logical size up (`to_i32_ceil`), so 1.75, 2.25 and
+            // 2.75 give 2195x1235, 1707x960 and 1397x786 on 3840x2160.
+            // This can extend up to 1.75 physical pixels past the mode
+            // (1397 × 2.75 = 3841.75). Rounding up avoids losing the last
+            // logical column or row at the edge (#430).
+            for (scale, width, height) in [
+                (1.0, 3840, 2160),
+                (1.25, 3072, 1728),
+                (1.5, 2560, 1440),
+                (1.75, 2195, 1235),
+                (2.0, 1920, 1080),
+                (2.25, 1707, 960),
+                (2.5, 1536, 864),
+                (2.75, 1397, 786),
+                (3.0, 1280, 720),
+            ] {
+                output.change_current_state(
+                    Some(Mode {
+                        size: (3840, 2160).into(),
+                        refresh: 60_000,
+                    }),
+                    None,
+                    Some(Scale::Fractional(scale)),
+                    None,
+                );
+                let area = space.output_geometry(&output).unwrap();
+                assert_eq!(area.size, (width, height).into(), "scale {scale}");
+                let target = popup_target(area, (1640, 180).into(), (10, 20).into()).unwrap();
+                let last_pixel =
+                    Rectangle::<i32, Logical>::new((width - 51, height - 81).into(), (1, 1).into());
+                assert_eq!(
+                    target.intersection(last_pixel),
+                    Some(last_pixel),
+                    "scale {scale}"
+                );
+                assert_eq!(target.loc.x + target.size.w, width - 50, "scale {scale}");
+                assert_eq!(target.loc.y + target.size.h, height - 80, "scale {scale}");
+                assert!(!target.contains((width - 50, height - 80)), "scale {scale}");
+            }
         }
     }
 
@@ -2416,7 +2532,7 @@ mod handler_impls {
                     }),
                 },
             );
-            unconstrain_popup(&surface);
+            constrain_popup(self, &surface);
             let _ = self.popup.state.track_popup(PopupKind::Xdg(surface));
             self.schedule_redraw(RedrawReason::Popup);
         }
@@ -2551,11 +2667,9 @@ mod handler_impls {
             token: u32,
         ) {
             surface.with_pending_state(|state| {
-                let geometry = positioner.get_geometry();
-                state.geometry = geometry;
                 state.positioner = positioner;
             });
-            unconstrain_popup(&surface);
+            constrain_popup(self, &surface);
             surface.send_repositioned(token);
             self.schedule_redraw(RedrawReason::Popup);
         }
@@ -3278,9 +3392,8 @@ mod handler_impls {
             self.deferred.push(Deferred::LayerDestroyed(surface));
             self.schedule_redraw(RedrawReason::Layer);
         }
-        // A popup parented to a layer surface (menu off a panel/bar). smithay routes
-        // these here rather than through `XdgShellHandler::new_popup` (the popup is
-        // created with a NULL xdg parent, then adopted by the layer). Track it in the
+        // A popup created with a NULL xdg parent has its layer parent by this
+        // callback. Track it in the
         // shared PopupManager so the commit handler sends its initial configure and the
         // draw + hit paths (which walk `PopupManager::popups_for_surface`) find it.
         fn new_popup(
@@ -3288,8 +3401,7 @@ mod handler_impls {
             parent: LayerSurface,
             popup: smithay::wayland::shell::xdg::PopupSurface,
         ) {
-            // Layer popups are constrained to their output (unlike window popups).
-            constrain_layer_popup(self, &parent, &popup);
+            constrain_popup(self, &popup);
             self.push_surface_event(
                 crate::wire::trait_::surface_event::SurfaceEvent::RoleTaken {
                     handle: crate::wire::trait_::surface_event::SurfaceHandle::wl(
@@ -3546,6 +3658,10 @@ pub mod xwm_impls {
             {
                 warn!("x11 unmap failed: {err:?}");
             }
+            crate::wayland::grab::interactive::abandon_shortcut_of(
+                self,
+                &crate::wire::trait_::surface_event::SurfaceHandle::x11(&window),
+            );
             self.deferred
                 .push(Deferred::WindowWithdrawn(Box::new(window)));
             self.schedule_redraw(RedrawReason::Unmap);

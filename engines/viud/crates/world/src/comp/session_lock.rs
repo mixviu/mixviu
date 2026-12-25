@@ -114,14 +114,35 @@ fn enter(lp: &mut Loop) {
     super::region::finish(lp, super::region::Outcome::Locked);
     lp.inner.comp.interactive = None;
     lp.inner.comp.drag = None;
+    // A Super/Alt drag ends with the lock (Cancel, before the generic grab
+    // teardown below): no press under the lock feeds it.
+    dispatcher::wayland::grab::interactive::cancel_shortcut(&mut lp.state, time);
     let seat = lp.state.seat.seat.clone();
     if let Some(keyboard) = seat.get_keyboard() {
         lp.inner.comp.lock.prior_focus = keyboard.current_focus();
         keyboard.unset_grab(&mut lp.state);
         lp.state.focus_keyboard_guarded(&keyboard, None, serial);
     }
-    // Every popup of every window and layer surface is dismissed (the lock
-    // tears down what the unlocked session had open).
+    // The lock tears down what the unlocked session had open.
+    dismiss_popups(lp);
+    if let Some(pointer) = seat.get_pointer() {
+        pointer.unset_grab(&mut lp.state, serial, time);
+        let location = pointer.current_location();
+        pointer.motion(
+            &mut lp.state,
+            None,
+            &MotionEvent {
+                location,
+                serial,
+                time,
+            },
+        );
+        pointer.frame(&mut lp.state);
+    }
+}
+
+/// Dismiss every popup of every window and layer surface.
+pub(super) fn dismiss_popups(lp: &mut Loop) {
     let mut roots: Vec<WlSurface> = Vec::new();
     for space in lp.inner.all_world_spaces() {
         roots.extend(space.state.elements().filter_map(|window| {
@@ -140,20 +161,6 @@ fn enter(lp: &mut Loop) {
         for popup in popups {
             let _ = smithay::desktop::PopupManager::dismiss_popup(root, &popup);
         }
-    }
-    if let Some(pointer) = seat.get_pointer() {
-        pointer.unset_grab(&mut lp.state, serial, time);
-        let location = pointer.current_location();
-        pointer.motion(
-            &mut lp.state,
-            None,
-            &MotionEvent {
-                location,
-                serial,
-                time,
-            },
-        );
-        pointer.frame(&mut lp.state);
     }
 }
 

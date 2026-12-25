@@ -36,7 +36,8 @@ fn action_rows($s)
     $id=$rows[$i].id
     $rows[$i].enabled=$live
     if contains(["file.new","file.open","file.exit","file.save_all","help.keys","help.macros","help.about","view.zoom_in","view.zoom_out","view.zoom_reset","view.whitespace","view.line_numbers","view.remote_carets","view.problems","view.output","view.reload_settings"],$id) then $rows[$i].enabled=true end
-    if contains(["file.close","view.clear_markers","edit.copy","edit.select_all"],$id) then $rows[$i].enabled=$has end
+    if contains(["view.clear_markers","edit.copy","edit.select_all"],$id) then $rows[$i].enabled=$has end
+    if $id=="file.close" then $rows[$i].enabled=$has and not $ced_core.lone_placeholder($s) end
     if starts_with($rows[$i].id,"view.markdown.") then $rows[$i].enabled=len($s.tabs)>0 and $ced_core.current($s).language=="markdown" end
     if $id=="edit.undo_other" then $rows[$i].enabled=$live and ($t.has_remote ?? false) end
     if $id=="file.send" or $id=="mail.headers" then $m=if $has then $s.mail[$t.document] else nil end;$rows[$i].enabled=$m!=nil and not $m.saving and not $m.sending end
@@ -59,6 +60,11 @@ fn do_action($s,$id,$a,$who=nil,$index=nil,$call=nil,$origin="ui",$event_params=
   $original_active=$s.active
   if $index!=nil and $index>=0 then $s.active=$index end
   $has=len($s.tabs)>0;$t=if $has then $ced_core.current($s) else nil end
+  if $id=="file.close" and $ced_core.lone_placeholder($s) then
+    $s=$ced_core.refresh_tabs($s)
+    if $ced_core.lone_placeholder($s) then return {state:$s} end
+    $t=$ced_core.current($s)
+  end
   if $has and $s.mail[$t.document]!=nil then
     $s=$ced_mail.mail_commit($s,$t.document)
     $m=$s.mail[$t.document]

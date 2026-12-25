@@ -147,6 +147,7 @@ mod authority_tests {
 /// previous reservation until another dispatch happens to arrive.
 pub(crate) fn reconcile_scene_geometry(lp: &mut Loop) {
     refresh_placement_geometry(lp);
+    policy_host::input::service_scaled_pointer(lp);
     #[cfg(feature = "backend-native")]
     let parked = native::render::execute::frames_parked(lp);
     #[cfg(not(feature = "backend-native"))]
@@ -305,6 +306,8 @@ pub struct Bus {
     motions: Vec<MotionRun>,
     motion_timer: OneShot,
     agent_pointer_timer: OneShot,
+    /// Publishes a drag's held position when the pointer rests mid-drag.
+    move_timer: OneShot,
     motion_clock: motion_clock::MotionClock,
     sequences: sequence::Sequences,
     pointer: PointerWatch,
@@ -459,6 +462,7 @@ impl Bus {
             motions: Vec::new(),
             motion_timer: OneShot::default(),
             agent_pointer_timer: OneShot::default(),
+            move_timer: OneShot::default(),
             motion_clock: motion_clock::MotionClock::default(),
             sequences: sequence::Sequences::new(wake),
             pointer: PointerWatch {
@@ -525,6 +529,8 @@ impl Bus {
         lp.inner.comp.injection.host_passthrough_available = self.binding_profile == "nested";
         // The key-binding table for this profile (built once; batch B).
         lp.inner.comp.bindings.ensure(self.binding_profile);
+        // An output that appeared since the last pass can bring a refused scale.
+        offer_refused_scales(&mut self.producer, lp.inner.output_scales.take_refused());
         // Losing input authority (a session pause) clears the agent seat.
         let paused = matches!(lp.inner.status_session, world::state::StatusSession::Paused);
         for state in policy_host::record::take_events() {
@@ -615,6 +621,7 @@ impl Bus {
                 pointer_lease: &mut self.pointer.lease,
                 region_reply: &mut self.region_reply,
                 motions: &mut self.motions,
+                producer: &mut self.producer,
             };
             self.port.service(&mut engine);
         }
@@ -653,6 +660,8 @@ impl Bus {
                 .offer_next(move |event_seq| record.with_event_seq(event_seq));
         }
         lp.inner.comp.causes.clear();
+        self.move_timer
+            .rearm(&self.handle, self.edges.deadline(), |_| {});
         // Arm after direct commands as well as sequence steps: a quiet loop
         // must still wake to clear the last hover.
         let pointer_deadline = if self.sequences.uses_agent() {
@@ -1023,6 +1032,7 @@ struct Engine<'a> {
     pointer_lease: &'a mut policy::pointer::PointerLease,
     region_reply: &'a mut Option<LongReply>,
     motions: &'a mut Vec<MotionRun>,
+    producer: &'a mut ObservationProducer,
 }
 
 impl Engine<'_> {
@@ -1265,7 +1275,30 @@ impl Engine<'_> {
     }
 }
 
+/// Publish each refused output scale once, with the values that work.
+fn offer_refused_scales(producer: &mut ObservationProducer, refused: Vec<(String, u32)>) {
+    for (connector, percent) in refused {
+        producer.offer_next(move |event_seq| ObservationRecord::OutputScaleRefused {
+            connector,
+            percent,
+            hint: world::comp::output_scale::HINT,
+            event_seq,
+        });
+    }
+}
+
 impl CompEngine for Engine<'_> {
+    fn output_scales_changed(&mut self, scales: std::collections::BTreeMap<String, u32>) {
+        let (changed, refused) = world::comp::output_scale::apply(self.lp, scales);
+        if changed {
+            // Scale application has re-arranged the layers. Refit maximised
+            // and tiled windows against the new work area before drawing.
+            refresh_placement_geometry(self.lp);
+            policy_host::input::retarget_scaled_pointers(self.lp);
+        }
+        offer_refused_scales(self.producer, refused);
+    }
+
     fn screen_off_changed(&mut self, seconds: Option<u64>) {
         if self.lp.inner.comp.blank.timeout() != seconds {
             world::comp::blank::configure(self.lp, seconds);
@@ -1273,6 +1306,8 @@ impl CompEngine for Engine<'_> {
     }
     fn native_chrome_theme(&mut self, look: &decor::appearance::Look) {
         world::comp::region::follow(&look.theme);
+        self.lp.inner.comp.snap_zones =
+            world::comp::snap::Zones::new(look.snap_edge_px, look.snap_window_px);
         if self.lp.inner.comp.set_tile_gap(look.gaps) {
             policy_host::control::refresh_usable(self.lp);
         }

@@ -42,7 +42,9 @@ fn rpc($t,$c,$a)
 end
 ' .. $lifecycle .. $button .. $activity_read .. $activity_change .. '
 $NODED="noded"
-$r={call:fn($t,$c,$a)=rpc($t,$c,$a),event_args:fn($event)=$event.args}
+$APPS="apps"
+$r=require("' .. $root .. '/share/scenes/lib/runtime.mix")
+$r.call=fn($t,$c,$a)=rpc($t,$c,$a)
 fn push_model()
   $state.activity_updates=($state.activity_updates ?? 0)+1
 end
@@ -99,7 +101,7 @@ $tmp_clock = trim(run_argv_must(["mktemp", "-d", "/tmp/clock-setting.XXXXXXXX"])
 try
   $source = read_file($root .. "/share/scenes/lib/runtime.mix")
   $clock_topic = before(after($source, "$CLOCK_TOPIC = \""), "\"")
-  $reader = "fn clock_format()" .. before(after($source, "fn clock_format()"), "fn respond(") -- and what builds on it
+  $reader = "fn clock_format(" .. before(after($source, "fn clock_format("), "fn respond(") -- and what builds on it
   write_file($tmp_clock .. "/probe.mix", '
 $calls={rows:[],answers:[]}
 fn call($target,$command,$args)
@@ -141,6 +143,25 @@ check(len($calls.rows)==8 and not $clock.changed,"it asks three more times, then
 $calls.rows=[]
 $calls.answers=[stored(false,"saturday")]
 check(read_clock($clock).changed,"a new first day alone is told")
+$calls.rows=[]
+$off={ok:true,value:{values:{"time.applet.show_date":false,"time.applet.show_weekday":false}}}
+$calls.answers=[$off,"raise",stored(nil),{ok:true,value:{values:{"time.applet.show_date":false}}},$off,$off,"raise"]
+check(not read_clock($CLOCK).changed,"panel switches do not redraw the top bar")
+$panel=read_clock($PANEL_CLOCK)
+check($panel.show_date and $panel.show_weekday and $panel.owed==3,"no answer starts with both parts")
+check(len($calls.rows)==2 and deep_eq($calls.rows[1].args.keys,["time.format.24h","time.format.first_day","time.applet.show_date","time.applet.show_weekday"]),"one panel read without seconds")
+$panel=read_clock($panel,true)
+check($panel.show_date and $panel.show_weekday and not $panel.changed,"missing keys keep the default look")
+$panel=read_clock($panel)
+check(not $panel.show_date and $panel.show_weekday and $panel.changed,"date alone changed")
+$panel=read_clock($panel)
+check(not $panel.show_date and not $panel.show_weekday and $panel.changed,"weekday alone changed")
+check(not read_clock($panel).changed,"identical switches need no repaint")
+$calls.answers[6]={ok:true,value:{values:{"time.format.first_day":"sunday","time.applet.show_date":false,"time.applet.show_weekday":false}}}
+$calls.answers=concat($calls.answers,["raise"])
+check(not read_clock($panel).changed,"the first day does not redraw the panel")
+$panel=read_clock(merge($panel,{h24:true}))
+check(not $panel.changed and $panel.h24 and not $panel.show_date and not $panel.show_weekday and $panel.owed==3,"a lost read keeps the clock the user chose")
 check(arrived({path:"services.registered",old:["comp"],new:["comp","settingsd"]},"settingsd"),"settingsd came back")
 check(not arrived({path:"services.registered",old:["settingsd"],new:["comp","settingsd"]},"settingsd"),"another service came")
 check(not arrived({path:"services.registered",old:["comp","settingsd"],new:["comp"]},"settingsd"),"settingsd left")
@@ -150,6 +171,48 @@ print("PASS 24-hour clock setting reader")
   $out = run_argv([$test_bins.binary("mix"), $tmp_clock .. "/probe.mix"], {timeout:4})
   print($out.stdout .. $out.stderr)
   check($out.ok, "24-hour clock setting reader")
+  -- The shipped panel handlers: a switch changed while the panel's own link was
+  -- down is read again on reconnect, though settingsd never went away.
+  $source = read_file($root .. "/share/scenes/panel/behaviour.mix")
+  $handlers = "fn services_changed($live)" .. before(after($source, "fn services_changed($live)"), "-- ── the clock:")
+  $handlers = $handlers .. "fn reconnected()\n" .. before(after($source, "on bus.connected\n  if len(keys($event.headers)) != 0 then return end\n"), "\nend\n") .. "\nend\n"
+  $handlers = $handlers .. "fn clock_topic()\n" .. before(after($source, "on \"" .. $clock_topic .. "\"\n"), "\nend\n") .. "\nend\n"
+  write_file($tmp_clock .. "/panel.mix", '
+$TRAY="tray";$APPS="apps";$COMP="comp";$NOTIFY="notify";$ctx={}
+$seen={reads:0,draws:0,live:["settingsd","notify"],changed:true}
+fn read($clock)
+  $seen.reads=$seen.reads+1
+  return merge($clock,{show_date:not $seen.changed,changed:$seen.changed})
+end
+$r={ready:fn($c)={ok:true},read_clock:fn($c)=read($c)}
+-- What the lifted reconnect handler reads: a second connection, and the
+-- notification cache where the panel has one.
+$event={headers:{},args:{generation:2}}
+$notifications={reconnect:fn($cache)=$cache}
+$state={ready:true,model:{},services:$seen.live,tray:[],tray_dirty:false,tray_delay:0,tray_rejected:false,icons:{},registry_dirty:false,registry_delay:1,clock:{show_date:true,changed:false}}
+fn empty_icons()={}
+fn fetch_notes() end
+fn start_clock() end
+fn start_later($name) end
+fn schedule() $seen.draws=$seen.draws+1 end
+fn resync() services_changed($seen.live) end
+fn check($ok,$what) if not $ok then raise("PANEL_CLOCK_TEST",$what .. " " .. json_encode($seen)) end end
+' .. replace($handlers, "task_start(", "start_later_any(") .. '
+fn start_later_any($name,$body) end
+services_changed($seen.live)
+check($seen.reads==0,"a roster that still has settingsd reads nothing")
+reconnected()
+check($seen.reads==1 and $state.clock.show_date==false and $seen.draws==2,"a reconnect reads the switches again and draws")
+clock_topic()
+check($seen.reads==2 and $seen.draws==3,"a changed switch draws")
+$seen.changed=false
+clock_topic()
+check($seen.reads==3 and $seen.draws==3,"an unchanged one does not")
+print("PASS panel clock switches after a reconnect")
+')
+  $out = run_argv([$test_bins.binary("mix"), $tmp_clock .. "/panel.mix"], {timeout:4})
+  print($out.stdout .. $out.stderr)
+  check($out.ok, "panel clock switches after a reconnect")
 finally
   run_argv_must(["rm", "-r", "--", $tmp_clock])
 end
@@ -173,11 +236,165 @@ for each $day, $column in $feb
   check(deep_eq(sort(map($weekend, fn($c) = $cal.weekdays["c" .. to_string($c)])), ["Sat", "Sun"]), "the weekend is Sat and Sun with " .. $day .. " first")
 end
 check(deep_eq($models.calendar($nine_pm, 0, false, "someday"), $models.calendar($nine_pm, 0)), "an unknown first day is Monday")
+-- The calendar's own registration handler and minute task: a gap makes no call, and
+-- leaves one read of the clock setting to the next minute.
+$cal_source = read_file($root .. "/share/scenes/calendar/behaviour.mix")
+$cal_handler = "fn delivered($event)" .. before(after($cal_source, "on props.changed"), "subscribe(")
+$cal_read = "fn read_setting()" .. before(after($cal_source, "fn read_setting()"), "fn start_clock()")
+$cal_minute = "fn minute()" .. before(after($cal_source, "sleep($p.seconds_to_next_minute(time()))"), "    end\n  finally") .. "end\n"
+$cal_probe = trim(run_argv_must(["mktemp", "/tmp/calendar-gap.XXXXXXXX.mix"]))
+try
+  write_file($cal_probe, '$ctx = {}
+$real = require(' .. json_encode($root .. "/share/scenes/lib/runtime.mix") .. ')
+$seen = []
+$answers = {clock: true, ready: true}
+$fresh = {ready: true, gap: false, event_reads: 0, reading: 0, clock: {owed: 0, day: "monday", changed: false}}
+$state = $fresh
+$during = nil
+-- As runtime.mix does: an unanswered read is owed three more, or one fewer when asked
+-- again. $during runs while the call is out, as another handler can.
+fn read_clock($clock, $again = false)
+  global $seen, $during
+  push($seen, "read")
+  $ok = $answers.clock
+  $other = $during
+  $during = nil
+  if $other != nil then $other() end
+  if $ok then return {owed: 0, day: "sunday", changed: $clock.day != "sunday"} end
+  return merge($clock, {owed: $again ? $clock.owed - 1 : 3, changed: false})
+end
+fn ask()
+  global $seen
+  push($seen, "ask")
+  return {ok: $answers.ready}
+end
+fn sync_marker()
+  global $seen
+  push($seen, "marker")
+end
+fn refresh()
+  global $seen
+  push($seen, "draw")
+end
+$r = {event_args: $real.event_args, arrived: $real.arrived, read_clock: fn($c, $again = false) = read_clock($c, $again), ready: fn($c) = ask()}
+' .. $cal_read .. $cal_handler .. $cal_minute .. '
+fn expect($what, $calls, $clock = nil)
+  global $seen
+  $got = {calls: $seen, clock: {owed: $state.clock.owed, day: $state.clock.day}}
+  if not deep_eq($seen, $calls) or ($clock != nil and not deep_eq($got.clock, $clock)) then raise("CALENDAR_GAP", $what .. ": " .. json_encode($got)) end
+  $seen = []
+end
+$activity = {path: "bus.activity", new: {level: "busy"}}
+$settingsd = {path: "services.registered", old: [], new: ["settingsd"]}
+fn activity() = delivered({headers: {}, args: $activity})
+fn gap() = delivered({headers: {gap: "true"}, args: $activity})
+fn body_gap() = delivered({headers: {}, args: merge($activity, {gap: true})})
+fn arrives() = delivered({headers: {}, args: $settingsd})
+$monday = {owed: 0, day: "monday"}
+$sunday = {owed: 0, day: "sunday"}
+activity()
+minute()
+expect("activity", ["draw"], $monday)
+gap()
+gap()
+expect("gaps make no call", [], $monday)
+minute()
+expect("the minute after them", ["read", "draw"], $sunday)
+minute()
+expect("the minute after that", ["draw"], $sunday)
+body_gap()
+minute()
+expect("a gap in the body", ["read", "draw"], $sunday)
+$state = $fresh
+arrives()
+expect("settingsd arrives", ["read", "draw"], $sunday)
+$state = $fresh
+delivered({headers: {gap: "true"}, args: $settingsd})
+expect("settingsd arrives with a gap", ["read", "draw"], $sunday)
+minute()
+expect("the minute after that arrival", ["draw"], $sunday)
+$answers.clock = false
+gap()
+minute()
+minute()
+expect("a gap nobody answers for", ["read", "draw", "draw"], $sunday)
+arrives()
+gap()
+minute()
+expect("a gap while three reads are owed", ["read", "read", "draw"], {owed: 2, day: "sunday"})
+-- A gap while the last owed read is out: that read fails, and the next minute asks.
+$state = $fresh
+gap()
+$during = fn() = gap()
+minute()
+$answers.clock = true
+minute()
+expect("a gap during the read", ["read", "draw", "read", "draw"], $sunday)
+-- settingsd arrives while an older read is out: the older failure changes nothing.
+$state = $fresh
+gap()
+$answers.clock = false
+fn answered()
+  $answers.clock = true
+  arrives()
+end
+$during = fn() = answered()
+minute()
+expect("an arrival during the read", ["read", "read", "draw", "draw"], $sunday)
+-- The same, but the newer read fails too: it keeps all three of its retries.
+$state = merge($fresh, {clock: {owed: 3, day: "monday", changed: false}})
+$answers.clock = false
+$during = fn() = arrives()
+minute()
+expect("a failed arrival during a failed read", ["read", "read", "draw"], {owed: 3, day: "monday"})
+$answers.clock = true
+fn refused()
+  $answers.clock = false
+  arrives()
+end
+$during = fn() = refused()
+minute()
+expect("a failed arrival during a good read", ["read", "read", "draw"], {owed: 3, day: "monday"})
+-- The minute comes while an event read is out: it asks nothing, and the gap waits.
+$state = $fresh
+$answers.clock = true
+fn gap_and_minute()
+  gap()
+  minute()
+end
+$during = fn() = gap_and_minute()
+arrives()
+expect("a minute during an arrival", ["read", "draw", "draw"], $sunday)
+minute()
+expect("the minute after both", ["read", "draw"], $sunday)
+$state = merge($fresh, {clock: {owed: 2, day: "monday", changed: false}})
+$answers.clock = false
+$during = fn() = minute()
+arrives()
+expect("a minute during a failed arrival", ["read", "draw"], {owed: 3, day: "monday"})
+-- An event read answers for the gaps before it.
+$state = $fresh
+$answers.clock = true
+gap()
+arrives()
+minute()
+expect("an arrival after a gap", ["read", "draw", "draw"], $sunday)
+$state = merge($fresh, {ready: false})
+gap()
+expect("gap before the handshake", [])
+delivered({headers: {}, args: {path: "services.registered", old: [], new: ["scenes"]}})
+expect("registration before the handshake", ["ask", "marker", "draw"])
+print("PASS calendar event gap")
+')
+  print(run_argv_must([$test_bins.binary("mix"), $cal_probe], {timeout: 4}))
+finally
+  run_argv_must(["rm", "--", $cal_probe])
+end
 -- Real identity reader and power handler, with the hostd boundary recorded.
 $tmp_power = trim(run_argv_must(["mktemp", "-d", "/tmp/topbar-power.XXXXXXXX"]))
 try
   $source = read_file($root .. "/share/scenes/topbar/behaviour.mix")
-  $identity = "fn identity()" .. before(after($source, "fn identity()"), "-- Misses are cached")
+  $identity = "fn identity()" .. before(after($source, "fn identity()"), "fn apps_icon(")
   $handler = "fn power($key)" .. before(after($source, "fn power($key)"), "on apps\n")
   $guard = before(after($handler, "fn power($key)\n"), "  $now = monotonic()")
   check(contains($guard, "identity_unconfigured"), "guard fixture matches")
@@ -652,6 +869,19 @@ for each $k in ["restart", "poweroff"]
   check(deep_eq(sort(keys($off)), sort(keys($topbar_model[$k]))), "top bar " .. $k .. " model has the keys its scene declares")
 end
 check($panel_models["panel-empty"].clock.time == "12:00 am" and $busy.clock.time == "9:05 pm" and $busy.clock.date == "Thu 29 Feb", "displayed time from the fixed clock")
+for $case in [[true,true,"Thu 29 Feb"], [true,false,"29 Feb"], [false,true,"Thu"], [false,false,nil]]
+  $model = $models.panel({show_date:$case[0], show_weekday:$case[1]}, {}, $nine_pm)
+  check($model.clock.tip.title == "Thursday 29 February 2024", "the full date stays in the tooltip")
+  $resolved = resolve_template($panel_source, $model, $tmp)
+  $button = visible("clock", $resolved.nodes, $resolved.values, "", nil)
+  $lines = $button.children[0].children
+  check($button.ports.align == "center" and $lines[0].ports.text == "9:05 pm", "time stays centred")
+  if $case[2] == nil then
+    check(not has_key($model.clock, "date") and len($lines) == 1, "time alone leaves no date row")
+  else
+    check(len($lines) == 2 and $lines[1].ports.text == $case[2], "panel date line " .. $case[2])
+  end
+end
 
 -- Real click payloads: the renderer sends the owning list's node and the
 -- complete published row as item (template_tests.rs pins that shape).

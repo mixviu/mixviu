@@ -104,6 +104,18 @@ end
 on shell.scene.load
   note("shell.scene.load")
   $a = req()
+  -- A library retry resubmits the mounted scenes as one batch.
+  if type($a.sources) == "list" then
+    $revisions = {}
+    for $item in $a.sources
+      $name = $loader.document($item.source).name
+      $st.counter = $st.counter + 1
+      $st.scenes[$name].revision = $st.counter
+      $revisions[$name] = $st.counter
+    end
+    reply(0, json_encode({revisions:$revisions}))
+    return
+  end
   if type($a.model_generation) != "number" or $a.model_generation < 0 or floor($a.model_generation) != $a.model_generation then
     refuse("SCENE_MODEL_GENERATION", "model_generation must be an exact nonnegative integer")
     return
@@ -219,7 +231,6 @@ end
 
 -- A hold changes presentation, never the persisted page or mode.
 on shell.panel.hold
-  global $holds
   note("shell.panel.hold")
   $a = req()
   if not contains($EDGES,$a.edge) or type($a.owner)!="string" or type($a.held)!="bool" then

@@ -1194,6 +1194,7 @@ async fn aliases_resurrect_repoint_fanout_and_mailbox_precedence_on_wire() -> Re
     );
     let (rc, body) = maild::bus::submission::dispatch(
         &submission,
+        "operator",
         &built.app_state.db,
         &built.app_state.mailstore,
         rt,
@@ -1233,6 +1234,7 @@ fn bus_cmd(command: &str, body: Value) -> IncomingCommand {
 async fn submit_native(built: &BuiltMaild, body: Value) -> Result<uuid::Uuid> {
     let (rc, body) = maild::bus::submission::dispatch(
         &bus_cmd("maild.submit", body),
+        "operator",
         &built.app_state.db,
         &built.app_state.mailstore,
         &built.app_state.aliases_runtime,
@@ -2093,6 +2095,7 @@ async fn unsupported_smtputf8_peer_bounces_through_real_queue() -> Result<()> {
     let db = &built.app_state.db;
     let (rc, body) = maild::bus::submission::dispatch(
         &request,
+        "operator",
         db,
         &built.app_state.mailstore,
         &built.app_state.aliases_runtime,
@@ -2191,6 +2194,7 @@ async fn submission_status_tracks_real_smtp_replies_and_terminal_receipts() -> R
     );
     let (rc, body) = maild::bus::submission::dispatch(
         &request,
+        "operator",
         db,
         &built.app_state.mailstore,
         &built.app_state.aliases_runtime,

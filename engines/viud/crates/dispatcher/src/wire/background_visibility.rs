@@ -27,7 +27,7 @@ use smithay::reexports::wayland_server::{
 };
 use smithay::utils::{Logical, Rectangle, Size};
 use smithay::wayland::compositor::{
-    RectangleKind, RegionAttributes, SurfaceAttributes, get_children, get_role, with_states,
+    RectangleKind, SurfaceAttributes, get_children, get_role, with_states,
 };
 use smithay::wayland::shell::wlr_layer::{
     Anchor, ExclusiveZone, LAYER_SURFACE_ROLE, Layer, LayerSurfaceCachedState,
@@ -55,11 +55,14 @@ struct CommitHistory {
 }
 
 impl CommitHistory {
+    /// Record exactly once per commit. Background means arranging again with
+    /// the same output and no pending configure would be a no-op. LayerMap
+    /// ignores both the input region and keyboard interactivity.
     fn record(
         &mut self,
         layer: LayerSurfaceCachedState,
         size: Option<Size<i32, Logical>>,
-        declared: Option<&RegionAttributes>,
+        attrs: &SurfaceAttributes,
         opaque: &[Rectangle<i32, Logical>],
     ) -> RedrawReason {
         if layer.layer != Layer::Background {
@@ -77,8 +80,9 @@ impl CommitHistory {
         };
         // A region-only commit can precede the renderer refreshing its opaque
         // rectangles. A buffer format change can also change opacity on its own.
-        let rects = declared
-            .into_iter()
+        let rects = attrs
+            .opaque_region
+            .iter()
             .flat_map(|region| &region.rects)
             .map(|(kind, rect)| (matches!(kind, RectangleKind::Add), *rect));
         // Bufferless commits still need the initial/remap configure handshake.
@@ -130,7 +134,7 @@ pub(crate) fn commit_reason(surface: &WlSurface) -> RedrawReason {
         history.lock().unwrap().record(
             layer,
             renderer.as_ref().and_then(|r| r.surface_size()),
-            attrs.current().opaque_region.as_ref(),
+            attrs.current(),
             renderer
                 .as_ref()
                 .and_then(|r| r.opaque_regions())
@@ -193,17 +197,7 @@ fn unmapped() -> LayerVisibility {
 }
 
 fn send(watcher: &MixviuSurfaceVisibilityV1, state: LayerVisibility) {
-    let reason = match state.reason {
-        LayerVisibilityReason::Exposed => watch::Reason::Exposed,
-        LayerVisibilityReason::Covered => watch::Reason::Covered,
-        LayerVisibilityReason::OutputOff => watch::Reason::OutputOff,
-        LayerVisibilityReason::Blanked => watch::Reason::Blanked,
-        LayerVisibilityReason::Parked => watch::Reason::Parked,
-        LayerVisibilityReason::Locked => watch::Reason::Locked,
-        LayerVisibilityReason::Unmapped => watch::Reason::Unmapped,
-        LayerVisibilityReason::Concealed => watch::Reason::Concealed,
-    };
-    watcher.visibility(u32::from(state.visible), reason);
+    watcher.visibility(u32::from(state.visible));
 }
 
 impl GlobalDispatch<MixviuSurfaceVisibilityManagerV1, ()> for Server {
@@ -221,9 +215,9 @@ impl GlobalDispatch<MixviuSurfaceVisibilityManagerV1, ()> for Server {
 
 impl Dispatch<MixviuSurfaceVisibilityManagerV1, ()> for Server {
     fn request(
-        _: &mut Self,
+        state: &mut Self,
         _: &Client,
-        _: &MixviuSurfaceVisibilityManagerV1,
+        manager: &MixviuSurfaceVisibilityManagerV1,
         request: manager::Request,
         _: &(),
         _: &DisplayHandle,
@@ -231,6 +225,19 @@ impl Dispatch<MixviuSurfaceVisibilityManagerV1, ()> for Server {
     ) {
         if let manager::Request::GetVisibility { id, surface } = request {
             let watcher = init.init(id, surface.downgrade());
+            // A wl_surface keeps its role even after the layer object dies.
+            if !state
+                .layershell
+                .wlr
+                .layer_surfaces()
+                .any(|layer| layer.wl_surface() == &surface)
+            {
+                manager.post_error(
+                    manager::Error::InvalidSurface,
+                    "get_visibility requires a live layer surface",
+                );
+                return;
+            }
             with_states(&surface, |states| {
                 states
                     .data_map
@@ -283,8 +290,26 @@ impl Dispatch<MixviuSurfaceVisibilityV1, Weak<WlSurface>> for Server {
 mod tests {
     use super::*;
     use protocols::redraw::schedule::Schedule;
-    use smithay::wayland::compositor::RectangleKind;
-    use smithay::wayland::shell::wlr_layer::Anchor;
+    use smithay::wayland::compositor::{RectangleKind, RegionAttributes};
+    use smithay::wayland::shell::wlr_layer::{Anchor, KeyboardInteractivity};
+
+    #[test]
+    fn input_only_changes_leave_background_arrangement_unchanged() {
+        let mut history = CommitHistory::default();
+        let mut layer = LayerSurfaceCachedState {
+            layer: Layer::Background,
+            ..Default::default()
+        };
+        let mut attrs = SurfaceAttributes::default();
+        let mut record = |layer, attrs: &SurfaceAttributes| {
+            history.record(layer, Some((100, 80).into()), attrs, &[])
+        };
+        assert_eq!(record(layer, &attrs), RedrawReason::Commit);
+        attrs.input_region = Some(RegionAttributes::default());
+        assert_eq!(record(layer, &attrs), RedrawReason::Background);
+        layer.keyboard_interactivity = KeyboardInteractivity::OnDemand;
+        assert_eq!(record(layer, &attrs), RedrawReason::Background);
+    }
 
     #[test]
     fn only_background_content_commits_reuse_coverage() {
@@ -293,7 +318,9 @@ mod tests {
         let mut commit = |layer, size, declared: &RegionAttributes, opaque: &[_]| {
             let before = schedule.coverage_revision();
             let capture = schedule.capture_request_revision();
-            schedule.request_for(history.record(layer, size, Some(declared), opaque));
+            let mut attrs = SurfaceAttributes::default();
+            attrs.opaque_region = Some(declared.clone());
+            schedule.request_for(history.record(layer, size, &attrs, opaque));
             assert_ne!(capture, schedule.capture_request_revision());
             schedule.coverage_revision() != before
         };

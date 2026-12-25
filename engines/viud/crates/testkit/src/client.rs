@@ -8,12 +8,13 @@
 //! protocol sequence a well-behaved client sends: role, commit, roundtrip,
 //! attach, commit, roundtrip.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::os::fd::{AsFd, FromRawFd};
 use std::os::unix::net::UnixStream;
 
 use wayland_client::backend::WaylandError;
-use wayland_client::protocol::wl_output::WlOutput;
+use wayland_client::protocol::wl_output::{self, WlOutput};
 use wayland_client::protocol::{
     wl_buffer::WlBuffer,
     wl_callback::WlCallback,
@@ -37,6 +38,15 @@ use wayland_protocols::ext::idle_notify::v1::client::{
     ext_idle_notification_v1::{self, ExtIdleNotificationV1},
     ext_idle_notifier_v1::ExtIdleNotifierV1,
 };
+use wayland_protocols::ext::session_lock::v1::client::{
+    ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+    ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
+    ext_session_lock_v1::ExtSessionLockV1,
+};
+use wayland_protocols::wp::fractional_scale::v1::client::{
+    wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+    wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+};
 use wayland_protocols::wp::idle_inhibit::zv1::client::{
     zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
 };
@@ -47,8 +57,15 @@ use wayland_protocols::xdg::activation::v1::client::{
 #[path = "tablet.rs"]
 pub mod tablet;
 use wayland_protocols::xdg::shell::client::{
-    xdg_popup::XdgPopup, xdg_positioner::XdgPositioner, xdg_surface, xdg_surface::XdgSurface,
-    xdg_toplevel::XdgToplevel, xdg_wm_base, xdg_wm_base::XdgWmBase,
+    xdg_popup::{self, XdgPopup},
+    xdg_positioner::XdgPositioner,
+    xdg_surface::{self, XdgSurface},
+    xdg_toplevel::XdgToplevel,
+    xdg_wm_base::{self, XdgWmBase},
+};
+use wayland_protocols::xdg::xdg_output::zv1::client::{
+    zxdg_output_manager_v1::ZxdgOutputManagerV1,
+    zxdg_output_v1::{self, ZxdgOutputV1},
 };
 use wayland_protocols_wlr::foreign_toplevel::v1::client::{
     zwlr_foreign_toplevel_handle_v1::{self, ZwlrForeignToplevelHandleV1},
@@ -66,6 +83,11 @@ use wayland_protocols_wlr::screencopy::v1::client::{
 /// What the client's event handlers record.
 #[derive(Default)]
 pub struct ClientState {
+    pub output_scales: Vec<i32>,
+    pub output_sizes: Vec<(i32, i32)>,
+    pub fractional_scales: Vec<u32>,
+    /// `(layer_surface protocol id, width, height)` in receive order.
+    pub layer_configure_sizes: Vec<(u32, u32, u32)>,
     pub keyboard_enter_serial: Option<u32>,
     pub activation_tokens: Vec<String>,
     pub idle_events: Vec<bool>,
@@ -85,8 +107,13 @@ pub struct ClientState {
     pub xdg_configures: Vec<(u32, u32)>,
     /// `(layer_surface protocol id, serial)` in receive order.
     pub layer_configures: Vec<(u32, u32)>,
+    /// Latest configured width and height by layer surface protocol id.
+    pub layer_sizes: HashMap<u32, (u32, u32)>,
     /// Actual toplevel configure sizes/states, associated with their object.
     pub toplevel_configures: Vec<ToplevelConfigure>,
+    /// (popup protocol id, [x, y, width, height]) in receive order.
+    pub popup_configures: Vec<(u32, [i32; 4])>,
+    pub popup_repositioned: Vec<(u32, u32)>,
     /// The serial of the last `wl_pointer.enter`, on any bound seat.
     pub enter_serial: Option<u32>,
     /// Every `wl_pointer.button` received: `(serial, button, pressed, seat)`, with
@@ -100,6 +127,8 @@ pub struct ClientState {
     /// Every `wl_keyboard.key` received after [`TestClient::bind_keyboards`]:
     /// `(evdev key, pressed)`.
     pub keys: Vec<(u32, bool)>,
+    /// `(width, height)` of every lock surface configure, acked as it arrives.
+    pub lock_configure_sizes: Vec<(u32, u32)>,
     /// Clipboard offers, selections and served pastes ([`crate::clipboard`]).
     pub clipboard: crate::clipboard::ClipboardState,
 }
@@ -140,6 +169,22 @@ pub struct TestClient {
 }
 
 impl TestClient {
+    pub fn watch_fractional_scale(&self, surface: &WlSurface) -> WpFractionalScaleV1 {
+        let (name, _) = find_in(&self.state.globals, "wp_fractional_scale_manager_v1");
+        let manager: WpFractionalScaleManagerV1 = self.registry.bind(name, 1, &self.qh, ());
+        let scale = manager.get_fractional_scale(surface, &self.qh, ());
+        manager.destroy();
+        scale
+    }
+
+    pub fn watch_logical_output(&self) -> ZxdgOutputV1 {
+        let (name, version) = find_in(&self.state.globals, "zxdg_output_manager_v1");
+        let manager: ZxdgOutputManagerV1 = self.registry.bind(name, version.min(3), &self.qh, ());
+        let output = manager.get_xdg_output(self.output.as_ref().unwrap(), &self.qh, ());
+        manager.destroy();
+        output
+    }
+
     pub fn activation(&self) -> XdgActivationV1 {
         let (name, _) = find_in(&self.state.globals, "xdg_activation_v1");
         self.registry.bind(name, 1, &self.qh, ())
@@ -169,6 +214,29 @@ impl TestClient {
         let inhibitor = manager.create_inhibitor(surface, &self.qh, ());
         manager.destroy();
         inhibitor
+    }
+
+    /// Ask to lock the session (ext-session-lock-v1).
+    pub fn lock_session(&self) -> ExtSessionLockV1 {
+        let (name, _) = find_in(&self.state.globals, "ext_session_lock_manager_v1");
+        let manager: ExtSessionLockManagerV1 = self.registry.bind(name, 1, &self.qh, ());
+        let lock = manager.lock(&self.qh, ());
+        manager.destroy();
+        lock
+    }
+
+    /// `surface` becomes `lock`'s surface on the bound output.
+    pub fn lock_surface(
+        &self,
+        lock: &ExtSessionLockV1,
+        surface: &WlSurface,
+    ) -> ExtSessionLockSurfaceV1 {
+        lock.get_lock_surface(
+            surface,
+            self.output.as_ref().expect("globals bound"),
+            &self.qh,
+            (),
+        )
     }
 
     pub fn idle_notification(&self, timeout_ms: u32) -> ExtIdleNotificationV1 {
@@ -371,13 +439,30 @@ impl TestClient {
 
     /// `surface` becomes an xdg popup of `parent`, 20x20 off its top-left.
     pub fn popup(&mut self, surface: &WlSurface, parent: &XdgSurface) -> (XdgSurface, XdgPopup) {
-        let wm_base = self.wm_base.as_ref().expect("globals bound");
-        let positioner: XdgPositioner = wm_base.create_positioner(&self.qh, ());
+        let positioner = self.positioner();
         positioner.set_size(20, 20);
         positioner.set_anchor_rect(0, 0, 1, 1);
-        let xdg = wm_base.get_xdg_surface(surface, &self.qh, ());
-        let popup = xdg.get_popup(Some(parent), &positioner, &self.qh, ());
+        let popup = self.popup_with_positioner(surface, Some(parent), &positioner);
         positioner.destroy();
+        popup
+    }
+
+    pub fn positioner(&self) -> XdgPositioner {
+        self.wm_base
+            .as_ref()
+            .expect("globals bound")
+            .create_positioner(&self.qh, ())
+    }
+
+    pub fn popup_with_positioner(
+        &self,
+        surface: &WlSurface,
+        parent: Option<&XdgSurface>,
+        positioner: &XdgPositioner,
+    ) -> (XdgSurface, XdgPopup) {
+        let wm_base = self.wm_base.as_ref().expect("globals bound");
+        let xdg = wm_base.get_xdg_surface(surface, &self.qh, ());
+        let popup = xdg.get_popup(parent, positioner, &self.qh, ());
         (xdg, popup)
     }
 
@@ -418,12 +503,28 @@ impl TestClient {
     pub fn destroy_layer(&mut self, layer: &ZwlrLayerSurfaceV1) {
         let id = protocol_id(layer);
         self.state.layer_configures.retain(|(seen, _)| *seen != id);
+        self.state.layer_sizes.remove(&id);
         layer.destroy();
     }
 
     /// Commit `surface` with no change.
     pub fn commit(&mut self, surface: &WlSurface) {
         surface.commit();
+    }
+
+    pub fn set_opaque_rect(&self, surface: &WlSurface, rect: Option<(i32, i32, i32, i32)>) {
+        if let Some((x, y, width, height)) = rect {
+            let region = self
+                .compositor
+                .as_ref()
+                .unwrap()
+                .create_region(&self.qh, ());
+            region.add(x, y, width, height);
+            surface.set_opaque_region(Some(&region));
+            region.destroy();
+        } else {
+            surface.set_opaque_region(None);
+        }
     }
 
     /// Attach a fresh `width` x `height` ARGB shm buffer, damage it, commit.
@@ -765,10 +866,21 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for ClientState {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
-        if let zwlr_layer_surface_v1::Event::Configure { serial, .. } = event {
-            state.layer_configures.push((protocol_id(layer), serial));
+        if let zwlr_layer_surface_v1::Event::Configure {
+            serial,
+            width,
+            height,
+        } = event
+        {
+            let id = protocol_id(layer);
+            state.layer_configures.push((id, serial));
+            state.layer_sizes.insert(id, (width, height));
             layer.ack_configure(serial);
             state.configures += 1;
+        }
+        if let zwlr_layer_surface_v1::Event::Configure { width, height, .. } = event {
+            let size = (protocol_id(layer), width, height);
+            state.layer_configure_sizes.push(size);
         }
     }
 }
@@ -849,11 +961,34 @@ impl Dispatch<XdgActivationTokenV1, ()> for ClientState {
     }
 }
 delegate_noop!(ClientState: WlCompositor);
+delegate_noop!(ClientState: wayland_client::protocol::wl_region::WlRegion);
 delegate_noop!(ClientState: WlSubcompositor);
 delegate_noop!(ClientState: WlSubsurface);
 delegate_noop!(ClientState: ignore ZwpIdleInhibitManagerV1);
 delegate_noop!(ClientState: ignore ZwpIdleInhibitorV1);
 delegate_noop!(ClientState: ignore ExtIdleNotifierV1);
+delegate_noop!(ClientState: ignore ExtSessionLockManagerV1);
+delegate_noop!(ClientState: ignore ExtSessionLockV1);
+impl Dispatch<ExtSessionLockSurfaceV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        surface: &ExtSessionLockSurfaceV1,
+        event: ext_session_lock_surface_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let ext_session_lock_surface_v1::Event::Configure {
+            serial,
+            width,
+            height,
+        } = event
+        {
+            surface.ack_configure(serial);
+            state.lock_configure_sizes.push((width, height));
+        }
+    }
+}
 impl Dispatch<ExtIdleNotificationV1, ()> for ClientState {
     fn event(
         state: &mut Self,
@@ -873,14 +1008,85 @@ impl Dispatch<ExtIdleNotificationV1, ()> for ClientState {
 delegate_noop!(ClientState: WlShmPool);
 delegate_noop!(ClientState: XdgPositioner);
 delegate_noop!(ClientState: ZwlrLayerShellV1);
+delegate_noop!(ClientState: WpFractionalScaleManagerV1);
+delegate_noop!(ClientState: ZxdgOutputManagerV1);
+impl Dispatch<WpFractionalScaleV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            state.fractional_scales.push(scale);
+        }
+    }
+}
+
+impl Dispatch<ZxdgOutputV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZxdgOutputV1,
+        event: zxdg_output_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zxdg_output_v1::Event::LogicalSize { width, height } = event {
+            state.output_sizes.push((width, height));
+        }
+    }
+}
+
+impl Dispatch<WlOutput, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &WlOutput,
+        event: wl_output::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_output::Event::Scale { factor } = event {
+            state.output_scales.push(factor);
+        }
+    }
+}
+
 // Events the tests do not read.
 delegate_noop!(ClientState: ignore WlSurface);
 delegate_noop!(ClientState: ignore WlSeat);
-delegate_noop!(ClientState: ignore WlOutput);
 delegate_noop!(ClientState: ZwlrScreencopyManagerV1);
 delegate_noop!(ClientState: ignore WlShm);
 delegate_noop!(ClientState: ignore WlBuffer);
-delegate_noop!(ClientState: ignore XdgPopup);
+impl Dispatch<XdgPopup, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        popup: &XdgPopup,
+        event: xdg_popup::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        let id = protocol_id(popup);
+        match event {
+            xdg_popup::Event::Configure {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                state.popup_configures.push((id, [x, y, width, height]));
+            }
+            xdg_popup::Event::Repositioned { token } => {
+                state.popup_repositioned.push((id, token));
+            }
+            _ => {}
+        }
+    }
+}
 
 /// The client half of a proxy's id, for the server-side lookup.
 pub fn protocol_id(proxy: &impl Proxy) -> u32 {

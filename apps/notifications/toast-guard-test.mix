@@ -11,10 +11,10 @@ end
 $code = "$p = require(" .. json_encode($root .. "/share/scenes/lib/plain.mix") .. ")\n" .. "$FLASH_S = " .. before(after($src, "$FLASH_S = "), "\non refresh async")
 $code = $code .. "\nfn disarm()" .. before(after($src, "fn disarm()"), "\non toast.arm_end async")
 $code = $code .. "\nfn press(" .. before(after($src, "fn press("), "\non toast.press0 async")
-$code = $code .. "\nfn notification_created()\n" .. before(after($src, "on notification.created\n"), "\non notification.answered")
-$code = $code .. "\nfn dismiss_toast()\n" .. before(after($src, "on toast.dismiss async\n"), "\non props.changed")
+$code = $code .. "\nfn notification_event(" .. before(after($src, "fn notification_event("), "\non \"topic.*\"")
+$code = $code .. "\nfn dismiss_toast()\n" .. before(after($src, "on toast.dismiss async\n"), "\nfn registry_changed(")
 $code = replace(replace($code, "time()", "clock()"), "task_start(", "start_timer(")
-$setup = '
+$setup = '$notifications = require(' .. json_encode($root .. "/share/scenes/lib/notify-cache.mix") .. ')
 $now = 100
 $calls = []
 $timers = []
@@ -45,7 +45,16 @@ fn publish_model($ctx, $m)
   return {ok: true}
 end
 $r = {ensure_ready: fn($ctx, $ready) = true, call: fn($to, $cmd, $body) = rpc($to, $cmd, $body), publish_model: fn($ctx, $m) = publish_model($ctx, $m),
-  event_args: fn($e) = $e, respond: fn($out) = $out, failure: fn($code, $msg) = {ok: false, code: $code}}
+  event_args: fn($e) = $e.args, respond: fn($out) = $out, failure: fn($code, $msg) = {ok: false, code: $code}}
+fn arm_notification_confirm() end
+-- The stored card changed behind the scene: list it again.
+fn relist()
+  $state.notify = $notifications.invalidate($state.notify)
+  refresh()
+end
+fn created($note)
+  notification_event({command: "notification.created", args: $note, headers: {topic: "notify.changed"}})
+end
 fn answers() = filter($calls, fn($c) = $c.command == "notify.action")
 '
 $checks = '
@@ -99,7 +108,7 @@ refresh()
 press(0, 111)
 $note.summary = "Changed content"
 $now = 112
-refresh()
+relist()
 check($state.armed == nil, "content change disarms")
 press(1, 112.999)
 check(len(answers()) == 2, "content change settles")
@@ -114,36 +123,34 @@ forget_shown(1)
 check($state.armed == nil and $state.shown_id == 0, "closing disarms before next refresh")
 press(0, 115)
 check(len(answers()) == 3, "closed toast cannot answer")
-$event = {id: 2, urgency: "critical", actions: []}
 $timer_count = len($timers)
-notification_created()
+created({id: 2, urgency: "critical", actions: []})
 check($state.flash == nil and len($timers) == $timer_count, "critical does not start flash timer")
 $critical = {id: 2, urgency: "critical", actions: [], summary: "Critical"}
 check(pick([$critical], nil, $now + $FLASH_S + 100).note.id == 2, "critical outlives flash duration")
 $note = $critical
 $now = $now + $FLASH_S + 100
-refresh()
+relist()
 dismiss_toast()
 check($calls[len($calls)-1].command == "notify.dismiss" and $calls[len($calls)-1].body.id == 2, "critical dismissal settles notifyd record")
 check(pick([], nil, $now) == nil, "closed critical leaves toast")
-$event = {id: 3, urgency: "normal", actions: []}
-notification_created()
+created({id: 3, urgency: "normal", actions: []})
 check($state.flash.id == 3 and len($timers) == $timer_count + 1, "ordinary notice still flashes")
 $note = {id: 3, summary: "Passive", actions: []}
 $panel.visible = true
-refresh()
+relist()
 check($state.flash == nil and not $state.visible, "panel absorbs passive flash")
 $panel.visible = false
 refresh()
 check(not $state.visible, "absorbed flash does not return")
 $note = $critical
 $panel.visible = true
-refresh()
+relist()
 check(not $state.visible, "panel absorbs critical now cards have buttons")
 $panel.page = "other"
 $note = {id: 4, summary: "Other page", actions: []}
 $state.flash = {id: 4, until: $now + 6}
-refresh()
+relist()
 check($state.visible, "other panel page does not absorb")
 $reply_rc = 15
 $state.shown_id = 4

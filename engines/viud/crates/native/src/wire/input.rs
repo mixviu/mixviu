@@ -391,6 +391,15 @@ pub fn register(
 /// while grabs and focused clients can still consume them.
 pub(super) fn release_held(state: &mut world::state::Loop) {
     seat::keyboard::input::keyboard::release_held_keys(state);
+    // A Super/Alt drag ends. The presses the shortcuts took keep their
+    // counts: no client saw them, so Smithay holds none of them and the loop
+    // below synthesizes no release for them, and a real release after the
+    // switch back is still consumed. One that went to the other VT leaves a
+    // count that the device's next press of that button clears.
+    dispatcher::wayland::grab::interactive::cancel_shortcut(
+        &mut state.state,
+        world::seat::event_time_ms(),
+    );
     seat::pointer::input::tablet::revoke::flush(state, 0);
     if let Some(pointer) = state.state.seat.seat.get_pointer() {
         for button in pointer.current_pressed() {

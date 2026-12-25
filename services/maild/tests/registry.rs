@@ -32,12 +32,17 @@ fn every_advertised_command_is_registered_and_nothing_else() {
 }
 
 #[test]
-fn read_only_commands_are_queries_and_mutations_are_intents() {
-    for command in maild::bus::command_manifest() {
-        if command.name == "HELP" {
+fn broker_command_kinds_match_the_registry() {
+    use bus::{CommandManifestEntry, native_session::RemoteKind};
+
+    for command in maild::bus::command_permissions() {
+        let CommandManifestEntry::Kind { name, kind } = command else {
+            panic!("every maild command needs a remote kind");
+        };
+        if name == "HELP" {
             continue;
         }
-        let key = format!("name:\"{}\"", command.name);
+        let key = format!("name:\"{name}\"");
         let line = REGISTRY.lines().find(|line| line.contains(&key)).unwrap();
         let class = line
             .split("class:\"")
@@ -46,11 +51,13 @@ fn read_only_commands_are_queries_and_mutations_are_intents() {
             .split('"')
             .next()
             .unwrap();
-        assert_eq!(
-            class,
-            if command.read_only { "query" } else { "intent" },
-            "{}",
-            command.name
-        );
+        // A private read still has contract class query.
+        let expected = match (class, name.as_str()) {
+            ("query", "maild.rules.stats") => RemoteKind::Private,
+            ("query", _) => RemoteKind::Query,
+            ("intent", _) => RemoteKind::Intent,
+            _ => panic!("unexpected class {class} for {name}"),
+        };
+        assert_eq!(kind, expected, "{name}");
     }
 }

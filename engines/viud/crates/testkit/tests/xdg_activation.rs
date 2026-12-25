@@ -3,71 +3,9 @@
 //! Real xdg wire requests, production host policy and production lifecycle focus.
 use dispatcher::wire::trait_::wire_trait::WireTrait;
 use protocols::window::ident;
-use smithay::reexports::calloop::EventLoop;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use testkit::Harness;
-use world::state::{Loader, Loop, Orchestrator};
-
-fn policy_loop(h: &Harness) -> Loop {
-    let event_loop: EventLoop<'static, Loop> = EventLoop::try_new().unwrap();
-    let kernel = Default::default();
-    let worlds = world::world::manager::WorldManager::new(
-        world::kind::build::base::spatial(
-            world::world::manager::MAIN_WORLD,
-            "main",
-            vec![
-                Box::new(world::window::system::base::WindowSystem),
-                Box::new(world::canvas::system::base::CanvasSystem),
-                Box::new(world::surface::system::base::SurfaceSystem),
-            ],
-            &kernel,
-        ),
-        world::kind::build::base::overlay(
-            world::world::manager::KERNEL,
-            "kernel",
-            vec![Box::new(world::surface::system::base::SurfaceSystem)],
-            &kernel,
-        ),
-        &kernel,
-    );
-    let dh = h.wire.state.output.display_handle.clone();
-    let inner = Orchestrator::new(
-        world::environment::type_::base::Environment {
-            gpu: String::new(),
-            desktop_name: "testkit".into(),
-        },
-        false,
-        Loader {
-            socket_name: "testkit-policy".into(),
-            display_handle: dh.clone(),
-            loop_signal: event_loop.get_signal(),
-        },
-        kernel,
-        worlds,
-    );
-    let mut lp = Loop::new(inner, &dh, None, event_loop.handle());
-    lp.inner
-        .worlds
-        .get_mut(world::world::manager::MAIN_WORLD)
-        .storage_mut()
-        .insert(
-            &world::viewport::state::OUTPUT_VIEWS,
-            world::viewport::state::OutputViews::default(),
-        );
-    lp.inner
-        .host_space_mut()
-        .state
-        .map_output(&h.wire.inner.output, (0, 0));
-    for window in h.wire.inner.space.state.elements() {
-        lp.inner.host_space_mut().state.map_element(
-            window.clone(),
-            h.wire.inner.space.state.element_location(window).unwrap(),
-            false,
-        );
-    }
-    lp.inner.host_space_mut().state.refresh();
-    lp
-}
+use world::state::Loop;
 
 fn service(h: &mut Harness, lp: &mut Loop) {
     std::mem::swap(&mut h.wire.inner.comp, &mut lp.inner.comp);
@@ -121,7 +59,7 @@ fn presentation_requires_creator_client_focus_but_allows_return_and_second_surfa
         let server_a2 = server(h.handle_of(&a2));
         let server_b = server(h.handle_of_client(*b_client, b));
         let server_w = server(h.handle_of_client(*w_client, w));
-        let mut lp = policy_loop(&h);
+        let mut lp = h.policy_loop();
         h.focus_keyboard(&a);
         let serial = h
             .wire
@@ -245,7 +183,7 @@ fn focused_creator_can_raise_another_client_but_background_unknown_and_reuse_can
             .then_some(s)
         })
         .unwrap();
-    let mut lp = policy_loop(&h);
+    let mut lp = h.policy_loop();
     h.focus_keyboard(&a);
     let serial = h
         .wire

@@ -88,6 +88,12 @@ fn announce($command, $record)
   publish(serve_name() .. ".changed", json_encode($n.view($record)), {command: $command})
 end
 
+fn announce_forgotten($ids)
+  if len($ids) > 0 then
+    publish(serve_name() .. ".changed", json_encode({ids: $ids}), {command: "notification.forgotten"})
+  end
+end
+
 -- Arm the timeout for an open record: a local task that sleeps to the
 -- deadline, then the plain handler below commits the expiry.
 fn arm($record)
@@ -117,6 +123,7 @@ on notify.send desc "post a notification, optionally with buttons; replies {id, 
     save($out.state)
     $S = $out.state
     announce("notification.created", $out.record)
+    announce_forgotten($out.forgotten)
     arm($out.record)
     reply(0, json_encode({id: $out.record.id, status: "open"}))
   catch $m, $err
@@ -164,7 +171,7 @@ on notify.forget desc "delete settled history {ids?:[number]}; omitted ids clear
       if len($out.forgotten) > 0 then
         save($out.state)
         $S = $out.state
-        publish(serve_name() .. ".changed", json_encode({ids: $out.forgotten}), {command: "notification.forgotten"})
+        announce_forgotten($out.forgotten)
       end
       reply(0, json_encode({forgotten: $out.forgotten}))
     catch $m, $err
@@ -226,9 +233,7 @@ on notify.close_all desc "close open notifications without buttons; forget:true 
       for each $rec in $records
         announce("notification.closed", $rec)
       end
-      if len($forgotten) > 0 then
-        publish(serve_name() .. ".changed", json_encode({ids: $forgotten}), {command: "notification.forgotten"})
-      end
+      announce_forgotten($forgotten)
       reply(0, json_encode({closed: $closed}))
     catch $m, $err
       fail($err.code ?? "SAVE_FAILED", $m)

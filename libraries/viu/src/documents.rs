@@ -18,7 +18,7 @@ use std::{
 };
 
 struct Document {
-    preview: Option<(u64, Arc<PositionedDocument>)>,
+    previews: [Option<CachedPreview>; 2],
     /// The caret the preview last followed. Other people's edits carry it along.
     followed: Option<PreviewCaret>,
     diagnostics: editor_model::diag::Diagnostics,
@@ -31,6 +31,11 @@ struct Document {
     out: VecDeque<Outgoing>,
     notices: Vec<String>,
     layout: editor::LayoutReport,
+}
+
+struct CachedPreview {
+    generation: u64,
+    document: Arc<PositionedDocument>,
 }
 struct State {
     counters: BTreeMap<&'static str, u64>,
@@ -464,6 +469,7 @@ impl Documents {
             return Ok(Value::Null);
         }
         if op == "preview" {
+            let readme_html = a["readme_html"] == true;
             let (text, generation, identity) = {
                 let state = self.0.lock().map_err(|_| "document owner poisoned")?;
                 let doc = state.documents.get(key).ok_or("unknown document")?;
@@ -473,7 +479,8 @@ impl Documents {
                     .read(0..doc.mirror.text().len(), &mut text);
                 (text, doc.mirror.view_gen(), doc.identity)
             };
-            let preview = Arc::new(PositionedDocument::parse(&text));
+            let options = toolkit::markdown::ParseOptions { readme_html };
+            let preview = Arc::new(PositionedDocument::parse(&text, options));
             let mut state = self.0.lock().map_err(|_| "document owner poisoned")?;
             let doc = state
                 .documents
@@ -482,7 +489,10 @@ impl Documents {
             if doc.identity != identity || doc.mirror.view_gen() != generation {
                 return Err("document changed while parsing".into());
             }
-            doc.preview = Some((generation, preview));
+            doc.previews[usize::from(readme_html)] = Some(CachedPreview {
+                generation,
+                document: preview,
+            });
             return Ok(json!({"view_gen":generation}));
         }
         let mut state = self.0.lock().map_err(|_| "document owner poisoned")?;
@@ -505,7 +515,7 @@ impl Documents {
             let (mirror, step) = Mirror::bootstrap(&open).map_err(|e| format!("{e:?}"))?;
             state.next += 1;
             let mut doc = Document {
-                preview: None,
+                previews: Default::default(),
                 followed: None,
                 diagnostics: Default::default(),
                 matches: Vec::new(),
@@ -901,12 +911,15 @@ impl Documents {
         value: &Value,
     ) -> egui::Response {
         let key = value["document"].as_str();
+        let readme_html = widget.properties["readme_html"] == true;
         let mode = widget.properties["preview_mode"].as_str();
         let preview = {
             let mut state = self.0.lock().unwrap();
             key.and_then(|key| state.documents.get_mut(key))
                 .and_then(|d| {
-                    let (generation, preview) = d.preview.clone()?;
+                    let cached = d.previews[usize::from(readme_html)].as_ref()?;
+                    let generation = cached.generation;
+                    let preview = Arc::clone(&cached.document);
                     let current = generation == d.mirror.view_gen();
                     // Keep Ced's scroll extent while a replacement parse is in flight.
                     if !current && !matches!(mode, Some("split" | "preview")) {

@@ -37,6 +37,17 @@ To re-check: `git diff 7ddcd1736b47 <tree> -- src` must list only the files belo
 
 ## Inherited local edits
 
+### Logical output bounds (2026-12-25)
+
+An output's logical size is the physical mode size after rotation, divided by
+the current fractional scale and rounded up on each axis. Space, layer-shell
+and xdg-output use this rule so panels cover the partial cell at the right and
+bottom edges. xdg-output applies it itself, in the scale of each client. Sizes
+that used to round down now round up, also at scales already in use: 1920
+pixels at 1.75 is 1098, not 1097. Rendering clips to the physical output.
+Pointer hit testing samples inside the physical extent, including the partial
+cell.
+
 ### Full-width horizontal panels (2026-12-12)
 
 `desktop/wayland/layer.rs` reserves horizontal panels before side panels,
