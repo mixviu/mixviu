@@ -44,7 +44,7 @@ end
 --     delta and stays in all.
 --   test-blobd-bus (in all and test; in delta when blobd or noded is
 --     selected): blobd's ignored broker test against this tree's noded and
---     blobd. Skips while the tree has no services/blobd/src/bus_v2_tests.rs.
+--     blobd. Red when the tree has no services/blobd/src/bus_v2_tests.rs.
 --   release-mix (not in all): release build of mix, refused if it links the test hooks.
 --   stage-install [--dir DIR] (not in all): copy the built debug engine and
 --   service binaries, by name, into DIR/bin (default target/stage-install,
@@ -228,8 +228,7 @@ end
 fn stage_test_blobd_bus()
   $blobd = require("ci/blobd_bus.mix")
   if not is_file($blobd.test_file) then
-    print("::notice::Skipping test-blobd-bus: this tree has no " .. $blobd.test_file)
-    return
+    raise("BLOBD_BUS_TEST", "this tree has no " .. $blobd.test_file .. "; if the branch is older than the test, merge main, and if the test moved, change test_file in tools/ci/blobd_bus.mix with it")
   end
   -- The exact-revision noded and blobd the test drives, built from this tree.
   run_step($blobd.build)
