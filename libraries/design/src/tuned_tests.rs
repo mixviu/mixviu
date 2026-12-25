@@ -153,11 +153,13 @@ fn tunes_that_fight_each_other_still_meet_every_floor() {
 
 #[test]
 fn a_translucent_primary_fill_gives_way_when_no_hover_alpha_passes() {
-    let (roles, context, design) = follower(DesignContext {
+    let (roles, mut context, design) = follower(DesignContext {
         scheme: Scheme::Mono,
         mode: Mode::Dark,
         ..Default::default()
     });
+    // Keep the compiled roles and put a primary button on a darker settings sidebar.
+    context.tints.container_bg = Some(crate::Colour8([0, 0, 0, 255]));
     let tunes = tune(&[("primary_bg", StyleColour([255, 255, 255, 95]))]);
     let authored = Alphas { primary_hover: 0.7, ..design };
     for step in 0..=100 {
