@@ -83,6 +83,69 @@ impl Harness {
         harness
     }
 
+    /// A production policy and scene host using this harness's output and windows.
+    pub fn policy_loop(&self) -> world::state::Loop {
+        use world::state::{Loader, Loop, Orchestrator};
+        let event_loop: EventLoop<'static, Loop> = EventLoop::try_new().unwrap();
+        let kernel = Default::default();
+        let worlds = world::world::manager::WorldManager::new(
+            world::kind::build::base::spatial(
+                world::world::manager::MAIN_WORLD,
+                "main",
+                vec![
+                    Box::new(world::window::system::base::WindowSystem),
+                    Box::new(world::canvas::system::base::CanvasSystem),
+                    Box::new(world::surface::system::base::SurfaceSystem),
+                ],
+                &kernel,
+            ),
+            world::kind::build::base::overlay(
+                world::world::manager::KERNEL,
+                "kernel",
+                vec![Box::new(world::surface::system::base::SurfaceSystem)],
+                &kernel,
+            ),
+            &kernel,
+        );
+        let dh = self.wire.state.output.display_handle.clone();
+        let inner = Orchestrator::new(
+            world::environment::type_::base::Environment {
+                gpu: String::new(),
+                desktop_name: "testkit".into(),
+            },
+            false,
+            Loader {
+                socket_name: "testkit-policy".into(),
+                display_handle: dh.clone(),
+                loop_signal: event_loop.get_signal(),
+            },
+            kernel,
+            worlds,
+        );
+        let mut lp = Loop::new(inner, &dh, None, event_loop.handle());
+        lp.inner
+            .worlds
+            .get_mut(world::world::manager::MAIN_WORLD)
+            .storage_mut()
+            .insert(
+                &world::viewport::state::OUTPUT_VIEWS,
+                world::viewport::state::OutputViews::default(),
+            );
+        lp.inner
+            .host_space_mut()
+            .state
+            .map_output(&self.wire.inner.output, (0, 0));
+        for window in self.wire.inner.space.state.elements() {
+            lp.inner.host_space_mut().state.map_element(
+                window.clone(),
+                self.wire.inner.space.state.element_location(window).unwrap(),
+                false,
+            );
+        }
+        lp.inner.host_space_mut().state.refresh();
+        lp
+    }
+
     /// Two adjacent logical outputs, also mapped into the dormant world.
     pub fn two_outputs() -> Self {
         use smithay::output::{Output, PhysicalProperties, Subpixel};

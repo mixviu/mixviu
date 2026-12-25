@@ -17,11 +17,17 @@ use smithay::backend::renderer::element::surface::{
     WaylandSurfaceRenderElement, render_elements_from_surface_tree,
 };
 use smithay::backend::renderer::{ImportAll, ImportDma, ImportMem, Renderer, Texture};
+use smithay::desktop::Window;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Physical, Point, Scale};
 
 type UI = ui_surface::UiRenderElement;
-type BackgroundObserver<'a, R> = dyn FnMut(&WlSurface, &[SceneElement<R>], &[SceneElement<R>]) + 'a;
+pub enum CoverageOwner<'a> {
+    Window(&'a Window),
+    Background(&'a WlSurface),
+}
+
+type CoverageObserver<'a, R> = dyn FnMut(CoverageOwner<'_>, &[SceneElement<R>]) + 'a;
 
 /// One unit of drawable content, generic over the active renderer `R`.
 /// A renderer-agnostic wl_surface tree to draw: systems/contributors carry the
@@ -41,7 +47,12 @@ pub enum DrawNode<R: Renderer> {
     Surface(SurfaceNode),
     Pointer(world::seat::pointer::element::PointerRenderElement<R>),
     Layershell(WaylandSurfaceRenderElement<R>),
-    /// Canvas content: a window's surfaces and decorations, the canvas cursor.
+    /// One window's surfaces and decorations, kept together through lowering.
+    Window {
+        window: Window,
+        elements: Vec<world::window::draw::element::Element<R>>,
+    },
+    /// Canvas content such as the cursor or a listed capture element.
     Canvas {
         elem: world::canvas::draw::element::Element<R>,
     },
@@ -109,22 +120,34 @@ where
         self,
         renderer: &mut R,
     ) -> (Vec<SceneElement<R>>, Vec<dispatcher::frame::ElementMeta>) {
-        self.lower_observing_backgrounds(renderer, None)
+        self.lower_observing_coverage(renderer, None)
     }
 
-    /// Visit each background tree with its lowered elements and the elements
-    /// in strictly higher bands, in the same coordinates used for rendering.
-    pub fn lower_observing_backgrounds(
+    /// Visit each window and background tree in render order, with the
+    /// elements belonging to that owner.
+    pub fn lower_observing_coverage(
         mut self,
         renderer: &mut R,
-        mut observe: Option<&mut BackgroundObserver<'_, R>>,
+        mut observe: Option<&mut CoverageObserver<'_, R>>,
     ) -> (Vec<SceneElement<R>>, Vec<dispatcher::frame::ElementMeta>) {
         use dispatcher::frame::ElementMeta;
         self.nodes.sort_by_key(|n| std::cmp::Reverse(n.0));
         let mut elements = Vec::new();
         let mut meta = Vec::new();
-        let mut higher = None;
         for (band, node) in self.nodes {
+            if let DrawNode::Window { window, elements: window_elements } = node {
+                let start = elements.len();
+                elements.extend(window_elements.into_iter().map(|element| {
+                    SceneElement::Canvas(world::canvas::draw::element::Element::Window(element))
+                }));
+                meta.resize(elements.len(), ElementMeta::WINDOW);
+                if let Some(observe) = observe.as_mut()
+                    && band > slots::world::frame::base::LAYER_BACKGROUND
+                {
+                    observe(CoverageOwner::Window(&window), &elements[start..]);
+                }
+                continue;
+            }
             // World content is exactly windows + UI-world panels; everything
             // else (bevy, parallax, screen UI, layershell, pointer, solids) is
             // screen-space. Client windows are tagged WINDOW (a subset of world):
@@ -149,8 +172,7 @@ where
             elements.extend(node.lower(renderer));
             meta.resize(elements.len(), m);
             if let (Some(surface), Some(observe)) = (background, observe.as_mut()) {
-                let higher = *higher.get_or_insert(start);
-                observe(&surface, &elements[start..], &elements[..higher]);
+                observe(CoverageOwner::Background(&surface), &elements[start..]);
             }
         }
         (elements, meta)
@@ -164,6 +186,10 @@ where
 {
     pub fn lower(self, renderer: &mut R) -> Vec<SceneElement<R>> {
         match self {
+            DrawNode::Window { elements, .. } => elements
+                .into_iter()
+                .map(|element| SceneElement::Canvas(world::canvas::draw::element::Element::Window(element)))
+                .collect(),
             DrawNode::Surface(n) => {
                 render_elements_from_surface_tree::<R, WaylandSurfaceRenderElement<R>>(
                     renderer,

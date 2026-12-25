@@ -31,67 +31,6 @@ fn wallpaper() -> (Harness, WlSurface, ZwlrLayerSurfaceV1) {
 }
 
 #[test]
-fn wallpaper_coverage_uses_the_whole_area_below_a_reserved_panel() {
-    use frames::scene::background_visibility::background_covered;
-    use smithay::backend::renderer::element::{Id, Kind, solid::SolidColorRenderElement};
-    use smithay::backend::renderer::utils::CommitCounter;
-    use smithay::utils::Rectangle;
-
-    let (mut h, root, layer) = wallpaper();
-    let panel = h.client.create_surface();
-    let bar = h.client.layer(&panel, "panel");
-    bar.set_anchor(Anchor::Top | Anchor::Left | Anchor::Right);
-    bar.set_size(0, 30);
-    bar.set_exclusive_zone(30);
-    panel.commit();
-    h.roundtrip();
-    h.client.attach(&panel, 1920, 30);
-    h.roundtrip();
-
-    let output = h.wire.inner.output.clone();
-    let bounds = Rectangle::from_size((1920, 1080).into());
-    let area = Rectangle::new((0, 30).into(), (1920, 1050).into());
-    let covered = |opaque: &[_]| {
-        let (surface, geometry) = {
-            let map = layer_map_for_output(&output);
-            let bg = map.layers().find(|l| l.namespace() == "wallpaper").unwrap();
-            let geometry = map.layer_geometry(bg).unwrap().to_physical(1);
-            (bg.wl_surface().clone(), geometry)
-        };
-        let element = SolidColorRenderElement::new(
-            Id::from_wayland_resource(&surface),
-            geometry,
-            CommitCounter::default(),
-            [0.0, 0.0, 0.0, 1.0],
-            Kind::Unspecified,
-        );
-        background_covered(&output, &surface, bounds, &[element], opaque)
-    };
-    layer.set_exclusive_zone(0);
-    h.client.attach(&root, 1920, 1050);
-    h.roundtrip();
-    assert!(!covered(&[]));
-    assert!(covered(&[area]));
-    let gap = Rectangle::new((1, 30).into(), (1919, 1050).into());
-    assert!(!covered(&[gap]));
-    assert!(!covered(&[]));
-
-    layer.set_anchor(Anchor::Top | Anchor::Left);
-    layer.set_size(1, 1);
-    h.client.attach(&root, 1, 1);
-    h.roundtrip();
-    assert!(!covered(&[bounds]));
-
-    layer.set_anchor(Anchor::all());
-    layer.set_size(0, 0);
-    layer.set_exclusive_zone(-1);
-    h.client.attach(&root, 1920, 1080);
-    h.roundtrip();
-    assert!(!covered(&[area]));
-    assert!(covered(&[bounds]));
-}
-
-#[test]
 fn one_geometry_commit_is_classified_once_and_scheduled_before_drain() {
     let (mut h, root, layer) = wallpaper();
     let s = &h.wire.state.redraw;

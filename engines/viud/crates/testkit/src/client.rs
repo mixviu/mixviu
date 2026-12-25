@@ -426,6 +426,17 @@ impl TestClient {
         surface.commit();
     }
 
+    pub fn set_opaque_rect(&self, surface: &WlSurface, rect: Option<(i32, i32, i32, i32)>) {
+        if let Some((x, y, width, height)) = rect {
+            let region = self.compositor.as_ref().unwrap().create_region(&self.qh, ());
+            region.add(x, y, width, height);
+            surface.set_opaque_region(Some(&region));
+            region.destroy();
+        } else {
+            surface.set_opaque_region(None);
+        }
+    }
+
     /// Attach a fresh `width` x `height` ARGB shm buffer, damage it, commit.
     pub fn attach(&mut self, surface: &WlSurface, width: i32, height: i32) {
         let buffer = self.shm_buffer(width, height);
@@ -849,6 +860,7 @@ impl Dispatch<XdgActivationTokenV1, ()> for ClientState {
     }
 }
 delegate_noop!(ClientState: WlCompositor);
+delegate_noop!(ClientState: wayland_client::protocol::wl_region::WlRegion);
 delegate_noop!(ClientState: WlSubcompositor);
 delegate_noop!(ClientState: WlSubsurface);
 delegate_noop!(ClientState: ignore ZwpIdleInhibitManagerV1);

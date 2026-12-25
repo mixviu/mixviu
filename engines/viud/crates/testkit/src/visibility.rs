@@ -61,7 +61,8 @@ fn visibility_xml_documents_the_disclosure_and_coverage_limit() {
     let words = description.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(words.contains("only whether the wallpaper may be visible"));
     assert!(words.contains("covered"));
-    assert!(words.contains("must span the whole output area"));
+    assert!(words.contains("must exactly match the whole output area"));
+    assert!(words.contains("must be opaque over that area on its own"));
 }
 
 #[test]
@@ -117,4 +118,266 @@ fn visibility_only_sends_boolean_edges_and_retains_snapshot_reasons() {
     }
     let events = watcher.data::<Events>().unwrap().lock().unwrap();
     assert_eq!(*events, [0, 1, 0, 1]);
+}
+
+mod render {
+    use super::*;
+    use dispatcher::state::RedrawReason;
+    use dispatcher::wayland::compositor::dispatch::wire::WindowPlacedMarker;
+    use dispatcher::wire::trait_::surface_event::SurfaceHandle;
+    use frames::scene::{PreparedGles, background_visibility, scene};
+    use smithay::backend::egl::{EGLContext, EGLDisplay, native::EGLSurfacelessDisplay};
+    use smithay::backend::renderer::gles::GlesRenderer;
+    use smithay::desktop::{Window, layer_map_for_output};
+    use smithay::output::{Mode, Scale};
+    use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
+    use smithay::utils::Transform;
+    use surfaces::SurfaceId;
+    use wayland_client::protocol::wl_surface::WlSurface;
+    use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
+    use world::camera::transform::translate::slot;
+    use world::comp::geometry;
+    use world::state::Loop;
+
+    fn renderer() -> GlesRenderer {
+        let display = unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }.unwrap();
+        let context = EGLContext::new(&display).unwrap();
+        unsafe { GlesRenderer::new(context) }.unwrap()
+    }
+
+    fn output(h: &Harness, size: (i32, i32), scale: f64, transform: Transform) {
+        h.wire.inner.output.change_current_state(
+            Some(Mode { size: size.into(), refresh: 60_000 }),
+            Some(transform),
+            Some(Scale::Fractional(scale)),
+            None,
+        );
+    }
+
+    fn background(h: &mut Harness, zone: i32) -> WlSurface {
+        let surface = h.client.create_surface();
+        let layer = h.client.layer(&surface, "wallpaper");
+        layer.set_layer(Layer::Background);
+        layer.set_anchor(Anchor::all());
+        layer.set_size(0, 0);
+        layer.set_exclusive_zone(zone);
+        surface.commit();
+        h.roundtrip();
+        surface.commit();
+        h.roundtrip();
+        let size = layer_map_for_output(&h.wire.inner.output)
+            .layers()
+            .find(|layer| layer.namespace() == "wallpaper")
+            .unwrap()
+            .layer_surface()
+            .with_committed_state(|state| state.unwrap().size.unwrap());
+        h.client.attach(&surface, size.w, size.h);
+        h.roundtrip();
+        surface
+    }
+
+    fn panel(h: &mut Harness, anchor: Anchor, zone: i32, w: i32, height: i32) -> WlSurface {
+        let surface = h.client.create_surface();
+        let layer = h.client.layer(&surface, "panel");
+        layer.set_anchor(anchor);
+        layer.set_size(w as u32, height as u32);
+        layer.set_exclusive_zone(zone);
+        surface.commit();
+        h.roundtrip();
+        surface.commit();
+        h.roundtrip();
+        let size = layer_map_for_output(&h.wire.inner.output)
+            .layers()
+            .find(|layer| SurfaceHandle::wl(layer.wl_surface()) == h.handle_of(&surface))
+            .unwrap()
+            .layer_surface()
+            .with_committed_state(|state| state.unwrap().size.unwrap());
+        h.client.attach(&surface, size.w, size.h);
+        h.roundtrip();
+        surface
+    }
+
+    fn window(h: &mut Harness, width: i32, height: i32) -> (WlSurface, SurfaceId, Window) {
+        let (surface, _, _) = h.mapped_toplevel(width, height);
+        let handle = h.handle_of(&surface);
+        let id = h.comp().registry.id_for_handle(&handle).unwrap();
+        let window = h.wire.inner.space.state.elements()
+            .find(|window| SurfaceHandle::of_window(window).as_ref() == Some(&handle))
+            .unwrap().clone();
+        // TestHost services the initial map without the production placement hook.
+        window.user_data().insert_if_missing(|| WindowPlacedMarker);
+        (surface, id, window)
+    }
+
+    fn maximize(h: &mut Harness, id: SurfaceId, window: &Window) -> (i32, i32) {
+        let host = &mut h.wire.inner;
+        assert!(geometry::set_maximized(&mut host.comp, &mut host.space.state, id, window, true).windows);
+        h.roundtrip();
+        let size = slot::decided_size(window).unwrap();
+        (size.w, size.h)
+    }
+
+    fn render(h: &mut Harness, lp: &mut Loop, renderer: &mut GlesRenderer) {
+        lp.state.redraw.request_for(RedrawReason::Commit);
+        std::mem::swap(&mut lp.inner.comp, &mut h.wire.inner.comp);
+        world::camera::pin::pin(&mut lp.inner);
+        let mode = h.wire.inner.output.current_mode().unwrap();
+        scene(lp, renderer, mode.size, PreparedGles {
+            surfaces: Vec::new(),
+            surfaces_screen: Vec::new(),
+            surfaces_dim: Vec::new(),
+            notify: None,
+            effects: Vec::new(),
+        });
+        background_visibility::service(lp, false, false);
+        std::mem::swap(&mut lp.inner.comp, &mut h.wire.inner.comp);
+        h.roundtrip();
+    }
+
+    fn visibility(h: &Harness, wallpaper: &WlSurface) -> Reason {
+        let handle = h.handle_of(wallpaper);
+        let root = h.wire.state.layershell.wlr.layer_surfaces()
+            .find(|layer| SurfaceHandle::wl(layer.wl_surface()) == handle)
+            .unwrap();
+        wire::get(root.wl_surface()).unwrap().reason
+    }
+
+    #[test]
+    #[ignore = "needs surfaceless GLES"]
+    fn maximized_native_titlebar_covers_after_fractional_panel_reservations() {
+        let mut renderer = renderer();
+        for (scale, zone, edge, transform, expected_offset) in [
+            (1.25, 30, Anchor::Top, Transform::Normal, (0, 38)),
+            (2.5, 51, Anchor::Left, Transform::_90, (128, 0)),
+        ] {
+            let mut h = Harness::new();
+            output(&h, (800, 800), scale, transform);
+            let (anchors, w, height) = if edge == Anchor::Top {
+                (edge | Anchor::Left | Anchor::Right, 0, zone)
+            } else {
+                (edge | Anchor::Top | Anchor::Bottom, zone, 0)
+            };
+            panel(&mut h, anchors, zone, w, height);
+            let wallpaper = background(&mut h, 0);
+            let (surface, id, window) = window(&mut h, 160, 120);
+            decor::window::initialise(decor::ChromeStyle::default());
+            let toplevel = window.toplevel().unwrap();
+            toplevel.with_pending_state(|state| {
+                state.decoration_mode = Some(DecorationMode::ServerSide);
+            });
+            toplevel.send_configure();
+            h.roundtrip();
+            surface.commit();
+            h.roundtrip();
+            assert!(decor::window::decorated(&window));
+            let (w, height) = maximize(&mut h, id, &window);
+            let zone = layer_map_for_output(&h.wire.inner.output).non_exclusive_zone();
+            let at = zone.loc.to_f64().to_physical(scale).to_i32_round();
+            assert_eq!((at.x, at.y), expected_offset);
+            assert!(height < zone.size.h, "window content leaves room for the titlebar");
+            h.client.set_opaque_rect(&surface, Some((0, 0, w, height)));
+            h.client.attach(&surface, w, height);
+            h.roundtrip();
+
+            let mut lp = h.policy_loop();
+            render(&mut h, &mut lp, &mut renderer);
+            assert_eq!(visibility(&h, &wallpaper), Reason::Covered, "scale {scale}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs surfaceless GLES"]
+    fn fullscreen_covers_wallpaper_at_a_non_round_tripping_scale() {
+        let mut h = Harness::new();
+        output(&h, (900, 1200), 2.25, Transform::Normal);
+        let wallpaper = background(&mut h, -1);
+        let (surface, _, window) = window(&mut h, 160, 120);
+        let host = &mut h.wire.inner;
+        let area = host.space.state.output_geometry(&host.output).unwrap();
+        assert_eq!(area.size.h, 534);
+        assert!(world::window::interface::draw::fullscreen::fullscreen_set_in_space(
+            &host.comp, &mut host.space.state, &window, true, Some((area.loc, area.size)), false,
+        ));
+        h.roundtrip();
+        h.client.set_opaque_rect(&surface, Some((0, 0, area.size.w, area.size.h)));
+        h.client.attach(&surface, area.size.w, area.size.h);
+        h.roundtrip();
+
+        let mut lp = h.policy_loop();
+        let mut renderer = renderer();
+        render(&mut h, &mut lp, &mut renderer);
+        assert_eq!(visibility(&h, &wallpaper), Reason::Covered);
+        for (width, height) in [(1, 1), (399, 533)] {
+            h.client.attach(&wallpaper, width, height);
+            h.roundtrip();
+            render(&mut h, &mut lp, &mut renderer);
+            assert_eq!(visibility(&h, &wallpaper), Reason::Exposed);
+        }
+    }
+
+    #[test]
+    #[ignore = "needs surfaceless GLES"]
+    fn another_window_cannot_fill_a_maximized_windows_opaque_gap() {
+        let mut h = Harness::new();
+        output(&h, (320, 240), 1.0, Transform::Normal);
+        let wallpaper = background(&mut h, 0);
+        let (cover, id, maximized) = window(&mut h, 160, 120);
+        let (w, height) = maximize(&mut h, id, &maximized);
+        h.client.set_opaque_rect(&cover, Some((0, 0, w - 1, height)));
+        h.client.attach(&cover, w, height);
+        h.roundtrip();
+        let (edge, _, floating) = window(&mut h, 32, height);
+        h.wire.inner.space.state.map_element(floating, (w - 1, 0), false);
+        let mut lp = h.policy_loop();
+        let mut renderer = renderer();
+        for opaque in [None, Some((0, 0, 32, height)), None] {
+            h.client.set_opaque_rect(&edge, opaque);
+            edge.commit();
+            h.roundtrip();
+            render(&mut h, &mut lp, &mut renderer);
+            assert_eq!(visibility(&h, &wallpaper), Reason::Exposed);
+        }
+    }
+
+    #[test]
+    #[ignore = "needs surfaceless GLES"]
+    fn reservations_cannot_turn_a_floating_window_into_cover() {
+        let mut h = Harness::new();
+        output(&h, (320, 240), 1.0, Transform::Normal);
+        panel(&mut h, Anchor::Bottom | Anchor::Left | Anchor::Right, 239, 0, 239);
+        panel(&mut h, Anchor::Right | Anchor::Top | Anchor::Bottom, 319, 319, 0);
+        let wallpaper = background(&mut h, 0);
+        let (surface, _, floating) = window(&mut h, 32, 32);
+        h.wire.inner.space.state.map_element(floating, (0, 0), false);
+        assert_eq!(layer_map_for_output(&h.wire.inner.output).non_exclusive_zone().size, (1, 1).into());
+        let mut lp = h.policy_loop();
+        let mut renderer = renderer();
+        for opaque in [None, Some((0, 0, 32, 32)), None] {
+            h.client.set_opaque_rect(&surface, opaque);
+            surface.commit();
+            h.roundtrip();
+            render(&mut h, &mut lp, &mut renderer);
+            assert_eq!(visibility(&h, &wallpaper), Reason::Exposed);
+        }
+    }
+
+    #[test]
+    #[ignore = "needs surfaceless GLES"]
+    fn a_top_layer_watcher_stays_at_zero() {
+        let mut h = Harness::new();
+        output(&h, (320, 240), 1.0, Transform::Normal);
+        let anchors = Anchor::Top | Anchor::Left | Anchor::Right;
+        let top = panel(&mut h, anchors, 0, 0, 30);
+        let watcher = watch(&h, &top);
+        let wallpaper = background(&mut h, 0);
+        let mut lp = h.policy_loop();
+        let mut renderer = renderer();
+        render(&mut h, &mut lp, &mut renderer);
+        assert_eq!(visibility(&h, &wallpaper), Reason::Exposed);
+        background_visibility::service(&mut lp, false, true);
+        assert_eq!(visibility(&h, &wallpaper), Reason::OutputOff);
+        render(&mut h, &mut lp, &mut renderer);
+        assert_eq!(visibility(&h, &wallpaper), Reason::Exposed);
+        assert_eq!(*watcher.data::<Events>().unwrap().lock().unwrap(), [0]);
+    }
 }
