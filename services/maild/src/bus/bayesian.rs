@@ -45,7 +45,7 @@
 //! reflected by the next rebuild. The result is folder state as of enumeration,
 //! plus every correction made before the swap.
 //!
-//! Rebuild accepts every Bus caller. Actions return rc=0 on success and
+//! Actions return rc=0 on success and
 //! rc>=10 for caller or engine errors, including failed waited rebuilds.
 
 use std::collections::{HashMap, HashSet};

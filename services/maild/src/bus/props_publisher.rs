@@ -18,7 +18,7 @@
 //!
 //! The long-lived dispatcher task must survive broker reconnects, so
 //! this publisher holds the shared broker handle and loads the current
-//! [`NodedClient`] per publish. While the handle is empty, publishes
+//! verified connection per publish. While the handle is empty, publishes
 //! return a typed error and the substrate's audit replay surface
 //! remains the recovery path.
 
@@ -74,6 +74,7 @@ impl DispatchPublisher for NodedPropsPublisher {
             headers.insert("retain".to_string(), "false".to_string());
 
             client
+                .client()
                 .send_with_headers("noded", "topic.publish", &headers, &inner.to_wire())
                 .await?;
             Ok(())
