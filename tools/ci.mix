@@ -42,8 +42,8 @@ end
 --     moves to GitHub if sooner: unless renewed on evidence it then leaves
 --     delta and stays in all.
 --   test-blobd-bus (in all and test; in delta when blobd or noded is
---     selected): blobd's ignored broker test against this tree's noded. Skips
---     while the tree has no services/blobd/tests/bus_v2.rs.
+--     selected): blobd's ignored broker test against this tree's noded and
+--     blobd. Skips while the tree has no services/blobd/src/bus_v2_tests.rs.
 --   release-mix (not in all): release build of mix, refused if it links the test hooks.
 --   stage-install [--dir DIR] (not in all): copy the built debug engine and
 --   service binaries, by name, into DIR/bin (default target/stage-install,
@@ -211,8 +211,8 @@ fn stage_test_blobd_bus()
     print("::notice::Skipping test-blobd-bus: this tree has no " .. $blobd.test_file)
     return
   end
-  -- The exact-revision noded the test drives is built from this tree.
-  run_step(["cargo", "build", "--locked", "-p", "noded"])
+  -- The exact-revision noded and blobd the test drives, built from this tree.
+  run_step($blobd.build)
   print(join($blobd.argv, " "))
   $test_env = {MIX_TEST_NODED_EXE: recipe_path("target/debug/noded")}
   $r = run_argv($blobd.argv, {env: $test_env, stderr: "stdout", timeout: 3600, max_output: 16000000})

@@ -1,8 +1,10 @@
--- blobd's ignored broker test: real brokers, so it needs the noded of this
--- tree. A tree without the test file skips. An exit code of 0 proves nothing:
--- a run that matched no test also exits 0.
-$test_file = "services/blobd/tests/bus_v2.rs"
-$argv = ["cargo", "test", "--locked", "--color", "never", "-p", "blobd", "--test", "bus_v2", "--", "--ignored"]
+-- blobd's ignored broker test: real brokers, so it needs the noded and blobd of
+-- this tree. A tree without the test file skips. An exit code of 0 proves
+-- nothing: a run that matched no test also exits 0.
+$test_file = "services/blobd/src/bus_v2_tests.rs"
+-- A --lib test builds no binary: without this it spawns a stale or no blobd.
+$build = ["cargo", "build", "--locked", "-p", "blobd", "-p", "noded"]
+$argv = ["cargo", "test", "--locked", "--color", "never", "-p", "blobd", "--lib", "--", "--ignored", "bus_v2_tests"]
 
 -- True when one harness ran, at least one test passed and none failed.
 fn proven($r)
@@ -11,4 +13,4 @@ fn proven($r)
   return len($results) == 1 and re_match($results[0], "^test result: ok\\. [1-9][0-9]* passed; 0 failed;")
 end
 
-{test_file: $test_file, argv: $argv, proven: proven}
+{test_file: $test_file, build: $build, argv: $argv, proven: proven}
