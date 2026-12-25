@@ -5429,7 +5429,10 @@ fn super_window_actions_and_title_bar_bus_verb() {
         .iter()
         .map(|event| &event["title_bar"])
         .collect();
-    assert_eq!(titles, [&json!("hidden"), &json!("shown"), &json!("hidden")]);
+    assert_eq!(
+        titles,
+        [&json!("hidden"), &json!("shown"), &json!("hidden")]
+    );
 
     // A drag under way when the session locks ends with the lock: the lock
     // surface gets the next press and release as a pair, the window stays and
