@@ -1230,8 +1230,10 @@ fn resolve_icon_exact($ctx, $name, $size, $scale, $theme)
   end
   -- A selected theme can replace an app's artwork with a symbolic glyph.
   -- Search this theme only: inherited/fallback aliases must not take over
-  -- an app that the selected theme has not explicitly aliased.
-  if not ends_with($name, "-symbolic") then
+  -- an app that the selected theme has not explicitly aliased. hicolor is
+  -- where packages drop their own files, not a chosen look: Firefox's symbolic
+  -- file there is drawn with context-fill, which paints nothing outside it.
+  if $theme != "hicolor" and not ends_with($name, "-symbolic") then
     $loaded = load_theme($ctx, $theme)
     $ctx = $loaded.ctx
     if $loaded.meta != nil then

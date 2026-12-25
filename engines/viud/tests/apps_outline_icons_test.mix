@@ -37,6 +37,8 @@ try
   check($r.hit != nil and $r.hit.path == $tmp .. "/icons/hicolor/scalable/apps/unaliased.png", "inherited/fallback aliases must not replace artwork")
   $r = $a.resolve_icon($ctx, "firefox", 48, 1, "absent")
   check($r.hit != nil and $r.hit.path == $tmp .. "/icons/hicolor/scalable/apps/firefox.png", "another theme keeps original artwork")
+  $r = $a.resolve_icon($ctx, "unaliased", 48, 1, "hicolor")
+  check($r.hit != nil and $r.hit.path == $tmp .. "/icons/hicolor/scalable/apps/unaliased.png", "a package's symbolic file in hicolor must not replace its artwork")
   $r = $a.resolve_icon($ctx, "firefox-symbolic", 48, 1, "selected")
   check($r.hit != nil and $r.hit.path == $tmp .. "/icons/selected/scalable/apps/firefox-symbolic.svg", "explicit symbolic name")
   $r = $a.resolve_icon($ctx, $tmp .. "/absolute.png", 48, 1, "selected")
