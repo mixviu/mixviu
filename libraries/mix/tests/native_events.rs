@@ -142,13 +142,22 @@ end
         handlers_run(&all, "notification.forgotten", &marker).await,
         ["gap:notify.changed"]
     );
-    // The scene worker stamps its own id on every event.
+    // A publisher chooses the command, so it can even be the fallback's name.
+    assert_eq!(
+        handlers_run(&all, "topic.*", &marker).await,
+        ["gap:notify.changed"]
+    );
+    // The scene worker stamps its own id on every event. Same three answers.
     let mut stamped = marker.to_vec();
     stamped.push(("id", "12"));
     assert_eq!(
         handlers_run(&all, command, &stamped).await,
         ["gap:notify.changed"]
     );
+    let source = format!("$seen = []{EXACT}{FALLBACK}");
+    assert_eq!(handlers_run(&source, command, &stamped).await, ["exact"]);
+    let source = format!("$seen = []{FALLBACK}");
+    assert_eq!(handlers_run(&source, command, &stamped).await, ["fallback"]);
 }
 
 #[tokio::test(flavor = "current_thread")]

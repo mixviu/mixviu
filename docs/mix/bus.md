@@ -775,22 +775,6 @@ deliveries reach a matching `on` handler; `unsubscribe("topic.name")` drops it.
 Declare `on "topic.*"` to handle topic deliveries that have no exact command
 handler. The topic and command stay available in `$event`. The fallback is
 omitted from the command manifest and HELP.
-
-A broker that had to drop records for a slow subscriber says so with one
-marker on the topic: `$event.headers.gap` is `"true"` and the body is
-`{"gap":true,"lost_count":n}`. The marker carries the command of the latest
-lost record only. A script that follows a topic with more than one command
-declares `on bus.gap`, which takes every marker, and reads the state again for
-`$event.headers.topic`. Without it, a marker goes to the handler for its
-command, or to `topic.*`, and that handler tests `$event.headers.gap` before
-it uses any field of the record. A marker runs one of these, never two.
-
-```mix
-on bus.gap
-  if $event.headers.topic == "notify.changed" then $stale = true end
-end
-```
-
 Both are builtins that require a live broker — unlike `send`/`emit`, they
 **raise** rather than no-op when no broker is reachable (a script must not believe
 it subscribed when it didn't).
@@ -801,6 +785,31 @@ on metrics.cpu
   print("cpu sample: " .. $event.body)
 end
 -- … then enter serve mode / the event pump to actually receive them
+```
+
+#### Lost records: `on bus.gap`
+
+A broker that had to drop records for a slow subscriber says so with one
+marker on the topic: `$event.headers.gap` is `"true"` and the body is
+`{"gap":true,"lost_count":n}`. The marker carries the command of the latest
+lost record only.
+
+A script that follows a topic with more than one command declares
+`on bus.gap`, which takes every marker, and reads the state behind
+`$event.headers.topic` again, or marks it stale. Without it, a marker goes to
+the handler for its command, or to `topic.*`. That handler tests
+`$event.headers.gap` first, because the body is not an ordinary record. A
+marker runs one of these, never two. As with any delivery, a reserved command
+such as `HELP` never reaches a handler.
+
+While a subscriber stays behind, markers may be all it gets. Never wait for the
+next record to put things right. Keep one read in flight, and let the markers
+that arrive meanwhile ask for one more.
+
+```mix
+on bus.gap
+  if $event.headers.topic == "notify.changed" then $stale = true end
+end
 ```
 
 ---

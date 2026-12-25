@@ -6954,9 +6954,16 @@ impl Evaluator {
             is_drop_marker
                 .then(|| handlers.get(TOPIC_GAP))
                 .flatten()
-                .or_else(|| handlers.get(&event.command))
-                .filter(|_| event.command != TOPIC_FALLBACK)
-                .or_else(|| is_topic.then(|| handlers.get(TOPIC_FALLBACK)).flatten())
+                .or_else(|| {
+                    handlers
+                        .get(&event.command)
+                        .filter(|_| event.command != TOPIC_FALLBACK)
+                })
+                .or_else(|| {
+                    (is_topic || is_drop_marker)
+                        .then(|| handlers.get(TOPIC_FALLBACK))
+                        .flatten()
+                })
                 .cloned()
                 .unwrap_or_default()
         };
