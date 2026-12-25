@@ -12,6 +12,19 @@
 //! `quota_total_bytes`, `quota_owner_default_bytes`,
 //! `quota_owner: <owner>=<bytes>` (repeatable). The byte values accept
 //! plain integers or a `KiB` family suffix.
+//!
+//! A template, with RFC 1918 example values:
+//!
+//! ```text
+//! # The byte lane binds this node's mesh address only: the node's
+//! # mesh_addr in node.conf.mix, a private inner address (RFC 1918,
+//! # RFC 6598 or an IPv6 ULA). blobd refuses any other, and refuses
+//! # loopback, link-local, multicast and public addresses even when
+//! # mesh_addr names them.
+//! lane_bind: 10.42.0.5:4210
+//! quota_total_bytes: 4GiB
+//! quota_owner_default_bytes: 1GiB
+//! ```
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -65,8 +78,9 @@ pub struct Config {
     /// with a root per instance.
     pub name: Option<String>,
     /// Byte-lane bind `<ip>:<port>`. The listener exists only when
-    /// this is set, and only after `bind_is_wg` has proved the IP is
-    /// this node's `mesh_addr` (fail closed, exit 2).
+    /// this is set, and only after `prove_mesh_bind` has proved the IP
+    /// is a private inner address (RFC 1918, RFC 6598 or an IPv6 ULA)
+    /// and this node's `mesh_addr` (fail closed, exit 2).
     pub lane_bind: Option<SocketAddr>,
     /// Concurrent lane uploads admitted at once; beyond it, 503.
     pub lane_max_uploads: usize,
