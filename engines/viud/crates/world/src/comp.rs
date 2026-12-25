@@ -675,6 +675,14 @@ impl CompState {
             // the first buffer of the pin. Only buffer loss ends its mapping.
             if was_mapped {
                 self.end_panel_authority(id);
+                // A move or resize of a window that unmaps ends here, and its
+                // End or Cancel then finds nothing: either would configure
+                // and re-place a window the client just hid, and that
+                // configure would leave its re-show unanswered.
+                if self.interactive.is_some_and(|grab| grab.id == id) {
+                    self.interactive = None;
+                    self.drag = None;
+                }
             }
             placement_menu::dismiss_target(self, id);
         }
@@ -1169,6 +1177,46 @@ mod panel_return_tests {
         assert!(comp.set_mapped(id, false));
         assert!(!comp.panels.corner_focus.contains_key(&corner_key));
         assert!(!comp.panels.focus_owed.contains_key(&key));
+    }
+
+    #[test]
+    fn an_unmap_ends_the_windows_move_without_touching_it() {
+        let mut comp = CompState::default();
+        let (id, _) = comp
+            .registry
+            .take_role(SurfaceHandle::X11(1), SurfaceRole::Toplevel, None)
+            .unwrap();
+        let (other, _) = comp
+            .registry
+            .take_role(SurfaceHandle::X11(2), SurfaceRole::Toplevel, None)
+            .unwrap();
+        assert!(comp.set_mapped(id, true));
+        assert!(comp.set_mapped(other, true));
+        let grab = Interactive {
+            id,
+            edges: 0,
+            float_on_resize: false,
+            delta: (0.0, 0.0),
+            start: None,
+            pointer_start: (0.0, 0.0).into(),
+            anchor: None,
+            updated: false,
+            ended: false,
+            cancelled: false,
+            last_size: None,
+        };
+        comp.interactive = Some(grab);
+        assert!(comp.set_mapped(other, false));
+        assert_eq!(comp.interactive, Some(grab), "another window's unmap");
+        assert!(comp.set_mapped(id, false));
+        assert_eq!(comp.interactive, None);
+        assert!(comp.drag.is_none());
+        // Its Cancel, arriving after the unmap, finds nothing to restore.
+        comp.apply(SurfaceEvent::Interactive {
+            handle: SurfaceHandle::X11(1),
+            op: InteractiveOp::Cancel,
+        });
+        assert_eq!(comp.interactive, None);
     }
 
     #[test]
