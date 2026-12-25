@@ -5,7 +5,7 @@ $QUIET = 1
 
 fn empty($history = false)
   return {history: $history, rows: {}, seq: nil, dirty: true, revision: 0,
-    reading: false, pending: [], run: 0, at: 0, confirming: false}
+    reading: 0, pending: [], run: 0, at: 0, confirming: false}
 end
 
 fn invalidate($cache)
@@ -22,7 +22,7 @@ fn reconnect($cache)
 end
 
 fn begin_read($cache)
-  $cache.reading = true
+  $cache.reading = $cache.reading + 1
   return $cache
 end
 
@@ -30,9 +30,12 @@ fn list_args($cache)
   return $cache.history ? {all: true} : {}
 end
 
+-- Two reads can overlap: a refresh asked for over the Bus beside the scene's
+-- own. The first good reply is the list; a later one may be older, so it is
+-- ignored, and the changes held for it stay until every read is back.
 fn finish_read($cache, $revision, $rows)
-  $cache.reading = false
-  if $revision == $cache.revision and type($rows) == "list" then
+  $cache.reading = max(0, $cache.reading - 1)
+  if $cache.dirty and $revision == $cache.revision and type($rows) == "list" then
     $cache.rows = {}
     for each $row in $rows
       $cache.rows[to_string($row.id)] = $row
@@ -43,7 +46,7 @@ fn finish_read($cache, $revision, $rows)
     end
     $cache.dirty = false
   end
-  $cache.pending = []
+  if $cache.reading == 0 then $cache.pending = [] end
   return $cache
 end
 
@@ -74,7 +77,7 @@ fn receive($cache, $event, $now)
   $record = contains(["notification.created", "notification.closed", "notification.answered",
     "notification.read", "notification.presented"], $command) and type($args.id) == "number"
   if $record or ($command == "notification.forgotten" and type($args.ids) == "list") then
-    if $cache.reading then
+    if $cache.reading > 0 then
       $cache.pending = push($cache.pending, {command: $command, args: $args})
     end
     $cache.rows = fold($cache.rows, $cache.history, $command, $args)
