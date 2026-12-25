@@ -11,13 +11,13 @@
 //! reconnect event. No heartbeat: an attached mirror that hears nothing is
 //! current.
 //!
-//! The attached nodes and their modes are kept beside the store in
-//! `mirrors.json`, so an authority that restarts contacts them
+//! The attached nodes are also kept beside the store (`mirrors.json`, a
+//! plain list, not sealed), so an authority that restarts pushes to them
 //! at once instead of leaving them stale until their own next reconnect.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use settings::{Binding, Revision};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -29,12 +29,6 @@ pub const MAX_PUSH_FAILURES: u8 = 8;
 pub const PUSH_TIMEOUT: Duration = Duration::from_secs(5);
 /// A forwarded write waits this long for the authority's receipt.
 pub const FORWARD_TIMEOUT: Duration = Duration::from_secs(15);
-/// At most this many forwarded writes wait for the authority at once; the
-/// next is refused as busy, never queued. Each holds a body of at most
-/// 64 KiB (the receive lane) while it waits: up to [`FORWARD_TIMEOUT`] for
-/// the authority, then for the reply's send to the caller, which has no
-/// timeout of its own (only a stuck socket write could hold it longer).
-pub const MAX_FORWARDS: usize = 16;
 /// At most this many mirrors attach to one authority: a machine has a few
 /// desks, and an attach is refused beyond it.
 pub const MAX_MIRRORS: usize = 16;
@@ -61,47 +55,6 @@ pub struct AttachRequest {
     /// The revision the mirror holds; behind the authority's, it is pushed
     /// at once.
     pub revision: Revision,
-    /// Omitted by v1 mirrors.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub notices: bool,
-}
-
-/// The revision advertised by a cache-free push. Kept in a header so a v1
-/// mirror can decode the unchanged body and give its usual "no record" reply.
-pub const NOTICE_REVISION: &str = "settings-revision";
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Notice {
-    pub incarnation: String,
-    pub revision: Revision,
-}
-
-impl Notice {
-    pub fn parse(header: &str) -> Option<Self> {
-        let (incarnation, revision) = header.split_once('/')?;
-        created(incarnation)?;
-        Some(Self {
-            incarnation: incarnation.into(),
-            revision: Revision(revision.parse().ok()?),
-        })
-    }
-
-    pub fn newer_than(&self, incarnation: &str, revision: Revision) -> bool {
-        if self.incarnation == incarnation {
-            self.revision > revision
-        } else {
-            supersedes((incarnation, revision), (&self.incarnation, self.revision))
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    #[default]
-    Unknown,
-    Full,
-    Notice,
 }
 
 /// `settings.mirror.revision`: authority → mirror.
@@ -133,7 +86,6 @@ pub struct RevisionPush {
 
 #[derive(Clone, Debug)]
 struct Mirror {
-    mode: Mode,
     /// The revision the mirror last acknowledged.
     acked: Option<Revision>,
     /// A push is in flight.
@@ -147,10 +99,9 @@ struct Mirror {
 }
 
 impl Mirror {
-    fn new(mode: Mode) -> Self {
+    fn new(acked: Option<Revision>) -> Self {
         Self {
-            mode,
-            acked: None,
+            acked,
             busy: false,
             failures: 0,
             retry_at: None,
@@ -171,32 +122,19 @@ impl Attached {
     /// (each to be pushed at once). An unreadable file is an empty table.
     pub fn load(root: &Path) -> Self {
         let file = root.join("mirrors.json");
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Saved {
-            Modes(BTreeMap<String, Mode>),
-            Nodes(Vec<String>),
-        }
-        let nodes = std::fs::read(&file)
+        let nodes: BTreeSet<String> = std::fs::read(&file)
             .ok()
-            .and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok())
-            .map(|saved| match saved {
-                Saved::Modes(modes) => modes,
-                Saved::Nodes(nodes) => nodes
-                    .into_iter()
-                    .map(|node| (node, Mode::Unknown))
-                    .collect(),
-            })
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         Self {
             mirrors: nodes
                 .into_iter()
-                .filter(|(node, _)| valid_node(node))
+                .filter(|n| valid_node(n))
                 .take(MAX_MIRRORS)
-                .map(|(node, mode)| {
-                    let mut mirror = Mirror::new(mode);
+                .map(|n| {
+                    let mut mirror = Mirror::new(None);
                     mirror.hinted = true;
-                    (node, mirror)
+                    (n, mirror)
                 })
                 .collect(),
             file: Some(file),
@@ -205,13 +143,9 @@ impl Attached {
 
     fn save(&self) {
         let Some(file) = &self.file else { return };
-        let modes: BTreeMap<_, _> = self
-            .mirrors
-            .iter()
-            .map(|(node, m)| (node, m.mode))
-            .collect();
+        let nodes: Vec<&String> = self.mirrors.keys().collect();
         let tmp = file.with_extension("json.tmp");
-        let result = serde_json::to_vec(&modes)
+        let result = serde_json::to_vec(&nodes)
             .map_err(std::io::Error::other)
             .and_then(|bytes| std::fs::write(&tmp, bytes))
             .and_then(|()| std::fs::rename(&tmp, file));
@@ -220,10 +154,10 @@ impl Attached {
         }
     }
 
-    /// Attach (or re-attach) `node`, to which the current `revision` is
-    /// being returned in this exchange. False when the
+    /// Attach (or re-attach) `node` holding `revision`, what it says it
+    /// has: a lost answer is then made good by the next push. False when the
     /// table is full and `node` is new, or `node` is not a node name.
-    pub fn attach(&mut self, node: &str, revision: Revision, mode: Mode) -> bool {
+    pub fn attach(&mut self, node: &str, revision: Revision) -> bool {
         let fresh = !self.mirrors.contains_key(node);
         if !valid_node(node) || (fresh && self.mirrors.len() >= MAX_MIRRORS) {
             return false;
@@ -231,14 +165,12 @@ impl Attached {
         let entry = self
             .mirrors
             .entry(node.to_owned())
-            .or_insert_with(|| Mirror::new(mode));
-        let save = fresh || entry.mode != mode;
-        entry.mode = mode;
+            .or_insert_with(|| Mirror::new(None));
         entry.acked = Some(revision);
         entry.failures = 0;
         entry.retry_at = None;
         entry.hinted = false;
-        if save {
+        if fresh {
             self.save();
         }
         true
@@ -259,11 +191,7 @@ impl Attached {
 
     /// The mirrors to push `current` to now: behind it, idle, and not
     /// waiting out a backoff. Each returned is marked busy.
-    pub fn due(
-        &mut self,
-        current: Revision,
-        now: Instant,
-    ) -> Vec<(String, Option<Revision>, Mode)> {
+    pub fn due(&mut self, current: Revision, now: Instant) -> Vec<(String, Option<Revision>)> {
         let mut out = Vec::new();
         for (node, mirror) in &mut self.mirrors {
             if mirror.busy || mirror.acked == Some(current) {
@@ -274,38 +202,9 @@ impl Attached {
             }
             mirror.busy = true;
             mirror.retry_at = None;
-            out.push((node.clone(), mirror.acked, mirror.mode));
+            out.push((node.clone(), mirror.acked));
         }
         out
-    }
-
-    /// Only the reply of a v1 mirror to an unknown-mode notice permits a
-    /// full push. A concurrent attach takes precedence.
-    ///
-    /// The mirror has just answered, so it exists: an entry loaded from
-    /// `mirrors.json` stops being a hint, and the full push that follows
-    /// gets the normal bounded retry instead of being dropped on its first
-    /// failure.
-    pub fn legacy_refusal(&mut self, node: &str) {
-        if let Some(mirror) = self.mirrors.get_mut(node) {
-            mirror.busy = false;
-            mirror.hinted = false;
-            mirror.failures = 0;
-            mirror.retry_at = None;
-            if mirror.mode == Mode::Unknown {
-                mirror.mode = Mode::Full;
-                self.save();
-            }
-        }
-    }
-
-    pub fn accepted_notice(&mut self, node: &str) {
-        if let Some(mirror) = self.mirrors.get_mut(node)
-            && mirror.mode == Mode::Unknown
-        {
-            mirror.mode = Mode::Notice;
-            self.save();
-        }
     }
 
     /// The outcome of one push. A mirror failing [`MAX_PUSH_FAILURES`]
@@ -316,9 +215,6 @@ impl Attached {
             return false;
         };
         mirror.busy = false;
-        if mirror.acked.is_some_and(|acked| acked >= revision) {
-            return false;
-        }
         if ok {
             mirror.acked = Some(revision);
             mirror.failures = 0;
@@ -347,7 +243,7 @@ impl Attached {
             .map(|(node, m)| {
                 (
                     node.clone(),
-                    json!({"revision": m.acked, "failures": m.failures, "mode": m.mode}),
+                    json!({"revision": m.acked, "failures": m.failures}),
                 )
             })
             .collect::<serde_json::Map<_, _>>()
@@ -364,7 +260,50 @@ pub fn valid_node(node: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// The node and service from the verified Bus caller.
+/// The statuses settingsd answers a write with, as success (rc 0) or as
+/// refusal (rc 10).
+const ANSWERED: [&str; 3] = ["valid", "changed", "unchanged"];
+const REFUSED: [&str; 10] = [
+    "conflict",
+    "validation_failed",
+    "wrong_target",
+    "outcome_unknown",
+    "storage_failed",
+    "operation_id_reused",
+    "revision_exhausted",
+    "snapshot_too_large",
+    "unsupported_schema",
+    "not_ready",
+];
+
+/// Whether a forwarded reply came from the authority itself: a JSON object
+/// whose `status` is one settingsd answers a write with, under the rc it
+/// answers it with. A broker that cannot reach the authority (no route, no
+/// such service, a dropped mesh link) answers with neither.
+pub fn from_authority(rc: u8, body: &str) -> bool {
+    let Some(status) = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v.get("status")?.as_str().map(str::to_owned))
+    else {
+        return false;
+    };
+    match rc {
+        0 => ANSWERED.contains(&status.as_str()),
+        10.. => REFUSED.contains(&status.as_str()),
+        _ => false,
+    }
+}
+
+/// Who the broker says sent a command across the mesh. Everything here is
+/// the broker's, never the caller's: `broker_peer` and `broker_service` are
+/// reserved headers it strips from callers and stamps on a delivery from a
+/// verified peer, and `from` is the registered name of the connection the
+/// message came in on, which for the mesh is the peer's bridge,
+/// `bridge-<node>` (a name the register gate keeps for that peer under
+/// admission enforce). The peer's node is the stamp, else the bridge's name.
+/// Its service is known only where the broker stamps it: noded has no
+/// remote-service identity on every mesh path yet, which is why a push is
+/// also confirmed with the authority itself ([`Confirmation`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sender<'a> {
     pub node: Option<&'a str>,
@@ -372,6 +311,21 @@ pub struct Sender<'a> {
 }
 
 impl<'a> Sender<'a> {
+    pub fn of(command: &'a bus::native_client::IncomingCommand) -> Self {
+        Self::from_headers(
+            command.header("broker_peer"),
+            command.header("broker_service"),
+            &command.from,
+        )
+    }
+
+    pub fn from_headers(peer: Option<&'a str>, service: Option<&'a str>, from: &'a str) -> Self {
+        Self {
+            node: peer.or_else(|| from.strip_prefix("bridge-")),
+            service,
+        }
+    }
+
     /// A push or stop notice: from the configured authority's node, and from
     /// its settingsd wherever the broker names the service.
     pub fn is_authority(&self, node: &str) -> bool {
@@ -470,11 +424,11 @@ mod tests {
     fn a_behind_mirror_is_pushed_once_and_a_failing_one_backs_off_then_drops() {
         let mut table = Attached::default();
         let now = Instant::now();
-        table.attach("beta", Revision(3), Mode::Full);
+        table.attach("beta", Revision(3));
         assert!(table.due(Revision(3), now).is_empty(), "current: no push");
         assert_eq!(
             table.due(Revision(4), now),
-            [("beta".to_owned(), Some(Revision(3)), Mode::Full)]
+            [("beta".to_owned(), Some(Revision(3)))]
         );
         assert!(table.due(Revision(4), now).is_empty(), "one in flight");
         assert!(!table.finished("beta", Revision(4), false, now));
@@ -496,8 +450,8 @@ mod tests {
     fn success_acknowledges_and_reconnect_pushes_everyone_again() {
         let mut table = Attached::default();
         let now = Instant::now();
-        table.attach("gamma", Revision(1), Mode::Full);
-        table.attach("beta", Revision(1), Mode::Full);
+        table.attach("gamma", Revision(1));
+        table.attach("beta", Revision(1));
         assert_eq!(table.due(Revision(2), now).len(), 2);
         table.finished("gamma", Revision(2), true, now);
         table.finished("beta", Revision(2), true, now);
@@ -510,8 +464,8 @@ mod tests {
     fn a_stale_entry_in_the_file_costs_one_failed_push_then_is_dropped() {
         let dir = tempfile::tempdir().unwrap();
         let mut table = Attached::load(dir.path());
-        table.attach("gamma", Revision(2), Mode::Full);
-        table.attach("delta", Revision(2), Mode::Full);
+        table.attach("gamma", Revision(2));
+        table.attach("delta", Revision(2));
         // A restart: both are hints until they acknowledge.
         let mut again = Attached::load(dir.path());
         let now = Instant::now();
@@ -538,72 +492,23 @@ mod tests {
     }
 
     #[test]
-    fn an_old_list_entry_that_refuses_the_notice_keeps_the_bounded_retry() {
-        let dir = tempfile::tempdir().unwrap();
-        // A plain node list, as a v1 authority wrote it.
-        std::fs::write(dir.path().join("mirrors.json"), br#"["beta"]"#).unwrap();
-        let mut table = Attached::load(dir.path());
-        let now = Instant::now();
-        assert_eq!(
-            table.due(Revision(2), now),
-            [("beta".to_owned(), None, Mode::Unknown)],
-            "a notice first"
-        );
-        // The v1 mirror's exact refusal: it exists, and wants full pushes.
-        table.legacy_refusal("beta");
-        assert_eq!(
-            table.due(Revision(2), now),
-            [("beta".to_owned(), None, Mode::Full)]
-        );
-        // One transient failure of the full push is retried, not dropped.
-        assert!(
-            !table.finished("beta", Revision(2), false, now),
-            "the answered mirror is no longer a hint"
-        );
-        assert_eq!(table.nodes(), ["beta"]);
-        let at = table.next_retry().expect("backing off");
-        assert_eq!(
-            table.due(Revision(2), at),
-            [("beta".to_owned(), None, Mode::Full)]
-        );
-        assert!(!table.finished("beta", Revision(2), true, at));
-        assert!(table.due(Revision(2), at).is_empty());
-        assert_eq!(
-            Attached::load(dir.path()).status()["beta"]["mode"],
-            "full",
-            "the mode is kept"
-        );
-    }
-
-    #[test]
-    fn the_sender_is_the_verified_node_and_service() {
-        let stamped = Sender {
-            node: Some("alpha"),
-            service: Some("settingsd"),
-        };
+    fn the_sender_is_the_broker_stamp_or_the_bridge_it_came_through() {
+        let stamped = Sender::from_headers(Some("alpha"), Some("settingsd"), "bridge-alpha");
         assert!(stamped.is_authority("alpha"));
         assert!(!stamped.is_authority("beta"));
-        let bridged = Sender {
-            node: Some("alpha"),
-            service: None,
-        };
+        let bridged = Sender::from_headers(None, None, "bridge-alpha");
         assert!(
             bridged.is_authority("alpha"),
             "the service is unknown on this path"
         );
-        let other = Sender {
-            node: Some("alpha"),
-            service: Some("observer"),
-        };
+        let other = Sender::from_headers(Some("alpha"), Some("observer"), "bridge-alpha");
         assert!(
             !other.is_authority("alpha"),
             "a stamped service that is not settingsd"
         );
-        let local = Sender {
-            node: None,
-            service: None,
-        };
+        let local = Sender::from_headers(None, None, "observer");
         assert!(!local.is_authority("alpha") && !local.is_node("alpha"));
+        assert!(Sender::from_headers(None, None, "bridge-beta").is_node("beta"));
     }
 
     #[test]
@@ -655,18 +560,15 @@ mod tests {
     fn the_attached_set_is_capped_and_names_only_nodes() {
         let mut table = Attached::default();
         for i in 0..MAX_MIRRORS {
-            assert!(table.attach(&format!("node-{i}"), Revision(1), Mode::Full));
+            assert!(table.attach(&format!("node-{i}"), Revision(1)));
         }
+        assert!(!table.attach("one-too-many", Revision(1)), "full");
         assert!(
-            !table.attach("one-too-many", Revision(1), Mode::Full),
-            "full"
-        );
-        assert!(
-            table.attach("node-0", Revision(2), Mode::Full),
+            table.attach("node-0", Revision(2)),
             "a re-attach still fits"
         );
-        assert!(!Attached::default().attach("Not A Node", Revision(1), Mode::Full));
-        assert!(!Attached::default().attach("", Revision(1), Mode::Full));
+        assert!(!Attached::default().attach("Not A Node", Revision(1)));
+        assert!(!Attached::default().attach("", Revision(1)));
     }
 
     #[test]
@@ -693,14 +595,35 @@ mod tests {
     fn the_table_survives_a_restart() {
         let dir = tempfile::tempdir().unwrap();
         let mut table = Attached::load(dir.path());
-        table.attach("delta", Revision(7), Mode::Full);
+        table.attach("delta", Revision(7));
         let again = Attached::load(dir.path());
         assert_eq!(again.nodes(), ["delta"]);
         let mut again = again;
         assert_eq!(
             again.due(Revision(7), Instant::now()),
-            [("delta".to_owned(), None, Mode::Full)],
+            [("delta".to_owned(), None)],
             "pushed at once after a restart"
         );
+    }
+
+    #[test]
+    fn only_a_settingsd_answer_is_relayed() {
+        assert!(from_authority(10, r#"{"status":"conflict","revision":3}"#));
+        assert!(from_authority(0, r#"{"status":"changed"}"#));
+        assert!(
+            !from_authority(0, r#"{"status":"conflict"}"#),
+            "a refusal under rc 0"
+        );
+        assert!(
+            !from_authority(10, r#"{"status":"changed"}"#),
+            "a receipt under rc 10"
+        );
+        assert!(
+            !from_authority(10, r#"{"status":"anything"}"#),
+            "not a settingsd status"
+        );
+        assert!(!from_authority(10, ""));
+        assert!(!from_authority(10, r#"{"error_code":"UNKNOWN_COMMAND"}"#));
+        assert!(!from_authority(10, "Mesh bridge error: closed"));
     }
 }

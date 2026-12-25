@@ -9,13 +9,9 @@
 //! receipts. Everything is driven by events: a commit, a push, a broker
 //! (re)connect, a forwarded write's outcome. Nothing polls.
 use crate::authority::{Authority, Role};
-use crate::mirroring::{
-    self, AttachRequest, Attached, Mode, NOTICE_REVISION, Notice, RevisionPush,
-};
+use crate::mirroring::{self, AttachRequest, Attached, RevisionPush};
 use crate::store::Store;
-use bus::native_client::{ConnState, IncomingCommand, SupervisedClient};
-use bus::native_session::{Caller, RemoteKind};
-use bus::{BoundedDeliveryEvent, CommandManifestEntry, SupervisedDelivery};
+use bus::native_client::{BoundedIncomingEvent, ConnState, IncomingCommand, SupervisedClient};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use settings::*;
@@ -42,7 +38,6 @@ pub const MIRROR_ATTACH: &str = "settings.mirror.attach";
 pub const MIRROR_REVISION: &str = "settings.mirror.revision";
 /// The writes a mirror forwards to its authority.
 const WRITES: [&str; 3] = ["settings.validate", "settings.apply", "settings.reset"];
-const NOTICE_CAPABILITY: &str = "settings-notices";
 // A push carries a full sealed cache plus binding and per-topic revision metadata.
 const MAX_REVISION_PUSH_BYTES: usize = crate::store::MAX_STORE_BYTES as usize + 64 * 1024;
 
@@ -67,46 +62,6 @@ pub fn manifest() -> Vec<bus::CommandDescriptor> {
         )
     }))
     .collect()
-}
-
-fn remote_manifest() -> Vec<CommandManifestEntry> {
-    std::iter::once(("HELP", RemoteKind::Query))
-        .chain(COMMANDS.iter().map(|name| {
-            let kind = match *name {
-                "settings.apply" | "settings.reset" | MIRROR_ATTACH | MIRROR_REVISION => {
-                    RemoteKind::Intent
-                }
-                _ => RemoteKind::Private,
-            };
-            (*name, kind)
-        }))
-        .map(|(name, kind)| CommandManifestEntry::Kind {
-            name: name.into(),
-            kind,
-        })
-        .collect()
-}
-
-/// A remote caller arrives here only with a delivery identity, which noded
-/// stamps only under `remote_policy = enforce` and only on a delivery its gate
-/// admitted (free, allowed or trusted). Under `observe` no identity is stamped,
-/// so a would-refuse delivery is `Caller::Anonymous` and refused below.
-fn admit(name: &str, caller: Caller<'_>) -> Result<(), Value> {
-    if !COMMANDS.contains(&name) {
-        return Ok(());
-    }
-    match caller {
-        Caller::Local(_) => Ok(()),
-        Caller::Remote(remote) if remote.account.name_resolved => {
-            tracing::debug!(command = name, node = %remote.node, account = %remote.account.name, "remote settings request");
-            Ok(())
-        }
-        _ => Err(json!({
-            "status": "unverified_caller",
-            "message": "This settings command requires a verified local caller or a resolved remote account",
-            "hint": "Use the local Unix Bus socket. For mesh calls, the destination needs noded.remote_policy=enforce and an allow for this command."
-        })),
-    }
 }
 
 #[derive(Deserialize)]
@@ -143,10 +98,9 @@ fn describe(body: &str) -> Result<Value, Value> {
     };
     let mirror = json!({
         MIRROR_ATTACH: {"from": "mirror", "sender": "the broker-stamped peer node equals body.node",
-            "body": {"binding": "the authority's", "node": "the mirror's node", "revision": "the revision it holds", "notices": "optional bool"},
-            "answer": "the record, so the mirror catches up in the same round trip"},
+            "body": {"binding": "the authority's", "node": "the mirror's node", "revision": "the revision it holds"},
+            "answer": "the push, so the mirror catches up in the same round trip"},
         MIRROR_REVISION: {"from": "authority", "sender": "the broker-stamped settingsd on the mirror's --mirror-of node",
-            "settings-revision": "incarnation/revision for a cache-free notice",
             "body": {"binding": "", "authority": "its node", "cache": "the sealed record", "changed": "prefixes (informational)", "changed_at": "per topic", "stopping": "bool"}},
     });
     // The mirror commands are no registry prefix: they come with the whole
@@ -276,30 +230,16 @@ enum Event {
     Pushed {
         node: String,
         revision: Revision,
-        mode: Mode,
-        result: PushResult,
+        ok: bool,
     },
     /// A mirror's attach answered (the push it carries) or failed, on
     /// the broker connection `generation` it was sent on.
     Attached {
         generation: u64,
-        outcome: Result<AttachAnswer, String>,
+        outcome: Result<Box<RevisionPush>, String>,
     },
     /// A forwarded write reached the authority, or could not.
     Forwarded { reached: bool },
-}
-
-enum PushResult {
-    Acknowledged,
-    LegacyRefusal,
-    Failed,
-}
-
-#[derive(Deserialize)]
-struct AttachAnswer {
-    push: Box<RevisionPush>,
-    #[serde(default)]
-    notices: bool,
 }
 
 /// The loop's state beside the authority itself.
@@ -317,10 +257,6 @@ struct Ctx {
     generation: u64,
     /// A mirror's attach is in flight.
     attaching: bool,
-    pending_notice: Option<Notice>,
-    legacy_authority: bool,
-    /// A mirror's forwarded writes waiting for the authority.
-    forwards: Arc<tokio::sync::Semaphore>,
 }
 
 impl Ctx {
@@ -388,16 +324,8 @@ impl Ctx {
             return;
         };
         let revision = authority.accepted.revision;
-        for (node, since, mode) in self.mirrors.due(revision, Instant::now()) {
-            let mut headers = BTreeMap::new();
-            if mode != Mode::Full {
-                headers.insert(
-                    NOTICE_REVISION.into(),
-                    format!("{}/{}", authority.accepted.incarnation, revision.0),
-                );
-            }
-            let body = push_of(authority, &own, since, mode == Mode::Full)
-                .and_then(|p| Ok(serde_json::to_string(&p)?));
+        for (node, since) in self.mirrors.due(revision, Instant::now()) {
+            let body = push_of(authority, &own, since).and_then(|p| Ok(serde_json::to_string(&p)?));
             let body = match body {
                 Ok(body) => body,
                 Err(error) => {
@@ -414,27 +342,16 @@ impl Ctx {
                     .call_with_headers_raw_within(
                         &mirroring::address(&node),
                         MIRROR_REVISION,
-                        &headers,
+                        &BTreeMap::new(),
                         &body,
                         mirroring::PUSH_TIMEOUT,
                     )
                     .await;
-                let result = match &reply {
-                    Ok((0, _, _)) => PushResult::Acknowledged,
-                    Ok((10, body, _)) if mode == Mode::Unknown && legacy_notice_refusal(body) => {
-                        PushResult::LegacyRefusal
-                    }
-                    _ => {
-                        tracing::warn!(node, ?reply, "mirror push failed");
-                        PushResult::Failed
-                    }
-                };
-                let _ = events.send(Event::Pushed {
-                    node,
-                    revision,
-                    mode,
-                    result,
-                });
+                let ok = matches!(reply, Ok((0, _, _)));
+                if !ok {
+                    tracing::warn!(node, ?reply, "mirror push failed");
+                }
+                let _ = events.send(Event::Pushed { node, revision, ok });
             });
         }
     }
@@ -460,16 +377,31 @@ impl Ctx {
             binding: authority.accepted.binding.clone(),
             node: own,
             revision: authority.accepted.revision,
-            notices: true,
         };
+        let body = serde_json::to_string(&request).unwrap_or_default();
         let to = mirroring::address(authority_node);
         let client = self.client.clone();
         let events = self.events.clone();
         let generation = client.connection_generation();
         tokio::spawn(async move {
-            let outcome = pull(&client, &to, request)
-                .await
-                .map_err(|error| error.to_string());
+            let reply = client
+                .call_with_headers_raw_within(
+                    &to,
+                    MIRROR_ATTACH,
+                    &BTreeMap::new(),
+                    &body,
+                    mirroring::PUSH_TIMEOUT,
+                )
+                .await;
+            let outcome = match reply {
+                Ok((0, body, _)) => serde_json::from_str::<Value>(&body)
+                    .ok()
+                    .and_then(|v| serde_json::from_value(v.get("push")?.clone()).ok())
+                    .ok_or_else(|| format!("attach answer without a push: {body}")),
+                Ok((rc, body, error)) => Err(format!("rc {rc}: {body} {error:?}")),
+                Err(error) => Err(error.to_string()),
+            };
+            let outcome = outcome.map(Box::new);
             let _ = events.send(Event::Attached {
                 generation,
                 outcome,
@@ -477,43 +409,11 @@ impl Ctx {
         });
     }
 
-    async fn notice(&mut self, authority: &mut Authority, notice: Notice) {
-        let held = &authority.accepted;
-        if !notice.newer_than(&held.incarnation, held.revision) {
-            if notice.incarnation == held.incarnation && notice.revision == held.revision {
-                self.legacy_authority = false;
-                authority.stale = false;
-            }
-            return;
-        }
-        if self.attaching {
-            if self
-                .pending_notice
-                .as_ref()
-                .is_none_or(|pending| notice.newer_than(&pending.incarnation, pending.revision))
-            {
-                self.pending_notice = Some(notice);
-            }
-        } else {
-            self.attach(authority).await;
-        }
-    }
-
     /// Forward a write to the authority and relay its answer; refuse it with
-    /// `authority_unreachable` when the authority cannot be reached. At most
-    /// [`mirroring::MAX_FORWARDS`] wait at once: beyond that the write is
-    /// refused here as busy (the returned body), never queued.
-    fn forward(&self, authority: &Authority, command: &IncomingCommand) -> Result<(), Value> {
+    /// `authority_unreachable` when the authority cannot be reached.
+    fn forward(&self, authority: &Authority, command: &IncomingCommand) {
         let Role::Mirror { node } = &authority.role else {
-            return Ok(());
-        };
-        let Ok(slot) = self.forwards.clone().try_acquire_owned() else {
-            tracing::warn!(
-                node,
-                limit = mirroring::MAX_FORWARDS,
-                "forwarded write refused as busy"
-            );
-            return Err(forwards_busy(node));
+            return;
         };
         let (client, events, node) = (self.client.clone(), self.events.clone(), node.clone());
         let (generation, from, name, id, body) = (
@@ -533,115 +433,21 @@ impl Ctx {
                     mirroring::FORWARD_TIMEOUT,
                 )
                 .await;
-            let (rc, answer, error, reached) = match reply {
-                Ok((rc, answer, error)) => match relayed(error.as_deref()) {
-                    Relayed::Authority => (rc, answer, error, true),
-                    // Enforce mode refuses a call to an absent service
-                    // without disclosing that it is absent: relayed as is.
-                    Relayed::Refused => (rc, answer, error, false),
-                    Relayed::Unreachable => {
-                        tracing::warn!(
-                            node,
-                            rc,
-                            ?error,
-                            "write not forwarded; authority unreachable"
-                        );
-                        (10, mirroring::unreachable(&node).to_string(), None, false)
-                    }
-                },
-                Err(error) => {
-                    tracing::warn!(node, %error, "write not forwarded; authority unreachable");
-                    (10, mirroring::unreachable(&node).to_string(), None, false)
+            let (rc, answer, reached) = match reply {
+                Ok((rc, answer, _)) if mirroring::from_authority(rc, &answer) => (rc, answer, true),
+                other => {
+                    tracing::warn!(node, reply=?other, "write not forwarded; authority unreachable");
+                    (10, mirroring::unreachable(&node).to_string(), false)
                 }
             };
-            if let Some(id) = id
-                && client.connection_generation() == generation
+            if let Err(error) = client
+                .respond_parts(generation, &from, &name, id.as_deref(), rc, &answer)
+                .await
             {
-                let result = if let Some(error) = error {
-                    // Keep the error header as well as the body. No Bus send
-                    // with headers takes the delivery's generation, so this
-                    // checks it just before sending; noded completes a reply
-                    // only from the connection the request went to, so one
-                    // that a reconnect lands on the new transport is dropped
-                    // there while that noded keeps running. Across a noded
-                    // restart it is not: broker ids start again at
-                    // `noded-1`, so a reply in the window between this
-                    // check and the send could answer a new request with
-                    // the same id. Only a BUSY or `remote_not_allowed`
-                    // refusal takes this path, never a receipt. The fix is
-                    // a generation-bound send with headers in libraries/bus
-                    // (TODO-bus).
-                    let headers = BTreeMap::from([
-                        ("type".into(), "response".into()),
-                        ("id".into(), id),
-                        ("rc".into(), rc.to_string()),
-                        ("error".into(), error),
-                    ]);
-                    client
-                        .send_with_headers(&from, &name, &headers, &answer)
-                        .await
-                } else {
-                    client
-                        .respond_parts(generation, &from, &name, Some(&id), rc, &answer)
-                        .await
-                };
-                if let Err(error) = result {
-                    tracing::warn!(%error, "forwarded reply unavailable; the authority holds the receipt");
-                }
+                tracing::warn!(%error, "forwarded reply unavailable; the authority holds the receipt");
             }
-            drop(slot);
             let _ = events.send(Event::Forwarded { reached });
         });
-        Ok(())
-    }
-}
-
-/// The refusal of a forwarded write while [`mirroring::MAX_FORWARDS`] already
-/// wait for the authority.
-fn forwards_busy(node: &str) -> Value {
-    json!({
-        "error_code": "BUSY",
-        "status": "busy",
-        "node": node,
-        "limit": mirroring::MAX_FORWARDS,
-        "message": format!("This mirror already has {} writes waiting for the settings authority on {node}", mirroring::MAX_FORWARDS),
-        "hint": format!("Retry with the same operation_id once an earlier write has its receipt; each waits at most {} s", mirroring::FORWARD_TIMEOUT.as_secs()),
-    })
-}
-
-/// Who answered a forwarded write, judged by the reply's `error` header.
-#[derive(Debug, PartialEq, Eq)]
-enum Relayed {
-    /// The authority's settingsd, or the receive lane in front of it:
-    /// relayed unchanged, and the authority is up.
-    Authority,
-    /// The authority's broker refused delivery without saying whether the
-    /// service is there: relayed unchanged, but the authority was not reached.
-    Refused,
-    /// Anything else: answered as `authority_unreachable`.
-    Unreachable,
-}
-
-/// The `error` header of the receive lane's refusal (`libraries/bus`
-/// supervisor), which the authority's own lane sends.
-const LANE_BUSY: &str = "BUSY";
-/// noded's refusal under `remote_policy = enforce`, sent for a command the
-/// policy refuses and for a service that is not registered (`remote_refusal`
-/// in `services/noded/src/noded.rs`).
-const BROKER_REFUSED: &str = "remote_not_allowed";
-
-/// Fails closed: only the replies listed here are relayed. This is coupled to
-/// noded and `libraries/bus`, which mark every reply they make themselves with
-/// an `error` header (noded's `identity_refusal`, `session_delivery_error`,
-/// `unavailable_service_reply` and the mesh bridge's `Mesh bridge error:`; the
-/// supervisor's `BUSY`). settingsd never sets one, so a reply without it is the
-/// authority's own. A broker error this list does not name, a reworded one
-/// included, makes the write `authority_unreachable` and the cache stale.
-fn relayed(error: Option<&str>) -> Relayed {
-    match error {
-        None | Some(LANE_BUSY) => Relayed::Authority,
-        Some(BROKER_REFUSED) => Relayed::Refused,
-        Some(_) => Relayed::Unreachable,
     }
 }
 
@@ -650,7 +456,6 @@ fn push_of(
     authority: &Authority,
     own: &str,
     since: Option<Revision>,
-    full: bool,
 ) -> anyhow::Result<RevisionPush> {
     let changed_at = authority.board.changed_at();
     let changed = changed_at
@@ -662,11 +467,7 @@ fn push_of(
     Ok(RevisionPush {
         binding: authority.accepted.binding.clone(),
         authority: own.to_owned(),
-        cache: if full {
-            Some(authority.cache(own)?)
-        } else {
-            None
-        },
+        cache: Some(authority.cache(own)?),
         changed,
         changed_at,
         stopping: false,
@@ -676,13 +477,14 @@ fn push_of(
 /// `settings.mirror.attach` at the authority: attach the mirror and answer
 /// with the push, so it catches up in the same round trip. Only the node the
 /// request names may attach it (the broker's stamp, [`mirroring::Sender`]),
-/// into a capped table. The reply already carries the current revision.
+/// into a capped table. The mirror is recorded at the revision it says it
+/// holds, and the caller pushes after answering, so a lost answer heals on
+/// that push.
 async fn attach(
     authority: &Authority,
     ctx: &mut Ctx,
     sender: mirroring::Sender<'_>,
     body: &str,
-    notice_capability: bool,
 ) -> Result<Value, Value> {
     if !matches!(authority.role, Role::Authority(_)) {
         return Err(json!({"status":"wrong_role","role":"mirror"}));
@@ -701,63 +503,12 @@ async fn attach(
         .own_node()
         .await
         .ok_or_else(|| json!({"status":"not_ready","message":"Broker node not known yet"}))?;
-    let push = push_of(authority, &own, Some(request.revision), true)
+    let push = push_of(authority, &own, Some(request.revision))
         .map_err(|e| json!({"status":"storage_failed","message":e.to_string()}))?;
-    let notices = request.notices || notice_capability;
-    let mode = if notices { Mode::Notice } else { Mode::Full };
-    let revision = authority.accepted.revision;
-    if !ctx.mirrors.attach(&request.node, revision, mode) {
+    if !ctx.mirrors.attach(&request.node, request.revision) {
         return Err(json!({"status":"mirror_limit","maximum":mirroring::MAX_MIRRORS}));
     }
-    let mut reply = json!({"status":"attached","revision":revision,"push":push});
-    if notices {
-        reply["notices"] = json!(true);
-    }
-    Ok(reply)
-}
-
-fn legacy_notice_refusal(body: &str) -> bool {
-    serde_json::from_str::<Value>(body)
-        .is_ok_and(|body| body == json!({"status":"not_confirmed","reason":"no record"}))
-}
-
-async fn pull(
-    client: &SupervisedClient,
-    to: &str,
-    mut request: AttachRequest,
-) -> anyhow::Result<AttachAnswer> {
-    let mut headers = BTreeMap::new();
-    loop {
-        let (rc, body, error) = client
-            .call_with_headers_raw_within(
-                to,
-                MIRROR_ATTACH,
-                &headers,
-                &serde_json::to_string(&request)?,
-                mirroring::PUSH_TIMEOUT,
-            )
-            .await?;
-        if rc == 0 {
-            return Ok(serde_json::from_str(&body)?);
-        }
-        // The v1 decoder denies unknown fields before it attaches the mirror.
-        if request.notices
-            && rc == 10
-            && serde_json::from_str::<Value>(&body).is_ok_and(|value| {
-                value["status"] == "validation_failed"
-                    && value["message"]
-                        .as_str()
-                        .is_some_and(|message| message.starts_with("unknown field `notices`,"))
-            })
-        {
-            request.notices = false;
-            // A v1 authority ignores the header. A replacement v2 authority
-            // receiving this retry still learns to send notices.
-            headers.insert(NOTICE_CAPABILITY.into(), "true".into());
-        } else {
-            anyhow::bail!("attach refused (rc {rc}): {body} {error:?}");
-        }
-    }
+    Ok(json!({"status":"attached","revision":authority.accepted.revision,"push":push}))
 }
 
 /// A push at a mirror, from its authority (the caller checked the sender):
@@ -907,8 +658,7 @@ pub async fn serve_at_until(
         Authority::new(store, accepted)
     })
     .await??;
-    let client = connect_service(&noded_url).await?;
-    run(authority, root, client, None, shutdown).await
+    run(authority, root, noded_url, shutdown).await
 }
 
 /// A mirror of `node`'s authority, serving its sealed cache. With no cache
@@ -925,79 +675,78 @@ pub async fn serve_mirror_at(
         mirroring::valid_node(&node),
         "invalid authority node {node:?}"
     );
-    let client = connect_service(&noded_url).await?;
-    let (opened, mirror_client) = (root.clone(), client.clone());
+    let (opened, url) = (root.clone(), noded_url.clone());
     let runtime = tokio::runtime::Handle::current();
-    let (authority, bootstrap) = tokio::task::spawn_blocking(move || {
-        let mut bootstrap = None;
+    let authority = tokio::task::spawn_blocking(move || {
         let (cache, origin) = crate::mirror::open(&opened, &binding, &node, || {
-            let generation = mirror_client.connection_generation();
-            let (own, answer) = runtime.block_on(first_cache(&mirror_client, &binding, &node))?;
-            let mut push = *answer.push;
-            let cache = push
-                .cache
-                .take()
-                .ok_or_else(|| anyhow::anyhow!("the authority sent no record"))?;
-            bootstrap = Some((
-                Bootstrap {
-                    generation,
-                    own,
-                    legacy: !answer.notices,
-                },
-                push.changed_at,
-            ));
-            Ok(cache)
+            runtime
+                .block_on(first_cache(&binding, &node, &url))
+                .map_err(|e| anyhow::anyhow!("the authority on {node} cannot be reached: {e}"))
         })?;
         tracing::info!(
             ?origin,
             revision = cache.revision.0,
             "serving the mirror cache"
         );
-        let mut authority = Authority::mirror(&cache)?;
-        let bootstrap = if let Some((attached, changed_at)) = bootstrap {
-            authority.adopt(&cache, &changed_at)?;
-            Some(attached)
-        } else {
-            None
-        };
-        Ok::<_, anyhow::Error>((authority, bootstrap))
+        Authority::mirror(&cache)
     })
     .await??;
-    run(authority, root, client, bootstrap, std::future::pending()).await
+    run(authority, root, noded_url, std::future::pending()).await
 }
 
-struct Bootstrap {
-    generation: u64,
-    own: String,
-    legacy: bool,
-}
-
-/// Attach on the serving connection, so notices for subsequent commits can
-/// queue while the first cache is written.
+/// The authority's record for a mirror starting with no cache: an attach
+/// over a short-lived connection, before the cache is opened. A mirror with
+/// a cache that verifies never uses it; the attach on connect catches it
+/// up. Only called by [`crate::mirror::open`] when it needs a first cache.
 async fn first_cache(
-    client: &SupervisedClient,
     binding: &Binding,
     node: &str,
-) -> anyhow::Result<(String, AttachAnswer)> {
-    let own = node_name(client)
-        .await
-        .ok_or_else(|| anyhow::anyhow!("broker node name unavailable"))?;
-    let request = AttachRequest {
-        binding: binding.clone(),
-        node: own.clone(),
-        revision: Revision(0),
-        notices: true,
+    noded_url: &str,
+) -> anyhow::Result<crate::mirror::Cache> {
+    // The connect is inside the bound too: a black-holing broker must not
+    // hold the mirror's start past it.
+    let client = tokio::time::timeout(
+        mirroring::PUSH_TIMEOUT,
+        bus::native_client::NodedClient::connect_anonymous(noded_url),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("broker connect timed out"))??;
+    let fetched = async {
+        let info = client.call("noded", "noded.info", json!({})).await?;
+        let own = info["node"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("broker node name unavailable"))?;
+        let request = AttachRequest {
+            binding: binding.clone(),
+            node: own.to_owned(),
+            revision: Revision(0),
+        };
+        let (rc, body, error) = client
+            .call_with_headers_raw(
+                &mirroring::address(node),
+                MIRROR_ATTACH,
+                &BTreeMap::new(),
+                &serde_json::to_string(&request)?,
+            )
+            .await?;
+        anyhow::ensure!(rc == 0, "rc {rc}: {body} {error:?}");
+        let answer: Value = serde_json::from_str(&body)?;
+        let push: RevisionPush = serde_json::from_value(answer["push"].clone())?;
+        push.cache
+            .ok_or_else(|| anyhow::anyhow!("the authority sent no record"))
     };
-    let answer = pull(client, &mirroring::address(node), request).await?;
-    Ok((own, answer))
+    let fetched = tokio::time::timeout(mirroring::PUSH_TIMEOUT, fetched).await;
+    client.close().await;
+    fetched?
 }
 
-async fn connect_service(noded_url: &str) -> anyhow::Result<Arc<SupervisedClient>> {
-    let (mut options, _) = bus::client_helpers::BrokerEnvironment::capture().resolve()?;
-    if let Some(endpoint) = noded_url.strip_prefix("unix://") {
-        options.endpoint = Some(endpoint.into());
-    }
-    options.require_native_session = true;
+async fn run(
+    mut authority: Authority,
+    root: PathBuf,
+    noded_url: String,
+    shutdown: impl std::future::Future<Output = ()> + Send,
+) -> anyhow::Result<()> {
+    tokio::pin!(shutdown);
     let build = buildinfo::build_info!();
     let provenance = bus::RegisterProvenance::from_parts(
         build.pkg,
@@ -1008,29 +757,16 @@ async fn connect_service(noded_url: &str) -> anyhow::Result<Arc<SupervisedClient
         buildinfo::now_rfc3339(),
     );
     let client = Arc::new(
-        SupervisedClient::connect_options("settingsd", noded_url)
-            .verified_unix(options)
-            .bounded_incoming_rpc(64)
+        SupervisedClient::connect_options("settingsd", &noded_url)
+            .bounded_incoming(64)
             .fatal_on_registration_rejection(true)
             .with_commands(manifest())
             .with_provenance(provenance)
             .connect()
             .await?,
     );
-    client.set_command_manifest(remote_manifest()).await;
-    Ok(client)
-}
-
-async fn run(
-    mut authority: Authority,
-    root: PathBuf,
-    client: Arc<SupervisedClient>,
-    bootstrap: Option<Bootstrap>,
-    shutdown: impl std::future::Future<Output = ()> + Send,
-) -> anyhow::Result<()> {
-    tokio::pin!(shutdown);
     let mut incoming = client
-        .deliveries_bounded()
+        .incoming_bounded()
         .ok_or_else(|| anyhow::anyhow!("native incoming already taken"))?;
     let mut state = client.subscribe_state();
     let (events, mut reports) = mpsc::unbounded_channel();
@@ -1048,21 +784,8 @@ async fn run(
         delta_retry: PublicationRetry::default(),
         generation: 0,
         attaching: false,
-        pending_notice: None,
-        legacy_authority: bootstrap.as_ref().is_some_and(|attached| attached.legacy),
-        forwards: Arc::new(tokio::sync::Semaphore::new(mirroring::MAX_FORWARDS)),
     };
-    if let Some(attached) = bootstrap
-        && client.is_connected()
-        && client.connection_generation() == attached.generation
-    {
-        ctx.generation = attached.generation;
-        ctx.node = Some(attached.own);
-        authority.stale = ctx.legacy_authority;
-        ctx.publish(&mut authority).await;
-    } else {
-        connected(&mut authority, &mut ctx).await;
-    }
+    connected(&mut authority, &mut ctx).await;
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     loop {
@@ -1099,49 +822,28 @@ async fn run(
                 ctx.push_due(&authority).await;
             }
             Some(report) = reports.recv() => match report {
-                Event::Pushed { node, revision, mode, result } => {
-                    match result {
-                        PushResult::LegacyRefusal => ctx.mirrors.legacy_refusal(&node),
-                        PushResult::Acknowledged => {
-                            if mode == Mode::Unknown {
-                                ctx.mirrors.accepted_notice(&node);
-                            }
-                            ctx.mirrors.finished(&node, revision, true, Instant::now());
-                        }
-                        PushResult::Failed => {
-                            if ctx.mirrors.finished(&node, revision, false, Instant::now()) {
-                                tracing::warn!(node, "mirror dropped after repeated push failures; it re-attaches on its reconnect");
-                            }
-                        }
+                Event::Pushed { node, revision, ok } => {
+                    if ctx.mirrors.finished(&node, revision, ok, Instant::now()) {
+                        tracing::warn!(node, "mirror dropped after repeated push failures; it re-attaches on its reconnect");
                     }
                     ctx.push_due(&authority).await;
                 }
                 // An answer from before the latest reconnect: that
                 // connection's attach is void, a new one is in flight.
                 Event::Attached { generation, .. } if generation != client.connection_generation() => {}
-                Event::Attached { outcome: Ok(answer), .. } => {
+                Event::Attached { outcome: Ok(push), .. } => {
                     ctx.attaching = false;
-                    let (taken, result) = adopt(authority, &ctx, *answer.push).await;
+                    let (taken, result) = adopt(authority, &ctx, *push).await;
                     authority = taken;
                     match result {
-                        Ok(_) => {
-                            ctx.legacy_authority = !answer.notices;
-                            authority.stale = ctx.legacy_authority;
-                        }
+                        Ok(_) => authority.stale = false,
                         Err(error) => tracing::warn!(%error, "attach answer refused"),
-                    }
-                    if let Some(notice) = ctx.pending_notice.take() {
-                        ctx.notice(&mut authority, notice).await;
                     }
                     ctx.publish(&mut authority).await;
                 }
                 Event::Attached { outcome: Err(error), .. } => {
                     ctx.attaching = false;
-                    authority.stale = true;
                     tracing::warn!(%error, "authority unreachable; serving the cache stale until its push or our reconnect");
-                    if let Some(notice) = ctx.pending_notice.take() {
-                        ctx.notice(&mut authority, notice).await;
-                    }
                     ctx.publish(&mut authority).await;
                 }
                 Event::Forwarded { reached } => {
@@ -1152,10 +854,10 @@ async fn run(
             event = incoming.recv() => {
                 match event {
                     None => break,
-                    Some(BoundedDeliveryEvent::Overflow { dropped, .. }) => tracing::warn!(dropped,"settings request input overflow; callers must resolve receipts"),
-                    Some(BoundedDeliveryEvent::Command(delivery)) => {
-                        if delivery.command().is_topic_delivery() { continue; }
-                        authority = handle(authority, &mut ctx, *delivery).await?;
+                    Some(BoundedIncomingEvent::Overflow { dropped }) => tracing::warn!(dropped,"settings request input overflow; callers must resolve receipts"),
+                    Some(BoundedIncomingEvent::Command(command)) => {
+                        if command.is_topic_delivery() { continue; }
+                        authority = handle(authority, &mut ctx, command).await?;
                     }
                 }
             }
@@ -1201,7 +903,6 @@ async fn connected(authority: &mut Authority, ctx: &mut Ctx) {
         Role::Mirror { .. } => {
             authority.stale = true;
             ctx.attaching = false;
-            ctx.pending_notice = None;
             ctx.attach(authority).await;
             tracing::debug!(attaching = ctx.attaching, node = ?ctx.node, generation = ctx.client.connection_generation(), "mirror connected");
             if !ctx.attaching {
@@ -1326,74 +1027,36 @@ async fn stopping(authority: &Authority, ctx: &Ctx) {
 async fn handle(
     mut authority: Authority,
     ctx: &mut Ctx,
-    delivery: SupervisedDelivery,
+    command: IncomingCommand,
 ) -> anyhow::Result<Authority> {
     let started = std::time::Instant::now();
-    let command = delivery.command();
-    tracing::debug!(command = %command.command, id = ?command.id, from = %command.from,
-        bytes = command.body.len() + command.headers.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>(),
-        "settings request received");
+    tracing::debug!(command = %command.command, id = ?command.id, from = %command.from, "settings request received");
     let name = command.command.as_str();
-    let caller = delivery.caller();
-    if let Err(error) = admit(name, caller) {
-        if let Err(error) = ctx.client.respond(command, 10, &error.to_string()).await {
-            tracing::warn!(%error, "settings refusal unavailable");
-        }
-        return Ok(authority);
-    }
     let mirror = matches!(authority.role, Role::Mirror { .. });
     if mirror && WRITES.contains(&name) {
-        if let Err(busy) = ctx.forward(&authority, command)
-            && let Err(error) = ctx.client.respond(command, 10, &busy.to_string()).await
-        {
-            tracing::warn!(%error, "settings refusal unavailable");
-        }
+        ctx.forward(&authority, &command);
         return Ok(authority);
     }
-    let sender = match caller {
-        Caller::Remote(remote) => mirroring::Sender {
-            node: Some(&remote.node),
-            service: remote.service.as_deref(),
-        },
-        _ => mirroring::Sender {
-            node: None,
-            service: None,
-        },
-    };
+    let sender = mirroring::Sender::of(&command);
     let mirror_of = match &authority.role {
         Role::Mirror { node } => Some(node.clone()),
         Role::Authority(_) => None,
     };
     let reply = match name {
-        MIRROR_ATTACH => {
-            attach(
-                &authority,
-                ctx,
-                sender,
-                &command.body,
-                command.header(NOTICE_CAPABILITY) == Some("true"),
-            )
-            .await
-        }
+        MIRROR_ATTACH => attach(&authority, ctx, sender, &command.body).await,
         MIRROR_REVISION => match mirror_of.as_deref() {
             None => Err(json!({"status":"wrong_role","role":"authority"})),
             // Only the configured authority's settingsd, as the broker
             // stamps it, may push or stop: anything else changes nothing,
             // not even `stale`.
-            Some(node)
-                if !sender.is_authority(node)
-                    || (command.header(NOTICE_REVISION).is_some()
-                        && sender.service != Some("settingsd")) =>
-            {
+            Some(node) if !sender.is_authority(node) => {
                 let refused = mirroring::wrong_sender(&sender, &mirroring::address(node));
                 tracing::warn!(%refused, "mirror command from the wrong sender refused");
                 Err(refused)
             }
             Some(node) => {
                 match decode_bounded::<RevisionPush>(&command.body, MAX_REVISION_PUSH_BYTES) {
-                    Ok(push)
-                        if push.binding != authority.accepted.binding || push.authority != node =>
-                    {
+                    Ok(push) if push.binding != authority.accepted.binding => {
                         Err(json!({"status":"wrong_target","binding":authority.accepted.binding}))
                     }
                     // A stop notice from an authority that still answers is not
@@ -1409,19 +1072,6 @@ async fn handle(
                             Ok(json!({"status":"detached"}))
                         }
                     }
-                    Ok(push) if push.cache.is_none() => {
-                        match command.header(NOTICE_REVISION).and_then(Notice::parse) {
-                            Some(notice) => {
-                                ctx.notice(&mut authority, notice).await;
-                                Ok(
-                                    json!({"status":"noticed","revision":authority.accepted.revision}),
-                                )
-                            }
-                            None => {
-                                Err(json!({"status":"validation_failed","path":NOTICE_REVISION}))
-                            }
-                        }
-                    }
                     Ok(push) => {
                         let binding = authority.accepted.binding.clone();
                         let confirmed = match &push.cache {
@@ -1432,14 +1082,12 @@ async fn handle(
                                     cache,
                                 )
                             }
-                            None => unreachable!("cache-free notices were handled above"),
+                            None => mirroring::Confirmation::Refused("no record".into()),
                         };
                         match confirmed {
                             mirroring::Confirmation::Holds => {
                                 let (taken, reply) = adopt(authority, ctx, push).await;
                                 authority = taken;
-                                ctx.legacy_authority = true;
-                                authority.stale = true;
                                 ctx.publish(&mut authority).await;
                                 reply
                             }
@@ -1509,23 +1157,21 @@ async fn handle(
                 object.insert("mirror_digest".into(), json!(cache.content_digest));
             }
         }
-        if name == "settings.status"
-            && ctx.legacy_authority
-            && let Role::Mirror { node } = &authority.role
-        {
-            object.insert("stale_reason".into(), json!("authority_requires_upgrade"));
-            object.insert("hint".into(), json!(format!("Upgrade the settings authority on {node} to a version that sends revision notices")));
-        }
     }
     let (rc, value) = match reply {
         Ok(value) => (0, value),
         Err(error) => (10, error),
     };
     let body = serde_json::to_string(&value)?;
-    if let Err(error) = ctx.client.respond(command, rc, &body).await {
+    if let Err(error) = ctx.client.respond(&command, rc, &body).await {
         tracing::warn!(%error, "settings reply unavailable; operation receipt retained");
     }
     tracing::debug!(command = %command.command, id = ?command.id, elapsed_us = started.elapsed().as_micros(), "settings response sent");
+    // A mirror attached at the revision it holds is pushed now: harmless
+    // when the answer arrives, the catch-up when it was lost.
+    if name == MIRROR_ATTACH && rc == 0 {
+        ctx.push_due(&authority).await;
+    }
     Ok(authority)
 }
 
@@ -1555,9 +1201,6 @@ mod tests {
             delta_retry: PublicationRetry::default(),
             generation: 0,
             attaching: false,
-            pending_notice: None,
-            legacy_authority: false,
-            forwards: Arc::new(tokio::sync::Semaphore::new(mirroring::MAX_FORWARDS)),
         }
     }
 
@@ -1758,151 +1401,6 @@ mod tests {
                 "{view}"
             );
         }
-    }
-
-    #[test]
-    fn caller_admission_and_command_kinds_keep_settings_off_free_queries() {
-        use bus::native_session::{
-            AgentMarker, AssertedAccount, DeliveryAssurance, DeliveryIdentity, DeliveryLink,
-            HexBytes, MeshTransport,
-        };
-        let mut remote = DeliveryIdentity {
-            version: 2,
-            assurance: DeliveryAssurance::PeerAdmitted,
-            node: "alpha".into(),
-            link: DeliveryLink {
-                transport: MeshTransport::WsD2,
-                epoch: 1,
-                key_fp: HexBytes([0; 32]),
-            },
-            account: AssertedAccount {
-                name: "unresolved".into(),
-                uid: 1000,
-                name_resolved: false,
-            },
-            service: None,
-            session: None,
-            agent: AgentMarker::Agent,
-            kind: None,
-            allow: None,
-            connection_id: HexBytes([0; 16]),
-            broker_epoch: HexBytes([0; 16]),
-        };
-        for name in COMMANDS {
-            assert_eq!(
-                admit(name, Caller::Anonymous).unwrap_err()["status"],
-                "unverified_caller"
-            );
-            assert_eq!(
-                admit(name, Caller::Remote(&remote)).unwrap_err()["status"],
-                "unverified_caller"
-            );
-        }
-        remote.account.name_resolved = true;
-        for name in COMMANDS {
-            assert!(admit(name, Caller::Remote(&remote)).is_ok());
-        }
-        assert!(admit("HELP", Caller::Anonymous).is_ok());
-        let free: Vec<_> = remote_manifest()
-            .into_iter()
-            .filter_map(|entry| match entry {
-                CommandManifestEntry::Kind {
-                    name,
-                    kind: RemoteKind::Query,
-                } => Some(name),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(free, ["HELP"]);
-    }
-
-    /// The `error` headers as noded and the Bus supervisor write them
-    /// (`services/noded/src/noded.rs`: `unavailable_service_reply`, the mesh
-    /// bridge, `identity_refusal`/`remote_refusal`, `session_delivery_error`;
-    /// `libraries/bus`: the receive lane's `BUSY`).
-    #[test]
-    fn only_the_authority_and_its_lane_are_relayed_and_any_other_broker_error_is_unreachable() {
-        assert_eq!(relayed(None), Relayed::Authority, "settingsd's own reply");
-        assert_eq!(
-            relayed(Some("BUSY")),
-            Relayed::Authority,
-            "its receive lane"
-        );
-        assert_eq!(relayed(Some("remote_not_allowed")), Relayed::Refused);
-        for error in [
-            "Service 'settingsd.alpha.bus' not found",
-            "Service 'settingsd.alpha.bus' disconnected",
-            "Mesh bridge error: peer alpha is not connected",
-            "remote_work_limit",
-            "unsupported_principal_version",
-            "invalid_origin_assertion",
-            "UNAVAILABLE",
-            "RESOURCE_LIMIT",
-            // A reworded route failure is still a route failure.
-            "settingsd.alpha.bus is not registered",
-            "",
-        ] {
-            assert_eq!(relayed(Some(error)), Relayed::Unreachable, "{error:?}");
-        }
-    }
-
-    #[tokio::test]
-    async fn a_mirror_refuses_writes_beyond_the_forward_bound_and_queues_none() {
-        let broker = test_broker::Broker::start();
-        let client = SupervisedClient::connect_options("settingsd", &broker.url)
-            .connect()
-            .await
-            .unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let source = fixture_authority(dir.path());
-        let mirror = Authority::mirror(&source.cache("fixture").unwrap()).unwrap();
-        let mut ctx = fixture_ctx(client, dir.path());
-        let (events, mut reports) = mpsc::unbounded_channel();
-        ctx.events = events;
-        let command = IncomingCommand {
-            generation: ctx.client.connection_generation(),
-            from: "caller".into(),
-            command: "settings.apply".into(),
-            id: Some("1".into()),
-            args: Value::Null,
-            body: "{}".into(),
-            headers: BTreeMap::new(),
-        };
-        let waiting = ctx
-            .forwards
-            .clone()
-            .try_acquire_many_owned(mirroring::MAX_FORWARDS as u32)
-            .unwrap();
-        let busy = ctx.forward(&mirror, &command).unwrap_err();
-        assert_eq!(busy["error_code"], "BUSY", "{busy}");
-        assert_eq!(busy["limit"], mirroring::MAX_FORWARDS);
-        assert!(
-            busy["hint"]
-                .as_str()
-                .is_some_and(|h| h.contains("operation_id"))
-        );
-        tokio::task::yield_now().await;
-        assert!(reports.try_recv().is_err(), "nothing forwarded or queued");
-        drop(waiting);
-        ctx.forward(&mirror, &command).unwrap();
-        assert_eq!(
-            ctx.forwards.available_permits(),
-            mirroring::MAX_FORWARDS - 1,
-            "the forward holds a slot while it waits"
-        );
-        let report = tokio::time::timeout(
-            mirroring::FORWARD_TIMEOUT + Duration::from_secs(5),
-            reports.recv(),
-        )
-        .await
-        .expect("the forward finished")
-        .unwrap();
-        assert!(matches!(report, Event::Forwarded { reached: false }));
-        assert_eq!(
-            ctx.forwards.available_permits(),
-            mirroring::MAX_FORWARDS,
-            "and frees it when done"
-        );
     }
 
     #[test]

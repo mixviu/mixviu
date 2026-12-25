@@ -5,9 +5,7 @@
 //! private broker pair. Gated like the other broker tests: run with
 //! `MIX_TEST_NODED_EXE` naming an exact-revision noded and `--ignored`.
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
-use bus::native_client::{
-    BrokerAccount, IncomingCommand, NodedClient, SupervisedClient, UnixConnectOptions,
-};
+use bus::native_client::{IncomingCommand, NodedClient};
 use ed25519_dalek::{Signer as _, SigningKey};
 use mesh_trust::inventory::{
     ALG_ED25519, CANONICAL_ENCODING_V1, InvSignature, InventoryPayload, KeyStatus, SignedInventory,
@@ -17,7 +15,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    os::unix::fs::{MetadataExt, PermissionsExt},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::Duration,
@@ -116,37 +114,13 @@ impl Broker {
                 .args(args)
                 .env("MIX_NODED_URL", self.url())
                 .env("MIX_NODE_CONFIG", self.root.join("etc/node.conf.mix"))
-                .env("RUST_LOG", "settingsd=debug")
-                .env("NO_COLOR", "1")
-                .env("MIX_BROKER_ACCOUNT", broker_account())
+                .env("RUST_LOG", "settingsd=info")
                 .stdout(Stdio::from(log.try_clone().unwrap()))
                 .stderr(Stdio::from(log))
                 .spawn()
                 .unwrap(),
         ))
     }
-
-    async fn verified(&self, name: &str) -> SupervisedClient {
-        let endpoint = self.root.join("run/bus.sock");
-        let metadata = fs::metadata(&endpoint).unwrap();
-        let mut options = UnixConnectOptions::new(BrokerAccount {
-            uid: metadata.uid(),
-            gid: metadata.gid(),
-        });
-        options.endpoint = Some(endpoint);
-        options.require_native_session = true;
-        SupervisedClient::connect_options(name, &self.url())
-            .verified_unix(options)
-            .connect()
-            .await
-            .unwrap()
-    }
-}
-
-fn broker_account() -> String {
-    let output = Command::new("id").arg("-un").output().unwrap();
-    assert!(output.status.success());
-    String::from_utf8(output.stdout).unwrap().trim().into()
 }
 
 /// One broker, or a mesh of brokers that admit each other by a signed
@@ -171,10 +145,6 @@ impl Drop for Fixture {
 }
 impl Fixture {
     fn new(names: &[&str]) -> Self {
-        Self::with_remote_policy(names, "off")
-    }
-
-    fn with_remote_policy(names: &[&str], remote_policy: &str) -> Self {
         let root = tempfile::Builder::new()
             .prefix("settingsd-bus-")
             .tempdir()
@@ -250,30 +220,14 @@ impl Fixture {
                 serde_json::to_vec_pretty(&signed).unwrap(),
             )
             .unwrap();
-            let mut config = json!({
-                "node": name, "wg_ip": ips[i],
-                "noded": {"port": ports[i], "admission": "enforce", "remote_policy": remote_policy,
-                    "unix_socket": broker_root.join("run/bus.sock")}
-            });
-            if remote_policy == "enforce" {
-                let account = broker_account();
-                let peers: Vec<_> = names.iter().filter(|peer| *peer != name).collect();
-                config["noded"]["frame_policy"] = json!("enforce");
-                config["noded"]["remote"] = json!({
-                    "trusted": peers.iter().map(|peer| json!({
-                        "node": peer, "account": account, "sensitive": true,
-                        "transport": "ws-d2", "note": "Fixture operator"
-                    })).collect::<Vec<_>>(),
-                    "allow": peers.iter().map(|peer| json!({
-                        "node": peer, "account": account, "service": "settingsd",
-                        "commands": ["settings.mirror.attach", "settings.mirror.revision"],
-                        "transport": "ws-d2", "note": "Fixture v1 mirrors and authorities"
-                    })).collect::<Vec<_>>()
-                });
-            }
             fs::write(
                 broker_root.join("etc/node.conf.mix"),
-                serde_json::to_vec_pretty(&config).unwrap(),
+                serde_json::to_vec_pretty(&json!({
+                    "node": name, "wg_ip": ips[i],
+                    "noded": {"port": ports[i], "admission": "enforce",
+                        "unix_socket": broker_root.join("run/bus.sock")}
+                }))
+                .unwrap(),
             )
             .unwrap();
             fs::write(
@@ -800,371 +754,11 @@ fn a_batch_publishes_exactly_its_prefixes_and_a_reconnect_republishes_every_topi
     });
 }
 
-/// The v1 doubles below use the attach, push and refusal shapes from
-/// cf4cbe43a9a1475a69cc1370450d5902f339b600 (settingsd service.rs and mirroring.rs).
-fn old_push(authority: &settingsd::authority::Authority) -> Value {
-    json!({
-        "binding": authority.accepted.binding,
-        "authority": "alpha",
-        "cache": authority.cache("alpha").unwrap(),
-        "changed": ["time"],
-        "changed_at": authority.board.changed_at(),
-    })
-}
-
-use settingsd::service::{MIRROR_ATTACH, MIRROR_REVISION};
-
-async fn command_until(
-    incoming: &mut UnboundedReceiver<IncomingCommand>,
-    name: &str,
-) -> IncomingCommand {
-    tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            let event = incoming.recv().await.unwrap();
-            if event.command == name {
-                return event;
-            }
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("no {name} received"))
-}
-
-fn lane_bytes(command: &IncomingCommand) -> usize {
-    command.body.len()
-        + command
-            .headers
-            .iter()
-            .map(|(k, v)| k.len() + v.len())
-            .sum::<usize>()
-}
-
-#[test]
-#[ignore = "requires exact-revision noded (MIX_TEST_NODED_EXE)"]
-fn v2_attach_accepts_large_replies_but_live_legacy_pushes_are_refused() {
-    runtime().block_on(async {
-        let fixture = Fixture::with_remote_policy(&["alpha", "beta"], "enforce");
-        let profile = fixture.profile("alpha");
-        let authority_log = fixture.root.path().join("authority.log");
-        let mirror_log = fixture.root.path().join("mirror.log");
-        let mirror_root = fixture.root.path().join("mirror");
-        let [alpha, beta] = &fixture.brokers[..] else { unreachable!() };
-        let binding: settings::Binding = serde_json::from_value(binding("alpha")).unwrap();
-        let (store, accepted) = settingsd::store::Store::open(&profile, &binding).unwrap();
-        let mut authority = settingsd::authority::Authority::new(store, accepted).unwrap();
-        let old = connect(&alpha.url(), "settingsd").await;
-        let mut incoming = old.incoming_async().await.unwrap();
-        let probe = connect(&beta.url(), "observer").await;
-        let mirror = beta.settingsd(
-            &["serve", "--instance", "alpha", "--mirror-of", "alpha", "--root", mirror_root.to_str().unwrap()],
-            &mirror_log,
-        );
-
-        let request = command_until(&mut incoming, MIRROR_ATTACH).await;
-        assert_eq!(request.args["notices"], true);
-        let message = "unknown field `notices`, expected one of `binding`, `node`, `revision` at line 1 column 75";
-        old.respond(&request, 10, &json!({"status":"validation_failed","message":message}).to_string()).await.unwrap();
-        let request = command_until(&mut incoming, MIRROR_ATTACH).await;
-        assert_eq!(request.args, json!({"binding":binding,"node":"beta","revision":"0"}));
-        fs::write(profile.join("mirrors.json"), r#"["beta"]"#).unwrap();
-        let first = authority.accepted.revision;
-        let answer = json!({"status":"attached","revision":first,"push":old_push(&authority)}).to_string();
-        assert!(answer.len() > 500 * 1024, "attach reply: {} bytes", answer.len());
-        old.respond(&request, 0, &answer).await.unwrap();
-        eprintln!("v2 attach reply body: {} bytes", answer.len());
-
-        let stale = status_until(&probe, "settingsd", "alpha", "v1 authority identified", |s| {
-            s["stale_reason"] == "authority_requires_upgrade"
-        }).await;
-        assert_eq!(stale["stale"], true);
-        assert_eq!(stale["revision"], json!(first));
-        assert!(stale["hint"].as_str().unwrap().contains("alpha"));
-        let services = probe.call("noded", "noded.list", json!({})).await.unwrap();
-        assert!(services.as_array().unwrap().iter().any(|s|
-            s["name"] == "settingsd" && s["meta"]["noded.principal_version"] == 2));
-
-        let change = apply("alpha", &stale, "legacy-push", json!({"time.applet.show_seconds": true}));
-        let changed = settingsd::service::dispatch(&mut authority, "settings.apply", &change.to_string()).unwrap();
-        assert_eq!(changed["status"], "changed");
-        let next = authority.accepted.revision;
-        let (rc, body, error) = old.call_with_headers_raw_within(
-            "settingsd.beta.bus", MIRROR_REVISION, &BTreeMap::new(),
-            &old_push(&authority).to_string(), Duration::from_secs(3),
-        ).await.unwrap();
-        assert_eq!((rc, error.as_deref()), (10, Some("BUSY")), "{body}");
-        let stale = ready(&probe, "settingsd", "settings.status", json!({"binding":binding})).await;
-        assert_eq!(stale["revision"], json!(first));
-        assert_eq!(stale["stale_reason"], "authority_requires_upgrade");
-
-        old.deregister().await.unwrap();
-        old.close().await;
-        drop(authority);
-        let _upgraded = alpha.settingsd(
-            &["serve", "--instance", "alpha", "--root", profile.to_str().unwrap()],
-            &authority_log,
-        );
-        let current = status_until(&probe, "settingsd", "alpha", "current after upgrade", |s| {
-            s["stale"] == false && s["revision"] == json!(next)
-        }).await;
-        assert!(current.get("stale_reason").is_none());
-        assert!(mirror.0.is_some(), "the mirror was never replaced");
-        let current = ready(&probe, "settingsd.alpha.bus", "settings.status", json!({"binding":binding})).await;
-        assert_eq!(current["mirrors"]["beta"]["mode"], "notice");
-    });
-}
-
-#[test]
-#[ignore = "requires exact-revision noded (MIX_TEST_NODED_EXE)"]
-fn old_mirrors_get_full_pushes_and_unknown_old_mirrors_refuse_only_the_notice() {
-    runtime().block_on(async {
-        for unknown in [false, true] {
-            let fixture = Fixture::with_remote_policy(&["alpha", "beta"], "enforce");
-            let profile = fixture.profile("alpha");
-            let log = fixture.root.path().join("authority.log");
-            let [alpha, beta] = &fixture.brokers[..] else {
-                unreachable!()
-            };
-            let old = connect(&beta.url(), "settingsd").await;
-            let mut incoming = old.incoming_async().await.unwrap();
-            if unknown {
-                fs::write(profile.join("mirrors.json"), r#"["beta"]"#).unwrap();
-            }
-            let mut authority = alpha.settingsd(
-                &[
-                    "serve",
-                    "--instance",
-                    "alpha",
-                    "--root",
-                    profile.to_str().unwrap(),
-                ],
-                &log,
-            );
-            let operator = connect(&alpha.url(), "operator").await;
-            let status = ready(
-                &operator,
-                "settingsd",
-                "settings.status",
-                json!({"binding": binding("alpha")}),
-            )
-            .await;
-            if unknown {
-                let notice = command_until(&mut incoming, MIRROR_REVISION).await;
-                assert!(notice.args.get("cache").is_none());
-                assert!(
-                    notice
-                        .header(settingsd::mirroring::NOTICE_REVISION)
-                        .is_some()
-                );
-                assert!(lane_bytes(&notice) < 4096);
-                old.respond(
-                    &notice,
-                    10,
-                    r#"{"status":"not_confirmed","reason":"no record"}"#,
-                )
-                .await
-                .unwrap();
-                let push = command_until(&mut incoming, MIRROR_REVISION).await;
-                assert_eq!(push.args["cache"]["revision"], status["revision"]);
-                old.respond(
-                    &push,
-                    0,
-                    &json!({"status":"current","revision":status["revision"]}).to_string(),
-                )
-                .await
-                .unwrap();
-            } else {
-                let attached = ready(
-                    &old,
-                    "settingsd.alpha.bus",
-                    MIRROR_ATTACH,
-                    json!({"binding":binding("alpha"),"node":"beta","revision":"0"}),
-                )
-                .await;
-                assert_eq!(attached["push"]["cache"]["revision"], status["revision"]);
-                assert!(
-                    tokio::time::timeout(Duration::from_millis(300), incoming.recv())
-                        .await
-                        .is_err()
-                );
-            }
-            let changed = operator
-                .call(
-                    "settingsd",
-                    "settings.apply",
-                    apply(
-                        "alpha",
-                        &status,
-                        "old-mirror",
-                        json!({"time.applet.show_seconds":true}),
-                    ),
-                )
-                .await
-                .unwrap();
-            let push = command_until(&mut incoming, MIRROR_REVISION).await;
-            let revision = &changed["receipt"]["revision"];
-            assert_eq!(&push.args["cache"]["revision"], revision);
-            assert!(lane_bytes(&push) > 500 * 1024);
-            assert!(push.header(settingsd::mirroring::NOTICE_REVISION).is_none());
-            old.respond(
-                &push,
-                0,
-                &json!({"status":"current","revision":revision}).to_string(),
-            )
-            .await
-            .unwrap();
-            status_until(&operator, "settingsd", "alpha", "old mirror current", |s| {
-                s["mirrors"]["beta"]["revision"] == *revision
-                    && s["mirrors"]["beta"]["mode"] == "full"
-            })
-            .await;
-            assert_eq!(
-                serde_json::from_slice::<Value>(&fs::read(profile.join("mirrors.json")).unwrap())
-                    .unwrap()["beta"],
-                "full"
-            );
-            authority.stop();
-        }
-    });
-}
-
-#[test]
-#[ignore = "requires exact-revision noded (MIX_TEST_NODED_EXE)"]
-fn ten_commits_during_a_pull_cost_at_most_two_pulls() {
-    runtime().block_on(async {
-        use settingsd::mirroring::NOTICE_REVISION;
-        let fixture = Fixture::with_remote_policy(&["alpha", "beta"], "enforce");
-        let profile = fixture.profile("alpha");
-        let [alpha, beta] = &fixture.brokers[..] else {
-            unreachable!()
-        };
-        let log = fixture.root.path().join("mirror.log");
-        let binding: settings::Binding = serde_json::from_value(binding("alpha")).unwrap();
-        let (store, accepted) = settingsd::store::Store::open(&profile, &binding).unwrap();
-        let mut authority = settingsd::authority::Authority::new(store, accepted).unwrap();
-        let service = connect(&alpha.url(), "settingsd").await;
-        let mut incoming = service.incoming_async().await.unwrap();
-        let probe = connect(&beta.url(), "observer").await;
-        let mirror_root = fixture.root.path().join("mirror");
-        let _mirror = beta.settingsd(
-            &[
-                "serve",
-                "--instance",
-                "alpha",
-                "--mirror-of",
-                "alpha",
-                "--root",
-                mirror_root.to_str().unwrap(),
-            ],
-            &log,
-        );
-        let initial = command_until(&mut incoming, MIRROR_ATTACH).await;
-        assert_eq!(initial.args["notices"], true);
-        service
-            .respond(
-                &initial,
-                0,
-                &json!({"notices":true,"push":old_push(&authority)}).to_string(),
-            )
-            .await
-            .unwrap();
-        status_until(&probe, "settingsd", "alpha", "mirror attached", |s| {
-            s["stale"] == false
-        })
-        .await;
-        let mut first = None;
-        let mut first_answer = Value::Null;
-        for i in 0..10 {
-            let status = authority.status(&binding, None).unwrap();
-            let request = apply(
-                "alpha",
-                &status,
-                &format!("burst-{i}"),
-                json!({"time.applet.show_seconds": i % 2 == 0}),
-            );
-            let reply = settingsd::service::dispatch(
-                &mut authority,
-                "settings.apply",
-                &request.to_string(),
-            )
-            .unwrap();
-            assert_eq!(reply["status"], "changed");
-            let revision = authority.accepted.revision;
-            let headers = BTreeMap::from([(
-                NOTICE_REVISION.into(),
-                format!("{}/{}", authority.accepted.incarnation, revision.0),
-            )]);
-            let notice =
-                json!({"binding":binding,"authority":"alpha","changed":["time"],"changed_at":{}});
-            let (rc, body, _) = service
-                .call_with_headers_raw_within(
-                    "settingsd.beta.bus",
-                    MIRROR_REVISION,
-                    &headers,
-                    &notice.to_string(),
-                    Duration::from_secs(3),
-                )
-                .await
-                .unwrap();
-            assert_eq!(rc, 0, "{body}");
-            if i == 0 {
-                first = Some(command_until(&mut incoming, MIRROR_ATTACH).await);
-                first_answer = json!({"notices":true,"push":old_push(&authority)});
-            }
-        }
-        assert!(
-            incoming.try_recv().is_err(),
-            "a second pull was sent while the first was held"
-        );
-        service
-            .respond(&first.unwrap(), 0, &first_answer.to_string())
-            .await
-            .unwrap();
-        let last = command_until(&mut incoming, MIRROR_ATTACH).await;
-        service
-            .respond(
-                &last,
-                0,
-                &json!({"notices":true,"push":old_push(&authority)}).to_string(),
-            )
-            .await
-            .unwrap();
-        status_until(&probe, "settingsd", "alpha", "last burst revision", |s| {
-            s["revision"] == json!(authority.accepted.revision)
-        })
-        .await;
-        let headers = BTreeMap::from([(
-            NOTICE_REVISION.into(),
-            format!(
-                "{}/{}",
-                authority.accepted.incarnation, authority.accepted.revision.0
-            ),
-        )]);
-        let body = json!({"binding":binding,"authority":"alpha","changed":[],"changed_at":{}});
-        let (rc, response, _) = service
-            .call_with_headers_raw_within(
-                "settingsd.beta.bus",
-                MIRROR_REVISION,
-                &headers,
-                &body.to_string(),
-                Duration::from_secs(3),
-            )
-            .await
-            .unwrap();
-        assert_eq!(rc, 0, "{response}");
-        assert!(
-            tokio::time::timeout(Duration::from_millis(300), incoming.recv())
-                .await
-                .is_err()
-        );
-        eprintln!("ten-commit burst: 2 attach pulls, 0 for the held revision");
-    });
-}
-
 #[test]
 #[ignore = "requires exact-revision noded (MIX_TEST_NODED_EXE)"]
 fn a_mirror_on_a_second_broker_republishes_forwards_serves_stale_and_catches_up() {
     runtime().block_on(async {
-        let mut fixture = Fixture::with_remote_policy(&["alpha", "beta"], "enforce");
+        let mut fixture = Fixture::new(&["alpha", "beta"]);
         let profile = fixture.profile("alpha");
         let mirror_root = fixture.root.path().join("mirror");
         let (authority_log, mirror_log) = (
@@ -1237,17 +831,21 @@ fn a_mirror_on_a_second_broker_republishes_forwards_serves_stale_and_catches_up(
         a.since();
         b.since();
 
-        // Use a notice that fits the lane so sender verification handles it.
-        // A local caller and another service on the authority's node cannot
-        // advertise a revision for settingsd.
-        let push = json!({"binding": binding("alpha"), "authority": "alpha",
+        // Forged control traffic changes nothing. A validly sealed record at
+        // a far higher revision, which would wedge the mirror if it were
+        // taken, is refused from a local caller naming itself the authority
+        // (the broker overwrites those headers) and from the authority's
+        // node by a service that is not settingsd (or, where noded stamps no
+        // service, because the authority does not hold it). An attach for the mirror's
+        // node from elsewhere is refused too.
+        let stored = fs::read_to_string(mirror_root.join("mirror.conf.mix")).unwrap();
+        let mut forged: settingsd::mirror::Cache = strict::from_str(&stored).unwrap();
+        forged.revision = settings::Revision(999);
+        forged.design_revision = settings::Revision(999);
+        forged.seal().unwrap();
+        let push = json!({"binding": binding("alpha"), "authority": "alpha", "cache": forged,
             "changed": [], "changed_at": {}});
-        let notice_headers = BTreeMap::from([(
-            settingsd::mirroring::NOTICE_REVISION.into(),
-            format!("{}/999", status["incarnation"].as_str().unwrap()),
-        )]);
-        let mut spoofed = notice_headers.clone();
-        spoofed.extend([
+        let spoofed = BTreeMap::from([
             ("broker_peer".to_owned(), "alpha".to_owned()),
             ("broker_service".to_owned(), "settingsd".to_owned()),
             ("mesh_from".to_owned(), "settingsd".to_owned()),
@@ -1263,17 +861,21 @@ fn a_mirror_on_a_second_broker_republishes_forwards_serves_stale_and_catches_up(
             .await
             .unwrap();
         assert!(rc >= 10 && text.contains("wrong_sender"), "{rc} {text}");
-        let (rc, text, _) = a
-            .client
-            .call_with_headers_raw(
-                "settingsd.beta.bus",
-                "settings.mirror.revision",
-                &notice_headers,
-                &push.to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(rc >= 10 && text.contains("wrong_sender"), "{rc} {text}");
+        // From the authority's node: refused by the stamped service where the
+        // broker stamps one (wrong_sender), else by the authority itself,
+        // which does not hold that record (not_confirmed).
+        let (rc, body) = raw(
+            &a.client,
+            "settingsd.beta.bus",
+            "settings.mirror.revision",
+            &push,
+        )
+        .await;
+        assert!(rc >= 10, "{rc} {body}");
+        assert!(
+            body["status"] == "wrong_sender" || body["status"] == "not_confirmed",
+            "{body}"
+        );
         let mut stop = push.clone();
         stop["stopping"] = json!(true);
         let (rc, body) = raw(&b.client, "settingsd", "settings.mirror.revision", &stop).await;
@@ -1292,10 +894,9 @@ fn a_mirror_on_a_second_broker_republishes_forwards_serves_stale_and_catches_up(
         let unmoved = status_until(&b.client, "settingsd", "alpha", "unmoved", |_| true).await;
         assert_eq!(
             unmoved["revision"], first,
-            "the forged revision did not advance the mirror"
+            "the forged record was not taken"
         );
         assert_eq!(unmoved["stale"], false, "nor did it touch stale");
-        let mirror_log_before_commit = fs::metadata(&mirror_log).unwrap().len() as usize;
 
         // An authority commit: the mirror republishes the same topics (and so
         // was not wedged by the forged revision).
@@ -1330,21 +931,6 @@ fn a_mirror_on_a_second_broker_republishes_forwards_serves_stale_and_catches_up(
         assert_eq!(a.deltas, b.deltas);
         assert_eq!(b.deltas[0]["prev"], first);
         assert_eq!(b.deltas[0]["revision"], second);
-
-        let received = fs::read_to_string(&mirror_log).unwrap();
-        let notices: Vec<_> = received[mirror_log_before_commit..].lines().filter(|line|
-            line.contains("settings request received") && line.contains("command=settings.mirror.revision")
-        ).collect();
-        assert_eq!(notices.len(), 1, "{received}");
-        let bytes: usize = notices[0].split_once("bytes=").unwrap().1.split_whitespace().next().unwrap().parse().unwrap();
-        assert!(bytes < 4096, "{bytes}");
-        let sent = fs::read_to_string(&authority_log).unwrap();
-        let pulls = sent.lines().filter(|line|
-            line.contains("settings request received") && line.contains("command=settings.mirror.attach")
-                && line.contains("from=bridge-beta")
-        ).count();
-        assert_eq!(pulls, 2, "one bootstrap and one pull after the commit");
-        eprintln!("v2 notice case: 1 notice ({bytes} bytes with headers), 1 attach pull after commit, 1 bootstrap pull");
 
         // A write through the mirror gets the authority's receipt, and its
         // replay by operation_id returns the same one.
@@ -1394,8 +980,8 @@ fn a_mirror_on_a_second_broker_republishes_forwards_serves_stale_and_catches_up(
             b.latest[&keys("accessibility")]
         );
 
-        // The mirror serves its stale cache and relays the enforced broker's
-        // refusal while the authority is stopped.
+        // The authority stops: the mirror serves its cache stale and refuses
+        // writes with authority_unreachable.
         authority.terminate();
         status_until(&b.client, "settingsd", "alpha", "stale", |s| {
             s["stale"] == true
@@ -1417,7 +1003,8 @@ fn a_mirror_on_a_second_broker_republishes_forwards_serves_stale_and_catches_up(
         refused["expected_revision"] = third.clone();
         let (rc, body) = raw(&b.client, "settingsd", "settings.apply", &refused).await;
         assert!(rc >= 10, "{rc} {body}");
-        assert_eq!(body["error"], "remote_not_allowed", "{body}");
+        assert_eq!(body["status"], "authority_unreachable", "{body}");
+        assert_eq!(body["node"], "alpha");
 
         // The authority comes back: it pushes to the mirror it had attached.
         let mut authority = fixture.brokers[0].settingsd(&authority_args, &authority_log);
@@ -1436,7 +1023,7 @@ fn a_mirror_on_a_second_broker_republishes_forwards_serves_stale_and_catches_up(
         refused["operation_id"] = json!("after-the-crash");
         let (rc, body) = raw(&b.client, "settingsd", "settings.apply", &refused).await;
         assert!(rc >= 10, "{rc} {body}");
-        assert_eq!(body["error"], "remote_not_allowed", "{body}");
+        assert_eq!(body["status"], "authority_unreachable", "{body}");
         status_until(
             &b.client,
             "settingsd",
@@ -1500,225 +1087,8 @@ fn a_mirror_on_a_second_broker_republishes_forwards_serves_stale_and_catches_up(
             mirror_log.contains("mirror took the authority's revision"),
             "{mirror_log}"
         );
-
-        // The authority's broker goes away. Whatever the mirror's broker then
-        // answers is no authority's reply: the write is refused as
-        // authority_unreachable and the cache goes stale.
         a.client.close().await;
-        fixture.brokers[0].process.stop();
-        let held = status_until(&b.client, "settingsd", "alpha", "read", |_| true).await;
-        let lost = apply(
-            "alpha",
-            &held,
-            "authority-broker-down",
-            json!({"accessibility.invert": false}),
-        );
-        let (rc, body) = raw(&b.client, "settingsd", "settings.apply", &lost).await;
-        assert!(rc >= 10, "{rc} {body}");
-        assert_eq!(body["status"], "authority_unreachable", "{body}");
-        assert_eq!(body["node"], "alpha");
-        status_until(
-            &b.client,
-            "settingsd",
-            "alpha",
-            "stale with the authority's broker down",
-            |s| s["stale"] == true,
-        )
-        .await;
-        // Its broker back, the authority reconnects and tells the mirror,
-        // which holds its revision and is current again.
-        fixture.brokers[0].start();
-        let healed = status_until(
-            &b.client,
-            "settingsd",
-            "alpha",
-            "current with the authority's broker back",
-            |s| s["stale"] == false,
-        )
-        .await;
-        assert_eq!(healed["revision"], held["revision"]);
         b.client.close().await;
-    });
-}
-
-async fn observed_bytes(
-    destination: &SupervisedClient,
-    rpc: impl std::future::Future<Output = (u8, String, Option<String>)>,
-    receive: &mut tokio::sync::mpsc::UnboundedReceiver<bus::SupervisedDelivery>,
-) -> usize {
-    let observe = async {
-        let delivery = tokio::time::timeout(Duration::from_secs(5), receive.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        let command = delivery.command();
-        assert_eq!(command.command, "settings.apply");
-        let bytes = lane_bytes(command);
-        destination.respond(command, 0, "{}").await.unwrap();
-        bytes
-    };
-    let (reply, bytes) = tokio::join!(rpc, observe);
-    assert_eq!(reply.0, 0, "{reply:?}");
-    bytes
-}
-
-fn accounts(count: usize) -> Value {
-    Value::Array(
-        (1..=count)
-            .map(|n| {
-                json!({
-                    "id": format!("00000000-0000-7000-8000-{n:012}"),
-                    "name": format!("User {n}"),
-                    "url": "https://mail.example.com",
-                    "email": format!("user{n}@example.com"),
-                    "signature": "x".repeat(4096),
-                    "ca_path": null,
-                    "enabled": true,
-                    "identities": [],
-                })
-            })
-            .collect(),
-    )
-}
-
-async fn apply_wire(client: &NodedClient, body: String) -> (u8, String, Option<String>) {
-    client
-        .call_with_headers_raw("settingsd", "settings.apply", &BTreeMap::new(), &body)
-        .await
-        .unwrap()
-}
-
-#[test]
-#[ignore = "requires exact-revision noded (MIX_TEST_NODED_EXE)"]
-fn remote_requests_without_a_principal_are_refused_on_every_protected_command() {
-    runtime().block_on(async {
-        let fixture = Fixture::with_remote_policy(&["alpha", "beta"], "observe");
-        let profile = fixture.profile("alpha");
-        let [alpha, beta] = &fixture.brokers[..] else {
-            unreachable!()
-        };
-        let _authority = alpha.settingsd(
-            &[
-                "serve",
-                "--instance",
-                "alpha",
-                "--root",
-                profile.to_str().unwrap(),
-            ],
-            &fixture.root.path().join("authority.log"),
-        );
-        let local = connect(&alpha.url(), "operator").await;
-        // Observe-mode ingress does not attach a verified remote principal.
-        let remote = connect(&beta.url(), "remote-test").await;
-        let status = ready(
-            &local,
-            "settingsd",
-            "settings.status",
-            json!({"binding":binding("alpha")}),
-        )
-        .await;
-        ready(&remote, "settingsd.alpha.bus", "HELP", json!({})).await;
-        for command in settingsd::service::COMMANDS {
-            let (rc, body) = raw(&remote, "settingsd.alpha.bus", command, &json!({})).await;
-            assert_eq!(
-                (rc, &body["status"]),
-                (10, &json!("unverified_caller")),
-                "{command}: {body}"
-            );
-        }
-        let after = ready(
-            &local,
-            "settingsd",
-            "settings.status",
-            json!({"binding":binding("alpha")}),
-        )
-        .await;
-        assert_eq!(status["revision"], after["revision"]);
-    });
-}
-
-#[test]
-#[ignore = "requires exact-revision noded (MIX_TEST_NODED_EXE)"]
-fn real_apply_requests_obey_the_64_kib_lane_and_refusals_preserve_the_store() {
-    runtime().block_on(async {
-        let fixture = Fixture::with_remote_policy(&["alpha", "beta"], "enforce");
-        let profile = fixture.profile("fixture");
-        let [alpha, beta] = &fixture.brokers[..] else { unreachable!() };
-        let a = connect(&alpha.url(), "operator").await;
-        let b = connect(&beta.url(), "operator").await;
-        let binding: settings::Binding = serde_json::from_value(binding("fixture")).unwrap();
-        let (store, accepted) = settingsd::store::Store::open(&profile, &binding).unwrap();
-        let status = json!({"incarnation":accepted.incarnation,"revision":accepted.revision});
-        drop(store);
-        let body15 = apply("fixture", &status, "00000000-0000-7000-8000-000000000015", json!({"email.accounts":accounts(15)})).to_string();
-        let mut body16 = apply("fixture", &status, "00000000-0000-7000-8000-000000000016", json!({"email.accounts":accounts(16)}));
-        let mut source = apply("fixture", &status, "valid-context-source",
-            json!({"appearance.mode":"dark","appearance.source":design::EMBEDDED_DEFAULT_SOURCE}));
-        source["reset"] = json!([]);
-        source["request_digest"] = Value::Null;
-        assert_eq!(source.to_string().len(), 44_650);
-
-        // The recorders use verified v2 registrations and the same service
-        // names as the real authority and mirror. Only their lane is unbounded,
-        // so they can measure the frames the production lane would refuse.
-        let recorder = alpha.verified("settingsd").await;
-        let mirror_sender = beta.verified("settingsd").await;
-        let mut a_frames = recorder.deliveries().unwrap();
-        let mut b_frames = mirror_sender.deliveries().unwrap();
-        let headers = BTreeMap::new();
-        let mut lengths = Vec::new();
-        for body in [&body15, &body16.to_string(), &source.to_string()] {
-            let local = observed_bytes(&recorder, apply_wire(&a, body.clone()), &mut a_frames).await;
-            let mirror = observed_bytes(&mirror_sender, apply_wire(&b, body.clone()), &mut b_frames).await;
-            let mesh = observed_bytes(&recorder, async {
-                mirror_sender.call_with_headers_raw("settingsd.alpha.bus", "settings.apply", &headers, body).await.unwrap()
-            }, &mut a_frames).await;
-            lengths.push((local, mirror, mesh));
-        }
-        eprintln!("command bytes with headers (authority local / mirror local / forwarded): 15 accounts {:?}, 16 accounts {:?}, design {:?}", lengths[0], lengths[1], lengths[2]);
-        let (local15, mirror15, remote15) = lengths[0];
-        assert!(local15 < 65536 && mirror15 < 65536 && remote15 < 65536);
-        let (local16, mirror16, remote16) = lengths[1];
-        assert!(local16 > 65536 && mirror16 > 65536 && remote16 > 65536);
-        let (local_source, _, _) = lengths[2];
-        assert!(local_source < 65536);
-        recorder.deregister().await.unwrap();
-        mirror_sender.deregister().await.unwrap();
-
-        let authority_log = fixture.root.path().join("authority.log");
-        let _authority = alpha.settingsd(&["serve", "--instance", "fixture", "--root", profile.to_str().unwrap()], &authority_log);
-        ready(&a, "settingsd", "settings.status", json!({"binding":binding})).await;
-        let accepted = serde_json::from_str::<Value>(&apply_wire(&a, body15.clone()).await.1).unwrap();
-        assert_eq!(accepted["status"], "changed", "{accepted}");
-        let revision = accepted["receipt"]["revision"].clone();
-        let mirror_root = fixture.root.path().join("mirror");
-        let _mirror = beta.settingsd(&["serve", "--instance", "fixture", "--mirror-of", "alpha", "--root",
-            mirror_root.to_str().unwrap()], &fixture.root.path().join("mirror.log"));
-        status_until(&b, "settingsd", "fixture", "mirror current", |s| s["stale"] == false).await;
-        let before = fs::read(profile.join("desktop.conf.mix")).unwrap();
-        body16["expected_revision"] = revision.clone();
-        let busy = (10, r#"{"error_code":"BUSY","message":"incoming command queue is full"}"#.to_owned(), Some("BUSY".to_owned()));
-        for client in [&a, &b] {
-            let answer = tokio::time::timeout(Duration::from_secs(3), apply_wire(client, body16.to_string())).await.unwrap();
-            assert_eq!(answer, busy);
-        }
-
-        // The identical 16-account body cannot get through the mirror's own
-        // lane. Exercise actual refusal relay as well: pad a valid JSON body
-        // enough that the extra verified mesh headers cross the lane limit.
-        let padding = 65536 - remote15 + 24;
-        assert!(mirror15 + padding + 8 < 65536, "mesh headers must be larger");
-        let mut padded = body15;
-        padded.insert_str(1, &" ".repeat(padding));
-        let relayed = tokio::time::timeout(Duration::from_secs(3), apply_wire(&b, padded)).await.unwrap();
-        assert_eq!(relayed, busy);
-        let after = ready(&a, "settingsd", "settings.status", json!({"binding":binding})).await;
-        assert_eq!(after["revision"], revision);
-        assert_eq!(fs::read(profile.join("desktop.conf.mix")).unwrap(), before);
-        source["expected_revision"] = revision;
-        let imported = apply_wire(&a, source.to_string()).await;
-        assert_eq!(imported.0, 0, "{imported:?}");
-        assert_eq!(serde_json::from_str::<Value>(&imported.1).unwrap()["status"], "changed");
     });
 }
 

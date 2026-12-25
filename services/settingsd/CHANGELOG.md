@@ -30,35 +30,22 @@ republishes all. `settings.get` takes `view: values|look|snapshot`, with
 `prefix` or `keys` for values; a live key is refused as `live_key`.
 `settings.validate` adds the would-be values of the touched prefixes.
 
-Mirror role (F1) on Bus principal v2. A mirror opts in to revision notices
-with `notices: true` in `settings.mirror.attach`. The attach reply provides
-the sealed cache. A `settings.mirror.revision` notice carries the revision
-without the cache, and the mirror pulls through attach when it is behind.
-It has at most one pull in flight and republishes the same topics on its
-own node. The authority keeps each mirror's mode in `mirrors.json` and still
-sends full pushes to v1 mirrors. It loads old node lists and uses a notice
-first for each entry, switching to full pushes only on the v1 `no record`
-refusal. The authority accepts attaches from the named node, up to 16
-mirrors. Revision notices must come from the configured authority's settingsd.
-
-A v2 mirror attached to a v1 authority reports `authority_requires_upgrade`
-in `settings.status` and catches up on contact from the upgraded authority,
-a forwarded write or its own reconnect. The mirror relays the authority's
-receipts and refusals unchanged, the `BUSY` of its receive lane and noded's
-`remote_not_allowed` included; any other broker error is answered as
-`authority_unreachable`. `authority_unreachable` and `remote_not_allowed`
-mark the cache stale; `BUSY` does not, since the authority is up. At most 16
-forwarded writes wait for the authority at once; the next is refused as
-`BUSY` with a hint. Forwarded writes reach the authority as the mirror's
-settingsd, so an authority's allow for a mirror extends to every caller that
-mirror admits. Known gap: a crashed authority is noticed only at the next
-forwarded write (noded has no peer-down event). Requests exceeding 65,536
-bytes including headers
-receive the Bus supervisor's `BUSY` refusal. Protected commands require a
-verified local caller or a resolved remote account. Settings values are
-declared private for remote access.
-
-`settings.source` serves the pinned source by digest (R14a).
+Mirror role (F1): `serve --mirror-of NODE` attaches to the authority with
+`settings.mirror.attach` (answered with the record), takes each
+`settings.mirror.revision` push into its sealed cache and republishes the same
+topics on its own node. Writes are forwarded and the authority's receipt
+relayed; with the authority unreachable they are refused as
+`authority_unreachable` and `settings.status` reports `stale: true`. The
+authority pushes each revision with bounded retry, drops a mirror after eight
+failures (it re-attaches on its reconnect), keeps the attached nodes in
+`mirrors.json` beside the store (a hint: an entry failing its first push is
+dropped), and tells them when it stops. Pushes and stop notices are taken
+only from the authority's node (and its settingsd where the broker stamps the
+service), and a push only once the authority's own `settings.status`
+confirms its incarnation, revision and `mirror_digest`; attaches only from
+the node named, at most 16 mirrors, never an older incarnation. Known gap: a
+crashed authority is noticed only at the next forwarded write (noded has no
+peer-down event). `settings.source` serves the pinned source by digest (R14a).
 `settings.palette {binding, mode?}` answers the desktop look's palette per
 mode from `design::palette` (the 31 roles, `flat`, the resolved accent, the
 nine swatches, the COSMIC-model values with the theme palette's 32 colours by
