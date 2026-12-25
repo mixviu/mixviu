@@ -2076,6 +2076,9 @@ mod handler_impls {
             // All nine stops (Mark, 2026-12-12). smithay's output_geometry
             // rounds the logical size up (`to_i32_ceil`), so 1.75, 2.25 and
             // 2.75 give 2195x1235, 1707x960 and 1397x786 on 3840x2160.
+            // This can extend up to 1.75 physical pixels past the mode
+            // (1397 × 2.75 = 3841.75). Rounding up avoids losing the last
+            // logical column or row at the edge (#430).
             for (scale, width, height) in [
                 (1.0, 3840, 2160),
                 (1.25, 3072, 1728),
@@ -2108,6 +2111,7 @@ mod handler_impls {
                 );
                 assert_eq!(target.loc.x + target.size.w, width - 50, "scale {scale}");
                 assert_eq!(target.loc.y + target.size.h, height - 80, "scale {scale}");
+                assert!(!target.contains((width - 50, height - 80)), "scale {scale}");
             }
         }
     }
