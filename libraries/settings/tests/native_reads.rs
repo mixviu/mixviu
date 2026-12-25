@@ -169,7 +169,7 @@ async fn a_delivered_revision_is_applied_without_a_read() {
     tokio::time::timeout(Duration::from_secs(30), async {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/ws", listener.local_addr().unwrap());
-        let authority = Arc::new(Mutex::new(snapshot(1, "a", 1.0)));
+        let authority = Arc::new(Mutex::new(snapshot(1, "a", 1.1)));
         let counters = Arc::new(Counters::default());
         let (push, pushed) = mpsc::unbounded_channel();
         let broker = tokio::spawn(broker(
@@ -210,7 +210,7 @@ async fn a_delivered_revision_is_applied_without_a_read() {
         assert_eq!(reads(), 1, "a delivered revision is not re-read");
 
         // An older or repeated delivery changes nothing and asks for nothing.
-        for old in [snapshot(1, "a", 1.0), second.clone()] {
+        for old in [snapshot(1, "a", 1.1), second.clone()] {
             push.send(Push::Frame(delivery(&old))).ok().unwrap();
             let command = next(&mut incoming).await;
             assert!(consumer.native_delivery(&command).is_none());
