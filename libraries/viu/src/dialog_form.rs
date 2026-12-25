@@ -670,6 +670,8 @@ pub(crate) fn draw(
                             });
                             (ui.available_height() - footer_height).max(0.0)
                         };
+                        let list_width = ui.available_width();
+                        let fill_width = body_width.min(list_width);
                         let selectable = value["row_layout"] == "selectable";
                         let mut row_choices = |ui: &mut Ui, row: &Value| {
                             for c in row["choices"].as_array().into_iter().flatten() {
@@ -707,11 +709,11 @@ pub(crate) fn draw(
                             "selectable" => {
                                 scroll(ui, draft.dialog.with("selectable-items"), fresh)
                                     .max_height(list_height(ui).min(320.0))
-                                    .min_scrolled_height(0.0)
-                                    .show(ui, |ui| {
+                                    .show_viewport(ui, |ui, viewport| {
                                         for row in items {
                                             row_choices(ui, row);
                                         }
+                                        fill_scrolled(ui, viewport, list_width, fill_width);
                                     });
                             }
                             "inline" => {
@@ -725,8 +727,7 @@ pub(crate) fn draw(
                             _ => {
                                 scroll(ui, draft.dialog.with("items-scroll"), fresh)
                                     .max_height(list_height(ui).min(360.0))
-                                    .min_scrolled_height(0.0)
-                                    .show(ui, |ui| {
+                                    .show_viewport(ui, |ui, viewport| {
                                         egui::Grid::new(draft.dialog.with("items"))
                                             .striped(true)
                                             .show(ui, |ui| {
@@ -749,6 +750,7 @@ pub(crate) fn draw(
                                                     ui.end_row();
                                                 }
                                             });
+                                        fill_scrolled(ui, viewport, list_width, fill_width);
                                     });
                             }
                         }
@@ -790,13 +792,7 @@ pub(crate) fn draw(
                     } else {
                         footer.clone_from_slice(&choices);
                     }
-                    if items.is_some()
-                        && value["row_layout"] == "inline"
-                        && ui.min_size().y > viewport.height()
-                    {
-                        let scroll_gutter = available_width - viewport.width();
-                        ui.set_min_width((body_width - scroll_gutter).max(0.0));
-                    }
+                    fill_scrolled(ui, viewport, available_width, body_width);
                 });
         });
     for (index, rect) in &shown.buttons {
@@ -871,6 +867,16 @@ fn scroll(ui: &Ui, salt: Id, fresh: bool) -> egui::ScrollArea {
         toolkit::dialog::rewind(ui, salt);
     }
     egui::ScrollArea::vertical().id_salt(salt)
+}
+
+/// Makes contents that scroll fill `width`, so the wheel works beside short
+/// rows and the bar sits at the edge. `available` is the width outside the
+/// scroll area. Call it after drawing the contents.
+fn fill_scrolled(ui: &mut Ui, viewport: Rect, available: f32, width: f32) {
+    if ui.min_size().y > viewport.height() {
+        let bar = available - viewport.width();
+        ui.set_min_width((width - bar).max(0.0));
+    }
 }
 
 fn body_height(ui: &Ui) -> f32 {
