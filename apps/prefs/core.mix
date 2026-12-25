@@ -129,7 +129,17 @@ fn info($s)
 end
 
 fn read_request($s,$prefix=nil)
-  return {op:"read",binding:$s.binding,catalog:$s.catalog_all ?? $s.catalog,incarnation:$s.incarnation,prefix:$prefix}
+  return {op:"read",binding:$s.binding,catalog_held:len($s.catalog_all ?? $s.catalog ?? [])>0,catalogue_digest:$s.catalogue_digest ?? nil,incarnation:$s.incarnation,prefix:$prefix}
+end
+
+-- A read reply carries the catalogue only when it changed (settings-read.mix).
+fn load_catalogue($s,$b)
+  $s.catalogue_digest=$b.catalogue_digest ?? nil
+  if ($b.catalog ?? nil)==nil then return $s end
+  if type($b.catalog.keys)!="list" or len($b.catalog.keys)>2048 then raise("REPLY","Malformed or oversized settings reply") end
+  $s.catalog=filter($b.catalog.keys,fn($k)=not contains($k.path,"<"))
+  $s.catalog_all=$b.catalog.keys
+  return $s
 end
 
 -- Whether the tick has nothing left to do or to wait for. Each line is one of
