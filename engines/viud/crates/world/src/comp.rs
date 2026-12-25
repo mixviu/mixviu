@@ -223,6 +223,7 @@ pub struct Interactive {
     pub id: SurfaceId,
     /// 0 = move; else the `xdg_toplevel.resize_edge` bits.
     pub edges: u32,
+    pub float_on_resize: bool,
     pub delta: (f64, f64),
     pub start: Option<(Point<i32, Logical>, Size<i32, Logical>)>,
     /// Immutable dispatcher pointer position at grab start, in Space coordinates.
@@ -546,7 +547,11 @@ impl CompState {
                     return;
                 };
                 match op {
-                    InteractiveOp::Begin { edges, pointer } => {
+                    InteractiveOp::Begin {
+                        edges,
+                        pointer,
+                        float_on_resize,
+                    } => {
                         self.drag = (edges == 0).then(|| {
                             tiling::Drag::new(self.placement(id), self.float_geometry(id))
                         });
@@ -554,6 +559,7 @@ impl CompState {
                         self.interactive = Some(Interactive {
                             id,
                             edges,
+                            float_on_resize,
                             delta: (0.0, 0.0),
                             start: None,
                             pointer_start: pointer,
@@ -583,6 +589,13 @@ impl CompState {
                         if let Some(grab) = self.interactive.as_mut().filter(|grab| grab.id == id) {
                             grab.cancelled = true;
                             grab.ended = true;
+                        }
+                    }
+                    InteractiveOp::Abandon => {
+                        if self.interactive.is_some_and(|grab| grab.id == id) {
+                            logging::debug!(id = id.0, "interactive grab abandoned");
+                            self.interactive = None;
+                            self.drag = None;
                         }
                     }
                 }
@@ -1057,6 +1070,24 @@ impl CompState {
         );
     }
 
+    pub fn queue_decorations_changed(
+        &self,
+        id: SurfaceId,
+        generation: u64,
+        title_bar: &'static str,
+        by: &'static str,
+    ) {
+        self.placement_events.borrow_mut().push(
+            comp_model::observation::ObservationRecord::DecorationsChanged {
+                id: id.0,
+                generation,
+                title_bar,
+                by,
+                event_seq: 0,
+            },
+        );
+    }
+
     pub fn float_snapshot(
         &self,
         id: SurfaceId,
@@ -1146,6 +1177,81 @@ mod panel_return_tests {
         assert!(comp.set_mapped(id, false));
         assert!(!comp.panels.corner_focus.contains_key(&corner_key));
         assert!(!comp.panels.focus_owed.contains_key(&key));
+    }
+
+    /// Two mapped toplevels and a move of the first, as the dispatcher
+    /// reports one: the tiling drag and the grab both live.
+    fn moving_window() -> (CompState, SurfaceId) {
+        let mut comp = CompState::default();
+        let (id, _) = comp
+            .registry
+            .take_role(SurfaceHandle::X11(1), SurfaceRole::Toplevel, None)
+            .unwrap();
+        let (other, _) = comp
+            .registry
+            .take_role(SurfaceHandle::X11(2), SurfaceRole::Toplevel, None)
+            .unwrap();
+        assert!(comp.set_mapped(id, true));
+        assert!(comp.set_mapped(other, true));
+        comp.apply(SurfaceEvent::Interactive {
+            handle: SurfaceHandle::X11(1),
+            op: InteractiveOp::Begin {
+                edges: 0,
+                pointer: (0.0, 0.0).into(),
+                float_on_resize: false,
+            },
+        });
+        assert!(comp.interactive.is_some_and(|grab| grab.id == id));
+        assert!(comp.drag.is_some());
+        (comp, id)
+    }
+
+    fn op(comp: &mut CompState, window: u32, op: InteractiveOp) {
+        comp.apply(SurfaceEvent::Interactive {
+            handle: SurfaceHandle::X11(window),
+            op,
+        });
+    }
+
+    #[test]
+    fn an_unmap_leaves_a_clients_own_move_alone() {
+        let (mut comp, id) = moving_window();
+        // The client null-attaches mid-move and maps again: its move goes on.
+        assert!(comp.set_mapped(id, false));
+        assert!(comp.interactive.is_some_and(|grab| grab.id == id));
+        assert!(comp.drag.is_some());
+        assert!(comp.set_mapped(id, true));
+        op(&mut comp, 1, InteractiveOp::Update { dx: 5.0, dy: 3.0 });
+        let grab = comp.interactive.unwrap();
+        assert_eq!(grab.delta, (5.0, 3.0));
+        assert!(grab.updated);
+        op(&mut comp, 1, InteractiveOp::End);
+        assert!(comp.interactive.unwrap().ended);
+        assert!(comp.drag.is_some());
+    }
+
+    #[test]
+    fn an_abandoned_shortcut_drag_is_gone_and_what_follows_finds_nothing() {
+        let (mut comp, id) = moving_window();
+        // Another window's Abandon is not this drag's.
+        op(&mut comp, 2, InteractiveOp::Abandon);
+        assert!(comp.interactive.is_some_and(|grab| grab.id == id));
+        assert!(comp.drag.is_some());
+        // The unmap, then what ending the dispatcher grab queues.
+        assert!(comp.set_mapped(id, false));
+        op(&mut comp, 1, InteractiveOp::End);
+        op(&mut comp, 1, InteractiveOp::Abandon);
+        assert_eq!(comp.interactive, None);
+        assert!(comp.drag.is_none());
+        for late in [
+            InteractiveOp::Update { dx: 5.0, dy: 3.0 },
+            InteractiveOp::End,
+            InteractiveOp::Cancel,
+        ] {
+            op(&mut comp, 1, late);
+            assert_eq!(comp.interactive, None, "after {late:?}");
+            assert!(comp.drag.is_none(), "after {late:?}");
+        }
     }
 
     #[test]

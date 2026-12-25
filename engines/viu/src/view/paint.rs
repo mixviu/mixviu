@@ -176,13 +176,17 @@ fn secondary(
         return None;
     }
     let route = route_of(scene, item, node);
-    let ports = &scene
-        .content
-        .tree
-        .nodes
-        .get(&route.node)
-        .unwrap_or(node)
-        .ports;
+    let ports = if node.ports.contains_key("context_menu") {
+        &node.ports
+    } else {
+        &scene
+            .content
+            .tree
+            .nodes
+            .get(&route.node)
+            .unwrap_or(node)
+            .ports
+    };
     if let Some(rows) = ports.get("context_menu") {
         let point = response.interact_pointer_pos()?;
         let entries = viu::native_menu::context_entries(rows, route.context.as_deref());

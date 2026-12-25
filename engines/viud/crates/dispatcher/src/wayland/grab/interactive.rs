@@ -26,6 +26,7 @@ pub struct InteractiveGrab {
     start_data: GrabStartData<Dispatch>,
     handle: SurfaceHandle,
     ended: bool,
+    shortcut: bool,
 }
 
 impl InteractiveGrab {
@@ -132,12 +133,14 @@ pub fn start(
         op: InteractiveOp::Begin {
             edges,
             pointer: start_data.location,
+            float_on_resize: false,
         },
     });
     let grab = InteractiveGrab {
         start_data,
         handle,
         ended: false,
+        shortcut: false,
     };
     let serial = serial.unwrap_or_else(|| SERIAL_COUNTER.next_serial());
     pointer.set_grab(dispatch, grab, serial, Focus::Clear);
@@ -156,6 +159,25 @@ pub fn start_chrome(
     window: &smithay::desktop::Window,
     edges: u32,
 ) -> bool {
+    start_compositor(dispatch, window, edges, None)
+}
+
+/// Begin before the shortcut's press enters Smithay's client button path.
+pub fn start_shortcut(
+    dispatch: &mut Dispatch,
+    window: &smithay::desktop::Window,
+    edges: u32,
+    button: u32,
+) -> bool {
+    start_compositor(dispatch, window, edges, Some(button))
+}
+
+fn start_compositor(
+    dispatch: &mut Dispatch,
+    window: &smithay::desktop::Window,
+    edges: u32,
+    shortcut: Option<u32>,
+) -> bool {
     if protocols::window::ident::states(window).fullscreen
         || window.toplevel().is_some_and(|toplevel| {
             toplevel.with_committed_state(|state| {
@@ -172,7 +194,16 @@ pub fn start_chrome(
     let Some(pointer) = dispatch.seat.seat.get_pointer() else {
         return false;
     };
-    let Some(start_data) = pointer.grab_start_data() else {
+    let start_data = if let Some(button) = shortcut {
+        Some(GrabStartData {
+            focus: None,
+            button,
+            location: pointer.current_location(),
+        })
+    } else {
+        pointer.grab_start_data()
+    };
+    let Some(start_data) = start_data else {
         return false;
     };
     dispatch.push_surface_event(SurfaceEvent::Interactive {
@@ -180,15 +211,85 @@ pub fn start_chrome(
         op: InteractiveOp::Begin {
             edges,
             pointer: start_data.location,
+            float_on_resize: shortcut.is_some(),
         },
     });
     let grab = InteractiveGrab {
         start_data,
         handle,
         ended: false,
+        shortcut: shortcut.is_some(),
     };
     pointer.set_grab(dispatch, grab, SERIAL_COUNTER.next_serial(), Focus::Clear);
     true
+}
+
+/// The button of the move or resize [`start_shortcut`] has under way.
+pub fn shortcut_button(dispatch: &Dispatch) -> Option<u32> {
+    dispatch.seat.seat.get_pointer()?.with_grab(|_, grab| {
+        grab.downcast_ref::<InteractiveGrab>()
+            .filter(|grab| grab.shortcut)
+            .map(|grab| grab.start_data.button)
+    })?
+}
+
+/// The window of the move or resize [`start_shortcut`] has under way.
+pub fn shortcut_window(dispatch: &Dispatch) -> Option<SurfaceHandle> {
+    dispatch.seat.seat.get_pointer()?.with_grab(|_, grab| {
+        grab.downcast_ref::<InteractiveGrab>()
+            .filter(|grab| grab.shortcut)
+            .map(|grab| grab.handle.clone())
+    })?
+}
+
+/// End a shortcut move or resize that must not outlive the session lock, a
+/// VT switch or its window: Cancel, so the host commits no zone, and the
+/// presses it took keep their counts. True when one was under way.
+pub fn cancel_shortcut(dispatch: &mut Dispatch, time: u32) -> bool {
+    end_shortcut(dispatch, time, InteractiveOp::Cancel)
+}
+
+fn end_shortcut(dispatch: &mut Dispatch, time: u32, op: InteractiveOp) -> bool {
+    dispatch.window_action_buttons.end_drag();
+    let Some(handle) = shortcut_window(dispatch) else {
+        return false;
+    };
+    let Some(pointer) = dispatch.seat.seat.get_pointer() else {
+        return false;
+    };
+    pointer.unset_grab_without_focus_restore(dispatch, SERIAL_COUNTER.next_serial(), time);
+    dispatch.push_surface_event(SurfaceEvent::Interactive { handle, op });
+    true
+}
+
+/// The shortcut move or resize of `handle`'s window ends when that window
+/// unmaps or goes away, so a window that maps again before the release is
+/// never carried by the old drag. The dispatcher grab and the host's state
+/// end together, and the host leaves the window alone (`Abandon`). Only a
+/// shortcut grab: a client's own move or resize is the client's business.
+/// True when one ended.
+pub fn abandon_shortcut_of(dispatch: &mut Dispatch, handle: &SurfaceHandle) -> bool {
+    if shortcut_window(dispatch).as_ref() != Some(handle) {
+        return false;
+    }
+    end_shortcut(
+        dispatch,
+        crate::state::event_time_ms(),
+        InteractiveOp::Abandon,
+    )
+}
+
+pub fn release_shortcut(dispatch: &mut Dispatch, button: u32, serial: Serial, time: u32) {
+    let Some(pointer) = dispatch.seat.seat.get_pointer() else {
+        return;
+    };
+    if pointer.with_grab(|_, grab| {
+        grab.downcast_ref::<InteractiveGrab>()
+            .is_some_and(|grab| grab.shortcut && grab.start_data.button == button)
+    }) == Some(true)
+    {
+        pointer.unset_grab(dispatch, serial, time);
+    }
 }
 
 impl PointerGrab<Dispatch> for InteractiveGrab {
@@ -226,7 +327,7 @@ impl PointerGrab<Dispatch> for InteractiveGrab {
         event: &ButtonEvent,
     ) {
         handle.button(data, event);
-        if handle.current_pressed().is_empty() {
+        if !self.shortcut && handle.current_pressed().is_empty() {
             self.end(data);
             handle.unset_grab(self, data, event.serial, event.time, true);
         }

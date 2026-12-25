@@ -537,6 +537,16 @@ fn diff_surface_row(
             prop_opt_string(new.decoration),
         ),
         (
+            "title_bar",
+            prop_opt_string(old.title_bar),
+            prop_opt_string(new.title_bar),
+        ),
+        (
+            "title_bar_reason",
+            prop_opt_string(old.title_bar_reason),
+            prop_opt_string(new.title_bar_reason),
+        ),
+        (
             "foreign_id",
             prop_opt_string(old.foreign_id.as_deref()),
             prop_opt_string(new.foreign_id.as_deref()),
@@ -657,6 +667,16 @@ fn diff_window_row(
         (Some(old), Some(new)) => (old, new),
     };
     for (leaf, old, new) in [
+        (
+            "title_bar",
+            prop_opt_string(old.title_bar),
+            prop_opt_string(new.title_bar),
+        ),
+        (
+            "title_bar_reason",
+            prop_opt_string(old.title_bar_reason),
+            prop_opt_string(new.title_bar_reason),
+        ),
         (
             "placement",
             prop_str(old.placement),

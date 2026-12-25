@@ -573,6 +573,31 @@ fn resolve_icons()
   end
 end
 
+fn title_bar_menu($window)
+  $menu = [{label:"Activate", id:"task"}, {label:"Bring here", id:"task_here"}]
+  if $window == nil then return $menu end
+  $bar = $window.title_bar
+  push($menu, {label:$window.title_bar_reason ?? ($bar == "hidden" ? "Show title bar" : "Hide title bar"),
+    id:"task_title_bar", enabled:$bar == "hidden" or $bar == "shown"})
+  return $menu
+end
+
+fn task_title_bars($tasks, $windows)
+  $by_id = {}
+  for $window in $windows
+    $by_id[to_string($window.id)] = $window
+  end
+  for $i = 0 to len($tasks) - 1
+    $window = $by_id[to_string($tasks[$i].window)]
+    -- A task can outlive its window row until the next fetch: it keeps no
+    -- title bar choice or entry from an earlier rebuild.
+    $tasks[$i].show_title_bar = nil
+    if $window != nil then $tasks[$i].show_title_bar = $window.title_bar == "hidden" end
+    $tasks[$i].context_menu = title_bar_menu($window)
+  end
+  return $tasks
+end
+
 fn snapshot()
   return {windows: $state.windows, ws_count: $state.ws_count, ws_current: $state.ws_current, ws_names: $state.ws_names,
     tasks_scope: $state.tasks_scope, tray: $state.tray, notes_count: $state.notes_count, net: $state.net, vol: $state.vol,
@@ -589,6 +614,7 @@ fn rebuild()
   end
   resolve_icons()
   $model = status_model($m.panel(snapshot(), $state.icons, time()), $state.net, $state.vol)
+  $model.tasks = task_title_bars($model.tasks, $state.windows)
   if deep_eq($model, $state.model) then return end
   $out = $r.publish_model($ctx, $model)
   if $out.ok then
@@ -966,6 +992,18 @@ on task async
     return
   end
   $out = $r.call($COMP, $action.command, $action.args)
+  schedule()
+  $r.respond($out)
+end
+
+on task_title_bar async
+  $item = $r.event_args($event).item
+  if type($item) != "map" or type($item.window) != "number" or type($item.generation) != "number" or type($item.show_title_bar) != "bool" then
+    $r.respond($r.failure("invalid_args", "item must carry the window id, generation and title bar choice"))
+    return
+  end
+  $out = $r.call($COMP, "comp.window.decorations", {id:$item.window, generation:$item.generation, show:$item.show_title_bar})
+  $state.windows_dirty = true
   schedule()
   $r.respond($out)
 end

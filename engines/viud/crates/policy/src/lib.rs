@@ -32,6 +32,7 @@ pub mod effect;
 pub mod panel;
 pub mod placement;
 pub mod pointer;
+pub mod title_bar;
 pub mod user_keys;
 pub mod window;
 pub mod workspaces;
