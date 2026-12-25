@@ -292,24 +292,16 @@ mod render {
     #[test]
     #[ignore = "needs surfaceless GLES"]
     fn maximized_native_titlebar_covers_below_a_fractional_top_panel() {
-        check_fractional_panel(
-            (800, 800),
-            1.25,
-            30,
-            Anchor::Top,
-            Transform::Normal,
-            (0, 38),
-        );
+        check_fractional_panel(1.25, 30, Anchor::Top, Transform::Normal, (0, 38));
     }
 
     #[test]
     #[ignore = "needs surfaceless GLES"]
     fn maximized_native_titlebar_covers_beside_a_fractional_left_panel_on_a_rotated_output() {
-        check_fractional_panel((1600, 800), 2.5, 51, Anchor::Left, Transform::_90, (128, 0));
+        check_fractional_panel(2.5, 51, Anchor::Left, Transform::_90, (128, 0));
     }
 
     fn check_fractional_panel(
-        mode: (i32, i32),
         scale: f64,
         zone: i32,
         edge: Anchor,
@@ -317,7 +309,7 @@ mod render {
         expected_offset: (i32, i32),
     ) {
         let mut h = Harness::new();
-        output(&h, mode, scale, transform);
+        output(&h, (800, 800), scale, transform);
         let (anchors, w, height) = if edge == Anchor::Top {
             (edge | Anchor::Left | Anchor::Right, 0, zone)
         } else {

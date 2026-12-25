@@ -238,15 +238,14 @@ fn background_area(
         return None;
     }
     // Backdrop uses zone 0. The map reserves panel edges before placing it.
-    // A layer ignoring reservations uses the layer map's whole logical
-    // output size. Round to logical pixels before converting back to physical.
+    // A layer ignoring reservations uses the same logical output size as the
+    // layer map. Convert to physical pixels and clip to the output bounds.
     let area = match layer.exclusive_zone {
         ExclusiveZone::Neutral => layer_map_for_output(output)
             .non_exclusive_zone()
             .to_physical_precise_round(scale),
         ExclusiveZone::DontCare => {
-            Rectangle::from_size(bounds.size.to_f64().to_logical(scale).to_i32_round::<i32>())
-                .to_physical_precise_round(scale)
+            Rectangle::from_size(output.logical_size()?).to_physical_precise_round(scale)
         }
         ExclusiveZone::Exclusive(_) => bounds,
     }
