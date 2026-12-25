@@ -243,9 +243,7 @@ pub struct SurfaceSnapshot {
     /// every other role and before the first map.
     pub workspace: Option<u32>,
     pub decoration: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub title_bar: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub title_bar_reason: Option<&'static str>,
     /// Actual SSD menu eligibility, using chrome's live service lookup.
     pub menu_button: bool,
@@ -1827,6 +1825,12 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         "1-based workspace of a mapped managed toplevel (X11 included), else null; write windows.s<id>.workspace to move"
     ),
     descriptor!(&[L("surfaces"), S, L("decoration")], String, "Committed decoration mode or null", enum = &["server", "client", "unbound"]),
+    descriptor!(&[L("surfaces"), S, L("title_bar")], String, "Title bar state for a window, or null for other surfaces", enum = &["shown", "hidden", "client"]),
+    descriptor!(
+        &[L("surfaces"), S, L("title_bar_reason")],
+        String,
+        "Reason the compositor cannot change this title bar, or null"
+    ),
     descriptor!(
         &[L("surfaces"), S, L("menu_button")],
         Bool,
@@ -1887,6 +1891,17 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         &[L("windows"), S, L("app_id")],
         String,
         "Cached toplevel app id"
+    ),
+    descriptor!(
+        &[L("windows"), S, L("title_bar")],
+        String,
+        "Title bar state",
+        enum = &["shown", "hidden", "client"]
+    ),
+    descriptor!(
+        &[L("windows"), S, L("title_bar_reason")],
+        String,
+        "Reason the compositor cannot change this title bar, or null"
     ),
     descriptor!(
         &[L("windows"), S, L("x")],
