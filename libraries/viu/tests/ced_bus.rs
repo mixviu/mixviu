@@ -633,7 +633,10 @@ fn closing_the_last_file_opens_a_new_placeholder() {
         let open = app.job("open");
         assert_eq!(open["payload"]["document"], "2");
         assert_eq!(open["payload"]["placeholder"], true);
-        assert_eq!(open["payload"]["args"], json!({"text":"","language":"text"}));
+        assert_eq!(
+            open["payload"]["args"],
+            json!({"text":"","language":"text"})
+        );
         app.attach(&open);
         assert!(app.jobs("open").is_empty());
         let (_, tabs) = app.answered("ced.tabs", json!({}));
@@ -853,7 +856,7 @@ fn saving_and_closing_the_last_mail_draft_opens_a_placeholder() {
     fixture::seed(&app.docs, "1", "/tmp/ced-draft.md", "Body");
     app.complete_job(&open, 0, json!({}));
     let classify = app.job("classify");
-    let headers = json!({"subject":"Draft"});
+    let headers = json!({"from":"","to":"","cc":"","bcc":"","reply_to":"","subject":"Draft","in_reply_to":null,"references":[],"attachments":[]});
     app.complete_job(
         &classify,
         0,
