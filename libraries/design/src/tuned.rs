@@ -83,6 +83,36 @@ const ICON_MASK: &str = "style.icon_mask";
 const WINDOW: &str = "chrome.chrome";
 const CARD: &str = "chrome.card";
 const FIELD: &str = "chrome.field";
+const HOVER: &str = "chrome.hover";
+const MENU_HIGHLIGHT: &str = "chrome.menu_highlight";
+const SETTINGS_WINDOW: usize = 0;
+const SETTINGS_SIDEBAR: usize = 1;
+const SETTINGS_CARD: usize = 2;
+
+/// Chrome fills that the settings browser paints directly on its containers.
+fn settings_parents(fill: &str) -> &'static [usize] {
+    match fill {
+        // Popups can cover any container. The sidebar's collection rows
+        // and the body controls also paint the toolkit hover fill.
+        CARD | HOVER => &[SETTINGS_WINDOW, SETTINGS_SIDEBAR, SETTINGS_CARD],
+        MENU_HIGHLIGHT => &[SETTINGS_SIDEBAR],
+        // Body fields, selectable controls and primary buttons. The
+        // sidebar's search box overrides the toolkit field fill.
+        FIELD | "chrome.accent" | "chrome.accent_soft" | "chrome.primary_bg" => {
+            &[SETTINGS_WINDOW, SETTINGS_CARD]
+        }
+        _ => &[],
+    }
+}
+
+/// Chrome fills inside a toolkit card, including settings popup contents.
+fn settings_popup_child(fill: &str) -> bool {
+    matches!(fill, FIELD | HOVER | "chrome.accent" | "chrome.accent_soft")
+}
+
+fn chrome_card_child(fill: &str) -> bool {
+    settings_popup_child(fill) || fill == MENU_HIGHLIGHT
+}
 
 /// The style tokens that change what a pair looks like: weak text, the
 /// primary button's hovered and pressed fill, and the icon tint.
@@ -173,7 +203,7 @@ pub fn repair(
         let served = active(&served_chrome);
         match page.repair_alphas(&served, design, alphas) {
             Ok(served_alphas) => break (served_chrome, served_alphas),
-            Err(row) => page.give_way_for_alpha(row, &mut live),
+            Err(row) => page.give_way_for_alpha(row, &served, design, &mut live),
         }
     };
     let served = active(&served_chrome);
@@ -286,26 +316,18 @@ impl<'a> Page<'a> {
         ]
     }
 
-    /// Chrome fills sit on the window. Popups and fields can also sit on
-    /// the settings containers, and fields can sit inside chrome cards.
+    /// The least favourable colour is measured across the places that
+    /// paint this fill, including controls inside a translucent popup.
     fn backgrounds(
         &self,
         name: &str,
         fill: LinearRgba,
         colour: &dyn Fn(&str) -> LinearRgba,
     ) -> impl Iterator<Item = LinearRgba> + use<> {
-        let mut fills = [None; 5];
+        let mut fills = [None; 8];
         fills[0] = Some(fill);
         if fill.alpha < 1.0 {
             let window = over(colour(WINDOW), self.surface);
-            if name == FIELD {
-                fills[1] = Some(over(fill, over(colour(CARD), window)));
-            }
-            if matches!(name, CARD | FIELD) {
-                for (slot, bg) in fills[2..].iter_mut().zip(self.settings_surfaces(window)) {
-                    *slot = Some(over(fill, bg));
-                }
-            }
             fills[0] = Some(
                 if let Some(i) = self.containers.iter().position(|(n, _)| *n == name) {
                     self.settings_surfaces(window)[i]
@@ -315,6 +337,22 @@ impl<'a> Page<'a> {
                     over(fill, self.surface)
                 },
             );
+            let parents = settings_parents(name);
+            if !parents.is_empty() {
+                let settings = self.settings_surfaces(window);
+                for (slot, &parent) in fills[1..4].iter_mut().zip(parents) {
+                    *slot = Some(over(fill, settings[parent]));
+                }
+            }
+            if chrome_card_child(name) {
+                let card = colour(CARD);
+                fills[4] = Some(over(fill, over(card, window)));
+                if card.alpha < 1.0 && settings_popup_child(name) {
+                    for (slot, bg) in fills[5..].iter_mut().zip(self.settings_surfaces(window)) {
+                        *slot = Some(over(fill, over(card, bg)));
+                    }
+                }
+            }
         }
         fills.into_iter().flatten()
     }
@@ -328,7 +366,7 @@ impl<'a> Page<'a> {
 
     fn backdrop(&self, pair: &ContrastPair, name: &str) -> bool {
         (name == WINDOW && pair.background != WINDOW && pair.background != "surface")
-            || (name == CARD && pair.background == FIELD)
+            || (name == CARD && chrome_card_child(pair.background))
     }
 
     fn values(&self, active: &Active) -> BTreeMap<&'static str, Role> {
@@ -619,25 +657,47 @@ impl<'a> Page<'a> {
         Ok(served)
     }
 
-    fn give_way_for_alpha(&self, row: Measured, live: &mut BTreeSet<&'static str>) {
-        let direct = if matches!(row.foreground, PRIMARY_HOVER | PRIMARY_PRESS) {
-            ["chrome.primary_bg", "chrome.primary_text"]
+    fn give_way_for_alpha(
+        &self,
+        row: Measured,
+        served: &Active,
+        design: Alphas,
+        live: &mut BTreeSet<&'static str>,
+    ) {
+        let primary = matches!(row.foreground, PRIMARY_HOVER | PRIMARY_PRESS);
+        let first = if primary {
+            "chrome.primary_bg"
         } else {
-            ["chrome.text", row.background]
+            "chrome.text"
         };
-        let parent_card = (row.background == FIELD).then_some(CARD);
+        let parent_card = chrome_card_child(row.background).then_some(CARD);
         let parent_window =
             (row.background != "surface" && row.background != WINDOW).then_some(WINDOW);
-        let removed = direct
-            .into_iter()
+        let candidates = std::iter::once(first)
+            .chain(primary.then_some("chrome.primary_text"))
             .chain([row.background])
             .chain(parent_card)
             .chain(parent_window)
-            .any(|name| live.remove(name));
-        assert!(
-            removed,
-            "compiled alpha tokens meet their capped floors: {row:?}"
-        );
+            .filter(|name| live.contains(name));
+        let fallback = candidates
+            .clone()
+            .next()
+            .unwrap_or_else(|| panic!("compiled alpha tokens meet their capped floors: {row:?}"));
+        // The failed row was measured at the design token. Keep its
+        // background in the trial even when it is the tune being replaced.
+        let cleared = candidates
+            .filter_map(slot)
+            .find(|&&(_, name, role)| {
+                let mut trial = served.clone();
+                trial.insert(name, from_bytes(self.compiled(role).to_srgba8()));
+                self.alpha_rows(&trial, design, design).into_iter().any(|check| {
+                    check.foreground == row.foreground
+                        && check.background == row.background
+                        && check.ratio >= check.floor
+                })
+            })
+            .map(|(_, name, _)| *name);
+        live.remove(cleared.unwrap_or(fallback));
     }
 }
 
