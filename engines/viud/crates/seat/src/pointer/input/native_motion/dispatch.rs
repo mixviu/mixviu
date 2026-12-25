@@ -114,6 +114,9 @@ pub fn dispatch_on(
     }
 
     let (ui_transform, ui_output_size) = hit::ui_camera(_loop);
+    // A target a caller or a grab names is not what is under the pointer.
+    let grab_named = pointer.grab_start_data().and_then(|grab| grab.focus);
+    let named = admitted_focus.is_some() || grab_named.is_some();
     if let Some(admitted) = admitted_focus {
         under_hit = admitted;
     }
@@ -127,6 +130,21 @@ pub fn dispatch_on(
         {
             under_hit = Some((surface, origin));
         }
+    }
+    // The session lock's rule at routing: locked, the motion focuses a lock
+    // surface or nothing, whatever target the hit test, a caller or a grab
+    // named (dispatcher `lock_admits`).
+    under_hit = under_hit.filter(|(surface, _)| _loop.state.lock_admits(surface));
+    // And for the seat's current focus, which a constrained (locked) pointer
+    // keeps: its relative motion below goes there, with no motion first.
+    if let Some(handle) = world::comp::injection::seat(_loop, seat) {
+        _loop.state.keep_seat_off_clients(&handle);
+    }
+    // A human motion that resolves the pointer from what is under it settles
+    // any retarget a given-up lock owed. One that names its target, or that a
+    // pointer-lock constraint keeps from moving the focus, leaves it owed.
+    if seat == surfaces::SeatKind::Human && !named && !was_constrain_locked {
+        _loop.state.session_lock.retargeted();
     }
 
     if seat == surfaces::SeatKind::Human

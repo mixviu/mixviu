@@ -308,6 +308,15 @@ impl Dispatch {
         serial: Serial,
     ) {
         use smithay::wayland::input_method::InputMethodSeat as _;
+        // While the session is locked, either seat's keyboard goes only to a
+        // lock surface or to nothing: a move to any other surface is refused
+        // (a keyboard on a lock surface stays there, any other goes to nothing).
+        let lock = &self.session_lock;
+        let focus = if lock.phase().active() && focus.as_ref().is_some_and(|s| !lock.owns(s)) {
+            keyboard.current_focus().filter(|s| lock.owns(s))
+        } else {
+            focus
+        };
         let guarded = self.guarded_focus;
         let primary = self.seat.seat.get_keyboard().as_ref() == Some(keyboard);
         let agent = self
@@ -394,6 +403,7 @@ impl Dispatch {
     }
     /// Primary-seat moves may restore maximised windows. Fullscreen moves and
     /// maximised resizes remain refused; the host also enforces placement state.
+    /// Nothing moves or resizes while the session is locked.
     pub fn interactive_allowed(
         &self,
         surface: &smithay::wayland::shell::xdg::ToplevelSurface,
@@ -401,6 +411,9 @@ impl Dispatch {
         edges: u32,
     ) -> bool {
         use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
+        if self.session_lock.phase().active() {
+            return false;
+        }
         let requester = smithay::input::Seat::<Dispatch>::from_resource(seat);
         if requester.is_some() && requester.as_ref() == self.seat.agent.as_ref() {
             trace!("refused agent-seat interactive move/resize");
@@ -420,8 +433,12 @@ impl Dispatch {
         })
     }
     /// An X11 `_NET_WM_MOVERESIZE`: start the interactive grab (`edges` 0 = move).
+    /// Refused while the session is locked.
     pub fn x11_interactive(&mut self, window: &smithay::xwayland::X11Surface, edges: u32) {
-        if (edges != 0 && window.is_maximized()) || window.is_fullscreen() {
+        if self.session_lock.phase().active()
+            || (edges != 0 && window.is_maximized())
+            || window.is_fullscreen()
+        {
             return;
         }
         let Some(surface) = window.wl_surface() else {
@@ -2582,6 +2599,7 @@ mod handler_impls {
             location: Point<i32, Logical>,
         ) {
             let refusal = match self.last_menu_press.as_ref() {
+                _ if self.session_lock.phase().active() => Some("session locked"),
                 _ if smithay::input::Seat::<Dispatch>::from_resource(&seat).as_ref()
                     != Some(&self.seat.seat) =>
                 {
@@ -2634,6 +2652,13 @@ mod handler_impls {
             }
         }
         fn grab(&mut self, surface: PopupSurface, seat: WlSeat, serial: Serial) {
+            // While the session is locked, no popup takes the keyboard or the
+            // pointer: a popup grab ignores later focus changes, so it would hold
+            // the keyboard against the lock surface. Lock surfaces have no popups.
+            if self.session_lock.phase().active() {
+                surface.send_popup_done();
+                return;
+            }
             // viud (integration F2): while a layer holds the exclusive-keyboard
             // latch, a popup grab rooted anywhere else is denied.
             if let Some(latched) = self.exclusive_latch.as_ref() {
@@ -3243,9 +3268,14 @@ mod handler_impls {
         }
     }
     impl WaylandDndGrabHandler for Dispatch {
-        // Smithay validates the source's serial and implicit grab on this seat.
+        // Smithay validates the source's serial and implicit grab on this seat,
+        // but not that the requester owns the surface that grab started on.
+        // While the session is locked the only implicit grab is a press on a
+        // lock surface, so no drag starts: a guessed serial would otherwise let
+        // any client turn the lock surface's press into a drag.
         fn can_start_drag(&mut self, seat: &Seat<Dispatch>) -> bool {
-            *seat == self.seat.seat || self.seat.agent.as_ref() == Some(seat)
+            !self.session_lock.phase().active()
+                && (*seat == self.seat.seat || self.seat.agent.as_ref() == Some(seat))
         }
         fn dnd_requested<Src: Source>(
             &mut self,

@@ -716,6 +716,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Held keys are released to their client first, while it still has the
         // keyboard (once `service` enters the lock, focus is gone).
         policy_host::input::release_keys_for_lock(state);
+        // A lock given up before any pass saw it: the pointer finds what is
+        // under it now.
+        policy_host::input::retarget_after_given_up_lock(state);
         world::comp::session_lock::service(state);
         policy_host::project::service_inhibitors(state);
         world::comp::blank::service(state);

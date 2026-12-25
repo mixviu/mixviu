@@ -496,6 +496,7 @@ fn a_window_move_ends_where_it_stands() {
         InteractiveOp::Begin {
             edges: 0,
             pointer: (110.0, 110.0).into(),
+            float_on_resize: false,
         },
     );
     interactive(&mut desk, InteractiveOp::Update { dx: 900.0, dy: 0.0 });
