@@ -41,8 +41,14 @@ use wayland_protocols::wp::idle_inhibit::zv1::client::{
     zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
 };
 use wayland_protocols::wp::pointer_gestures::zv1::client::{
+    zwp_pointer_gesture_hold_v1::{self, ZwpPointerGestureHoldV1},
     zwp_pointer_gesture_pinch_v1::{self, ZwpPointerGesturePinchV1},
+    zwp_pointer_gesture_swipe_v1::{self, ZwpPointerGestureSwipeV1},
     zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
+};
+use wayland_protocols::wp::relative_pointer::zv1::client::{
+    zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
+    zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
 };
 use wayland_protocols::xdg::activation::v1::client::{
     xdg_activation_token_v1::{self, XdgActivationTokenV1},
@@ -101,9 +107,14 @@ pub struct ClientState {
     pub buttons: Vec<(u32, u32, bool, usize)>,
     /// How many `wl_pointer.axis` events arrived, on any bound seat.
     pub axes: usize,
-    /// `zwp_pointer_gesture_pinch_v1` begin and end events, after
-    /// [`TestClient::bind_pinch`].
+    /// `zwp_pointer_gesture_pinch_v1` events after [`TestClient::bind_pinch`]:
+    /// `begin`, `end`, or `cancelled` (an end with `cancelled` set).
     pub pinches: Vec<&'static str>,
+    /// Swipe and hold gesture events, after [`TestClient::bind_swipe_and_hold`].
+    pub swipe_hold_events: usize,
+    /// `zwp_relative_pointer_v1.relative_motion` events, after
+    /// [`TestClient::bind_relative_pointer`].
+    pub relative_motions: usize,
     /// Every screencopy frame's events, by the index [`TestClient::capture`] returned.
     pub frames: Vec<FrameEvents>,
     /// Dock-facing handles and their advertised app IDs.
@@ -353,6 +364,25 @@ impl TestClient {
         gestures.get_pinch_gesture(&self.seats[seat].1, &self.qh, ());
     }
 
+    /// Swipe and hold gestures on this seat's pointer, counting their events
+    /// in [`ClientState::swipe_hold_events`]. Opt-in.
+    pub fn bind_swipe_and_hold(&mut self, seat: usize) {
+        let (name, version) = find_in(&self.state.globals, "zwp_pointer_gestures_v1");
+        let gestures: ZwpPointerGesturesV1 = self.registry.bind(name, version.min(3), &self.qh, ());
+        let pointer = &self.seats[seat].1;
+        gestures.get_swipe_gesture(pointer, &self.qh, ());
+        assert!(version >= 3, "viud advertises pointer gestures v{version}");
+        gestures.get_hold_gesture(pointer, &self.qh, ());
+    }
+
+    /// A relative pointer on this seat's pointer, counting its motions in
+    /// [`ClientState::relative_motions`]. Opt-in.
+    pub fn bind_relative_pointer(&mut self, seat: usize) {
+        let (name, _) = find_in(&self.state.globals, "zwp_relative_pointer_manager_v1");
+        let manager: ZwpRelativePointerManagerV1 = self.registry.bind(name, 1, &self.qh, ());
+        manager.get_relative_pointer(&self.seats[seat].1, &self.qh, ());
+    }
+
     /// Bind the dock protocol on demand; ordinary fixtures need no mirror.
     pub fn bind_foreign_toplevels(&mut self) {
         let (name, version) = find_in(&self.state.globals, "zwlr_foreign_toplevel_manager_v1");
@@ -570,13 +600,58 @@ impl Dispatch<ZwpPointerGesturePinchV1, ()> for ClientState {
     ) {
         match event {
             zwp_pointer_gesture_pinch_v1::Event::Begin { .. } => state.pinches.push("begin"),
-            zwp_pointer_gesture_pinch_v1::Event::End { .. } => state.pinches.push("end"),
+            zwp_pointer_gesture_pinch_v1::Event::End { cancelled: 0, .. } => {
+                state.pinches.push("end")
+            }
+            zwp_pointer_gesture_pinch_v1::Event::End { .. } => state.pinches.push("cancelled"),
             _ => {}
         }
     }
 }
 
 delegate_noop!(ClientState: ignore ZwpPointerGesturesV1);
+delegate_noop!(ClientState: ignore ZwpRelativePointerManagerV1);
+
+impl Dispatch<ZwpPointerGestureSwipeV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpPointerGestureSwipeV1,
+        _: zwp_pointer_gesture_swipe_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        state.swipe_hold_events += 1;
+    }
+}
+
+impl Dispatch<ZwpPointerGestureHoldV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpPointerGestureHoldV1,
+        _: zwp_pointer_gesture_hold_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        state.swipe_hold_events += 1;
+    }
+}
+
+impl Dispatch<ZwpRelativePointerV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpRelativePointerV1,
+        event: zwp_relative_pointer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwp_relative_pointer_v1::Event::RelativeMotion { .. } = event {
+            state.relative_motions += 1;
+        }
+    }
+}
 
 pub(crate) fn find_in(globals: &[(u32, String, u32)], interface: &str) -> (u32, u32) {
     globals

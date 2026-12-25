@@ -253,9 +253,10 @@ fn release_held_keys(
 
 impl Dispatch {
     /// The seat half of lock entry, on both seats: no grab or focus survives
-    /// into the lock. Run when a lock is accepted, so no input reaches a
-    /// client between the request and the policy's first pass, and again by
-    /// the policy at entry (world `comp::session_lock`). Each seat's popup
+    /// into the lock. Called twice: by `SessionLockHandler::lock` when a lock
+    /// is accepted, so no input reaches a client between the request and the
+    /// policy's first pass, and again by world `comp::session_lock::enter`
+    /// at the policy's entry. Each seat's popup
     /// grab is ended (its popups get `popup_done`), its input method's
     /// keyboard grab is forgotten, its keyboard and pointer grabs are unset,
     /// its keyboard and pointer leave every surface, and its touch sequences
@@ -317,9 +318,27 @@ impl Dispatch {
                 );
                 pointer.frame(self);
             }
-            // A touch sequence from before the lock ends (`wl_touch.cancel`):
-            // its implicit grab would carry the finger's later points to its
-            // client. A new touch hits the lock surface or nothing.
+        }
+        // A touch sequence from before the lock ends: its implicit grab would
+        // carry the finger's later points to its client. A new touch hits the
+        // lock surface or nothing.
+        self.cancel_touches();
+    }
+
+    /// End every touch sequence on both seats: `wl_touch.cancel` to each
+    /// client with a point down, and the seat's touch grab back to the
+    /// default, so the next finger finds the surface under it rather than
+    /// the old sequence's focus (an implicit down grab routes later downs to
+    /// its first touch's focus). Run when a lock is accepted (from before
+    /// it) and when it ends, by unlock or abort (points held on the lock
+    /// surface). No `wl_touch.frame` follows the cancel: the protocol says
+    /// none is required, and smithay's `TouchHandle::frame` after a cancel
+    /// has no point left to frame.
+    pub fn cancel_touches(&mut self) {
+        let seats: Vec<_> = std::iter::once(self.seat.seat.clone())
+            .chain(self.seat.agent.clone())
+            .collect();
+        for seat in seats {
             if let Some(touch) = seat.get_touch() {
                 touch.cancel(self);
                 touch.unset_grab(self);
@@ -456,6 +475,8 @@ impl SessionLockHandler for Dispatch {
         }
         self.session_lock.clear();
         self.suspend_input_methods(false);
+        // Points held on the lock surface end with it.
+        self.cancel_touches();
         self.force_redraw(RedrawReason::Output);
     }
 
@@ -520,6 +541,8 @@ impl SessionLockHandler for Dispatch {
                 self.session_lock.clear();
                 self.session_lock.retarget_owed = owed;
                 self.suspend_input_methods(false);
+                // Points held on the lock surface end with it.
+                self.cancel_touches();
                 let serial = smithay::utils::SERIAL_COUNTER.next_serial();
                 if let Some(keyboard) = self.seat.seat.get_keyboard()
                     && let Some(prior) = prior.filter(Resource::is_alive)

@@ -15,12 +15,17 @@
 //! - a lock given up before `locked` gives the keyboard back at once; given
 //!   up before any pass, the pass after it puts the pointer on what is under
 //!   it then (another window, or the window under the lock surface), so a
-//!   click in place reaches that window; a scroll, click or pinch routed
-//!   before that pass gets there first, and an agent's targeted button or
+//!   click in place reaches that window; a scroll, click, pinch phase or
+//!   pen-binding wheel routed before that pass gets there first (a motion
+//!   naming its target does not settle it), and an agent's targeted button or
 //!   scroll settles the main pointer too; a lock accepted before that pass
 //!   cancels the owed retarget;
-//! - a pinch routed while locked reaches no client, and a touch sequence
-//!   from before the lock is cancelled when the lock is accepted;
+//! - a pinch (begin, update or end), a swipe or hold, a pen-binding key or
+//!   wheel and a constrained relative motion routed while locked reach no
+//!   client; a motion while Locked lands on the lock surface, and one naming
+//!   a window does not reach it; a touch sequence from before the lock is
+//!   cancelled when the lock is accepted, and one on the lock surface when
+//!   it ends, so the next finger finds the window;
 //! - input methods are suspended: no keyboard grab, no text-input forwards,
 //!   no commits; one that grabs again after unlock keeps its new grab when
 //!   it destroys the old object;
@@ -32,10 +37,12 @@
 //! (`enter`, then `keep_keyboard_on_lock`, the agent seat's pass and the
 //! `locked` confirmation), run on a renderer-free policy `Loop` that is given
 //! the harness's dispatch state and comp state for the call and sees the
-//! harness's output and windows. Clicks on the lock surface are delivered to
-//! it directly: the locked hit test (`session_lock::hit`) is not exercised.
-//! Routed input goes through the seat crate's `inject::key_on` and
-//! `button_on` on that `Loop`, as the backends and `comp.input` deliver.
+//! harness's output and windows. Most clicks on the lock surface are
+//! delivered to it directly; routed motion and touch go through the locked
+//! hit test (`session_lock::hit`). Routed input goes through the seat
+//! crate's own entry points on that `Loop` (`inject`, `native_motion`,
+//! `pinch`, `touch::client`, `tablet::inject`, `delegate_main`) and
+//! policy-host `input::input`, as the backends and `comp.input` deliver.
 
 use std::fs::File;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd};
@@ -62,7 +69,7 @@ use wayland_client::protocol::{
     wl_buffer::WlBuffer, wl_callback, wl_callback::WlCallback, wl_compositor::WlCompositor,
     wl_keyboard, wl_keyboard::WlKeyboard, wl_output::WlOutput, wl_pointer, wl_pointer::WlPointer,
     wl_registry, wl_registry::WlRegistry, wl_seat::WlSeat, wl_shm, wl_shm::WlShm,
-    wl_shm_pool::WlShmPool, wl_surface::WlSurface,
+    wl_shm_pool::WlShmPool, wl_surface::WlSurface, wl_touch, wl_touch::WlTouch,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::ext::session_lock::v1::client::{
@@ -107,6 +114,9 @@ struct PeerState {
     /// `(evdev key, pressed)`.
     keys: Vec<(u32, bool)>,
     pointer_enters: u64,
+    /// `wl_touch` downs and cancels on the lock surface.
+    touch_downs: u64,
+    touch_cancels: u64,
     /// `(button, pressed)`.
     buttons: Vec<(u32, bool)>,
     /// Keys an input method's keyboard grab received.
@@ -255,6 +265,7 @@ impl Peer {
         for seat in self.seats() {
             seat.get_keyboard(&self.qh, ());
             seat.get_pointer(&self.qh, ());
+            seat.get_touch(&self.qh, ());
         }
         let (name, version) = self.global("wl_compositor");
         let compositor: WlCompositor = self.registry.bind(name, version.min(6), &self.qh, ());
@@ -737,19 +748,30 @@ fn routed_click(d: &mut Desk) {
 /// pointer rests, through viud's own routing (seat `pointer::input::pinch`,
 /// as the gesture delegate calls it), with no lock pass.
 fn routed_pinch(d: &mut Desk) {
+    routed_pinch_phases(d, &["begin", "end"]);
+}
+
+/// The named phases of a two-finger pinch (`begin`, `update`, `end`), in
+/// order, as [`routed_pinch`] routes them.
+fn routed_pinch_phases(d: &mut Desk, phases: &[&str]) {
     use ::seat::pointer::input::pinch;
     use ::seat::pointer::input::touch::backend::{PinchEvent, TouchEmu};
     let event = PinchEvent {
         time: 0,
         fingers: 2,
-        scale: 1.0,
-        dx: 0.0,
-        dy: 0.0,
+        scale: 1.5,
+        dx: 1.0,
+        dy: 1.0,
         cancelled: false,
     };
     on_loop(d, |lp| {
-        pinch::begin::<TouchEmu>(&event, lp);
-        pinch::end::<TouchEmu>(&event, lp);
+        for phase in phases {
+            match *phase {
+                "begin" => pinch::begin::<TouchEmu>(&event, lp),
+                "update" => pinch::update::<TouchEmu>(&event, lp),
+                _ => pinch::end::<TouchEmu>(&event, lp),
+            }
+        }
     });
 }
 
@@ -779,6 +801,122 @@ fn given_up_over_the_second_window(d: &mut Desk) -> (usize, ServerSurface, Peer)
     locker.unlock(&mut d.h);
     assert!(d.h.wire.state.session_lock.retarget_owed());
     (other, server_other, locker)
+}
+
+/// A main-seat motion through viud's own motion routing (seat
+/// `native_motion::dispatch_on`, where the backends' motion lands) to `at`:
+/// with `delta`, a relative motion too; `constrained`, as under a
+/// pointer-lock constraint (no motion, relative only); `named`, a target the
+/// caller names (`None` for the hit test).
+fn routed_motion(
+    d: &mut Desk,
+    at: (f64, f64),
+    delta: Option<(f64, f64)>,
+    constrained: bool,
+    named: Option<Option<ServerSurface>>,
+) {
+    use ::seat::pointer::input::native_motion::dispatch::dispatch_on;
+    let pointer = seat(&d.h, PRIMARY).get_pointer().unwrap();
+    let delta = delta.map(|(x, y)| (Point::from((x, y)), Point::from((x, y))));
+    let named = named.map(|focus| focus.map(|surface| (surface, Point::from((0.0, 0.0)))));
+    on_loop(d, |lp| {
+        dispatch_on(
+            lp,
+            0,
+            None,
+            pointer,
+            Point::from(at),
+            delta,
+            constrained,
+            surfaces::SeatKind::Human,
+            named,
+        );
+    });
+}
+
+/// One touch-screen point, through viud's touch routing (seat
+/// `touch::client`, the locked hit test included), then a frame.
+fn routed_touch_down(d: &mut Desk, id: i32, at: (f64, f64)) {
+    use ::seat::pointer::input::touch::client;
+    on_loop(d, |lp| {
+        client::down(lp, id, Point::from(at), 0);
+        client::frame(lp);
+    });
+}
+
+/// A touchpad backend with swipe and hold gestures (the seat crate's own
+/// synthetic backends carry neither); every other event is smithay's
+/// uninhabited `UnusedEvent`.
+mod swipe_pad {
+    use ::seat::pointer::input::touch::backend::EmuDevice;
+    use smithay::backend::input::{
+        Event, GestureBeginEvent, GestureEndEvent, GestureHoldBeginEvent, GestureHoldEndEvent,
+        GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent, InputBackend,
+        UnusedEvent,
+    };
+
+    pub enum SwipePad {}
+
+    pub struct Gesture;
+
+    impl Event<SwipePad> for Gesture {
+        fn time(&self) -> u64 {
+            0
+        }
+        fn device(&self) -> EmuDevice {
+            EmuDevice
+        }
+    }
+    impl GestureBeginEvent<SwipePad> for Gesture {
+        fn fingers(&self) -> u32 {
+            3
+        }
+    }
+    impl GestureEndEvent<SwipePad> for Gesture {
+        fn cancelled(&self) -> bool {
+            false
+        }
+    }
+    impl GestureSwipeBeginEvent<SwipePad> for Gesture {}
+    impl GestureSwipeUpdateEvent<SwipePad> for Gesture {
+        fn delta_x(&self) -> f64 {
+            4.0
+        }
+        fn delta_y(&self) -> f64 {
+            0.0
+        }
+    }
+    impl GestureSwipeEndEvent<SwipePad> for Gesture {}
+    impl GestureHoldBeginEvent<SwipePad> for Gesture {}
+    impl GestureHoldEndEvent<SwipePad> for Gesture {}
+
+    impl InputBackend for SwipePad {
+        type Device = EmuDevice;
+        type KeyboardKeyEvent = UnusedEvent;
+        type PointerAxisEvent = UnusedEvent;
+        type PointerButtonEvent = UnusedEvent;
+        type PointerMotionEvent = UnusedEvent;
+        type PointerMotionAbsoluteEvent = UnusedEvent;
+        type GestureSwipeBeginEvent = Gesture;
+        type GestureSwipeUpdateEvent = Gesture;
+        type GestureSwipeEndEvent = Gesture;
+        type GesturePinchBeginEvent = UnusedEvent;
+        type GesturePinchUpdateEvent = UnusedEvent;
+        type GesturePinchEndEvent = UnusedEvent;
+        type GestureHoldBeginEvent = Gesture;
+        type GestureHoldEndEvent = Gesture;
+        type TouchDownEvent = UnusedEvent;
+        type TouchUpEvent = UnusedEvent;
+        type TouchMotionEvent = UnusedEvent;
+        type TouchCancelEvent = UnusedEvent;
+        type TouchFrameEvent = UnusedEvent;
+        type TabletToolAxisEvent = UnusedEvent;
+        type TabletToolProximityEvent = UnusedEvent;
+        type TabletToolTipEvent = UnusedEvent;
+        type TabletToolButtonEvent = UnusedEvent;
+        type SwitchToggleEvent = UnusedEvent;
+        type SpecialEvent = ();
+    }
 }
 
 /// Every lock rule the seats break now: a seat, popup or input-method grab
@@ -1456,6 +1594,240 @@ fn a_touch_from_before_the_lock_is_cancelled_when_the_lock_is_accepted() {
     assert_eq!(d.h.client.state.touch_motions, 0);
 }
 
+/// A finger held on the lock surface when the lock ends (unlock if
+/// `confirm`, else given up while Locking): its point is cancelled, and the
+/// next finger at the same place finds the window under it.
+fn touch_held_on_the_lock_surface_as_it_ends(confirm: bool) {
+    let mut d = desk();
+    d.h.client.bind_touch(PRIMARY);
+    d.h.roundtrip();
+    let mut locker = Peer::connect(&mut d);
+    if confirm {
+        lock(&mut d, &mut locker, true);
+    } else {
+        locker.lock(&mut d.h);
+    }
+    routed_touch_down(&mut d, 0, (10.0, 10.0));
+    locker.settle(&mut d.h);
+    assert_eq!(locker.state.touch_downs, 1, "the finger is on the lock surface");
+    assert!(d.h.client.state.touch_focus.is_none());
+    // The lock ends with the finger still down.
+    locker.unlock(&mut d.h);
+    assert_eq!(locker.state.touch_cancels, 1, "its point is cancelled");
+    routed_touch_down(&mut d, 1, (10.0, 10.0));
+    assert_eq!(
+        d.h.client.state.touch_focus,
+        Some(d.window.clone()),
+        "the next finger finds the window under it"
+    );
+}
+
+#[test]
+fn a_touch_held_on_the_lock_surface_at_unlock_ends_and_the_next_finds_the_window() {
+    touch_held_on_the_lock_surface_as_it_ends(true);
+}
+
+#[test]
+fn a_touch_held_on_the_lock_surface_when_it_is_given_up_ends_and_the_next_finds_the_window() {
+    touch_held_on_the_lock_surface_as_it_ends(false);
+}
+
+/// A pinch begun on the window before a lock; the lock accepted (the
+/// pointer leaves the window, which ends its pinch, cancelled) and given up;
+/// then the pinch's `phase` (update or end) before any pass: it settles the
+/// owed retarget, and the ended pinch gets no more events.
+fn pinch_tail_right_after_a_lock_given_up(phase: &str) {
+    let mut d = desk();
+    d.h.client.bind_pinch(PRIMARY);
+    d.h.roundtrip();
+    let mut locker = Peer::connect(&mut d);
+    routed_pinch_phases(&mut d, &["begin"]);
+    assert_eq!(d.h.client.state.pinches, ["begin"]);
+    locker.lock(&mut d.h);
+    assert_eq!(d.h.client.state.pinches, ["begin", "cancelled"]);
+    locker.unlock(&mut d.h);
+    assert!(d.h.wire.state.session_lock.retarget_owed());
+    routed_pinch_phases(&mut d, &[phase]);
+    assert!(
+        !d.h.wire.state.session_lock.retarget_owed(),
+        "the pinch {phase} settles the owed retarget"
+    );
+    let pointer = seat(&d.h, PRIMARY).get_pointer().unwrap();
+    assert_eq!(pointer.current_focus(), Some(d.server_window.clone()));
+    assert_eq!(d.h.client.state.pinches, ["begin", "cancelled"]);
+}
+
+#[test]
+fn a_pinch_update_right_after_a_lock_given_up_settles_the_pointer() {
+    pinch_tail_right_after_a_lock_given_up("update");
+}
+
+#[test]
+fn a_pinch_end_right_after_a_lock_given_up_settles_the_pointer() {
+    pinch_tail_right_after_a_lock_given_up("end");
+}
+
+/// A pinch begun on the window before a lock, then, Locked, the main
+/// pointer put on the window past the focus hook and the pinch's `phase`
+/// routed: the phase's lock rule takes the pointer off the window, and the
+/// window, whose pinch the lock ended, gets nothing more.
+fn pinch_tail_while_locked(phase: &str) {
+    let mut d = desk();
+    d.h.client.bind_pinch(PRIMARY);
+    d.h.roundtrip();
+    let mut locker = Peer::connect(&mut d);
+    routed_pinch_phases(&mut d, &["begin"]);
+    lock(&mut d, &mut locker, true);
+    stray_focus(&mut d, &[PRIMARY]);
+    routed_pinch_phases(&mut d, &[phase]);
+    let pointer = seat(&d.h, PRIMARY).get_pointer().unwrap();
+    assert_ne!(
+        pointer.current_focus(),
+        Some(d.server_window.clone()),
+        "the pinch {phase} keeps the pointer off the window"
+    );
+    assert_eq!(d.h.client.state.pinches, ["begin", "cancelled"]);
+}
+
+#[test]
+fn a_pinch_update_while_locked_reaches_no_client() {
+    pinch_tail_while_locked("update");
+}
+
+#[test]
+fn a_pinch_end_while_locked_reaches_no_client() {
+    pinch_tail_while_locked("end");
+}
+
+#[test]
+fn a_motion_naming_its_target_after_a_lock_given_up_leaves_the_retarget_owed() {
+    let mut d = desk();
+    let (_, server_other, _locker) = given_up_over_the_second_window(&mut d);
+    // A motion over the second window that names the first as its target
+    // (a caller's choice, not what is under the pointer) leaves the debt.
+    routed_motion(&mut d, OTHER_AT, None, false, Some(Some(d.server_window.clone())));
+    assert!(d.h.wire.state.session_lock.retarget_owed());
+    // The next input settles it to what is under the pointer.
+    routed_scroll(&mut d);
+    let pointer = seat(&d.h, PRIMARY).get_pointer().unwrap();
+    assert_eq!(pointer.current_focus(), Some(server_other));
+}
+
+/// Locked, the main keyboard and pointer put on the window past the focus
+/// hook, and what the window's client has seen cleared.
+fn locked_with_stray_focus(d: &mut Desk, locker: &mut Peer) {
+    lock(d, locker, true);
+    stray_focus(d, &[PRIMARY]);
+    forget(d);
+}
+
+#[test]
+fn a_pen_binding_key_while_locked_reaches_no_client() {
+    use model::environment::preference::base::KeyBind;
+    let mut d = desk();
+    let mut locker = Peer::connect(&mut d);
+    locked_with_stray_focus(&mut d, &mut locker);
+    let bind = KeyBind {
+        mods: Vec::new(),
+        key: EV_A + 8,
+        hold: false,
+    };
+    on_loop(&mut d, |lp| {
+        ::seat::pointer::input::tablet::inject::combo(lp, &bind, true, 0);
+    });
+    let keys = &d.h.client.state.keys;
+    assert!(keys.is_empty(), "the window got {keys:?}");
+}
+
+#[test]
+fn a_pen_binding_wheel_while_locked_reaches_no_client() {
+    let mut d = desk();
+    let mut locker = Peer::connect(&mut d);
+    locked_with_stray_focus(&mut d, &mut locker);
+    on_loop(&mut d, |lp| {
+        ::seat::pointer::input::tablet::inject::wheel(lp, &[], 120, 0);
+    });
+    assert_eq!(d.h.client.state.axes, 0);
+}
+
+#[test]
+fn a_pen_binding_wheel_right_after_a_lock_given_up_reaches_what_is_under_the_pointer() {
+    let mut d = desk();
+    let (other, server_other, _locker) = given_up_over_the_second_window(&mut d);
+    on_loop(&mut d, |lp| {
+        ::seat::pointer::input::tablet::inject::wheel(lp, &[], 120, 0);
+    });
+    d.h.roundtrip_client(other);
+    let pointer = seat(&d.h, PRIMARY).get_pointer().unwrap();
+    assert_eq!(pointer.current_focus(), Some(server_other));
+    assert!(d.h.extra_clients[other].state.axes > 0);
+    assert_eq!(d.h.client.state.axes, 0);
+}
+
+#[test]
+fn a_constrained_relative_motion_while_locked_reaches_no_client() {
+    let mut d = desk();
+    d.h.client.bind_relative_pointer(PRIMARY);
+    d.h.roundtrip();
+    let mut locker = Peer::connect(&mut d);
+    locked_with_stray_focus(&mut d, &mut locker);
+    routed_motion(&mut d, (10.0, 10.0), Some((3.0, 2.0)), true, None);
+    assert_eq!(d.h.client.state.relative_motions, 0);
+}
+
+#[test]
+fn a_swipe_or_hold_while_locked_reaches_no_client() {
+    use smithay::backend::input::InputEvent;
+    use swipe_pad::{Gesture, SwipePad};
+    let mut d = desk();
+    d.h.client.bind_swipe_and_hold(PRIMARY);
+    d.h.roundtrip();
+    let mut locker = Peer::connect(&mut d);
+    locked_with_stray_focus(&mut d, &mut locker);
+    // Through the seat delegate the backends feed (`delegate_main`).
+    on_loop(&mut d, |lp| {
+        let events: [InputEvent<SwipePad>; 5] = [
+            InputEvent::GestureSwipeBegin { event: Gesture },
+            InputEvent::GestureSwipeUpdate { event: Gesture },
+            InputEvent::GestureSwipeEnd { event: Gesture },
+            InputEvent::GestureHoldBegin { event: Gesture },
+            InputEvent::GestureHoldEnd { event: Gesture },
+        ];
+        for event in &events {
+            ::seat::delegate::delegate_main::process_input_event(lp, event);
+        }
+    });
+    assert_eq!(d.h.client.state.swipe_hold_events, 0);
+}
+
+#[test]
+fn a_motion_while_locked_lands_on_the_lock_surface() {
+    let mut d = desk();
+    let mut locker = Peer::connect(&mut d);
+    lock(&mut d, &mut locker, true);
+    forget(&mut d);
+    let enters = locker.state.pointer_enters;
+    // A real motion over the window, no target named: the hit test.
+    routed_motion(&mut d, (12.0, 12.0), None, false, None);
+    locker.settle(&mut d.h);
+    let pointer = seat(&d.h, PRIMARY).get_pointer().unwrap();
+    assert_eq!(pointer.current_focus(), server_lock_surface(&d.h));
+    assert!(locker.state.pointer_enters > enters, "the lock surface");
+    assert_eq!(d.h.client.state.enter_serial, None, "not the window");
+}
+
+#[test]
+fn a_motion_naming_a_window_while_locked_does_not_reach_it() {
+    let mut d = desk();
+    let mut locker = Peer::connect(&mut d);
+    lock(&mut d, &mut locker, true);
+    forget(&mut d);
+    routed_motion(&mut d, (12.0, 12.0), None, false, Some(Some(d.server_window.clone())));
+    let pointer = seat(&d.h, PRIMARY).get_pointer().unwrap();
+    assert_ne!(pointer.current_focus(), Some(d.server_window.clone()));
+    assert_eq!(d.h.client.state.enter_serial, None, "not the window");
+}
+
 #[test]
 fn a_lock_given_up_after_lock_entry_gives_the_keyboard_back_at_once() {
     let mut d = desk();
@@ -1723,6 +2095,23 @@ impl Dispatch<WlPointer, ()> for PeerState {
                 button,
                 matches!(pressed, WEnum::Value(wl_pointer::ButtonState::Pressed)),
             )),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlTouch, ()> for PeerState {
+    fn event(
+        state: &mut Self,
+        _: &WlTouch,
+        event: wl_touch::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_touch::Event::Down { .. } => state.touch_downs += 1,
+            wl_touch::Event::Cancel => state.touch_cancels += 1,
             _ => {}
         }
     }

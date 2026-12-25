@@ -290,7 +290,8 @@ text-input forwards the focused field's surrounding text to it.
   recording it. `deactivate` is still sent on a keyboard focus change.
 - `InputMethodHandle::forget_keyboard_grab()` drops the grab record so
   `keyboard_grabbed` reads false; the caller unsets the seat keyboard's grab.
-  viud calls it at lock entry.
+  viud calls it when a lock is accepted, and again at the policy's lock
+  entry.
 - Identity rule: a grab object's destruction clears the record and unsets the
   keyboard's grab only if that object IS the recorded grab. Upstream cleared
   unconditionally, so destroying a forgotten (or superseded) object would end a
@@ -305,7 +306,7 @@ text-input forwards the focused field's surrounding text to it.
 Client-visible semantics (keep them; do not "repair" the silence by notifying
 or restoring grabs, which would reopen the leak): there is no protocol event
 for a refused or ended grab. A grab object made while suspended is silent for
-good, even after resuming. An input method whose grab was ended at lock entry
+good, even after resuming. An input method whose grab was ended by a lock
 gets no more keys on that object and must grab again after unlock; destroying
 the old object then leaves the new grab alone.
 
@@ -320,7 +321,9 @@ not done.
 
 Guard:
 `wayland::input_method::suspension_guard::a_suspended_input_method_cannot_grab_or_write_and_only_the_recorded_grab_ends`
-(source guard; CI does not run the vendored tests). viud's testkit
+(source guard). `vendor/smithay` is outside the workspace, so `tools/ci.mix`
+does not run the vendored tests; run them from `vendor/smithay` when a patch
+changes. viud's testkit
 `session_lock_popup` drives the behaviour with live clients, including the
 destroy-after-re-grab case.
 
