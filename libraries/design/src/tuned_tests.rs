@@ -56,6 +56,18 @@ fn tune(entries: &[(&str, StyleColour)]) -> BTreeMap<String, StyleColour> {
         .collect()
 }
 
+fn assert_all_pass(roles: &Roles, context: &DesignContext, served: &Tuned, design: Alphas) {
+    for row in measure(roles, context, &served.chrome, design, served.alphas) {
+        assert!(row.ratio >= row.floor, "{context:?} {row:?}");
+    }
+}
+
+fn assert_only_weak_rose(served: &Tuned, design: Alphas) {
+    let weak = served.alphas.weak;
+    assert!(design.weak < weak && weak < 1.0, "{weak}");
+    assert_eq!(served.alphas, Alphas { weak, ..design });
+}
+
 #[test]
 fn every_chrome_role_has_one_slot() {
     let slots: Vec<_> = CHROME_SLOTS.iter().map(|(slot, _, _)| *slot).collect();
@@ -257,7 +269,7 @@ fn a_blend_rounds_each_contribution_before_adding() {
 }
 
 #[test]
-fn a_colour_tune_gives_way_before_an_untuned_weak_alpha_moves() {
+fn the_weak_fade_rises_for_a_tuned_ink() {
     let (roles, context, alphas) = follower(DesignContext {
         scheme: Scheme::Mono,
         mode: Mode::Dark,
@@ -278,8 +290,19 @@ fn a_colour_tune_gives_way_before_an_untuned_weak_alpha_moves() {
         })
         .expect("an ink that passes at full strength and fails faded");
     let served = repair(&roles, &context, &tunes, alphas, alphas);
-    assert_eq!(served.alphas, alphas);
-    assert_ne!(served.chrome["text"], ink);
+    assert_eq!(served.chrome["text"], ink);
+    assert_only_weak_rose(&served, alphas);
+    assert_all_pass(&roles, &context, &served, alphas);
+    // One step less would not do.
+    let less = Alphas {
+        weak: served.alphas.weak - 0.01,
+        ..alphas
+    };
+    assert!(
+        measure(&roles, &context, &served.chrome, alphas, less)
+            .iter()
+            .any(|row| row.foreground == WEAK && row.ratio < row.floor)
+    );
     assert!(
         served
             .held
@@ -320,31 +343,32 @@ fn a_fade_keeps_the_ink_when_either_reversion_clears_the_row() {
     assert_eq!(live, BTreeSet::from(["chrome.text"]));
 }
 
-#[test]
-fn a_background_that_breaks_weak_text_gives_way_before_viable_ink() {
+/// Mono dark with room for a card to pass its colour floors and still break
+/// weak text, which the shipped design leaves no room for.
+fn roomy_card() -> (Roles, DesignContext, Alphas) {
     let (mut roles, context, mut alphas) = follower(DesignContext {
         scheme: Scheme::Mono,
         mode: Mode::Dark,
         ..Default::default()
     });
-    // Leave room for the card to pass its colour floors independently of
-    // weak text. Use the same design fade with and without the card tune.
     roles.values.get_mut("border.strong").unwrap().colour = LinearRgba::WHITE;
     alphas.weak = 0.4;
-    let ink = StyleColour([239, 239, 239, 255]);
-    let page = Page::new(&roles, &context);
-    let text_only = tune(&[("text", ink)]);
-    assert!(
-        measure(&roles, &context, &text_only, alphas, alphas)
-            .iter()
-            .all(|row| row.ratio >= row.floor)
-    );
-    let tunes = (47..90)
+    (roles, context, alphas)
+}
+
+/// `inks` with the first card that passes every colour floor and breaks weak
+/// text.
+fn with_a_card_that_breaks_weak_text(
+    roles: &Roles,
+    context: &DesignContext,
+    alphas: Alphas,
+    inks: &[(&str, StyleColour)],
+) -> BTreeMap<String, StyleColour> {
+    let page = Page::new(roles, context);
+    (47..90)
         .find_map(|byte| {
-            let tunes = tune(&[
-                ("text", ink),
-                ("card", StyleColour([byte, byte, byte, 255])),
-            ]);
+            let mut tunes = tune(inks);
+            tunes.insert("card".into(), StyleColour([byte, byte, byte, 255]));
             let live = active(&tunes);
             (page
                 .colour_rows(&live)
@@ -355,15 +379,28 @@ fn a_background_that_breaks_weak_text_gives_way_before_viable_ink() {
                 }))
             .then_some(tunes)
         })
-        .expect("a card that passes its colour floors but fails weak text");
+        .expect("a card that passes its colour floors but fails weak text")
+}
+
+#[test]
+fn a_fill_that_breaks_weak_text_gives_way_when_the_ink_is_not_tuned() {
+    let (roles, context, alphas) = roomy_card();
+    let tunes = with_a_card_that_breaks_weak_text(&roles, &context, alphas, &[]);
     let served = repair(&roles, &context, &tunes, alphas, alphas);
-    assert_eq!(served.chrome["text"], ink);
+    assert_eq!(served.alphas, alphas);
     assert_eq!(served.chrome["card"], compiled(&roles, "card"));
-    assert!(
-        measure(&roles, &context, &served.chrome, alphas, served.alphas)
-            .iter()
-            .all(|row| row.ratio >= row.floor)
-    );
+    assert_all_pass(&roles, &context, &served, alphas);
+}
+
+#[test]
+fn a_tuned_ink_keeps_a_fill_when_the_fade_can_rise() {
+    let (roles, context, alphas) = roomy_card();
+    let ink = StyleColour([239, 239, 239, 255]);
+    let tunes = with_a_card_that_breaks_weak_text(&roles, &context, alphas, &[("text", ink)]);
+    let served = repair(&roles, &context, &tunes, alphas, alphas);
+    assert_eq!(served.chrome, tunes);
+    assert_only_weak_rose(&served, alphas);
+    assert_all_pass(&roles, &context, &served, alphas);
 }
 
 #[test]
@@ -456,7 +493,8 @@ fn independent_role_tunes_are_held_only_where_they_break_a_floor() {
 /// A text colour that is readable everywhere at full strength is the one the
 /// user sees, in every shipped scheme and mode.
 #[test]
-fn a_readable_text_tune_is_kept() {
+#[ignore = "about a minute in a debug build; every_context_keeps_a_readable_ink is the quick one"]
+fn a_grid_of_readable_text_tunes_is_kept() {
     let mut lost = Vec::new();
     for context in contexts() {
         let (roles, context, alphas) = follower(context);
@@ -499,6 +537,69 @@ fn the_yellow_text_tune_of_26_december() {
     let yellow = StyleColour([0xff, 0xd7, 0x5f, 255]);
     let served = repair(&roles, &context, &tune(&[("text", yellow)]), alphas, alphas);
     assert_eq!(served.chrome["text"], yellow, "{:#?}", served.held);
+    assert_all_pass(&roles, &context, &served, alphas);
+    let weak = served.alphas.weak;
+    assert!(weak > 0.6 && weak <= 0.68, "{weak}");
+}
+
+/// The greyest `slot` that passes every colour floor in `context`.
+fn weakest_grey(page: &Page, slot: &str, mode: Mode) -> StyleColour {
+    let grey = |byte: u8| StyleColour([byte, byte, byte, 255]);
+    let passes = |byte: u8| readable(page, slot, grey(byte));
+    let bytes: Vec<u8> = (0..=255).collect();
+    let byte = if mode == Mode::Dark {
+        bytes.partition_point(|byte| !passes(*byte))
+    } else {
+        bytes.partition_point(|byte| passes(*byte)) - 1
+    };
+    grey(bytes[byte])
+}
+
+fn readable(page: &Page, slot: &str, ink: StyleColour) -> bool {
+    page.colour_rows(&active(&tune(&[(slot, ink)])))
+        .iter()
+        .all(|row| row.ratio >= row.floor)
+}
+
+#[test]
+fn every_context_keeps_a_readable_ink() {
+    let colours = [
+        [0xff, 0xd7, 0x5f, 255],
+        [0, 255, 0, 255],
+        [255, 0, 0, 255],
+        [0, 0, 255, 255],
+        [128, 0, 0, 255],
+        [0, 0, 128, 255],
+        [0, 128, 0, 255],
+    ]
+    .map(StyleColour);
+    for context in contexts() {
+        let (roles, context, alphas) = follower(context);
+        let page = Page::new(&roles, &context);
+        let mut inks = vec![weakest_grey(&page, "text", context.mode)];
+        inks.extend(colours.iter().filter(|c| readable(&page, "text", **c)));
+        assert!(inks.len() >= 2, "{context:?}: {inks:?}");
+        let mut fade = 0.0_f64;
+        for ink in inks {
+            let served = repair(&roles, &context, &tune(&[("text", ink)]), alphas, alphas);
+            assert_eq!(served.chrome["text"], ink, "{context:?} {:?}", served.held);
+            assert_all_pass(&roles, &context, &served, alphas);
+            fade = fade.max(served.alphas.weak);
+        }
+        println!(
+            "WEAK_FADE {:?}/{:?}/{:?} {fade:.2}",
+            context.scheme, context.mode, context.contrast
+        );
+        assert!(fade < 1.0, "{context:?}: {fade}");
+        if context.scheme == Scheme::Mono {
+            for slot in ["text_dim", "text_faint"] {
+                let ink = weakest_grey(&page, slot, context.mode);
+                let served = repair(&roles, &context, &tune(&[(slot, ink)]), alphas, alphas);
+                assert_eq!(served.chrome[slot], ink, "{context:?} {slot}");
+                assert_eq!(served.alphas, alphas, "{context:?} {slot}");
+            }
+        }
+    }
 }
 
 #[test]

@@ -8,6 +8,9 @@
 //! tuned values move: the compiled colours already meet every floor. A tune
 //! that meets its floors comes back byte for byte.
 //!
+//! One untuned token moves: the weak fade, upward only and only while
+//! `chrome.text` is a live tune, because weak text is that tune faded.
+//!
 //! Two things are drawn that the role table does not name, and both are held
 //! to a floor only as far as the untuned design meets it, so neither asks
 //! more of a tune than the shipped look gives:
