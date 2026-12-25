@@ -249,6 +249,8 @@ fn fixture() -> CompSnapshot {
         WindowSnapshot {
             title_bar: Some("shown"),
             title_bar_reason: None,
+            interactive: None,
+            resizing: false,
             wayland_surface_id: 0,
             content_clipped: false,
             fullscreen_pending: false,
@@ -755,16 +757,22 @@ fn descriptor_table_and_serialised_fixture_have_exact_parity() {
     let mut snapshot = fixture();
     let tree = serde_json::to_value(&snapshot).expect("fixture serialises");
     let mut leaves = flattened_paths(&tree);
-    // Both nullable shapes belong to the schema: the absent record is a
-    // leaf, while a saved record exposes its geometry fields.
-    snapshot.windows.values_mut().next().unwrap().float_geometry = Some(FloatGeometrySnapshot {
+    // Nullable objects contribute a leaf when absent and child leaves when present.
+    let window = snapshot.windows.values_mut().next().unwrap();
+    window.interactive = Some(InteractiveSnapshot {
+        op: "resize",
+        edges: 10,
+        seat: "human",
+        source: "client",
+    });
+    window.float_geometry = Some(FloatGeometrySnapshot {
         x: 1,
         y: 2,
         w: 640,
         h: 480,
         output: "o_dp_1".into(),
     });
-    snapshot.windows.values_mut().next().unwrap().clip = Some(crate::request::ClipRect {
+    window.clip = Some(crate::request::ClipRect {
         x: 0.0,
         y: 0.0,
         width: 64.0,
