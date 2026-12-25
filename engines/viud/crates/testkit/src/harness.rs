@@ -155,6 +155,7 @@ impl Harness {
         self.event_loop
             .dispatch(Some(Duration::ZERO), &mut self.wire)
             .expect("calloop dispatch");
+        self.wire.refresh_popup_windows();
         self.display
             .dispatch_clients(&mut self.wire.state)
             .expect("dispatch the test client");
@@ -249,6 +250,7 @@ impl Harness {
             let _ = self
                 .event_loop
                 .dispatch(Some(Duration::ZERO), &mut self.wire);
+            self.wire.refresh_popup_windows();
             let _ = self.display.dispatch_clients(&mut self.wire.state);
             self.wire.drain_protocol();
             let _ = self.display.flush_clients();
