@@ -62,10 +62,16 @@ pub fn install_with_font_directory(
         let stack = fonts.families[&FontFamily::Name(primary.into())].clone();
         fonts.families.insert(FontFamily::Name(alias.into()), stack);
     }
-    let _ = toolkit::fonts::optional::register(&mut fonts, dir);
+    let optional = toolkit::fonts::optional::register(&mut fonts, dir);
     ctx.set_fonts(fonts);
     ctx.data_mut(|d| d.insert_temp::<(u16, u16)>(key, (body, heading)));
-    ctx.data_mut(|d| d.insert_temp(bundle_key, dir.to_owned()));
+    ctx.data_mut(|d| {
+        if optional.is_ok() {
+            d.insert_temp(bundle_key, dir.to_owned());
+        } else {
+            d.remove::<std::path::PathBuf>(bundle_key);
+        }
+    });
 }
 pub fn emphasis(ctx: &egui::Context, font: FontId) -> FontId {
     if ctx
