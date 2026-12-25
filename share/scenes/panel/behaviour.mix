@@ -500,8 +500,11 @@ fn task_title_bars($tasks, $windows)
   end
   for $i = 0 to len($tasks) - 1
     $window = $by_id[to_string($tasks[$i].window)]
-    $tasks[$i].show_title_bar = $window.title_bar == "hidden"
-    $tasks[$i].context_menu = title_bar_menu($window)
+    -- A task can outlive its window row until the next fetch: no bar menu.
+    if $window != nil then
+      $tasks[$i].show_title_bar = $window.title_bar == "hidden"
+      $tasks[$i].context_menu = title_bar_menu($window)
+    end
   end
   return $tasks
 end
