@@ -211,6 +211,16 @@ fn start_compositor(
     true
 }
 
+/// A move or resize started by [`start_shortcut`] holds the pointer.
+pub fn shortcut_active(dispatch: &Dispatch) -> bool {
+    dispatch.seat.seat.get_pointer().is_some_and(|pointer| {
+        pointer.with_grab(|_, grab| {
+            grab.downcast_ref::<InteractiveGrab>()
+                .is_some_and(|grab| grab.shortcut)
+        }) == Some(true)
+    })
+}
+
 pub fn release_shortcut(dispatch: &mut Dispatch, button: u32, serial: Serial, time: u32) {
     let Some(pointer) = dispatch.seat.seat.get_pointer() else {
         return;
