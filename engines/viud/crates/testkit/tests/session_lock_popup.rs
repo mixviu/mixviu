@@ -622,9 +622,9 @@ fn stray_focus(d: &mut Desk, which: &[usize]) {
 }
 
 /// A key on both seats and a click on the agent seat through viud's own
-/// routing (seat `inject::key_on` / `button_on`: where the backends and an
-/// admitted `comp.input` deliver), with no lock pass. Returns the keys and
-/// buttons the window's client got from them.
+/// routing, bindings included (seat `inject::key_on` / `button_on`: where
+/// the backends and an admitted `comp.input` deliver), with no lock pass.
+/// Returns the keys and buttons the window's client got from them.
 fn routed_input(d: &mut Desk) -> (Vec<(u32, bool)>, usize) {
     use surfaces::SeatKind;
     forget(d);
@@ -902,8 +902,11 @@ fn a_later_focus_on_either_seat_does_not_stick_while_locked() {
     forget(&mut d);
     broken.extend(broken_rules(&mut d, Some(&mut locker), 0..=0));
     // Around the hook again, on both seats, and input routed before any
-    // pass: delivery itself keeps each seat off the window. (`forget` drops
-    // only the enters the stray focus sent.)
+    // pass: nothing reaches the window. A key whose seat keyboard is not on
+    // a lock surface goes nowhere at the bindings (world `bindings::key_on`,
+    // `unheld`); the agent's click is kept off it at delivery
+    // (`keep_seat_off_clients`), which takes the agent seat off the window.
+    // (`forget` drops only the enters the stray focus sent.)
     stray_focus(&mut d, &[PRIMARY, AGENT]);
     let (keys, buttons) = routed_input(&mut d);
     if !keys.is_empty() || buttons != 0 {
@@ -911,15 +914,13 @@ fn a_later_focus_on_either_seat_does_not_stick_while_locked() {
             "routed input reached the window: keys {keys:?}, {buttons} button(s)"
         ));
     }
-    for which in [PRIMARY, AGENT] {
-        let seat = seat(&d.h, which);
-        let keyboard = seat.get_keyboard().unwrap().current_focus();
-        let pointer = seat.get_pointer().unwrap().current_focus();
-        let lock = &d.h.wire.state.session_lock;
-        for focus in [keyboard, pointer].into_iter().flatten() {
-            if !lock.owns(&focus) {
-                broken.push(format!("after routed input seat {which} is on {focus:?}"));
-            }
+    let agent = seat(&d.h, AGENT);
+    let keyboard = agent.get_keyboard().unwrap().current_focus();
+    let pointer = agent.get_pointer().unwrap().current_focus();
+    let lock = &d.h.wire.state.session_lock;
+    for focus in [keyboard, pointer].into_iter().flatten() {
+        if !lock.owns(&focus) {
+            broken.push(format!("after routed input the agent seat is on {focus:?}"));
         }
     }
     assert_kept("a later focus", broken);
