@@ -984,7 +984,7 @@ fn an_unused_document_saved_while_empty_can_be_closed() {
 
     let _saved = app.command(
         "ced.execute",
-        json!({"id":"file.save_as","params":{"path":root.path().join("empty.txt")}}),
+        json!({"id":"file.save_as","params":{"args":{"path":root.path().join("empty.txt")}}}),
     );
     let io = app.job("io");
     let request = &io["payload"]["request"];
