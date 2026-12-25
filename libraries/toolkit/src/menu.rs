@@ -3129,6 +3129,80 @@ mod tests {
         draw_help(ctx, compact, size).unwrap()
     }
 
+    /// A tall submenu takes a scroll bar's width as well. Sweep the window's
+    /// width so that every edge falls within that width at some step.
+    #[test]
+    fn a_scrolling_submenu_stays_in_the_window_and_off_its_parent_row() {
+        let ctx = Context::default();
+        crate::install(&ctx, &crate::Theme::embedded());
+        let edge = Chrome::of(&ctx).metrics.edge_gap;
+        let rows: Vec<_> = (0..40)
+            .map(|n| {
+                Entry::Row(Row::command(
+                    "row",
+                    format!("Row {n}"),
+                    None,
+                    true,
+                ))
+            })
+            .collect();
+        let menus = [Menu {
+            title: "File".into(),
+            entries: vec![Entry::Row(Row::submenu("More", rows))],
+        }];
+        let mut placed = [0; 3];
+        for at_right in [false, true] {
+            for width in (200..700).step_by(3) {
+                let size = vec2(width as f32, 300.0);
+                let draw = || {
+                    let input = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                        ..Default::default()
+                    };
+                    ctx.run_ui(input, |ui| {
+                        ui.horizontal(|ui| {
+                            if at_right {
+                                ui.add_space(size.x - 60.0);
+                            }
+                            bar_picked(ui, &menus, None);
+                        });
+                    })
+                    .drop_without_applying_deltas();
+                };
+                draw();
+                open_path(&ctx, &["File".into(), "More".into()]).unwrap();
+                draw();
+                draw();
+                let key = state_id(&ctx);
+                let frames = ctx.data(|d| d.get_temp::<State>(key)).unwrap().frames;
+                let [parent, child] = frames[..] else {
+                    panic!("both levels show at {width}: {frames:?}");
+                };
+                let case = format!("width {width}, at right {at_right}: {parent:?} {child:?}");
+                assert!(
+                    child.right() <= size.x - edge + 0.5,
+                    "past the edge, {case}"
+                );
+                // Beside its parent on either side, or clear of the parent's one row.
+                if child.left() >= parent.right() {
+                    placed[0] += 1;
+                } else if child.right() <= parent.left() {
+                    placed[1] += 1;
+                } else {
+                    placed[2] += 1;
+                    assert!(
+                        !child.y_range().contains(parent.center().y),
+                        "over the row that opened it, {case}"
+                    );
+                }
+            }
+        }
+        assert!(
+            placed.iter().all(|n| *n > 0),
+            "all three places tried: {placed:?}"
+        );
+    }
+
     #[test]
     fn search_header_leaves_no_gutter_when_the_drawn_rows_fit() {
         let ctx = Context::default();
