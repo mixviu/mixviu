@@ -32,7 +32,7 @@ fn binding() -> Binding {
 fn snapshot(revision: u64, incarnation: &str, text_scale: f64) -> Snapshot {
     let values =
         settings::registry::Values::from([("accessibility.text_scale".into(), json!(text_scale))]);
-    Snapshot {
+    let authored = Snapshot {
         schema: settings::SCHEMA,
         interpretation_revision: design::INTERPRETATION_REVISION,
         binding: binding(),
@@ -44,7 +44,10 @@ fn snapshot(revision: u64, incarnation: &str, text_scale: f64) -> Snapshot {
             .unwrap(),
         desktop: Desktop::default(),
         values,
-    }
+    };
+    // The wire form carries values and the decoder derives the rest, so the
+    // fixture is what a consumer sees.
+    settings::compact::decode(compact(&authored)).unwrap()
 }
 
 fn compact(snapshot: &Snapshot) -> Value {
