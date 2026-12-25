@@ -2198,6 +2198,9 @@ fn render_picked(
             };
             (layout, height)
         };
+        // A level taller than its room scrolls, and its bar takes width too.
+        let bar_width = ui.spacing().scroll.allocated_width();
+        let gutter_for = |height: f32, room: f32| if height > room { bar_width } else { 0.0 };
         let mut level = 0;
         // The bottom edge the current level may grow to: the window's, or
         // its opener row's top when a submenu with no room beside its parent
@@ -2215,11 +2218,7 @@ fn render_picked(
                 level_bottom - origin.y
             };
             let header = searching(&st).filter(|_| level == search_level);
-            let gutter = if layout.size.y + header_height + margin.sum().y > room {
-                ui.spacing().scroll.allocated_width()
-            } else {
-                0.0
-            };
+            let gutter = gutter_for(layout.size.y + header_height + margin.sum().y, room);
             let max_width = max_width.map(|width| width.min(layout.size.x + gutter));
             let mut outer = layout.size + margin.sum() + vec2(gutter, header_height);
             if let Some(width) = compact_width {
@@ -2341,11 +2340,13 @@ fn render_picked(
                 let (layout, header_height) = measure(&st, level + 1, e);
                 layout.size + margin.sum() + vec2(0.0, header_height)
             });
-            let mut child = child.unwrap_or(Vec2::ZERO);
-            child.y = child.y.min(tallest);
-            if let Some(width) = compact_width {
-                child.x = child.x.min(width);
-            }
+            let content = child.unwrap_or(Vec2::ZERO);
+            // The width it will take in its own turn, given that much room.
+            let width_in = |room: f32| {
+                (content.x + gutter_for(content.y, room))
+                    .min(compact_width.unwrap_or(f32::INFINITY))
+            };
+            let child = vec2(width_in(bottom - bar_bottom), content.y.min(tallest));
             let beside = shown.frame.right() + metrics.submenu_gap;
             let flipped = shown.frame.left() - metrics.submenu_gap - child.x;
             level_bottom = bottom;
@@ -2370,18 +2371,18 @@ fn render_picked(
                 // clamp would slide it over the parent and cover the row
                 // that opened it. Open below that row, or above it when
                 // that side has more room; a tall one scrolls in its room.
-                let x = row
-                    .left()
-                    .min(screen.right() - metrics.edge_gap - child.x)
-                    .max(screen.left());
                 let below = bottom - row.bottom();
                 let above = row.top() - bar_bottom;
-                let y = if below >= child.y || below >= above {
-                    row.bottom()
+                let (y, room) = if below >= child.y || below >= above {
+                    (row.bottom(), below)
                 } else {
                     level_bottom = row.top();
-                    (row.top() - child.y).max(bar_bottom)
+                    ((row.top() - child.y).max(bar_bottom), above)
                 };
+                let x = row
+                    .left()
+                    .min(screen.right() - metrics.edge_gap - width_in(room))
+                    .max(screen.left());
                 origin = pos2(x, y);
             }
             level += 1;
@@ -3127,6 +3128,99 @@ mod tests {
         open_path(ctx, &["Help".into()]).unwrap();
         draw_help(ctx, compact, size);
         draw_help(ctx, compact, size).unwrap()
+    }
+
+    /// A tall submenu takes a scroll bar's width as well. Sweep the window's
+    /// width so that every edge falls within that width at some step, and its
+    /// height across the point where a shorter submenu starts to scroll. Rows
+    /// before the one that opens it put that row low in the window.
+    #[test]
+    fn a_scrolling_submenu_stays_in_the_window_and_off_its_parent_row() {
+        let ctx = Context::default();
+        crate::install(&ctx, &crate::Theme::embedded());
+        let edge = Chrome::of(&ctx).metrics.edge_gap;
+        let plain = |n: usize| Entry::Row(Row::command("row", format!("Row {n}"), None, true));
+        let menus = |before: usize, rows: usize| {
+            let more = Entry::Row(Row::submenu("More", (0..rows).map(plain).collect()));
+            [Menu {
+                title: "File".into(),
+                entries: (0..before).map(plain).chain([more]).collect(),
+            }]
+        };
+        let tall = (200..700).step_by(3).map(|width| (0, 40, width, 300));
+        let near = (150..330)
+            .step_by(7)
+            .flat_map(|height| (200..700).step_by(23).map(move |width| (0, 8, width, height)));
+        let low = (200..700).step_by(5).map(|width| (6, 8, width, 300));
+        let cases: Vec<(usize, usize, i32, i32)> = tall.chain(near).chain(low).collect();
+        let mut placed = [0; 4];
+        // From the parent's bottom edge to the middle of its last row.
+        let mut last_row = 0.0;
+        let mut scrolled = [0; 2];
+        for at_right in [false, true] {
+            for &(before, rows, width, height) in &cases {
+                let menus = menus(before, rows);
+                let size = vec2(width as f32, height as f32);
+                let draw = || {
+                    let input = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                        ..Default::default()
+                    };
+                    ctx.run_ui(input, |ui| {
+                        ui.horizontal(|ui| {
+                            if at_right {
+                                ui.add_space(size.x - 60.0);
+                            }
+                            bar_picked(ui, &menus, None);
+                        });
+                    })
+                    .drop_without_applying_deltas();
+                };
+                draw();
+                open_path(&ctx, &["File".into(), "More".into()]).unwrap();
+                draw();
+                draw();
+                let key = state_id(&ctx);
+                let frames = ctx.data(|d| d.get_temp::<State>(key)).unwrap().frames;
+                let [parent, child] = frames[..] else {
+                    panic!("both levels show at {size:?}: {frames:?}");
+                };
+                let case =
+                    format!("{before}+{rows} rows, {size:?}, right {at_right}: {parent:?} {child:?}");
+                if before == 0 {
+                    last_row = parent.height() * 0.5;
+                }
+                let opener = parent.bottom() - last_row;
+                if before == 0 && rows == 8 {
+                    let content = 8.0 * Chrome::of(&ctx).metrics.menu_row_height;
+                    scrolled[usize::from(child.height() < content)] += 1;
+                }
+                assert!(
+                    child.right() <= size.x - edge + 0.5,
+                    "past the edge, {case}"
+                );
+                // Beside its parent on either side, or below or above its opener row.
+                if child.left() >= parent.right() {
+                    placed[0] += 1;
+                } else if child.right() <= parent.left() {
+                    placed[1] += 1;
+                } else {
+                    placed[if child.top() > opener { 2 } else { 3 }] += 1;
+                    assert!(
+                        !child.y_range().contains(opener),
+                        "over the row that opened it, {case}"
+                    );
+                }
+            }
+        }
+        assert!(
+            placed.iter().all(|n| *n > 0),
+            "all four places tried: {placed:?}"
+        );
+        assert!(
+            scrolled.iter().all(|n| *n > 0),
+            "the short submenu both fits and scrolls: {scrolled:?}"
+        );
     }
 
     #[test]
