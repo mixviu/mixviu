@@ -24,7 +24,7 @@ end
 
 -- The window leaves a task button or its tip shows. The rest are kept too
 -- (a row stays whole) but change nothing on screen.
-$DRAWN = ["id", "generation", "band", "title", "app_id", "focused", "minimized", "fullscreen", "workspace", "width", "height"]
+$DRAWN = ["id", "generation", "band", "title", "app_id", "focused", "minimized", "fullscreen", "workspace", "width", "height", "title_bar", "title_bar_reason"]
 
 -- Applies one comp.props.changed record. A new window arrives as its whole
 -- row, a closed one as nil, and anything else as one leaf with its new value,
