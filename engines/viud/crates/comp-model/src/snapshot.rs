@@ -243,6 +243,7 @@ pub struct SurfaceSnapshot {
     /// every other role and before the first map.
     pub workspace: Option<u32>,
     pub decoration: Option<&'static str>,
+    /// Null for other surfaces, and while the session lock redacts the row.
     pub title_bar: Option<&'static str>,
     pub title_bar_reason: Option<&'static str>,
     /// Actual SSD menu eligibility, using chrome's live service lookup.
@@ -354,7 +355,8 @@ impl LayerVisibilityReason {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct WindowSnapshot {
-    pub title_bar: &'static str,
+    /// `None` (null) while the session lock redacts the row: unknown.
+    pub title_bar: Option<&'static str>,
     pub title_bar_reason: Option<&'static str>,
     pub wayland_surface_id: u32,
     pub content_clipped: bool,
@@ -1162,7 +1164,7 @@ impl SurfaceSnapshot {
 /// The `windows.*` row of a mapped managed toplevel's `surfaces.*` row.
 pub fn project_window_row(surface: &SurfaceSnapshot) -> WindowSnapshot {
     WindowSnapshot {
-        title_bar: surface.title_bar.unwrap_or("client"),
+        title_bar: surface.title_bar,
         title_bar_reason: surface.title_bar_reason,
         agent_seat: false,
         placement: if surface.maximized {
@@ -1825,7 +1827,7 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         "1-based workspace of a mapped managed toplevel (X11 included), else null; write windows.s<id>.workspace to move"
     ),
     descriptor!(&[L("surfaces"), S, L("decoration")], String, "Committed decoration mode or null", enum = &["server", "client", "unbound"]),
-    descriptor!(&[L("surfaces"), S, L("title_bar")], String, "Title bar state for a window, or null for other surfaces", enum = &["shown", "hidden", "client"]),
+    descriptor!(&[L("surfaces"), S, L("title_bar")], String, "Title bar state for a window; null for other surfaces and while the session lock hides it", enum = &["shown", "hidden", "client"]),
     descriptor!(
         &[L("surfaces"), S, L("title_bar_reason")],
         String,
@@ -1895,7 +1897,7 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
     descriptor!(
         &[L("windows"), S, L("title_bar")],
         String,
-        "Title bar state",
+        "Title bar state, or null while the session lock hides it",
         enum = &["shown", "hidden", "client"]
     ),
     descriptor!(

@@ -5359,6 +5359,35 @@ fn super_window_actions_and_title_bar_bus_verb() {
         refusal["hint"],
         "viud draws no title bar here, so it cannot hide or show one; if the app has a 'use system title bar' setting, turn it on and reopen the window. Super+drag still moves it."
     );
+
+    // The session lock redacts the person's choice to null (unknown) on both
+    // row families, never a value; unlocked readers see it again.
+    bus.call("comp.window.decorations", set(&resized, false, false));
+    let leaf = |family: &str, name: &str| {
+        let path = format!("{family}.s{}.{name}", resized["id"]);
+        bus.call("comp.props.get", json!({ "path": path }))
+    };
+    let settle = |expected: &Value| {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let seen = ["surfaces", "windows"]
+                .map(|family| (leaf(family, "title_bar"), leaf(family, "title_bar_reason")));
+            if seen
+                .iter()
+                .all(|(bar, reason)| bar == expected && reason.is_null())
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "title bar rows {seen:?}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    settle(&json!("hidden"));
+    let lock = app.lock_session();
+    settle(&Value::Null);
+    lock.unlock_and_destroy();
+    app.roundtrip();
+    settle(&json!("hidden"));
 }
 
 #[test]

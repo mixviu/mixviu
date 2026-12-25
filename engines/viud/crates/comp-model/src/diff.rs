@@ -669,8 +669,8 @@ fn diff_window_row(
     for (leaf, old, new) in [
         (
             "title_bar",
-            prop_str(old.title_bar),
-            prop_str(new.title_bar),
+            prop_opt_string(old.title_bar),
+            prop_opt_string(new.title_bar),
         ),
         (
             "title_bar_reason",

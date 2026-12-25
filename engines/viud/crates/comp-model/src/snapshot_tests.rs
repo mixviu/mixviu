@@ -247,7 +247,7 @@ fn fixture() -> CompSnapshot {
     windows.insert(
         "s2".into(),
         WindowSnapshot {
-            title_bar: "shown",
+            title_bar: Some("shown"),
             title_bar_reason: None,
             wayland_surface_id: 0,
             content_clipped: false,
@@ -478,6 +478,24 @@ fn menu_diagnostics_are_selectable_read_only_properties() {
         let descriptor: Value = serde_json::from_str(&describe(&snapshot, &path).unwrap()).unwrap();
         assert_eq!(descriptor["mutable"], false);
     }
+}
+
+#[test]
+fn a_redacted_title_bar_reads_null_on_the_windows_row() {
+    let snapshot = fixture();
+    let shown = &snapshot.surfaces["s2"];
+    let row = serde_json::to_value(project_window_row(shown)).unwrap();
+    assert_eq!(row["title_bar"], "shown");
+    // The session lock redacts the surface row to null; the windows row
+    // must say unknown too, not claim the app draws its own bar.
+    let redacted = SurfaceSnapshot {
+        title_bar: None,
+        title_bar_reason: None,
+        ..shown.clone()
+    };
+    let row = serde_json::to_value(project_window_row(&redacted)).unwrap();
+    assert_eq!(row.get("title_bar"), Some(&Value::Null));
+    assert_eq!(row.get("title_bar_reason"), Some(&Value::Null));
 }
 
 #[test]
