@@ -37,12 +37,20 @@ The legacy `spawn(...,{die_with_parent:true})` lifetime rule still applies when
 `exit_event` is absent. With `exit_event:true`, children use generation ownership:
 there can be old and candidate processes alive during candidate initialisation.
 Do not have them contend for an exclusive resource without an application-level
-handover. Registry retirement SIGKILLs the managed process group and also signals
-the leader through its retained pidfd before reaping it, even if the leader has
-left that group. Scripts needing a graceful stop should send their own stop request before
-retirement. When a leader exits naturally, remaining members of that group are
-also ended before the leader is reaped. Descendants that deliberately leave the
-group are outside this guarantee.
+handover. By default, retirement SIGKILLs the managed group and its leader
+through the retained pidfd, then reaps the leader. When a managed leader exits
+naturally, remaining group members are ended before it is reaped. Scripts
+needing a graceful stop should send their own stop request before retirement.
+Descendants that leave the group are outside this guarantee.
+
+With `spawn(argv, {exit_event:true, keep:true})`, retirement releases the child
+and its group without a signal or exit event. Save the PID and
+`proc_start_ticks(pid)` at launch, then call `proc_adopt(pid, {tag, start_ticks})`
+in the successor's `on lifecycle.commit` handler. Adoption during candidate
+initialisation raises `PROC_ADOPT_RELOAD_CANDIDATE`; the first boot of a new
+process may adopt in its init body. Adopted processes are
+released on retirement too. See [managed child exit events](system.md#managed-child-exit-events)
+for exit status and reaping.
 
 Completed child monitors are pruned when checking native-source liveness.
 A plain script (`mix FILE`) keeps its event pump running while native sources
@@ -713,16 +721,17 @@ The runtime provides three pieces, and a loader adopts them together:
 - **Children are retired before the new behaviour starts.** Managed
   children (`spawn {exit_event:true}`) live in their evaluator's registry:
   a failed candidate does not terminate the old generation's, and the
-  committed swap kills and reaps them synchronously before the new pump
-  starts. Legacy `die_with_parent` children (without `exit_event`) are
+  committed swap kills and reaps them synchronously by default before the new
+  pump starts. It releases children started with `keep:true` and adopted
+  processes for the successor to adopt. Legacy `die_with_parent` children (without `exit_event`) are
   retired per evaluator generation: the committed swap sweeps every owner
   except the new evaluator's, and a discarded candidate sweeps exactly its
   own. A candidate that spawns such a helper at init therefore cannot take
   the old helper's port until the swap commits — move init-time spawns
   into the commit hook, or use `exit_event:true`.
 - **`on lifecycle.commit`** runs exactly once per committed swap. The serve
-  driver queues it locally after the old evaluator's drain, the child
-  reaping and the `lifecycle.generation` bump; the pump dispatches it
+  driver queues it locally after the old evaluator's drain, child monitor
+  retirement and the `lifecycle.generation` bump. The pump dispatches it
   independent of the broker connection, so it survives broker loss. The
   event carries the committed generation as `$event.args.generation`. It
   is a runtime-native hook: a wire-delivered `lifecycle.commit` is refused
