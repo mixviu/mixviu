@@ -3,6 +3,7 @@
 
 use comp_model::reply::ControlReply;
 use comp_model::request::{Request, WindowOp, classify};
+use dispatcher::wayland::sessionlock::Phase;
 use policy::bindings::BindingAction;
 use policy_host::geometry;
 use serde_json::{Value, json};
@@ -200,6 +201,78 @@ fn tile_events(h: &Harness) -> Vec<Value> {
 fn refresh_tiles(h: &mut Harness, windows: &[(SurfaceId, Window)]) {
     let host = &mut h.wire.inner;
     geometry::refresh_usable(&mut host.comp, &mut host.space.state, windows);
+}
+
+fn tile_left(h: &mut Harness, id: SurfaceId, generation: u64, window: &Window) {
+    assert_eq!(
+        command(
+            h,
+            window,
+            "comp.window.place_as",
+            json!({"id":id.0,"generation":generation,"placement":"tiled","slot":"left"})
+        )["placement"],
+        "left"
+    );
+}
+
+#[test]
+fn a_tile_closed_under_lock_is_reported_once_after_unlock() {
+    let (mut h, id, generation, window, _, top) = fixture();
+    tile_left(&mut h, id, generation, &window);
+    refresh_tiles(&mut h, &[(id, window)]);
+    let published = tile_events(&h);
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0]["windows"][0]["id"], id.0);
+
+    let lock = h.client.lock_session();
+    h.roundtrip();
+    assert_eq!(h.wire.state.session_lock.phase(), Phase::Locking);
+    top.destroy();
+    h.roundtrip();
+    h.service_lifecycle();
+    assert_eq!(h.comp().placement(id), Placement::Floating);
+    refresh_tiles(&mut h, &[]);
+    assert!(tile_events(&h).is_empty(), "tiles changed under an accepted lock");
+
+    let session = &mut h.wire.state.session_lock;
+    session.mark_built("testkit-0");
+    session.mark_presented("testkit-0");
+    assert!(session.confirm_if_presented(["testkit-0"]));
+    h.roundtrip();
+    lock.unlock_and_destroy();
+    h.roundtrip();
+    assert_eq!(h.wire.state.session_lock.phase(), Phase::Unlocked);
+    refresh_tiles(&mut h, &[]);
+    let mut expected = published[0].clone();
+    expected["windows"] = json!([]);
+    assert_eq!(tile_events(&h), [expected]);
+    refresh_tiles(&mut h, &[]);
+    assert!(tile_events(&h).is_empty());
+}
+
+#[test]
+fn an_unchanged_tile_is_quiet_across_lock_and_unlock() {
+    let (mut h, id, generation, window, _, _) = fixture();
+    tile_left(&mut h, id, generation, &window);
+    let windows = [(id, window)];
+    refresh_tiles(&mut h, &windows);
+    assert_eq!(tile_events(&h).len(), 1);
+
+    let lock = h.client.lock_session();
+    h.roundtrip();
+    let session = &mut h.wire.state.session_lock;
+    session.mark_built("testkit-0");
+    session.mark_presented("testkit-0");
+    assert!(session.confirm_if_presented(["testkit-0"]));
+    h.roundtrip();
+    refresh_tiles(&mut h, &windows);
+    assert!(tile_events(&h).is_empty());
+
+    lock.unlock_and_destroy();
+    h.roundtrip();
+    assert_eq!(h.wire.state.session_lock.phase(), Phase::Unlocked);
+    refresh_tiles(&mut h, &windows);
+    assert!(tile_events(&h).is_empty());
 }
 
 #[test]
