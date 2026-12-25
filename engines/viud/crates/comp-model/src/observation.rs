@@ -30,6 +30,9 @@ pub const FOCUS_TOPIC_SUFFIX: &str = "focus.changed";
 pub const PLACEMENT_TOPIC_SUFFIX: &str = "window.placement.changed";
 pub const PLACEMENT_REQUESTED_TOPIC_SUFFIX: &str = "window.menu.changed";
 pub const DECORATIONS_TOPIC_SUFFIX: &str = "window.decorations.changed";
+/// Window extensions, after the lab ones: their own list, so a feature that
+/// adds a lab topic and this one never edit the same lines.
+pub const WINDOW_EXTENSION_TOPIC_SUFFIXES: [&str; 1] = [DECORATIONS_TOPIC_SUFFIX];
 pub const WINDOW_MENU_LAYER: &str = "viu-window-menu";
 pub const OUTPUT_TOPIC_SUFFIX: &str = "output.changed";
 pub const CORNER_ENTERED_TOPIC_SUFFIX: &str = "corner.entered";
@@ -72,13 +75,12 @@ pub const TOPIC_SUFFIXES: [&str; 14] = [
     PLACEMENT_TOPIC_SUFFIX,
 ];
 /// Lab extensions; the frozen base catalogue remains byte-for-byte compatible.
-pub const EXTENSION_TOPIC_SUFFIXES: [&str; 6] = [
+pub const EXTENSION_TOPIC_SUFFIXES: [&str; 5] = [
     "corner.input",
     "chrome.action.hover",
     "record.state",
     "agent.stopped",
     PLACEMENT_REQUESTED_TOPIC_SUFFIX,
-    DECORATIONS_TOPIC_SUFFIX,
 ];
 
 pub fn topic_name(service: &str, suffix: &str) -> String {
@@ -835,6 +837,7 @@ impl AffectedTopics {
         TOPIC_SUFFIXES
             .iter()
             .chain(EXTENSION_TOPIC_SUFFIXES.iter())
+            .chain(WINDOW_EXTENSION_TOPIC_SUFFIXES.iter())
             .position(|candidate| *candidate == suffix)
             .expect("every observation has a fixed topic suffix")
     }
@@ -868,6 +871,7 @@ impl AffectedTopics {
         TOPIC_SUFFIXES
             .into_iter()
             .chain(EXTENSION_TOPIC_SUFFIXES)
+            .chain(WINDOW_EXTENSION_TOPIC_SUFFIXES)
             .enumerate()
             .filter_map(move |(index, suffix)| (self.0 & (1 << index) != 0).then_some(suffix))
     }
