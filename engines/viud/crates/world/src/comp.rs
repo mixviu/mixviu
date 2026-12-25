@@ -1178,7 +1178,6 @@ mod panel_return_tests {
         assert!(!comp.panels.focus_owed.contains_key(&key));
     }
 
-    #[test]
     /// Two mapped toplevels and a move of the first, as the dispatcher
     /// reports one: the tiling drag and the grab both live.
     fn moving_window() -> (CompState, SurfaceId) {
