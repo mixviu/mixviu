@@ -129,8 +129,15 @@ impl LockClient {
         let file = unsafe { File::from_raw_fd(fd) };
         file.set_len(size as u64).unwrap();
         let pool = shm.create_pool(file.as_fd(), size, &self.qh, ());
-        let buffer =
-            pool.create_buffer(0, width, height, stride, wl_shm::Format::Xrgb8888, &self.qh, ());
+        let buffer = pool.create_buffer(
+            0,
+            width,
+            height,
+            stride,
+            wl_shm::Format::Xrgb8888,
+            &self.qh,
+            (),
+        );
         pool.destroy();
         self.files.push(file);
         buffer
@@ -281,9 +288,10 @@ fn a_popup_cannot_take_the_keyboard_or_pointer_while_the_session_is_locked() {
     assert_eq!(keyboard.current_focus(), Some(lock_surface.clone()));
     assert_eq!(locker.state.keyboard_enters, 1);
 
-    let enter_before = h.client.state.keyboard_enter_serial;
-    let pointer_enter_before = h.client.state.enter_serial;
-    let buttons_before = h.client.state.buttons.len();
+    // From here on the window's client may receive nothing from the seat.
+    h.client.state.keyboard_enter_serial = None;
+    h.client.state.enter_serial = None;
+    h.client.state.buttons.clear();
     h.client.state.keys.clear();
 
     // The window's client opens a popup and asks for an explicit grab, naming
@@ -298,40 +306,57 @@ fn a_popup_cannot_take_the_keyboard_or_pointer_while_the_session_is_locked() {
     keep_keyboard_on_lock(&mut h);
     locker.settle(&mut h);
 
-    assert_eq!(
-        h.client.state.keyboard_enter_serial, enter_before,
-        "the popup's client got a keyboard enter while locked"
-    );
-    assert_eq!(
-        keyboard.current_focus(),
-        Some(lock_surface.clone()),
-        "the keyboard left the lock surface"
-    );
-    assert!(!keyboard.is_grabbed(), "a keyboard grab is in force");
+    // Every broken rule is reported, not only the first.
+    let mut broken: Vec<String> = Vec::new();
+    if let Some(serial) = h.client.state.keyboard_enter_serial {
+        broken.push(format!("the popup's client got a keyboard enter (serial {serial})"));
+    }
+    if keyboard.current_focus() != Some(lock_surface.clone()) {
+        broken.push(format!(
+            "the keyboard left the lock surface for {:?}",
+            keyboard.current_focus()
+        ));
+    }
+    if keyboard.is_grabbed() {
+        broken.push("a keyboard grab is in force".into());
+    }
+    if h.wire.state.seat.seat.get_pointer().unwrap().is_grabbed() {
+        broken.push("a pointer grab is in force".into());
+    }
 
     // A key typed into the lock screen.
     h.key(EV_A + 8, true, true);
     h.key(EV_A + 8, false, true);
     locker.settle(&mut h);
-    assert!(
-        h.client.state.keys.is_empty(),
-        "the popup's client received keys typed while locked: {:?}",
-        h.client.state.keys
-    );
-    assert_eq!(locker.state.keys, vec![(EV_A, true), (EV_A, false)]);
+    if !h.client.state.keys.is_empty() {
+        broken.push(format!(
+            "the popup's client received keys typed while locked: {:?}",
+            h.client.state.keys
+        ));
+    }
+    if locker.state.keys != [(EV_A, true), (EV_A, false)] {
+        broken.push(format!("the lock surface got keys {:?}", locker.state.keys));
+    }
 
     // A click on the lock surface.
     click(&mut h, &lock_surface);
     h.roundtrip();
     locker.settle(&mut h);
-    assert_eq!(h.client.state.enter_serial, pointer_enter_before);
-    assert_eq!(h.client.state.buttons.len(), buttons_before);
-    assert_eq!(
-        locker.state.buttons,
-        vec![(BTN_LEFT, true), (BTN_LEFT, false)],
-        "the lock surface did not get the click"
-    );
-    assert_eq!(locker.state.pointer_enters, 1);
+    if h.client.state.enter_serial.is_some() || !h.client.state.buttons.is_empty() {
+        broken.push(format!(
+            "the popup's client got pointer events: enter {:?}, buttons {:?}",
+            h.client.state.enter_serial, h.client.state.buttons
+        ));
+    }
+    if locker.state.buttons != [(BTN_LEFT, true), (BTN_LEFT, false)]
+        || locker.state.pointer_enters != 1
+    {
+        broken.push(format!(
+            "the lock surface got {} pointer enter(s) and buttons {:?}",
+            locker.state.pointer_enters, locker.state.buttons
+        ));
+    }
+    assert!(broken.is_empty(), "while locked:\n{}", broken.join("\n"));
 }
 
 impl Dispatch<WlRegistry, ()> for LockState {
@@ -417,7 +442,9 @@ impl Dispatch<WlKeyboard, ()> for LockState {
         match event {
             wl_keyboard::Event::Enter { .. } => state.keyboard_enters += 1,
             wl_keyboard::Event::Key {
-                key, state: pressed, ..
+                key,
+                state: pressed,
+                ..
             } => state.keys.push((
                 key,
                 matches!(pressed, WEnum::Value(wl_keyboard::KeyState::Pressed)),
