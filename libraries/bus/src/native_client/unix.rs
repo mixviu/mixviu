@@ -280,12 +280,40 @@ pub(crate) enum VerifiedIncoming {
 pub enum Delivery {
     /// An ordinary broker delivery to act on.
     Command,
-    /// The bounded lane was full; the owner owes this request one refusal.
+    /// The bounded lane refused the request; the owner owes it a refusal.
     Refuse,
     /// One or more id-less broker notices were dropped. Indistinguishable from
     /// a missed lifecycle change: treat it exactly as a broker lifecycle gap.
     Gap,
 }
+
+/// Why the verified incoming lane could not admit a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusalReason {
+    TooLarge,
+    QueueFull,
+}
+
+/// Size and cause of a refusal by the verified incoming lane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Refusal {
+    pub reason: RefusalReason,
+    /// Body and header key/value bytes, as counted by the lane.
+    pub bytes: usize,
+    /// Maximum bytes allowed per command, including header keys and values.
+    pub limit: usize,
+}
+
+/// The longest correlation a refusal may keep. A refused frame can be up to the
+/// 8 MiB frame limit, and the sender chooses where the bytes go, so the lane
+/// keeps `id`, `command` and `from` only when each fits these caps. A request
+/// over any of them is counted as lost instead, like a full refusal queue.
+/// Broker-routed requests carry `noded-<n>` ids and registered service names,
+/// far inside the caps; the values match noded's id cap for allow grants and
+/// its observe command and service caps.
+pub(crate) const REFUSAL_MAX_ID_BYTES: usize = 128;
+pub(crate) const REFUSAL_MAX_COMMAND_BYTES: usize = 128;
+pub(crate) const REFUSAL_MAX_FROM_BYTES: usize = 128;
 
 /// Immutable delivery paired with context parsed on its verified transport.
 /// No public constructor, deserialiser or mutable command accessor exists.
@@ -306,6 +334,7 @@ pub struct VerifiedCommand {
     command: IncomingCommand,
     context: CallerContext,
     delivery: Delivery,
+    refusal: Option<Refusal>,
 }
 
 impl VerifiedCommand {
@@ -317,6 +346,7 @@ impl VerifiedCommand {
             command,
             context: principal.map_or(CallerContext::Anonymous, CallerContext::Local),
             delivery: Delivery::Command,
+            refusal: None,
         }
     }
     pub(crate) fn with_delivery_identity(
@@ -332,11 +362,30 @@ impl VerifiedCommand {
     }
     /// Keeps the correlation the reply needs and nothing that could be mistaken
     /// for an admitted request: the delivery itself says it must be refused.
-    pub(crate) fn refusal(self) -> Self {
-        Self {
-            delivery: Delivery::Refuse,
-            ..self
+    /// `None` when the correlation itself is over its cap: the lane then counts
+    /// the request as lost rather than retain sender-sized text.
+    pub(crate) fn refusal(mut self, refusal: Refusal) -> Option<Self> {
+        if self
+            .command
+            .id
+            .as_ref()
+            .is_some_and(|id| id.len() > REFUSAL_MAX_ID_BYTES)
+            || self.command.command.len() > REFUSAL_MAX_COMMAND_BYTES
+            || self.command.from.len() > REFUSAL_MAX_FROM_BYTES
+        {
+            return None;
         }
+        // Keep the one-way marker used by NodedClient::respond.
+        let one_way = self.command.header("type") == Some("event");
+        self.command.body = String::new();
+        self.command.args = serde_json::Value::Null;
+        self.command.headers = Default::default();
+        if one_way {
+            self.command.headers.insert("type".into(), "event".into());
+        }
+        self.delivery = Delivery::Refuse;
+        self.refusal = Some(refusal);
+        Some(self)
     }
     /// Carries no broker content and no principal: a gap is the absence of a
     /// delivery, never a delivery to act on.
@@ -353,12 +402,16 @@ impl VerifiedCommand {
             },
             context: CallerContext::Anonymous,
             delivery: Delivery::Gap,
+            refusal: None,
         }
     }
     /// What the receive owner owes this delivery. Check this before the command:
     /// a refusal or a gap carries no admissible request.
     pub fn delivery(&self) -> Delivery {
         self.delivery
+    }
+    pub fn refusal_details(&self) -> Option<Refusal> {
+        self.refusal
     }
     pub fn command(&self) -> &IncomingCommand {
         &self.command

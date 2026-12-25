@@ -6,7 +6,7 @@
 use super::{ClientError, IncomingCommand};
 use crate::{
     BusMessage,
-    native_client::{NativeIncomingReceiver, NodedClient},
+    native_client::{NativeIncomingReceiver, NodedClient, Refusal},
     native_session::CallerContext,
 };
 use std::collections::BTreeMap;
@@ -35,13 +35,13 @@ impl ConnectionIncoming {
         crate::native_client::BoundedIncomingEvent,
         CallerContext,
         bool,
-        bool,
+        Option<Refusal>,
     )> {
         match self {
             Self::Legacy(receiver) => receiver
                 .recv()
                 .await
-                .map(|event| (event, CallerContext::Anonymous, false, false)),
+                .map(|event| (event, CallerContext::Anonymous, false, None)),
             #[cfg(unix)]
             Self::Unix(receiver, command_due) => {
                 use crate::native_client::unix::{Delivery, VerifiedIncoming};
@@ -68,7 +68,7 @@ impl ConnectionIncoming {
                                 crate::native_client::BoundedIncomingEvent::Command(command),
                                 caller,
                                 true,
-                                false,
+                                None,
                             ));
                         }
                         let dropped = lost.swap(0, Ordering::Relaxed);
@@ -78,7 +78,7 @@ impl ConnectionIncoming {
                                 crate::native_client::BoundedIncomingEvent::Overflow { dropped },
                                 CallerContext::Anonymous,
                                 true,
-                                false,
+                                None,
                             ));
                         }
                         if gap.swap(false, Ordering::AcqRel) {
@@ -87,7 +87,7 @@ impl ConnectionIncoming {
                                 crate::native_client::BoundedIncomingEvent::Overflow { dropped: 1 },
                                 CallerContext::Anonymous,
                                 true,
-                                false,
+                                None,
                             ));
                         }
                         tokio::select! {
@@ -110,21 +110,24 @@ impl ConnectionIncoming {
                             crate::native_client::BoundedIncomingEvent::Overflow { dropped: 1 },
                             CallerContext::Anonymous,
                             true,
-                            false,
+                            None,
                         );
                     }
-                    let refuse = delivery.delivery() == Delivery::Refuse;
-                    *command_due = refuse;
+                    let refusal = delivery.refusal_details();
+                    // `VerifiedCommand::refusal` sets both together; a refusal
+                    // without details would otherwise pass as an admitted command.
+                    debug_assert_eq!(
+                        refusal.is_some(),
+                        delivery.delivery() == Delivery::Refuse,
+                        "refusal details out of step with the delivery"
+                    );
+                    *command_due = refusal.is_some();
                     let (command, caller) = delivery.into_parts();
                     (
                         crate::native_client::BoundedIncomingEvent::Command(command),
-                        if refuse {
-                            CallerContext::Anonymous
-                        } else {
-                            caller
-                        },
+                        caller,
                         true,
-                        refuse,
+                        refusal,
                     )
                 })
             }
