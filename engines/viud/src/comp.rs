@@ -630,6 +630,11 @@ impl Bus {
         // input in this dispatch, or by a `comp.input.*` key the port just ran
         // (after it, so an injected chord lands in this pass, not the next).
         policy_host::control::apply_bindings(lp);
+        // Window controls and chords can change tile occupancy or chrome
+        // after the work-area refresh at the start of this pass.
+        if lp.inner.comp.has_tile_layout() {
+            policy_host::control::refresh_usable(lp);
+        }
         self.stop_agent(lp);
         // The user keys' commands for other services, fire-and-forget, with the
         // row's args as the body (inputd's rule).

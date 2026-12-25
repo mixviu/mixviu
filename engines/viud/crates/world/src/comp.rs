@@ -46,6 +46,7 @@ pub mod region;
 pub mod scenes;
 pub mod session_lock;
 pub mod snap;
+mod tile_layout;
 pub mod tiling;
 pub mod usable;
 pub mod visibility;
@@ -277,7 +278,8 @@ pub struct CompState {
     /// Non-floating placements. Absence is Floating, independent of saved geometry.
     placements: HashMap<SurfaceId, (Placement, smithay::desktop::Window)>,
     float_geometries: HashMap<SurfaceId, FloatGeometry>,
-    tile_splits: BTreeMap<(String, u32), TileSplit>,
+    tile_specs: BTreeMap<(String, u32), comp_model::tiling::SplitSpec>,
+    tile_views: BTreeMap<(String, u32), serde_json::Value>,
     /// `window.gaps`: pixels between adjacent tiles (none at the screen edge).
     tile_gap: u32,
     pub snap_zones: snap::Zones,
@@ -1111,17 +1113,19 @@ impl CompState {
         }
     }
 
-    pub fn tile_split(&mut self, output: &str, workspace: u32) -> &mut TileSplit {
-        self.tile_splits
-            .entry((output.to_owned(), workspace))
-            .or_default()
-    }
-
-    pub fn tile_split_for(&self, output: &str, workspace: u32) -> TileSplit {
-        self.tile_splits
+    pub fn tile_spec(&self, output: &str, workspace: u32) -> comp_model::tiling::SplitSpec {
+        self.tile_specs
             .get(&(output.to_owned(), workspace))
             .copied()
             .unwrap_or_default()
+    }
+
+    pub fn has_tile_layout(&self) -> bool {
+        !self.tile_views.is_empty()
+            || self
+                .placements
+                .values()
+                .any(|(placement, _)| matches!(placement, Placement::Tiled { .. }))
     }
 
     /// The inner gap between tiles, in logical pixels.
