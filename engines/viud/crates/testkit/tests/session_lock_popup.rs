@@ -1137,7 +1137,11 @@ fn a_lock_given_up_with_the_pointer_on_its_surface_gives_the_pointer_what_is_und
     forget(&mut d);
     click_in_place(&mut d, PRIMARY);
     let buttons = &d.h.client.state.buttons;
-    assert_eq!(buttons.len(), 2, "the click reaches the window: {buttons:?}");
+    assert_eq!(
+        buttons.len(),
+        2,
+        "the click reaches the window: {buttons:?}"
+    );
 }
 
 #[test]
