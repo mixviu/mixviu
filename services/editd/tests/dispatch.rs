@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! In-process dispatch tests (ced E0 plan §6.2): no broker; synthesized
-//! `IncomingCommand`s with broker headers against a live `Editd` (router,
+//! Requests with resolved caller identity against a live `Editd` (router,
 //! actors, publisher, watcher), files in temp directories. Waits are
 //! deadline-bounded waits on the recording sink — never sleep loops.
 
@@ -13,6 +13,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use ::bus::native_client::IncomingCommand;
+use editd::caller::{Identity, Request};
 use editd::events::testing::RecordingSink;
 use editd::events::{EventSink, Publisher};
 use editd::{Config, Editd};
@@ -55,33 +56,30 @@ enum Who<'a> {
     Unstamped,
 }
 
-fn cmd(who: Who, command_name: &str, args: Value) -> IncomingCommand {
-    let mut headers = BTreeMap::new();
-    let from = match who {
-        Who::Local(from) => {
-            headers.insert("broker_origin".to_string(), "local".to_string());
-            from.to_string()
-        }
-        Who::Anon => {
-            headers.insert("broker_origin".to_string(), "local".to_string());
-            String::new()
-        }
-        Who::Mesh(service, peer) => {
-            headers.insert("broker_origin".to_string(), "mesh".to_string());
-            headers.insert("broker_service".to_string(), service.to_string());
-            headers.insert("broker_peer".to_string(), peer.to_string());
-            String::new()
-        }
-        Who::Unstamped => String::new(),
+fn cmd(who: Who, command_name: &str, args: Value) -> Request {
+    let identity = match who {
+        Who::Local(service) => Identity::Local {
+            service: Some(service.into()),
+        },
+        Who::Anon => Identity::Local { service: None },
+        Who::Mesh(service, node) => Identity::Remote {
+            service: Some(service.into()),
+            node: node.into(),
+            account: "operator".into(),
+        },
+        Who::Unstamped => Identity::Unverified,
     };
-    IncomingCommand {
-        generation: 0,
-        from,
-        command: command_name.into(),
-        id: Some("1".into()),
-        args,
-        body: String::new(),
-        headers,
+    Request {
+        identity,
+        command: IncomingCommand {
+            generation: 0,
+            from: String::new(),
+            command: command_name.into(),
+            id: Some("1".into()),
+            args,
+            body: String::new(),
+            headers: BTreeMap::new(),
+        },
     }
 }
 
@@ -609,25 +607,55 @@ async fn refusal_precedence_order() {
 // ── caller rules ─────────────────────────────────────────────────────────────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_protected_command_refuses_an_unverified_caller() {
+    let h = start();
+    let b = h.scratch().await;
+    // HELP is served by the Bus. Only ping is public in the router.
+    for &(name, _) in edit::wire::COMMANDS {
+        // Supply valid shapes so a parse error cannot stand in for caller refusal.
+        let args = match name {
+            "edit.ping" => {
+                assert_eq!(h.call_as(Who::Unstamped, name, json!({})).await.0, 0);
+                continue;
+            }
+            "edit.insert" => json!({"buffer": b, "at": 0, "text": "x"}),
+            "edit.delete" => json!({"buffer": b, "range": [0, 1]}),
+            "edit.replace" => json!({"buffer": b, "range": [0, 1], "text": "x"}),
+            "edit.apply" => json!({"buffer": b, "ops": [{"op": "insert", "at": 0, "text": "x"}]}),
+            "edit.find" => json!({"buffer": b, "pattern": "x"}),
+            "edit.select" => json!({"buffer": b, "ranges": [[0, 1]]}),
+            "edit.cursor" => json!({"buffer": b, "at": 0}),
+            "edit.anchor.set" => json!({"buffer": b, "name": "m", "at": 0}),
+            "edit.anchor.clear" => json!({"buffer": b, "name": "m"}),
+            "edit.open" | "edit.info" | "edit.list" | "edit.recovery.flush" => json!({}),
+            _ if name.starts_with("edit.props.") => json!({}),
+            _ => json!({"buffer": b}),
+        };
+        let (rc, body) = h.call_as(Who::Unstamped, name, args).await;
+        assert_eq!(rc, 10, "{name}: {body}");
+        assert_eq!(body["error_code"], "INVALID_ARGUMENT", "{name}: {body}");
+        assert_eq!(body["reason"], "unstamped", "{name}: {body}");
+        let error: edit::wire::Refusal = serde_json::from_value(body).unwrap();
+        assert_eq!(error.context.len(), 1, "{name}: {:?}", error.context);
+        assert!(error.rev.is_none(), "{name}");
+        let hint = error.context["hint"].as_str().unwrap();
+        assert!(hint.contains("local Unix Bus socket"), "{name}: {hint}");
+        assert!(
+            hint.contains("noded.remote_policy=enforce"),
+            "{name}: {hint}"
+        );
+        assert!(hint.contains("an allow"), "{name}: {hint}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn caller_rules() {
     let h = start();
     let b = h.scratch().await;
-    refused(
-        &h.call_as(
-            Who::Unstamped,
-            "edit.insert",
-            json!({"buffer": b, "at": 0, "text": "x"}),
-        )
-        .await,
-        "INVALID_ARGUMENT",
-        Some("unstamped"),
-    );
-    assert_eq!(
-        h.call_as(Who::Unstamped, "edit.get", json!({"buffer": b}))
-            .await
-            .0,
-        0
-    );
+    // An empty describe request reaches path validation only for a verified caller.
+    let (rc, reply) = h.call("edit.props.describe", json!({})).await;
+    assert_eq!(rc, 10);
+    assert_eq!(reply["error"], "describe requires args.path");
 
     let r = h
         .call_as(
@@ -719,6 +747,7 @@ async fn mesh_callers_can_open_and_mutate() {
         )
         .await;
     assert_eq!(rc, 0, "{inserted}");
+    assert_eq!(inserted["origin"], "agent:operator@beta/x");
     assert_eq!(h.call_as(mesh, "edit.get", json!({"buffer": b})).await.0, 0);
 }
 

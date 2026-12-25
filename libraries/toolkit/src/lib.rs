@@ -89,7 +89,6 @@ pub mod tabs;
 pub mod text;
 pub mod theme;
 pub mod theme_menu;
-pub mod thumbnail;
 pub mod titlebar;
 pub mod toggle;
 pub mod tooltip;

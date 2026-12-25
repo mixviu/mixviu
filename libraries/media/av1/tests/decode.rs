@@ -1,6 +1,72 @@
 use media_av1::{Decoder, Encoder, Settings, Target};
 use media_webm::{Demuxer, Video, Writer, av1_config};
 use std::{io::Cursor, process::Command};
+#[test]
+fn repeated_picture_at_a_new_timestamp_keeps_the_same_storage() {
+    let bytes = include_bytes!("../../webm/tests/fixtures/rav1e.webm");
+    let webm = Demuxer::new(bytes).unwrap();
+    let packet = webm.packets().iter().find(|p| p.key_frame).unwrap();
+    let mut previous = None;
+    let mut events = Vec::new();
+    for timestamp in [10, 20] {
+        let mut decoder = Decoder::new(1, 10).unwrap();
+        decoder
+            .submit_changes(packet.data, timestamp, &mut previous, |pts, changed| {
+                events.push((pts, changed.is_some()));
+                Ok(())
+            })
+            .unwrap();
+    }
+    assert_eq!(events, [(10, true), (20, false)]);
+}
+
+#[test]
+fn loop_restart_matches_fresh_decoder() {
+    let bytes = include_bytes!("../../webm/tests/fixtures/rav1e.webm");
+    let webm = Demuxer::new(bytes).unwrap();
+    let mut reference = Vec::new();
+    for reuse in [false, true] {
+        let mut decoder = Decoder::new(4, u64::MAX).unwrap();
+        let mut seams = Vec::new();
+        for pass in 0..21 {
+            let start = std::time::Instant::now();
+            if pass > 0 && !reuse {
+                drop(decoder);
+                decoder = Decoder::new(4, u64::MAX).unwrap();
+            }
+            let mut frames = Vec::new();
+            let mut emit = |f: media_av1::DecodedFrame| {
+                if pass > 0 && frames.is_empty() {
+                    seams.push(start.elapsed());
+                }
+                frames.push((f.timestamp_ns, f.planes));
+                Ok(())
+            };
+            for packet in webm.packets() {
+                decoder
+                    .submit(packet.data, packet.timestamp, &mut emit)
+                    .unwrap();
+            }
+            if reuse {
+                decoder.finish_loop(emit).unwrap();
+            } else {
+                decoder.finish(emit).unwrap();
+            }
+            assert_eq!(frames.len(), 10);
+            if reference.is_empty() {
+                reference = frames;
+            } else {
+                assert_eq!(frames, reference);
+            }
+        }
+        seams.sort();
+        println!(
+            "reuse={reuse} median loop seam {:?}",
+            seams[seams.len() / 2]
+        );
+    }
+}
+
 fn ff(args: &[&str]) -> Vec<u8> {
     let o = Command::new("ffmpeg")
         .args(["-v", "error", "-nostdin"])

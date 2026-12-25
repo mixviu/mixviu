@@ -117,6 +117,17 @@ fn preview_values($s)
   if $mode!=nil then $values[$paths.mode]=$mode end
   return $values
 end
+-- The families the native look reads (settings::view::Look) for this app.
+$look_families=["appearance.","window.","menu.","accessibility.","tune.","state.appearance.","apps.prefs."]
+fn look_values($values)
+  $out={}
+  for $key in keys($values)
+    for $family in $look_families
+      if starts_with($key,$family) then $out[$key]=$values[$key] end
+    end
+  end
+  return $out
+end
 fn density_step($value)
   return if $value<0.925 then "compact" elif $value<=1.1 then "comfortable" else "spacious" end
 end

@@ -9,7 +9,7 @@
 //! engine's own loop (after the waker fires), call the engine in arrival
 //! order, and answer every admission exactly once.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{
     Arc,
     atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering},
@@ -132,6 +132,7 @@ pub trait CompEngine {
     fn screen_off_changed(&mut self, _seconds: Option<u64>) {}
     fn native_chrome_theme(&mut self, _look: &decor::appearance::Look) {}
     fn native_chrome_changed(&mut self) {}
+    fn output_scales_changed(&mut self, _scales: BTreeMap<String, u32>) {}
     /// A read snapshot whose volatile leaves cover `scopes`; `None` when the
     /// state cannot be represented (the reads answer `busy`).
     fn snapshot(&mut self, scopes: &ReadScopes) -> Option<CompSnapshot>;
@@ -224,12 +225,15 @@ impl PortService {
     fn drain<E: CompEngine>(&mut self, engine: &mut E) {
         while let Ok(command) = self.source.try_recv() {
             match command {
-                PortCommand::Chrome(update) => {
+                PortCommand::Chrome(mut update) => {
                     if let Some(seconds) = update.screen_off() {
                         engine.screen_off_changed(seconds);
                     }
                     if let Some(look) = update.look() {
                         engine.native_chrome_theme(look);
+                    }
+                    if let Some(scales) = update.take_output_scales() {
+                        engine.output_scales_changed(scales);
                     }
                     if update.apply() {
                         engine.native_chrome_changed();

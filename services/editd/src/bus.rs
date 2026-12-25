@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ::bus::native_client::{ConnState, SupervisedClient};
+use ::bus::native_session::RemoteKind;
 use edit::wire::{COMMANDS, SERVICE};
 
 /// Declared args per command (the manifest's `args` column).
@@ -127,6 +128,19 @@ pub fn command_manifest() -> Vec<::bus::CommandDescriptor> {
     command_names
 }
 
+fn remote_manifest() -> Vec<::bus::CommandManifestEntry> {
+    command_manifest()
+        .into_iter()
+        .map(|command| ::bus::CommandManifestEntry::Kind {
+            kind: match command.name.as_str() {
+                "HELP" | "edit.ping" => RemoteKind::Query,
+                _ => RemoteKind::Intent,
+            },
+            name: command.name,
+        })
+        .collect()
+}
+
 /// Supervised connect registering `edit` with provenance and the manifest.
 pub async fn connect() -> Result<Arc<SupervisedClient>, String> {
     let build = buildinfo::build_info!();
@@ -138,13 +152,19 @@ pub async fn connect() -> Result<Arc<SupervisedClient>, String> {
         build.build_time,
         buildinfo::now_rfc3339(),
     );
-    SupervisedClient::connect_options(SERVICE, &::bus::client_helpers::resolve_noded_url())
+    let (options, url) = ::bus::client_helpers::BrokerEnvironment::capture()
+        .resolve()
+        .map_err(|error| error.to_string())?;
+    let client = SupervisedClient::connect_options(SERVICE, &url)
+        .verified_unix(options)
         .with_provenance(provenance)
         .with_commands(command_manifest())
         .connect()
         .await
-        .map(Arc::new)
-        .map_err(|error| format!("connecting supervised Bus client: {error}"))
+        .map_err(|error| format!("connecting supervised Bus client: {error}"))?;
+    // The Bus publisher logs manifest refusals and retains the declaration for reconnects.
+    client.set_command_manifest(remote_manifest()).await;
+    Ok(Arc::new(client))
 }
 
 /// `editd serve`: register `edit`, signal READY=1 once, serve until
@@ -191,7 +211,7 @@ pub async fn serve() -> anyhow::Result<()> {
     };
     let client = connect().await.map_err(anyhow::Error::msg)?;
     let mut incoming = client
-        .incoming()
+        .deliveries()
         .ok_or_else(|| anyhow::anyhow!("the Bus incoming stream was already taken"))?;
     let sink = Arc::new(crate::events::BusSink(client.clone()));
     let editd = match recovered {
@@ -222,13 +242,15 @@ pub async fn serve() -> anyhow::Result<()> {
     let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     loop {
         tokio::select! {
-            cmd = incoming.recv() => {
-                let Some(cmd) = cmd else { break };
-                if cmd.command.is_empty() {
+            delivery = incoming.recv() => {
+                let Some(delivery) = delivery else { break };
+                if delivery.command().is_topic_delivery() {
                     continue; // a topic delivery, not a command
                 }
                 // Routing happens here, in receive order; only the wait is spawned.
-                let reply = editd.submit(&cmd);
+                let request = crate::caller::Request::from(delivery);
+                let reply = editd.submit(&request);
+                let cmd = request.command;
                 let client = client.clone();
                 tokio::spawn(async move {
                     let (rc, body) = reply.await;
@@ -285,6 +307,25 @@ pub async fn serve() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn declared_remote_kinds() {
+        let manifest = remote_manifest();
+        assert_eq!(manifest.len(), command_manifest().len());
+        let mut queries = Vec::new();
+        for entry in manifest {
+            let ::bus::CommandManifestEntry::Kind { name, kind } = entry else {
+                panic!("missing remote kind for {entry:?}");
+            };
+            if kind == RemoteKind::Query {
+                queries.push(name);
+            } else {
+                assert_eq!(kind, RemoteKind::Intent, "{name}");
+            }
+        }
+        queries.sort_unstable();
+        assert_eq!(queries, ["HELP", "edit.ping"]);
+    }
 
     #[test]
     fn manifest_covers_every_command_with_a_description() {

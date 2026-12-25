@@ -133,6 +133,15 @@ pub fn release_keys_for_lock(lp: &mut Loop) {
     }
 }
 
+/// A lock given up before the policy entered it: the main pointer finds what
+/// is under it now, as `retarget_pointer` does when a lock the policy saw
+/// ends (viud's `lock_ended`, which never fires for this one). Stays owed
+/// until the routing can run. The host calls this before
+/// `world::comp::session_lock::service`.
+pub fn retarget_after_given_up_lock(lp: &mut Loop) {
+    seat::pointer::input::settle_lock_retarget(lp);
+}
+
 /// Input authority was lost (a VT switch / session pause): the agent seat
 /// lets go of every key and button,
 /// drops its grabs and focus, and forgets where its pointer was. The host
@@ -722,6 +731,8 @@ fn targeted_button(
     ) {
         return;
     }
+    // A retarget a given-up lock owes the main pointer comes first.
+    seat::pointer::input::settle_lock_retarget(lp);
     let Some(pointer) = seat_of(lp, seat).and_then(|handle| handle.get_pointer()) else {
         return;
     };
@@ -732,7 +743,12 @@ fn targeted_button(
         let Some(window) = crate::control::window_of(lp, sid) else {
             return;
         };
-        let Some(surface) = window.wl_surface().map(|surface| surface.into_owned()) else {
+        // The session lock's rule at delivery: no enter on a non-lock window.
+        let Some(surface) = window
+            .wl_surface()
+            .map(|surface| surface.into_owned())
+            .filter(|surface| lp.state.lock_admits(surface))
+        else {
             return;
         };
         let Some(origin) = surface_origin(lp, &window) else {
@@ -749,6 +765,10 @@ fn targeted_button(
             },
         );
         pointer.frame(&mut lp.state);
+    }
+    // The session lock's rule at delivery (seat paths do the same).
+    if let Some(handle) = seat_of(lp, seat) {
+        lp.state.keep_seat_off_clients(&handle);
     }
     note_hold(lp, seat, Hold::Button(button), pressed);
     injected(lp, seat);
@@ -1602,6 +1622,12 @@ fn inject_scroll(
                 }
             }
             if carries_anything && let Some(pointer) = agent_pointer(lp) {
+                // An owed retarget first, then the session lock's rule at
+                // delivery (seat paths do the same).
+                seat::pointer::input::settle_lock_retarget(lp);
+                if let Some(agent) = seat_of(lp, SeatKind::Agent) {
+                    lp.state.keep_seat_off_clients(&agent);
+                }
                 pointer.axis(&mut lp.state, frame);
                 pointer.frame(&mut lp.state);
             }
@@ -1983,6 +2009,34 @@ fn surface_origin(lp: &Loop, window: &smithay::desktop::Window) -> Option<Point<
 /// what is under the cursor, so focus follows without the cursor moving.
 pub fn retarget_pointer(lp: &mut Loop) {
     try_retarget_pointer(lp);
+}
+
+/// Finish a scale change for the human pointer once the session can take it:
+/// a paused or locked one, or a held constraint, leaves it pending.
+pub fn service_scaled_pointer(lp: &mut Loop) {
+    if lp.inner.output_scales.pointer_pending {
+        lp.inner.output_scales.pointer_pending = !seat::pointer::input::retarget_scaled(lp);
+    }
+}
+
+pub fn retarget_scaled_pointers(lp: &mut Loop) {
+    service_scaled_pointer(lp);
+    if let Some(position) = lp.inner.comp.injection.agent_pointer
+        && let Some(pointer) = agent_pointer(lp)
+        && !world::comp::session_lock::active(lp)
+    {
+        let focus = agent_hit(lp, None, position).ok().flatten();
+        pointer.motion(
+            &mut lp.state,
+            focus,
+            &smithay::input::pointer::MotionEvent {
+                location: Point::from(position),
+                serial: SERIAL_COUNTER.next_serial(),
+                time: world::seat::event_time_ms(),
+            },
+        );
+        pointer.frame(&mut lp.state);
+    }
 }
 
 /// Revoke established seat focus as well as future hit tests when a window is

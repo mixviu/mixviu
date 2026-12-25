@@ -37,6 +37,17 @@ To re-check: `git diff 7ddcd1736b47 <tree> -- src` must list only the files belo
 
 ## Inherited local edits
 
+### Logical output bounds (2026-12-25)
+
+An output's logical size is the physical mode size after rotation, divided by
+the current fractional scale and rounded up on each axis. Space, layer-shell
+and xdg-output use this rule so panels cover the partial cell at the right and
+bottom edges. xdg-output applies it itself, in the scale of each client. Sizes
+that used to round down now round up, also at scales already in use: 1920
+pixels at 1.75 is 1098, not 1097. Rendering clips to the physical output.
+Pointer hit testing samples inside the physical extent, including the partial
+cell.
+
 ### Full-width horizontal panels (2026-12-12)
 
 `desktop/wayland/layer.rs` reserves horizontal panels before side panels,
@@ -272,4 +283,58 @@ transform for ongoing touches, including motion outside the surface bounds.
 `MemoryRenderBufferRenderElement::texture()` exposes an imported texture by
 reference so compositor lifecycle snapshots retain server chrome without a
 readback or a live protocol resource. No renderer or buffer semantics change.
+
+## Input-method suspension and keyboard-grab identity (2026-12-25)
+
+Files: `wayland/input_method/{mod,input_method_handle,input_method_keyboard_grab}.rs`,
+`input/keyboard/mod.rs`.
+viud suspends both seats' input methods while the session is locked: an input
+method's keyboard grab receives every key on its seat whatever has focus, and
+text-input forwards the focused field's surrounding text to it.
+
+- `InputMethodHandle::set_suspended(bool)` / `is_suspended()`. While suspended
+  the input method is not activated and is sent nothing from text-input
+  (`with_instance` is a no-op: no surrounding text, content type, change cause
+  or `done`); its `commit_string`, `set_preedit_string`,
+  `delete_surrounding_text` and `commit` are ignored; and `grab_keyboard`
+  creates the grab object (the request requires it) without installing or
+  recording it. `deactivate` is still sent on a keyboard focus change.
+- `InputMethodHandle::forget_keyboard_grab()` drops the grab record so
+  `keyboard_grabbed` reads false; the caller unsets the seat keyboard's grab.
+  viud calls it when a lock is accepted, and again at the policy's lock
+  entry.
+- Identity rule: a grab object's destruction clears the record and unsets the
+  keyboard's grab only if that object IS the recorded grab. Upstream cleared
+  unconditionally, so destroying a forgotten (or superseded) object would end a
+  newer grab.
+- A recorded grab whose record is gone no longer panics on a key: the key is
+  dropped.
+- `KeyboardHandle::forwarded_pressed_keys()` (`input/keyboard/mod.rs`): the
+  held keys whose press reached the focus (not intercepted). viud releases
+  those to the old focus when a lock is accepted, before focus leaves it, so a
+  key the user-key layer swallowed gets no stray release.
+
+Client-visible semantics (keep them; do not "repair" the silence by notifying
+or restoring grabs, which would reopen the leak): there is no protocol event
+for a refused or ended grab. A grab object made while suspended is silent for
+good, even after resuming. An input method whose grab was ended by a lock
+gets no more keys on that object and must grab again after unlock; destroying
+the old object then leaves the new grab alone.
+
+Known limitation: an input method that grabs the keyboard once and keeps the
+grab whatever has focus (rather than grabbing on `activate`) is not prompted
+to grab again after unlock when the restored focus has no text field (no
+`activate` is sent there), so it gets no keys until something activates it;
+the keys reach the focused client instead. There is no protocol event to tell
+it the grab ended. Re-installing the old grab object at unlock would need the
+seat keyboard and its current keymap and modifier state in the resume path;
+not done.
+
+Guard:
+`wayland::input_method::suspension_guard::a_suspended_input_method_cannot_grab_or_write_and_only_the_recorded_grab_ends`
+(source guard). `vendor/smithay` is outside the workspace, so `tools/ci.mix`
+does not run the vendored tests; run them from `vendor/smithay` when a patch
+changes. viud's testkit
+`session_lock_popup` drives the behaviour with live clients, including the
+destroy-after-re-grab case.
 

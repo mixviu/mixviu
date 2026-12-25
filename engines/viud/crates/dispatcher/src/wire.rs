@@ -141,6 +141,7 @@ pub fn new_dispatch(
         hover: Default::default(),
         last_menu_press: None,
         title_lower_pressed: false,
+        window_action_buttons: Default::default(),
         primary_selection,
         wlr_data_control,
         ext_data_control,
@@ -205,6 +206,7 @@ pub fn new_dispatch(
         exclusive_latch: None,
         geometries: std::collections::HashMap::new(),
         outputs_snapshot: vec![],
+        popup_windows: vec![],
         popup_grab: None,
         agent_popup_grab: None,
         pending_constraint_activation: None,
@@ -480,8 +482,18 @@ impl<A: WireTrait + 'static> Wire<A> {
     /// Apply native model events after synchronous world input has returned.
     pub fn flush_surface_events(&mut self) {
         for event in std::mem::take(&mut self.state.surface_events) {
+            if let SurfaceEvent::Dormant(handle) | SurfaceEvent::Destroyed(handle) = &event {
+                crate::wayland::grab::interactive::abandon_shortcut_of(&mut self.state, handle);
+            }
             self.inner.surface_event(event);
         }
+    }
+
+    /// Sample the world before a client batch can request a popup configure.
+    pub fn refresh_popup_windows(&mut self) {
+        self.state.popup_windows.clear();
+        self.inner
+            .snapshot_popup_windows(&mut self.state.popup_windows);
     }
 
     pub fn drain_protocol(&mut self) {
@@ -952,10 +964,12 @@ impl<A: WireTrait + 'static> Wire<A> {
                     }
                 });
             }
-            self.inner.surface_event(SurfaceEvent::Buffer {
-                handle: SurfaceHandle::wl(surface),
-                attached,
-            });
+            let handle = SurfaceHandle::wl(surface);
+            if !attached {
+                crate::wayland::grab::interactive::abandon_shortcut_of(&mut self.state, &handle);
+            }
+            self.inner
+                .surface_event(SurfaceEvent::Buffer { handle, attached });
             self.inner.committed_input_geometry(surface);
         }
         // Live layer-shell reconfiguration: if a committed surface is a mapped layer
@@ -977,14 +991,13 @@ impl<A: WireTrait + 'static> Wire<A> {
         // Mirror the current outputs (+ logical geometry) for the world-free layer
         // popup constrain (see `Dispatch::outputs_snapshot`). Cheap; a step behind by
         // one iteration, which is fine since outputs change only on hotplug.
-        let outputs_snapshot = {
-            let space = &self.inner.host_space().state;
+        let space = &self.inner.host_space().state;
+        self.state.outputs_snapshot.clear();
+        self.state.outputs_snapshot.extend(
             space
                 .outputs()
-                .filter_map(|o| space.output_geometry(o).map(|g| (o.clone(), g)))
-                .collect()
-        };
-        self.state.outputs_snapshot = outputs_snapshot;
+                .filter_map(|o| space.output_geometry(o).map(|g| (o.clone(), g))),
+        );
         // Deferred pointer-constraint activate-on-focus (recorded by `focus_changed`).
         // Done here — NOT in the callback — because the pointer is unlocked now, so the
         // `is_pointer_over` → `current_focus()` query can't re-lock a held pointer mutex.

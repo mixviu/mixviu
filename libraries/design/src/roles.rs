@@ -200,6 +200,22 @@ pub fn from_bytes(bytes: [u8; 4]) -> LinearRgba {
     }
 }
 
+pub(crate) fn mul_byte(channel: u8, alpha: u8) -> u8 {
+    ((u16::from(channel) * u16::from(alpha) + 127) / 255) as u8
+}
+
+pub(crate) fn premultiplied(colour: LinearRgba) -> [u8; 4] {
+    let [r, g, b, a] = colour.to_srgba8();
+    [mul_byte(r, a), mul_byte(g, a), mul_byte(b, a), a]
+}
+
+/// Composite a premultiplied sRGBA8 colour onto an opaque backdrop.
+pub(crate) fn over_opaque(top: [u8; 4], bottom: LinearRgba) -> LinearRgba {
+    let bg = bottom.to_srgba8();
+    let channel = |i: usize| top[i].saturating_add(mul_byte(bg[i], 255 - top[3]));
+    from_bytes([channel(0), channel(1), channel(2), 255])
+}
+
 /// The shipped gamma-space, sRGB8 interpolation. Policy belongs here, not
 /// in a paint adapter. Keep f32 arithmetic and quantisation order unchanged.
 pub fn gamma(a: LinearRgba, b: LinearRgba, t: f32) -> LinearRgba {
@@ -361,12 +377,20 @@ pub(crate) fn repair_lightness(
     source: LinearRgba,
     score: impl Fn(LinearRgba) -> f64,
 ) -> LinearRgba {
+    repair_lightness_at_alpha(source, 1.0, score)
+}
+
+fn repair_lightness_at_alpha(
+    source: LinearRgba,
+    alpha: f64,
+    score: impl Fn(LinearRgba) -> f64,
+) -> LinearRgba {
     use crate::colour_model::derivation::{linear_srgb_to_oklch, oklch_to_linear_srgb};
     if score(source) >= 1.0 {
         return source;
     }
     let (lightness, chroma, hue) = linear_srgb_to_oklch(source);
-    let at = |l| oklch_to_linear_srgb(l, chroma, hue, 1.0).expect("finite ramp colour");
+    let at = |l| oklch_to_linear_srgb(l, chroma, hue, alpha).expect("finite ramp colour");
     let mut best: Option<(f64, LinearRgba)> = None;
     for target in [0.0, 1.0] {
         // Keep a passing endpoint despite sRGB8 quantisation at the boundary.
@@ -398,12 +422,36 @@ pub(crate) fn repair_lightness(
         }
     }
     best.map(|(_, colour)| colour).unwrap_or_else(|| {
-        if score(LinearRgba::WHITE) >= score(LinearRgba::BLACK) {
-            LinearRgba::WHITE
+        let white = LinearRgba {
+            alpha,
+            ..LinearRgba::WHITE
+        };
+        let black = LinearRgba {
+            alpha,
+            ..LinearRgba::BLACK
+        };
+        if score(white) >= score(black) {
+            white
         } else {
-            LinearRgba::BLACK
+            black
         }
     })
+}
+
+type Measure<'a> = dyn Fn(&ContrastPair, &dyn Fn(&str) -> LinearRgba) -> f64 + 'a;
+
+/// What one run of the floor pass covers. The compiler runs it over [`PAIRS`]
+/// with every role free to move; [`crate::tuned`] runs the same pass over the
+/// colours a follower draws, moving only the tuned ones.
+pub(crate) struct Repair<'a> {
+    pub pairs: &'a [ContrastPair],
+    pub measure: &'a Measure<'a>,
+    /// A movable backdrop can affect a pair without being one of its ends.
+    pub backdrop: &'a dyn Fn(&ContrastPair, &str, LinearRgba) -> bool,
+    pub movable: &'a dyn Fn(&str) -> bool,
+    /// Keep a foreground move only when it meets all its floors. Without it
+    /// the closest miss is kept for the fill pass to finish.
+    pub passing_only: bool,
 }
 
 /// Complete post-walk floor pass.
@@ -412,79 +460,130 @@ fn repair_pairs(
     values: &mut BTreeMap<&'static str, Role>,
     contrast: Contrast,
 ) -> Result<(), &'static str> {
-    let mut seen = std::collections::BTreeSet::new();
-    for pair in PAIRS {
-        if !seen.insert(pair.foreground) {
-            continue;
-        }
-        let requirements: Vec<_> = PAIRS
-            .iter()
-            .filter(|p| p.foreground == pair.foreground)
-            .collect();
-        let source = values[pair.foreground].colour;
-        let repaired = repair_lightness(source, |colour| {
-            requirements
-                .iter()
-                .map(|p| p.measure(colour, values[p.background].colour) / p.floor_at(contrast))
-                .fold(f64::INFINITY, f64::min)
-        });
-        if repaired != source {
-            values.insert(pair.foreground, fixed(repaired));
-        }
+    Repair {
+        pairs: PAIRS,
+        measure: &|pair, colour| pair.measure(colour(pair.foreground), colour(pair.background)),
+        backdrop: &|_, _, _| false,
+        movable: &|_| true,
+        passing_only: false,
     }
-    // Some fills cannot support the requested ink floor even at black/white.
-    // Move that fill only after foreground repair, checking every incoming
-    // and outgoing requirement so a later repair cannot undo a passing pair.
-    for _ in 0..PAIRS.len() {
-        let mut changed = false;
-        for pair in PAIRS {
-            if pair.measure(
-                values[pair.foreground].colour,
-                values[pair.background].colour,
-            ) >= pair.floor_at(contrast)
-            {
-                continue;
-            }
-            for name in [pair.background, pair.foreground] {
-                let source = values[name].colour;
-                let score = |colour| {
-                    PAIRS
-                        .iter()
-                        .filter(|p| p.foreground == name || p.background == name)
-                        .map(|p| {
-                            let foreground = if p.foreground == name {
-                                colour
-                            } else {
-                                values[p.foreground].colour
-                            };
-                            let background = if p.background == name {
-                                colour
-                            } else {
-                                values[p.background].colour
-                            };
-                            p.measure(foreground, background) / p.floor_at(contrast)
-                        })
-                        .fold(f64::INFINITY, f64::min)
-                };
-                let repaired = repair_lightness(source, score);
-                if score(repaired) >= 1.0 && repaired != source {
-                    values.insert(name, fixed(repaired));
-                    changed = true;
-                    break;
+    .run(values, contrast)
+}
+
+impl Repair<'_> {
+    pub(crate) fn run(
+        &self,
+        values: &mut BTreeMap<&'static str, Role>,
+        contrast: Contrast,
+    ) -> Result<(), &'static str> {
+        let Self {
+            pairs,
+            measure,
+            backdrop,
+            movable,
+            passing_only,
+        } = *self;
+        let lightness = |source: LinearRgba, score: &dyn Fn(LinearRgba) -> f64| {
+            if passing_only && source.alpha < 1.0 {
+                let repaired = repair_lightness_at_alpha(source, source.alpha, score);
+                if score(repaired) >= 1.0 {
+                    return repaired;
                 }
             }
+            repair_lightness(source, score)
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for pair in pairs {
+            if !seen.insert(pair.foreground) || !movable(pair.foreground) {
+                continue;
+            }
+            let requirements: Vec<_> = pairs
+                .iter()
+                .filter(|p| p.foreground == pair.foreground)
+                .collect();
+            let source = values[pair.foreground].colour;
+            let score = |colour| {
+                let candidate = |name: &str| {
+                    if name == pair.foreground {
+                        colour
+                    } else {
+                        values[name].colour
+                    }
+                };
+                requirements
+                    .iter()
+                    .map(|p| measure(p, &candidate) / p.floor_at(contrast))
+                    .fold(f64::INFINITY, f64::min)
+            };
+            let repaired = lightness(source, &score);
+            if repaired != source && (!passing_only || score(repaired) >= 1.0) {
+                values.insert(pair.foreground, fixed(repaired));
+            }
         }
-        if PAIRS.iter().all(|p| {
-            p.measure(values[p.foreground].colour, values[p.background].colour)
-                >= p.floor_at(contrast)
-        }) {
-            return Ok(());
+        // Some fills cannot support the requested ink floor even at black/white.
+        // Move that fill only after foreground repair, checking every incoming
+        // and outgoing requirement so a later repair cannot undo a passing pair.
+        for _ in 0..pairs.len() {
+            let mut changed = false;
+            for pair in pairs {
+                if measure(pair, &|name| values[name].colour) >= pair.floor_at(contrast) {
+                    continue;
+                }
+                for name in [pair.background, pair.foreground] {
+                    if !movable(name) {
+                        continue;
+                    }
+                    let source = values[name].colour;
+                    let current = |key: &str| values[key].colour;
+                    let requirements: Vec<_> = pairs
+                        .iter()
+                        .filter_map(|p| {
+                            let floor = p.floor_at(contrast);
+                            if p.foreground == name || p.background == name {
+                                Some((p, floor))
+                            } else if backdrop(p, name, current(p.background)) {
+                                // A backdrop move must preserve passing rows and
+                                // must not worsen a child that already fails.
+                                let minimum = floor.min(measure(p, &current));
+                                (minimum > 0.0).then_some((p, minimum))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    let score = |colour| {
+                        let candidate = |key: &str| {
+                            if key == name {
+                                colour
+                            } else {
+                                values[key].colour
+                            }
+                        };
+                        requirements
+                            .iter()
+                            .map(|(pair, minimum)| measure(pair, &candidate) / minimum)
+                            .fold(f64::INFINITY, f64::min)
+                    };
+                    let repaired = lightness(source, &score);
+                    if score(repaired) >= 1.0 && repaired != source {
+                        values.insert(name, fixed(repaired));
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            if pairs
+                .iter()
+                .all(|p| measure(p, &|name| values[name].colour) >= p.floor_at(contrast))
+            {
+                return Ok(());
+            }
+            if !changed {
+                break;
+            }
         }
-        if !changed {
-            break;
-        }
+        Err("role pair repair cannot meet every floor")
     }
-    Err("role pair repair cannot meet every floor")
 }
 
 /// The complete S2 projection. Shipped normal-contrast panel values that
@@ -694,18 +793,8 @@ impl Roles {
             // Color32 quantises the wash, premultiplies its gamma channels,
             // then blends over the quantised surface. Preserve both rounding
             // steps rather than quantising a floating-point composite once.
-            let wash = chrome_colour("row_selected")?.to_srgba8();
-            let bg = surface.to_srgba8();
-            let mul = |channel: u8, alpha: u8| {
-                ((u32::from(channel) * u32::from(alpha) + 127) / 255) as u8
-            };
-            fixed(from_bytes(std::array::from_fn(|i| {
-                if i == 3 {
-                    255
-                } else {
-                    mul(wash[i], wash[3]).saturating_add(mul(bg[i], 255 - wash[3]))
-                }
-            })))
+            let wash = premultiplied(chrome_colour("row_selected")?);
+            fixed(over_opaque(wash, surface))
         } else {
             selected.fill
         };

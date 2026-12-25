@@ -18,7 +18,7 @@ $state.classified={};$state.notices={};$state.header_dialog=nil;$state.pastes={}
 $state.macro_panel={epoch:0,serial:0,page:"closed",id:nil,filter:"",form:{open:false,title:"",body:"",field:nil,choices:[]}}
 $state.local_theme={mode:$app_mode.load("ced")};$state.info_commands=json_parse(read_file(path_join(dirname(script_path()),"contract.json"))).info_commands
 $state.tab_modes={}
-$state.startup_done=false;$state.placeholder=nil
+$state.startup_done=false;$state.placeholder=nil;$state.replace_owed=false
 $state.recovered=[];$state.recovery_open=false;$state.recovery_checked=false;$state.dialog_call=nil;$state.locations={};$state.save_prompts={};$state.notice_at={}
 try $state.launch=$app_launch catch $why $state.launch={app_id:"mix.ced",comp:env("MIX_COMP_SERVICE","comp")} end
 $ced_core.publish_ced($state)
@@ -102,7 +102,9 @@ on viu.job.completed
     if contains(["choose","choose-result"],$job.kind) then
       $state=$chooser.completed($state,$job,$completion)
     elif $completion.rc==0 then
-      if $state.status_failure==$job.kind then $state.status="";$state.status_failure=nil end
+      -- An unused document opening does not answer for the file that failed to.
+      $unused=$job.kind=="open" and ($job.payload.placeholder ?? false)
+      if $state.status_failure==$job.kind and not $unused then $state.status="";$state.status_failure=nil end
       if $state.status_failure==nil and $job.kind=="notify" and $completion.body.fallback then $state.status=$completion.body.text;$state.status_until=monotonic()+6 end
       if $job.kind=="io" and $completion.body.deadline_after_ms!=nil then
         viu_timer($job.payload.document..":deadline:"..$job.payload.request.op_id,$completion.body.deadline_after_ms,{document:$job.payload.document,kind:"deadline",op_id:$job.payload.request.op_id})
@@ -132,6 +134,7 @@ on viu.job.completed
         $v=viu_document("close",$job.payload.document,{})
         $state=$ced_core.closed_tab($state,$job.payload.document,$job.payload.placeholder ?? false)
         $state.mail=delete($state.mail,$job.payload.document);$state.classified=delete($state.classified,$job.payload.document)
+        $state=$ced_core.replace_last_tab($state)
       end
     else
       $state.last_job_error={kind:$job.kind,rc:$completion.rc,body:$completion.body}
@@ -145,6 +148,7 @@ on viu.job.completed
         $state.restore=delete($state.restore,$job.payload.document);$state.open_errors[$job.payload.document]=$completion.body
         if $state.launch_focus==$job.payload.document then $state.launch_focus=nil end
         if $state.restore_selection!=nil then $state.restore_selection=delete($state.restore_selection,$job.payload.document) end
+        if $state.replace_owed then $state=$ced_core.replace_last_tab($state) end
       end
       if $job.kind=="close" then
         $body=if type($completion.body)=="map" then $completion.body else {} end
@@ -167,6 +171,12 @@ on files.chosen
   end
 end
 on edit.changed
+  -- The broker dropped events. Its marker has no document event in it.
+  if $event.headers.gap=="true" then
+    for $t in $state.tabs $v=viu_document("suspect",$t.document,{}) end
+    $state=$ced_core.pump($state);$ced_core.publish_ced($state)
+    return
+  end
   $e=$event.args
   if $state.event_seq!=nil and $e.event_seq>$state.event_seq+1 then
     for $t in $state.tabs $v=viu_document("suspect",$t.document,{}) end

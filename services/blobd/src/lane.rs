@@ -1,4 +1,4 @@
-//! The byte lane: `GET/HEAD/PUT/POST /blob` on the WireGuard address.
+//! The byte lane: `GET/HEAD/PUT/POST /blob` on the node's mesh address.
 //!
 //! Bytes never ride a Bus frame — this listener is how they move between
 //! nodes and in from user-side producers (capture, webd, Thunderbird).
@@ -6,10 +6,12 @@
 //! integrity of its own: the BLAKE3 hash is the identity.
 //!
 //! **Bind proof, fail closed:** a lane is only ever constructed by
-//! `main`, after [`bind_is_wg`] has proved the bind IP equals this
-//! node's `mesh_addr` (from `node.conf.mix`, the same source noded uses) —
-//! never unspecified, never loopback, never another interface. A
-//! mismatch is exit 2 before any socket is opened.
+//! `main`, after [`prove_mesh_bind`] has proved the bind IP is a private
+//! inner address (RFC 1918, RFC 6598 or an IPv6 ULA) and equals this
+//! node's `mesh_addr` (from `node.conf.mix`, the same source noded uses).
+//! Unspecified, loopback, link-local, multicast, broadcast and
+//! non-private addresses are refused even when `mesh_addr` names them.
+//! A refusal is exit 2 before any socket is opened.
 //!
 //! **Bounded v1 uploads:** uploads stream into mds staging under a
 //! byte counter that aborts at the lane owner's remaining quota or the
@@ -20,7 +22,7 @@
 //! its HTTP adapter is in `lane_uploads.rs`, recovery in the store core.
 
 use std::io::{self, Read};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -93,24 +95,80 @@ fn abort_error(abort: LaneAbort) -> io::Error {
     io::Error::other(abort)
 }
 
-/// Fail-closed WG bind proof, copied from noded (`bind_is_wg`): the
-/// bind IP must be this node's **own WG/mesh IP** (`mesh_addr`), never
-/// `0.0.0.0`/any (which would expose the lane off-mesh) and never some
-/// other concrete public/LAN/loopback address (which is not the WG
-/// interface). An unparseable bind or `mesh_addr` fails closed — blobd
-/// proves it is on the WG address, it does not trust its own config.
-pub fn bind_is_wg(bind: &str, mesh_addr: &str) -> bool {
+/// The address class a lane never binds, or `None` for a private inner
+/// address: IPv4 RFC 1918 (`10/8`, `172.16/12`, `192.168/16`), RFC 6598
+/// (`100.64/10`), or an IPv6 unique local address (`fc00::/7`). Anything
+/// else is refused by class: the lane serves the inner network only, and
+/// a lane on a globally routable address would be public exposure. An
+/// IPv4-mapped IPv6 address is not a ULA, so it is refused as
+/// non-private (fail closed; write the IPv4 form).
+pub fn refused_class(ip: IpAddr) -> Option<&'static str> {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, _, _] = v4.octets();
+            if v4.is_unspecified() {
+                Some("unspecified")
+            } else if v4.is_loopback() {
+                Some("loopback")
+            } else if v4.is_link_local() {
+                Some("link-local")
+            } else if v4.is_multicast() {
+                Some("multicast")
+            } else if v4.is_broadcast() {
+                Some("broadcast")
+            } else if v4.is_private() || (a == 100 && (b & 0xc0) == 64) {
+                None
+            } else {
+                Some("non-private")
+            }
+        }
+        IpAddr::V6(v6) => {
+            let first = v6.segments()[0];
+            if v6.is_unspecified() {
+                Some("unspecified")
+            } else if v6.is_loopback() {
+                Some("loopback")
+            } else if (first & 0xffc0) == 0xfe80 {
+                Some("link-local")
+            } else if v6.is_multicast() {
+                Some("multicast")
+            } else if (first & 0xfe00) == 0xfc00 {
+                None
+            } else {
+                Some("non-private")
+            }
+        }
+    }
+}
+
+/// Fail-closed mesh bind proof. The bind IP must be:
+///
+/// - a private inner address ([`refused_class`] is `None`), checked
+///   first and **even when `mesh_addr` names the same address** — a node
+///   whose `mesh_addr` is loopback has no lane, it does not get a
+///   loopback lane;
+/// - this node's own `mesh_addr`, the one declared address (never
+///   another interface the node happens to own).
+///
+/// An unparseable bind or `mesh_addr` fails closed — blobd proves it is
+/// on the mesh address, it does not trust its own config.
+pub fn prove_mesh_bind(bind: &str, mesh_addr: &str) -> Result<(), LaneBindError> {
     let bind_ip = match bind.parse::<SocketAddr>() {
         Ok(addr) => addr.ip(),
-        Err(_) => return false,
+        Err(_) => return Err(LaneBindError::NotMesh),
     };
-    if bind_ip.is_unspecified() {
-        return false;
+    if let Some(class) = refused_class(bind_ip) {
+        return Err(LaneBindError::NotInner(class));
     }
-    match mesh_addr.parse::<std::net::IpAddr>() {
-        Ok(wg) => bind_ip == wg,
-        Err(_) => false,
+    match mesh_addr.parse::<IpAddr>() {
+        Ok(mesh) if bind_ip == mesh => Ok(()),
+        _ => Err(LaneBindError::NotMesh),
     }
+}
+
+/// [`prove_mesh_bind`] as a yes/no.
+pub fn bind_is_mesh(bind: &str, mesh_addr: &str) -> bool {
+    prove_mesh_bind(bind, mesh_addr).is_ok()
 }
 
 /// Shared lane state: the store and the upload-admission semaphore.
@@ -173,31 +231,52 @@ fn lane_router(lane: Arc<Lane>) -> Router {
         .with_state(lane)
 }
 
-/// A lane listener whose bind address [`bind_is_wg`] has proved is this
-/// node's own WG address (m9). The only public constructor runs the
-/// proof before opening the socket, so [`serve_lane`] — which takes
-/// nothing else — cannot be handed an unproven listener.
-pub struct WgProvenBind {
+/// A lane listener whose bind address [`prove_mesh_bind`] has proved is
+/// this node's own private mesh address (m9). The only public
+/// constructor runs the proof before opening the socket, so
+/// [`serve_lane`] — which takes nothing else — cannot be handed an
+/// unproven listener.
+pub struct MeshProvenBind {
     listener: TcpListener,
 }
 
-/// Why [`WgProvenBind::bind`] refused.
+/// Why [`MeshProvenBind::bind`] refused.
 #[derive(Debug)]
 pub enum LaneBindError {
-    /// The bind is not this node's WG address; no socket was opened.
-    NotWg,
+    /// The bind is not this node's `mesh_addr` (or either does not
+    /// parse); no socket was opened.
+    NotMesh,
+    /// The bind IP is in a class a lane never serves (the class name:
+    /// `loopback`, `link-local`, `multicast`, `unspecified`, `broadcast`
+    /// or `non-private`), whatever `mesh_addr` says; no socket was
+    /// opened.
+    NotInner(&'static str),
     /// The proof passed but the socket would not bind.
     Io(io::Error),
 }
 
-impl WgProvenBind {
+impl MeshProvenBind {
     /// Prove `bind` against `mesh_addr` (fail closed), then bind it.
     pub async fn bind(bind: SocketAddr, mesh_addr: &str) -> Result<Self, LaneBindError> {
-        if !bind_is_wg(&bind.to_string(), mesh_addr) {
-            return Err(LaneBindError::NotWg);
-        }
+        prove_mesh_bind(&bind.to_string(), mesh_addr)?;
         let listener = TcpListener::bind(bind).await.map_err(LaneBindError::Io)?;
         Ok(Self { listener })
+    }
+
+    /// TESTS ONLY: a loopback listener without the proof, which refuses
+    /// loopback. Production has no way to build one.
+    #[cfg(test)]
+    pub(crate) async fn loopback_for_tests() -> io::Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        Ok(Self { listener })
+    }
+
+    /// TESTS ONLY: a listener the test bound itself, without the proof:
+    /// the broker test serves a member's lane on that member's loopback
+    /// mesh address. Production has no way to build one.
+    #[cfg(test)]
+    pub(crate) fn unproven_for_tests(listener: TcpListener) -> Self {
+        Self { listener }
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -205,11 +284,11 @@ impl WgProvenBind {
     }
 }
 
-/// Serve the byte lane on a WG-proven listener — see [`WgProvenBind`].
+/// Serve the byte lane on a mesh-proven listener — see [`MeshProvenBind`].
 /// `upload_deadline` (`lane_upload_deadline_secs`) bounds each
 /// upload's total duration (F8).
 pub async fn serve_lane(
-    bind: WgProvenBind,
+    bind: MeshProvenBind,
     store: Arc<Store>,
     max_uploads: usize,
     upload_deadline: Duration,
@@ -225,7 +304,7 @@ pub async fn serve_lane(
 }
 
 pub(crate) async fn serve_lane_until(
-    bind: WgProvenBind,
+    bind: MeshProvenBind,
     store: Arc<Store>,
     max_uploads: usize,
     upload_deadline: Duration,
@@ -975,9 +1054,9 @@ fn json_response(status: StatusCode, body: serde_json::Value) -> Response {
 /// TESTS ONLY, shared with `blob.fetch`'s tests: a lane bound to
 /// loopback, its store options, and deterministic pseudo-random bytes.
 /// In production a lane is constructed only by main, and only after
-/// `bind_is_wg` has proved the bind is this node's own WG address —
-/// fail closed, exit 2 before any socket; loopback is never a legal
-/// production bind. The proof itself is a pure function with its own
+/// `prove_mesh_bind` has proved the bind is this node's own private mesh
+/// address — fail closed, exit 2 before any socket; loopback is never a
+/// legal production bind, even when `mesh_addr` is loopback. The proof itself is a pure function with its own
 /// unit test below (the arm-6 shape).
 #[cfg(test)]
 pub(crate) mod test_support {
@@ -1648,52 +1727,188 @@ mod tests {
         assert_eq!(body, bytes[..100]);
     }
 
-    // ---- Gate arm 6: WG bind proof (unit test on the pure function) ----
+    // ---- Gate arm 6: mesh bind proof (unit tests on the pure function) ----
 
     #[test]
-    fn arm6_bind_is_wg_fails_closed() {
-        let wg = "10.42.0.5";
-        // Only the node's own WG address passes.
-        assert!(bind_is_wg("10.42.0.5:4210", wg));
-        assert!(bind_is_wg("[fd00::5]:4210", "fd00::5"));
+    fn arm6_bind_is_mesh_fails_closed() {
+        let mesh = "10.42.0.5";
+        // Only the node's own mesh address passes.
+        assert!(bind_is_mesh("10.42.0.5:4210", mesh));
+        assert!(bind_is_mesh("[fd00::5]:4210", "fd00::5"));
         // Unspecified, loopback, another interface: all refuse.
-        assert!(!bind_is_wg("0.0.0.0:4210", wg));
-        assert!(!bind_is_wg("[::]:4210", wg));
-        assert!(!bind_is_wg("127.0.0.1:4210", wg));
-        assert!(!bind_is_wg("[::1]:4210", wg));
-        assert!(!bind_is_wg("10.42.0.6:4210", wg));
-        assert!(!bind_is_wg("192.168.1.10:4210", wg));
+        assert!(!bind_is_mesh("0.0.0.0:4210", mesh));
+        assert!(!bind_is_mesh("[::]:4210", mesh));
+        assert!(!bind_is_mesh("127.0.0.1:4210", mesh));
+        assert!(!bind_is_mesh("[::1]:4210", mesh));
+        assert!(!bind_is_mesh("10.42.0.6:4210", mesh));
+        assert!(!bind_is_mesh("192.168.1.10:4210", mesh));
         // Unparseable bind, absent or unparseable mesh_addr: fail closed.
-        assert!(!bind_is_wg("10.42.0.5", wg));
-        assert!(!bind_is_wg("not-an-addr:4210", wg));
-        assert!(!bind_is_wg("10.42.0.5:4210", ""));
-        assert!(!bind_is_wg("10.42.0.5:4210", "wg.invalid"));
+        assert!(!bind_is_mesh("10.42.0.5", mesh));
+        assert!(!bind_is_mesh("not-an-addr:4210", mesh));
+        assert!(!bind_is_mesh("10.42.0.5:4210", ""));
+        assert!(!bind_is_mesh("10.42.0.5:4210", "mesh.invalid"));
+    }
+
+    /// Each `bind` is refused as `class` although `mesh_addr` is the same
+    /// address: the class check does not lean on the equality check.
+    fn assert_refused_as(class: &str, binds: &[(&str, &str)]) {
+        for (bind, mesh_addr) in binds {
+            match prove_mesh_bind(bind, mesh_addr) {
+                Err(LaneBindError::NotInner(got)) => {
+                    assert_eq!(got, class, "{bind} with mesh_addr {mesh_addr}")
+                }
+                other => panic!(
+                    "{bind} with mesh_addr {mesh_addr}: want NotInner({class}), got {other:?}"
+                ),
+            }
+            assert!(!bind_is_mesh(bind, mesh_addr), "{bind} passed");
+        }
+    }
+
+    #[test]
+    fn bind_proof_refuses_loopback_even_as_mesh_addr() {
+        assert_refused_as(
+            "loopback",
+            &[
+                ("127.0.0.1:4210", "127.0.0.1"),
+                ("127.10.0.1:4210", "127.10.0.1"),
+                ("[::1]:4210", "::1"),
+            ],
+        );
+    }
+
+    #[test]
+    fn bind_proof_refuses_link_local_even_as_mesh_addr() {
+        assert_refused_as(
+            "link-local",
+            &[
+                ("169.254.10.20:4210", "169.254.10.20"),
+                ("[fe80::1]:4210", "fe80::1"),
+            ],
+        );
+    }
+
+    #[test]
+    fn bind_proof_refuses_multicast_even_as_mesh_addr() {
+        assert_refused_as(
+            "multicast",
+            &[
+                ("224.0.0.251:4210", "224.0.0.251"),
+                ("239.1.2.3:4210", "239.1.2.3"),
+                ("[ff02::1]:4210", "ff02::1"),
+            ],
+        );
+    }
+
+    #[test]
+    fn bind_proof_refuses_unspecified_even_as_mesh_addr() {
+        assert_refused_as(
+            "unspecified",
+            &[("0.0.0.0:4210", "0.0.0.0"), ("[::]:4210", "::")],
+        );
+    }
+
+    #[test]
+    fn bind_proof_refuses_broadcast_even_as_mesh_addr() {
+        assert_refused_as("broadcast", &[("255.255.255.255:4210", "255.255.255.255")]);
+    }
+
+    #[test]
+    fn bind_proof_refuses_non_private_even_as_mesh_addr() {
+        assert_refused_as(
+            "non-private",
+            &[
+                // RFC 5737 documentation ranges stand in for public space.
+                ("192.0.2.5:4210", "192.0.2.5"),
+                ("198.51.100.7:4210", "198.51.100.7"),
+                ("203.0.113.9:4210", "203.0.113.9"),
+                // Just outside RFC 1918 and RFC 6598.
+                ("172.32.0.1:4210", "172.32.0.1"),
+                ("172.15.255.254:4210", "172.15.255.254"),
+                ("100.63.255.254:4210", "100.63.255.254"),
+                ("100.128.0.1:4210", "100.128.0.1"),
+                ("11.0.0.1:4210", "11.0.0.1"),
+                // Global IPv6 and an IPv4-mapped private address.
+                ("[2001:db8::5]:4210", "2001:db8::5"),
+                ("[::ffff:10.42.0.5]:4210", "::ffff:10.42.0.5"),
+            ],
+        );
+    }
+
+    #[test]
+    fn bind_proof_passes_rfc1918_rfc6598_and_ula() {
+        for (bind, mesh_addr) in [
+            // RFC 1918, all three blocks and their edges.
+            ("10.42.0.5:4210", "10.42.0.5"),
+            ("10.255.255.254:4210", "10.255.255.254"),
+            ("172.16.0.1:4210", "172.16.0.1"),
+            ("172.31.255.254:4210", "172.31.255.254"),
+            ("192.168.7.9:4210", "192.168.7.9"),
+            // RFC 6598 shared address space, both edges.
+            ("100.64.0.1:4210", "100.64.0.1"),
+            ("100.127.255.254:4210", "100.127.255.254"),
+            // IPv6 unique local addresses (fc00::/7).
+            ("[fd00::5]:4210", "fd00::5"),
+            ("[fc00::7]:4210", "fc00::7"),
+        ] {
+            assert!(
+                matches!(prove_mesh_bind(bind, mesh_addr), Ok(())),
+                "{bind} with mesh_addr {mesh_addr} should pass"
+            );
+        }
+        // A private address still has to be this node's mesh_addr.
+        assert!(matches!(
+            prove_mesh_bind("100.64.0.1:4210", "100.64.0.2"),
+            Err(LaneBindError::NotMesh)
+        ));
+        assert!(matches!(
+            prove_mesh_bind("[fd00::5]:4210", "fd00::6"),
+            Err(LaneBindError::NotMesh)
+        ));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn wg_proven_bind_refuses_before_binding_and_serves_once_proven() {
-        // m9: serve_lane takes only a WgProvenBind, and its public
-        // constructor is the proof. A non-WG bind is refused without a
-        // socket; a proven one binds and serves.
+    async fn mesh_proven_bind_refuses_before_binding_and_serves_once_proven() {
+        // m9: serve_lane takes only a MeshProvenBind, and its public
+        // constructor is the proof. A refused bind opens no socket.
         let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let busy = taken.local_addr().unwrap();
-        // The port is already bound, so an attempt to bind would be
-        // Io — NotWg proves the proof ran first.
+        // The port is already bound, so an attempt to bind would be Io:
+        // NotMesh / NotInner prove the proof ran first.
         assert!(matches!(
-            WgProvenBind::bind(busy, "192.0.2.5").await,
-            Err(LaneBindError::NotWg)
+            MeshProvenBind::bind(busy, "192.168.7.9").await,
+            Err(LaneBindError::NotInner("loopback"))
+        ));
+        // Loopback is refused even when mesh_addr is loopback (the desk
+        // image default) — still before any socket.
+        assert!(matches!(
+            MeshProvenBind::bind(busy, "127.0.0.1").await,
+            Err(LaneBindError::NotInner("loopback"))
         ));
         assert!(matches!(
-            WgProvenBind::bind("0.0.0.0:0".parse().unwrap(), "0.0.0.0").await,
-            Err(LaneBindError::NotWg)
+            MeshProvenBind::bind("0.0.0.0:0".parse().unwrap(), "0.0.0.0").await,
+            Err(LaneBindError::NotInner("unspecified"))
         ));
         drop(taken);
 
+        // A private bind passes the proof and reaches the kernel: Ok if
+        // this host owns the address, Io if it does not, never a refusal.
+        for (bind, mesh_addr) in [
+            ("10.255.254.253:0", "10.255.254.253"),
+            ("100.127.254.253:0", "100.127.254.253"),
+            ("[fd00::fe:fd]:0", "fd00::fe:fd"),
+        ] {
+            match MeshProvenBind::bind(bind.parse().unwrap(), mesh_addr).await {
+                Ok(_) | Err(LaneBindError::Io(_)) => {}
+                Err(other) => panic!("{bind}: the proof refused a private bind: {other:?}"),
+            }
+        }
+
+        // Serving: production cannot build a loopback MeshProvenBind, so
+        // the serve half uses the test-only constructor.
         let dir = tempfile::TempDir::new().unwrap();
         let store = Arc::new(Store::open(dir.path(), options()).unwrap());
-        let proven = WgProvenBind::bind("127.0.0.1:0".parse().unwrap(), "127.0.0.1")
-            .await
-            .unwrap();
+        let proven = MeshProvenBind::loopback_for_tests().await.unwrap();
         let addr = proven.local_addr().unwrap();
         tokio::spawn(serve_lane(proven, store, 1, Duration::from_secs(60)));
         let missing = format!("/blob/{}", blob::hex(&blob::hash_bytes(b"absent")));

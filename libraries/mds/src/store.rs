@@ -559,6 +559,46 @@ impl SqliteCasMds {
         self.root.join("blobs")
     }
 
+    /// Collect one externally retired payload, including an unindexed CAS file.
+    /// The caller must serialise its own references and persist cleanup intent
+    /// before calling. Mailbox writers share this gate and check blob presence
+    /// inside their transaction, so they cannot acquire a dangling reference.
+    pub fn collect_unreferenced_blob(&self, hash: &BlobHash) -> Result<bool> {
+        let _write_guard = self.lock_write_gate()?;
+        let mut conn = self.blobs.lock();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| Error::Other(format!("begin targeted collection: {e}")))?;
+        let pending: i64 = tx
+            .query_row("SELECT COUNT(*) FROM refcount_pending", [], |r| r.get(0))
+            .map_err(|e| Error::Other(e.to_string()))?;
+        if pending != 0 {
+            return Err(Error::Other(
+                "pending blob references prevent collection".into(),
+            ));
+        }
+        if let Some(row) = crate::blob_index::blob_row(&tx, hash)? {
+            if row.refcount < 0 {
+                return Err(Error::Other("negative blob reference count".into()));
+            }
+            if row.refcount > 0 {
+                return Ok(false);
+            }
+        }
+        match std::fs::remove_file(blob::blob_path(&self.blobs_root(), hash)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(Error::Other(format!("collect payload: {e}"))),
+        }
+        tx.execute(
+            "DELETE FROM blob WHERE hash=?1 AND refcount=0",
+            [blob::hex(hash)],
+        )
+        .map_err(|e| Error::Other(e.to_string()))?;
+        tx.commit().map_err(|e| Error::Other(e.to_string()))?;
+        Ok(true)
+    }
+
     /// Run `f` against the per-set connection for reads only. Takes no
     /// write gate and opens no transaction, so a read never queues behind
     /// deliveries or flag writes. `f` must not write.
@@ -614,6 +654,7 @@ impl SqliteCasMds {
                 .map_err(|e| Error::Other(format!("begin immediate: {e}")))?;
             let mut handle = SqliteSetTx {
                 set: *set,
+                blobs_root: self.blobs_root(),
                 tx,
                 events: container::BufferedEvents::new(),
             };
@@ -673,6 +714,7 @@ impl SqliteCasMds {
 /// `Connection` for the duration of the closure passed to
 /// `with_set_tx`. The handle cannot outlive that borrow.
 pub struct SqliteSetTx<'a> {
+    blobs_root: PathBuf,
     set: SetId,
     tx: rusqlite::Transaction<'a>,
     events: container::BufferedEvents,
@@ -851,6 +893,8 @@ impl<'a> SqliteSetTx<'a> {
         flags: Flags,
         tags: &[String],
     ) -> Result<(ItemId, Placement)> {
+        // Every first-reference writer shares the collector's write gate.
+        blob::size(&self.blobs_root, blob_hash)?;
         container::add_staging_item_in_tx(
             &self.tx,
             &mut self.events,
@@ -904,6 +948,7 @@ impl<'a> SqliteSetTx<'a> {
         memberships: &[(ContainerId, Flags)],
         tags: &[String],
     ) -> Result<(ItemId, Vec<Placement>)> {
+        blob::size(&self.blobs_root, blob_hash)?;
         container::add_item_with_memberships_in_tx(
             &self.tx,
             &mut self.events,

@@ -46,6 +46,10 @@ pub fn new_layer_surface(
         .map_layer(&desktop_layer)
         .unwrap_or_else(|e| abort!("failed to map layer surface: {e:?}"));
     drop(layer_map);
+    protocols::fractional::state::emit_to_surfaces(
+        output.current_scale().fractional_scale(),
+        [surface.wl_surface()],
+    );
 
     // `map_layer` runs smithay's `arrange()`, which computes this surface's geometry from
     // the client's anchor / requested size / margin / exclusive-zone and stores it (read
@@ -61,6 +65,17 @@ struct LayerLayout {
     mode: Option<smithay::output::Mode>,
     scale: f64,
     transform: smithay::utils::Transform,
+}
+
+pub fn output_scale_changed(output: &Output) {
+    let mut layer_map = layer_map_for_output(output);
+    // The scale goes first: a client that draws as soon as it is configured
+    // must already know it.
+    let scale = output.current_scale().fractional_scale();
+    for layer in layer_map.layers() {
+        protocols::fractional::state::emit_to_surfaces(scale, [layer.wl_surface()]);
+    }
+    layer_map.arrange();
 }
 
 /// Re-run smithay's layer arrangement for whichever output owns `surface`, if it is a

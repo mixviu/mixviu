@@ -443,6 +443,14 @@ mod tests {
     }
 
     #[test]
+    fn resolved_account_with_empty_node_is_refused_even_if_peer_matches() {
+        let mut value = envelope();
+        value["node"] = json!("");
+        let message = delivery(PRINCIPAL_HEADER, &value.to_string()).with_header("broker_peer", "");
+        assert!(DeliveryIdentity::read(&message).is_err());
+    }
+
+    #[test]
     fn transit_assertion_is_refused_and_consumed() {
         let assertion = OriginAssertion {
             origin_node: "alpha".into(),

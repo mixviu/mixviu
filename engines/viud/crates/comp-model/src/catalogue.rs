@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-//! The `comp.*` catalogue: 65 commands in three families and 14 base topics.
+//! The `comp.*` catalogue: 66 commands in three families and 14 base topics.
 
 pub use crate::observation::{
     CORNER_CLICKED_TOPIC_SUFFIX, CORNER_CLICKED_V2_TOPIC_SUFFIX, CORNER_ENTERED_TOPIC_SUFFIX,
@@ -116,6 +116,7 @@ pub fn command_class(command: &str) -> Option<CommandClass> {
         | "comp.window.all_workspaces"
         | "comp.window.close"
         | "comp.window.menu"
+        | "comp.window.decorations"
         | "comp.window.action"
         | "comp.window.place"
         | "comp.window.stats.reset"
@@ -206,6 +207,7 @@ pub const WINDOW_COMMANDS: &[&str] = &[
     "comp.window.all_workspaces",
     "comp.window.close",
     "comp.window.menu",
+    "comp.window.decorations",
     "comp.window.action",
     "comp.window.place",
     "comp.window.wait",
@@ -251,6 +253,11 @@ pub fn actions() -> serde_json::Value {
             json!({"type":"object","additionalProperties":false,"required":["id"],
                 "properties":{"id":{"type":"integer","minimum":1}},
                 "description":"Request the Mix window menu through window.menu.changed."})
+        } else if name == "comp.window.decorations" {
+            json!({"type":"object","additionalProperties":false,"required":["id","generation","show"],
+                "properties":{"id":{"type":"integer","minimum":1},"generation":{"type":"integer","minimum":1},
+                    "show":{"type":"boolean"},"remember":{"type":"boolean"}},
+                "description":"Show or hide the title bar on a compositor-decorated window. With remember, update the default for its app."})
         } else { serde_json::Value::Null }
     })).collect::<Vec<_>>()})
 }
@@ -301,7 +308,7 @@ mod tests {
             counts,
             std::collections::BTreeMap::from([
                 ("read", 19),
-                ("window", 34),
+                ("window", 35),
                 ("input", 7),
                 ("capture", 4),
                 ("debug", 1)
@@ -311,12 +318,12 @@ mod tests {
     }
 
     #[test]
-    fn the_surface_is_65_commands_and_14_base_topics() {
+    fn the_surface_is_66_commands_and_14_base_topics() {
         assert_eq!(DIRECT_COMMANDS.len(), 28);
-        assert_eq!(WINDOW_COMMANDS.len(), 31);
+        assert_eq!(WINDOW_COMMANDS.len(), 32);
         assert_eq!(INPUT_COMMANDS.len(), 6);
         let commands = all_commands().collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(commands.len(), 65, "no command is in two families");
+        assert_eq!(commands.len(), 66, "no command is in two families");
         assert!(commands.iter().all(|command| command.starts_with("comp.")));
         assert!(
             READ_COMMANDS
