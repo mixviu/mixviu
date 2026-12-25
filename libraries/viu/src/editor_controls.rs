@@ -699,9 +699,11 @@ mod tests {
             }
             json!({"items":[item],"selected":"0"})
         };
-        for (closable, close_admitted) in
-            [(Value::Null, true), (json!(true), true), (json!(false), false)]
-        {
+        for (closable, close_admitted) in [
+            (Value::Null, true),
+            (json!(true), true),
+            (json!(false), false),
+        ] {
             let tabs = tab(closable);
             assert!(validate("document-tabs", &tabs).is_ok());
             assert!(admit("document-tabs", &tabs, "select", &json!("0")).is_ok());
