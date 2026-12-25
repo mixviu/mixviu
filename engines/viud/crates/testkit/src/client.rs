@@ -8,6 +8,7 @@
 //! protocol sequence a well-behaved client sends: role, commit, roundtrip,
 //! attach, commit, roundtrip.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::os::fd::{AsFd, FromRawFd};
 use std::os::unix::net::UnixStream;
@@ -99,8 +100,10 @@ pub struct ClientState {
     pub xdg_configures: Vec<(u32, u32)>,
     /// `(layer_surface protocol id, serial)` in receive order.
     pub layer_configures: Vec<(u32, u32)>,
-    /// `(layer_surface protocol id, width, height)` from configure.
-    pub layer_sizes: Vec<(u32, u32, u32)>,
+    /// `(layer_surface protocol id, width, height)` in receive order.
+    pub layer_configure_sizes: Vec<(u32, u32, u32)>,
+    /// Latest configured width and height by layer surface protocol id.
+    pub layer_sizes: HashMap<u32, (u32, u32)>,
     /// Actual toplevel configure sizes/states, associated with their object.
     pub toplevel_configures: Vec<ToplevelConfigure>,
     /// (popup protocol id, [x, y, width, height]) in receive order.
@@ -470,12 +473,28 @@ impl TestClient {
     pub fn destroy_layer(&mut self, layer: &ZwlrLayerSurfaceV1) {
         let id = protocol_id(layer);
         self.state.layer_configures.retain(|(seen, _)| *seen != id);
+        self.state.layer_sizes.remove(&id);
         layer.destroy();
     }
 
     /// Commit `surface` with no change.
     pub fn commit(&mut self, surface: &WlSurface) {
         surface.commit();
+    }
+
+    pub fn set_opaque_rect(&self, surface: &WlSurface, rect: Option<(i32, i32, i32, i32)>) {
+        if let Some((x, y, width, height)) = rect {
+            let region = self
+                .compositor
+                .as_ref()
+                .unwrap()
+                .create_region(&self.qh, ());
+            region.add(x, y, width, height);
+            surface.set_opaque_region(Some(&region));
+            region.destroy();
+        } else {
+            surface.set_opaque_region(None);
+        }
     }
 
     /// Attach a fresh `width` x `height` ARGB shm buffer, damage it, commit.
@@ -825,7 +844,8 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for ClientState {
         {
             let id = protocol_id(layer);
             state.layer_configures.push((id, serial));
-            state.layer_sizes.push((id, width, height));
+            state.layer_configure_sizes.push((id, width, height));
+            state.layer_sizes.insert(id, (width, height));
             layer.ack_configure(serial);
             state.configures += 1;
         }
@@ -908,6 +928,7 @@ impl Dispatch<XdgActivationTokenV1, ()> for ClientState {
     }
 }
 delegate_noop!(ClientState: WlCompositor);
+delegate_noop!(ClientState: wayland_client::protocol::wl_region::WlRegion);
 delegate_noop!(ClientState: WlSubcompositor);
 delegate_noop!(ClientState: WlSubsurface);
 delegate_noop!(ClientState: ignore ZwpIdleInhibitManagerV1);

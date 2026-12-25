@@ -60,7 +60,7 @@ fn live_output_scale_keeps_panels_and_pointer_on_the_last_logical_pixel() {
         h.client.state.fractional_scales.clear();
         h.client.state.output_scales.clear();
         h.client.state.output_sizes.clear();
-        h.client.state.layer_sizes.clear();
+        h.client.state.layer_configure_sizes.clear();
         settings.requested.insert(connector.clone(), percent);
         assert_eq!(settings.apply(&output), Ok(true));
         h.roundtrip();
@@ -78,10 +78,10 @@ fn live_output_scale_keeps_panels_and_pointer_on_the_last_logical_pixel() {
         assert!(
             h.client
                 .state
-                .layer_sizes
+                .layer_configure_sizes
                 .contains(&(protocol_id(&panel), width as u32, 30))
         );
-        assert!(h.client.state.layer_sizes.contains(&(
+        assert!(h.client.state.layer_configure_sizes.contains(&(
             protocol_id(&edge),
             30,
             (height - 30) as u32
