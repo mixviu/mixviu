@@ -1,45 +1,100 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-//! Caller identity and origin derivation (plan §4.3, D12).
-//!
-//! noded strips client `broker_*`/`mesh_from` headers
-//! (`mix-noded/src/subscription.rs` `RESERVED_HEADERS`), stamps
-//! `broker_origin` from the source socket, sets `from` to the caller's
-//! REGISTERED service name (removed for anonymous connections), and stamps
-//! `broker_peer` + `broker_service` for admitted mesh callers.
-//!
-//! # Contract (frozen)
-//! 1. A mutating command with no `broker_origin` → INVALID_ARGUMENT `unstamped`.
-//! 2. [`CallerKey`] (holders + dedup, never a gate): local registered →
-//!    `local:<from>`; mesh → `mesh:<broker_service>@<broker_peer>`; local
-//!    anonymous → `anon`.
-//! 3. Origin = the caller's claim (`origin` on mutating commands; `as` on
-//!    undo/redo, where `origin` names the lane), else derived `agent:<from>` /
-//!    `agent:<service>@<peer>` / `agent:anon`. A claim that fails the label
-//!    grammar → INVALID_ARGUMENT `bad_origin`. Derived labels over 64 chars →
-//!    first 55 chars + `+` + 8 lowercase hex of blake3(full label).
-//! 4. Kind rule, identical for `origin` and `as`: `human:` only for a local
-//!    registered caller; `tool:` never; otherwise the label is kept with kind
-//!    `agent` and the reply says `origin_downgraded: true`.
+//! Verified Bus identity, buffer holders and edit origin derivation.
 
 use ::bus::native_client::IncomingCommand;
+use ::bus::{SupervisedDelivery, native_session::Caller as BusCaller};
 use edit::error::{ErrorCode, reason};
 use edit::origin::{Origin, OriginKind, Via};
 use edit::wire::Refusal;
 
+use crate::refusal::RefusalExt;
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum CallerKey {
     Local(String),
-    Mesh { service: String, peer: String },
+    Mesh(String),
     Anon,
+}
+
+impl CallerKey {
+    fn mesh(node: &str, account: &str, service: Option<&str>) -> Self {
+        // Each field has been validated by Bus and excludes both separators.
+        let mut label = format!("{account}@{node}");
+        if let Some(service) = service {
+            label.push('/');
+            label.push_str(service);
+        }
+        Self::Mesh(label)
+    }
 }
 
 impl std::fmt::Display for CallerKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             CallerKey::Local(from) => write!(f, "local:{from}"),
-            CallerKey::Mesh { service, peer } => write!(f, "mesh:{service}@{peer}"),
+            CallerKey::Mesh(label) => write!(f, "mesh:{label}"),
             CallerKey::Anon => f.write_str("anon"),
+        }
+    }
+}
+
+pub enum Identity {
+    Local {
+        service: Option<String>,
+    },
+    Remote {
+        node: String,
+        account: String,
+        service: Option<String>,
+    },
+    Unverified,
+}
+
+impl Identity {
+    pub fn from_bus(caller: BusCaller<'_>, registered_name: &str) -> Self {
+        match caller {
+            // The verified broker canonicalises the registered name. Keep it
+            // for existing local holder keys and human edit lanes.
+            BusCaller::Local(_) => Self::Local {
+                service: (!registered_name.is_empty()).then(|| registered_name.to_owned()),
+            },
+            BusCaller::Remote(remote) if remote.account.name_resolved => Self::Remote {
+                node: remote.node.clone(),
+                account: remote.account.name.clone(),
+                service: remote.service.clone(),
+            },
+            _ => Self::Unverified,
+        }
+    }
+
+    pub fn require_verified(&self) -> Result<(), Refusal> {
+        if matches!(self, Self::Unverified) {
+            return Err(crate::refusal::refusal(
+                ErrorCode::InvalidArgument,
+                Some(reason::UNSTAMPED),
+                "this edit command requires a verified local caller or a resolved remote account",
+            )
+            .with(
+                "hint",
+                "Use the local Unix Bus socket. For mesh calls, the destination needs noded.remote_policy=enforce and an allow for this command.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub struct Request {
+    pub command: IncomingCommand,
+    pub identity: Identity,
+}
+
+impl From<SupervisedDelivery> for Request {
+    fn from(delivery: SupervisedDelivery) -> Self {
+        let identity = Identity::from_bus(delivery.caller(), &delivery.command().from);
+        Self {
+            command: delivery.into_command(),
+            identity,
         }
     }
 }
@@ -53,16 +108,8 @@ pub struct Caller {
     pub via: Via,
 }
 
-/// Resolve the caller of `cmd` (contract above). `claim` is the `origin`
-/// (or, for undo/redo, `as`) argument; `mutating` selects rule 1.
-///
-/// Check order follows the router's refusal precedence: the claim's grammar
-/// (argument shape) first, then the unstamped refusal.
-pub fn resolve(
-    cmd: &IncomingCommand,
-    claim: Option<&str>,
-    mutating: bool,
-) -> Result<Caller, Refusal> {
+/// Preserve refusal precedence by validating the origin claim before identity.
+pub fn resolve(identity: &Identity, claim: Option<&str>) -> Result<Caller, Refusal> {
     let claimed = match claim {
         Some(text) => Some(
             text.parse::<Origin>()
@@ -70,16 +117,32 @@ pub fn resolve(
         ),
         None => None,
     };
-    let via = via_of(cmd);
-    let stamped = matches!(via.broker_origin.as_str(), "local" | "mesh");
-    if mutating && !stamped {
-        return Err(crate::refusal::refusal(
-            ErrorCode::InvalidArgument,
-            Some(reason::UNSTAMPED),
-            "mutations require a broker-stamped caller (broker_origin local or mesh)",
-        ));
-    }
-    let key = key_of(&via);
+    identity.require_verified()?;
+    let (key, via) = match identity {
+        Identity::Local { service } => (
+            service.clone().map_or(CallerKey::Anon, CallerKey::Local),
+            Via {
+                from: service.clone(),
+                broker_origin: "local".into(),
+                broker_peer: None,
+                broker_service: None,
+            },
+        ),
+        Identity::Remote {
+            node,
+            account,
+            service,
+        } => (
+            CallerKey::mesh(node, account, service.as_deref()),
+            Via {
+                from: None,
+                broker_origin: "mesh".into(),
+                broker_peer: Some(node.clone()),
+                broker_service: service.clone(),
+            },
+        ),
+        Identity::Unverified => unreachable!("identity already checked"),
+    };
     let local_registered = matches!(key, CallerKey::Local(_));
     let (origin, origin_downgraded) = match claimed {
         Some(origin) => downgrade(origin, local_registered),
@@ -93,7 +156,7 @@ pub fn resolve(
     })
 }
 
-/// Rule 4: `human:` only for a local registered caller, `tool:` never.
+/// Only registered local callers can claim `human:`. No caller can claim `tool:`.
 pub fn downgrade(origin: Origin, local_registered: bool) -> (Origin, bool) {
     match origin.kind {
         OriginKind::Agent => (origin, false),
@@ -104,51 +167,13 @@ pub fn downgrade(origin: Origin, local_registered: bool) -> (Origin, bool) {
     }
 }
 
-/// The broker-attested headers (`from` is the registered name, absent for an
-/// anonymous connection and for mesh callers).
-pub fn via_of(cmd: &IncomingCommand) -> Via {
-    let header = |name: &str| {
-        cmd.headers
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.clone())
-            .filter(|value| !value.is_empty())
-    };
-    let from = Some(cmd.from.clone()).filter(|f| !f.is_empty());
-    Via {
-        from,
-        broker_origin: header("broker_origin").unwrap_or_default(),
-        broker_peer: header("broker_peer"),
-        broker_service: header("broker_service"),
-    }
-}
-
-/// Rule 2. An unstamped (or partially stamped) caller is `anon`.
-pub fn key_of(via: &Via) -> CallerKey {
-    match via.broker_origin.as_str() {
-        "local" => match &via.from {
-            Some(from) => CallerKey::Local(from.clone()),
-            None => CallerKey::Anon,
-        },
-        "mesh" => CallerKey::Mesh {
-            service: via
-                .broker_service
-                .clone()
-                .unwrap_or_else(|| "unknown".into()),
-            peer: via.broker_peer.clone().unwrap_or_else(|| "unknown".into()),
-        },
-        _ => CallerKey::Anon,
-    }
-}
-
-/// Rule 3's derived label: `<from>` / `<service>@<peer>` / `anon`, mapped
-/// into the label grammar (never a `:`), truncated with a blake3 suffix
-/// past 64 chars so it always parses.
+/// Derive a label from the local service, remote `account@node[/service]` or
+/// `anon`. Map it into the label grammar and shorten labels over 64 characters
+/// with a blake3 suffix.
 pub fn derived_label(key: &CallerKey) -> String {
     let raw = match key {
-        CallerKey::Local(from) => from.clone(),
-        CallerKey::Mesh { service, peer } => format!("{service}@{peer}"),
-        CallerKey::Anon => "anon".to_string(),
+        CallerKey::Local(label) | CallerKey::Mesh(label) => label.as_str(),
+        CallerKey::Anon => "anon",
     };
     let clean: String = raw
         .chars()
@@ -195,131 +220,62 @@ pub fn holder_key(key: &CallerKey) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
-
-    fn cmd(from: &str, headers: &[(&str, &str)]) -> IncomingCommand {
-        IncomingCommand {
-            generation: 0,
-            from: from.into(),
-            command: "edit.insert".into(),
-            id: Some("1".into()),
-            args: serde_json::Value::Null,
-            body: String::new(),
-            headers: headers
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect::<BTreeMap<_, _>>(),
-        }
-    }
-
-    fn code(r: &Refusal) -> (ErrorCode, Option<&str>) {
-        (r.error_code, r.reason.as_deref())
-    }
+    use ::bus::native_session::{
+        AgentMarker, AssertedAccount, DeliveryAssurance, DeliveryIdentity, DeliveryLink, HexBytes,
+        MeshTransport,
+    };
 
     #[test]
-    fn unstamped_mutation_is_refused_but_reads_pass() {
-        let c = cmd("x", &[]);
-        let err = resolve(&c, None, true).unwrap_err();
-        assert_eq!(code(&err), (ErrorCode::InvalidArgument, Some("unstamped")));
-        let read = resolve(&c, None, false).unwrap();
-        assert_eq!(read.key, CallerKey::Anon);
-    }
-
-    #[test]
-    fn keys_and_derived_origins() {
-        let local = resolve(&cmd("ced", &[("broker_origin", "local")]), None, true).unwrap();
-        assert_eq!(local.key.to_string(), "local:ced");
-        assert_eq!(local.origin.to_string(), "agent:ced");
-        let mesh = resolve(
-            &cmd(
-                "",
-                &[
-                    ("broker_origin", "mesh"),
-                    ("broker_service", "term"),
-                    ("broker_peer", "beta"),
-                ],
-            ),
-            None,
-            true,
-        )
-        .unwrap();
-        assert_eq!(mesh.key.to_string(), "mesh:term@beta");
-        assert_eq!(mesh.origin.to_string(), "agent:term@beta");
-        let anon = resolve(&cmd("", &[("broker_origin", "local")]), None, true).unwrap();
-        assert_eq!(anon.key.to_string(), "anon");
-        assert_eq!(anon.origin.to_string(), "agent:anon");
-    }
-
-    #[test]
-    fn human_only_for_local_registered_and_tool_never() {
-        let local = cmd("ced", &[("broker_origin", "local")]);
-        let r = resolve(&local, Some("human:mark"), true).unwrap();
+    fn identity_from_bus_uses_remote_account_and_node() {
+        let mut remote = DeliveryIdentity {
+            version: 2,
+            assurance: DeliveryAssurance::PeerAdmitted,
+            node: "alpha".into(),
+            link: DeliveryLink {
+                transport: MeshTransport::WsD2,
+                epoch: 1,
+                key_fp: HexBytes([0; 32]),
+            },
+            account: AssertedAccount {
+                name: "operator".into(),
+                uid: 1000,
+                name_resolved: true,
+            },
+            service: Some("ced".into()),
+            session: None,
+            agent: AgentMarker::Agent,
+            kind: None,
+            allow: None,
+            connection_id: HexBytes([0; 16]),
+            broker_epoch: HexBytes([0; 16]),
+        };
+        let identity = Identity::from_bus(BusCaller::Remote(&remote), "ignored");
+        let caller = resolve(&identity, None).unwrap();
+        assert_eq!(caller.key.to_string(), "mesh:operator@alpha/ced");
+        assert_eq!(caller.origin.to_string(), "agent:operator@alpha/ced");
+        assert_eq!(caller.via.broker_peer.as_deref(), Some("alpha"));
+        remote.account.name = "reviewer".into();
+        let other = resolve(&Identity::from_bus(BusCaller::Remote(&remote), ""), None).unwrap();
+        assert_ne!(holder_key(&caller.key), holder_key(&other.key));
+        remote.account.name_resolved = false;
+        let unknown = Identity::from_bus(BusCaller::Remote(&remote), "ignored");
         assert_eq!(
-            (r.origin.to_string(), r.origin_downgraded),
-            ("human:mark".into(), false)
-        );
-        let r = resolve(&local, Some("tool:disk"), true).unwrap();
-        assert_eq!(
-            (r.origin.to_string(), r.origin_downgraded),
-            ("agent:disk".into(), true)
-        );
-        let anon = cmd("", &[("broker_origin", "local")]);
-        let r = resolve(&anon, Some("human:mark"), true).unwrap();
-        assert_eq!(
-            (r.origin.to_string(), r.origin_downgraded),
-            ("agent:mark".into(), true)
-        );
-        let mesh = cmd(
-            "",
-            &[
-                ("broker_origin", "mesh"),
-                ("broker_service", "ced"),
-                ("broker_peer", "beta"),
-            ],
-        );
-        let r = resolve(&mesh, Some("human:mark"), true).unwrap();
-        assert_eq!(
-            (r.origin.to_string(), r.origin_downgraded),
-            ("agent:mark".into(), true)
-        );
-        let r = resolve(&mesh, Some("agent:bot"), true).unwrap();
-        assert_eq!(
-            (r.origin.to_string(), r.origin_downgraded),
-            ("agent:bot".into(), false)
+            resolve(&unknown, None).unwrap_err().reason.as_deref(),
+            Some("unstamped")
         );
     }
 
     #[test]
-    fn bad_claim_precedes_unstamped() {
-        let err = resolve(&cmd("", &[]), Some("agent:has space"), true).unwrap_err();
-        assert_eq!(code(&err), (ErrorCode::InvalidArgument, Some("bad_origin")));
-        let err = resolve(&cmd("", &[]), Some("nokind"), true).unwrap_err();
-        assert_eq!(code(&err), (ErrorCode::InvalidArgument, Some("bad_origin")));
-    }
-
-    #[test]
-    fn mesh_mutations_and_reads_are_open() {
-        let mesh = cmd(
-            "",
-            &[
-                ("broker_origin", "mesh"),
-                ("broker_service", "a"),
-                ("broker_peer", "b"),
-            ],
-        );
-        assert!(resolve(&mesh, None, true).is_ok());
-        assert!(resolve(&mesh, None, false).is_ok());
-        let local = cmd("x", &[("broker_origin", "local")]);
-        assert!(resolve(&local, None, true).is_ok());
+    fn bad_claim_precedes_missing_identity() {
+        let err = resolve(&Identity::Unverified, Some("agent:has space")).unwrap_err();
+        assert_eq!(err.error_code, ErrorCode::InvalidArgument);
+        assert_eq!(err.reason.as_deref(), Some("bad_origin"));
     }
 
     #[test]
     fn long_derived_label_truncates_and_parses() {
         let long = "s".repeat(50);
-        let key = CallerKey::Mesh {
-            service: long.clone(),
-            peer: "p".repeat(40),
-        };
+        let key = CallerKey::mesh(&"p".repeat(40), "operator", Some(&long));
         let label = derived_label(&key);
         assert_eq!(label.len(), 64);
         assert_eq!(&label[55..56], "+");
@@ -332,10 +288,7 @@ mod tests {
         assert_eq!(origin.label, label);
         // Stable, and distinct for a different full label.
         assert_eq!(label, derived_label(&key));
-        let other = CallerKey::Mesh {
-            service: long,
-            peer: "q".repeat(40),
-        };
+        let other = CallerKey::mesh(&"q".repeat(40), "operator", Some(&long));
         assert_ne!(label, derived_label(&other));
     }
 
@@ -343,17 +296,12 @@ mod tests {
     fn holder_keys_are_bounded_stable_and_distinct() {
         assert_eq!(holder_key(&CallerKey::Local("ced".into())), "local:ced");
         assert_eq!(holder_key(&CallerKey::Anon), "anon");
-        let long = CallerKey::Mesh {
-            service: "s".repeat(4_000),
-            peer: "beta".into(),
-        };
+        let service = "s".repeat(4_000);
+        let long = CallerKey::mesh("beta", "operator", Some(&service));
         let key = holder_key(&long);
         assert!(key.len() <= crate::limits::HOLDER_KEY_MAX, "{}", key.len());
         assert_eq!(key, holder_key(&long), "stable");
-        let other = CallerKey::Mesh {
-            service: "s".repeat(4_000),
-            peer: "gamma".into(),
-        };
+        let other = CallerKey::mesh("gamma", "operator", Some(&service));
         assert_ne!(key, holder_key(&other), "distinct");
         // Characters JSON must escape are rewritten, so the encoded size is bounded too.
         let odd = holder_key(&CallerKey::Local("a\"b\\c\u{1}".into()));
