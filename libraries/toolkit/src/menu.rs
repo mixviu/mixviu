@@ -3131,23 +3131,33 @@ mod tests {
     }
 
     /// A tall submenu takes a scroll bar's width as well. Sweep the window's
-    /// width so that every edge falls within that width at some step.
+    /// width so that every edge falls within that width at some step, and its
+    /// height across the point where a shorter submenu starts to scroll.
     #[test]
     fn a_scrolling_submenu_stays_in_the_window_and_off_its_parent_row() {
         let ctx = Context::default();
         crate::install(&ctx, &crate::Theme::embedded());
         let edge = Chrome::of(&ctx).metrics.edge_gap;
-        let rows: Vec<_> = (0..40)
-            .map(|n| Entry::Row(Row::command("row", format!("Row {n}"), None, true)))
-            .collect();
-        let menus = [Menu {
-            title: "File".into(),
-            entries: vec![Entry::Row(Row::submenu("More", rows))],
-        }];
+        let menus = |rows: usize| {
+            let rows = (0..rows)
+                .map(|n| Entry::Row(Row::command("row", format!("Row {n}"), None, true)))
+                .collect();
+            [Menu {
+                title: "File".into(),
+                entries: vec![Entry::Row(Row::submenu("More", rows))],
+            }]
+        };
+        let tall = (200..700).step_by(3).map(|width| (40, width, 300));
+        let near = (150..330)
+            .step_by(7)
+            .flat_map(|height| (200..700).step_by(23).map(move |width| (8, width, height)));
+        let cases: Vec<(usize, i32, i32)> = tall.chain(near).collect();
         let mut placed = [0; 3];
+        let mut scrolled = [0; 2];
         for at_right in [false, true] {
-            for width in (200..700).step_by(3) {
-                let size = vec2(width as f32, 300.0);
+            for &(rows, width, height) in &cases {
+                let menus = menus(rows);
+                let size = vec2(width as f32, height as f32);
                 let draw = || {
                     let input = egui::RawInput {
                         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
@@ -3170,9 +3180,14 @@ mod tests {
                 let key = state_id(&ctx);
                 let frames = ctx.data(|d| d.get_temp::<State>(key)).unwrap().frames;
                 let [parent, child] = frames[..] else {
-                    panic!("both levels show at {width}: {frames:?}");
+                    panic!("both levels show at {size:?}: {frames:?}");
                 };
-                let case = format!("width {width}, at right {at_right}: {parent:?} {child:?}");
+                let case =
+                    format!("{rows} rows in {size:?}, at right {at_right}: {parent:?} {child:?}");
+                if rows == 8 {
+                    let content = 8.0 * Chrome::of(&ctx).metrics.menu_row_height;
+                    scrolled[usize::from(child.height() < content)] += 1;
+                }
                 assert!(
                     child.right() <= size.x - edge + 0.5,
                     "past the edge, {case}"
@@ -3194,6 +3209,10 @@ mod tests {
         assert!(
             placed.iter().all(|n| *n > 0),
             "all three places tried: {placed:?}"
+        );
+        assert!(
+            scrolled.iter().all(|n| *n > 0),
+            "the short submenu both fits and scrolls: {scrolled:?}"
         );
     }
 
