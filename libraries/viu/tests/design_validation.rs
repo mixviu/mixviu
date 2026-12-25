@@ -163,14 +163,19 @@ fn startup_fallback_surfaces_in_app_info_and_painted_notice() {
 
 async fn generic_save(editd: &editd::Editd, path: &Path, text: &str) {
     async fn command(editd: &editd::Editd, command: &str, args: Value) -> Value {
-        let request = bus::native_client::IncomingCommand {
-            generation: 0,
-            from: "design-test".into(),
-            command: command.into(),
-            id: Some("1".into()),
-            args,
-            body: String::new(),
-            headers: BTreeMap::from([("broker_origin".into(), "local".into())]),
+        let request = editd::caller::Request {
+            identity: editd::caller::Identity::Local {
+                service: Some("design-test".into()),
+            },
+            command: bus::native_client::IncomingCommand {
+                generation: 0,
+                from: "design-test".into(),
+                command: command.into(),
+                id: Some("1".into()),
+                args,
+                body: String::new(),
+                headers: BTreeMap::new(),
+            },
         };
         let (rc, body) = editd.handle(&request).await;
         assert_eq!(rc, 0, "{command}: {body}");
