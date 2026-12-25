@@ -1609,7 +1609,10 @@ fn touch_held_on_the_lock_surface_as_it_ends(confirm: bool) {
     }
     routed_touch_down(&mut d, 0, (10.0, 10.0));
     locker.settle(&mut d.h);
-    assert_eq!(locker.state.touch_downs, 1, "the finger is on the lock surface");
+    assert_eq!(
+        locker.state.touch_downs, 1,
+        "the finger is on the lock surface"
+    );
     assert!(d.h.client.state.touch_focus.is_none());
     // The lock ends with the finger still down.
     locker.unlock(&mut d.h);
@@ -1705,7 +1708,8 @@ fn a_motion_naming_its_target_after_a_lock_given_up_leaves_the_retarget_owed() {
     let (_, server_other, _locker) = given_up_over_the_second_window(&mut d);
     // A motion over the second window that names the first as its target
     // (a caller's choice, not what is under the pointer) leaves the debt.
-    routed_motion(&mut d, OTHER_AT, None, false, Some(Some(d.server_window.clone())));
+    let window = d.server_window.clone();
+    routed_motion(&mut d, OTHER_AT, None, false, Some(Some(window)));
     assert!(d.h.wire.state.session_lock.retarget_owed());
     // The next input settles it to what is under the pointer.
     routed_scroll(&mut d);
@@ -1822,7 +1826,8 @@ fn a_motion_naming_a_window_while_locked_does_not_reach_it() {
     let mut locker = Peer::connect(&mut d);
     lock(&mut d, &mut locker, true);
     forget(&mut d);
-    routed_motion(&mut d, (12.0, 12.0), None, false, Some(Some(d.server_window.clone())));
+    let window = d.server_window.clone();
+    routed_motion(&mut d, (12.0, 12.0), None, false, Some(Some(window)));
     let pointer = seat(&d.h, PRIMARY).get_pointer().unwrap();
     assert_ne!(pointer.current_focus(), Some(d.server_window.clone()));
     assert_eq!(d.h.client.state.enter_serial, None, "not the window");
