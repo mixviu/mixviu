@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::pointer::input::native_press;
-use smithay::backend::input::{ButtonState, Event, InputBackend, PointerButtonEvent};
+use smithay::backend::input::{ButtonState, Device, Event, InputBackend, PointerButtonEvent};
 use smithay::input::pointer::ButtonEvent;
 use smithay::utils::{Physical, Point, SERIAL_COUNTER, Serial};
 use world::state::CoordinateTrait;
@@ -74,6 +74,16 @@ pub fn button_on<I: InputBackend>(
     // A relative pointer's continuous pan is untouched — see `extent::release_absolute`.
     if event.state() == ButtonState::Released {
         crate::pointer::input::extent::release_absolute(_loop);
+        let device = event.device().id();
+        if super::window_actions::release(
+            _loop,
+            &device,
+            event.button_code(),
+            serial,
+            event.time_msec(),
+        ) {
+            return;
+        }
     }
 
     // Shared by winit and udev: reserved corner squares take presses BEFORE
@@ -209,6 +219,16 @@ pub fn button_on<I: InputBackend>(
     if event.state() == ButtonState::Pressed {
         let under_cursor = _loop.inner.viewports().pointer;
         _loop.inner.viewports_mut().active = under_cursor;
+        let device = event.device().id();
+        if super::window_actions::press(
+            _loop,
+            &device,
+            event.button_code(),
+            serial,
+            event.time_msec(),
+        ) {
+            return;
+        }
     }
 
     let pointer = &_loop.state.seat.seat.get_pointer().unwrap();

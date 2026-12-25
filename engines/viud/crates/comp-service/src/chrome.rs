@@ -28,6 +28,14 @@ pub(crate) fn enabled() -> bool {
 }
 
 pub fn install_emitters(fires: FireSender) {
+    let notify = fires.clone();
+    decor::title_bar::install_notifier(move || {
+        notify.fire("notify", "notify.send", json!({
+            "summary":"Title bar hidden.",
+            "body":"Super+right-click the window, or right-click its button in the bottom panel, to show it again.",
+            "app":"viud",
+        }))
+    });
     let menu = fires.clone();
     decor::window::menu_emitter(move |service, viewport, side, x| {
         menu.fire(

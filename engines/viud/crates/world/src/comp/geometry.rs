@@ -891,7 +891,8 @@ fn move_window(
     window: &Window,
     grab: &mut Interactive,
 ) -> bool {
-    if fullscreen_owns(window) || (grab.edges != 0 && comp.placement(grab.id).constrained()) {
+    let constrained_resize = grab.edges != 0 && comp.placement(grab.id).constrained();
+    if fullscreen_owns(window) || (constrained_resize && !grab.float_on_resize) {
         grab.ended = true;
         return false;
     }
@@ -925,6 +926,13 @@ fn move_window(
     }
     grab.updated = false;
     let (dx, dy) = (grab.delta.0.round() as i32, grab.delta.1.round() as i32);
+    if constrained_resize {
+        if dx == 0 && dy == 0 {
+            return false;
+        }
+        comp.set_placement(grab.id, window, Placement::Floating);
+        shell::set_maximized(window, false);
+    }
     if grab.edges == 0 {
         if (dx != 0 || dy != 0) && comp.placement(grab.id).constrained() {
             let (restored, anchor, keep_titlebar) =
