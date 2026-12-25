@@ -14,7 +14,8 @@
 
 use ::bus::native_client::session::{ChallengeResult, ExpectedScope, Hello, SessionFailure};
 use ::bus::native_client::{
-    ConnectError, Delivery, LostRequestLog, LostRequests, NodedClient,UnixConnectOptions, UnixConnectOutcome, VerifiedConnection,
+    ConnectError, Delivery, LostRequestLog, LostRequests, NodedClient, UnixConnectOptions,
+    UnixConnectOutcome, VerifiedConnection,
 };
 use ::bus::native_session::*;
 use ed25519_dalek::SigningKey;
