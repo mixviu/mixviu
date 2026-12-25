@@ -2452,6 +2452,24 @@ fn escape_on_persistent_bar_with_nothing_open_does_nothing() {
 }
 
 #[test]
+fn escape_hides_a_persistent_right_panel_without_a_hold() {
+    use crate::runtime::escape_fixture::Bar;
+    use edges::{PanelInput, PanelMode};
+
+    for (input, mode) in [
+        (PanelInput::Pin, PanelMode::Pinned),
+        (PanelInput::Dock, PanelMode::Docked),
+    ] {
+        let mut panel = Bar::with_calendar(input, "right", "test", "right");
+        assert_eq!(panel.snapshot("right").mode, mode);
+        assert!(panel.escape().is_empty());
+        let after = panel.snapshot("right");
+        assert_eq!(after.mode, PanelMode::Hidden);
+        assert_eq!(after.target_fraction, 0.0);
+    }
+}
+
+#[test]
 fn escape_hides_revealed_edge_until_the_holder_releases() {
     use crate::runtime::escape_fixture::Bar;
     use edges::PanelInput::{HolderConceal, HolderReveal};

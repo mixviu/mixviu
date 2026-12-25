@@ -10,27 +10,48 @@ pub(crate) struct Bar {
 
 impl Bar {
     pub(crate) fn new(input: PanelInput) -> Self {
+        Self::with_calendar(input, "top", "test", "right")
+    }
+
+    pub(crate) fn with_calendar(
+        input: PanelInput,
+        edge: &str,
+        calendar_output: &str,
+        calendar_edge: &str,
+    ) -> Self {
         let mut state = State::new();
-        state.outputs = json!({"o_test":{"name":"test","width":1280,"height":864}});
-        let mount = SceneMount {
-            output: "test",
-            owner: "scenes",
-            accepted_at: 1,
-        };
-        for source in [
-            include_str!("../../../../share/scenes/topbar/scene.mix"),
-            include_str!("../../../../share/scenes/calendar/scene.mix"),
+        state.outputs = json!({
+            "o_test": {"name":"test","width":1280,"height":864},
+            "o_other": {"name":"other","width":1280,"height":864},
+        });
+        let calendar = include_str!("../../../../share/scenes/calendar/scene.mix")
+            .replacen("\"edge\":\"right\"", &format!("\"edge\":\"{calendar_edge}\""), 1);
+        for (output, source) in [
+            (
+                "test",
+                include_str!("../../../../share/scenes/topbar/scene.mix"),
+            ),
+            (calendar_output, calendar.as_str()),
         ] {
             state
                 .store
-                .request_mounted(SceneCommand::Load, source, &Value::Null, Some(&mount))
+                .request_mounted(
+                    SceneCommand::Load,
+                    source,
+                    &Value::Null,
+                    Some(&SceneMount {
+                        output,
+                        owner: "scenes",
+                        accepted_at: 1,
+                    }),
+                )
                 .unwrap();
         }
-        state.input("test", "top", input);
+        state.input("test", edge, input);
         let (send, receive) = tokio::sync::mpsc::unbounded_channel();
         let mut bar = Self {
             program: Program {
-                edge: "top".into(),
+                edge: edge.into(),
                 state: Arc::new(Mutex::new(state)),
                 send,
                 views: BTreeMap::new(),
@@ -108,6 +129,10 @@ impl Bar {
 
     // Model the loader's applied hold and release through the host command.
     pub(crate) fn calendar_hold(&mut self, held: bool) {
+        self.hold("o_test", "right", "scene-calendar", held);
+    }
+
+    pub(crate) fn hold(&mut self, output: &str, edge: &str, page: &str, held: bool) {
         let command = bus::IncomingCommand {
             generation: 0,
             from: "scenes".into(),
@@ -121,7 +146,7 @@ impl Bar {
             &mut self.program.state.lock().unwrap(),
             "shell",
             &command,
-            &json!({"output":"o_test","edge":"right","owner":"scenes","held":held,"page":"scene-calendar"}),
+            &json!({"output":output,"edge":edge,"owner":"scenes","held":held,"page":page}),
         );
         assert_eq!(rc, 0, "{reply}");
     }
@@ -163,11 +188,15 @@ impl Bar {
     }
 
     pub(crate) fn snapshot(&mut self, edge: &str) -> edges::PanelSnapshot {
+        self.snapshot_on("test", edge)
+    }
+
+    pub(crate) fn snapshot_on(&mut self, output: &str, edge: &str) -> edges::PanelSnapshot {
         self.program
             .state
             .lock()
             .unwrap()
-            .panel("test", edge)
+            .panel(output, edge)
             .snapshot()
     }
 }
