@@ -68,17 +68,24 @@ fn ced_status($s,$t)
   end
   return {left:if starts_with($s.status,"Failed:") then $s.status elif $s.chooser_hint!=nil then $s.chooser_hint elif monotonic()<($s.status_until ?? 0) then $s.status else "" end,right:$right,icon:if $s.edit.epoch!=nil then "plug" else "unplug" end,error:$s.edit.epoch==nil}
 end
+fn tab_items($s)
+  $ced_core=require("core.mix")
+  $items=[]
+  for $i=0 to len($s.tabs)-1
+    $tab=$s.tabs[$i]
+    $item={id:to_string($i),name:basename($tab.path ?? "untitled-"..$tab.document),title:basename($tab.path ?? "untitled-"..$tab.document),meta:$tab.language,dirty:$tab.dirty,opening:$tab.phase=="bootstrapping"}
+    -- Closing the only tab while it is unused does nothing, so it has no cross.
+    if $ced_core.lone_placeholder($s) then $item.closable=false end
+    push($items,$item)
+  end
+  return $items
+end
 fn ced_ui_model($s,$model)
   $ced_core=require("core.mix")
   $ced_actions=require("actions.mix")
   $has=len($s.tabs)>0;$t=if $has then $ced_core.current($s) else {path:nil} end
   $model.has_document=$has
-  $items=[]
-  for $i=0 to len($s.tabs)-1
-    $tab=$s.tabs[$i]
-    push($items,{id:to_string($i),name:basename($tab.path ?? "untitled-"..$tab.document),title:basename($tab.path ?? "untitled-"..$tab.document),meta:$tab.language,dirty:$tab.dirty,opening:$tab.phase=="bootstrapping"})
-  end
-  $model.tabs={id:"tabs",kind:"document-tabs",label:"Documents",initial:{items:$items,selected:to_string($s.active),actions:tab_actions($ced_actions.action_rows($s),$t.language=="markdown",$model.preview_mode)}}
+  $model.tabs={id:"tabs",kind:"document-tabs",label:"Documents",initial:{items:tab_items($s),selected:to_string($s.active),actions:tab_actions($ced_actions.action_rows($s),$t.language=="markdown",$model.preview_mode)}}
   $model.local_mode=$s.local_mode
   $model.local_theme=$s.local_theme ?? {}
   $model.settings_reload=$s.settings_reload ?? 0

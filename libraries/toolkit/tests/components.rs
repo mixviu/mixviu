@@ -747,6 +747,34 @@ fn document_tabs_select_and_close() {
     }
 }
 
+#[test]
+fn a_fixed_document_tab_has_no_close_box() {
+    for scheme in [Scheme::Ocean, Scheme::Forest] {
+        let docs = [true, false].map(|fixed| DocTab {
+            title: if fixed { "Unused" } else { "Photo" }.into(),
+            name: if fixed { "Unused" } else { "Photo" }.into(),
+            fixed,
+            ..DocTab::default()
+        });
+        let mut h = harness(scheme, Mode::Dark, Docs::default(), move |ui, s| {
+            let events = tabs::documents(ui, egui::Id::unique("docs"), &docs, s.selected, None);
+            if let Some(index) = events.selected {
+                s.selected = index;
+            }
+            s.closed.extend(events.closed);
+        });
+        assert!(h.query_by_label("Close Unused").is_none(), "{scheme:?}");
+        h.get_by_label("Close Photo").click();
+        h.run();
+        assert_eq!(h.state().closed, [1], "{scheme:?}");
+        h.get_by_label("Photo").click();
+        h.run();
+        h.get_by_label("Unused").click();
+        h.run();
+        assert_eq!(h.state().selected, 0, "a fixed tab still selects");
+    }
+}
+
 struct Level {
     value: f64,
     rect: Rect,

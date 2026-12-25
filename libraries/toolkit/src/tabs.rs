@@ -218,6 +218,9 @@ pub struct DocTab {
     /// A leading status marker: the turn, in radians, of the half-filled
     /// disc drawn before the name (see [`split_marker`]).
     pub marker: Option<f32>,
+    /// This tab cannot be closed: no close box. Its room stays, so the name
+    /// does not move when the tab becomes closable.
+    pub fixed: bool,
 }
 
 /// The turn of the half-filled disc for a status glyph, or `None` when
@@ -584,15 +587,19 @@ fn doc_tab(
         pos2(rect.right() - close_from_right, rect.center().y),
         vec2(close_size, close_size),
     );
-    let close = ui.interact(close_rect, id.with("close"), Sense::click());
-    close.widget_info(|| {
-        WidgetInfo::labeled(
-            Role::Button,
-            ui.is_enabled(),
-            crate::strings::own_with("close-document", &[("name", name)]),
-        )
+    let close = (!tab.fixed).then(|| {
+        let close = ui.interact(close_rect, id.with("close"), Sense::click());
+        close.widget_info(|| {
+            WidgetInfo::labeled(
+                Role::Button,
+                ui.is_enabled(),
+                crate::strings::own_with("close-document", &[("name", name)]),
+            )
+        });
+        close
     });
-    let hovered = response.hovered() || close.hovered();
+    let close_hovered = close.as_ref().is_some_and(egui::Response::hovered);
+    let hovered = response.hovered() || close_hovered;
     let ppp = ui.pixels_per_point();
     let painter = ui.painter();
     let radius = if pro { 0 } else { chrome.metrics.radius_sm };
@@ -716,7 +723,7 @@ fn doc_tab(
             ),
         );
     }
-    if close.hovered() && (!pro || selected) {
+    if close_hovered && (!pro || selected) {
         painter.rect_filled(
             close_rect,
             crate::chrome::Chrome::of(ui.ctx())
@@ -739,20 +746,25 @@ fn doc_tab(
         );
         painter.rect_filled(line, Chrome::of(ui.ctx()).style.square_radius, p.accent);
     }
-    let close_ink = if close.hovered() {
-        p.text
-    } else if selected {
-        ink
-    } else {
-        p.text_faint
-    };
-    paint_icon(ui, Icon::X, close_rect.center(), close_icon, close_ink);
+    if close.is_some() {
+        let close_ink = if close_hovered {
+            p.text
+        } else if selected {
+            ink
+        } else {
+            p.text_faint
+        };
+        paint_icon(ui, Icon::X, close_rect.center(), close_icon, close_ink);
+    }
     let response = if cut {
         response.with_tooltip(name)
     } else {
         response
     };
-    (response.clicked(), close.clicked())
+    (
+        response.clicked(),
+        close.is_some_and(|close| close.clicked()),
+    )
 }
 
 // Adapted from craft-libs crates/ui-widgets/src/choice/segmented.rs @60f7753d93f0093503759d4dd3900073106fa601

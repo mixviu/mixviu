@@ -915,6 +915,150 @@ fn closing_the_only_unused_tab_is_disabled_and_refused_on_the_bus() {
     assert_eq!(tabs["tabs"][0]["placeholder"], true);
 }
 
+/// A file opened and closed while the session is still being read leaves an
+/// unused document for a moment. The restored file then takes its place.
+#[test]
+fn a_close_during_the_session_load_leaves_only_the_restored_tab() {
+    for restored_first in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let ced = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/ced");
+        let bundle = viu::launch::load(&ced, &["/tmp/ced-brief.txt".into()]).unwrap();
+        let mut app = App::with_bundle(bundle, viu::documents::Documents::default());
+        app.event("bus.connected", json!({}));
+        let load = app.job("session-load");
+        let probe = app.job("probe");
+        app.complete_job(&probe, 0, json!({"epoch":"12345678"}));
+
+        let mut opened = app.command("ced.open", json!({"paths":["/tmp/ced-brief.txt"]}));
+        let open = app.job("open");
+        app.attach(&open);
+        assert_eq!(opened.try_recv().unwrap().0, 0);
+        let mut closed = app.command("ced.execute", json!({"id":"file.close","params":{"tab":1}}));
+        let close = app.job("close");
+        app.complete_job(&close, 0, json!({}));
+        assert_eq!(closed.try_recv().unwrap().0, 0);
+        let unused = app.job("open");
+        assert_eq!(unused["payload"]["placeholder"], true);
+
+        app.complete_job(
+            &load,
+            0,
+            json!({"path":root.path().join("session.json"),"value":{"version":1,"active":0,
+                "tabs":[{"path":"/tmp/ced-restored.txt","caret":0,"first_line":1}],"recent":[]}}),
+        );
+        let restored = app
+            .jobs("open")
+            .into_iter()
+            .find(|job| job["payload"]["args"]["path"] == "/tmp/ced-restored.txt")
+            .unwrap();
+        for job in if restored_first {
+            [&restored, &unused]
+        } else {
+            [&unused, &restored]
+        } {
+            app.attach(job);
+        }
+        let close = app.job("close");
+        assert_eq!(close["payload"]["placeholder"], true);
+        app.complete_job(&close, 0, json!({}));
+        assert!(app.jobs("open").is_empty());
+        let (_, tabs) = app.answered("ced.tabs", json!({}));
+        assert_eq!(
+            tabs["tabs"].as_array().unwrap().len(),
+            1,
+            "{restored_first}"
+        );
+        assert_eq!(tabs["tabs"][0]["path"], "/tmp/ced-restored.txt");
+        assert!(tabs["tabs"][0].get("placeholder").is_none());
+    }
+}
+
+#[test]
+fn an_unused_document_saved_while_empty_can_be_closed() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = load_session(&[], &root.path().join("session.json"), None);
+    let open = app.job("open");
+    let mut server = app.attach(&open);
+    let (_, tabs) = app.answered("ced.tabs", json!({}));
+    assert_eq!(tabs["tabs"][0]["placeholder"], true);
+
+    let _saved = app.command(
+        "ced.execute",
+        json!({"id":"file.save_as","params":{"path":root.path().join("empty.txt")}}),
+    );
+    let io = app.job("io");
+    let request = &io["payload"]["request"];
+    assert_eq!(request["command"], "edit.save");
+    let body: Value = serde_json::from_str(request["body"].as_str().unwrap()).unwrap();
+    let reply = server.handle("ced", "edit.save", &body);
+    assert_eq!(reply.rc, 0);
+    app.docs
+        .call(
+            "reply",
+            "0",
+            json!({"op_id":request["op_id"],"rc":reply.rc,"body":reply.body}),
+        )
+        .unwrap();
+    app.complete_job(&io, 0, json!({}));
+
+    let (_, tabs) = app.answered("ced.tabs", json!({}));
+    assert!(tabs["tabs"][0]["path"].is_string());
+    assert!(tabs["tabs"][0].get("placeholder").is_none());
+    let (_, actions) = app.answered("ced.actions", json!({}));
+    let close = actions["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "file.close")
+        .unwrap();
+    assert_eq!(close["enabled"], true);
+}
+
+#[test]
+fn a_file_that_stays_gone_is_reported_once_while_ced_keeps_trying() {
+    fn finish(app: &mut App, kind: &str, rc: u8, body: Value) {
+        app.event("test.job", json!({"kind":kind}));
+        app.complete_job(
+            &json!({"id":"status-test","kind":kind,"payload":{}}),
+            rc,
+            body,
+        );
+    }
+    fn status(app: &mut App) -> Value {
+        app.answered("ced.specimen", json!({})).1["status"].clone()
+    }
+    let gone = json!({"message":"/tmp/contract.rs does not exist","reason":"file_not_found"});
+    let retry = json!({"value":{"kind":"reattach","document":"1"}});
+    let mut app = App::new();
+    finish(&mut app, "probe", 0, json!({"epoch":"87654321"}));
+    let job = app.job("reattach");
+    app.complete_job(&job, 10, gone.clone());
+    assert_eq!(status(&mut app), "Failed: /tmp/contract.rs does not exist");
+
+    finish(&mut app, "show", 10, json!({"message":"Something newer"}));
+    for _ in 0..2 {
+        app.event("viu.timer", retry.clone());
+        let job = app.job("reattach");
+        app.complete_job(&job, 10, gone.clone());
+        assert_eq!(status(&mut app), "Failed: Something newer");
+    }
+
+    app.event("viu.timer", retry);
+    let job = app.job("reattach");
+    app.complete_job(&job, 10, json!({"message":"Permission denied"}));
+    assert_eq!(status(&mut app), "Failed: Permission denied");
+
+    // A new edit service is a new event, so its failure is worth saying.
+    finish(&mut app, "probe", 0, json!({"epoch":"abcdef12"}));
+    let job = app.job("reattach");
+    app.complete_job(&job, 10, json!({"message":"Permission denied"}));
+    finish(&mut app, "show", 10, json!({"message":"Something newer"}));
+    finish(&mut app, "probe", 0, json!({"epoch":"12ab34cd"}));
+    let job = app.job("reattach");
+    app.complete_job(&job, 10, json!({"message":"Permission denied"}));
+    assert_eq!(status(&mut app), "Failed: Permission denied");
+}
+
 fn close_last_restored_file(app: &mut App) {
     let open = app.job("open");
     app.attach(&open);

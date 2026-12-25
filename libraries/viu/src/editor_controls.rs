@@ -79,6 +79,7 @@ pub fn validate(kind: &str, v: &Value) -> Result<(), String> {
                             && i["name"].is_string()
                             && i["meta"].is_string()
                             && i["dirty"].is_boolean()
+                            && (i["closable"].is_null() || i["closable"].is_boolean())
                     })
             }) && v["selected"].is_string()
                 && (v.get("add").is_none() || v["add"].is_boolean())
@@ -196,9 +197,11 @@ pub fn admit(kind: &str, current: &Value, action: &str, payload: &Value) -> Resu
             })
         } else {
             ["select", "close"].contains(&action)
-                && current["items"]
-                    .as_array()
-                    .is_some_and(|items| items.iter().any(|i| i["id"] == *payload))
+                && current["items"].as_array().is_some_and(|items| {
+                    items.iter().any(|i| {
+                        i["id"] == *payload && (action != "close" || i["closable"] != false)
+                    })
+                })
         }
     } else {
         (action == "edit" && validate(kind, payload).is_ok())
@@ -538,6 +541,7 @@ pub fn draw(
                     dirty: i["dirty"] == true,
                     progress: (i["opening"] == true).then_some(0.0),
                     marker,
+                    fixed: i["closable"] == false,
                 }
             })
             .collect::<Vec<_>>();
@@ -686,6 +690,28 @@ pub fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_tab_marked_not_closable_can_be_selected_but_not_closed() {
+        let tab = |closable: Value| {
+            let mut item = json!({"id":"0","name":"untitled-0","meta":"text","dirty":false});
+            if !closable.is_null() {
+                item["closable"] = closable;
+            }
+            json!({"items":[item],"selected":"0"})
+        };
+        for (closable, close_admitted) in
+            [(Value::Null, true), (json!(true), true), (json!(false), false)]
+        {
+            let tabs = tab(closable);
+            assert!(validate("document-tabs", &tabs).is_ok());
+            assert!(admit("document-tabs", &tabs, "select", &json!("0")).is_ok());
+            assert_eq!(
+                admit("document-tabs", &tabs, "close", &json!("0")).is_ok(),
+                close_admitted
+            );
+        }
+        assert!(validate("document-tabs", &tab(json!("no"))).is_err());
+    }
     #[test]
     fn command_search_refuses_disabled_forged_and_closed_commands() {
         let open = json!({"open":true,"items":[{"id":"copy","label":"Copy","enabled":true},{"id":"close","label":"Close","enabled":false}]});
