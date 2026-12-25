@@ -15,6 +15,13 @@ fn frame_kind($bytes)
   return if deep_eq(slice($bytes,$offset,$end-3),slice($bytes,$offset+3,$end)) then "flat" else "varied" end
 end
 
+-- Start no request after $stop, so that a slow desk still gets its reason
+-- printed before the caller ends the check.
+fn ask_in_time($rpc,$stop,$target,$command,$args)
+  if monotonic() >= $stop then raise("DESK_TIME","the desktop check ran out of time",{command:$command}) end
+  return $rpc($target,$command,$args)
+end
+
 -- The desk can draw its top bar without these two, so ask each for one small
 -- reply: Preferences needs settingsd, and the launcher needs apps.
 fn check_services($rpc)
@@ -27,10 +34,14 @@ fn check_services($rpc)
       $rpc($ask.service,$ask.command,$ask.args)
     catch $message,$error
       $details = $error.details ?? {}
-      $upstream = if type($details.upstream) == "map" then $details.upstream else {} end
+      -- A refusal is a map. A send that timed out leaves its reason as text.
+      $upstream = $details.upstream
+      if type($upstream) != "map" then
+        $upstream = if type($upstream) == "string" and $upstream != "" then {message:$upstream} else {} end
+      end
       -- wrong_target is settingsd naming the instance it serves: it is up.
-      if $upstream.status != "wrong_target" then
-        return $ask.service .. " did not answer " .. $ask.command .. ": " .. ($upstream.message ?? $message)
+      if $ask.service != "settingsd" or $upstream.status != "wrong_target" then
+        return $ask.service .. " did not answer " .. $ask.command .. ": " .. ($upstream.message ?? $upstream.status ?? $message)
       end
     end
   end
