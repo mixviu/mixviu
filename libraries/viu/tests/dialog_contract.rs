@@ -219,6 +219,40 @@ fn a_dialog_without_buttons_gets_no_wider_when_it_scrolls() {
 }
 
 #[test]
+fn a_wide_title_does_not_move_the_bars_of_a_dialog_without_buttons() {
+    let text = (0..60).map(|i| format!("Line {i}\n")).collect::<String>();
+    for layout in ["inline", "selectable", "grid"] {
+        // The dialog's width, and how far its outermost bar is from its left edge.
+        let measure = |title: &str| {
+            let mut h = fixture("gold", "", Value::Null, json!([]));
+            h.state_mut().widget.initial["title"] = json!(title);
+            h.state_mut().widget.initial["body"] = json!(text);
+            h.state_mut().widget.initial["row_layout"] = json!(layout);
+            h.state_mut().widget.initial["items"] = (0..60)
+                .map(|i| {
+                    json!({"label":format!("Item {i}"),"choices":[
+                        {"id":format!("open-{i}"),"label":"Open","enabled":true}]})
+                })
+                .collect();
+            h.run_steps(6);
+            let dialog = h.state().widgets.geometry["dialog"];
+            let bar = h
+                .get_all_by_role(egui::accesskit::Role::ScrollBar)
+                .map(|bar| bar.rect().right())
+                .fold(f32::MIN, f32::max);
+            (dialog.width(), bar - dialog.left())
+        };
+        let (least, bar) = measure("Short");
+        let (wide, wide_bar) = measure(&"Wide title ".repeat(7));
+        assert!(wide > least + 20.0, "{layout}: {wide} against {least}");
+        assert!(
+            (wide_bar - bar).abs() < 1.0,
+            "{layout}: bar at {wide_bar}, not {bar}"
+        );
+    }
+}
+
+#[test]
 fn a_list_below_more_text_than_fits_can_still_be_reached() {
     let text = (0..60).map(|i| format!("Line {i}\n")).collect::<String>();
     for layout in ["inline", "selectable", "grid"] {
