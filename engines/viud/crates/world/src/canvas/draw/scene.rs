@@ -20,7 +20,9 @@ pub enum ContentItem<R: Renderer> {
         window: Window,
         elements: Vec<crate::window::draw::element::Element<R>>,
     },
-    Canvas { elem: Box<Element<R>> },
+    Canvas {
+        elem: Box<Element<R>>,
+    },
     UI(UiRenderElement),
     Ghost(crate::window::draw::ghost::Ghost<R>),
 }
@@ -129,7 +131,10 @@ where
         if elems.is_empty() {
             return;
         }
-        content.push(ContentItem::Window { window, elements: elems });
+        content.push(ContentItem::Window {
+            window,
+            elements: elems,
+        });
     };
 
     for uuid in &order {

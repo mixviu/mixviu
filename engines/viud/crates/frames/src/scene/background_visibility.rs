@@ -106,18 +106,18 @@ where
         renderer,
         Some(&mut |owner, elements| match owner {
             CoverageOwner::Window(window) => {
-                if cover_window(comp, space, window, output) {
+                if cover_window(comp, space, &window, output) {
                     opaque
-                        .entry(window.clone())
+                        .entry(window)
                         .or_default()
                         .extend(opaque_pixels(elements, scale, bounds));
                 }
             }
             CoverageOwner::Background(surface) => {
-                if background_area(output, surface, bounds, scale, elements)
+                if background_area(output, &surface, bounds, scale, elements)
                     .is_some_and(|area| opaque.values().any(|rects| fully_covered(area, rects)))
                 {
-                    covered.insert(surface.clone());
+                    covered.insert(surface);
                 }
             }
         }),
@@ -133,8 +133,8 @@ where
 }
 
 fn cover_window(comp: &CompState, space: &Space<Window>, window: &Window, output: &Output) -> bool {
-    let Some(id) = SurfaceHandle::of_window(window)
-        .and_then(|handle| comp.registry.id_for_handle(&handle))
+    let Some(id) =
+        SurfaceHandle::of_window(window).and_then(|handle| comp.registry.id_for_handle(&handle))
     else {
         return false;
     };
@@ -143,8 +143,13 @@ fn cover_window(comp: &CompState, space: &Space<Window>, window: &Window, output
             space.element_location(window) == Some(area.loc)
                 && world::camera::transform::translate::slot::expected_size(window)
                     == Some(area.size)
-                && world::comp::fullscreen::output_in_space(space, window, comp.fullscreen.selected(id))
-                    .as_ref() == Some(output)
+                && world::comp::fullscreen::output_in_space(
+                    space,
+                    window,
+                    comp.fullscreen.selected(id),
+                )
+                .as_ref()
+                    == Some(output)
         });
     }
     matches!(comp.placement(id), Placement::Maximized { output: name } if name == output.name())
@@ -197,10 +202,8 @@ fn background_area(
         ExclusiveZone::Neutral => layer_map_for_output(output)
             .non_exclusive_zone()
             .to_physical_precise_round(scale),
-        _ => Rectangle::from_size(
-            bounds.size.to_f64().to_logical(scale).to_i32_round(),
-        )
-        .to_physical_precise_round(scale),
+        _ => Rectangle::<i32, _>::from_size(bounds.size.to_f64().to_logical(scale).to_i32_round())
+            .to_physical_precise_round(scale),
     }
     .intersection(bounds)?;
     let root = root.geometry(scale).intersection(bounds)?;
@@ -517,10 +520,7 @@ mod tests {
     fn a_windows_opaque_regions_must_fill_the_area() {
         let output = rect(0, 0, 200, 100);
         let hidden = |elements: &[SceneElement<GlesRenderer>]| {
-            fully_covered(
-                output,
-                &opaque_pixels(elements, Scale::from(1.0), output),
-            )
+            fully_covered(output, &opaque_pixels(elements, Scale::from(1.0), output))
         };
         assert!(hidden(&[cover(output, 1.0)]));
         assert!(!hidden(&[cover(rect(1, 0, 200, 100), 1.0)]));

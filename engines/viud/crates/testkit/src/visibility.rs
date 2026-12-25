@@ -147,7 +147,10 @@ mod render {
 
     fn output(h: &Harness, size: (i32, i32), scale: f64, transform: Transform) {
         h.wire.inner.output.change_current_state(
-            Some(Mode { size: size.into(), refresh: 60_000 }),
+            Some(Mode {
+                size: size.into(),
+                refresh: 60_000,
+            }),
             Some(transform),
             Some(Scale::Fractional(scale)),
             None,
@@ -201,9 +204,15 @@ mod render {
         let (surface, _, _) = h.mapped_toplevel(width, height);
         let handle = h.handle_of(&surface);
         let id = h.comp().registry.id_for_handle(&handle).unwrap();
-        let window = h.wire.inner.space.state.elements()
+        let window = h
+            .wire
+            .inner
+            .space
+            .state
+            .elements()
             .find(|window| SurfaceHandle::of_window(window).as_ref() == Some(&handle))
-            .unwrap().clone();
+            .unwrap()
+            .clone();
         // TestHost services the initial map without the production placement hook.
         window.user_data().insert_if_missing(|| WindowPlacedMarker);
         (surface, id, window)
@@ -211,7 +220,10 @@ mod render {
 
     fn maximize(h: &mut Harness, id: SurfaceId, window: &Window) -> (i32, i32) {
         let host = &mut h.wire.inner;
-        assert!(geometry::set_maximized(&mut host.comp, &mut host.space.state, id, window, true).windows);
+        assert!(
+            geometry::set_maximized(&mut host.comp, &mut host.space.state, id, window, true)
+                .windows
+        );
         h.roundtrip();
         let size = slot::decided_size(window).unwrap();
         (size.w, size.h)
@@ -222,13 +234,18 @@ mod render {
         std::mem::swap(&mut lp.inner.comp, &mut h.wire.inner.comp);
         world::camera::pin::pin(&mut lp.inner);
         let mode = h.wire.inner.output.current_mode().unwrap();
-        scene(lp, renderer, mode.size, PreparedGles {
-            surfaces: Vec::new(),
-            surfaces_screen: Vec::new(),
-            surfaces_dim: Vec::new(),
-            notify: None,
-            effects: Vec::new(),
-        });
+        scene(
+            lp,
+            renderer,
+            mode.size,
+            PreparedGles {
+                surfaces: Vec::new(),
+                surfaces_screen: Vec::new(),
+                surfaces_dim: Vec::new(),
+                notify: None,
+                effects: Vec::new(),
+            },
+        );
         background_visibility::service(lp, false, false);
         std::mem::swap(&mut lp.inner.comp, &mut h.wire.inner.comp);
         h.roundtrip();
@@ -236,7 +253,12 @@ mod render {
 
     fn visibility(h: &Harness, wallpaper: &WlSurface) -> Reason {
         let handle = h.handle_of(wallpaper);
-        let root = h.wire.state.layershell.wlr.layer_surfaces()
+        let root = h
+            .wire
+            .state
+            .layershell
+            .wlr
+            .layer_surfaces()
             .find(|layer| SurfaceHandle::wl(layer.wl_surface()) == handle)
             .unwrap();
         wire::get(root.wl_surface()).unwrap().reason
@@ -274,7 +296,10 @@ mod render {
             let zone = layer_map_for_output(&h.wire.inner.output).non_exclusive_zone();
             let at = zone.loc.to_f64().to_physical(scale).to_i32_round();
             assert_eq!((at.x, at.y), expected_offset);
-            assert!(height < zone.size.h, "window content leaves room for the titlebar");
+            assert!(
+                height < zone.size.h,
+                "window content leaves room for the titlebar"
+            );
             h.client.set_opaque_rect(&surface, Some((0, 0, w, height)));
             h.client.attach(&surface, w, height);
             h.roundtrip();
@@ -295,11 +320,19 @@ mod render {
         let host = &mut h.wire.inner;
         let area = host.space.state.output_geometry(&host.output).unwrap();
         assert_eq!(area.size.h, 534);
-        assert!(world::window::interface::draw::fullscreen::fullscreen_set_in_space(
-            &host.comp, &mut host.space.state, &window, true, Some((area.loc, area.size)), false,
-        ));
+        assert!(
+            world::window::interface::draw::fullscreen::fullscreen_set_in_space(
+                &host.comp,
+                &mut host.space.state,
+                &window,
+                true,
+                Some((area.loc, area.size)),
+                false,
+            )
+        );
         h.roundtrip();
-        h.client.set_opaque_rect(&surface, Some((0, 0, area.size.w, area.size.h)));
+        h.client
+            .set_opaque_rect(&surface, Some((0, 0, area.size.w, area.size.h)));
         h.client.attach(&surface, area.size.w, area.size.h);
         h.roundtrip();
 
@@ -323,11 +356,16 @@ mod render {
         let wallpaper = background(&mut h, 0);
         let (cover, id, maximized) = window(&mut h, 160, 120);
         let (w, height) = maximize(&mut h, id, &maximized);
-        h.client.set_opaque_rect(&cover, Some((0, 0, w - 1, height)));
+        h.client
+            .set_opaque_rect(&cover, Some((0, 0, w - 1, height)));
         h.client.attach(&cover, w, height);
         h.roundtrip();
         let (edge, _, floating) = window(&mut h, 32, height);
-        h.wire.inner.space.state.map_element(floating, (w - 1, 0), false);
+        h.wire
+            .inner
+            .space
+            .state
+            .map_element(floating, (w - 1, 0), false);
         let mut lp = h.policy_loop();
         let mut renderer = renderer();
         for opaque in [None, Some((0, 0, 32, height)), None] {
@@ -344,12 +382,33 @@ mod render {
     fn reservations_cannot_turn_a_floating_window_into_cover() {
         let mut h = Harness::new();
         output(&h, (320, 240), 1.0, Transform::Normal);
-        panel(&mut h, Anchor::Bottom | Anchor::Left | Anchor::Right, 239, 0, 239);
-        panel(&mut h, Anchor::Right | Anchor::Top | Anchor::Bottom, 319, 319, 0);
+        panel(
+            &mut h,
+            Anchor::Bottom | Anchor::Left | Anchor::Right,
+            239,
+            0,
+            239,
+        );
+        panel(
+            &mut h,
+            Anchor::Right | Anchor::Top | Anchor::Bottom,
+            319,
+            319,
+            0,
+        );
         let wallpaper = background(&mut h, 0);
         let (surface, _, floating) = window(&mut h, 32, 32);
-        h.wire.inner.space.state.map_element(floating, (0, 0), false);
-        assert_eq!(layer_map_for_output(&h.wire.inner.output).non_exclusive_zone().size, (1, 1).into());
+        h.wire
+            .inner
+            .space
+            .state
+            .map_element(floating, (0, 0), false);
+        assert_eq!(
+            layer_map_for_output(&h.wire.inner.output)
+                .non_exclusive_zone()
+                .size,
+            (1, 1).into()
+        );
         let mut lp = h.policy_loop();
         let mut renderer = renderer();
         for opaque in [None, Some((0, 0, 32, 32)), None] {

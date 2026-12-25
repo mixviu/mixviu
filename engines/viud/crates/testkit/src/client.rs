@@ -428,7 +428,11 @@ impl TestClient {
 
     pub fn set_opaque_rect(&self, surface: &WlSurface, rect: Option<(i32, i32, i32, i32)>) {
         if let Some((x, y, width, height)) = rect {
-            let region = self.compositor.as_ref().unwrap().create_region(&self.qh, ());
+            let region = self
+                .compositor
+                .as_ref()
+                .unwrap()
+                .create_region(&self.qh, ());
             region.add(x, y, width, height);
             surface.set_opaque_region(Some(&region));
             region.destroy();

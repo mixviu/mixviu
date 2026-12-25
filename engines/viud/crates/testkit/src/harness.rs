@@ -138,7 +138,12 @@ impl Harness {
         for window in self.wire.inner.space.state.elements() {
             lp.inner.host_space_mut().state.map_element(
                 window.clone(),
-                self.wire.inner.space.state.element_location(window).unwrap(),
+                self.wire
+                    .inner
+                    .space
+                    .state
+                    .element_location(window)
+                    .unwrap(),
                 false,
             );
         }

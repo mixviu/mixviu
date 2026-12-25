@@ -22,12 +22,12 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Physical, Point, Scale};
 
 type UI = ui_surface::UiRenderElement;
-pub enum CoverageOwner<'a> {
-    Window(&'a Window),
-    Background(&'a WlSurface),
+pub enum CoverageOwner {
+    Window(Window),
+    Background(WlSurface),
 }
 
-type CoverageObserver<'a, R> = dyn FnMut(CoverageOwner<'_>, &[SceneElement<R>]) + 'a;
+type CoverageObserver<'a, R> = dyn FnMut(CoverageOwner, &[SceneElement<R>]) + 'a;
 
 /// One unit of drawable content, generic over the active renderer `R`.
 /// A renderer-agnostic wl_surface tree to draw: systems/contributors carry the
@@ -135,19 +135,6 @@ where
         let mut elements = Vec::new();
         let mut meta = Vec::new();
         for (band, node) in self.nodes {
-            if let DrawNode::Window { window, elements: window_elements } = node {
-                let start = elements.len();
-                elements.extend(window_elements.into_iter().map(|element| {
-                    SceneElement::Canvas(world::canvas::draw::element::Element::Window(element))
-                }));
-                meta.resize(elements.len(), ElementMeta::WINDOW);
-                if let Some(observe) = observe.as_mut()
-                    && band > slots::world::frame::base::LAYER_BACKGROUND
-                {
-                    observe(CoverageOwner::Window(&window), &elements[start..]);
-                }
-                continue;
-            }
             // World content is exactly windows + UI-world panels; everything
             // else (bevy, parallax, screen UI, layershell, pointer, solids) is
             // screen-space. Client windows are tagged WINDOW (a subset of world):
@@ -156,23 +143,26 @@ where
             // kept out of the window-set so glass/window-glow never treat a
             // placeholder as a window.
             let m = match &node {
-                DrawNode::Canvas { .. } => ElementMeta::WINDOW,
+                DrawNode::Canvas { .. } | DrawNode::Window { .. } => ElementMeta::WINDOW,
                 DrawNode::UiCropped { .. } => ElementMeta::WORLD,
                 _ => ElementMeta::SCREEN,
             };
             let start = elements.len();
-            let background = match &node {
-                DrawNode::Surface(node)
-                    if observe.is_some() && band == slots::world::frame::base::LAYER_BACKGROUND =>
+            let owner = observe.as_ref().and_then(|_| match &node {
+                DrawNode::Window { window, .. }
+                    if band > slots::world::frame::base::LAYER_BACKGROUND =>
                 {
-                    Some(node.surface.clone())
+                    Some(CoverageOwner::Window(window.clone()))
+                }
+                DrawNode::Surface(node) if band == slots::world::frame::base::LAYER_BACKGROUND => {
+                    Some(CoverageOwner::Background(node.surface.clone()))
                 }
                 _ => None,
-            };
+            });
             elements.extend(node.lower(renderer));
             meta.resize(elements.len(), m);
-            if let (Some(surface), Some(observe)) = (background, observe.as_mut()) {
-                observe(CoverageOwner::Background(&surface), &elements[start..]);
+            if let (Some(owner), Some(observe)) = (owner, observe.as_mut()) {
+                observe(owner, &elements[start..]);
             }
         }
         (elements, meta)
@@ -188,7 +178,9 @@ where
         match self {
             DrawNode::Window { elements, .. } => elements
                 .into_iter()
-                .map(|element| SceneElement::Canvas(world::canvas::draw::element::Element::Window(element)))
+                .map(|element| {
+                    SceneElement::Canvas(world::canvas::draw::element::Element::Window(element))
+                })
                 .collect(),
             DrawNode::Surface(n) => {
                 render_elements_from_surface_tree::<R, WaylandSurfaceRenderElement<R>>(
