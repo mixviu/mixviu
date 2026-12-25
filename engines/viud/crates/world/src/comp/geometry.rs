@@ -613,6 +613,16 @@ pub fn placement_area(
     id: SurfaceId,
     window: &Window,
 ) -> Option<Rectangle<i32, Logical>> {
+    placement_area_with_occupancy(comp, space, id, window, None)
+}
+
+fn placement_area_with_occupancy(
+    comp: &CompState,
+    space: &Space<Window>,
+    id: SurfaceId,
+    window: &Window,
+    occupancy: Option<&tile_layout::FillOccupancy>,
+) -> Option<Rectangle<i32, Logical>> {
     let (_, outer) = target(comp, space, id, window)?;
     match comp.placement(id) {
         Placement::Floating => None,
@@ -622,10 +632,15 @@ pub fn placement_area(
             Some(Rectangle::new(area.loc, (w, h).into()))
         }
         Placement::Tiled { slot: tile, output } => {
-            let area = decor::window::content_area(
-                window,
-                tile_layout::outer_rect(comp, space, id, window, &output, tile, outer),
-            );
+            let index = tile_layout::workspace(comp, id);
+            let spec = comp.tile_spec(&output, index);
+            let tile_rect =
+                if spec.fill && tile_layout::can_fill(comp, space, id, &output, index, occupancy) {
+                    outer
+                } else {
+                    tile_layout::outer_rect(comp, window, tile, outer, spec)
+                };
+            let area = decor::window::content_area(window, tile_rect);
             let (w, h) = clamp_size((area.size.w, area.size.h), size_hints(window));
             let usable = decor::window::content_area(window, outer);
             let right = matches!(
@@ -720,6 +735,7 @@ pub fn refresh_usable(
         usable: changed,
         windows: false,
     };
+    let occupancy = tile_layout::FillOccupancy::of(comp, space);
     for (id, window) in windows {
         let placement = comp.placement(*id);
         if !placement.constrained() {
@@ -746,7 +762,8 @@ pub fn refresh_usable(
             change.windows = true;
             continue;
         }
-        let Some(area) = placement_area(comp, space, *id, window) else {
+        let Some(area) = placement_area_with_occupancy(comp, space, *id, window, Some(&occupancy))
+        else {
             continue;
         };
         let maximized = window.toplevel().map_or_else(
@@ -765,7 +782,11 @@ pub fn refresh_usable(
             change.windows = true;
         }
     }
-    tile_layout::observe(comp, space, windows);
+    // Output removal floats its tiles on a surviving display. Retire the
+    // split as well so the removal delta carries the default spec.
+    comp.tile_specs.retain(|(output, index), _| {
+        comp.usable.contains_key(output) && (1..=comp.workspaces.count).contains(index)
+    });
     change
 }
 

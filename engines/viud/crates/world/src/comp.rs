@@ -1128,6 +1128,16 @@ impl CompState {
                 .any(|(placement, _)| matches!(placement, Placement::Tiled { .. }))
     }
 
+    /// Diff the final tile view at publication time, keeping the last view
+    /// through an accepted session lock.
+    pub fn observe_tiles(
+        &mut self,
+        space: &smithay::desktop::Space<smithay::desktop::Window>,
+        locked: bool,
+    ) -> Vec<comp_model::observation::ObservationRecord> {
+        tile_layout::observe(self, space, locked)
+    }
+
     /// The inner gap between tiles, in logical pixels.
     pub fn tile_gap(&self) -> i32 {
         i32::try_from(self.tile_gap).unwrap_or(i32::MAX)

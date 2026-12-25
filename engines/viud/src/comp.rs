@@ -655,6 +655,14 @@ impl Bus {
         world::comp::visibility::sync_hidden(lp);
         policy_host::project::service_inhibitors(lp);
         service_background_visibility(lp);
+        // Publish the final tile view once per dispatch. The Wayland unlock
+        // dispatch reaches this pass even without a pending Bus request.
+        let locked = world::comp::session_lock::active(lp);
+        let (comp, space) = lp.inner.comp_space_mut();
+        for record in comp.observe_tiles(space, locked) {
+            self.producer
+                .offer_next(move |event_seq| record.with_event_seq(event_seq));
+        }
         // What the port's commands and the chords changed this pass reaches the
         // topics NOW, with its noted causes. The pass above ran before them,
         // so observers see the applied control before its next frame. This

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use comp_model::observation::ObservationRecord;
 use comp_model::reply::ControlReply;
@@ -50,7 +50,7 @@ pub(super) fn boundaries(rule: SplitRule, size: Size<i32, Logical>) -> (i32, i32
     }
 }
 
-fn workspace(comp: &CompState, id: SurfaceId) -> u32 {
+pub(super) fn workspace(comp: &CompState, id: SurfaceId) -> u32 {
     comp.registry
         .get(id)
         .and_then(|record| record.workspace())
@@ -75,32 +75,66 @@ fn gap(comp: &CompState, window: &Window) -> i32 {
     }
 }
 
-pub(super) fn outer_rect(
+#[derive(Default)]
+pub(super) struct FillOccupancy(HashMap<String, HashMap<u32, Option<SurfaceId>>>);
+
+impl FillOccupancy {
+    pub(super) fn of(comp: &CompState, space: &Space<Window>) -> Self {
+        let mut occupancy = Self::default();
+        if !comp.tile_specs.values().any(|spec| spec.fill) {
+            return occupancy;
+        }
+        for (&id, (placement, window)) in &comp.placements {
+            let Placement::Tiled { output, .. } = placement else {
+                continue;
+            };
+            let index = workspace(comp, id);
+            if comp.tile_spec(output, index).fill && visible(comp, space, id, window) {
+                occupancy
+                    .0
+                    .entry(output.clone())
+                    .or_default()
+                    .entry(index)
+                    .and_modify(|lone| *lone = None)
+                    .or_insert(Some(id));
+            }
+        }
+        occupancy
+    }
+}
+
+/// With no visible tiles a hidden tile still gets its prospective fill
+/// geometry. One visible tile fills by itself, and stacked tiles count too.
+pub(super) fn can_fill(
     comp: &CompState,
     space: &Space<Window>,
     id: SurfaceId,
-    window: &Window,
     output: &str,
+    index: u32,
+    occupancy: Option<&FillOccupancy>,
+) -> bool {
+    if let Some(occupancy) = occupancy {
+        return occupancy
+            .0
+            .get(output)
+            .and_then(|groups| groups.get(&index))
+            .is_none_or(|lone| *lone == Some(id));
+    }
+    !comp.placements.iter().any(|(&other_id, (placement, other))| {
+        other_id != id
+            && matches!(placement, Placement::Tiled { output: name, .. } if name == output)
+            && workspace(comp, other_id) == index
+            && visible(comp, space, other_id, other)
+    })
+}
+
+pub(super) fn outer_rect(
+    comp: &CompState,
+    window: &Window,
     tile: TileSlot,
     area: Rectangle<i32, Logical>,
+    spec: SplitSpec,
 ) -> Rectangle<i32, Logical> {
-    let workspace_index = workspace(comp, id);
-    let spec = comp.tile_spec(output, workspace_index);
-    // Only a lone tile fills. Tiles may stack in the same slot, where they
-    // keep their usual size. Floating windows and popups reserve no slot.
-    if spec.fill
-        && !comp
-            .placements
-            .iter()
-            .any(|(&other_id, (placement, other))| {
-                other_id != id
-                    && matches!(placement, Placement::Tiled { output: name, .. } if name == output)
-                    && workspace(comp, other_id) == workspace_index
-                    && visible(comp, space, other_id, other)
-            })
-    {
-        return area;
-    }
     tile.rectangle_at(area, boundaries(spec.rule, area.size), gap(comp, window))
 }
 
@@ -165,33 +199,33 @@ pub(super) fn set_spec(
 pub(super) fn observe(
     comp: &mut CompState,
     space: &Space<Window>,
-    windows: &[(SurfaceId, Window)],
-) {
-    let valid = |output: &String, index: u32| {
-        comp.usable.contains_key(output) && (1..=comp.workspaces.count).contains(&index)
-    };
-    // Output removal floats its tiles on a surviving display. Retire the
-    // split as well so the removal delta carries the default spec.
-    comp.tile_specs
-        .retain(|(output, index), _| valid(output, *index));
+    locked: bool,
+) -> Vec<ObservationRecord> {
+    if locked || (comp.tile_specs.is_empty() && !comp.has_tile_layout()) {
+        return Vec::new();
+    }
     let mut groups: BTreeMap<(String, u32), Vec<(u64, Value)>> = comp
         .tile_specs
         .keys()
         .map(|key| (key.clone(), Vec::new()))
         .collect();
-    for (id, window) in windows {
-        let Placement::Tiled { slot: tile, output } = comp.placement(*id) else {
+    for (&id, (placement, window)) in &comp.placements {
+        let Placement::Tiled { slot: tile, output } = placement else {
             continue;
         };
-        let index = workspace(comp, *id);
-        if !valid(&output, index) || comp.hidden_id(*id) || !visible(comp, space, *id, window) {
+        let index = workspace(comp, id);
+        if !comp.usable.contains_key(output)
+            || !(1..=comp.workspaces.count).contains(&index)
+            || comp.hidden_id(id)
+            || !visible(comp, space, id, window)
+        {
             continue;
         }
         let (Some(loc), Some(size)) = (space.element_location(window), slot::decided_size(window))
         else {
             continue;
         };
-        groups.entry((output, index)).or_default().push((
+        groups.entry((output.clone(), index)).or_default().push((
             id.0,
             json!({
                 "id": id.0, "slot": tile.name(),
@@ -210,7 +244,7 @@ pub(super) fn observe(
         );
         next.insert((output, index), payload);
     }
-    let mut events = comp.placement_events.borrow_mut();
+    let mut events = Vec::new();
     for (key, payload) in &next {
         if comp.tile_views.get(key) != Some(payload) {
             events.push(ObservationRecord::TilesChanged {
@@ -232,6 +266,7 @@ pub(super) fn observe(
         }
     }
     comp.tile_views = next;
+    events
 }
 
 fn view(output: &str, workspace: u32, spec: SplitSpec, windows: Vec<Value>) -> Value {

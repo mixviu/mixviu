@@ -186,10 +186,12 @@ fn second_window(
     (id, generation, window, surface)
 }
 
-fn tile_events(h: &Harness) -> Vec<Value> {
+fn tile_events(h: &mut Harness) -> Vec<Value> {
     use comp_model::observation::ObservationRecord;
-    h.comp()
-        .take_placement_events()
+    let locked = h.wire.state.session_lock.phase().active();
+    let host = &mut h.wire.inner;
+    host.comp
+        .observe_tiles(&host.space.state, locked)
         .into_iter()
         .filter_map(|record| match record {
             ObservationRecord::TilesChanged { payload, .. } => Some(payload),
@@ -220,7 +222,7 @@ fn a_tile_closed_under_lock_is_reported_once_after_unlock() {
     let (mut h, id, generation, window, _, top) = fixture();
     tile_left(&mut h, id, generation, &window);
     refresh_tiles(&mut h, &[(id, window)]);
-    let published = tile_events(&h);
+    let published = tile_events(&mut h);
     assert_eq!(published.len(), 1);
     assert_eq!(published[0]["windows"][0]["id"], id.0);
 
@@ -232,7 +234,10 @@ fn a_tile_closed_under_lock_is_reported_once_after_unlock() {
     h.service_lifecycle();
     assert_eq!(h.comp().placement(id), Placement::Floating);
     refresh_tiles(&mut h, &[]);
-    assert!(tile_events(&h).is_empty(), "tiles changed under an accepted lock");
+    assert!(
+        tile_events(&mut h).is_empty(),
+        "tiles changed under an accepted lock"
+    );
 
     let session = &mut h.wire.state.session_lock;
     session.mark_built("testkit-0");
@@ -245,9 +250,9 @@ fn a_tile_closed_under_lock_is_reported_once_after_unlock() {
     refresh_tiles(&mut h, &[]);
     let mut expected = published[0].clone();
     expected["windows"] = json!([]);
-    assert_eq!(tile_events(&h), [expected]);
+    assert_eq!(tile_events(&mut h), [expected]);
     refresh_tiles(&mut h, &[]);
-    assert!(tile_events(&h).is_empty());
+    assert!(tile_events(&mut h).is_empty());
 }
 
 #[test]
@@ -256,7 +261,7 @@ fn an_unchanged_tile_is_quiet_across_lock_and_unlock() {
     tile_left(&mut h, id, generation, &window);
     let windows = [(id, window)];
     refresh_tiles(&mut h, &windows);
-    assert_eq!(tile_events(&h).len(), 1);
+    assert_eq!(tile_events(&mut h).len(), 1);
 
     let lock = h.client.lock_session();
     h.roundtrip();
@@ -266,13 +271,13 @@ fn an_unchanged_tile_is_quiet_across_lock_and_unlock() {
     assert!(session.confirm_if_presented(["testkit-0"]));
     h.roundtrip();
     refresh_tiles(&mut h, &windows);
-    assert!(tile_events(&h).is_empty());
+    assert!(tile_events(&mut h).is_empty());
 
     lock.unlock_and_destroy();
     h.roundtrip();
     assert_eq!(h.wire.state.session_lock.phase(), Phase::Unlocked);
     refresh_tiles(&mut h, &windows);
-    assert!(tile_events(&h).is_empty());
+    assert!(tile_events(&mut h).is_empty());
 }
 
 #[test]
@@ -306,7 +311,7 @@ fn aspect_split_reflows_and_emits_only_changed_tiles() {
         json!({"slot":"right","aspect":0.45,"fill":true,"layout":"split"})
     );
     refresh_tiles(&mut h, &windows);
-    let events = tile_events(&h);
+    let events = tile_events(&mut h);
     assert_eq!(events.len(), 1);
     assert_eq!(
         events[0],
@@ -321,17 +326,17 @@ fn aspect_split_reflows_and_emits_only_changed_tiles() {
     command(&mut h, &right_window, "comp.tiles.split", split(true));
     refresh_tiles(&mut h, &windows);
     assert!(
-        tile_events(&h).is_empty(),
+        tile_events(&mut h).is_empty(),
         "repeating a split must not emit a delta"
     );
     let target = json!({"id":left.0,"generation":left_generation});
     for fill in [true, false] {
         command(&mut h, &right_window, "comp.tiles.split", split(fill));
         refresh_tiles(&mut h, &windows);
-        assert_eq!(tile_events(&h).len(), usize::from(!fill));
+        assert_eq!(tile_events(&mut h).len(), usize::from(!fill));
         command(&mut h, &left_window, "comp.window.minimize", target.clone());
         refresh_tiles(&mut h, &windows);
-        let events = tile_events(&h);
+        let events = tile_events(&mut h);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0]["windows"].as_array().unwrap().len(), 1);
         assert_eq!(
@@ -340,7 +345,7 @@ fn aspect_split_reflows_and_emits_only_changed_tiles() {
         );
         command(&mut h, &left_window, "comp.window.restore", target.clone());
         refresh_tiles(&mut h, &windows);
-        let events = tile_events(&h);
+        let events = tile_events(&mut h);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0]["windows"][1]["rect"]["width"], 486);
     }
@@ -366,14 +371,14 @@ fn aspect_split_reflows_and_emits_only_changed_tiles() {
         },
     );
     refresh_tiles(&mut h, &windows);
-    let events = tile_events(&h);
+    let events = tile_events(&mut h);
     assert_eq!(events.len(), 1);
     assert_eq!(
         events[0]["windows"][1]["rect"],
         json!({"x":1468,"y":0,"width":452,"height":1003})
     );
     refresh_tiles(&mut h, &windows);
-    assert!(tile_events(&h).is_empty());
+    assert!(tile_events(&mut h).is_empty());
 }
 
 #[test]
@@ -649,7 +654,7 @@ fn output_removal_retires_even_a_split_without_visible_tiles() {
         }),
     );
     refresh_tiles(&mut h, &windows);
-    let events = tile_events(&h);
+    let events = tile_events(&mut h);
     assert_eq!(events.len(), 2);
     assert_eq!(events[0]["windows"][0]["id"], id.0);
     assert_eq!(events[1]["windows"], json!([]));
@@ -657,7 +662,7 @@ fn output_removal_retires_even_a_split_without_visible_tiles() {
     h.wire.inner.space.state.unmap_output(&output);
     refresh_tiles(&mut h, &windows);
     assert_eq!(h.comp().placement(id), Placement::Floating);
-    let events = tile_events(&h);
+    let events = tile_events(&mut h);
     assert_eq!(events.len(), 2);
     for (event, workspace) in events.iter().zip([1, 2]) {
         assert_eq!(
@@ -669,7 +674,7 @@ fn output_removal_retires_even_a_split_without_visible_tiles() {
 
     h.wire.inner.space.state.map_output(&output, (1920, 0));
     refresh_tiles(&mut h, &windows);
-    assert!(tile_events(&h).is_empty());
+    assert!(tile_events(&mut h).is_empty());
     for workspace in [1, 2] {
         let query = command(&mut h, &window, "comp.tiles.get", args(workspace));
         assert_eq!(query["spec"], SplitSpec::default().body());
@@ -764,13 +769,13 @@ fn tile_configures_stay_positive_with_tiny_areas_and_large_gaps() {
             assert_eq!(configure.size, (1, 1));
         }
         if explicit {
-            tile_events(&h);
+            tile_events(&mut h);
             assert_eq!(
                 command(&mut h, &window, "comp.tiles.split", split.clone())["spec"]["px"],
                 1500
             );
             refresh_tiles(&mut h, &[(id, window.clone())]);
-            assert!(tile_events(&h).is_empty());
+            assert!(tile_events(&mut h).is_empty());
             let mut fresh = split;
             fresh["workspace"] = json!(2);
             assert_eq!(
