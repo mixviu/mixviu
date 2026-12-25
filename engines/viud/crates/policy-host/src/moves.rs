@@ -82,14 +82,23 @@ impl MoveHold {
 }
 
 /// `windows.<key>.<leaf>` and `surfaces.<key>.<leaf>` where the leaf is a
-/// position or a size.
+/// position or a size, of the content or (`window_*`) of the whole frame.
 fn window_geometry(path: &str) -> bool {
     let mut parts = path.split('.');
     matches!(parts.next(), Some("windows" | "surfaces"))
         && parts.next().is_some()
         && matches!(
             parts.next(),
-            Some("x" | "y" | "width" | "height" | "float_geometry")
+            Some(
+                "x" | "y"
+                    | "width"
+                    | "height"
+                    | "window_x"
+                    | "window_y"
+                    | "window_width"
+                    | "window_height"
+                    | "float_geometry"
+            )
         )
         && parts.next().is_none()
 }
@@ -210,6 +219,8 @@ mod tests {
         for path in [
             "windows.s3.x",
             "windows.s3.height",
+            "windows.s3.window_x",
+            "windows.s3.window_height",
             "windows.s3.float_geometry",
             "surfaces.s3.y",
         ] {

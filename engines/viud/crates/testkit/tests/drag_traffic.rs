@@ -145,7 +145,8 @@ fn a_drag_publishes_a_few_positions_a_second_and_always_the_last_one() {
     assert_eq!(heard[0].1, PropValue::F32(1.0), "the first move is prompt");
     assert!(
         heard.len() as u128 <= 1 + intervals,
-        "60 moves published {} positions in {intervals} intervals",
+        "60 moves published {} positions in {intervals} intervals: a drag changes a leaf that \
+         policy_host::moves does not hold",
         heard.len()
     );
 
