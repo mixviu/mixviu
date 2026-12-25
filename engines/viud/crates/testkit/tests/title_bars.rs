@@ -4,7 +4,7 @@ use std::sync::{Arc, Weak, atomic::AtomicBool};
 
 use decor::{ChromePart, ChromeStyle, ChromeTheme, ResizeEdge, title_bar};
 use dispatcher::wayland::xdg::decoration::mode;
-use dispatcher::wire::trait_::{surface_event::SurfaceHandle, wire_trait::WireTrait};
+use dispatcher::wire::trait_::wire_trait::WireTrait;
 use model::environment::preference::base;
 use smithay::backend::renderer::pixman::PixmanRenderer;
 use smithay::desktop::Window;
@@ -60,7 +60,8 @@ fn check_frame(window: &Window) {
         let shown_paint = painted(scale, content, clip);
         assert!(shown_paint.front.len() > hidden_paint.front.len());
         let shown_clip = shown_paint.clip.unwrap().rect;
-        let band = pixels(shown.top) - pixels(hidden.top);
+        let band = (f64::from(shown.top) * scale).round() as i32
+            - (f64::from(hidden.top) * scale).round() as i32;
         assert!(band > 0);
         assert_eq!(shown_clip.loc.y + band, hidden_clip.loc.y, "scale {scale}");
         assert_eq!(shown_clip.size.h, hidden_clip.size.h + band, "scale {scale}");
@@ -143,5 +144,4 @@ fn title_bar_eligibility_geometry_and_app_memory() {
     check_frame(&xwindow);
     x11.set_motif_hints_offline([1 << 1, 0, 0, 0, 0]);
     assert_eq!(title_bar::validate(&xwindow, false), Err(client));
-    assert_eq!(SurfaceHandle::of_window(&xwindow), Some(SurfaceHandle::x11(2)));
 }

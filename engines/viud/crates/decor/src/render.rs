@@ -508,10 +508,8 @@ where
     }
 
     // The frame's physical origin: the content's corner less the extents.
-    let origin = Point::<i32, Physical>::from((
-        content.loc.x - (extents.left * s).round() as i32,
-        content.loc.y - (extents.top * s).round() as i32,
-    ));
+    let pixels = |logical: f32| (logical * s).round() as i32;
+    let origin = content.loc - Point::from((pixels(extents.left), pixels(extents.top)));
 
     // CSD retains its own titlebar and input geometry.
     if ssd && !hidden {
@@ -568,8 +566,11 @@ where
     } else {
         deco.metrics.corner_radius * s
     };
-    let frame_w = (layout.window.w * s).round() as i32;
-    let frame_h = (layout.window.h * s).round() as i32;
+    // Round each inset from the same physical content rect. Rounding the
+    // whole frame independently can move its far edges when the bar toggles.
+    let extra_width = (layout.window.w - layout.content.w - extents.left - extents.right).max(0.0);
+    let frame_w = content.size.w + pixels(extents.left) + pixels(extents.right + extra_width);
+    let frame_h = content.size.h + pixels(extents.top) + pixels(extents.bottom);
     let frame_rect = Rectangle::<i32, Physical>::new(origin, (frame_w, frame_h).into());
     if radius > 0.0 {
         out.clip = Some(crate::clip::Clip {
@@ -721,11 +722,7 @@ where
             let soft = softness.round() as i32;
             let frame = Rectangle::<i32, Physical>::new(
                 (origin.x, origin.y + (shadow.offset_y * s).round() as i32).into(),
-                (
-                    (layout.window.w * s).round() as i32,
-                    (layout.window.h * s).round() as i32,
-                )
-                    .into(),
+                frame_rect.size,
             );
             // The shadow box is the frame grown by the softness.
             let (x0, y0) = (frame.loc.x - soft, frame.loc.y - soft);
