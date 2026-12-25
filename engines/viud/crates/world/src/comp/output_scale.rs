@@ -472,9 +472,16 @@ mod tests {
         assert_eq!(bring((100, 100), (i32::MAX, i32::MAX)), (100, 100).into());
         // Placed at the far ends of i32: brought back to the area's edges.
         assert_eq!(bring((i32::MAX, i32::MIN), (340, 200)), (1196, 30).into());
-        assert_eq!(bring((i32::MIN, i32::MAX), (340, 200)), (0, 834 - 200).into());
+        assert_eq!(
+            bring((i32::MIN, i32::MAX), (340, 200)),
+            (0, 834 - 200).into()
+        );
         for from in [(i32::MAX, i32::MAX), (i32::MIN, i32::MIN)] {
-            assert_eq!(bring(from, (i32::MAX, i32::MAX)), (0, 30).into(), "{from:?}");
+            assert_eq!(
+                bring(from, (i32::MAX, i32::MAX)),
+                (0, 30).into(),
+                "{from:?}"
+            );
         }
         assert_eq!(saturate(i64::from(i32::MAX) + 1), i32::MAX);
         assert_eq!(saturate(i64::from(i32::MIN) - 1), i32::MIN);

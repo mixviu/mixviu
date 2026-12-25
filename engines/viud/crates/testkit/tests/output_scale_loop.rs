@@ -599,10 +599,7 @@ fn a_locked_output_that_grows_shows_the_blank_where_its_lock_surface_does_not_re
     assert_eq!(frame.blank.color().components(), [0.0, 0.0, 0.0, 1.0]);
     let (lock_surface, at, _) = frame.surface.expect("the lock surface is drawn");
     assert_eq!(at, Point::from((0, 0)));
-    assert_eq!(
-        SurfaceHandle::wl(&lock_surface),
-        desk.h.handle_of(&surface)
-    );
+    assert_eq!(SurfaceHandle::wl(&lock_surface), desk.h.handle_of(&surface));
     // Nothing else takes the pointer there either: not the window under it.
     let uncovered = Point::from((3840.0 + 1550.0, 850.0));
     assert!(matches!(
