@@ -3,6 +3,8 @@
 //! Client furniture host. No compositor Loop, registry or input hooks.
 #[cfg(test)]
 mod corner_tests;
+#[cfg(test)]
+pub(crate) mod escape_fixture;
 mod mode;
 mod order;
 mod readback;
