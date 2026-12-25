@@ -61,7 +61,7 @@ fn choose($s,$key)
   return $s
 end
 fn admitted($s,$key,$value,$page=nil)
-  if $s.busy or $s.uncertain or $s.revision==nil or $s.incarnation==nil or $s.stale or not contains(["authority","mirror"],$s.role) then raise("NOT_WRITABLE","Refresh a reachable non-stale settings authority before writing") end
+  if $s.busy or $writes.unsettled($s) then raise("NOT_WRITABLE","Refresh a reachable non-stale settings authority before writing") end
   $inactive=$writes.inactive($s,$key)
   if $inactive!=nil and not $panel.supports($key) then raise("RETIRED_KEY",$inactive) end
   $k=key_info($s,$key)
