@@ -243,10 +243,11 @@ fn notification_event($event)
 end
 
 fn registry_changed($args)
-  if $args.path == "services.registered" and (not $state.ready or
-      ($state.notify.dirty and $r.arrived($args, $NOTIFY))) then
-    schedule()
-  end
+  if $args.path != "services.registered" then return end
+  -- A restarted notifyd can hold other cards, and numbers its events afresh.
+  $back = $r.arrived($args, $NOTIFY)
+  if $back then $state.notify = $notifications.reconnect($state.notify) end
+  if $back or not $state.ready then schedule() end
 end
 
 on "topic.*"

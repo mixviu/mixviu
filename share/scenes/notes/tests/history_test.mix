@@ -19,6 +19,7 @@ $events = before(after($source, "fn notification_event("), "\non \"topic.*\"")
 $fixture = '$m = require(' .. data_encode(realpath($dir .. "/../lib/models.mix")) .. ')
 $notifications = require(' .. data_encode(realpath($dir .. "/../lib/notify-cache.mix")) .. ')
 $n = require(' .. data_encode(realpath($dir .. "/../../../services/notifyd/scripts/lib/notify.mix")) .. ')
+$runtime = require(' .. data_encode(realpath($dir .. "/../lib/runtime.mix")) .. ')
 $NOTIFY = "notify"
 $ctx = {host: "shell"}
 $state = {ready: true, sequence: 0, offset: 0, settle_until: 0, arm_token: 0, notify: $notifications.empty(true)}
@@ -29,6 +30,7 @@ $r = {
   publish_model: fn($ctx, $model) = {ok: true},
   failure: fn($code, $message) = {ok: false, code: $code},
   respond: fn($out) = nil,
+  arrived: fn($a, $name) = $runtime.arrived($a, $name),
   call: fn($target, $verb, $args) = bus($verb, $args)
 }
 fn bus($verb, $args)
@@ -122,6 +124,10 @@ check("a missed forget is recovered by exactly one list", refresh().ok and refre
 $seen = $state.sequence
 registry_changed({path: "services.registered", old: ["notify"], new: ["notify", "prefs"]})
 check("steady registry churn schedules no read", $state.sequence == $seen and refresh().ok and lists() == 2)
+$db.store = $n.settle($db.store, 103, "closed", nil, "now").state
+$db.store = $n.forget($db.store, {ids: [103]}).state
+registry_changed({path: "services.registered", old: ["prefs"], new: ["notify", "prefs"]})
+check("notifyd coming back is read once", refresh().ok and refresh().ok and not contains(ids(), "103") and lists() == 3)
 clear_panel()
 check("Clear all closes and forgets through one call", $calls[len($calls) - 1].verb == "notify.close_all" and $calls[len($calls) - 1].args.forget)
 '

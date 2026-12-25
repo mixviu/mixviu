@@ -173,7 +173,14 @@ end
     check(call("notify-stub", "create").rc == 0, "notification after recovery")
     wait_shown($cycle + 100)
   end
-  print("PASS scene reconnect: two broker restarts, both dependency orders, toast recovered without reset")
+
+  -- A restarted notifyd can hold other cards, and sends no event for them.
+  stop($pids.notify)
+  write_file($tmp .. "/notes", json_encode([{id: 201, summary: "After a notifyd restart", body: "",
+    actions: [{id: "ok", label: "OK"}]}]))
+  $pids.notify = start("notify-stub", $tmp .. "/notify.mix")
+  wait_shown(201)
+  print("PASS scene reconnect: two broker restarts, a notifyd restart, both dependency orders, toast recovered without reset")
 finally
   for $pid in values($pids) stop($pid) end
   if $bus != nil then $pb.stop($bus) end

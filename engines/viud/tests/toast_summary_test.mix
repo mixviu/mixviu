@@ -39,7 +39,8 @@ fn list_fixture()
   $fixture.lists = $fixture.lists + 1
   return {ok: true, value: $fixture.rows}
 end
-$r = {call: fn($target, $verb, $args) = list_fixture(), event_args: fn($e) = $runtime.event_args($e)}
+$r = {call: fn($target, $verb, $args) = list_fixture(), event_args: fn($e) = $runtime.event_args($e),
+  arrived: fn($a, $name) = $runtime.arrived($a, $name)}
 fn schedule() $state.sequence = $state.sequence + 1 end
 fn arm_notification_confirm() end
 fn forget_shown($id) if $state.shown_id == $id then $state.shown_id = 0 end end
@@ -69,6 +70,9 @@ check(chosen() == 3 and read_notifications().ok and $fixture.lists == 2, "a gap 
 $seen = $state.sequence
 registry_changed({path: "services.registered", old: ["notify"], new: ["notify", "prefs"]})
 check($state.sequence == $seen and read_notifications().ok and $fixture.lists == 2, "registry churn stays list-free")
+$fixture.rows = [{id: 9, urgency: "critical"}]
+registry_changed({path: "services.registered", old: ["prefs"], new: ["notify", "prefs"]})
+check($state.sequence == $seen + 1 and read_notifications().ok and chosen() == 9 and $fixture.lists == 3, "notifyd coming back is read once")
 
 -- A record that arrives during a read must survive installation of its reply.
 $cache = $notifications.begin_read($notifications.empty())
