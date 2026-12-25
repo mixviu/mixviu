@@ -923,6 +923,7 @@ mod tests {
             "comp",
             "comp.props.changed",
             &json!({"path":"outputs.o_z.width","new":2400}),
+            false,
         );
         assert_eq!(
             shared.lock().unwrap().requested_px("z", "left"),
@@ -933,6 +934,7 @@ mod tests {
             "comp",
             "comp.props.changed",
             &json!({"path":"outputs.o_z","new":null}),
+            false,
         );
         assert!(shared.lock().unwrap().resolve_output(Some("z")).is_none());
         topic(
@@ -940,6 +942,7 @@ mod tests {
             "comp",
             "comp.props.changed",
             &json!({"path":"outputs.o_z","new":{"name":"z","default":true,"width":1920,"height":1080}}),
+            false,
         );
         assert_eq!(
             shared.lock().unwrap().requested_px("z", "left"),
