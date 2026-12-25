@@ -531,7 +531,12 @@ impl Ctx {
                     // without disclosing that it is absent: relayed as is.
                     Relayed::Refused => (rc, answer, error, false),
                     Relayed::Unreachable => {
-                        tracing::warn!(node, rc, ?error, "write not forwarded; authority unreachable");
+                        tracing::warn!(
+                            node,
+                            rc,
+                            ?error,
+                            "write not forwarded; authority unreachable"
+                        );
                         (10, mirroring::unreachable(&node).to_string(), None, false)
                     }
                 },
@@ -1802,7 +1807,11 @@ mod tests {
     #[test]
     fn only_the_authority_and_its_lane_are_relayed_and_any_other_broker_error_is_unreachable() {
         assert_eq!(relayed(None), Relayed::Authority, "settingsd's own reply");
-        assert_eq!(relayed(Some("BUSY")), Relayed::Authority, "its receive lane");
+        assert_eq!(
+            relayed(Some("BUSY")),
+            Relayed::Authority,
+            "its receive lane"
+        );
         assert_eq!(relayed(Some("remote_not_allowed")), Relayed::Refused);
         for error in [
             "Service 'settingsd.alpha.bus' not found",
@@ -1851,7 +1860,11 @@ mod tests {
         let busy = ctx.forward(&mirror, &command).unwrap_err();
         assert_eq!(busy["error_code"], "BUSY", "{busy}");
         assert_eq!(busy["limit"], mirroring::MAX_FORWARDS);
-        assert!(busy["hint"].as_str().is_some_and(|h| h.contains("operation_id")));
+        assert!(
+            busy["hint"]
+                .as_str()
+                .is_some_and(|h| h.contains("operation_id"))
+        );
         tokio::task::yield_now().await;
         assert!(reports.try_recv().is_err(), "nothing forwarded or queued");
         drop(waiting);
