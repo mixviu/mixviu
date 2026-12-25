@@ -13,6 +13,10 @@ use crate::{
     request::{ExpectPlacement, WindowCommand, WindowOp, parse_window_command},
 };
 
+/// The longest `app_id` or `output` a rule may name, and the most of a refused
+/// entry that is listed and logged.
+const MAX_NAME_BYTES: usize = 256;
+
 const HINT: &str = "Correct windows.rules in settingsd, for example [{\"app_id\":\"example.mail\",\"workspace\":1}].";
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -37,8 +41,8 @@ impl Rules {
             let app_id = entry.get("app_id").and_then(Value::as_str);
             let mut skip = |field: String, reason: String, hint: &str| {
                 rules.skipped.push(json!({
-                    "index": index, "app_id": app_id,
-                    "field": field, "reason": reason, "hint": hint,
+                    "index": index, "app_id": app_id.map(shortened),
+                    "field": shortened(&field), "reason": reason, "hint": hint,
                 }));
             };
             match parse_rule(entry) {
@@ -107,6 +111,13 @@ pub fn first_missing_output(name: &str) -> bool {
     MISSING_OUTPUTS.with_borrow_mut(|seen| seen.insert(name.to_owned()))
 }
 
+fn shortened(text: &str) -> String {
+    if text.len() <= MAX_NAME_BYTES {
+        return text.to_owned();
+    }
+    format!("{}…", &text[..text.floor_char_boundary(MAX_NAME_BYTES)])
+}
+
 fn parse_rule(entry: &Value) -> Result<ExpectPlacement, (String, &'static str)> {
     let bad = |field: &str, reason| (field.to_owned(), reason);
     let mut hint = entry
@@ -132,6 +143,15 @@ fn parse_rule(entry: &Value) -> Result<ExpectPlacement, (String, &'static str)> 
         .is_none_or(str::is_empty)
     {
         return Err(bad("app_id", "expected a non-empty string"));
+    }
+    for field in ["app_id", "output"] {
+        if hint
+            .get(field)
+            .and_then(Value::as_str)
+            .is_some_and(|name| name.len() > MAX_NAME_BYTES)
+        {
+            return Err(bad(field, "expected at most 256 bytes"));
+        }
     }
     if let Some(ws) = hint.remove("workspace")
         && ws.as_str() != Some("last")
@@ -298,6 +318,24 @@ mod tests {
             );
             assert!(matching("bad", 4).is_none(), "{entry}");
             assert_eq!(matching("good", 4).unwrap().workspace, Some(2));
+        }
+    }
+
+    #[test]
+    fn a_refused_entry_is_listed_with_its_text_cut_short() {
+        // 255 bytes, then a two-byte letter across the limit.
+        let long = format!("{}{}", "a".repeat(255), "é".repeat(100_000));
+        let cut = format!("{}…", "a".repeat(255));
+        for (entry, app_id, field) in [
+            (json!({"app_id":&long}), json!(&cut), "app_id"),
+            (json!({"app_id":"a","placement":"maximized","output":&long}), json!("a"), "output"),
+            (json!({"app_id":"a",&long:1}), json!("a"), cut.as_str()),
+        ] {
+            let reply = load(json!([entry, {"app_id":"b".repeat(256)}]));
+            assert_eq!(reply["skipped"].as_array().unwrap().len(), 1);
+            assert_eq!(reply["skipped"][0]["app_id"], app_id);
+            assert_eq!(reply["skipped"][0]["field"], field);
+            assert_eq!(reply["rules"].as_array().unwrap().len(), 1);
         }
     }
 

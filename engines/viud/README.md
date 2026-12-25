@@ -20,7 +20,7 @@ The default is `[]`, and the list accepts up to 64 entries. For example:
 ```
 
 An explicit `comp.window.expect` or launch place wins. Next comes the first
-valid matching rule, then the saved session place, then normal placement on
+valid matching rule, then the remembered place (below, "Saved window places"), then normal placement on
 the current workspace. Startup tags saved places with `remembered: true` on
 `apps.launch`'s `place` or directly on `comp.window.expect`. A rule replaces
 the saved place as a whole. A floating rule without geometry uses normal
@@ -36,11 +36,14 @@ the user switches workspaces. Local `apps.launch` calls can pass
 `activation_token` to the client as `XDG_ACTIVATION_TOKEN`.
 
 Rules shape a window's first configure, so it opens in place without a
-resize (X11 windows are placed as they first map). They never move dialogs
-(an xdg parent set before the first commit, or an X11 transient or ephemeral
-window) or a tab torn off
-in a drag. A client that sets its `app_id` only after its first commit is
-not matched.
+resize (X11 windows are placed as they first map). They do not apply to
+dialogs (an xdg parent, or an X11 transient or ephemeral window) or to a tab
+torn off in a drag. This is decided at the first commit: a client that sets a
+parent, starts the drag or sets its `app_id` later is treated as it stood then.
+
+An `app_id` is whatever the client says it is. Any client that claims the
+`app_id` of a rule gets its placement, `keep_above` and `all_workspaces`
+included. A rule places windows; it does not prove which program they belong to.
 
 Settings changes apply to windows opened afterwards. Existing windows keep
 their placement, including when hidden and shown again. Invalid entries are
