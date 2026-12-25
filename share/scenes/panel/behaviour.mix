@@ -684,7 +684,7 @@ end
 
 fn notification_service_changed($previous, $live)
   if contains($previous, $NOTIFY) and not contains($live, $NOTIFY) then
-    $state.notify = $notifications.reconnect($state.notify)
+    $state.notify = $notifications.invalidate($state.notify)
     $state.notify.rows = {}
     $state.notes_delay = 0.25
   end
