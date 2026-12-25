@@ -1278,24 +1278,25 @@ mod tests {
             body: String::new(),
             headers: Default::default(),
         };
+        let caller = "connection:cli";
         assert!(!admits(&cmd, Caller::Anonymous));
         assert_eq!(
-            cancel_queue(&cmd, "connection:cli", &db, &mailstore).await.0,
+            cancel_queue(&cmd, caller, &db, &mailstore).await.0,
             10,
             "registered non-admin peer must not cancel"
         );
         cmd.from.clear();
         cmd.headers.insert("id".into(), "invalid".into());
-        assert_eq!(cancel_queue(&cmd, "connection:cli", &db, &mailstore).await.0, 10);
+        assert_eq!(cancel_queue(&cmd, caller, &db, &mailstore).await.0, 10);
         assert_eq!(crate::smtp::queue::pending(&db.conn, id).await?.len(), 1);
         cmd.headers.clear();
-        assert_eq!(cancel_queue(&cmd, "connection:cli", &db, &mailstore).await.0, 0);
+        assert_eq!(cancel_queue(&cmd, caller, &db, &mailstore).await.0, 0);
         let actor: String = db.conn.lock().unwrap().query_row(
             "SELECT actor FROM smtp_queue_audit WHERE queue_id=?1",
             [id],
             |r| r.get(0),
         )?;
-        assert_eq!(actor, "connection:cli");
+        assert_eq!(actor, caller);
         Ok(())
     }
 
