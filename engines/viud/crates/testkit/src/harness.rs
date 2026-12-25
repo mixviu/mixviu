@@ -94,9 +94,11 @@ impl Harness {
                 world::world::manager::MAIN_WORLD,
                 "main",
                 vec![
+                    Box::new(world::camera::system::base::CameraSystem),
                     Box::new(world::window::system::base::WindowSystem),
                     Box::new(world::canvas::system::base::CanvasSystem),
                     Box::new(world::surface::system::base::SurfaceSystem),
+                    Box::new(world::seat::system::pointer::base::PointerSystem),
                 ],
                 &kernel,
             ),
@@ -124,14 +126,6 @@ impl Harness {
             worlds,
         );
         let mut lp = Loop::new(inner, &dh, None, event_loop.handle());
-        lp.inner
-            .worlds
-            .get_mut(world::world::manager::MAIN_WORLD)
-            .storage_mut()
-            .insert(
-                &world::viewport::state::OUTPUT_VIEWS,
-                world::viewport::state::OutputViews::default(),
-            );
         lp.inner
             .host_space_mut()
             .state
