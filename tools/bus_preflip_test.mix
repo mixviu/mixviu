@@ -107,4 +107,18 @@ $status.runtime_allows = [{service:"mirror",node:"origin.example",agent:"require
 $reachable = $check.flip_report($status, $check.identity_status($info), $v2, [], ["origin.example"])
 assert_equal($reachable.ready, true)
 assert_equal($reachable["agent-reachable"], [$status.standing_allows[0], $status.runtime_allows[0]])
+-- blobd and its named instances are caller-aware; a name that only shares the
+-- letters is not.
+$clean = merge($status, {runtime_allows:[]})
+for $name in ["blobd", "blobd-relay"]
+  $result = $check.flip_report($clean, $check.identity_status($info), concat($v2, [{name:$name}]), [])
+  assert_equal($result.ready, false)
+  assert_equal($result.blocking_citizens, [{name:$name,caller_aware:true,standing_allow:false}])
+  $result = $check.flip_report($clean, $check.identity_status($info), concat($v2, [{name:$name,meta:{"noded.principal_version":2}}]), [])
+  assert_equal($result.ready, true)
+end
+for $name in ["blobdx", "blobd2", "myblobd", "my-blobd-relay"]
+  $result = $check.flip_report($clean, $check.identity_status($info), concat($v2, [{name:$name}]), [])
+  assert_equal($result.blocking_citizens, [])
+end
 print("pre-flip checks passed")
