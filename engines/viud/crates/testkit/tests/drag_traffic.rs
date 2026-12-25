@@ -70,7 +70,13 @@ fn a_drag_publishes_a_few_positions_a_second_and_always_the_last_one() {
         world::kind::build::base::spatial(
             world::world::manager::MAIN_WORLD,
             "main",
-            vec![],
+            vec![
+                Box::new(world::camera::system::base::CameraSystem),
+                Box::new(world::window::system::base::WindowSystem),
+                Box::new(world::surface::system::base::SurfaceSystem),
+                Box::new(world::canvas::system::base::CanvasSystem),
+                Box::new(world::seat::system::pointer::base::PointerSystem),
+            ],
             &kernel,
         ),
         world::kind::build::base::overlay(world::world::manager::KERNEL, "kernel", vec![], &kernel),
