@@ -59,7 +59,7 @@ fn opened_tab($s,$t)
   end
   if $launch_in_background then $s.restore_selection=delete($s.restore_selection,$t.document) end
   $s.tabs=sort_by(concat($s.tabs,[$t]),fn($tab)=to_number($tab.document))
-  $s.startup_done=true
+  $s.startup_done=true;$s.replace_owed=false
   return focus_document($s,$focus)
 end
 fn closed_tab($s,$document,$keep_focus=false)
@@ -77,7 +77,7 @@ fn startup_drained($s)
   return $s.session_loaded and len(keys($s.restore))==0 and not any(concat($s.queue,values($s.running)),fn($j)=contains(["session-load","open"],$j.kind))
 end
 fn queue_placeholder($s,$document)
-  $s.placeholder=$document;$s.replace_placeholder=false
+  $s.placeholder=$document;$s.replace_placeholder=false;$s.replace_owed=false
   return queue_job($s,"open",{document:$document,args:{text:"",language:"text"},placeholder:true})
 end
 fn startup_placeholder($s)
@@ -89,7 +89,11 @@ fn startup_placeholder($s)
 end
 fn replace_last_tab($s)
   if len($s.tabs)>0 or $s.exit_after_save then return $s end
-  if any(concat($s.queue,values($s.running)),fn($j)=$j.kind=="open") then return $s end
+  if any(concat($s.queue,values($s.running)),fn($j)=$j.kind=="open") then
+    -- That open may fail, which would leave this close without its document.
+    $s.replace_owed=true
+    return $s
+  end
   $s.next_tab=$s.next_tab+1
   return queue_placeholder($s,to_string($s.next_tab))
 end
