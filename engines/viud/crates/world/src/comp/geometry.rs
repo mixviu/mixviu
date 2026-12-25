@@ -7,7 +7,9 @@
 use std::{cmp::Reverse, collections::BTreeMap};
 
 use crate::camera::transform::translate::slot;
-use crate::comp::{CompState, FloatGeometry, Interactive, Placement, usable::Reserved};
+use crate::comp::{
+    CompState, FloatGeometry, Interactive, Placement, tile_layout, usable::Reserved,
+};
 use crate::window::interface::record::window::LoopWindow;
 use dispatcher::state::PopupWindowBounds;
 use protocols::window::shell;
@@ -173,29 +175,21 @@ pub fn tiles_get(
     workspace: Option<u32>,
 ) -> comp_model::reply::ControlReply {
     use comp_model::reply::ControlReply;
-    use policy::workspaces::{DefaultOutput, WorkspaceState};
+    use comp_model::tiling::SplitRule;
     use serde_json::json;
-    let selected = space.outputs().find(|o| {
-        output.is_none_or(|name| {
-            o.name() == name || comp_model::snapshot::output_key(&o.name()) == name
-        })
-    });
-    let default = selected.map(|o| DefaultOutput {
-        key: comp_model::snapshot::output_key(&o.name()),
-        name: o.name(),
-    });
-    let Some(key) = WorkspaceState::resolve_output(default.as_ref(), output) else {
-        return ControlReply::refused("unknown_output", json!({"output": output}));
+    let (output, workspace, area) = match tiles_target(comp, space, output, workspace) {
+        Ok(target) => target,
+        Err(reply) => return reply,
     };
-    let output = default.expect("resolved output").name;
-    let workspace = workspace.unwrap_or_else(|| comp.workspaces.current_for(Some(&key)));
-    if !(1..=comp.workspaces.count).contains(&workspace) {
-        return ControlReply::refused(
-            "invalid_argument",
-            json!({"argument": "workspace", "count": comp.workspaces.count}),
-        );
-    }
-    let split = comp.tile_split_for(&output, workspace);
+    let spec = comp.tile_spec(&output, workspace);
+    let (x, y) = tile_layout::boundaries(spec.rule, area.size);
+    let (x, y) = match spec.rule {
+        SplitRule::Fraction { fraction } => (fraction, 0.5),
+        SplitRule::Aspect { slot, .. } | SplitRule::Pixels { slot, .. } if slot.horizontal() => {
+            (f64::from(x) / f64::from(area.size.w.max(1)), 0.5)
+        }
+        _ => (0.5, f64::from(y) / f64::from(area.size.h.max(1))),
+    };
     let slots: serde_json::Map<_, _> = super::TileSlot::ALL
         .into_iter()
         .map(|slot| {
@@ -224,9 +218,64 @@ pub fn tiles_get(
             )
         })
         .collect();
-    ControlReply::Body(
-        json!({"output": key, "workspace": workspace, "split": {"x": split.x, "y": split.y}, "slots": slots}),
-    )
+    ControlReply::Body(json!({
+        "output": comp_model::snapshot::output_key(&output), "workspace": workspace,
+        "split": {"x": x, "y": y}, "spec": spec.body(), "slots": slots,
+    }))
+}
+
+pub fn tiles_split(
+    comp: &mut CompState,
+    space: &Space<Window>,
+    output: Option<&str>,
+    workspace: Option<u32>,
+    spec: comp_model::tiling::SplitSpec,
+) -> Result<(), comp_model::reply::ControlReply> {
+    let (output, workspace, area) = tiles_target(comp, space, output, workspace)?;
+    tile_layout::set_spec(comp, space, output, workspace, area, spec)
+}
+
+fn tiles_target(
+    comp: &CompState,
+    space: &Space<Window>,
+    output: Option<&str>,
+    workspace: Option<u32>,
+) -> Result<(String, u32, Rectangle<i32, Logical>), comp_model::reply::ControlReply> {
+    use comp_model::reply::ControlReply;
+    use policy::workspaces::{DefaultOutput, WorkspaceState};
+    use serde_json::json;
+    let selected = space.outputs().find(|o| {
+        output.is_none_or(|name| {
+            o.name() == name || comp_model::snapshot::output_key(&o.name()) == name
+        })
+    });
+    let default = selected.map(|o| DefaultOutput {
+        key: comp_model::snapshot::output_key(&o.name()),
+        name: o.name(),
+    });
+    let Some(key) = WorkspaceState::resolve_output(default.as_ref(), output) else {
+        return Err(ControlReply::refused(
+            "unknown_output",
+            json!({"output": output}),
+        ));
+    };
+    let selected = selected.expect("resolved output");
+    let output = selected.name();
+    let workspace = workspace.unwrap_or_else(|| comp.workspaces.current_for(Some(&key)));
+    if !(1..=comp.workspaces.count).contains(&workspace) {
+        return Err(ControlReply::refused(
+            "invalid_argument",
+            json!({"argument": "workspace", "count": comp.workspaces.count}),
+        ));
+    }
+    let Some(outer) = space.output_geometry(selected) else {
+        return Err(ControlReply::refused(
+            "unknown_output",
+            json!({"output": output}),
+        ));
+    };
+    let reserved = comp.reserved.get(&output).copied().unwrap_or_default();
+    Ok((output, workspace, usable_area(selected, outer, reserved)))
 }
 
 /// Work-area observation and actual window placement/configure changes are
@@ -564,6 +613,16 @@ pub fn placement_area(
     id: SurfaceId,
     window: &Window,
 ) -> Option<Rectangle<i32, Logical>> {
+    placement_area_with_occupancy(comp, space, id, window, None)
+}
+
+fn placement_area_with_occupancy(
+    comp: &CompState,
+    space: &Space<Window>,
+    id: SurfaceId,
+    window: &Window,
+    occupancy: Option<&tile_layout::FillOccupancy>,
+) -> Option<Rectangle<i32, Logical>> {
     let (_, outer) = target(comp, space, id, window)?;
     match comp.placement(id) {
         Placement::Floating => None,
@@ -573,14 +632,10 @@ pub fn placement_area(
             Some(Rectangle::new(area.loc, (w, h).into()))
         }
         Placement::Tiled { slot: tile, output } => {
-            let workspace = comp
-                .registry
-                .get(id)
-                .and_then(|record| record.workspace())
-                .unwrap_or_else(|| comp.current_workspace());
-            let split = comp.tile_split_for(&output, workspace);
-            let area =
-                decor::window::content_area(window, tile.rectangle(outer, split, comp.tile_gap()));
+            let area = decor::window::content_area(
+                window,
+                tile_layout::outer_rect(comp, space, id, window, (&output, tile), outer, occupancy),
+            );
             let (w, h) = clamp_size((area.size.w, area.size.h), size_hints(window));
             let usable = decor::window::content_area(window, outer);
             let right = matches!(
@@ -675,6 +730,7 @@ pub fn refresh_usable(
         usable: changed,
         windows: false,
     };
+    let occupancy = tile_layout::FillOccupancy::of(comp, space);
     for (id, window) in windows {
         let placement = comp.placement(*id);
         if !placement.constrained() {
@@ -701,13 +757,8 @@ pub fn refresh_usable(
             change.windows = true;
             continue;
         }
-        let workspace = comp
-            .registry
-            .get(*id)
-            .and_then(|record| record.workspace())
-            .unwrap_or_else(|| comp.current_workspace());
-        comp.tile_split(&output, workspace);
-        let Some(area) = placement_area(comp, space, *id, window) else {
+        let Some(area) = placement_area_with_occupancy(comp, space, *id, window, Some(&occupancy))
+        else {
             continue;
         };
         let maximized = window.toplevel().map_or_else(
@@ -726,6 +777,11 @@ pub fn refresh_usable(
             change.windows = true;
         }
     }
+    // Output removal floats its tiles on a surviving display. Retire the
+    // split as well so the removal delta carries the default spec.
+    comp.tile_specs.retain(|(output, index), _| {
+        comp.usable.contains_key(output) && (1..=comp.workspaces.count).contains(index)
+    });
     change
 }
 

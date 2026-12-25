@@ -89,6 +89,11 @@ pub enum WindowOp {
         output: Option<String>,
         workspace: Option<u32>,
     },
+    TilesSplit {
+        output: Option<String>,
+        workspace: Option<u32>,
+        spec: crate::tiling::SplitSpec,
+    },
     State {
         id: u64,
         generation: u64,
@@ -1150,8 +1155,14 @@ pub fn parse_window_command(
                 direction,
             }))
         }
-        "comp.tiles.get" => {
-            let object = args_object(args, &empty, &["output", "workspace"])?;
+        "comp.tiles.get" | "comp.tiles.split" => {
+            let setting = command_name == "comp.tiles.split";
+            let allowed: &'static [&'static str] = if setting {
+                &["output", "workspace", "spec"]
+            } else {
+                &["output", "workspace"]
+            };
+            let object = args_object(args, &empty, allowed)?;
             let workspace = match object.get("workspace") {
                 None | Some(Value::Null) => None,
                 Some(value) => Some(
@@ -1164,9 +1175,24 @@ pub fn parse_window_command(
                         })?,
                 ),
             };
-            Ok(WindowCommand::Op(WindowOp::TilesGet {
-                output: output_arg(object)?,
-                workspace,
+            let output = output_arg(object)?;
+            Ok(WindowCommand::Op(if setting {
+                let spec = object
+                    .get("spec")
+                    .and_then(crate::tiling::SplitSpec::parse)
+                    .ok_or_else(|| {
+                        ControlReply::refused(
+                            "invalid_argument",
+                            json!({"argument": "spec", "hint": crate::tiling::SPLIT_FORMS}),
+                        )
+                    })?;
+                WindowOp::TilesSplit {
+                    output,
+                    workspace,
+                    spec,
+                }
+            } else {
+                WindowOp::TilesGet { output, workspace }
             }))
         }
         "comp.window.exit_fullscreen" => {
@@ -2521,9 +2547,11 @@ pub fn classify(command: &str, args: &Value, malformed: bool) -> Result<Request,
             generation,
         });
     }
-    if let Some(command_name) = window_command(command)
-        .or_else(|| (command == "comp.tiles.get").then_some("comp.tiles.get"))
-    {
+    if let Some(command_name) = window_command(command).or(match command {
+        "comp.tiles.get" => Some("comp.tiles.get"),
+        "comp.tiles.split" => Some("comp.tiles.split"),
+        _ => None,
+    }) {
         let parsed = if malformed {
             Err(invalid_argument("args", "JSON object", "{id, generation}"))
         } else {
