@@ -2,7 +2,9 @@
 [Unit]
 Description=MixViu scene loader for session %i
 Requires=viud@%i.service
-After=viud@%i.service apps@%i.service
+# Apps restores windows in ExecStartPost. Scenes observe registry arrivals
+# on the Bus and can reserve the panel edges while that restore runs.
+After=viud@%i.service
 BindsTo=viud@%i.service
 PartOf=session@%i.target
 
