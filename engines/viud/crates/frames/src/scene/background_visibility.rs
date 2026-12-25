@@ -29,19 +29,12 @@ use world::window::interface::record::window::LoopWindow;
 
 type Rect = Rectangle<i32, Physical>;
 
-#[derive(Clone, Copy)]
-enum WallpaperKind {
-    Neutral,
-    IgnoreReservations,
-    Exclusive,
-}
-
 #[derive(Default)]
 struct Coverage {
     revision: u64,
     covered: HashSet<WlSurface>,
-    // Wallpaper kinds covered by each window's own elements on its last draw.
-    own_cover: HashMap<Window, [bool; 3]>,
+    // Windows whose own elements filled the zone-0 area on their last draw.
+    own_cover: HashSet<Window>,
     deferred: bool,
 }
 
@@ -119,7 +112,6 @@ where
         let mut seen = HashSet::new();
         let mut culled = Vec::new();
         let mut covered = HashSet::new();
-        let mut own_cover = HashMap::<Window, [bool; 3]>::new();
         let result = plan.lower_observing_coverage(
             renderer,
             Some(&mut |owner, elements| match owner {
@@ -133,30 +125,20 @@ where
                 CoverageOwner::CulledWindow(window, reach) => {
                     seen.insert(window.clone());
                     if window.alive()
-                        && entry.own_cover.contains_key(&window)
+                        && entry.own_cover.contains(&window)
                         && cover_window(comp, space, &window, output)
                     {
                         culled.push((window, reach));
                     }
                 }
                 CoverageOwner::Background(surface) => {
-                    let Some((area, kind)) =
-                        background_area(output, &surface, bounds, scale, elements)
+                    let Some(area) = background_area(output, &surface, bounds, scale, elements)
                     else {
                         return;
                     };
-                    let mut hidden = false;
-                    for (window, rects) in &opaque {
-                        if fully_covered(area, rects) {
-                            own_cover.entry(window.clone()).or_default()[kind as usize] = true;
-                            hidden = true;
-                        }
-                    }
-                    if hidden
+                    if opaque.values().any(|rects| fully_covered(area, rects))
                         || culled.iter().any(|(window, reach)| {
-                            reach.contains_rect(area)
-                                && !opaque.contains_key(window)
-                                && entry.own_cover[window][kind as usize]
+                            reach.contains_rect(area) && !opaque.contains_key(window)
                         })
                     {
                         covered.insert(surface);
@@ -164,10 +146,16 @@ where
                 }
             }),
         );
-        entry.own_cover.retain(|window, _| {
+        entry.own_cover.retain(|window| {
             window.alive() && seen.contains(window) && !opaque.contains_key(window)
         });
-        entry.own_cover.extend(own_cover);
+        if let Some(area) = zone_zero_area(output, bounds, scale) {
+            entry.own_cover.extend(
+                opaque
+                    .into_iter()
+                    .filter_map(|(window, rects)| fully_covered(area, &rects).then_some(window)),
+            );
+        }
         entry.revision = revision;
         // The same cover after unlock still needs to replace Locked.
         state.sampled |= std::mem::take(&mut entry.deferred) || entry.covered != covered;
@@ -183,13 +171,20 @@ pub fn has_own_cover(output: &Output, window: &Window) -> bool {
         state
             .by_output
             .get(output)
-            .is_some_and(|entry| entry.own_cover.contains_key(window))
+            .is_some_and(|entry| entry.own_cover.contains(window))
     })
 }
 
-// If the cover window changes its own opacity or leaves and returns while
-// hidden, its answer can lag until it is drawn again. This exposes the cover
-// window owner's frame-callback bit. A floating window can still change it.
+// A hidden cover window counts only on what its own pixels showed when it
+// was last drawn here, whatever wallpapers were mapped then. Two cases lag:
+// a window that arrived here hidden reads exposed until it is first drawn,
+// and one that changed its own opacity while hidden reads covered until it
+// is next drawn. In both, every wallpaper client on this output sees one
+// edge of that window's occlusion, the bit its owner reads from frame
+// callbacks. Only that owner or the user can set either case up, and
+// neither reading hides a wallpaper the user can see. A window opaque over
+// the zone-0 area but not over all its reach can read covered for a larger
+// wallpaper while hidden. A floating window can still move these edges.
 fn cover_window(comp: &CompState, space: &Space<Window>, window: &Window, output: &Output) -> bool {
     let Some(id) =
         SurfaceHandle::of_window(window).and_then(|handle| comp.registry.id_for_handle(&handle))
@@ -237,6 +232,13 @@ fn opaque_pixels(
     opaque
 }
 
+fn zone_zero_area(output: &Output, bounds: Rect, scale: Scale<f64>) -> Option<Rect> {
+    layer_map_for_output(output)
+        .non_exclusive_zone()
+        .to_physical_precise_round(scale)
+        .intersection(bounds)
+}
+
 /// Accept a background only when its root matches the area it was configured
 /// to fill and its surface tree stays inside that area.
 fn background_area(
@@ -245,7 +247,7 @@ fn background_area(
     bounds: Rect,
     scale: Scale<f64>,
     tree: &[impl Element],
-) -> Option<(Rect, WallpaperKind)> {
+) -> Option<Rect> {
     let id = Id::from_wayland_resource(surface);
     let root = tree.iter().find(|element| element.id() == &id)?;
     let layer = with_states(surface, |states| {
@@ -260,27 +262,20 @@ fn background_area(
     // Backdrop uses zone 0. The map reserves panel edges before placing it.
     // A layer ignoring reservations uses the same logical output size as the
     // layer map. Convert to physical pixels and clip to the output bounds.
-    let (area, kind) = match layer.exclusive_zone {
-        ExclusiveZone::Neutral => (
-            layer_map_for_output(output)
-                .non_exclusive_zone()
-                .to_physical_precise_round(scale),
-            WallpaperKind::Neutral,
-        ),
-        ExclusiveZone::DontCare => (
-            Rectangle::from_size(output.logical_size()?).to_physical_precise_round(scale),
-            WallpaperKind::IgnoreReservations,
-        ),
-        ExclusiveZone::Exclusive(_) => (bounds, WallpaperKind::Exclusive),
+    let area = match layer.exclusive_zone {
+        ExclusiveZone::Neutral => zone_zero_area(output, bounds, scale)?,
+        ExclusiveZone::DontCare => Rectangle::from_size(output.logical_size()?)
+            .to_physical_precise_round(scale)
+            .intersection(bounds)?,
+        ExclusiveZone::Exclusive(_) => bounds,
     };
-    let area = area.intersection(bounds)?;
     let root = root.geometry(scale).intersection(bounds)?;
     (root == area
         && tree
             .iter()
             .filter_map(|e| e.geometry(scale).intersection(bounds))
             .all(|rect| area.contains_rect(rect)))
-    .then_some((area, kind))
+    .then_some(area)
 }
 
 // Start from the full area for each eligible window. Its own content and
