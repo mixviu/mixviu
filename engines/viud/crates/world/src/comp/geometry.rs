@@ -294,7 +294,10 @@ pub fn window_output(space: &Space<Window>, window: &Window) -> Option<Output> {
     stable_output(space, space.element_bbox(window)?)
 }
 
-pub(super) fn stable_output(space: &Space<Window>, bbox: Rectangle<i32, Logical>) -> Option<Output> {
+pub(super) fn stable_output(
+    space: &Space<Window>,
+    bbox: Rectangle<i32, Logical>,
+) -> Option<Output> {
     // Use the gap between the two rectangles on each axis to measure distance.
     let gap = |start: i32, size: i32, other_start: i32, other_size: i32| {
         let start = i128::from(start);
@@ -1006,7 +1009,8 @@ fn move_window(
             if top { origin.y + size.h - h } else { origin.y },
         ));
         let proposed = Rectangle::new(location, (w, h).into());
-        let snapped = super::snap::resize_rect(comp, space, window, grab.id, proposed, grab.edges, hints);
+        let snapped =
+            super::snap::resize_rect(comp, space, window, grab.id, proposed, grab.edges, hints);
         let (location, size) = (snapped.loc, snapped.size);
         shell::stage(window, size, true);
         shell::send(window);

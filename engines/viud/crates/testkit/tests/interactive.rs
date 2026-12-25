@@ -696,7 +696,10 @@ fn drag_snaps_outer_frames_at_all_nine_scale_stops() {
         let area = h.wire.inner.space.state.output_geometry(&output).unwrap();
         assert_eq!(
             (area.size.w, area.size.h),
-            ((3840.0 / scale).ceil() as i32, (2160.0 / scale).ceil() as i32)
+            (
+                (3840.0 / scale).ceil() as i32,
+                (2160.0 / scale).ceil() as i32
+            )
         );
         let right = area.loc.x + area.size.w - 48;
         h.wire.inner.comp.reserved.insert(
@@ -715,7 +718,9 @@ fn drag_snaps_outer_frames_at_all_nine_scale_stops() {
             let (surface, _, _) = h.mapped_toplevel(w, h_px);
             let (id, window) = window(&h, &surface);
             let top = window.toplevel().unwrap();
-            top.with_pending_state(|state| state.decoration_mode = Some(DecorationMode::ServerSide));
+            top.with_pending_state(|state| {
+                state.decoration_mode = Some(DecorationMode::ServerSide)
+            });
             top.send_configure();
             h.roundtrip();
             h.client.commit(&surface);
@@ -739,7 +744,11 @@ fn drag_snaps_outer_frames_at_all_nine_scale_stops() {
         let start_right = start.loc.x + start.size.w;
         let neighbour_left = frame(&h, &neighbour).loc.x;
         for expected_right in [right, neighbour_left - 8] {
-            h.wire.inner.space.state.map_element(moving.clone(), initial, false);
+            h.wire
+                .inner
+                .space
+                .state
+                .map_element(moving.clone(), initial, false);
             let at = (300.0, f64::from(start.loc.y + 10));
             press_at(&mut h, &moving, at, true);
             assert!(dispatcher::wayland::grab::interactive::start_chrome(
@@ -749,13 +758,20 @@ fn drag_snaps_outer_frames_at_all_nine_scale_stops() {
             ));
             h.roundtrip();
             apply(&mut h, &moving);
-            motion(&mut h, (at.0 + f64::from(expected_right - start_right - 6), at.1));
+            motion(
+                &mut h,
+                (at.0 + f64::from(expected_right - start_right - 6), at.1),
+            );
             apply(&mut h, &moving);
             assert!(preview(&h).is_empty());
             let_go(&mut h);
             apply(&mut h, &moving);
             let landed = frame(&h, &moving);
-            assert_eq!(landed.loc.x + landed.size.w, expected_right, "scale {scale}");
+            assert_eq!(
+                landed.loc.x + landed.size.w,
+                expected_right,
+                "scale {scale}"
+            );
             assert_eq!(h.comp().placement(id), Placement::Floating);
         }
     }
@@ -768,13 +784,21 @@ fn drag_tile_zone_takes_precedence_over_snap_before_the_preview_arms() {
     let (id, window) = window(&h, &surface);
     // The grab starts 5 px in from the frame's right edge. Moving to 11 px
     // from the screen edge puts the frame 6 px away and the pointer in the zone.
-    h.wire.inner.space.state.map_element(window.clone(), (65, 140), false);
+    h.wire
+        .inner
+        .space
+        .state
+        .map_element(window.clone(), (65, 140), false);
     set_tiling(&mut h, "preview_delay_ms", serde_json::json!(100));
     begin_move(&mut h, &window);
     motion(&mut h, (1909.0, 540.0));
     apply(&mut h, &window);
     let frame = slot::rect(&h.wire.inner.space.state, &window).unwrap();
-    assert_eq!(frame.loc.x + frame.size.w, 1914, "the tile zone suppresses snapping");
+    assert_eq!(
+        frame.loc.x + frame.size.w,
+        1914,
+        "the tile zone suppresses snapping"
+    );
     assert!(preview(&h).is_empty());
     h.advance_time(ms(100));
     assert!(!preview(&h).is_empty());

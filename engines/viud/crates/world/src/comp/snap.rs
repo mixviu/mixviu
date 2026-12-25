@@ -161,10 +161,18 @@ impl Axis {
     }
 }
 
-fn snap(proposed_rect: Rect, edges_moving: EdgesMoving, targets: Targets<'_>, zones: Zones) -> Rect {
+fn snap(
+    proposed_rect: Rect,
+    edges_moving: EdgesMoving,
+    targets: Targets<'_>,
+    zones: Zones,
+) -> Rect {
     let x = Axis::X.snap(proposed_rect, Axis::X.moving(edges_moving), &targets, zones);
     let y = Axis::Y.snap(proposed_rect, Axis::Y.moving(edges_moving), &targets, zones);
-    Rectangle::new((x.start, y.start).into(), (x.end - x.start, y.end - y.start).into())
+    Rectangle::new(
+        (x.start, y.start).into(),
+        (x.end - x.start, y.end - y.start).into(),
+    )
 }
 
 fn outer_frame(content: Rect, extents: Option<decor::layout::DecoExtents>) -> Rect {
@@ -201,7 +209,14 @@ pub(super) fn resize_rect(
     edges: u32,
     hints: ((i32, i32), (i32, i32)),
 ) -> Rect {
-    let mut snapped = interactive(comp, space, window, id, proposed, EdgesMoving::Resize(edges));
+    let mut snapped = interactive(
+        comp,
+        space,
+        window,
+        id,
+        proposed,
+        EdgesMoving::Resize(edges),
+    );
     let (w, h) = geometry::clamp_size((snapped.size.w, snapped.size.h), hints);
     if snapped.size.w != w {
         snapped.loc.x = proposed.loc.x;
@@ -243,7 +258,10 @@ fn interactive(
     let workspace = comp.current_workspace();
     let mut windows = Vec::new();
     if zones.window_px > 0 {
-        for other in space.elements().filter(|other| *other != window && other.alive()) {
+        for other in space
+            .elements()
+            .filter(|other| *other != window && other.alive())
+        {
             let Some(handle) = SurfaceHandle::of_window(other) else {
                 continue;
             };
@@ -323,7 +341,12 @@ mod tests {
             (rect(31, 41, 100, 100), rect(31, 41, 100, 100)),
         ] {
             assert_eq!(
-                snap(proposed, EdgesMoving::Move, targets(&[], true), Zones::default()),
+                snap(
+                    proposed,
+                    EdgesMoving::Move,
+                    targets(&[], true),
+                    Zones::default()
+                ),
                 expected
             );
         }
@@ -331,9 +354,12 @@ mod tests {
 
     #[test]
     fn window_snap_requires_positive_overlap_and_uses_the_pair_gap() {
-        for (drag_decorated, target_decorated, expected_x) in
-            [(false, false, 200), (true, false, 200), (false, true, 200), (true, true, 192)]
-        {
+        for (drag_decorated, target_decorated, expected_x) in [
+            (false, false, 200),
+            (true, false, 200),
+            (false, true, 200),
+            (true, true, 192),
+        ] {
             let windows = [WindowTarget {
                 frame: rect(300, 200, 100, 100),
                 decorated: target_decorated,
@@ -363,7 +389,14 @@ mod tests {
             let mut target = targets(&windows, false);
             target.screen.loc.x = 120;
             assert_eq!(
-                snap(rect(117, 100, 100, 100), EdgesMoving::Move, target, Zones::default()).loc.x,
+                snap(
+                    rect(117, 100, 100, 100),
+                    EdgesMoving::Move,
+                    target,
+                    Zones::default()
+                )
+                .loc
+                .x,
                 expected_x
             );
         }
@@ -381,7 +414,10 @@ mod tests {
             (Zones::new(10, 0), rect(200, 30, 100, 100)),
             (Zones::new(0, 10), rect(205, 35, 100, 100)),
         ] {
-            assert_eq!(snap(proposed, EdgesMoving::Move, targets(&windows, false), zones), expected);
+            assert_eq!(
+                snap(proposed, EdgesMoving::Move, targets(&windows, false), zones),
+                expected
+            );
         }
     }
 
@@ -394,7 +430,12 @@ mod tests {
             (4, rect(20, 35, 995, 790)),
         ] {
             assert_eq!(
-                snap(proposed, EdgesMoving::Resize(edges), targets(&[], false), Zones::default()),
+                snap(
+                    proposed,
+                    EdgesMoving::Resize(edges),
+                    targets(&[], false),
+                    Zones::default()
+                ),
                 expected
             );
         }
