@@ -228,6 +228,7 @@ pub(super) fn observe(
             || !(1..=comp.workspaces.count).contains(&index)
             || comp.hidden_id(id)
             || !visible(comp, space, id, window)
+            || !super::window_is_live(comp, space, window)
         {
             continue;
         }
