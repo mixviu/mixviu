@@ -126,13 +126,12 @@ impl Fixture {
             .unwrap(),
         );
         let url = bus.url.clone();
-        let mut options = ::bus::native_client::UnixConnectOptions::new(
-            ::bus::native_client::BrokerAccount {
+        let mut options =
+            ::bus::native_client::UnixConnectOptions::new(::bus::native_client::BrokerAccount {
                 // The owned broker runs with the fixture process credentials.
                 uid: unsafe { libc::geteuid() },
                 gid: unsafe { libc::getegid() },
-            },
-        );
+            });
         options.endpoint = Some(bus.root().join("run/noded/bus.sock"));
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let settings = thread::spawn(move || {

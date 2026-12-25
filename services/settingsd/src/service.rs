@@ -877,14 +877,14 @@ pub async fn serve(
     }
 }
 
-/// The production authority loop with an explicit broker endpoint. This also
-/// lets native integration tests isolate the broker without process-global env.
+/// Serve the authority at an explicit broker URL using the configured account.
 pub async fn serve_at(root: PathBuf, binding: Binding, noded_url: String) -> anyhow::Result<()> {
     let options = broker_options(&noded_url)?;
     serve_at_until(root, binding, noded_url, options, std::future::pending()).await
 }
 
 /// Embedded authority lifetime with the same draining shutdown as SIGTERM.
+/// The caller supplies the broker connection options.
 /// A stop finishes the current blocking dispatch before releasing its Store;
 /// aborting the outer future cannot cancel a spawn_blocking closure holding it.
 pub async fn serve_at_until(
