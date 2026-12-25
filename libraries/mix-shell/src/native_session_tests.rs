@@ -1313,10 +1313,21 @@ async fn stalled_renewal_keeps_requests_and_restart_live() {
     keepalive.abort();
 }
 
+#[test]
+fn a_reply_capped_by_the_terminal_does_not_shorten_the_renewal_interval() {
+    let sent = tokio::time::Instant::now();
+    let mut granted = None;
+    let mut due = |reported| lease_due(&mut granted, sent, reported) - sent;
+    assert_eq!(due(Some(9_000)), Duration::from_secs(6));
+    assert_eq!(due(Some(15_000)), Duration::from_secs(10));
+    assert_eq!(due(Some(7_000)), Duration::from_secs(10));
+    assert_eq!(due(None), Duration::from_secs(10));
+}
+
 /// The resident against a real broker, over a window of 12 s by default.
 /// `MIX_RENEW_WINDOW_S=62` makes the printed count the rate per minute.
 #[tokio::test]
-async fn resident_renews_at_two_thirds_of_the_reported_lease() {
+async fn resident_renews_at_two_thirds_of_the_granted_lease() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use test_broker::{Broker, session_fd::LaunchFd};
     let window: u64 = std::env::var("MIX_RENEW_WINDOW_S")
@@ -1357,13 +1368,14 @@ async fn resident_renews_at_two_thirds_of_the_reported_lease() {
     drop(launch);
 
     let parent = std::sync::Arc::new(parent);
-    // Renewing every second keeps the parent from capping the child below 14 s.
+    // As the Terminal does, the parent renews every 8 s, so replies to the child
+    // are capped by the parent's remaining lease and read short.
     let keepalive = tokio::spawn({
         let renewing = parent.clone();
         let reference = parent_record.reference();
         async move {
             loop {
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                tokio::time::sleep(Duration::from_secs(8)).await;
                 if renewing.session_renew(reference.clone()).await.is_err() {
                     return;
                 }
@@ -1402,7 +1414,7 @@ async fn resident_renews_at_two_thirds_of_the_reported_lease() {
     tokio::time::sleep(Duration::from_secs(window)).await;
     let renewals = sent.load(Ordering::SeqCst);
     println!("renews={renewals} in {window}s");
-    // One every 9.3 to 10 s.
+    // One every 10 s, the first sooner if the attach reply read short.
     assert_eq!(renewals as u64, (window - 2) / 10);
     let current = parent.session_self(bound.record_id).await.unwrap().record;
     assert_eq!(current.state, BindingState::Attached);

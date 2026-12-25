@@ -624,6 +624,7 @@ async fn own(
         let mut ticked: Option<tokio::time::Instant> = None;
         // Set by every attach and renewal, and read only while attached.
         let mut renew_due = tokio::time::Instant::now();
+        let mut granted = None;
         let mut requests = tokio::task::JoinSet::new();
         let mut renewal: Option<
             std::pin::Pin<
@@ -666,7 +667,8 @@ async fn own(
                         let sent = tokio::time::Instant::now();
                         match bootstrap.attach(&connection, &hello, reporter).await {
                             Ok(bound) => {
-                                renew_due = lease_due(sent, &bound);
+                                granted = None;
+                                renew_due = lease_due(&mut granted, sent, bound.lease_remaining_ms.map(|lease| lease.0));
                                 crate::session_state::commit(crate::session_state::Transition::AttachmentChanged { source: Some((&bound).into()) });
                                 last_record = Some(bound.clone()); record = Some(bound); failures = 0; proof_retries = ProofRetries::default();
                             }
@@ -713,7 +715,7 @@ async fn own(
                         // A lifecycle hint may have invalidated the record
                         // while the renewal was pending. Never undo that hint.
                         Some((sent, renewed)) if record.as_ref().is_some_and(|bound| bound.reference() == renewed.reference()) => {
-                            renew_due = lease_due(sent, &renewed);
+                            renew_due = lease_due(&mut granted, sent, renewed.lease_remaining_ms.map(|lease| lease.0));
                             record = Some(renewed);
                         }
                         Some(_) => {},
@@ -794,13 +796,18 @@ async fn own(
     }
 }
 
-/// When the lease on `record`, asked for at `sent`, is next to be renewed. The
-/// reported figure is capped by what the Terminal has left of its own lease, so
-/// it can read short, which only renews sooner. The Terminal's extra margin
-/// (viu `session_actor.rs`) is not applied: against a capped figure it falls due
-/// as the Terminal renews, and a pane would then send twice as often.
-fn lease_due(sent: tokio::time::Instant, record: &SessionRecord) -> tokio::time::Instant {
-    sent + renew_interval(record.lease_remaining_ms.map(|lease| lease.0))
+/// When the lease asked for at `sent` is next to be renewed. A reply caps its
+/// figure by what the Terminal has left of its own lease, but every renewal
+/// still sets this record's deadline a whole lease ahead. So the largest figure
+/// `reported` since the attach, kept in `granted`, stands for the grant: it is
+/// never more than the grant, so a renewal is never late.
+fn lease_due(
+    granted: &mut Option<u64>,
+    sent: tokio::time::Instant,
+    reported: Option<u64>,
+) -> tokio::time::Instant {
+    *granted = (*granted).max(reported);
+    sent + renew_interval(*granted)
 }
 
 /// One bounded retry with a fresh timeout before the attachment is given up.
