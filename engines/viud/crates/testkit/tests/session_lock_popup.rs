@@ -309,6 +309,7 @@ fn desk() -> Desk {
 /// `tests/idle_inhibit.rs` builds one. Its own dispatch state advertises a
 /// second set of globals, so it is made only once every client has bound.
 fn policy_loop(h: &mut Harness) -> (Loop, EventLoop<'static, Loop>) {
+    use dispatcher::wire::trait_::wire_trait::WireTrait;
     let event_loop: EventLoop<'static, Loop> = EventLoop::try_new().unwrap();
     let kernel = Default::default();
     let worlds = world::world::manager::WorldManager::new(
@@ -741,19 +742,9 @@ fn menu_requests(d: &mut Desk) -> usize {
 #[test]
 fn a_press_held_across_the_lock_cannot_move_resize_or_open_a_menu() {
     let mut d = desk();
-    let server_window = d
-        .h
-        .wire
-        .inner
-        .space
-        .state
-        .elements()
-        .next()
-        .unwrap()
-        .toplevel()
-        .unwrap()
-        .wl_surface()
-        .clone();
+    let space = &d.h.wire.inner.space.state;
+    let window = space.elements().next().unwrap();
+    let server_window = window.toplevel().unwrap().wl_surface().clone();
     // Unlocked, a window menu request after a press is passed on (the
     // positive control for the menu check below).
     let menu_press = d.h.press(&d.window, BTN_RIGHT);
