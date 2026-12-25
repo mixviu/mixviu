@@ -3138,14 +3138,7 @@ mod tests {
         crate::install(&ctx, &crate::Theme::embedded());
         let edge = Chrome::of(&ctx).metrics.edge_gap;
         let rows: Vec<_> = (0..40)
-            .map(|n| {
-                Entry::Row(Row::command(
-                    "row",
-                    format!("Row {n}"),
-                    None,
-                    true,
-                ))
-            })
+            .map(|n| Entry::Row(Row::command("row", format!("Row {n}"), None, true)))
             .collect();
         let menus = [Menu {
             title: "File".into(),
