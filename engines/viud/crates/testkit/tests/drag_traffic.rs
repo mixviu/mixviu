@@ -123,6 +123,7 @@ fn a_drag_publishes_a_few_positions_a_second_and_always_the_last_one() {
         lp.flush_surface_events();
         policy_host::control::apply_interactive(lp);
         lp.inner.host_space_mut().state.refresh();
+        lp.inner.comp.causes.note("windows", "comp.window");
     };
     let move_to = |lp: &mut Loop, x: i32| {
         let space = &mut lp.inner.host_space_mut().state;
@@ -237,9 +238,7 @@ fn a_drag_publishes_a_few_positions_a_second_and_always_the_last_one() {
     // Moved again, then released in the same pass: no wait.
     motion(&mut lp, 61);
     pass(&mut edges, &mut lp);
-    // Preserve a specific cause through the held final motion.
     motion(&mut lp, 62);
-    lp.inner.comp.settings_changed("windows", "comp.window");
     heard.extend(pass(&mut edges, &mut lp));
     interactive::release_shortcut(&mut lp.state, BTN_LEFT, SERIAL_COUNTER.next_serial(), 0);
     lp.flush_surface_events();
