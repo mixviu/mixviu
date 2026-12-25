@@ -76,13 +76,25 @@ end
 fn startup_drained($s)
   return $s.session_loaded and len(keys($s.restore))==0 and not any(concat($s.queue,values($s.running)),fn($j)=contains(["session-load","open"],$j.kind))
 end
+fn queue_placeholder($s,$document)
+  $s.placeholder=$document;$s.replace_placeholder=false
+  return queue_job($s,"open",{document:$document,args:{text:"",language:"text"},placeholder:true})
+end
 fn startup_placeholder($s)
   if $s.startup_done or $s.exit_after_save or not startup_drained($s) then return $s end
   $s.startup_done=true
   if len($s.tabs)>0 or len($s.launch.paths ?? [])>0 then return $s end
   -- Tab 0 is reserved for the startup scratch, keeping normal IDs from 1.
-  $s.placeholder="0"
-  return queue_job($s,"open",{document:$s.placeholder,args:{text:"",language:"text"},placeholder:true})
+  return queue_placeholder($s,"0")
+end
+fn replace_last_tab($s,$closed)
+  if len($s.tabs)>0 or $closed.placeholder or $s.exit_after_save then return $s end
+  if any(concat($s.queue,values($s.running)),fn($j)=$j.kind=="open") then return $s end
+  $s.next_tab=$s.next_tab+1
+  return queue_placeholder($s,to_string($s.next_tab))
+end
+fn lone_placeholder($s)
+  return len($s.tabs)==1 and $s.tabs[0].document==$s.placeholder
 end
 fn close_placeholder($s)
   if $s.placeholder==nil or not any($s.tabs,fn($t)=$t.document==$s.placeholder) then return $s end
@@ -280,6 +292,7 @@ fn operation($s,$op,$a)
   if $op=="apply" then return pump($s) end
   if $op=="refresh" then $v=viu_document("suspect",$t.document,{})
   elif $op=="close" then
+    if lone_placeholder($s) and $session.pristine(viu_document("state",$t.document,{})) then return $s end
     return pump(queue_job($s,"close",{document:$t.document,buffer:$t.buffer,force:$a.force ?? false,prompt:$a.prompt ?? true}))
   elif contains(["keep-mine","take-theirs"],$op) then $v=viu_document($op,$t.document,{})
   elif contains(["save","reload","undo","redo","duplicate-line","delete-line","move-line-up","move-line-down","toggle-comment","indent","outdent","select-all"],$op) then
