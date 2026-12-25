@@ -253,48 +253,58 @@ mod render {
 
     #[test]
     #[ignore = "needs surfaceless GLES"]
-    fn maximized_native_titlebar_covers_after_fractional_panel_reservations() {
-        let mut renderer = renderer();
-        for (scale, zone, edge, transform, expected_offset) in [
-            (1.25, 30, Anchor::Top, Transform::Normal, (0, 38)),
-            (2.5, 51, Anchor::Left, Transform::_90, (128, 0)),
-        ] {
-            let mut h = Harness::new();
-            output(&h, (800, 800), scale, transform);
-            let (anchors, w, height) = if edge == Anchor::Top {
-                (edge | Anchor::Left | Anchor::Right, 0, zone)
-            } else {
-                (edge | Anchor::Top | Anchor::Bottom, zone, 0)
-            };
-            panel(&mut h, anchors, zone, w, height);
-            let wallpaper = background(&mut h, 0);
-            let (surface, id, window) = window(&mut h, 160, 120);
-            decor::window::initialise(decor::ChromeStyle::default());
-            let toplevel = window.toplevel().unwrap();
-            toplevel.with_pending_state(|state| {
-                state.decoration_mode = Some(DecorationMode::ServerSide);
-            });
-            toplevel.send_configure();
-            h.roundtrip();
-            surface.commit();
-            h.roundtrip();
-            assert!(decor::window::decorated(&window));
-            let (w, height) = maximize(&mut h, id, &window);
-            let zone = layer_map_for_output(&h.wire.inner.output).non_exclusive_zone();
-            let at = zone.loc.to_f64().to_physical(scale).to_i32_round();
-            assert_eq!((at.x, at.y), expected_offset);
-            assert!(
-                height < zone.size.h,
-                "window content leaves room for the titlebar"
-            );
-            h.client.set_opaque_rect(&surface, Some((0, 0, w, height)));
-            h.client.attach(&surface, w, height);
-            h.roundtrip();
+    fn maximized_native_titlebar_covers_below_a_fractional_top_panel() {
+        check_fractional_panel(1.25, 30, Anchor::Top, Transform::Normal, (0, 38));
+    }
 
-            let mut lp = h.policy_loop();
-            render(&mut h, &mut lp, &mut renderer);
-            assert_eq!(visibility(&h, &wallpaper), Reason::Covered, "scale {scale}");
-        }
+    #[test]
+    #[ignore = "needs surfaceless GLES"]
+    fn maximized_native_titlebar_covers_beside_a_fractional_left_panel_on_a_rotated_output() {
+        check_fractional_panel(2.5, 51, Anchor::Left, Transform::_90, (128, 0));
+    }
+
+    fn check_fractional_panel(
+        scale: f64,
+        zone: i32,
+        edge: Anchor,
+        transform: Transform,
+        expected_offset: (i32, i32),
+    ) {
+        let mut h = Harness::new();
+        output(&h, (800, 800), scale, transform);
+        let (anchors, w, height) = if edge == Anchor::Top {
+            (edge | Anchor::Left | Anchor::Right, 0, zone)
+        } else {
+            (edge | Anchor::Top | Anchor::Bottom, zone, 0)
+        };
+        panel(&mut h, anchors, zone, w, height);
+        let wallpaper = background(&mut h, 0);
+        let (surface, id, window) = window(&mut h, 160, 120);
+        decor::window::initialise(decor::ChromeStyle::default());
+        let toplevel = window.toplevel().unwrap();
+        toplevel.with_pending_state(|state| {
+            state.decoration_mode = Some(DecorationMode::ServerSide);
+        });
+        toplevel.send_configure();
+        h.roundtrip();
+        surface.commit();
+        h.roundtrip();
+        assert!(decor::window::decorated(&window));
+        let (w, height) = maximize(&mut h, id, &window);
+        let zone = layer_map_for_output(&h.wire.inner.output).non_exclusive_zone();
+        let at = zone.loc.to_f64().to_physical(scale).to_i32_round();
+        assert_eq!((at.x, at.y), expected_offset);
+        assert!(
+            height < zone.size.h,
+            "window content leaves room for the titlebar"
+        );
+        h.client.set_opaque_rect(&surface, Some((0, 0, w, height)));
+        h.client.attach(&surface, w, height);
+        h.roundtrip();
+
+        let mut lp = h.policy_loop();
+        render(&mut h, &mut lp, &mut renderer());
+        assert_eq!(visibility(&h, &wallpaper), Reason::Covered);
     }
 
     #[test]
