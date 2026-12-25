@@ -28,6 +28,10 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
 
 ### Added
 
+- `on bus.gap` takes every marker a broker sends for topic records it had to
+  drop, ahead of the handler for the marker's command and `topic.*`. One chain
+  runs for each marker. Scripts without it are unchanged.
+
 - Generation-owned monotonic `timer_once`, `interval` and `cancel_timer`, with
   coalesced `timer.tick` delivery, absolute deadlines and timer lint checks.
 
