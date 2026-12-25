@@ -2177,7 +2177,17 @@ fn a_title_bar_press_and_drag_reports_the_chrome_source() {
             ),
             "the policy hit test reaches the title bar at {at:?}"
         );
-        ::seat::inject::pointer_to(lp, at.into(), 0);
+        let pointer = lp.state.seat.seat.get_pointer().unwrap();
+        pointer.motion(
+            &mut lp.state,
+            None,
+            &MotionEvent {
+                location: at.into(),
+                serial: SERIAL_COUNTER.next_serial(),
+                time: 0,
+            },
+        );
+        pointer.frame(&mut lp.state);
         ::seat::inject::button(lp, BTN_LEFT, true, 0);
     });
     assert!(
