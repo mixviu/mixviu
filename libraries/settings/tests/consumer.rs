@@ -726,11 +726,10 @@ fn a_drop_marker_reads_once_without_a_fault_or_back_off() {
     assert_eq!(state.current().unwrap().revision, Revision(4));
 
     // A back-off that is already running keeps its deadline.
-    let mut malformed = marker.clone();
-    malformed.headers.remove("gap");
-    malformed.body = "malformed".into();
-    assert!(state.native_delivery(&malformed).is_none());
+    marker.headers.remove("gap");
+    assert!(state.native_delivery(&marker).is_none());
     let deadline = state.retry_deadline().expect("back-off");
+    marker.headers.insert("gap".into(), "true".into());
     for _ in 0..100 {
         assert!(state.native_delivery(&marker).is_none());
         assert_eq!(state.retry_deadline(), Some(deadline));
