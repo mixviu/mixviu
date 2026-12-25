@@ -15,8 +15,12 @@ use testkit::Harness;
 use wayland_client::protocol::wl_surface::WlSurface;
 
 fn window(h: &Harness, surface: &WlSurface) -> Window {
-    world::comp::window_for_handle(h.comp(), h.wire.inner.all_world_spaces(), &h.handle_of(surface))
-        .unwrap()
+    world::comp::window_for_handle(
+        h.comp(),
+        h.wire.inner.all_world_spaces(),
+        &h.handle_of(surface),
+    )
+    .unwrap()
 }
 
 fn configure(h: &mut Harness, surface: &WlSurface, window: &Window, requested: Mode) {
@@ -33,7 +37,14 @@ fn check_frame(window: &Window) {
     let size = Size::<i32, Logical>::from((300, 200));
     let mut painted = |scale, content: Rectangle<i32, Physical>, clip| {
         decor::render::elements(
-            &mut renderer, window, content, size, scale, clip, decor::render::Pass::Presented, 1.0,
+            &mut renderer,
+            window,
+            content,
+            size,
+            scale,
+            clip,
+            decor::render::Pass::Presented,
+            1.0,
         )
     };
     for stop in 4..=12 {
@@ -64,7 +75,11 @@ fn check_frame(window: &Window) {
             - (f64::from(hidden.top) * scale).round() as i32;
         assert!(band > 0);
         assert_eq!(shown_clip.loc.y + band, hidden_clip.loc.y, "scale {scale}");
-        assert_eq!(shown_clip.size.h, hidden_clip.size.h + band, "scale {scale}");
+        assert_eq!(
+            shown_clip.size.h,
+            hidden_clip.size.h + band,
+            "scale {scale}"
+        );
         assert_eq!(shown_clip.loc.x, hidden_clip.loc.x);
         assert_eq!(shown_clip.size.w, hidden_clip.size.w);
     }
@@ -87,7 +102,10 @@ fn title_bar_eligibility_geometry_and_app_memory() {
     configure(&mut h, &surface, &w, Mode::ServerSide);
     assert_eq!(
         title_bar::validate(&w, true),
-        Err(("This window has no app name", "omit remember to change this window only"))
+        Err((
+            "This window has no app name",
+            "omit remember to change this window only"
+        ))
     );
     let origin = h.wire.inner.space.state.element_location(&w).unwrap();
     let configures = h.client.state.configures;
@@ -97,12 +115,18 @@ fn title_bar_eligibility_geometry_and_app_memory() {
     assert_eq!(h.client.state.configures, configures);
     assert_eq!(h.wire.inner.space.state.element_location(&w), Some(origin));
 
-    let disabled = base::Preference { decorations_ssd: false, ..base::load() };
+    let disabled = base::Preference {
+        decorations_ssd: false,
+        ..base::load()
+    };
     base::save(&disabled).unwrap();
-    assert_eq!(title_bar::validate(&w, false), Err((
-        "Title bars are off for all windows",
-        "the decorations_ssd preference is off (decoration.enabled in the comp snapshot); turn it on and reopen the window, it applies to windows opened afterwards",
-    )));
+    assert_eq!(
+        title_bar::validate(&w, false),
+        Err((
+            "Title bars are off for all windows",
+            "the decorations_ssd preference is off (decoration.enabled in the comp snapshot); turn it on and reopen the window, it applies to windows opened afterwards",
+        ))
+    );
     base::save(&original).unwrap();
     mode::destroyed(w.toplevel().unwrap());
     assert_eq!(title_bar::validate(&w, true), Err(client));
@@ -117,7 +141,8 @@ fn title_bar_eligibility_geometry_and_app_memory() {
     xdg.destroy();
     surface.destroy();
     h.roundtrip();
-    let saved = policy_host::remember::capture_windows(h.comp(), h.wire.inner.all_world_spaces(), &[]);
+    let saved =
+        policy_host::remember::capture_windows(h.comp(), h.wire.inner.all_world_spaces(), &[]);
     assert_eq!(saved, serde_json::json!({}));
     policy_host::remember::store(saved).unwrap();
     assert!(base::title_bar_hidden_apps().contains("mix.term"));
@@ -135,7 +160,12 @@ fn title_bar_eligibility_geometry_and_app_memory() {
     // SAFETY: Atoms stores only u32 ids and this fixture has no X11 connection.
     let atoms: Atoms = unsafe { std::mem::zeroed() };
     let x11 = X11Surface::new(
-        None, 2, false, Weak::new(), atoms, None,
+        None,
+        2,
+        false,
+        Weak::new(),
+        atoms,
+        None,
         Rectangle::new((0, 0).into(), (300, 200).into()),
         Arc::new(AtomicBool::new(false)),
     );

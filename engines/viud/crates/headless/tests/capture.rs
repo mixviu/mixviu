@@ -5280,25 +5280,53 @@ fn bus_capture_completes_on_idle_output() {
 #[ignore = "needs a GPU render node and built viud and mixd binaries"]
 fn super_window_actions_and_title_bar_bus_verb() {
     let bus = Bus::start("super-window-actions");
-    let mut process = process::spawn(1, None, "super-window-actions", Some(&bus.url));
-    let mut app = Pattern::sized(connect(&mut process), "super-window-actions", (300, 200), true);
+    let mut process = process::spawn_transitions("super-window-actions", &bus.url);
+    let control = process.control.as_ref().unwrap();
+    control.send(b"A").unwrap();
+    let mut ack = [0];
+    control.recv(&mut ack).unwrap();
+    assert_eq!(ack, *b"A");
+    let mut app = Pattern::sized(
+        connect(&mut process),
+        "super-window-actions",
+        (300, 200),
+        true,
+    );
     app.wait_callback(0);
     bus.ready();
     let observer = BlankObserver::start(&bus);
     let original = bus.window_for("super-window-actions", &mut [&mut app]);
     assert_eq!(original["title_bar"], "shown");
     let coordinates = |row: &Value| {
-        (row["window_x"].as_f64().unwrap(), row["window_y"].as_f64().unwrap())
+        (
+            row["window_x"].as_f64().unwrap(),
+            row["window_y"].as_f64().unwrap(),
+        )
     };
-    let point = |x, y| bus.call("comp.input.pointer.move", json!({
-        "seat":"human","output":"headless-0","x":x,"y":y
-    }));
-    let button = |button, action| bus.call("comp.input.pointer.button", json!({
-        "seat":"human","button":button,"action":action
-    }));
-    let super_key = |action| bus.call("comp.input.key", json!({
-        "seat":"human","key":"Super_L","action":action
-    }));
+    let point = |x, y| {
+        bus.call(
+            "comp.input.pointer.move",
+            json!({
+                "seat":"human","output":"headless-0","x":x,"y":y
+            }),
+        )
+    };
+    let button = |button, action| {
+        bus.call(
+            "comp.input.pointer.button",
+            json!({
+                "seat":"human","button":button,"action":action
+            }),
+        )
+    };
+    let super_key = |action| {
+        bus.call(
+            "comp.input.key",
+            json!({
+                "seat":"human","key":"Super_L","action":action
+            }),
+        )
+    };
     let set = |row: &Value, show, remember| {
         let mut args = target(row);
         args["show"] = json!(show);
@@ -5385,7 +5413,10 @@ fn super_window_actions_and_title_bar_bus_verb() {
     let csd = bus.window_for("super-csd", &mut [&mut csd]);
     let refusal = bus.call_rc("comp.window.decorations", set(&csd, false, false), 10);
     assert_eq!(refusal["reason"], "This app draws its own title bar");
-    assert_eq!(refusal["hint"], "viud draws no title bar here, so it cannot hide or show one; if the app has a 'use system title bar' setting, turn it on and reopen the window. Super+drag still moves it.");
+    assert_eq!(
+        refusal["hint"],
+        "viud draws no title bar here, so it cannot hide or show one; if the app has a 'use system title bar' setting, turn it on and reopen the window. Super+drag still moves it."
+    );
 }
 
 #[test]

@@ -547,7 +547,11 @@ impl CompState {
                     return;
                 };
                 match op {
-                    InteractiveOp::Begin { edges, pointer, float_on_resize } => {
+                    InteractiveOp::Begin {
+                        edges,
+                        pointer,
+                        float_on_resize,
+                    } => {
                         self.drag = (edges == 0).then(|| {
                             tiling::Drag::new(self.placement(id), self.float_geometry(id))
                         });
