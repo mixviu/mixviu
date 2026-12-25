@@ -41,6 +41,9 @@ end
 --     with a date, the same day. Expires 21 January 2027, or when the fast gate
 --     moves to GitHub if sooner: unless renewed on evidence it then leaves
 --     delta and stays in all.
+--   test-blobd-bus (in all and test; in delta when blobd or noded is
+--     selected): blobd's ignored broker test against this tree's noded. Skips
+--     while the tree has no services/blobd/tests/bus_v2.rs.
 --   release-mix (not in all): release build of mix, refused if it links the test hooks.
 --   stage-install [--dir DIR] (not in all): copy the built debug engine and
 --   service binaries, by name, into DIR/bin (default target/stage-install,
@@ -202,6 +205,23 @@ fn stage_test_noded_root($mix)
   print("test-noded-root duration_ms=" .. to_string(round((monotonic() - $started) * 1000)))
 end
 
+fn stage_test_blobd_bus()
+  $blobd = require("ci/blobd_bus.mix")
+  if not is_file($blobd.test_file) then
+    print("::notice::Skipping test-blobd-bus: this tree has no " .. $blobd.test_file)
+    return
+  end
+  -- The exact-revision noded the test drives is built from this tree.
+  run_step(["cargo", "build", "--locked", "-p", "noded"])
+  print(join($blobd.argv, " "))
+  $test_env = {MIX_TEST_NODED_EXE: recipe_path("target/debug/noded")}
+  $r = run_argv($blobd.argv, {env: $test_env, stderr: "stdout", timeout: 3600, max_output: 16000000})
+  print($r.stdout)
+  if not $blobd.proven($r) then
+    raise("BLOBD_BUS_TEST", "expected a passing run of " .. $blobd.test_file .. " (exit " .. to_string($r.exit_code) .. "); see the output above")
+  end
+end
+
 fn has_render_node()
   return len(glob("/dev/dri/renderD*")) > 0
 end
@@ -282,6 +302,8 @@ fn stage_test($mix)
   stage_capture($mix, $test_env)
   run_step(concat(concat([$mix, "tools/ci/test_pool.mix"], $pool_options), ["--quarantine-out", path_join($records, "portald.jsonl"), "--", "--locked", "-p", "portald", "--no-default-features"]), $test_env)
   stage_mix_services($mix)
+  -- After the Mix services, which build this tree's noded.
+  internal_step("test-blobd-bus")
   stage_mix_scripts($mix, $test_env, recipe_path("target/debug"))
 end
 
@@ -494,6 +516,9 @@ fn stage_delta($mix)
     run_step(concat(concat([$mix, "tools/ci/test_pool.mix"], $pool_options), ["--quarantine-out", path_join($records, "portald.jsonl"), "--", "--locked", "-p", "portald", "--no-default-features"]), $test_env)
   end
   stage_mix_services($mix)
+  if contains($pkgs, "blobd") or contains($pkgs, "noded") then
+    internal_step("test-blobd-bus")
+  end
   stage_mix_scripts($mix, $test_env, recipe_path("target/debug"))
   stage_smoke()
   stage_mix_lint($mix, $unrun)
@@ -883,6 +908,7 @@ fn stage_mix_lint($mix, $unrun)
   run_step([$mix, "tools/ci/quarantine_test.mix"])
   run_step([$mix, "tools/ci/noded_root_test.mix"])
   run_step([$mix, "tools/ci/headless_input_test.mix"])
+  run_step([$mix, "tools/ci/blobd_bus_test.mix"])
   run_step([$mix, "tools/ci/retry_scope_check.mix"])
   run_step([$mix, "tools/ci/capture-retry-test.mix"])
   run_step([$mix, "tools/ci/harnesses_test.mix", $mix])
@@ -1225,6 +1251,8 @@ elif $stage == "test-noded-root" then
   stage_test_noded_root($mix)
 elif $stage == "test-headless-input" then
   stage_test_headless_input($mix)
+elif $stage == "test-blobd-bus" then
+  stage_test_blobd_bus()
 elif $stage == "mix-services" then
   stage_mix_services($mix)
 elif $stage == "delta" then

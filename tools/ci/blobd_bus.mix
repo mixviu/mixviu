@@ -1,0 +1,14 @@
+-- blobd's ignored broker test: real brokers, so it needs the noded of this
+-- tree. A tree without the test file skips. An exit code of 0 proves nothing:
+-- a run that matched no test also exits 0.
+$test_file = "services/blobd/tests/bus_v2.rs"
+$argv = ["cargo", "test", "--locked", "--color", "never", "-p", "blobd", "--test", "bus_v2", "--", "--ignored"]
+
+-- True when one harness ran, at least one test passed and none failed.
+fn proven($r)
+  if not $r.ok or ($r.timed_out ?? false) or ($r.stdout_truncated ?? false) then return false end
+  $results = filter(lines($r.stdout), fn($l) = starts_with($l, "test result: "))
+  return len($results) == 1 and re_match($results[0], "^test result: ok\\. [1-9][0-9]* passed; 0 failed;")
+end
+
+{test_file: $test_file, argv: $argv, proven: proven}

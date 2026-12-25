@@ -1,0 +1,62 @@
+-- The test-blobd-bus stage of ci.mix, run for real in fixture trees with a
+-- fake Cargo: it skips without the broker test and runs it when present.
+$blobd = require("blobd_bus.mix")
+$mix = realpath("/proc/self/exe")
+$ci = path_join(dirname(dirname(realpath(script_path()))), "ci.mix")
+
+fn expect($ok, $message)
+  if not $ok then raise("BLOBD_BUS_STAGE", $message) end
+end
+
+$pass = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.00s\n"
+expect($blobd.proven({ok: true, stdout: $pass}), "a passing run is proven")
+expect($blobd.proven({ok: true, stdout: replace($pass, "1 passed", "12 passed")}), "more ignored tests may join")
+expect(not $blobd.proven({ok: true, stdout: replace($pass, "1 passed", "0 passed")}), "a run of no test is red")
+expect(not $blobd.proven({ok: true, stdout: replace($pass, "0 failed", "1 failed")}), "a failed test is red")
+expect(not $blobd.proven({ok: false, stdout: $pass}), "a failing exit is red")
+expect(not $blobd.proven({ok: true, stdout_truncated: true, stdout: $pass}), "a cut-short log is red")
+expect(not $blobd.proven({ok: true, timed_out: true, stdout: $pass}), "a timeout is red")
+expect(not $blobd.proven({ok: true, stdout: "running 1 test\n"}), "no summary is red")
+
+$temp = trim(run_argv_must(["mktemp", "-d", "/var/tmp/blobd-bus-test-XXXXXX"]))
+try
+  $temp = realpath($temp)
+  $calls = $temp .. "/calls"
+  mkdir($temp .. "/bin")
+  write_file($temp .. "/bin/cargo", "#!" .. $mix .. "\n" ..
+    'append_file(env("FAKE_CALLS"), json_encode({argv: args(), noded: env("MIX_TEST_NODED_EXE", "")}) .. "\n")' .. "\n" ..
+    'if args()[0] == "test" then print(env("FAKE_SUMMARY")) end' .. "\n")
+  chmod($temp .. "/bin/cargo", 0o700)
+  mkdir($temp .. "/absent/services/blobd/tests", {parents: true})
+  mkdir($temp .. "/present/services/blobd/tests", {parents: true})
+  write_file($temp .. "/present/" .. $blobd.test_file, "")
+
+  fn stage($tree, $summary)
+    write_file($calls, "")
+    return run_argv([$mix, $ci, "test-blobd-bus"], {cwd: $temp .. "/" .. $tree, timeout: 30, stderr: "stdout",
+      env: {PATH: $temp .. "/bin:" .. env("PATH"), FAKE_CALLS: $calls, FAKE_SUMMARY: $summary, MIX_TEST_NODED_EXE: "/nonexistent/noded"}})
+  end
+
+  fn recorded()
+    return map(filter(lines(read_file($calls)), fn($l) = $l != ""), fn($l) = json_parse($l))
+  end
+
+  $r = stage("absent", $pass)
+  expect($r.ok, "a tree without the test must pass: " .. $r.stdout)
+  expect(len(filter(lines($r.stdout), fn($l) = contains($l, "Skipping test-blobd-bus"))) == 1, "the skip says so once: " .. $r.stdout)
+  expect(len(recorded()) == 0, "a skip runs no Cargo")
+
+  $r = stage("present", $pass)
+  expect($r.ok, "a passing test must pass the stage: " .. $r.stdout)
+  expect(not contains($r.stdout, "Skipping"), "a present test is not skipped")
+  $ran = recorded()
+  expect(len($ran) == 2 and deep_eq($ran[0].argv, ["build", "--locked", "-p", "noded"]), "noded is built first: " .. json_encode($ran))
+  expect(deep_eq($ran[1].argv, slice($blobd.argv, 1)) and contains($ran[1].argv, "--ignored"), "the ignored broker test runs: " .. json_encode($ran))
+  expect($ran[1].noded == $temp .. "/present/target/debug/noded", "the test gets this tree's noded: " .. $ran[1].noded)
+
+  $r = stage("present", replace($pass, "1 passed", "0 passed"))
+  expect(not $r.ok and contains($r.stdout, "expected a passing run"), "a run of no test must fail the stage: " .. $r.stdout)
+  print("blobd bus stage fixtures: PASS")
+finally
+  remove_dir($temp)
+end
