@@ -31,7 +31,9 @@
 //!   it destroys the old object;
 //! - a drag, an xdg move or resize and a window menu do not start while
 //!   locked, even naming a press held since before the lock, and an
-//!   interactive move from before the lock ends.
+//!   interactive move from before the lock ends; a Super/Alt drag over an
+//!   armed tiling zone ends with the lock where the window stands, even a
+//!   lock given up before any pass (no zone is committed).
 //!
 //! Lock entry and each locked pass are production `session_lock::service`
 //! (`enter`, then `keep_keyboard_on_lock`, the agent seat's pass and the
@@ -1831,6 +1833,97 @@ fn a_motion_naming_a_window_while_locked_does_not_reach_it() {
     let pointer = seat(&d.h, PRIMARY).get_pointer().unwrap();
     assert_ne!(pointer.current_focus(), Some(d.server_window.clone()));
     assert_eq!(d.h.client.state.enter_serial, None, "not the window");
+}
+
+/// The window's placement and where it stands in the policy space.
+type Stands = (
+    world::comp::Placement,
+    Option<Point<i32, smithay::utils::Logical>>,
+);
+
+/// The policy's interactive step (`apply_interactive`, as viud's loop and
+/// Bus pass run it after the lock's service), on the surface events flushed
+/// so far; then where the window stands.
+fn apply_interactive(d: &mut Desk, window: &smithay::desktop::Window) -> Stands {
+    use dispatcher::wire::trait_::surface_event::SurfaceHandle;
+    use dispatcher::wire::trait_::wire_trait::WireTrait;
+    d.h.roundtrip();
+    let handle = SurfaceHandle::of_window(window).unwrap();
+    let mut stands = None;
+    on_loop(d, |lp| {
+        policy_host::control::apply_interactive(lp);
+        let id = lp.inner.comp.registry.id_for_handle(&handle).unwrap();
+        let spaces = lp.inner.all_world_spaces();
+        let at = world::comp::live_window_space(&lp.inner.comp, spaces, window)
+            .and_then(|space| space.state.element_location(window));
+        stands = Some((lp.inner.comp.placement(id), at));
+    });
+    stands.unwrap()
+}
+
+/// A Super/Alt drag (seat `window_actions`' `start_shortcut`) of the window
+/// carried to the left edge, where a tiling zone arms (as
+/// `tests/interactive.rs` arms one). Returns the window and where it stands.
+fn super_drag_over_a_zone(d: &mut Desk) -> (smithay::desktop::Window, Stands) {
+    use dispatcher::wayland::grab::interactive;
+    let space = &d.h.wire.inner.space.state;
+    let window = space.elements().next().unwrap().clone();
+    let state = &mut d.h.wire.state;
+    assert!(interactive::start_shortcut(state, &window, 0, BTN_LEFT));
+    assert!(interactive::shortcut_window(&d.h.wire.state).is_some());
+    apply_interactive(d, &window);
+    let pointer = seat(&d.h, PRIMARY).get_pointer().unwrap();
+    pointer.motion(
+        &mut d.h.wire.state,
+        None,
+        &MotionEvent {
+            location: Point::from((0.0, 540.0)),
+            serial: SERIAL_COUNTER.next_serial(),
+            time: 0,
+        },
+    );
+    pointer.frame(&mut d.h.wire.state);
+    let stands = apply_interactive(d, &window);
+    let drag = d.h.comp().drag.as_ref().expect("the drag is under way");
+    assert!(drag.armed.is_some(), "a zone is armed");
+    assert_eq!(stands.0, world::comp::Placement::Floating);
+    (window, stands)
+}
+
+/// What a lock leaves of a Super/Alt drag: no grab, no host drag, and the
+/// window where it stood, its armed zone not committed.
+fn assert_drag_ended_in_place(d: &mut Desk, window: &smithay::desktop::Window, before: &Stands) {
+    use dispatcher::wayland::grab::interactive::shortcut_window;
+    let after = apply_interactive(d, window);
+    assert!(shortcut_window(&d.h.wire.state).is_none());
+    assert!(d.h.comp().interactive.is_none(), "no host grab");
+    assert!(d.h.comp().drag.is_none(), "no host drag");
+    assert_eq!(&after, before, "the window stands where the drag left it");
+}
+
+#[test]
+fn a_lock_given_up_before_any_pass_commits_no_zone_for_a_super_drag() {
+    let mut d = desk();
+    let mut locker = Peer::connect(&mut d);
+    let (window, before) = super_drag_over_a_zone(&mut d);
+    locker.lock(&mut d.h);
+    let shortcut = dispatcher::wayland::grab::interactive::shortcut_window(&d.h.wire.state);
+    assert!(shortcut.is_none(), "the lock request ends the drag");
+    // Given up before any pass: the lock's entry never runs.
+    locker.unlock(&mut d.h);
+    assert_drag_ended_in_place(&mut d, &window, &before);
+}
+
+#[test]
+fn a_lock_ends_a_super_drag_where_the_window_stands() {
+    let mut d = desk();
+    let mut locker = Peer::connect(&mut d);
+    let (window, before) = super_drag_over_a_zone(&mut d);
+    lock(&mut d, &mut locker, true);
+    assert_drag_ended_in_place(&mut d, &window, &before);
+    locker.unlock(&mut d.h);
+    pass(&mut d);
+    assert_drag_ended_in_place(&mut d, &window, &before);
 }
 
 #[test]

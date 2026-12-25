@@ -271,6 +271,12 @@ impl Dispatch {
         use smithay::input::pointer::MotionEvent;
         use smithay::utils::SERIAL_COUNTER;
         use smithay::wayland::input_method::InputMethodSeat;
+        // A Super/Alt drag ends here, before the generic pointer teardown
+        // below would end it as a release (`End`, which may commit a zone):
+        // the host drops it and leaves the window where it stands.
+        if let Some(handle) = crate::wayland::grab::interactive::shortcut_window(self) {
+            crate::wayland::grab::interactive::abandon_shortcut_of(self, &handle);
+        }
         for mut grab in [self.popup_grab.take(), self.agent_popup_grab.take()]
             .into_iter()
             .flatten()
