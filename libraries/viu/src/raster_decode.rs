@@ -741,9 +741,18 @@ mod tests {
             let results = [
                 ("bytes", decode_bytes(&bytes, "a").map(drop)),
                 ("file", open_raster(&path, 128).map(drop)),
-                ("surface", crate::image_view::decode_surface(&path).map(drop)),
-                ("preview", crate::media_preview::decode(&path, "image/jpeg").map(drop)),
-                ("document", crate::annotation::document::Document::open(&path).map(drop)),
+                (
+                    "surface",
+                    crate::image_view::decode_surface(&path).map(drop),
+                ),
+                (
+                    "preview",
+                    crate::media_preview::decode(&path, "image/jpeg").map(drop),
+                ),
+                (
+                    "document",
+                    crate::annotation::document::Document::open(&path).map(drop),
+                ),
             ];
             for (entry, result) in results {
                 if allowed {
