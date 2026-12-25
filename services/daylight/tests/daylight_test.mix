@@ -221,8 +221,9 @@ fn wait_state($pred, $secs)
 end
 
 fn start_daylight($extra)
+  -- Even with a legacy URL, the served citizen must use verified Unix.
   return spawn([$mix, "--serve", $scripts .. "/daylight.mix", "--name", "daylight"],
-    {detach: true, env: merge(merge($env, {MIX_SETTINGS_INSTANCE: "dltest", MIX_DAYLIGHT_ZONES: $zones_path,
+    {detach: true, env: merge(merge($env, {MIX_NODED_URL: $bus.url, MIX_SETTINGS_INSTANCE: "dltest", MIX_DAYLIGHT_ZONES: $zones_path,
       MIX_DAYLIGHT_LOCALTIME: $tmp .. "/etc/localtime", MIX_DAYLIGHT_RESUME: "off", MIX_STATS: "off"}), $extra),
     stdout: {file: $tmp .. "/daylight.log", append: true}, stderr: "stdout"})
 end
@@ -270,7 +271,7 @@ mkdir($tmp .. "/etc", {parents: true})
 try
   check("two test zones with opposite skies", $B != nil)
   $bus = $pb.start({dir: $tmp .. "/bus", name: "daylight-test", noded: $noded})
-  $env = merge($pb.client_env($bus), {HOME: $tmp .. "/home"})
+  $env = merge($pb.client_env_unix($bus), {HOME: $tmp .. "/home"})
   mkdir($tmp .. "/home", {parents: true})
   $init = run_argv([$settingsd, "init", "--instance", "dltest", "--root", $tmp .. "/settings"], {env: $env, timeout: 30, stderr: "stdout"})
   check("settingsd init", $init.exit_code == 0)
@@ -284,6 +285,7 @@ try
   $want = sky($A, time()).daylight
   $w = wait_state(fn($s) = $s.values["state.appearance.daylight"] == $want, 20)
   check("daylight writes the sun's state for the /etc/localtime zone", $w.ok)
+  if not $w.ok then raise("DAYLIGHT_WRITE", read_file($tmp .. "/daylight.log")) end
   $st = status()
   check("daylight.status names the role, zone, its source and the next event",
     $st != nil and $st.role == "authority" and $st.zone == $A and $st.zone_from == "localtime" and

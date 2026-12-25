@@ -941,9 +941,10 @@ struct AuthorityTask(
     Option<tokio::sync::oneshot::Sender<()>>,
 );
 impl AuthorityTask {
-    fn start(root: &std::path::Path, url: &str) -> Self {
+    fn start(root: &std::path::Path, broker: &test_broker::Broker) -> Self {
         let root = root.to_owned();
-        let url = url.to_owned();
+        let url = format!("unix://{}", broker.endpoint.display());
+        let options = broker.options();
         let (stop, stopped) = tokio::sync::oneshot::channel();
         Self(
             tokio::spawn(async move {
@@ -951,6 +952,7 @@ impl AuthorityTask {
                     root,
                     projection("a", 1, "dark").binding,
                     url,
+                    options,
                     async {
                         let _ = stopped.await;
                     },
@@ -1095,12 +1097,13 @@ async fn native_startup_live_change_and_settingsd_restart_without_broker_reconne
     let broker = test_broker::Broker::start();
     let root = tempfile::tempdir()?;
     authority_store(root.path(), "light")?;
-    let mut authority = AuthorityTask::start(root.path(), &broker.url);
+    let url = format!("unix://{}", broker.endpoint.display());
+    let mut authority = AuthorityTask::start(root.path(), &broker);
     let bus = PrivateBus::start()?;
-    let mut portal = NativePortal::start(&bus, &broker.url);
+    let mut portal = NativePortal::start(&bus, &url);
     wait_for_name(&mut portal.live, &portal.shared).await?;
     wait_source(&portal, 1, 0).await?;
-    let operator = NodedClient::connect("portal-test", &broker.url).await?;
+    let operator = NodedClient::connect("portal-test", &url).await?;
     let connection = client(&bus).await?;
     let proxy = portal_proxy(&connection).await?;
     assert_eq!(
@@ -1171,7 +1174,7 @@ async fn native_startup_live_change_and_settingsd_restart_without_broker_reconne
         .unwrap();
     authority.stop().await;
     wait_absent(&operator, "settingsd").await?;
-    authority = AuthorityTask::start(root.path(), &broker.url);
+    authority = AuthorityTask::start(root.path(), &broker);
     // Unchanged revision on restart must trigger a fresh appearance read.
     wait_source(&portal, 2, before).await?;
     assert_eq!(read_one_color(&proxy).await?, 1);
@@ -1190,8 +1193,8 @@ async fn native_recovers_when_broker_returns_after_the_initial_attempt_budget() 
 {
     use bus::native_client::{NodedClient, SupervisedClient};
     use serde_json::json;
-    let mut broker = test_broker::Broker::bounce_stable();
-    let url = broker.url.clone();
+    let mut broker = test_broker::Broker::start();
+    let url = format!("unix://{}", broker.endpoint.display());
     broker.stop();
     let bus = PrivateBus::start()?;
     let mut portal = NativePortal::start(&bus, &url);
@@ -1228,7 +1231,7 @@ async fn native_recovers_when_broker_returns_after_the_initial_attempt_budget() 
     broker.bounce();
     let root = tempfile::tempdir()?;
     authority_store(root.path(), "light")?;
-    let mut authority = AuthorityTask::start(root.path(), &url);
+    let mut authority = AuthorityTask::start(root.path(), &broker);
     wait_source(&portal, 1, 0).await?;
     assert_eq!(read_one_color(&proxy).await?, 2);
     let operator = NodedClient::connect("recovery-test", &url).await?;
