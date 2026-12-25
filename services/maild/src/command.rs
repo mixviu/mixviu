@@ -944,6 +944,10 @@ async fn run_account_cli(action: AccountAction) -> Result<()> {
                     let identity: serde_json::Value =
                         serde_json::from_str(&lookup_body).unwrap_or(serde_json::Value::Null);
                     if lookup_rc == 0 {
+                        anyhow::ensure!(
+                            identity.is_object(),
+                            "account lookup gave no account: {lookup_body}"
+                        );
                         println!("{}", serde_json::to_string_pretty(&identity)?);
                     } else if identity["error"] == "account not found" {
                         // Exit non-zero, as `account verify` does, so a guard
@@ -2677,6 +2681,7 @@ mod alias_version_tests {
             let error = alias_version(rc, reply).unwrap_err().to_string();
             assert!(error.starts_with("alias lookup"), "{error}");
             assert!(error.ends_with(reply), "{error}");
+            assert!(rc == 0 || error.contains(&format!("(rc={rc})")), "{error}");
         }
     }
 }
