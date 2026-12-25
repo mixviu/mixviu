@@ -381,12 +381,16 @@ fn seat(h: &Harness, which: usize) -> Seat<Engine> {
 
 /// Both seats' keyboards and pointers are on the window.
 fn desk() -> Desk {
+    desk_with_size(64, 48)
+}
+
+fn desk_with_size(width: i32, height: i32) -> Desk {
     let mut h = Harness::new();
     h.client.bind_keyboards();
     h.client.bind_data_devices();
     h.roundtrip();
     assert_eq!(h.client.seat_count(), 2, "the primary and the agent seat");
-    let (window, xdg, toplevel) = h.mapped_toplevel(64, 48);
+    let (window, xdg, toplevel) = h.mapped_toplevel(width, height);
     h.focus_keyboard(&window);
     h.focus_agent_keyboard(&window);
     let serial = h
@@ -2104,6 +2108,66 @@ fn assert_window_operation(d: &mut Desk, interactive: Value, resizing: bool) {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].get("interactive"), Some(&interactive));
     assert_eq!(rows[0]["resizing"], resizing);
+}
+
+#[test]
+fn an_agent_seat_xdg_move_leaves_the_window_row_idle() {
+    let mut d = desk();
+    d.h.agent_press(&d.window, BTN_LEFT);
+    let &(serial, button_code, pressed, which) = d.h.client.state.buttons.last().unwrap();
+    assert_eq!((button_code, pressed, which), (BTN_LEFT, true, AGENT));
+    let agent = d.h.client.seat(AGENT).clone();
+    d.toplevel._move(&agent, serial);
+    d.h.roundtrip();
+    assert_window_operation(&mut d, Value::Null, false);
+
+    // A serial accepted by the primary pointer still cannot authorise a
+    // request naming the agent seat.
+    let surface = d.server_window.clone();
+    let primary_serial = u32::from(button(&mut d, &surface, true));
+    d.toplevel._move(&agent, primary_serial);
+    d.h.roundtrip();
+    assert_window_operation(&mut d, Value::Null, false);
+}
+
+#[test]
+fn a_title_bar_press_and_drag_reports_the_chrome_source() {
+    use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode;
+
+    let mut d = desk_with_size(640, 480);
+    decor::window::install(decor::ChromeTheme::from_source(
+        decor::ChromeStyle::Win11,
+        None,
+    ));
+    let space = &mut d.h.wire.inner.space.state;
+    let window = space.elements().next().unwrap().clone();
+    space.map_element(window.clone(), (400, 300), false);
+    space.refresh();
+    let toplevel = window.toplevel().unwrap();
+    dispatcher::wayland::xdg::decoration::mode::configure(toplevel, Some(Mode::ServerSide));
+    d.h.roundtrip();
+    d.h.client.commit(&d.window);
+    d.h.roundtrip();
+
+    let extents = decor::window::extents(&window).unwrap();
+    let title_bar_y = -f64::from(extents.top) / 2.0;
+    let hit = decor::window::hit(&window, (320.0, title_bar_y), window.geometry().size).unwrap();
+    assert_eq!(hit.part, decor::ChromePart::TitlebarDrag);
+    let at = (720.0, 300.0 + title_bar_y);
+
+    assert_window_operation(&mut d, Value::Null, false);
+    move_pointer(&mut d, None, at);
+    on_loop(&mut d, |lp| ::seat::inject::button(lp, BTN_LEFT, true, 0));
+    let before = apply_interactive(&mut d, &window);
+    let active = json!({"op":"move","edges":0,"seat":"human","source":"chrome"});
+    assert_window_operation(&mut d, active.clone(), false);
+    interactive_motion(&mut d, (at.0 + 60.0, at.1 + 20.0));
+    let after = apply_interactive(&mut d, &window);
+    assert_ne!(after.1, before.1);
+    assert_window_operation(&mut d, active, false);
+    on_loop(&mut d, |lp| ::seat::inject::button(lp, BTN_LEFT, false, 0));
+    apply_interactive(&mut d, &window);
+    assert_window_operation(&mut d, Value::Null, false);
 }
 
 #[test]

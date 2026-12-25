@@ -53,9 +53,11 @@ duration or reply budget. Geometry belonging to that superseded run stops.
 | `resizing` | `true` while the compositor's latest xdg configure or staged state contains `Resizing`; always `false` for X11 |
 
 `edges` is an unsigned 32-bit mask with top 1, bottom 2, left 4 and right 8.
-It is zero for a move. `seat` is `human` or `agent`. Current grabs use the
-primary (`human`) seat. `source` is `client` for a client request (xdg or X11),
-`shortcut` for a compositor button shortcut or `chrome` for compositor chrome.
+It is zero for a move. `seat` is `human` or `agent`. The dispatcher installs
+interactive grabs on the primary (`human`) pointer. `Dispatch::interactive_allowed`
+requires xdg move and resize requests to name that seat. `source` is `client`
+for a client request (xdg or X11), `shortcut` for a compositor button shortcut
+or `chrome` for compositor chrome.
 
 The existing `props.changed` topic publishes `windows.s<ID>.interactive` as
 one value on a grab transition and `windows.s<ID>.resizing` when that flag

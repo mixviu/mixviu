@@ -165,7 +165,7 @@ pub fn start_chrome(
     window: &smithay::desktop::Window,
     edges: u32,
 ) -> bool {
-    start_compositor(dispatch, window, edges, None)
+    start_compositor(dispatch, window, edges, CompositorGrab::Chrome)
 }
 
 /// Begin before the shortcut's press enters Smithay's client button path.
@@ -175,14 +175,19 @@ pub fn start_shortcut(
     edges: u32,
     button: u32,
 ) -> bool {
-    start_compositor(dispatch, window, edges, Some(button))
+    start_compositor(dispatch, window, edges, CompositorGrab::Shortcut(button))
+}
+
+enum CompositorGrab {
+    Chrome,
+    Shortcut(u32),
 }
 
 fn start_compositor(
     dispatch: &mut Dispatch,
     window: &smithay::desktop::Window,
     edges: u32,
-    shortcut: Option<u32>,
+    origin: CompositorGrab,
 ) -> bool {
     if protocols::window::ident::states(window).fullscreen
         || window.toplevel().is_some_and(|toplevel| {
@@ -200,35 +205,35 @@ fn start_compositor(
     let Some(pointer) = dispatch.seat.seat.get_pointer() else {
         return false;
     };
-    let start_data = if let Some(button) = shortcut {
-        Some(GrabStartData {
-            focus: None,
-            button,
-            location: pointer.current_location(),
-        })
-    } else {
-        pointer.grab_start_data()
-    };
-    let Some(start_data) = start_data else {
-        return false;
+    let (start_data, source) = match origin {
+        CompositorGrab::Chrome => {
+            let Some(start_data) = pointer.grab_start_data() else {
+                return false;
+            };
+            (start_data, InteractiveSource::Chrome)
+        }
+        CompositorGrab::Shortcut(button) => (
+            GrabStartData {
+                focus: None,
+                button,
+                location: pointer.current_location(),
+            },
+            InteractiveSource::Shortcut,
+        ),
     };
     dispatch.push_surface_event(SurfaceEvent::Interactive {
         handle: handle.clone(),
         op: InteractiveOp::Begin {
             edges,
             pointer: start_data.location,
-            source: if shortcut.is_some() {
-                InteractiveSource::Shortcut
-            } else {
-                InteractiveSource::Chrome
-            },
+            source,
         },
     });
     let grab = InteractiveGrab {
         start_data,
         handle,
         ended: false,
-        shortcut: shortcut.is_some(),
+        shortcut: source == InteractiveSource::Shortcut,
         edges,
     };
     pointer.set_grab(dispatch, grab, SERIAL_COUNTER.next_serial(), Focus::Clear);

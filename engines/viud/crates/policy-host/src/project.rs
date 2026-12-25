@@ -186,7 +186,8 @@ pub fn project(lp: &Loop, identity: Identity, scopes: &ReadScopes) -> CompSnapsh
                 .map(|grab| InteractiveSnapshot {
                     op: if grab.edges == 0 { "move" } else { "resize" },
                     edges: grab.edges,
-                    // The dispatcher's interactive grab runs on the primary seat.
+                    // Dispatch::interactive_allowed requires the primary seat for xdg.
+                    // The dispatcher installs every interactive grab on its primary pointer.
                     seat: "human",
                     source: grab.source.name(),
                 });
