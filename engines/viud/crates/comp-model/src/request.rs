@@ -1267,7 +1267,9 @@ pub fn parse_window_command(
         "comp.window.decorations" => {
             let object = args_object(args, &empty, &["id", "generation", "show", "remember"])?;
             let (id, generation) = required_target(object)?;
-            let show = object.get("show").and_then(Value::as_bool)
+            let show = object
+                .get("show")
+                .and_then(Value::as_bool)
                 .ok_or_else(|| invalid_argument("show", "bool", "required"))?;
             Ok(WindowCommand::Op(WindowOp::Decorations {
                 id,

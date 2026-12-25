@@ -120,6 +120,7 @@ pub fn start(
         op: InteractiveOp::Begin {
             edges,
             pointer: start_data.location,
+            float_on_resize: false,
         },
     });
     let grab = InteractiveGrab {
@@ -181,7 +182,11 @@ fn start_compositor(
         return false;
     };
     let start_data = if let Some(button) = shortcut {
-        Some(GrabStartData { focus: None, button, location: pointer.current_location() })
+        Some(GrabStartData {
+            focus: None,
+            button,
+            location: pointer.current_location(),
+        })
     } else {
         pointer.grab_start_data()
     };
@@ -193,6 +198,7 @@ fn start_compositor(
         op: InteractiveOp::Begin {
             edges,
             pointer: start_data.location,
+            float_on_resize: shortcut.is_some(),
         },
     });
     let grab = InteractiveGrab {
@@ -212,7 +218,8 @@ pub fn release_shortcut(dispatch: &mut Dispatch, button: u32, serial: Serial, ti
     if pointer.with_grab(|_, grab| {
         grab.downcast_ref::<InteractiveGrab>()
             .is_some_and(|grab| grab.shortcut && grab.start_data.button == button)
-    }) == Some(true) {
+    }) == Some(true)
+    {
         pointer.unset_grab(dispatch, serial, time);
     }
 }

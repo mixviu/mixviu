@@ -220,7 +220,12 @@ impl WindowChrome {
         }
     }
 
-    fn layout(&mut self, theme: &crate::layout::DecoTheme, generation: u64, hidden: bool) -> Rc<ChromeLayout> {
+    fn layout(
+        &mut self,
+        theme: &crate::layout::DecoTheme,
+        generation: u64,
+        hidden: bool,
+    ) -> Rc<ChromeLayout> {
         let key = self.layout_key(self.chrome.state().content_size, generation, hidden);
         if let Some((cached, layout)) = &self.layout
             && *cached == key

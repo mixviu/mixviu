@@ -578,9 +578,12 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             }
             Err(reply) => reply,
         }),
-        WindowOp::Decorations { id, generation, show, remember } => {
-            Some(title_bar(lp, *id, *generation, *show, *remember))
-        }
+        WindowOp::Decorations {
+            id,
+            generation,
+            show,
+            remember,
+        } => Some(title_bar(lp, *id, *generation, *show, *remember)),
         WindowOp::Close { id, generation } => Some(
             match policy::window::close(&lp.inner.comp.registry, *id, *generation) {
                 Ok((reply, effects)) => {
@@ -605,23 +608,29 @@ fn title_bar(lp: &mut Loop, id: u64, generation: u64, show: bool, remember: bool
         Ok(target) => target,
         Err(reply) => return reply,
     };
-    let refused = |(reason, hint)| {
-        ControlReply::refused("title_bar_unavailable", json!({ "reason": reason, "hint": hint }))
+    let app = match bar::validate(&window, remember) {
+        Ok(app) => app,
+        Err((reason, hint)) => {
+            return ControlReply::refused(
+                "title_bar_unavailable",
+                json!({ "reason": reason, "hint": hint }),
+            );
+        }
     };
-    if let Some(reason) = bar::refusal(&window) {
-        return refused(reason);
-    }
     let mut affected = Vec::new();
     let person_changed = bar::choices(&window).person != Some(show);
     let before = bar::state(&window);
     let mut memory_changed = false;
-    if remember {
-        let Some(app) = bar::app(&window) else {
-            return refused(bar::NO_APP);
-        };
+    if let Some(app) = app {
         memory_changed = bar::app_hidden(&app) == show;
         if memory_changed {
-            for record in lp.inner.comp.registry.windows().filter(|record| record.id() != sid) {
+            for record in lp
+                .inner
+                .comp
+                .registry
+                .windows()
+                .filter(|record| record.id() != sid)
+            {
                 if let Some(other) = window_of(lp, record.id())
                     && bar::app(&other).as_deref() == Some(app.as_str())
                     && bar::choices(&other) == Default::default()
@@ -631,7 +640,10 @@ fn title_bar(lp: &mut Loop, id: u64, generation: u64, show: bool, remember: bool
                 }
             }
             if let Err(reason) = bar::remember(&app, !show) {
-                return ControlReply::refused("preferences_write_failed", json!({"reason": reason}));
+                return ControlReply::refused(
+                    "preferences_write_failed",
+                    json!({"reason": reason}),
+                );
             }
         }
     }
@@ -640,20 +652,26 @@ fn title_bar(lp: &mut Loop, id: u64, generation: u64, show: bool, remember: bool
     }
     let state = bar::state(&window);
     if person_changed || memory_changed {
-        lp.inner.comp.queue_decorations_changed(sid, generation, state, "person");
+        lp.inner
+            .comp
+            .queue_decorations_changed(sid, generation, state, "person");
         if before != state && !show {
             bar::notify_hidden();
         }
         for (id, generation, before, other) in affected {
             let after = bar::state(&other);
             if before != after {
-                lp.inner.comp.queue_decorations_changed(id, generation, after, "app");
+                lp.inner
+                    .comp
+                    .queue_decorations_changed(id, generation, after, "app");
                 if after == "hidden" {
                     bar::notify_hidden();
                 }
             }
         }
-        lp.inner.comp.settings_changed("windows", "comp.window.decorations");
+        lp.inner
+            .comp
+            .settings_changed("windows", "comp.window.decorations");
         lp.state.schedule_redraw(RedrawReason::WindowState);
     }
     ControlReply::Body(json!({"id":id,"generation":generation,"title_bar":state}))

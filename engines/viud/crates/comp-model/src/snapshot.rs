@@ -1148,8 +1148,7 @@ impl SurfaceSnapshot {
                 | "keep_above" | "all_workspaces" | "sequence" | "tree_index" | "parent" | "output"
                 | "title" | "app_id" | "focused" | "activated" | "maximized" | "fullscreen"
                 | "minimized" | "workspace" | "decoration" | "menu_button" | "action_count"
-                | "title_bar" | "title_bar_reason"
-                | "foreign_id" | "generation",
+                | "title_bar" | "title_bar_reason" | "foreign_id" | "generation",
             ] => Some(SnapshotNodeKind::Leaf),
             ["layer"] => Some(if self.layer.is_some() {
                 SnapshotNodeKind::Object

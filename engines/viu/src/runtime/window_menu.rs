@@ -422,6 +422,48 @@ pub(super) fn start(
 mod tests {
     use super::*;
 
+    #[test]
+    fn title_bar_rows_send_the_choice_to_the_window_generation() {
+        let event = open_event("comp.window.menu.changed", 20);
+        let mut model: Value = serde_json::from_str(&event.body).unwrap();
+        let row = |popup: &Popup, label| {
+            popup
+                .menu
+                .entries
+                .iter()
+                .find_map(|entry| match entry {
+                    Entry::Row(row) if row.label == label => Some(row.clone()),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        for (state, label, show) in [
+            ("shown", "Hide title bar", false),
+            ("hidden", "Show title bar", true),
+        ] {
+            model["title_bar"] = json!(state);
+            model["title_bar_app_hidden"] = json!(show);
+            let popup = Popup::from_event(&model).unwrap();
+            let toggle = row(&popup, label);
+            assert!(toggle.enabled);
+            let remember = row(&popup, "Always hide for this app");
+            assert_eq!(remember.checked, Some(show));
+            for (item, remember) in [(toggle, false), (remember, true)] {
+                let id = item.id.unwrap();
+                let (command, args) = popup.action(id.as_ref()).unwrap();
+                assert_eq!(command, "comp.window.decorations");
+                assert_eq!(args["id"], 7);
+                assert_eq!(args["generation"], 3);
+                assert_eq!(args["show"], show);
+                assert_eq!(args.get("remember").is_some(), remember);
+            }
+        }
+        model["title_bar"] = json!("client");
+        model["title_bar_reason"] = json!("This app draws its own title bar");
+        let popup = Popup::from_event(&model).unwrap();
+        assert!(!row(&popup, "This app draws its own title bar").enabled);
+    }
+
     fn label(shape: &egui::Shape, text: &str) -> Option<egui::Rect> {
         match shape {
             egui::Shape::Text(shape) if shape.galley.text() == text => {

@@ -18,15 +18,17 @@ pub(super) fn press(lp: &mut Loop, button: u32, serial: Serial) -> bool {
         return false;
     };
     let (_, mods) = crate::keyboard::input::keyboard::nested_shortcut_view(
-        lp, Keysym::new(0), keyboard.modifier_state(),
+        lp,
+        Keysym::new(0),
+        keyboard.modifier_state(),
     );
     if mods.ctrl || mods.shift || mods.iso_level3_shift || mods.iso_level5_shift {
         return false;
     }
     let menu = mods.logo && !mods.alt && button == RIGHT;
     let moving = mods.logo && !mods.alt && button == LEFT;
-    let resizing = (mods.logo && !mods.alt && button == MIDDLE)
-        || (mods.alt && !mods.logo && button == RIGHT);
+    let resizing =
+        (mods.logo && !mods.alt && button == MIDDLE) || (mods.alt && !mods.logo && button == RIGHT);
     if !(menu || moving || resizing)
         || world::comp::session_lock::active(lp)
         || world::comp::latch::active(lp)
@@ -50,7 +52,9 @@ pub(super) fn press(lp: &mut Loop, button: u32, serial: Serial) -> bool {
     let Some(id) = lp.inner.comp.registry.id_for_handle(&handle) else {
         return false;
     };
-    let Some(space) = world::comp::live_window_space(&lp.inner.comp, lp.inner.all_world_spaces(), window) else {
+    let Some(space) =
+        world::comp::live_window_space(&lp.inner.comp, lp.inner.all_world_spaces(), window)
+    else {
         return false;
     };
     let Some(origin) = space.state.element_location(window) else {

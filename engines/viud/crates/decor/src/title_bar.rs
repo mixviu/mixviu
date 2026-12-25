@@ -19,7 +19,9 @@ pub fn install_notifier(notify: impl Fn() -> bool + 'static) {
 }
 
 pub fn notify_hidden() {
-    if !NOTIFIED.get() && NOTIFY.with_borrow(|notify| notify.as_ref().is_some_and(|notify| notify())) {
+    if !NOTIFIED.get()
+        && NOTIFY.with_borrow(|notify| notify.as_ref().is_some_and(|notify| notify()))
+    {
         NOTIFIED.set(true);
     }
 }
@@ -43,13 +45,19 @@ pub fn remember(app: &str, hide: bool) -> Result<(), String> {
 }
 
 pub fn choices(window: &Window) -> Choices {
-    window.user_data().get::<Cell<Choices>>().map_or_else(Choices::default, Cell::get)
+    window
+        .user_data()
+        .get::<Cell<Choices>>()
+        .map_or_else(Choices::default, Cell::get)
 }
 
 pub fn set_person(window: &Window, show: bool) {
     let mut choice = choices(window);
     choice.person = Some(show);
-    window.user_data().get_or_insert(Cell::<Choices>::default).set(choice);
+    window
+        .user_data()
+        .get_or_insert(Cell::<Choices>::default)
+        .set(choice);
 }
 
 pub fn resolved(window: &Window) -> Option<(bool, Source)> {
@@ -57,7 +65,8 @@ pub fn resolved(window: &Window) -> Option<(bool, Source)> {
         return None;
     }
     let choices = choices(window);
-    let app_hide = choices.person.is_none() && choices.rule.is_none()
+    let app_hide = choices.person.is_none()
+        && choices.rule.is_none()
         && app(window).is_some_and(|app| app_hidden(&app));
     resolve(true, choices, app_hide)
 }
@@ -78,6 +87,19 @@ pub const NO_APP: (&str, &str) = (
     "This window has no app name",
     "omit remember to change this window only",
 );
+
+pub fn validate(
+    window: &Window,
+    remember: bool,
+) -> Result<Option<String>, (&'static str, &'static str)> {
+    if let Some(reason) = refusal(window) {
+        return Err(reason);
+    }
+    if remember {
+        return app(window).map(Some).ok_or(NO_APP);
+    }
+    Ok(None)
+}
 
 pub fn refusal(window: &Window) -> Option<(&'static str, &'static str)> {
     if !base::decorations_ssd() {

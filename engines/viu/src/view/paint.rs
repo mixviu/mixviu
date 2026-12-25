@@ -179,7 +179,13 @@ fn secondary(
     let ports = if node.ports.contains_key("context_menu") {
         &node.ports
     } else {
-        &scene.content.tree.nodes.get(&route.node).unwrap_or(node).ports
+        &scene
+            .content
+            .tree
+            .nodes
+            .get(&route.node)
+            .unwrap_or(node)
+            .ports
     };
     if let Some(rows) = ports.get("context_menu") {
         let point = response.interact_pointer_pos()?;

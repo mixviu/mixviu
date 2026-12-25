@@ -226,11 +226,13 @@ fn request_anchored(
     };
     let space = &space.state;
     let loc = state.position;
-    let client_anchor = pointer.or_else(|| location.and_then(|(x, y)| {
-        let surface = protocols::window::ident::surface(window)?;
-        let map = crate::camera::transform::translate::map::surface_map(space, &surface)?;
-        Some(map.to_world((f64::from(x), f64::from(y)).into()))
-    }));
+    let client_anchor = pointer.or_else(|| {
+        location.and_then(|(x, y)| {
+            let surface = protocols::window::ident::surface(window)?;
+            let map = crate::camera::transform::translate::map::surface_map(space, &surface)?;
+            Some(map.to_world((f64::from(x), f64::from(y)).into()))
+        })
+    });
     if location.is_some() && client_anchor.is_none() {
         logging::info!(
             id = id.0,
@@ -286,7 +288,8 @@ fn request_anchored(
     let requested_ms = requested_at.as_secs_f64() * 1000.0;
     let app = decor::title_bar::app(window);
     let title_bar_reason = decor::title_bar::refusal(window).map(|(reason, _)| reason);
-    let title_bar_app_reason = title_bar_reason.or_else(|| app.is_none().then_some(decor::title_bar::NO_APP.0));
+    let title_bar_app_reason =
+        title_bar_reason.or_else(|| app.is_none().then_some(decor::title_bar::NO_APP.0));
     let payload = json!({"open":true,"id":id.0,"generation":state.generation,
         "keep_above":state.keep_above,"all_workspaces":state.all_workspaces,
         "title_bar":decor::title_bar::state(window),"title_bar_reason":title_bar_reason,

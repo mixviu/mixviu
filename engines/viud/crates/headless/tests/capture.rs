@@ -5187,6 +5187,118 @@ fn bus_capture_completes_on_idle_output() {
     }
 }
 #[test]
+#[ignore = "needs a GPU render node and built viud and mixd binaries"]
+fn super_window_actions_and_title_bar_bus_verb() {
+    let bus = Bus::start("super-window-actions");
+    let mut process = process::spawn(1, None, "super-window-actions", Some(&bus.url));
+    let mut app = Pattern::sized(connect(&mut process), "super-window-actions", (300, 200), true);
+    app.wait_callback(0);
+    bus.ready();
+    let observer = BlankObserver::start(&bus);
+    let original = bus.window_for("super-window-actions", &mut [&mut app]);
+    assert_eq!(original["title_bar"], "shown");
+    let coordinates = |row: &Value| {
+        (row["window_x"].as_f64().unwrap(), row["window_y"].as_f64().unwrap())
+    };
+    let point = |x, y| bus.call("comp.input.pointer.move", json!({
+        "seat":"human","output":"headless-0","x":x,"y":y
+    }));
+    let button = |button, action| bus.call("comp.input.pointer.button", json!({
+        "seat":"human","button":button,"action":action
+    }));
+    let super_key = |action| bus.call("comp.input.key", json!({
+        "seat":"human","key":"Super_L","action":action
+    }));
+    let set = |row: &Value, show, remember| {
+        let mut args = target(row);
+        args["show"] = json!(show);
+        args["remember"] = json!(remember);
+        args
+    };
+    let (x, y) = coordinates(&original);
+    point(x + 100.0, y + 100.0);
+    app.roundtrip();
+    let prior = app.state.pointer_buttons;
+    super_key("press");
+    button("right", "click");
+    super_key("release");
+    app.roundtrip();
+    assert_eq!(app.state.pointer_buttons, prior);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let menu = loop {
+        let menus = observer.request(&bus, "observer.placements");
+        if let Some(menu) = menus["body"].as_array().and_then(|menus| menus.last()) {
+            break menu.clone();
+        }
+        assert!(Instant::now() < deadline, "no menu at pointer: {menus}");
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(menu["id"], original["id"]);
+    assert_eq!(menu["anchor"]["x"], x + 100.0);
+    assert_eq!(menu["anchor"]["y"], y + 100.0);
+    button("right", "click");
+    app.roundtrip();
+    assert_eq!(app.state.pointer_buttons, prior + 2);
+
+    // Both drag paths retain their button through a modifier release.
+    super_key("press");
+    button("left", "press");
+    super_key("release");
+    point(x + 120.0, y + 110.0);
+    button("left", "release");
+    let moved = bus.window_for("super-window-actions", &mut [&mut app]);
+    let (mx, my) = coordinates(&moved);
+    assert_eq!((mx, my), (x + 20.0, y + 10.0));
+    point(mx + 235.0, my + 155.0);
+    super_key("press");
+    button("middle", "press");
+    super_key("release");
+    point(mx + 255.0, my + 170.0);
+    button("middle", "release");
+    app.roundtrip();
+    app.commit_configured_size();
+    app.roundtrip();
+    let resized = bus.window_for("super-window-actions", &mut [&mut app]);
+    assert_eq!(coordinates(&resized), (mx, my));
+    assert_eq!(resized["window_width"], 320.0);
+    assert_eq!(resized["window_height"], 215.0);
+    assert_eq!(app.state.pointer_buttons, prior + 2);
+
+    for show in [false, false, true] {
+        let reply = bus.call("comp.window.decorations", set(&resized, show, false));
+        let state = if show { "shown" } else { "hidden" };
+        assert_eq!(reply["title_bar"], state);
+        let row = bus.window_for("super-window-actions", &mut [&mut app]);
+        assert_eq!(row["title_bar"], state);
+        assert_eq!(coordinates(&row), (mx, my));
+    }
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let events = observer.request(&bus, "observer.decorations");
+        let events = events["body"].as_array().unwrap();
+        if events.len() >= 2 {
+            assert_eq!(events.len(), 2, "an identical choice publishes nothing");
+            for (event, title_bar) in events.iter().zip(["hidden", "shown"]) {
+                assert_eq!(event["id"], resized["id"]);
+                assert_eq!(event["generation"], resized["generation"]);
+                assert_eq!(event["title_bar"], title_bar);
+                assert_eq!(event["by"], "person");
+            }
+            break;
+        }
+        assert!(Instant::now() < deadline, "missing title bar deltas");
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    let mut csd = Pattern::sized(connect(&mut process), "super-csd", (180, 120), false);
+    csd.wait_callback(0);
+    let csd = bus.window_for("super-csd", &mut [&mut csd]);
+    let refusal = bus.call_rc("comp.window.decorations", set(&csd, false, false), 10);
+    assert_eq!(refusal["reason"], "This app draws its own title bar");
+    assert_eq!(refusal["hint"], "viud draws no title bar here, so it cannot hide or show one; if the app has a 'use system title bar' setting, turn it on and reopen the window. Super+drag still moves it.");
+}
+
+#[test]
 #[ignore = "needs a GPU render node and built viud and noded binaries"]
 fn placement_visuals_persist_capture_and_suppress_hidden_input() {
     if !process::record_available() {
