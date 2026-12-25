@@ -403,6 +403,43 @@ fn a_tuned_ink_keeps_a_fill_when_the_fade_can_rise() {
     assert_all_pass(&roles, &context, &served, alphas);
 }
 
+/// A text tune that repeats the design's own ink is still the user's choice.
+#[test]
+fn a_text_tune_equal_to_the_design_ink_keeps_a_fill_too() {
+    let (roles, context, alphas) = roomy_card();
+    let ink = compiled(&roles, "text");
+    let tunes = with_a_card_that_breaks_weak_text(&roles, &context, alphas, &[("text", ink)]);
+    let served = repair(&roles, &context, &tunes, alphas, alphas);
+    assert_eq!(served.chrome, tunes);
+    assert_only_weak_rose(&served, alphas);
+    assert_all_pass(&roles, &context, &served, alphas);
+}
+
+/// The search starts at the user's own fade, not at the design's.
+#[test]
+fn a_text_tune_never_lowers_the_users_own_fade() {
+    let (roles, context, design) = follower(DesignContext {
+        scheme: Scheme::Mono,
+        mode: Mode::Dark,
+        ..Default::default()
+    });
+    let tunes = tune(&[("text", StyleColour([0xff, 0xd7, 0x5f, 255]))]);
+    let needed = repair(&roles, &context, &tunes, design, design).alphas.weak;
+    for (own, want) in [(0.8, Some(0.8)), (0.4, None)] {
+        let authored = Alphas {
+            weak: own,
+            ..design
+        };
+        let served = repair(&roles, &context, &tunes, design, authored);
+        assert_eq!(served.chrome, tunes);
+        assert_all_pass(&roles, &context, &served, design);
+        match want {
+            Some(weak) => assert_eq!(served.alphas.weak, weak),
+            None => assert!((served.alphas.weak - needed).abs() < 0.011),
+        }
+    }
+}
+
 #[test]
 fn a_moved_translucent_ink_keeps_its_alpha_when_lightness_can_fix_it() {
     let (roles, context, alphas) = follower(DesignContext {
@@ -510,6 +547,8 @@ fn a_grid_of_readable_text_tunes_is_kept() {
                     }
                     passing += 1;
                     let served = repair(&roles, &context, &tunes, alphas, alphas);
+                    assert_all_pass(&roles, &context, &served, alphas);
+                    assert!(served.alphas.weak < 1.0, "{context:?} {ink:?}");
                     if served.chrome["text"] == ink {
                         kept += 1;
                     }
