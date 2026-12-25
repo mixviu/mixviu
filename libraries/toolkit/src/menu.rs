@@ -3148,9 +3148,11 @@ mod tests {
             }]
         };
         let tall = (200..700).step_by(3).map(|width| (0, 40, width, 300));
-        let near = (150..330)
-            .step_by(7)
-            .flat_map(|height| (200..700).step_by(23).map(move |width| (0, 8, width, height)));
+        let near = (150..330).step_by(7).flat_map(|height| {
+            (200..700)
+                .step_by(23)
+                .map(move |width| (0, 8, width, height))
+        });
         let low = (200..700).step_by(5).map(|width| (6, 8, width, 300));
         let cases: Vec<(usize, usize, i32, i32)> = tall.chain(near).chain(low).collect();
         let mut placed = [0; 4];
@@ -3185,8 +3187,9 @@ mod tests {
                 let [parent, child] = frames[..] else {
                     panic!("both levels show at {size:?}: {frames:?}");
                 };
-                let case =
-                    format!("{before}+{rows} rows, {size:?}, right {at_right}: {parent:?} {child:?}");
+                let case = format!(
+                    "{before}+{rows} rows, {size:?}, right {at_right}: {parent:?} {child:?}"
+                );
                 if before == 0 {
                     last_row = parent.height() * 0.5;
                 }
