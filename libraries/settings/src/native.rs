@@ -373,10 +373,7 @@ mod tests {
             ("gap", "true"),
         ]);
         frame.body = r#"{"gap":true,"lost_count":3}"#.into();
-        assert!(matches!(
-            Decoded::admit(&binding(), &frame),
-            Admission::Gap
-        ));
+        assert!(matches!(Decoded::admit(&binding(), &frame), Admission::Gap));
         assert!(Decoded::from_command(&binding(), &frame).is_none());
         frame.headers.remove("broker_service");
         assert!(matches!(

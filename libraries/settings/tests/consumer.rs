@@ -720,11 +720,7 @@ fn a_drop_marker_reads_once_without_a_fault_or_back_off() {
     let again = state
         .complete(&read, Ok(Some(snapshot(4, "a"))))
         .expect("one read for the markers during the first");
-    assert!(
-        state
-            .complete(&again, Ok(Some(snapshot(4, "a"))))
-            .is_none()
-    );
+    assert!(state.complete(&again, Ok(Some(snapshot(4, "a")))).is_none());
     assert!(state.is_confirmed());
     assert!(state.fault().is_none());
     assert_eq!(state.current().unwrap().revision, Revision(4));
