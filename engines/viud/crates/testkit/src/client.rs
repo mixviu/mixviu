@@ -103,8 +103,6 @@ pub struct ClientState {
     pub xdg_configures: Vec<(u32, u32)>,
     /// `(layer_surface protocol id, serial)` in receive order.
     pub layer_configures: Vec<(u32, u32)>,
-    /// `(width, height)` of every lock surface configure, acked as it arrives.
-    pub lock_configure_sizes: Vec<(u32, u32)>,
     /// Actual toplevel configure sizes/states, associated with their object.
     pub toplevel_configures: Vec<ToplevelConfigure>,
     /// The serial of the last `wl_pointer.enter`, on any bound seat.
@@ -120,6 +118,8 @@ pub struct ClientState {
     /// Every `wl_keyboard.key` received after [`TestClient::bind_keyboards`]:
     /// `(evdev key, pressed)`.
     pub keys: Vec<(u32, bool)>,
+    /// `(width, height)` of every lock surface configure, acked as it arrives.
+    pub lock_configure_sizes: Vec<(u32, u32)>,
     /// Clipboard offers, selections and served pastes ([`crate::clipboard`]).
     pub clipboard: crate::clipboard::ClipboardState,
 }
