@@ -46,6 +46,11 @@ pub fn cancel(dispatch: &mut Dispatch, time: u32) -> bool {
     cancel_matching(dispatch, |_| true, time)
 }
 
+/// End our own interactive grab where the window stands, as a release would.
+pub fn finish(dispatch: &mut Dispatch, time: u32) -> bool {
+    revoke_matching(dispatch, |_| true, time).is_some()
+}
+
 /// Hiding a window must also revoke chrome grabs, whose start has no client
 /// focus. Match the grab's window handle rather than its optional seat focus.
 pub fn cancel_for(dispatch: &mut Dispatch, handle: &SurfaceHandle, time: u32) -> bool {
@@ -57,24 +62,32 @@ fn cancel_matching(
     matches: impl FnOnce(&SurfaceHandle) -> bool,
     time: u32,
 ) -> bool {
-    let Some(pointer) = dispatch.seat.seat.get_pointer() else {
+    let Some(handle) = revoke_matching(dispatch, matches, time) else {
         return false;
     };
-    let handle = pointer
-        .with_grab(|_, grab| {
-            grab.downcast_ref::<InteractiveGrab>()
-                .map(|grab| grab.handle.clone())
-        })
-        .flatten();
-    let Some(handle) = handle.filter(matches) else {
-        return false;
-    };
-    pointer.unset_grab_without_focus_restore(dispatch, SERIAL_COUNTER.next_serial(), time);
     dispatch.push_surface_event(SurfaceEvent::Interactive {
         handle,
         op: InteractiveOp::Cancel,
     });
     true
+}
+
+/// Drop the grab if its window matches. Unsetting it reports End.
+fn revoke_matching(
+    dispatch: &mut Dispatch,
+    matches: impl FnOnce(&SurfaceHandle) -> bool,
+    time: u32,
+) -> Option<SurfaceHandle> {
+    let pointer = dispatch.seat.seat.get_pointer()?;
+    let handle = pointer
+        .with_grab(|_, grab| {
+            grab.downcast_ref::<InteractiveGrab>()
+                .map(|grab| grab.handle.clone())
+        })
+        .flatten()
+        .filter(matches)?;
+    pointer.unset_grab_without_focus_restore(dispatch, SERIAL_COUNTER.next_serial(), time);
+    Some(handle)
 }
 
 /// The root of a surface tree (a subsurface's toplevel).

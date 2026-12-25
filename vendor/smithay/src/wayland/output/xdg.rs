@@ -68,7 +68,7 @@ impl XdgOutput {
                 .to_f64()
                 .to_logical(inner.scale.fractional_scale())
                 .to_client(client_scale)
-                .to_i32_round();
+                .to_i32_ceil();
             let transformed_size = inner.transform.transform_size(logical_size);
             xdg_output.logical_size(transformed_size.w, transformed_size.h);
         }
@@ -127,7 +127,7 @@ impl XdgOutput {
                         .to_f64()
                         .to_logical(output.scale.fractional_scale())
                         .to_client(client_scale)
-                        .to_i32_round();
+                        .to_i32_ceil();
                     let transformed_size = output.transform.transform_size(logical_size);
                     instance.logical_size(transformed_size.w, transformed_size.h);
                 }

@@ -169,14 +169,24 @@ impl SessionLock {
 /// An output's logical size (mode through transform and scale): what a lock
 /// surface on it is configured to.
 fn logical_size(output: &Output) -> Option<(u32, u32)> {
-    let mode = output.current_mode()?;
-    let size = output
-        .current_transform()
-        .transform_size(mode.size)
-        .to_f64()
-        .to_logical(output.current_scale().fractional_scale())
-        .to_i32_round::<i32>();
+    let size = output.logical_size()?;
     Some((u32::try_from(size.w).ok()?, u32::try_from(size.h).ok()?))
+}
+
+pub fn output_scale_changed(dispatch: &Dispatch, output: &Output) {
+    let (Some(surface), Some(size)) = (
+        dispatch.session_lock.surface_for(&output.name()),
+        logical_size(output),
+    ) else {
+        return;
+    };
+    // As for layers: the scale is known before the size asks for a buffer.
+    protocols::fractional::state::emit_to_surfaces(
+        output.current_scale().fractional_scale(),
+        [surface.wl_surface()],
+    );
+    surface.with_pending_state(|state| state.size = Some(size.into()));
+    surface.send_configure();
 }
 
 impl SessionLockHandler for Dispatch {
