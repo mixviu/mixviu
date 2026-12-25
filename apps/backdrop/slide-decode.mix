@@ -2,11 +2,23 @@
 $media=require("../../share/scenes/lib/wallpaper-media.mix")
 $schedule=require("schedule.mix")
 
--- Playback will enter here for both single wallpapers and slides.
-fn load_item($path,$decode)
+fn load_item($path,$decode,$probe=nil)
   if not is_file($path) then raise("IMAGE","Wallpaper file is missing: "..$path) end
-  $still=$media.still($path)
-  return if $still==nil then nil else $decode($still) end
+  if not $media.video($path) then return $decode($path) end
+  if $media.still($path)!=nil then
+    if $probe==nil then $media.check_video($path) else $probe($path) end
+  end
+  $detail=""
+  for $still in $media.posters($path)
+    if is_file($still) then
+      try
+        $image=$decode($still)
+        if $image.handle!=nil then return $image end
+      catch $message $detail=$message.." " end
+    end
+  end
+  $hint=$media.poster_hint($path)
+  raise("POSTER",$detail..$hint.reason.." Try "..$hint.command)
 end
 
 fn resolve($start,$now,$decode,$images={},$attempts={})
@@ -20,7 +32,7 @@ fn resolve($start,$now,$decode,$images={},$attempts={})
       try
         $image=load_item($path,$decode)
         if $image==nil then $status="posterless" end
-      catch $message $status="broken" end
+      catch $message,$err $status=if $err.code=="POSTER" then "posterless" else "broken" end end
       if $status!=nil then $tried[$path]=$status end
     end
     if $image!=nil then return {path:$path,image:$image,schedule:$s,tried:$tried,broken:$broken} end

@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- version: 0.1.0
+-- version: 0.2.0
 -- exportd's COSMIC exporter: makes a COSMIC desktop follow settingsd. One
 -- way: settingsd is the source, the cosmic-config tree the target, and
 -- nothing is read back. It subscribes to the settings topics it needs,
@@ -12,6 +12,10 @@
 -- What it writes is lib/cosmic_map.mix (from the settings values and the
 -- `settings.palette` answer); how, with undo, lib/cosmic_store.mix.
 -- `appearance.export_desktop = false` stops it writing.
+--
+-- What it reads: the keys below, by name, and the palette only when something
+-- it is derived from has moved. A topic whose exported settings are those
+-- already written costs no read.
 --
 -- Environment:
 --   MIX_SETTINGS_INSTANCE, MIX_SETTINGS_PROFILE  the binding (hostname,
@@ -54,9 +58,35 @@ if env("MIX_EXPORTD_COSMIC_ROOT", "") == "" and env("MIX_EXPORTD_COSMIC_HOME", "
 end
 $PAUSED = $STATE_DIR .. "/paused"
 
--- Topics are hints, never pieces of a snapshot. Only a whole, fenced read
--- can drive a write; publication of one prefix may precede the other ones.
-$S = {last: nil}
+-- What `settings.palette` is derived from, beside the resolved mode and accent
+-- and the design source (by digest). A palette is reused while all are still.
+$PALETTE_KEYS = ["appearance.scheme", "appearance.form", "appearance.contrast",
+  "appearance.ink_tint", "appearance.border_tint", "appearance.roundness", "appearance.density",
+  "appearance.font_family", "appearance.font_size", "appearance.font_weight", "appearance.mono_family"]
+-- Every setting read: those, and what lib/cosmic_map.mix writes from. A key it
+-- reads and this list omits would export as the default.
+$KEYS = concat($PALETTE_KEYS, ["appearance.export_desktop", "appearance.icon_theme",
+  "window.active_hint", "window.clip_floating", "window.clip_tiled", "window.controls.maximize",
+  "window.controls.minimize", "window.cursor_follows_focus", "window.edge_gravity",
+  "window.focus_delay_ms", "window.focus_follows_cursor", "window.gaps", "window.hint_colour",
+  "window.hint_shown", "window.shadow_tiled", "wallpaper.color", "wallpaper.fit", "wallpaper.image",
+  "wallpaper.same_on_all", "wallpaper.slideshow.enabled", "wallpaper.slideshow.folder",
+  "wallpaper.slideshow.interval_s"])
+for $panel in ["top", "bottom"]
+  for $key in ["appearance", "applets.center", "applets.end", "applets.start", "autohide", "edge",
+      "enabled", "extend", "gap", "opacity", "output", "thickness"]
+    push($KEYS, "shell.panels." .. $panel .. "." .. $key)
+  end
+end
+-- Per-connector keys, which exist only once authored.
+$FAMILY = "wallpaper.outputs"
+
+-- Topics are hints, never pieces of a snapshot. Only a fenced read can drive a
+-- write; publication of one prefix may precede the other ones. A hint that
+-- repeats what was last written needs no read.
+--   held     the values, mode, accent and source of the last completed export
+--   palette  the last palette read and what it was derived from
+$S = {last: nil, held: nil, palette: nil}
 
 fn same_binding($b)
   return type($b) == "map" and $b.instance == $BINDING.instance and $b.profile == $BINDING.profile
@@ -71,40 +101,83 @@ fn ask($command, $body)
   return $r
 end
 
+fn resolved_member($resolved, $name)
+  return $resolved["appearance." .. $name] ?? $resolved[$name] ?? nil
+end
+
+-- nil when the answer cannot name its source: then nothing is reused.
+fn palette_key($got)
+  $resolved = $got.resolved ?? {}
+  if $got.incarnation == nil or $resolved.source_digest == nil then return nil end
+  return json_encode([$got.incarnation, resolved_member($resolved, "mode"), resolved_member($resolved, "accent"),
+    $resolved.source_digest, map($PALETTE_KEYS, fn($k) = $got.values[$k] ?? nil)])
+end
+
 fn read_record()
   for $attempt = 1 to 3
-    $values = ask("settings.get", {binding: $BINDING, view: "values"})
+    $values = ask("settings.get", {binding: $BINDING, view: "values", keys: $KEYS, prefixes: [$FAMILY]})
+    if $values.values["appearance.export_desktop"] == false then return {values: $values, palette: nil} end
+    $key = palette_key($values)
+    if $key != nil and $S.palette != nil and $S.palette.key == $key then
+      return {values: $values, palette: $S.palette.palette}
+    end
     $palette = ask("settings.palette", {binding: $BINDING})
     if $values.incarnation != nil and $values.revision != nil and $values.incarnation == $palette.incarnation and $values.revision == $palette.revision then
+      $S.palette = {key: $key, palette: $palette.palette}
       return {values: $values, palette: $palette.palette}
     end
   end
   raise("MOVED", "the record kept moving between the values and palette reads")
 end
 
--- One export: the whole plan, written where it differs.
-fn export_once($dry)
+-- The source text an export used, as {text, digest}, or nil when unknown. The
+-- read carries only the digest, so the text is the one a topic carried for
+-- the revision read, or the previous export's while the digest is unchanged.
+fn exported_source($got, $topic, $before)
+  $digest = ($got.resolved ?? {}).source_digest ?? nil
+  if $digest == nil then return nil end
+  if $topic != nil and $topic.incarnation == $got.incarnation and to_string($topic.revision) == to_string($got.revision) then
+    return {text: $topic.text, digest: $digest}
+  end
+  if $before != nil and $before.digest == $digest then return $before end
+  return nil
+end
+
+-- One export: the whole plan, written where it differs. `$topic` is the
+-- appearance topic that asked for it ({incarnation, revision, text}), or nil.
+fn export_once($dry, $topic = nil)
+  $before = ($S.held ?? {}).source ?? nil
+  -- A failed export must leave the next topic something to read for.
+  if not $dry then $S.held = nil end
   $rec = read_record()
   $v = $rec.values.values
   $revision = $rec.values.revision
+  $resolved = $rec.values.resolved ?? {}
+  $mode = resolved_member($resolved, "mode")
+  $held = {incarnation: $rec.values.incarnation, values: $v, mode: $mode, accent: resolved_member($resolved, "accent"),
+    source: exported_source($rec.values, $topic, $before)}
   if $v["appearance.export_desktop"] == false then
     $skipped = {revision: $revision, incarnation: $rec.values.incarnation, skipped: "appearance.export_desktop is false"}
-    if not $dry then $S.last = $skipped end
+    if not $dry then
+      $S.last = $skipped
+      $S.held = $held
+    end
     return $skipped
   end
-  $resolved = $rec.values.resolved ?? {}
-  $mode = $resolved["appearance.mode"] ?? $resolved.mode ?? nil
   if $mode == nil then raise("SETTINGS", "the appearance topic carries no resolved mode") end
   $res = $store.apply($ROOT, $STATE_DIR, $map.plan($v, $mode, $rec.palette), $dry)
   $out = {revision: $revision, incarnation: $rec.values.incarnation, mode: $mode, changed: $res.changed, unchanged: $res.unchanged, dry_run: $dry, at: now_iso()}
-  if not $dry then $S.last = $out end
+  if not $dry then
+    $S.last = $out
+    $S.held = $held
+  end
   return $out
 end
 
-fn reconcile($why)
+fn reconcile($why, $topic = nil)
   if is_file($PAUSED) then return nil end
   try
-    $r = export_once($DRY)
+    $r = export_once($DRY, $topic)
     if $r.skipped == nil then
       eprint("exportd-cosmic: " .. $why .. ": revision " .. to_string($r.revision) .. ", " .. to_string(len($r.changed)) .. " key(s) " .. if $DRY then "would change" else "written" end)
     end
@@ -115,6 +188,28 @@ fn reconcile($why)
   end
 end
 
+-- The settings under `prefix` that the export reads.
+fn picked($values, $prefix)
+  $out = {}
+  for $k in keys($values)
+    if starts_with($k, $prefix .. ".") and (contains($KEYS, $k) or starts_with($k, $FAMILY .. ".")) then
+      $out[$k] = $values[$k]
+    end
+  end
+  return $out
+end
+
+-- Whether a topic body differs from what was last exported.
+fn moved($prefix, $body)
+  $held = $S.held
+  if $held == nil or $body.incarnation != $held.incarnation or type($body.values) != "map" then return true end
+  if $prefix == "appearance" then
+    $resolved = $body.resolved ?? {}
+    if resolved_member($resolved, "mode") != $held.mode or resolved_member($resolved, "accent") != $held.accent then return true end
+  end
+  return not deep_eq(picked($body.values, $prefix), picked($held.values, $prefix))
+end
+
 fn on_topic($prefix, $body)
   -- Accept the parsed JSON map and a JSON-string payload containing JSON.
   for $decode = 1 to 2
@@ -122,9 +217,21 @@ fn on_topic($prefix, $body)
     try $body = json_parse($body) catch $m return nil end
   end
   if type($body) != "map" or not same_binding($body.binding) then return nil end
+  -- A delivery older than the last export changes nothing.
   $last = $S.last ?? {}
   if $body.incarnation == $last.incarnation and $last.revision != nil and $body.revision != nil and to_number($body.revision) <= to_number($last.revision) then return nil end
-  reconcile("settings " .. $prefix)
+  -- The source is too big to read back for comparison: compare the topic's
+  -- with the one the last export used, when that is known.
+  $topic = nil
+  $source_moved = false
+  if $prefix == "appearance" then
+    $text = if type($body.values) == "map" then $body.values["appearance.source"] ?? nil else nil end
+    $topic = {incarnation: $body.incarnation, revision: $body.revision, text: $text}
+    $was = ($S.held ?? {}).source ?? nil
+    $source_moved = $was == nil or $was.text != $text
+  end
+  if not $source_moved and not moved($prefix, $body) then return nil end
+  reconcile("settings " .. $prefix, $topic)
 end
 
 fn answer($v)
@@ -156,6 +263,7 @@ on settingsd.desktop.keys.default.shell.panels
 end
 
 on bus.connected
+  $S.palette = nil
   reconcile("connected")
 end
 
@@ -175,6 +283,7 @@ end
 on exportd.cosmic.reconcile desc "export the current settings now; clears a pause"
   try
     if is_file($PAUSED) then remove($PAUSED) end
+    $S.palette = nil
     answer(export_once($DRY))
   catch $e
     refuse($e)
@@ -184,6 +293,7 @@ end
 on exportd.cosmic.undo desc "restore every written key to its previous (default) or original contents {to}, then pause exporting"
   try
     $to = ($event.args ?? {}).to ?? "previous"
+    $S.held = nil
     $done = $store.undo($ROOT, $STATE_DIR, $to)
     mkdir($STATE_DIR)
     write_file($PAUSED, $to .. " " .. now_iso() .. "\n")

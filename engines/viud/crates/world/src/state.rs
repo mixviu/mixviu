@@ -148,6 +148,7 @@ pub struct Orchestrator {
     /// which output's size/scale the input-path contexts use. `None` until the first
     /// crossing resolves it; the resolver falls back to the sole/primary output.
     pub cursor_output: Option<drivers::output::base::OutputKey>,
+    pub output_scales: crate::comp::output_scale::OutputScales,
     /// Saved pointer-cursor state while a TOUCH sequence owns the single active
     /// output. `Some` ⇒ the cursor is "hidden" and touch drives the touched panel;
     /// the snapshot is restored (position + output) the moment a real pointer/mouse
@@ -338,6 +339,7 @@ impl Orchestrator {
             render_output: None,
             frame_serial: Default::default(),
             cursor_output: None,
+            output_scales: Default::default(),
             saved_cursor: None,
             finger_scroll_ramp: FingerScrollRamp::default(),
             control_ping: None,
@@ -561,7 +563,8 @@ impl Orchestrator {
         output: &smithay::output::Output,
         location: smithay::utils::Point<i32, smithay::utils::Logical>,
     ) {
-        self.for_each_space(|space| {
+        self.output_scales.apply_or_report(output);
+        self.for_each_space(|_, space| {
             space.map_output(output, location);
             space.refresh_outputs_with(|_window, _output| Some(unclipped()));
         });
@@ -574,7 +577,7 @@ impl Orchestrator {
     /// from the list, and the retain pass inside `refresh_outputs_with` is what turns
     /// that into `wl_surface.leave`.
     pub fn unmap_output_everywhere(&mut self, output: &smithay::output::Output) {
-        self.for_each_space(|space| {
+        self.for_each_space(|_, space| {
             space.unmap_output(output);
             space.refresh_outputs_with(|_window, _output| Some(unclipped()));
         });
@@ -582,7 +585,10 @@ impl Orchestrator {
 
     /// Run `f` against every world's window Space. Overlay worlds hold none and are
     /// skipped.
-    fn for_each_space(&mut self, mut f: impl FnMut(&mut smithay::desktop::Space<Window>)) {
+    pub(crate) fn for_each_space(
+        &mut self,
+        mut f: impl FnMut(uuid::Uuid, &mut smithay::desktop::Space<Window>),
+    ) {
         for id in self.worlds.ids() {
             if let Some(host) = self
                 .worlds
@@ -590,7 +596,7 @@ impl Orchestrator {
                 .storage_mut()
                 .try_get_mut(&crate::host::space::base::SPACE_MUT)
             {
-                f(&mut host.inner.state);
+                f(id, &mut host.inner.state);
             }
         }
     }
@@ -1158,7 +1164,7 @@ impl Orchestrator {
     ///   entered, and `output_leave` sends its own leaves — so a parked world is still
     ///   owed nothing.
     pub fn refresh_space(&mut self) {
-        self.for_each_space(|space| {
+        self.for_each_space(|_, space| {
             space.refresh_alive();
         });
         // The X11 configures staged this frame, once per presented frame — see

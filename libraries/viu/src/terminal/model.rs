@@ -1689,7 +1689,11 @@ impl Terminal {
             .and_then(|outcome| outcome.matched)
             .zip(search_colors);
         let defaults = *self.default_colours.lock().unwrap();
-        let mut palette = List::from(&Colors::default());
+        // Rio parses the built-in hex colours with fresh regular expressions.
+        // Copy only the immutable base. Theme and OSC overrides are per frame.
+        static BASE: std::sync::LazyLock<List> =
+            std::sync::LazyLock::new(|| List::from(&Colors::default()));
+        let mut palette = *BASE;
         if let Some((foreground, background, ansi)) = defaults {
             use rio_vt::config::colors::NamedColor;
             let rgba = |rgb: [u8; 3]| {

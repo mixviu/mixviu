@@ -2,7 +2,7 @@
 -- mesh_join.mix — author one node into a mesh inventory and create a signed
 -- proposal for a later deliberate rollout.
 --
---   mix _bin/mesh_join.mix <node> <wg-pubkey> <inventory.mix> \
+--   mix _bin/mesh_join.mix <node> <wg-pubkey|-> <inventory.mix> \
 --     [--secrets-db DB] [--no-sign] [--no-gen]
 --
 -- The inventory argument is mandatory: a bare run cannot mutate the canonical
@@ -88,7 +88,7 @@ while $i < len($argv)
   $i = $i + 1
 end
 if len($pos) != 3 then
-  print("  ERROR: usage: mix mesh_join.mix <node> <wg-pubkey> <inventory.mix> [--secrets-db DB] [--no-sign] [--no-gen]")
+  print("  ERROR: usage: mix mesh_join.mix <node> <wg-pubkey|-> <inventory.mix> [--secrets-db DB] [--no-sign] [--no-gen]")
   exit(2)
 end
 $node = $pos[0]
@@ -262,7 +262,7 @@ if $do_sign and $inv_is_canon then
   $floor = $m.mesh_baseline_read($BASELINE)
 end
 
-$d.die_if(not $m.is_valid_b64key($wgpub),
+$d.die_if($wgpub != "-" and not $m.is_valid_b64key($wgpub),
   "wg-pubkey is not a 44-char base64 key: '" .. $wgpub .. "'")
 $d.die_if(not $m.is_valid_label($node),
   "invalid node name '" .. $node .. "' (SPEC 01 label grammar)")
@@ -327,7 +327,8 @@ if is_file($targets_path) then
 end
 $remote_mix = $d.remote_mix($node)
 if $desk_target != nil then
-  $tls = $desk.enrol_bus_tls($desk_target,$remote_mix,$d.remote_roots($node,$desk_target.host).prefix,$new_epoch)
+  $native = $d.desk_native($desk_target)
+  $tls = $desk.enrol_bus_tls($desk_target,$native.mix_bin,$native.prefix,$new_epoch,nil,$native.host_mix_bin)
 else
   $tls_path = $d.remote_roots($node).etc .. "/noded/bus-tls.seed"
   $tls_result = ssh_exec($node,[$remote_mix,"mesh","bus-tls-gen","--path",$tls_path],{mix_bin:$remote_mix,timeout:60})
@@ -337,7 +338,11 @@ $tls_pub = $tls.pubkey
 
 -- Insert the member first and bump only indented inventory keys, preserving the
 -- hand-authored comments and formatting around the strict-data map.
-$member_text = "    {\n      name: \"" .. $node .. "\",\n      mesh_ip: \"" .. $ip .. "\",\n      bus: true,\n      status: \"active\",\n      credentials: [\n        { kind: \"wg\", pubkey: \"" .. $wgpub .. "\", from_epoch: " .. ("" .. $new_epoch) .. ", until_epoch: nil },\n        { kind: \"d2\", pubkey: \"" .. $d2pub .. "\", from_epoch: " .. ("" .. $new_epoch) .. ", until_epoch: nil },\n        { kind: \"bus-tls\", pubkey: \"" .. $tls_pub .. "\", from_epoch: " .. ("" .. $new_epoch) .. ", until_epoch: nil }\n      ],\n      last_touched_epoch: " .. ("" .. $new_epoch) .. "\n    },"
+$entries = []
+for $credential in $m.join_credentials($new_epoch,$wgpub,$d2pub,$tls_pub)
+  push($entries,"        " .. data_encode($credential))
+end
+$member_text = "    {\n      name: \"" .. $node .. "\",\n      mesh_ip: \"" .. $ip .. "\",\n      bus: true,\n      status: \"active\",\n      credentials: [\n" .. join($entries,",\n") .. "\n      ],\n      last_touched_epoch: " .. ("" .. $new_epoch) .. "\n    },"
 
 $source = read_file($INVENTORY)
 $output = []

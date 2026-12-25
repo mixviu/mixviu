@@ -32,6 +32,7 @@ use toolkit::layer::{
 
 type Shared = Arc<Mutex<State>>;
 type Key = (String, String);
+type EngagedCorners = BTreeMap<String, (String, String)>;
 const TOPBAR_SCENE: &str = "topbar";
 fn supports_window_previews(info: &Value) -> bool {
     info["capture_window_max"]["width"]
@@ -226,6 +227,8 @@ struct State {
     look_revision: u64,
     corner_events: u64,
     corner_phases: Vec<String>,
+    // Each seat has one corner detector. Keep its output name and corner.
+    engaged_corners: EngagedCorners,
     outputs: Value,
     publish: Vec<String>,
     hover: Value,
@@ -313,6 +316,7 @@ impl State {
             look_revision: 0,
             corner_events: 0,
             corner_phases: Vec::new(),
+            engaged_corners: BTreeMap::new(),
             outputs: Value::Null,
             publish: Vec::new(),
             hover: Value::Null,
@@ -346,8 +350,68 @@ impl State {
         if self.bus_connected != Some(connected) {
             self.bus_connected = Some(connected);
             self.bus_outage_warned = false;
+            if !connected {
+                self.engaged_corners.clear();
+            }
             self.wake();
         }
+    }
+
+    fn update_corners(&mut self, update: impl FnOnce(&mut EngagedCorners)) {
+        // One seat can move between outputs, or join another on the same one.
+        // Compare only the requested tips whose visibility depends on a corner.
+        let hidden = |corners: &EngagedCorners| {
+            self.tips
+                .keys()
+                .filter(|output| corners.values().any(|(o, _)| o == *output))
+                .collect::<BTreeSet<_>>()
+        };
+        let before = hidden(&self.engaged_corners);
+        update(&mut self.engaged_corners);
+        if before != hidden(&self.engaged_corners) {
+            self.wake();
+        }
+    }
+
+    fn registry_changed(&mut self, comp: &str, body: &Value, gap: bool) -> bool {
+        let registered = body["path"] == "services.registered";
+        if registered && let Some(names) = body["new"].as_array() {
+            self.release_absent_holders(names);
+        }
+        let contains = |names: &Value| {
+            names
+                .as_array()
+                .is_some_and(|names| names.iter().any(|name| name == comp))
+        };
+        let was_present = registered && contains(&body["old"]);
+        let present = registered && contains(&body["new"]);
+        if present || was_present {
+            self.window_previews = false;
+        }
+        // A coalesced restart looks like an unrelated registration when the
+        // compositor stays in both lists. Clearing then would show a waiting
+        // tip under a live corner. Keep it hidden until a gap or membership change.
+        if gap || present != was_present {
+            self.update_corners(BTreeMap::clear);
+        }
+        present || gap
+    }
+
+    fn sync_outputs(&mut self, outputs: Value) {
+        if self.outputs != outputs {
+            self.outputs = outputs;
+            self.outputs_changed();
+        }
+    }
+
+    fn outputs_changed(&mut self) {
+        self.engaged_corners.retain(|_, (output, _)| {
+            self.outputs
+                .as_object()
+                .is_some_and(|rows| rows.values().any(|row| row["name"] == *output))
+        });
+        self.observe_panels();
+        self.wake();
     }
 
     fn project_bus_outage(&mut self, name: &str, content: &mut Arc<Content>) {
@@ -1257,7 +1321,11 @@ impl LayerProgram for Program {
             (info, || origin),
         );
         if let Some(error) = self.state.lock().unwrap().errors.get(&name)
-            && crate::dev_loop::error_strip(ui, &format!("{error} — open Scene Editor"))
+            && crate::dev_loop::error_strip(
+                ui,
+                &format!("{error} — open Scene Editor"),
+                egui::Align::Max,
+            )
         {
             let _ = self.send.send(Outgoing::Fire(
                 crate::dev_loop::scenes_service(),
@@ -1491,6 +1559,8 @@ impl LayerProgram for TooltipProgram {
                 );
             }
             Some((at.anchor, at.tip.clone()))
+        } else if shared.engaged_corners.values().any(|(o, _)| o == output) {
+            None
         } else {
             shared.tips.get(output).map(|(edge, at)| {
                 let mut tip = at.tip.clone();
@@ -1551,11 +1621,9 @@ impl LayerProgram for TooltipProgram {
     fn removed(&mut self, _: &egui::Context, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default");
         self.cards.remove(output);
-        self.state
-            .lock()
-            .unwrap()
-            .contexts
-            .remove(&(output.into(), "tooltip".into()));
+        let mut shared = self.state.lock().unwrap();
+        shared.contexts.remove(&(output.into(), "tooltip".into()));
+        shared.engaged_corners.retain(|_, (o, _)| o != output);
     }
 }
 
@@ -2253,6 +2321,8 @@ async fn worker_connected(
         // Compositor work below is gated directly on the live Bus connection.
         if let Some(live) = settings::native::live_generation(&client) {
             if generation != Some(live) {
+                // The connection watch can coalesce a disconnect and reconnect.
+                state.lock().unwrap().update_corners(BTreeMap::clear);
                 pending_scene_deltas.clear();
                 scene_floor = None;
                 scenes_stale = true;
@@ -2288,8 +2358,7 @@ async fn worker_connected(
                     .as_u64()
                     .unwrap_or(250);
                 drop(previews);
-                shared.outputs = outputs;
-                shared.observe_panels();
+                shared.sync_outputs(outputs);
                 Ok::<_, bus::SupervisedError>(())
             };
             comp_dirty = !matches!(
@@ -2505,15 +2574,8 @@ async fn worker_connected(
                             // Names-only native registry hints cannot identify
                             // which incarnation changed. Re-sync per delivery
                             // until native discovery carries registration ids.
-                            if body["path"] == "services.registered" && let Some(names) = body["new"].as_array() {
-                                state.lock().unwrap().release_absent_holders(names);
-                            }
-                            let arrived = body["path"] == "services.registered" && body["new"].as_array().is_some_and(|names| names.contains(&json!(comp)));
-                            let left = body["path"] == "services.registered" && !arrived && body["old"].as_array().is_some_and(|names| names.contains(&json!(comp)));
-                            if arrived || left {
-                                state.lock().unwrap().window_previews = false;
-                            }
-                            if arrived || body["gap"] == true || command.header("gap")==Some("true") {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
+                            let gap = body["gap"] == true || command.header("gap")==Some("true");
+                            if state.lock().unwrap().registry_changed(&comp, &body, gap) {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
                     }
                     if generation==Some(command.generation)
                         && let Some((gap, delta))=scene_notice(&command,&scenes,&scenes_topic,&mut last_scene_seq)
@@ -2545,8 +2607,14 @@ async fn worker_connected(
                     }
                     if command.header("broker_service")==Some(comp.as_str()) && command.header("broker_origin")==Some("local")
                         && let Ok(body)=serde_json::from_str::<Value>(&command.body) {
-                            if command.topic()==Some(format!("{comp}.props.changed").as_str()) && (body["gap"]==true || command.header("gap")==Some("true")) {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
-                            topic(&state,&comp,command.topic().unwrap_or(""),&body);
+                            let name = command.topic().unwrap_or("");
+                            let gap = body["gap"]==true || command.header("gap")==Some("true");
+                            if name == format!("{comp}.props.changed") && gap {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
+                            if matches!(name.strip_prefix(&comp), Some(".corner.entered" | ".corner.left"))
+                                && generation != Some(command.generation) {
+                                continue;
+                            }
+                            topic(&state,&comp,name,&body,gap);
                     }
                     if let Some(next)=consumer.native_delivery(&command) {work=Some(next);}
                     continue;
@@ -2592,7 +2660,7 @@ fn update_scene_errors(state: &Shared, diagnostics: &crate::dev_loop::Diagnostic
     }
 }
 
-fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
+fn topic(state: &Shared, comp: &str, topic: &str, body: &Value, gap: bool) {
     let mut shared = state.lock().unwrap();
     if topic == format!("{comp}.chrome.action.hover") {
         shared.hover = body["hover"].clone();
@@ -2604,13 +2672,17 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
             return;
         };
         if path == "outputs" {
-            shared.outputs = body["new"].clone();
+            shared.sync_outputs(body["new"].clone());
+            return;
         } else if let Some(rest) = path.strip_prefix("outputs.") {
             if rest.contains('.') {
                 let pointer = format!("/{}", rest.replace('.', "/"));
                 let Some(slot) = shared.outputs.pointer_mut(&pointer) else {
                     return;
                 };
+                if *slot == body["new"] {
+                    return;
+                }
                 *slot = body["new"].clone();
             } else {
                 if !shared.outputs.is_object() {
@@ -2618,7 +2690,11 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
                 }
                 let rows = shared.outputs.as_object_mut().unwrap();
                 if body["new"].is_null() {
-                    rows.remove(rest);
+                    if rows.remove(rest).is_none() {
+                        return;
+                    }
+                } else if rows.get(rest) == Some(&body["new"]) {
+                    return;
                 } else {
                     rows.insert(rest.into(), body["new"].clone());
                 }
@@ -2626,8 +2702,7 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
         } else {
             return;
         }
-        shared.observe_panels();
-        shared.wake();
+        shared.outputs_changed();
         return;
     }
     if topic == format!("{comp}.corner.input") {
@@ -2647,6 +2722,29 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
         .map(|(o, _)| o)
         .find(|o| o.as_str() == key || comp_model::snapshot::output_key(o) == key)
         .cloned();
+    let entered = topic == format!("{comp}.corner.entered");
+    if entered || topic == format!("{comp}.corner.left") {
+        let output = output.or_else(|| shared.outputs[key]["name"].as_str().map(String::from));
+        shared.update_corners(|corners| {
+            // A gap can arrive alone or accompany a fresh event.
+            if gap {
+                corners.clear();
+            }
+            let Some(output) = output else { return };
+            let (Some(seat @ ("human" | "agent")), Some(corner @ ("tl" | "tr" | "bl" | "br"))) =
+                (body["seat"].as_str(), body["corner"].as_str())
+            else {
+                return;
+            };
+            let engagement = (output, corner.to_owned());
+            if entered {
+                corners.insert(seat.into(), engagement);
+            } else if corners.get(seat) == Some(&engagement) {
+                corners.remove(seat);
+            }
+        });
+        return;
+    }
     let Some(output) = output else {
         return;
     };

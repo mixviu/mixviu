@@ -27,6 +27,8 @@ struct Choice {
     command: Option<String>,
     index: Option<u32>,
     checked: Option<bool>,
+    show: Option<bool>,
+    remember: Option<bool>,
     #[serde(default)]
     workspaces: bool,
 }
@@ -37,7 +39,7 @@ pub(super) struct Popup {
     requested_ms: f64,
     target: Value,
     menu: Menu,
-    actions: Vec<(String, Option<u32>)>,
+    actions: Vec<(String, Value)>,
     citizen: Option<String>,
 }
 
@@ -54,7 +56,17 @@ impl Popup {
         let mut row = |choice: Choice| {
             let id = actions.len().to_string();
             let enabled = choice.command.is_some();
-            actions.push((choice.command.unwrap_or_default(), choice.index));
+            let mut args = json!({});
+            if let Some(index) = choice.index {
+                args["index"] = json!(index);
+            }
+            if let Some(show) = choice.show {
+                args["show"] = json!(show);
+            }
+            if let Some(remember) = choice.remember {
+                args["remember"] = json!(remember);
+            }
+            actions.push((choice.command.unwrap_or_default(), args));
             Entry::Row(Row {
                 id: Some(id.into()),
                 label: choice.label,
@@ -119,11 +131,12 @@ impl Popup {
     }
 
     fn action(&self, pick: &str) -> Option<(String, Value)> {
-        let (command, index) = self.actions.get(pick.parse::<usize>().ok()?)?;
-        let mut target = self.target.clone();
-        if let Some(index) = index {
-            target["index"] = json!(index);
+        let (command, args) = self.actions.get(pick.parse::<usize>().ok()?)?;
+        if command.is_empty() {
+            return None;
         }
+        let mut target = self.target.clone();
+        target.as_object_mut()?.extend(args.as_object()?.clone());
         Some((command.clone(), target))
     }
 }
@@ -408,6 +421,50 @@ pub(super) fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn title_bar_rows_send_the_choice_to_the_window_generation() {
+        let event = open_event("comp.window.menu.changed", 20);
+        let mut model: Value = serde_json::from_str(&event.body).unwrap();
+        let row = |popup: &Popup, label| {
+            popup
+                .menu
+                .entries
+                .iter()
+                .find_map(|entry| match entry {
+                    Entry::Row(row) if row.label == label => Some(row.clone()),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        for (state, label, show) in [
+            ("shown", "Hide title bar", false),
+            ("hidden", "Show title bar", true),
+        ] {
+            model["title_bar"] = json!(state);
+            model["title_bar_app_hidden"] = json!(show);
+            let popup = Popup::from_event(&model).unwrap();
+            let toggle = row(&popup, label);
+            assert!(toggle.enabled);
+            let remember = row(&popup, "Always hide for this app");
+            assert_eq!(remember.checked, Some(show));
+            for (item, remember) in [(toggle, false), (remember, true)] {
+                let id = item.id.unwrap();
+                let (command, args) = popup.action(id.as_ref()).unwrap();
+                assert_eq!(command, "comp.window.decorations");
+                assert_eq!(args["id"], 7);
+                assert_eq!(args["generation"], 3);
+                assert_eq!(args["show"], show);
+                assert_eq!(args.get("remember").is_some(), remember);
+            }
+        }
+        model["title_bar"] = json!("client");
+        model["title_bar_reason"] = json!("This app draws its own title bar");
+        model["title_bar_app_reason"] = model["title_bar_reason"].clone();
+        let popup = Popup::from_event(&model).unwrap();
+        assert!(!row(&popup, "This app draws its own title bar").enabled);
+        assert!(!row(&popup, "Always hide for this app").enabled);
+    }
 
     fn label(shape: &egui::Shape, text: &str) -> Option<egui::Rect> {
         match shape {

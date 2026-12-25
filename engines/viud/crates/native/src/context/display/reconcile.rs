@@ -173,6 +173,7 @@ fn bring_up(
             new_mode,
             None,
             (position.x, position.y),
+            state.inner.output_scales.startup,
         );
         let global = output.create_global::<dispatcher::state::Dispatch>(&ctx.display_handle);
         ctx.pipe_mut().global = Some(global);
@@ -339,13 +340,16 @@ fn add_output(
     let x: i32 = ctx
         .outputs
         .iter()
-        .map(|p| {
-            let s = p.output.current_scale().fractional_scale();
-            (f64::from(p.mode.size.w) / if s > 0.0 { s } else { 1.0 }).round() as i32
-        })
+        .filter_map(|p| p.output.logical_size().map(|size| size.w))
         .sum();
     let mode = Mode::from(built.drm_mode);
-    kms::output::physical::apply_initial_state(&output, mode, None, (x, 0));
+    kms::output::physical::apply_initial_state(
+        &output,
+        mode,
+        None,
+        (x, 0),
+        state.inner.output_scales.startup,
+    );
     // Keep the GlobalId so the pipe's `wl_output` can be destroyed when this output is
     // pruned (disconnect/deactivate) — otherwise a stale global lingers and re-adding
     // the monitor advertises a duplicate.

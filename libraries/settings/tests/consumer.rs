@@ -687,6 +687,60 @@ fn native_deliveries_require_owner_topic_and_generation_and_bound_bad_data() {
 }
 #[cfg(feature = "native")]
 #[test]
+fn a_drop_marker_reads_once_without_a_fault_or_back_off() {
+    use bus::native_client::IncomingCommand;
+    let mut state = consumer();
+    activate(&mut state, snapshot(1, "a"));
+    let mut marker = IncomingCommand {
+        generation: 0,
+        from: "noded".into(),
+        command: topics::snapshot_topic("default"),
+        id: None,
+        args: serde_json::Value::Null,
+        body: r#"{"gap":true,"lost_count":3}"#.into(),
+        headers: BTreeMap::from([
+            ("topic".into(), topics::snapshot_topic("default")),
+            ("broker_service".into(), "settingsd".into()),
+            ("gap".into(), "true".into()),
+        ]),
+    };
+    assert!(state.native_delivery(&marker).is_none(), "old connection");
+    assert!(state.is_confirmed());
+
+    marker.generation = 1;
+    let read = state.native_delivery(&marker).expect("one read");
+    assert_eq!(read.kind(), WorkKind::Read);
+    assert!(state.fault().is_none());
+    assert!(state.retry_deadline().is_none());
+    assert_eq!(state.current().unwrap().revision, Revision(1));
+    // Markers that arrive during the read share one more.
+    for _ in 0..100 {
+        assert!(state.native_delivery(&marker).is_none());
+    }
+    let again = state
+        .complete(&read, Ok(Some(snapshot(4, "a"))))
+        .expect("one read for the markers during the first");
+    assert!(state.complete(&again, Ok(Some(snapshot(4, "a")))).is_none());
+    assert!(state.is_confirmed());
+    assert!(state.fault().is_none());
+    assert_eq!(state.current().unwrap().revision, Revision(4));
+
+    // A back-off that is already running keeps its deadline.
+    marker.headers.remove("gap");
+    assert!(state.native_delivery(&marker).is_none());
+    let deadline = state.retry_deadline().expect("back-off");
+    marker.headers.insert("gap".into(), "true".into());
+    for _ in 0..100 {
+        assert!(state.native_delivery(&marker).is_none());
+        assert_eq!(state.retry_deadline(), Some(deadline));
+    }
+    let read = state.retry().expect("the read at the deadline");
+    assert!(state.complete(&read, Ok(Some(snapshot(5, "a")))).is_none());
+    assert!(state.is_confirmed());
+    assert_eq!(state.current().unwrap().revision, Revision(5));
+}
+#[cfg(feature = "native")]
+#[test]
 fn decoder_captured_before_rebind_is_fenced_after_it() {
     use bus::native_client::IncomingCommand;
     let mut state = consumer();

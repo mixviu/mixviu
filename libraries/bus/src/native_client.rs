@@ -25,6 +25,6 @@ pub use native::{
 };
 pub use types::IncomingCommand;
 pub use unix::{
-    BrokerAccount, ConnectError, Delivery, ServerPeerCredentials, UnixConnectOptions,
-    UnixConnectOutcome, VerifiedCommand, VerifiedConnection,
+    BrokerAccount, ConnectError, Delivery, Refusal, RefusalReason, ServerPeerCredentials,
+    UnixConnectOptions, UnixConnectOutcome, VerifiedCommand, VerifiedConnection,
 };

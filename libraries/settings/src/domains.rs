@@ -105,13 +105,18 @@ impl ChangePlan {
         // A schema 3 snapshot also carries the shell keys only v2 has (the
         // panel autohide, `window.gaps`), which no effective context holds:
         // their registry domains add to the plan. It may over-report.
+        // The compositor reads the last three from its shell snapshot: without
+        // them here a change is recorded as presented and never reaches it.
         let native = |values: &Values| -> Values {
             values
                 .iter()
                 .filter(|(k, _)| {
                     k.starts_with("window.")
                         || k.starts_with("shell.")
-                        || (shell && k.starts_with("agent_seat."))
+                        || (shell
+                            && (k.starts_with("agent_seat.")
+                                || k.starts_with("displays.")
+                                || k.as_str() == "power.screen_off_s"))
                 })
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect()
@@ -126,6 +131,7 @@ impl ChangePlan {
             // Only a context that draws the shell takes its keys.
             plan.shell |= shell && v.shell;
             plan.input |= shell && v.input;
+            plan.system |= shell && v.system;
         }
         plan.shell |= shell && previous.is_none_or(|s| s.desktop.shell != next.desktop.shell);
         plan.layout |= plan.shell;

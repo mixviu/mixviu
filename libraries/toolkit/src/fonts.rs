@@ -23,7 +23,10 @@
 
 use crate::theme::Theme;
 use egui::{FontData, FontDefinitions, FontFamily, FontId};
-use std::sync::Arc;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 pub mod optional;
 
 /// The named family for emphasised body text.
@@ -36,6 +39,10 @@ pub const HEADING: &str = "heading";
 pub use theme::fonts::{CHROME_WEIGHT, INTER_WEIGHTS, inter_face, mono_face, weights};
 /// The font definitions for `theme`.
 pub fn definitions(theme: &Theme) -> FontDefinitions {
+    definitions_from(theme, &optional::directory()).0
+}
+
+fn definitions_from(theme: &Theme, dir: &Path) -> (FontDefinitions, bool) {
     let ui = theme::fonts::resolve(theme, theme::fonts::Role::Body, 1.0).weight;
     let display = theme::fonts::resolve(theme, theme::fonts::Role::Heading, 1.0).weight;
     let mut fonts = FontDefinitions::default();
@@ -76,7 +83,9 @@ pub fn definitions(theme: &Theme) -> FontDefinitions {
             .families
             .insert(FontFamily::Name(family.into()), stack);
     }
-    let _ = optional::register(&mut fonts, &optional::directory());
+    if optional::register(&mut fonts, dir).is_err() {
+        return (fonts, false);
+    }
     // Optional families are chosen by the design's existing typography roles.
     for (role, target, weight) in [
         (design::TypographyRole::Ui, FontFamily::Proportional, ui),
@@ -109,12 +118,34 @@ pub fn definitions(theme: &Theme) -> FontDefinitions {
             fonts.families.insert(target, stack);
         }
     }
-    fonts
+    (fonts, true)
+}
+
+/// Select an optional font bundle for this context before installing a theme.
+#[doc(hidden)]
+pub fn set_optional_directory(ctx: &egui::Context, dir: PathBuf) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("toolkit.optional-font-directory"), dir));
+}
+
+fn incomplete_optional() -> egui::Id {
+    egui::Id::unique("toolkit.optional-font-incomplete")
 }
 
 /// Install `theme`'s fonts on `ctx`.
 pub fn install(ctx: &egui::Context, theme: &Theme) {
-    ctx.set_fonts(definitions(theme));
+    let dir = ctx
+        .data(|d| d.get_temp::<PathBuf>(egui::Id::unique("toolkit.optional-font-directory")))
+        .unwrap_or_else(optional::directory);
+    let (fonts, complete) = definitions_from(theme, &dir);
+    ctx.set_fonts(fonts);
+    ctx.data_mut(|d| d.insert_temp(incomplete_optional(), !complete));
+}
+
+/// Retry the font install if the theme's last install left the bundle incomplete.
+pub fn retry_optional(ctx: &egui::Context, theme: &Theme) {
+    if ctx.data(|d| d.get_temp::<bool>(incomplete_optional())) == Some(true) {
+        install(ctx, theme);
+    }
 }
 
 /// Emphasised body text at `size`.

@@ -219,7 +219,7 @@ pub fn menu_viewport(app_id: &str) -> Option<&str> {
         .filter(|v| !v.is_empty())
 }
 
-fn app_id(window: &Window) -> Option<String> {
+pub(crate) fn app_id(window: &Window) -> Option<String> {
     if let Some(x11) = window.x11_surface() {
         return Some(x11.class());
     }
@@ -376,7 +376,15 @@ pub fn extents(window: &Window) -> Option<DecoExtents> {
     if !decorated(window) {
         return None;
     }
-    installed().map(|theme| DecoExtents::of(&theme.deco))
+    installed().map(|theme| frame_extents(window, &theme.deco))
+}
+
+pub(crate) fn frame_extents(window: &Window, theme: &crate::layout::DecoTheme) -> DecoExtents {
+    let mut extents = DecoExtents::of(theme);
+    if crate::title_bar::hidden(window) {
+        extents.top = extents.bottom;
+    }
+    extents
 }
 
 /// How far `window`'s chrome reaches outside its content on any side (logical
@@ -496,9 +504,19 @@ pub fn constrained(window: &Window) -> bool {
 /// `outer` (an output's usable area, for a maximised window). `outer` itself
 /// when the window has no chrome.
 pub fn content_area(window: &Window, outer: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    match installed()
+        .filter(|_| owns_frame(window))
+        .map(|theme| frame_extents(window, &theme.deco))
+    {
+        Some(extents) => inset(outer, extents),
+        None => outer,
+    }
+}
+
+pub(crate) fn owns_frame(window: &Window) -> bool {
     // A placement is also computed while fullscreen exits. Its old committed
     // fullscreen flag must not suppress the chrome inset of the normal frame.
-    let decorated = if let Some(x11) = window.x11_surface() {
+    if let Some(x11) = window.x11_surface() {
         policy::x11::decoration_mode(
             x11.is_override_redirect(),
             ssd_enabled(),
@@ -509,13 +527,6 @@ pub fn content_area(window: &Window, outer: Rectangle<i32, Logical>) -> Rectangl
         window
             .toplevel()
             .is_some_and(dispatcher::wayland::xdg::decoration::mode::server_side)
-    };
-    match installed()
-        .filter(|_| decorated)
-        .map(|theme| DecoExtents::of(&theme.deco))
-    {
-        Some(extents) => inset(outer, extents),
-        None => outer,
     }
 }
 
