@@ -57,8 +57,11 @@ end
 -- keep the files. A running trial can still write there: stop it first. -T makes
 -- cp refuse a link as the destination, which could lead back into the trial, and
 -- the copy keeps the guest user as its owner until chown gives it away.
+fn copy_command()
+  return "sudo cp -aT " .. paths_for("").root .. $GUEST_HOME .. ' ~/mixviu-home && sudo chown -R "$USER:" ~/mixviu-home (use another name if you already have one)'
+end
 fn remove_steps($command)
-  return "run " .. $command .. " stop, copy its files with sudo cp -aT " .. paths_for("").root .. $GUEST_HOME .. ' ~/mixviu-home && sudo chown -R "$USER:" ~/mixviu-home, check the copy, then run ' ..
+  return "run " .. $command .. " stop, copy its files with " .. copy_command() .. ", check the copy, then run " ..
     $command .. " remove (it deletes the trial and its home folder)"
 end
 -- A newer mixit asks for a newer release than an existing trial has. $flags are
@@ -1688,7 +1691,7 @@ try
     chmod($stamped,0o755)
     if default_release($stamped) != "1.0.0-alpha.2" or default_release($fake .. "/missing") != $published_release then raise("TEST","The default ignores the binary it asks") end
     remove($stamped)
-    if other_release("1.0.0-preview.1","1.0.0-alpha.2","sudo ./mixit try") != "This trial has MixViu 1.0.0-preview.1. This mixit installs 1.0.0-alpha.2 and cannot upgrade a trial in place yet. To keep using it, run sudo ./mixit try --version 1.0.0-preview.1 start. To move to 1.0.0-alpha.2, run sudo ./mixit try stop, copy its files with sudo cp -aT /var/lib/machines/mixviu-try/home/mix " .. '~/mixviu-home && sudo chown -R "$USER:" ~/mixviu-home' .. ", check the copy, then run sudo ./mixit try remove (it deletes the trial and its home folder) and sudo ./mixit try --version 1.0.0-alpha.2 start. On a console-only host add --headless-host before start." then
+    if other_release("1.0.0-preview.1","1.0.0-alpha.2","sudo ./mixit try") != "This trial has MixViu 1.0.0-preview.1. This mixit installs 1.0.0-alpha.2 and cannot upgrade a trial in place yet. To keep using it, run sudo ./mixit try --version 1.0.0-preview.1 start. To move to 1.0.0-alpha.2, run sudo ./mixit try stop, copy its files with sudo cp -aT /var/lib/machines/mixviu-try/home/mix " .. '~/mixviu-home && sudo chown -R "$USER:" ~/mixviu-home (use another name if you already have one)' .. ", check the copy, then run sudo ./mixit try remove (it deletes the trial and its home folder) and sudo ./mixit try --version 1.0.0-alpha.2 start. On a console-only host add --headless-host before start." then
       raise("TEST","An existing trial's refusal lost a command")
     end
     $console = other_release("1.0.0-preview.1","1.0.0-alpha.2","sudo ./mixit try"," --headless-host")
@@ -1869,6 +1872,7 @@ try
     if not owned($p) then refuse("STATE", "No owned installation. Inspect with sudo systemctl status " .. $unit .. "; for a manually managed unit, run sudo systemctl stop " .. $unit) end
     print("Stop " .. $machine .. if $action == "remove" then " and remove only its machine, state, nspawn file and drop-in" else "" end)
     if $action == "remove" then for $path in [$p.root .. " (with its home folder, " .. $GUEST_HOME .. ")",$p.state,$p.config,$p.drop] print("  " .. $path) end end
+    if $action == "remove" and is_dir($p.root .. $GUEST_HOME) then print("To keep its files, stop here, run " .. $trial_command .. " stop, then " .. copy_command()) end
     print("  Release this trial's runtime getty masks")
     if $g.opts["dry-run"] ?? false then exit(0) end
     if not ($g.opts.yes ?? false) then confirm_or_stop($action) end

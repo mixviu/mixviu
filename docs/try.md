@@ -100,7 +100,8 @@ sudo cp -aT /var/lib/machines/mixviu-try/home/mix ~/mixviu-home && sudo chown -R
 ```
 
 If you already have a `~/mixviu-home`, use another name in both places. Stop if the
-command reports an error. Links are copied as links. Check the copy. Then this deletes the trial **and its home folder**:
+command reports an error. Links are copied as links. Check the copy. Then this
+deletes the trial **and its home folder**:
 
 ```text
 sudo ./mixit try remove
