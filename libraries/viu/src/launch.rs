@@ -281,8 +281,17 @@ pub fn app_id(bundle: &Bundle) -> String {
         })
 }
 pub fn load(root: &Path, args: &[String]) -> Result<Bundle, String> {
+    load_with_bundle_read(root, args, || {})
+}
+
+pub(crate) fn load_with_bundle_read(
+    root: &Path,
+    args: &[String],
+    bundle_read: impl FnOnce(),
+) -> Result<Bundle, String> {
     let options = parse(args)?;
     let mut bundle = Bundle::load(root, &options.args)?;
+    bundle_read();
     if !bundle.manifest.allow_native_overrides
         && (options.service.is_some()
             || options.comp.is_some()
