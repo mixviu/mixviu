@@ -35,6 +35,8 @@
 {"class":"stored","default":3,"domains":["paint","layout"],"kind":"int","label":"settings-window-active-hint","max":64,"min":0,"page":"desktop/window-management","path":"window.active_hint","since":"1.0.0","step":1}
 {"alpha":false,"class":"stored","default":"accent","domains":["paint"],"kind":"colour_or","label":"settings-window-hint-colour","page":"desktop/window-management","path":"window.hint_colour","since":"1.0.0","words":["accent"]}
 {"class":"stored","default":null,"domains":["layout"],"kind":"int","label":"settings-window-gaps","max":500,"min":0,"page":"desktop/window-management","path":"window.gaps","since":"1.0.0","step":1,"tier":"main"}
+{"class":"stored","default":10,"domains":["input"],"kind":"int","label":"settings-window-snap-edge-px","max":64,"min":0,"page":"desktop/window-management","path":"window.snap.edge_px","since":"1.0.0","step":1}
+{"class":"stored","default":10,"domains":["input"],"kind":"int","label":"settings-window-snap-window-px","max":64,"min":0,"page":"desktop/window-management","path":"window.snap.window_px","since":"1.0.0","step":1}
 {"class":"stored","default":true,"domains":["paint","layout"],"kind":"bool","label":"settings-window-controls-minimize","page":"desktop/window-management","path":"window.controls.minimize","since":"1.0.0"}
 {"class":"stored","default":true,"domains":["paint","layout"],"kind":"bool","label":"settings-window-controls-maximize","page":"desktop/window-management","path":"window.controls.maximize","since":"1.0.0"}
 {"class":"stored","default":true,"domains":["paint"],"kind":"bool","label":"settings-window-clip-floating","page":"desktop/window-management","path":"window.clip_floating","since":"1.0.0"}

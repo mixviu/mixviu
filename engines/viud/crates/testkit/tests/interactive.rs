@@ -676,6 +676,120 @@ fn begin_move(h: &mut Harness, window: &Window) {
 }
 
 #[test]
+fn drag_snaps_outer_frames_at_all_nine_scale_stops() {
+    use smithay::output::{Mode, Scale};
+    use world::comp::usable::Reserved;
+
+    for quarter in 4..=12 {
+        let scale = f64::from(quarter) / 4.0;
+        let mut h = Harness::new();
+        let output = h.wire.inner.output.clone();
+        output.change_current_state(
+            Some(Mode {
+                size: (3840, 2160).into(),
+                refresh: 60_000,
+            }),
+            None,
+            Some(Scale::Fractional(scale)),
+            None,
+        );
+        let area = h.wire.inner.space.state.output_geometry(&output).unwrap();
+        assert_eq!(
+            (area.size.w, area.size.h),
+            ((3840.0 / scale).ceil() as i32, (2160.0 / scale).ceil() as i32)
+        );
+        let right = area.loc.x + area.size.w - 48;
+        h.wire.inner.comp.reserved.insert(
+            output.name(),
+            Reserved {
+                right: 48,
+                ..Default::default()
+            },
+        );
+        h.wire.inner.comp.set_tile_gap(8);
+        decor::window::install(decor::ChromeTheme::from_source(
+            decor::ChromeStyle::Win11,
+            None,
+        ));
+        let mut decorated = |w, h_px| {
+            let (surface, _, _) = h.mapped_toplevel(w, h_px);
+            let (id, window) = window(&h, &surface);
+            let top = window.toplevel().unwrap();
+            top.with_pending_state(|state| state.decoration_mode = Some(DecorationMode::ServerSide));
+            top.send_configure();
+            h.roundtrip();
+            h.client.commit(&surface);
+            h.roundtrip();
+            (id, window)
+        };
+        let (id, moving) = decorated(320, 220);
+        let (_, neighbour) = decorated(240, 240);
+        let initial = (200, 280);
+        let space = &mut h.wire.inner.space.state;
+        space.map_element(moving.clone(), initial, false);
+        space.map_element(neighbour.clone(), (850, 280), false);
+        let frame = |h: &Harness, window: &Window| {
+            let content = slot::rect(&h.wire.inner.space.state, window).unwrap();
+            decor::window::parts(window, content.loc, content.size)
+                .unwrap()
+                .frame
+                .to_i32_round()
+        };
+        let start = frame(&h, &moving);
+        let start_right = start.loc.x + start.size.w;
+        let neighbour_left = frame(&h, &neighbour).loc.x;
+        for expected_right in [right, neighbour_left - 8] {
+            h.wire.inner.space.state.map_element(moving.clone(), initial, false);
+            let at = (300.0, f64::from(start.loc.y + 10));
+            press_at(&mut h, &moving, at, true);
+            assert!(dispatcher::wayland::grab::interactive::start_chrome(
+                &mut h.wire.state,
+                &moving,
+                0,
+            ));
+            h.roundtrip();
+            apply(&mut h, &moving);
+            motion(&mut h, (at.0 + f64::from(expected_right - start_right - 6), at.1));
+            apply(&mut h, &moving);
+            assert!(preview(&h).is_empty());
+            let_go(&mut h);
+            apply(&mut h, &moving);
+            let landed = frame(&h, &moving);
+            assert_eq!(landed.loc.x + landed.size.w, expected_right, "scale {scale}");
+            assert_eq!(h.comp().placement(id), Placement::Floating);
+        }
+    }
+}
+
+#[test]
+fn drag_tile_zone_takes_precedence_over_snap_before_the_preview_arms() {
+    let mut h = Harness::new();
+    let (surface, _, _) = h.mapped_toplevel(240, 180);
+    let (id, window) = window(&h, &surface);
+    // The grab starts 5 px in from the frame's right edge. Moving to 11 px
+    // from the screen edge puts the frame 6 px away and the pointer in the zone.
+    h.wire.inner.space.state.map_element(window.clone(), (65, 140), false);
+    set_tiling(&mut h, "preview_delay_ms", serde_json::json!(100));
+    begin_move(&mut h, &window);
+    motion(&mut h, (1909.0, 540.0));
+    apply(&mut h, &window);
+    let frame = slot::rect(&h.wire.inner.space.state, &window).unwrap();
+    assert_eq!(frame.loc.x + frame.size.w, 1914, "the tile zone suppresses snapping");
+    assert!(preview(&h).is_empty());
+    h.advance_time(ms(100));
+    assert!(!preview(&h).is_empty());
+    let_go(&mut h);
+    apply(&mut h, &window);
+    assert_eq!(
+        h.comp().placement(id),
+        Placement::Tiled {
+            slot: world::comp::TileSlot::Right,
+            output: "testkit-0".into(),
+        }
+    );
+}
+
+#[test]
 fn hiding_cancels_client_and_chrome_move_and_resize_grabs() {
     for chrome in [false, true] {
         for edges in [0, 10] {

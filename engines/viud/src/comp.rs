@@ -1273,6 +1273,8 @@ impl CompEngine for Engine<'_> {
     }
     fn native_chrome_theme(&mut self, look: &decor::appearance::Look) {
         world::comp::region::follow(&look.theme);
+        self.lp.inner.comp.snap_zones =
+            world::comp::snap::Zones::new(look.snap_edge_px, look.snap_window_px);
         if self.lp.inner.comp.set_tile_gap(look.gaps) {
             policy_host::control::refresh_usable(self.lp);
         }
