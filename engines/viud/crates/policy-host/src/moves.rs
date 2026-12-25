@@ -138,7 +138,12 @@ mod tests {
         // One second of a 120 Hz drag.
         for frame in 0..120u32 {
             let now = start + Duration::from_micros(8_333) * frame;
-            let held = hold.hold(&moved("windows.s3.x", frame as f32 + 1.0), Some(3), true, now);
+            let held = hold.hold(
+                &moved("windows.s3.x", frame as f32 + 1.0),
+                Some(3),
+                true,
+                now,
+            );
             assert!(frame != 0 || !held, "the first move goes at once");
             assert_eq!(held, hold.deadline().is_some());
             published += u32::from(!held);
@@ -160,7 +165,10 @@ mod tests {
         assert!(hold.owes(Some(3), true, due));
         assert!(!hold.hold(&moved("windows.s3.x", 2.0), Some(3), true, due));
         assert_eq!(hold.deadline(), None);
-        assert!(!hold.owes(Some(3), true, due), "a fired timer leaves nothing owed");
+        assert!(
+            !hold.owes(Some(3), true, due),
+            "a fired timer leaves nothing owed"
+        );
     }
 
     #[test]
@@ -225,7 +233,10 @@ mod tests {
         assert!(!hold.hold(&moved("windows.s3.x", 1.0), Some(3), true, start));
         let now = start + Duration::from_millis(8);
         assert!(hold.hold(&moved("windows.s3.x", 2.0), Some(3), true, now));
-        assert!(hold.owes(Some(3), false, now), "even if the registry is quiet");
+        assert!(
+            hold.owes(Some(3), false, now),
+            "even if the registry is quiet"
+        );
         assert!(!hold.hold(&moved("windows.s3.x", 2.0), Some(3), false, now));
         assert_eq!(hold.deadline(), None);
     }
