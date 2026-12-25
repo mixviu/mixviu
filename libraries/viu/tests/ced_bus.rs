@@ -1121,7 +1121,11 @@ fn two_missing_files_stay_in_the_status_until_each_recovers() {
         );
     }
     let newer = "Failed: Something newer";
-    assert!(app.status_line().starts_with(newer), "{}", app.status_line());
+    assert!(
+        app.status_line().starts_with(newer),
+        "{}",
+        app.status_line()
+    );
     assert!(
         app.status_line().contains(contract),
         "{}",
