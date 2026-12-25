@@ -850,9 +850,10 @@
     }
 
     #[test]
-    fn renew_interval_is_two_thirds_of_the_granted_lease() {
+    fn renew_interval_keeps_a_third_and_the_margin_in_hand() {
         for (lease, seconds) in [
-            (Some(15_000), 10),
+            (Some(15_000), 8),
+            (Some(21_000), 14),
             (Some(30_000), 20),
             (Some(90_000), 60),
             (Some(120_000), 60),
@@ -896,11 +897,11 @@
     /// The real run loop against the real broker's 15 s lease. A window of 62 s
     /// (`TERM_RENEW_WINDOW_S=62`) makes the printed count the rate per minute.
     #[test]
-    fn run_loop_renews_at_two_thirds_of_the_brokers_lease() {
+    fn run_loop_renews_every_eight_seconds_of_the_brokers_lease() {
         let window: u64 = std::env::var("TERM_RENEW_WINDOW_S")
             .ok()
             .and_then(|seconds| seconds.parse().ok())
-            .unwrap_or(14);
+            .unwrap_or(12);
         let broker = Broker::start();
         runtime().block_on(async {
             let mut actor = test_actor(&broker);
@@ -914,8 +915,8 @@
             let (_requests, receiver) = tokio::sync::mpsc::unbounded_channel();
             let _ = tokio::time::timeout(Duration::from_secs(window), actor.run(receiver)).await;
             println!("renews={} in {window}s", actor.renews);
-            // Connecting renewed, so then one every 10 s.
-            assert_eq!(actor.renews as u64, (window - 2) / 10);
+            // Connecting renewed, so then one every 8 s.
+            assert_eq!(actor.renews as u64, window / 8);
             // Housekeeping is still every 5 s.
             assert!(lane.flushes.load(Ordering::Acquire) >= window.div_ceil(5));
             assert!(actor.own_lease.is_some());
@@ -935,7 +936,7 @@
             assert_eq!(actor.renews, 2);
             assert!(actor.own_lease.is_some());
             let next = actor.renew_due - tokio::time::Instant::now();
-            assert!(next > Duration::from_secs(6) && next <= Duration::from_secs(10));
+            assert!(next > Duration::from_secs(4) && next <= Duration::from_secs(8));
             actor.shutdown().await;
         });
     }

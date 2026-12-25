@@ -25,6 +25,9 @@ const RPC_BUDGET: Duration = Duration::from_secs(2);
 /// Renewal period when a session record states no lease.
 const RENEW_UNSTATED: Duration = Duration::from_secs(10);
 const RENEW_FLOOR: Duration = Duration::from_secs(2);
+/// Lease left when a renewal falls due: a renewal and its retry can both time
+/// out (4 s) and a child's admission check still has an RPC and a second over.
+const RENEW_MARGIN: Duration = Duration::from_secs(7);
 const RENEW_CEILING: Duration = Duration::from_secs(60);
 /// Local housekeeping: retries, cleanup, the launch pool, aged input permits and
 /// recovery. It sends nothing by itself, so renewal has its own due time.
@@ -887,11 +890,13 @@ async fn bounded<T>(
         .await
         .unwrap_or(Err(SessionFailure::InvalidResponse))
 }
-/// Two thirds of the granted lease: the last third is left for a slow or
-/// retried renewal.
+/// Two thirds of the granted lease, or sooner if that leaves less than
+/// `RENEW_MARGIN`.
 fn renew_interval(lease_remaining_ms: Option<u64>) -> Duration {
     lease_remaining_ms.map_or(RENEW_UNSTATED, |lease| {
-        Duration::from_millis(lease.saturating_mul(2) / 3).clamp(RENEW_FLOOR, RENEW_CEILING)
+        Duration::from_millis(lease.saturating_mul(2) / 3)
+            .min(Duration::from_millis(lease).saturating_sub(RENEW_MARGIN))
+            .clamp(RENEW_FLOOR, RENEW_CEILING)
     })
 }
 fn forbidden(error: &SessionFailure) -> bool {
