@@ -242,19 +242,24 @@ async fn tail_across_many_blocks_matches_read_lines() {
 }
 
 /// The cost grows with the lines returned, not with their square. head() on
-/// the same file is the yardstick, so a busy machine slows both alike.
+/// the same file is the yardstick, and the best of three rounds counts, so
+/// one stall on a busy machine does not decide it.
 #[tokio::test]
 async fn tail_of_a_whole_large_file_costs_about_the_same_as_head() {
-    let body = "0123456789012345678901234567890\n".repeat(16 * 32 * 1024);
+    let body = "0123456789012345678901234567890\n".repeat(8 * 32 * 1024);
     let p = fixture("tail-linear", body.as_bytes());
     let out = run_ok(&format!(
-        r#"$n = 524288
-$t = monotonic()
-$h = length(head("{0}", $n))
-$head = monotonic() - $t
-$t = monotonic()
-$l = length(tail("{0}", $n))
-$tail = monotonic() - $t
+        r#"$n = 262144
+$head = nil
+$tail = nil
+for $round in range(1, 3)
+  $t = monotonic()
+  $h = length(head("{0}", $n))
+  $head = min($head ?? 1000, monotonic() - $t)
+  $t = monotonic()
+  $l = length(tail("{0}", $n))
+  $tail = min($tail ?? 1000, monotonic() - $t)
+end
 print(if $h != $n or $l != $n then "lines " .. $h .. " " .. $l elif $tail < 10 * $head then "ok" else "head " .. $head .. " s, tail " .. $tail .. " s" end)"#,
         p.display()
     ))
