@@ -24,8 +24,11 @@ impl Bar {
             "o_test": {"name":"test","width":1280,"height":864},
             "o_other": {"name":"other","width":1280,"height":864},
         });
-        let calendar = include_str!("../../../../share/scenes/calendar/scene.mix")
-            .replacen("\"edge\":\"right\"", &format!("\"edge\":\"{calendar_edge}\""), 1);
+        let calendar = include_str!("../../../../share/scenes/calendar/scene.mix").replacen(
+            "\"edge\":\"right\"",
+            &format!("\"edge\":\"{calendar_edge}\""),
+            1,
+        );
         for (output, source, accepted_at) in [
             (
                 "test",
