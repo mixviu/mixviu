@@ -75,8 +75,9 @@ Audit and payload-intent rows are retained indefinitely. Completed intents also
 protect queue admission against stale puts, so do not prune them independently
 of that protection. Monitor table size and archive the database through the
 normal backup process; automatic age-based retention is not implemented.
-Registered service peers cannot cancel: cancellation is restricted to
-administrative CLI peers admitted by the broker socket boundary.
+Registered service peers and callers the broker has not verified cannot cancel.
+The command line is verified on the local Unix Bus socket; one configured with a
+`ws://` URL is not, and is refused with a hint.
 
 The recipient-domain migration collects pages of 256 rowids and recipients,
 then updates each page after closing its SELECT. All pages and the completion

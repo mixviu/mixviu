@@ -994,7 +994,7 @@ async fn cancel_queue(
     let result = async {
         anyhow::ensure!(
             cmd.from.is_empty(),
-            "queue cancellation requires an administrative CLI peer"
+            "registered service peers cannot cancel queued mail; run maild queue cancel ID on the mail node"
         );
         let args = try_resolve_args(cmd).map_err(anyhow::Error::msg)?;
         let request: QueueCancelRequest = match cmd.header("id") {
@@ -1278,16 +1278,17 @@ mod tests {
             body: String::new(),
             headers: Default::default(),
         };
-        cmd.headers.insert("id".into(), "invalid".into());
-        assert_eq!(cancel_queue(&cmd, "connection:cli", &db, &mailstore).await.0, 10);
-        assert_eq!(crate::smtp::queue::pending(&db.conn, id).await?.len(), 1);
-        cmd.headers.clear();
+        assert!(!admits(&cmd, Caller::Anonymous));
         assert_eq!(
             cancel_queue(&cmd, "connection:cli", &db, &mailstore).await.0,
             10,
             "registered non-admin peer must not cancel"
         );
         cmd.from.clear();
+        cmd.headers.insert("id".into(), "invalid".into());
+        assert_eq!(cancel_queue(&cmd, "connection:cli", &db, &mailstore).await.0, 10);
+        assert_eq!(crate::smtp::queue::pending(&db.conn, id).await?.len(), 1);
+        cmd.headers.clear();
         assert_eq!(cancel_queue(&cmd, "connection:cli", &db, &mailstore).await.0, 0);
         let actor: String = db.conn.lock().unwrap().query_row(
             "SELECT actor FROM smtp_queue_audit WHERE queue_id=?1",
