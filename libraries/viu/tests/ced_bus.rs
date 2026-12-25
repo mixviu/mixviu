@@ -608,6 +608,38 @@ fn opening_a_recovered_document_closes_the_pristine_placeholder() {
 }
 
 #[test]
+fn closing_the_last_file_opens_a_new_placeholder() {
+    for restored in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("session.json");
+        let file = "/tmp/ced-last.txt";
+        let launch = if restored { vec![] } else { vec![file.into()] };
+        let mut app = load_session(&launch, &path, restored.then_some(file));
+        let mut launched = (!restored).then(|| app.command("ced.open", json!({"paths":[file]})));
+        let open = app.job("open");
+        app.attach(&open);
+        if let Some(receipt) = launched.as_mut() {
+            assert_eq!(receipt.try_recv().unwrap().0, 0);
+        }
+        let mut receipt = app.command("ced.execute", json!({"id":"file.close","params":{"tab":1}}));
+        let close = app.job("close");
+        assert_eq!(close["payload"]["document"], "1");
+        app.complete_job(&close, 0, json!({}));
+        assert_eq!(receipt.try_recv().unwrap().0, 0);
+        let open = app.job("open");
+        assert_eq!(open["payload"]["document"], "2");
+        assert_eq!(open["payload"]["placeholder"], true);
+        assert_eq!(open["payload"]["args"], json!({"text":"","language":"text"}));
+        app.attach(&open);
+        assert!(app.jobs("open").is_empty());
+        let (_, tabs) = app.answered("ced.tabs", json!({}));
+        assert_eq!(tabs["active"], 2);
+        assert_eq!(tabs["tabs"].as_array().unwrap().len(), 1);
+        assert_eq!(tabs["tabs"][0]["placeholder"], true);
+    }
+}
+
+#[test]
 fn closing_the_last_placeholder_tab_leaves_the_empty_state() {
     let root = tempfile::tempdir().unwrap();
     let mut app = load_session(&[], &root.path().join("session.json"), None);
