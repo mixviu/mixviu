@@ -312,8 +312,8 @@ impl Dispatch {
         // lock surface or to nothing: a move to any other surface is refused
         // (a keyboard on a lock surface stays there, any other goes to nothing).
         let lock = &self.session_lock;
-        let focus = if lock.phase().active() && focus.as_ref().is_some_and(|s| !lock.owns(s)) {
-            keyboard.current_focus().filter(|s| lock.owns(s))
+        let focus = if lock.phase().active() && focus.as_ref().is_some_and(|s| !lock.owns_tree(s)) {
+            keyboard.current_focus().filter(|s| lock.owns_tree(s))
         } else {
             focus
         };
