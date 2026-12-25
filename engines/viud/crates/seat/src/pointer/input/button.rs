@@ -212,7 +212,7 @@ pub fn button_on<I: InputBackend>(
     if event.state() == ButtonState::Pressed {
         let under_cursor = _loop.inner.viewports().pointer;
         _loop.inner.viewports_mut().active = under_cursor;
-        if super::window_actions::press(_loop, event.button_code(), serial) {
+        if super::window_actions::press(_loop, event.button_code(), serial, event.time_msec()) {
             return;
         }
     }

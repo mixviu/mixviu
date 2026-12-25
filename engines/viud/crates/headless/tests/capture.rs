@@ -5306,6 +5306,23 @@ fn super_window_actions_and_title_bar_bus_verb() {
     button("right", "click");
     app.roundtrip();
     assert_eq!(app.state.pointer_buttons, prior + 4);
+    // The drag's own button pressed twice (two devices, or a lost release)
+    // ends the drag, and the app sees neither release.
+    super_key("press");
+    button("left", "press");
+    super_key("release");
+    button("left", "press");
+    let before = coordinates(&bus.window_for("super-window-actions", &mut [&mut app]));
+    point(mx + 200.0, my + 120.0);
+    button("left", "release");
+    button("left", "release");
+    app.roundtrip();
+    assert_eq!(app.state.pointer_buttons, prior + 4);
+    let after = bus.window_for("super-window-actions", &mut [&mut app]);
+    assert_eq!(coordinates(&after), before);
+    button("left", "click");
+    app.roundtrip();
+    assert_eq!(app.state.pointer_buttons, prior + 6);
 
     for show in [false, false, true] {
         let reply = bus.call("comp.window.decorations", set(&resized, show, false));

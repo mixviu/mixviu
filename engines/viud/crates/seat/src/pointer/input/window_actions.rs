@@ -12,20 +12,24 @@ use super::touch::backend::{BTN_MIDDLE as MIDDLE, BTN_RIGHT as RIGHT};
 
 const LEFT: u32 = super::chrome::BTN_LEFT;
 
-pub(super) fn press(lp: &mut Loop, button: u32, serial: Serial) -> bool {
-    // A new press proves the last one ended, even if its release was lost
-    // (a VT switch, an unplugged mouse): its release must not be taken.
-    lp.state.window_action_buttons.remove(&button);
+pub(super) fn press(lp: &mut Loop, button: u32, serial: Serial, time: u32) -> bool {
     let seat = &lp.state.seat.seat;
     let (Some(pointer), Some(keyboard)) = (seat.get_pointer(), seat.get_keyboard()) else {
         return false;
     };
-    // The drag takes every button until its own is released, so no client sees
-    // the release of a press it never got.
-    if interactive::shortcut_active(&lp.state) {
-        lp.state.window_action_buttons.insert(button);
+    // The drag takes every press until it ends, so no client sees the release
+    // of a press it never got. Its own button pressed again ends it: a second
+    // device, or a release that was lost.
+    if let Some(own) = interactive::shortcut_button(&lp.state) {
+        *lp.state.window_action_buttons.entry(button).or_default() += 1;
+        if own == button {
+            interactive::release_shortcut(&mut lp.state, button, serial, time);
+        }
         return true;
     }
+    // Outside a drag a new press proves the last one ended, even if its
+    // release never came: this press's release must reach the client.
+    lp.state.window_action_buttons.remove(&button);
     let (_, mods) = crate::keyboard::input::keyboard::nested_shortcut_view(
         lp,
         Keysym::new(0),
@@ -89,13 +93,17 @@ pub(super) fn press(lp: &mut Loop, button: u32, serial: Serial) -> bool {
     } else {
         interactive::start_shortcut(&mut lp.state, window, edges, button);
     }
-    lp.state.window_action_buttons.insert(button);
+    lp.state.window_action_buttons.insert(button, 1);
     true
 }
 
 pub(super) fn release(lp: &mut Loop, button: u32, serial: Serial, time: u32) -> bool {
-    if !lp.state.window_action_buttons.remove(&button) {
+    let Some(presses) = lp.state.window_action_buttons.get_mut(&button) else {
         return false;
+    };
+    *presses -= 1;
+    if *presses == 0 {
+        lp.state.window_action_buttons.remove(&button);
     }
     interactive::release_shortcut(&mut lp.state, button, serial, time);
     true

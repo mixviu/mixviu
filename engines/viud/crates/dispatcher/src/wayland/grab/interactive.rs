@@ -211,14 +211,13 @@ fn start_compositor(
     true
 }
 
-/// A move or resize started by [`start_shortcut`] holds the pointer.
-pub fn shortcut_active(dispatch: &Dispatch) -> bool {
-    dispatch.seat.seat.get_pointer().is_some_and(|pointer| {
-        pointer.with_grab(|_, grab| {
-            grab.downcast_ref::<InteractiveGrab>()
-                .is_some_and(|grab| grab.shortcut)
-        }) == Some(true)
-    })
+/// The button of the move or resize [`start_shortcut`] has under way.
+pub fn shortcut_button(dispatch: &Dispatch) -> Option<u32> {
+    dispatch.seat.seat.get_pointer()?.with_grab(|_, grab| {
+        grab.downcast_ref::<InteractiveGrab>()
+            .filter(|grab| grab.shortcut)
+            .map(|grab| grab.start_data.button)
+    })?
 }
 
 pub fn release_shortcut(dispatch: &mut Dispatch, button: u32, serial: Serial, time: u32) {

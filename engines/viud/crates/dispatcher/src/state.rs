@@ -81,7 +81,8 @@ pub struct Dispatch {
     pub hover: crate::hover::Hover,
     pub last_menu_press: Option<WindowMenuPress>,
     pub title_lower_pressed: bool,
-    pub window_action_buttons: std::collections::BTreeSet<u32>,
+    /// Presses the window shortcuts took, by button, until their releases.
+    pub window_action_buttons: std::collections::BTreeMap<u32, u32>,
     pub dmabuf: protocols::dmabuf::state::DMABufState,
     pub clipboard: protocols::clipboard::state::Clipboard,
     pub seat: protocols::seat::state::Seat<Dispatch>,
