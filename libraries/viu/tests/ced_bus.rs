@@ -1691,6 +1691,148 @@ fn long_status_paint_never_intersects_right_fields_at_desktop_scales() {
         output.drop_without_applying_deltas();
     }
 }
+
+#[test]
+fn narrow_status_keeps_the_highest_priority_fields_inside_the_bar() {
+    let fields = [
+        "INS",
+        "text",
+        "UTF-8 · LF",
+        "rev 0",
+        "Modified",
+        "Reconnecting…",
+        "1 pending",
+        "Ln 1, Col 1",
+    ];
+    let notice = "A long status notice";
+    let input = |width| egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(width, 100.0),
+        )),
+        ..Default::default()
+    };
+    // The original unbounded row is the reference for a bar that fits.
+    let reference_ctx = egui::Context::default();
+    viu::appearance::install(&reference_ctx);
+    let mut plug = egui::Rect::NOTHING;
+    let mut reference = reference_ctx.run_ui(input(1000.0), |ui| {
+        ui.spacing_mut().item_spacing.x = ui.ctx().global_style().spacing.item_spacing.x;
+        toolkit::bars::status(ui, |ui| {
+            let colour = ui.visuals().weak_text_color();
+            plug = ui
+                .add(viu::icons::image_of(
+                    ui.ctx(),
+                    viu::icons::Icon::Plug,
+                    14.0,
+                    colour,
+                ))
+                .rect;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                for field in fields {
+                    ui.small(field);
+                }
+            });
+        });
+    });
+    reference.textures_delta.clear();
+    let original: Vec<_> = reference
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some((t.galley.text(), t.pos)),
+            _ => None,
+        })
+        .collect();
+    let ctx = egui::Context::default();
+    viu::appearance::install(&ctx);
+    ctx.enable_accesskit();
+    let widget = viu::widgets::Widget::new(
+        "status",
+        "status-line",
+        "",
+        json!({"left":notice,"right":fields,"icon":"plug"}),
+    );
+    let mut widgets = viu::widgets::Widgets::default();
+    let mut previous_count = fields.len();
+    // Include a smaller width where the position field itself needs eliding.
+    for width in (64..=1000).rev() {
+        let mut output = ctx.run_ui(input(width as f32), |ui| {
+            widgets.begin_frame();
+            widgets.widget(ui, &widget, &json!({}));
+            widgets.finish_frame().unwrap();
+        });
+        output.textures_delta.clear();
+        let mut right = Vec::new();
+        for shape in &output.shapes {
+            let egui::Shape::Text(text) = &shape.shape else {
+                continue;
+            };
+            let visible = text.visual_bounding_rect().intersect(shape.clip_rect);
+            if visible.is_positive() {
+                assert!(
+                    visible.left() >= plug.right() && visible.right() <= width as f32,
+                    "{width}px: {:?} paints at {visible:?} beside plug {plug:?}",
+                    text.galley.text()
+                );
+            }
+            if text.galley.text() != notice {
+                let bounds = text.galley.rect.translate(text.pos.to_vec2());
+                assert!(
+                    bounds.left() >= plug.right() && bounds.right() <= width as f32,
+                    "{width}px: {:?} is laid out at {bounds:?} beside plug {plug:?}",
+                    text.galley.text()
+                );
+                right.push(text);
+            }
+        }
+        let drawn: Vec<_> = right.iter().map(|text| text.galley.text()).collect();
+        assert!(
+            !drawn.is_empty() && fields.ends_with(&drawn),
+            "{width}px: {drawn:?}"
+        );
+        assert_eq!(
+            right[0].pos.x,
+            width as f32 - (1000.0 - original[0].1.x),
+            "{width}px: {drawn:?}"
+        );
+        assert!(drawn.len() <= previous_count, "{width}px: {drawn:?}");
+        previous_count = drawn.len();
+        for pair in right.windows(2) {
+            assert!(pair[0].pos.x > pair[1].pos.x, "{width}px: {drawn:?}");
+        }
+        if width == 1000 {
+            let actual: Vec<_> = right.iter().map(|t| (t.galley.text(), t.pos)).collect();
+            assert_eq!(drawn, fields);
+            assert_eq!(actual, original);
+        }
+        if width == 80 {
+            assert_eq!(drawn, ["Ln 1, Col 1"]);
+        }
+        if width == 64 {
+            assert_eq!(drawn, ["Ln 1, Col 1"]);
+            assert!(right[0].galley.elided);
+            assert!(
+                right[0].galley.rows[0]
+                    .glyphs
+                    .iter()
+                    .any(|glyph| glyph.chr == '…')
+            );
+            let update = output.platform_output.accesskit_update.as_ref().unwrap();
+            for field in fields {
+                assert!(
+                    update
+                        .nodes
+                        .iter()
+                        .any(|(_, node)| node.value() == Some(field)),
+                    "accessibility tree is missing {field:?}"
+                );
+            }
+        }
+        output.drop_without_applying_deltas();
+    }
+}
+
 #[test]
 fn gold_info_tabs_state_unicode_selection_and_refusal_shapes() {
     let mut app = App::new();
