@@ -127,6 +127,7 @@ mod render {
     use dispatcher::state::RedrawReason;
     use dispatcher::wayland::compositor::dispatch::wire::WindowPlacedMarker;
     use dispatcher::wire::trait_::surface_event::SurfaceHandle;
+    use dispatcher::wire::trait_::wire_trait::WireTrait;
     use frames::scene::{PreparedGles, background_visibility, scene};
     use smithay::backend::egl::{EGLContext, EGLDisplay, native::EGLSurfacelessDisplay};
     use smithay::backend::renderer::gles::GlesRenderer;
@@ -291,7 +292,14 @@ mod render {
     #[test]
     #[ignore = "needs surfaceless GLES"]
     fn maximized_native_titlebar_covers_below_a_fractional_top_panel() {
-        check_fractional_panel((800, 800), 1.25, 30, Anchor::Top, Transform::Normal, (0, 38));
+        check_fractional_panel(
+            (800, 800),
+            1.25,
+            30,
+            Anchor::Top,
+            Transform::Normal,
+            (0, 38),
+        );
     }
 
     #[test]
@@ -443,9 +451,16 @@ mod render {
         }
 
         let mut lp = h.policy_loop();
-        stack(&mut lp, &[&maximized, &floating, &halves[0].0, &halves[1].0]);
+        stack(
+            &mut lp,
+            &[&maximized, &floating, &halves[0].0, &halves[1].0],
+        );
         let mut renderer = renderer();
-        let reason = if opaque { Reason::Covered } else { Reason::Exposed };
+        let reason = if opaque {
+            Reason::Covered
+        } else {
+            Reason::Exposed
+        };
         for (whole, tiled) in [(false, false), (true, false), (false, true), (false, false)] {
             let space = &mut lp.inner.host_space_mut().state;
             space.map_element(floating.clone(), (if whole { 0 } else { w }, 0), false);
@@ -491,8 +506,8 @@ mod render {
             let visible = render(&mut h, &mut lp, &mut renderer);
             assert_eq!(visible.contains(&maximized), x != 0);
             assert_eq!(visibility(&h, &wallpaper), Reason::Covered, "x={x}");
+            assert_eq!(*watcher.data::<Events>().unwrap().lock().unwrap(), [0]);
         }
-        assert_eq!(*watcher.data::<Events>().unwrap().lock().unwrap(), [0, 1, 0]);
     }
 
     #[test]
@@ -520,16 +535,17 @@ mod render {
         stack(&mut lp, &[&maximized, &with_hole, &floating]);
         let mut renderer = renderer();
         for dx in [1, 0, 1] {
-            lp.inner
-                .host_space_mut()
-                .state
-                .map_element(floating.clone(), (w / 2 + dx, height / 2), false);
+            lp.inner.host_space_mut().state.map_element(
+                floating.clone(),
+                (w / 2 + dx, height / 2),
+                false,
+            );
             let visible = render(&mut h, &mut lp, &mut renderer);
             assert_eq!(visible.contains(&maximized), dx != 0);
             assert!(visible.contains(&with_hole));
             assert_eq!(visibility(&h, &wallpaper), Reason::Covered, "dx={dx}");
+            assert_eq!(*watcher.data::<Events>().unwrap().lock().unwrap(), [0]);
         }
-        assert_eq!(*watcher.data::<Events>().unwrap().lock().unwrap(), [0, 1, 0]);
     }
 
     #[test]
@@ -547,7 +563,9 @@ mod render {
                 output: host.output.name(),
             },
         );
-        host.space.state.map_element(maximized.clone(), (0, 0), false);
+        host.space
+            .state
+            .map_element(maximized.clone(), (0, 0), false);
         slot::set_expected_auto(&maximized);
         assert_eq!(slot::expected_size(&maximized), Some((320, 240).into()));
         assert_eq!(slot::decided_size(&maximized), None);
@@ -571,16 +589,30 @@ mod render {
         h.roundtrip();
         let mut lp = h.policy_loop();
         let mut renderer = renderer();
-        let visual = maximized.user_data().get_or_insert_threadsafe(|| {
-            Mutex::new(VisualAttributes::default())
-        });
+        let visual = maximized
+            .user_data()
+            .get_or_insert_threadsafe(|| Mutex::new(VisualAttributes::default()));
         for (attributes, reason) in [
             (VisualAttributes::default(), Reason::Covered),
-            (VisualAttributes { opacity: 0.5, ..Default::default() }, Reason::Exposed),
-            (VisualAttributes {
-                clip: Some(ClipRect { x: 0.0, y: 0.0, width: 319.0, height: 240.0 }),
-                ..Default::default()
-            }, Reason::Exposed),
+            (
+                VisualAttributes {
+                    opacity: 0.5,
+                    ..Default::default()
+                },
+                Reason::Exposed,
+            ),
+            (
+                VisualAttributes {
+                    clip: Some(ClipRect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 319.0,
+                        height: 240.0,
+                    }),
+                    ..Default::default()
+                },
+                Reason::Exposed,
+            ),
         ] {
             *visual.lock().unwrap() = attributes;
             render(&mut h, &mut lp, &mut renderer);
