@@ -13,8 +13,8 @@ use crate::{
     request::{ExpectPlacement, WindowCommand, WindowOp, parse_window_command},
 };
 
-/// The longest `app_id` or `output` a rule may name, and the most of a refused
-/// entry that is listed and logged.
+/// The most of a refused name that is listed and logged. It is also the longest
+/// `app_id` or `output` the launch parser accepts.
 const MAX_NAME_BYTES: usize = 256;
 
 const HINT: &str = "Correct windows.rules in settingsd, for example [{\"app_id\":\"example.mail\",\"workspace\":1}].";
@@ -143,15 +143,6 @@ fn parse_rule(entry: &Value) -> Result<ExpectPlacement, (String, &'static str)> 
         .is_none_or(str::is_empty)
     {
         return Err(bad("app_id", "expected a non-empty string"));
-    }
-    for field in ["app_id", "output"] {
-        if hint
-            .get(field)
-            .and_then(Value::as_str)
-            .is_some_and(|name| name.len() > MAX_NAME_BYTES)
-        {
-            return Err(bad(field, "expected at most 256 bytes"));
-        }
     }
     if let Some(ws) = hint.remove("workspace")
         && ws.as_str() != Some("last")
@@ -328,7 +319,11 @@ mod tests {
         let cut = format!("{}…", "a".repeat(255));
         for (entry, app_id, field) in [
             (json!({"app_id":&long}), json!(&cut), "app_id"),
-            (json!({"app_id":"a","placement":"maximized","output":&long}), json!("a"), "output"),
+            (
+                json!({"app_id":"a","placement":"maximized","output":&long}),
+                json!("a"),
+                "output",
+            ),
             (json!({"app_id":"a",&long:1}), json!("a"), cut.as_str()),
         ] {
             let reply = load(json!([entry, {"app_id":"b".repeat(256)}]));
