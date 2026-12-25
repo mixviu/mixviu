@@ -19,7 +19,8 @@ support claim. The commands below are the release procedure users will follow.
 - **Only looking?** Add `--dry-run`: it checks and prints, and changes nothing.
 - **Switch:** **Ctrl+Alt+F2** (or the key the script prints) for MixViu, and
   the printed return key for your own desktop.
-- **Remove it:** `sudo ./mixit try remove`.
+- **Remove it:** `sudo ./mixit try remove`. It deletes the trial's home folder too;
+  [copy your files out first](#using-it).
 
 ## Which computer?
 
@@ -87,12 +88,22 @@ From the host terminal:
 sudo ./mixit try status
 sudo ./mixit try stop
 sudo ./mixit try start
-sudo ./mixit try remove
 ```
 
-**Remove** deletes the trial with its home folder, `/home/mix`. Copy out anything
-you want to keep first; with the trial stopped it is at
-`/var/lib/machines/mixviu-try/home/mix` on the host, which needs `sudo` to read.
+To remove the trial, first stop it and copy out what you want to keep. Its home
+folder is `/var/lib/machines/mixviu-try/home/mix` on the host, and reading it needs
+`sudo`:
+
+```text
+sudo ./mixit try stop
+sudo cp -a /var/lib/machines/mixviu-try/home/mix ./mixviu-home
+```
+
+Check the copy. Then this deletes the trial **and its home folder**:
+
+```text
+sudo ./mixit try remove
+```
 
 A trial keeps the release it was made with. A newer `mixit` cannot upgrade it in
 place yet: it prints the command that starts the trial as it is, and the ones that
