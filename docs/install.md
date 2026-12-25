@@ -1,6 +1,6 @@
-# Install Solstice
+# Install MixViu
 
-Solstice is `1.0.0-preview.1`, a GitHub pre-release. **Arch x86_64 only;
+The current release is `1.0.0-alpha.2`, a GitHub pre-release. **Arch x86_64 only;
 desktop preview, proven in Proxmox CTs.** Binaries use the Arch glibc runtime;
 other distributions and older glibc versions cannot use that desktop binary
 directly. The standalone host bootstrap is `mixit`, the static (musl) build of the Mix
@@ -25,7 +25,7 @@ of GitHub. Stop if it differs. Keep this pinned trust root for later installs;
 do not replace it from moving `main` or download it on every verification.
 
 ```text
-curl -fL --remote-name-all https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/allowed_signers https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/revoked_signers
+curl -fL --remote-name-all https://github.com/mixviu/mixviu/releases/download/v1.0.0-alpha.2/allowed_signers https://github.com/mixviu/mixviu/releases/download/v1.0.0-alpha.2/revoked_signers
 ```
 
 After checking that fingerprint, download the bootstrap, installer, checksum
@@ -33,8 +33,8 @@ list and signature from the same release. Verify the signature with system
 tools **before running either downloaded program**:
 
 ```text
-curl -fL --remote-name-all https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/mix-1.0.0-preview.1-x86_64-linux https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/install.mix https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/SHA256SUMS
-curl -fLO https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/SHA256SUMS.sig
+curl -fL --remote-name-all https://github.com/mixviu/mixviu/releases/download/v1.0.0-alpha.2/mix-1.0.0-alpha.2-x86_64-linux https://github.com/mixviu/mixviu/releases/download/v1.0.0-alpha.2/install.mix https://github.com/mixviu/mixviu/releases/download/v1.0.0-alpha.2/SHA256SUMS
+curl -fLO https://github.com/mixviu/mixviu/releases/download/v1.0.0-alpha.2/SHA256SUMS.sig
 ssh-keygen -Y verify -f allowed_signers -r revoked_signers -I release@mixviu -n mixviu-release -s SHA256SUMS.sig < SHA256SUMS
 ```
 
@@ -42,15 +42,15 @@ Stop on any failure. Require exactly one checksum entry for each bootstrap
 file and verify both files before making Mix executable:
 
 ```text
-test "$(grep -cE '^[0-9a-f]{64}  mix-1\.0\.0-preview\.1-x86_64-linux$' SHA256SUMS)" = 1 && test "$(grep -cE '^[0-9a-f]{64}  install\.mix$' SHA256SUMS)" = 1 && grep -E '^[0-9a-f]{64}  (mix-1\.0\.0-preview\.1-x86_64-linux|install\.mix)$' SHA256SUMS > bootstrap.SHA256SUMS && sha256sum -c bootstrap.SHA256SUMS
+test "$(grep -cE '^[0-9a-f]{64}  mix-1\.0\.0-alpha\.2-x86_64-linux$' SHA256SUMS)" = 1 && test "$(grep -cE '^[0-9a-f]{64}  install\.mix$' SHA256SUMS)" = 1 && grep -E '^[0-9a-f]{64}  (mix-1\.0\.0-alpha\.2-x86_64-linux|install\.mix)$' SHA256SUMS > bootstrap.SHA256SUMS && sha256sum -c bootstrap.SHA256SUMS
 ```
 
 Only after verification succeeds:
 
 ```text
-chmod +x mix-1.0.0-preview.1-x86_64-linux
-mv mix-1.0.0-preview.1-x86_64-linux mix
-./mix install.mix --profile server --version 1.0.0-preview.1 --prefix /home/user/.local/mix
+chmod +x mix-1.0.0-alpha.2-x86_64-linux
+mv mix-1.0.0-alpha.2-x86_64-linux mix
+./mix install.mix --profile server --version 1.0.0-alpha.2 --prefix /home/user/.local/mix
 ```
 
 Replace `/home/user` with your home directory. Set `PATH` to include
@@ -88,7 +88,7 @@ Re-run the command to upgrade. The profile is kept unless you pass
 the prefix link switches after verification and extraction succeed. Keep
 your configuration and data outside these immutable version directories.
 `--version latest` follows GitHub's latest non-pre-release; use an explicit
-version for Solstice. Release tags use `v` followed by the version.
+version until `1.0.0`. Release tags use `v` followed by the version.
 
 For offline installation, download the release assets into one directory and
 add `--from /path/to/assets`. Keep `SHA256SUMS.sig` with the assets. The installer
@@ -146,7 +146,7 @@ by default. The Mozilla kind uses the desktop-role edge tools `gpg` (signed
 hash verification), `xz` (decompression) and `ldd` (runtime library checks).
 Missing system libraries block activation and name the required sonames and
 known Arch packages. Install those packages yourself, then retry; automatic
-system package installation through hostd is planned after Solstice.
+system package installation through hostd is planned.
 
 To let AI agents use an app, each user opts in from a terminal inside their
 desktop session:
@@ -210,8 +210,8 @@ be running and its ownership marker must match the local install receipt.
 Take a CT snapshot before upgrading if you want a rollback point.
 
 ```text
-sudo ./mixit install --id 246 --version 1.0.0-preview.2 --dry-run upgrade
-sudo ./mixit install --id 246 --version 1.0.0-preview.2 upgrade
+sudo ./mixit install --id 246 --version 1.0.0-alpha.2 --dry-run upgrade
+sudo ./mixit install --id 246 --version 1.0.0-alpha.2 upgrade
 ```
 
 Substitute the published version you want. With a local release set, replace

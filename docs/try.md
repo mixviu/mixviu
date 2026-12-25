@@ -106,11 +106,11 @@ Run these commands in your existing shell, stopping if any verification fails.
 For another version, use its release tag and exact asset filename throughout.
 
 ```text
-curl -fL --remote-name-all https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/mixit-1.0.0-preview.1-x86_64-linux https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/try-mixviu.mix https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/SHA256SUMS https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/SHA256SUMS.sig
+curl -fL --remote-name-all https://github.com/mixviu/mixviu/releases/download/v1.0.0-alpha.2/mixit-1.0.0-alpha.2-x86_64-linux https://github.com/mixviu/mixviu/releases/download/v1.0.0-alpha.2/try-mixviu.mix https://github.com/mixviu/mixviu/releases/download/v1.0.0-alpha.2/SHA256SUMS https://github.com/mixviu/mixviu/releases/download/v1.0.0-alpha.2/SHA256SUMS.sig
 ssh-keygen -Y verify -f allowed_signers -r revoked_signers -I release@mixviu -n mixviu-release -s SHA256SUMS.sig < SHA256SUMS
-test "$(grep -cE '^[0-9a-f]{64}  mixit-1\.0\.0-preview\.1-x86_64-linux$' SHA256SUMS)" = 1 && test "$(grep -cE '^[0-9a-f]{64}  try-mixviu\.mix$' SHA256SUMS)" = 1 && grep -E '^[0-9a-f]{64}  (mixit-1\.0\.0-preview\.1-x86_64-linux|try-mixviu\.mix)$' SHA256SUMS > try.SHA256SUMS && sha256sum -c try.SHA256SUMS
-chmod +x mixit-1.0.0-preview.1-x86_64-linux
-mv mixit-1.0.0-preview.1-x86_64-linux mixit
+test "$(grep -cE '^[0-9a-f]{64}  mixit-1\.0\.0-alpha\.2-x86_64-linux$' SHA256SUMS)" = 1 && test "$(grep -cE '^[0-9a-f]{64}  try-mixviu\.mix$' SHA256SUMS)" = 1 && grep -E '^[0-9a-f]{64}  (mixit-1\.0\.0-alpha\.2-x86_64-linux|try-mixviu\.mix)$' SHA256SUMS > try.SHA256SUMS && sha256sum -c try.SHA256SUMS
+chmod +x mixit-1.0.0-alpha.2-x86_64-linux
+mv mixit-1.0.0-alpha.2-x86_64-linux mixit
 sudo ./mixit try
 ```
 
@@ -223,8 +223,8 @@ ssh-keygen -Y verify -f ../trust/allowed_signers -r ../trust/revoked_signers -I 
 After both checks succeed:
 
 ```text
-chmod +x mixit-1.0.0-preview.1-x86_64-linux
-ln -s mixit-1.0.0-preview.1-x86_64-linux mixit
+chmod +x mixit-1.0.0-alpha.2-x86_64-linux
+ln -s mixit-1.0.0-alpha.2-x86_64-linux mixit
 sudo ./mixit try --release-dir . --trust-file ../trust/allowed_signers --dry-run
 sudo ./mixit try --release-dir . --trust-file ../trust/allowed_signers start
 ```
