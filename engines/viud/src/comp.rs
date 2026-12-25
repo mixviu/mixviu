@@ -514,6 +514,7 @@ impl Bus {
         // The session lock's transitions, keyboard and `locked` confirmation
         // (idempotent, also run from the loop closure).
         policy_host::input::release_keys_for_lock(lp);
+        policy_host::input::retarget_after_given_up_lock(lp);
         world::comp::session_lock::service(lp);
         // The exclusive-keyboard latch (F2; idempotent, also run from the loop closure).
         world::comp::latch::service(lp);

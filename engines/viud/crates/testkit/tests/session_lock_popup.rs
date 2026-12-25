@@ -12,8 +12,10 @@
 //!   text-input focus follows the keyboard off the window; a later focus on
 //!   either seat does not stick, and input viud routes after one set past
 //!   its focus hook reaches no client even before the next pass;
-//! - a lock given up before `locked` gives the keyboard back at once (and,
-//!   before any pass, the pointer, so a click in place reaches the window);
+//! - a lock given up before `locked` gives the keyboard back at once; given
+//!   up before any pass, the pass after it puts the pointer on what is under
+//!   it then (another window, or the window under the lock surface), so a
+//!   click in place reaches that window;
 //! - input methods are suspended: no keyboard grab, no text-input forwards,
 //!   no commits; one that grabs again after unlock keeps its new grab when
 //!   it destroys the old object;
@@ -451,13 +453,19 @@ fn policy_loop(h: &mut Harness) -> (Loop, EventLoop<'static, Loop>) {
     (lp, event_loop)
 }
 
-/// One production lock pass, `world::comp::session_lock::service`, on the
-/// harness's dispatch and comp state, the policy space showing the harness's
+/// One production lock pass, in viud's loop order (policy-host
+/// `release_keys_for_lock` and `retarget_after_given_up_lock`, then
+/// `world::comp::session_lock::service`), on the harness's dispatch and comp
+/// state, the policy space showing the harness's
 /// windows: lock entry on the first pass of a lock (or unlock's restore), the
 /// keyboards kept off client windows, the `locked` confirmation once every
 /// output presented.
 fn pass(d: &mut Desk) {
-    on_loop(d, world::comp::session_lock::service);
+    on_loop(d, |lp| {
+        policy_host::input::release_keys_for_lock(lp);
+        policy_host::input::retarget_after_given_up_lock(lp);
+        world::comp::session_lock::service(lp);
+    });
 }
 
 /// `f` on the policy `Loop`, given the harness's dispatch and comp state for
@@ -595,6 +603,57 @@ fn forget(d: &mut Desk) {
     state.buttons.clear();
     state.keys.clear();
     state.popup_dones = 0;
+}
+
+/// A point over the second window ([`second_window`]).
+const OTHER_AT: (f64, f64) = (210.0, 10.0);
+
+/// A second 64 x 48 window, from another client, beside the first: the first
+/// is placed at the origin, this one at x 200. Returns that client's index
+/// and the server's side of the window.
+fn second_window(d: &mut Desk) -> (usize, ServerSurface) {
+    let other = d.h.add_client();
+    let client = &mut d.h.extra_clients[other];
+    let surface = client.create_surface();
+    let (_xdg, _toplevel) = client.toplevel(&surface);
+    client.commit(&surface);
+    d.h.roundtrip_client(other);
+    d.h.extra_clients[other].attach(&surface, 64, 48);
+    d.h.roundtrip_client(other);
+    d.h.tick_frame();
+    let space = &mut d.h.wire.inner.space.state;
+    let elements: Vec<_> = space.elements().cloned().collect();
+    let mut server_other = None;
+    for element in elements {
+        let surface = element.toplevel().unwrap().wl_surface().clone();
+        let at = if surface == d.server_window {
+            (0, 0)
+        } else {
+            server_other = Some(surface);
+            (200, 0)
+        };
+        space.map_element(element, at, false);
+    }
+    space.refresh();
+    d.h.roundtrip();
+    (other, server_other.expect("the second window"))
+}
+
+/// The main pointer moved to `at` by smithay's own call, its focus `focus`
+/// (origin 0, 0), as the locked routing would leave it.
+fn move_pointer(d: &mut Desk, focus: Option<ServerSurface>, at: (f64, f64)) {
+    let pointer = seat(&d.h, PRIMARY).get_pointer().unwrap();
+    pointer.motion(
+        &mut d.h.wire.state,
+        focus.map(|surface| (surface, Point::from((0.0, 0.0)))),
+        &MotionEvent {
+            location: Point::from(at),
+            serial: SERIAL_COUNTER.next_serial(),
+            time: 0,
+        },
+    );
+    pointer.frame(&mut d.h.wire.state);
+    d.h.roundtrip();
 }
 
 /// `which` seats' keyboards and pointers put on the window by smithay's own
@@ -1012,38 +1071,68 @@ fn an_input_method_that_grabs_again_after_unlock_keeps_its_new_grab() {
 }
 
 #[test]
-fn a_lock_given_up_before_any_pass_gives_the_keyboard_and_pointer_back() {
+fn a_lock_given_up_before_any_pass_gives_the_keyboard_back_and_the_pointer_what_is_under_it() {
     let mut d = desk();
+    let (other, server_other) = second_window(&mut d);
     let mut locker = Peer::connect(&mut d);
     locker.lock(&mut d.h);
     let primary = seat(&d.h, PRIMARY);
     assert!(primary.get_keyboard().unwrap().current_focus().is_none());
     assert!(primary.get_pointer().unwrap().current_focus().is_none());
+    // While Locking the pointer moves over the other window (the locked
+    // routing gives it no focus).
+    move_pointer(&mut d, None, OTHER_AT);
     locker.unlock(&mut d.h);
     assert_eq!(
         primary.get_keyboard().unwrap().current_focus(),
-        Some(d.server_window.clone())
-    );
-    assert_eq!(
-        primary.get_pointer().unwrap().current_focus(),
         Some(d.server_window.clone()),
-        "the pointer is back on the window with no motion"
+        "the keyboard is back at once"
     );
     assert!(!primary.input_method().is_suspended());
-    // A click where the pointer rests reaches the window.
-    forget(&mut d);
-    click_in_place(&mut d, PRIMARY);
-    let buttons = &d.h.client.state.buttons;
-    assert_eq!(
-        buttons.len(),
-        2,
-        "the click reaches the window: {buttons:?}"
-    );
+    // The policy's pass after the abort (viud runs it after every dispatch)
+    // puts the pointer on what is under it now: the other window.
     pass(&mut d);
+    assert_eq!(
+        primary.get_pointer().unwrap().current_focus(),
+        Some(server_other),
+        "the pointer is on what is under it"
+    );
+    // A click where the pointer rests reaches that window, and only it.
+    forget(&mut d);
+    d.h.extra_clients[other].state.buttons.clear();
+    click_in_place(&mut d, PRIMARY);
+    d.h.roundtrip_client(other);
+    let theirs = &d.h.extra_clients[other].state.buttons;
+    assert_eq!(theirs.len(), 2, "the click reaches the window under it");
+    let first = &d.h.client.state.buttons;
+    assert!(first.is_empty(), "the first window got {first:?}");
     assert_eq!(
         primary.get_keyboard().unwrap().current_focus(),
         Some(d.server_window.clone())
     );
+}
+
+#[test]
+fn a_lock_given_up_with_the_pointer_on_its_surface_gives_the_pointer_what_is_under_it() {
+    let mut d = desk();
+    let _ = second_window(&mut d);
+    let mut locker = Peer::connect(&mut d);
+    locker.lock(&mut d.h);
+    // While Locking the pointer is on the lock surface, over the window.
+    let lock_surface = server_lock_surface(&d.h).expect("the lock surface");
+    move_pointer(&mut d, Some(lock_surface), (10.0, 10.0));
+    locker.unlock(&mut d.h);
+    pass(&mut d);
+    let pointer = seat(&d.h, PRIMARY).get_pointer().unwrap();
+    assert_eq!(
+        pointer.current_focus(),
+        Some(d.server_window.clone()),
+        "the pointer is on the window under it"
+    );
+    forget(&mut d);
+    click_in_place(&mut d, PRIMARY);
+    let buttons = &d.h.client.state.buttons;
+    assert_eq!(buttons.len(), 2, "the click reaches the window: {buttons:?}");
 }
 
 #[test]

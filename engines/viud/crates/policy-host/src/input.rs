@@ -133,6 +133,17 @@ pub fn release_keys_for_lock(lp: &mut Loop) {
     }
 }
 
+/// A lock given up before the policy entered it: the main pointer finds what
+/// is under it now, as `retarget_pointer` does when a lock the policy saw
+/// ends (viud's `lock_ended`, which never fires for this one). Stays owed
+/// until the routing can run. The host calls this before
+/// `world::comp::session_lock::service`.
+pub fn retarget_after_given_up_lock(lp: &mut Loop) {
+    if lp.state.session_lock.retarget_owed() && try_retarget_pointer(lp) {
+        lp.state.session_lock.retargeted();
+    }
+}
+
 /// Input authority was lost (a VT switch / session pause): the agent seat
 /// lets go of every key and button,
 /// drops its grabs and focus, and forgets where its pointer was. The host
@@ -732,7 +743,12 @@ fn targeted_button(
         let Some(window) = crate::control::window_of(lp, sid) else {
             return;
         };
-        let Some(surface) = window.wl_surface().map(|surface| surface.into_owned()) else {
+        // The session lock's rule at delivery: no enter on a non-lock window.
+        let Some(surface) = window
+            .wl_surface()
+            .map(|surface| surface.into_owned())
+            .filter(|surface| lp.state.lock_admits(surface))
+        else {
             return;
         };
         let Some(origin) = surface_origin(lp, &window) else {

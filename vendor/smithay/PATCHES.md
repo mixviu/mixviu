@@ -276,7 +276,7 @@ readback or a live protocol resource. No renderer or buffer semantics change.
 ## Input-method suspension and keyboard-grab identity (2026-12-25)
 
 Files: `wayland/input_method/{mod,input_method_handle,input_method_keyboard_grab}.rs`,
-`input/keyboard/mod.rs`, `input/pointer/mod.rs`.
+`input/keyboard/mod.rs`.
 viud suspends both seats' input methods while the session is locked: an input
 method's keyboard grab receives every key on its seat whatever has focus, and
 text-input forwards the focused field's surrounding text to it.
@@ -301,10 +301,6 @@ text-input forwards the focused field's surrounding text to it.
   held keys whose press reached the focus (not intercepted). viud releases
   those to the old focus when a lock is accepted, before focus leaves it, so a
   key the user-key layer swallowed gets no stray release.
-- `PointerHandle::current_focus_with_location()` (`input/pointer/mod.rs`): the
-  pointer focus with its origin. viud keeps it when a lock is accepted, so a
-  lock given up before the policy enters it puts the pointer back on that
-  surface with no motion.
 
 Client-visible semantics (keep them; do not "repair" the silence by notifying
 or restoring grabs, which would reopen the leak): there is no protocol event
