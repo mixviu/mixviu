@@ -123,7 +123,7 @@ fn a_drag_publishes_a_few_positions_a_second_and_always_the_last_one() {
     edges.watch(&lp, identity(), true);
     pass(&mut edges, &mut lp);
 
-    lp.inner.comp.interactive = Some(Interactive {
+    let grab = || Interactive {
         id,
         edges: 0,
         delta: (0.0, 0.0),
@@ -134,7 +134,8 @@ fn a_drag_publishes_a_few_positions_a_second_and_always_the_last_one() {
         ended: false,
         cancelled: false,
         last_size: None,
-    });
+    };
+    lp.inner.comp.interactive = Some(grab());
     let started = Instant::now();
     let mut heard = Vec::new();
     for x in 1..=60 {
@@ -171,6 +172,16 @@ fn a_drag_publishes_a_few_positions_a_second_and_always_the_last_one() {
     assert_eq!(last.1, PropValue::F32(62.0));
     assert_eq!(last.2, "comp.window", "a held change keeps its cause");
     assert!(edges.deadline().is_none());
+
+    // Released with nothing held, then grabbed again at once: the new drag's
+    // first move does not wait for the old one's interval.
+    for x in [70, 71] {
+        lp.inner.comp.interactive = Some(grab());
+        move_to(&mut lp, x);
+        assert_eq!(pass(&mut edges, &mut lp).len(), 1, "x={x}");
+        lp.inner.comp.interactive = None;
+        assert!(pass(&mut edges, &mut lp).is_empty());
+    }
 
     // No grab: a command's moves are never held.
     for x in 100..105 {
