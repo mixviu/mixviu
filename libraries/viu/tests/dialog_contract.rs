@@ -196,12 +196,14 @@ fn a_short_dialog_keeps_the_footer_below_a_single_scrolling_list() {
         })
         .collect();
     h.state_mut().widget.initial["footer"] = json!("The end");
+    reopen(&mut h);
     h.run_steps(4);
     let bars = h
         .query_all_by_role(egui::accesskit::Role::ScrollBar)
         .count();
     let row = h.state().widgets.geometry["dialog.choice.open-3"];
     let footer = h.get_by_label("The end").rect();
+    let save_before = h.get_by_label("Save").rect();
     wheel_down(&mut h, row.center());
     let last = h.state().widgets.geometry["dialog.choice.open-59"];
     let save = h.get_by_label("Save").rect();
@@ -212,6 +214,7 @@ fn a_short_dialog_keeps_the_footer_below_a_single_scrolling_list() {
         "last {last:?}, footer {end:?}, Save {save:?}, {bars} initial bars"
     );
     assert!(dialog.contains_rect(end));
+    assert_eq!(save, save_before);
     assert_eq!(end, footer);
     assert_eq!(bars, 1);
     assert_eq!(
