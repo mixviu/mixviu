@@ -35,6 +35,7 @@ fn host(path: &Path, broker: &test_broker::Broker) -> Harness {
         &["--headless".into()],
     )
     .unwrap();
+    bundle.broker_options = Some(broker.options());
     bundle.manifest.bus_url = Some(broker.url.clone());
     bundle.launch = json!({"headless":true});
     bundle.manifest.saved_version = None;
@@ -139,10 +140,13 @@ fn startup_fallback_surfaces_in_app_info_and_painted_notice() {
     pump_until(&mut host, |h| {
         h.ready() && h.state()["session"]["state"]["lost"] == true
     });
-    assert_eq!(host.active_context()["scheme"], "studio");
-    assert_eq!(host.active_context()["mode"], "dark");
-    assert_eq!(host.design_info()["file_context"]["scheme"], "studio");
-    assert_eq!(host.design_info()["file_context"]["mode"], "dark");
+    let fallback = toolkit::Theme::embedded();
+    for context in [&host.active_context(), &host.design_info()["file_context"]] {
+        assert_ne!(context["scheme"], "ocean");
+        assert_ne!(context["mode"], "light");
+        assert_eq!(context["scheme"], fallback.scheme().name());
+        assert_eq!(context["mode"], fallback.mode().name());
+    }
     let answer = info(&mut host, &rt, &broker.url);
     assert!(
         answer["design_validation"]["errors"][design::source_digest(&bad_requested())]
@@ -159,14 +163,19 @@ fn startup_fallback_surfaces_in_app_info_and_painted_notice() {
 
 async fn generic_save(editd: &editd::Editd, path: &Path, text: &str) {
     async fn command(editd: &editd::Editd, command: &str, args: Value) -> Value {
-        let request = bus::native_client::IncomingCommand {
-            generation: 0,
-            from: "design-test".into(),
-            command: command.into(),
-            id: Some("1".into()),
-            args,
-            body: String::new(),
-            headers: BTreeMap::from([("broker_origin".into(), "local".into())]),
+        let request = editd::caller::Request {
+            identity: editd::caller::Identity::Local {
+                service: Some("design-test".into()),
+            },
+            command: bus::native_client::IncomingCommand {
+                generation: 0,
+                from: "design-test".into(),
+                command: command.into(),
+                id: Some("1".into()),
+                args,
+                body: String::new(),
+                headers: BTreeMap::new(),
+            },
         };
         let (rc, body) = editd.handle(&request).await;
         assert_eq!(rc, 0, "{command}: {body}");
