@@ -2151,7 +2151,12 @@ pub(super) mod queue_tests {
         let mut receivers = receivers.into_iter();
         let (mut slow, mut never) = (receivers.next().unwrap(), receivers.next().unwrap());
         slow.recv().await.unwrap();
-        let marker = bus::parse(&slow.recv().await.unwrap()).unwrap();
+        // Bounded, so a missing marker fails the test instead of hanging it.
+        let wire = tokio::time::timeout(std::time::Duration::from_secs(5), slow.recv())
+            .await
+            .expect("a marker")
+            .unwrap();
+        let marker = bus::parse(&wire).unwrap();
         assert_eq!(marker.body.trim_end(), r#"{"gap":true,"lost_count":1}"#);
         assert_eq!(marker.get("topic_seq"), Some("3"));
         assert_eq!(bus::native_session::read_principal(&marker).unwrap(), None);
