@@ -60,8 +60,8 @@
   Set `fill: true` to give a lone visible tile the usable area. The default keeps its share.
   `comp.tiles.get` returns the active spec. When the spec, membership or rectangles
   change, each visible tile's `rect` gives its assigned logical content rectangle,
-  matching the `window_*` fields in `comp.windows.list`. Tiles without title bars
-  sit flush along the split, including when no split is set.
+  matching the `window_*` fields in `comp.windows.list`. A tile without a title
+  bar adds no gap along the split, including when no split is set.
   Super+arrow uses the same tiling transition as agents, including mirrored
   slots across adjacent outputs. Super+PageUp toggles maximise,
   Super+PageDown minimises, and Super+Backspace restores and focuses.

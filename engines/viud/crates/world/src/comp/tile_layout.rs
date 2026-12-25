@@ -181,10 +181,8 @@ pub(super) fn set_spec(
             continue;
         };
         if name != &output
-            || !comp
-                .registry
-                .get(id)
-                .is_some_and(|record| record.mapped() && record.workspace() == Some(index))
+            || workspace(comp, id) != index
+            || !comp.registry.get(id).is_some_and(|r| r.mapped())
         {
             continue;
         }
