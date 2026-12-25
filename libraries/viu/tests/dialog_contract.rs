@@ -191,6 +191,34 @@ fn the_wheel_scrolls_beside_short_rows_without_widening_the_dialog() {
 }
 
 #[test]
+fn a_dialog_without_buttons_gets_no_wider_when_it_scrolls() {
+    let text = (0..60).map(|i| format!("Line {i}\n")).collect::<String>();
+    for layout in ["inline", "selectable", "grid"] {
+        for body in ["", text.as_str()] {
+            let mut h = fixture("gold", "", Value::Null, json!([]));
+            let least = h.state().widgets.geometry["dialog"].width();
+            h.state_mut().widget.initial["body"] = json!(body);
+            h.state_mut().widget.initial["row_layout"] = json!(layout);
+            h.state_mut().widget.initial["items"] = (0..60)
+                .map(|i| {
+                    json!({"label":format!("Item {i}"),"choices":[
+                        {"id":format!("open-{i}"),"label":"Open","enabled":true}]})
+                })
+                .collect();
+            for step in 0..6 {
+                h.run_steps(1);
+                assert_eq!(
+                    h.state().widgets.geometry["dialog"].width(),
+                    least,
+                    "{layout}, {} bytes of text, step {step}",
+                    body.len()
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_list_below_more_text_than_fits_can_still_be_reached() {
     let text = (0..60).map(|i| format!("Line {i}\n")).collect::<String>();
     for layout in ["inline", "selectable", "grid"] {

@@ -671,7 +671,8 @@ pub(crate) fn draw(
                             (ui.available_height() - footer_height).max(0.0)
                         };
                         let list_width = ui.available_width();
-                        let fill_width = body_width.min(list_width);
+                        // Less the body's own bar, when it has one.
+                        let fill_width = body_width - (available_width - viewport.width());
                         let selectable = value["row_layout"] == "selectable";
                         let mut row_choices = |ui: &mut Ui, row: &Value| {
                             for c in row["choices"].as_array().into_iter().flatten() {
