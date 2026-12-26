@@ -150,6 +150,13 @@ try
   end
   $seen = json_parse(read_file($tmp .. "/seen.json"))
   check(deep_eq($seen.argv, [$hostile]) and $seen.token == "test-token", "one literal argv and token env")
+  check(call("apps.launch", {id: "two", activation_token: "launch-token"}).rc == 0, "launch accepts an activation token")
+  for $i = 1 to 100
+    $seen = json_parse(read_file($tmp .. "/seen.json"))
+    if $seen.token == "launch-token" then break end
+    sleep(0.005)
+  end
+  check(deep_eq($seen.argv, []) and $seen.token == "launch-token", "launch forwards token in the environment")
   for $uri in [nil, 1, "", "file:///etc/passwd", "javascript:alert(1)", "foo:bar", "https://example.invalid/a b", "https://example.invalid/a\n", "https://example.invalid/\u{0}", "https://example.invalid/\u{7f}", "--profile", "https:///", "https:///foo", "https:example.invalid", "1foo:bar", "https://example.invalid/" .. repeat("x", 9000)]
     check(call("apps.open", {uri: $uri}).rc == 10, "URI refusal")
   end
