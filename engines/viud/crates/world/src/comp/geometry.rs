@@ -15,7 +15,6 @@ use protocols::window::shell;
 use smithay::desktop::{Space, Window};
 use smithay::output::Output;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
-use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, Size};
 use surfaces::SurfaceId;
 
@@ -542,9 +541,8 @@ fn floating_area(
     id: SurfaceId,
     window: &Window,
 ) -> Option<Rectangle<i32, Logical>> {
-    let mut area = saved_floating_area(comp, space, id, window)?;
-    area.size = clamp_floating_size(window, area.size);
-    Some(area)
+    let area = saved_floating_area(comp, space, id, window)?;
+    Some(restore_floating_area(comp, space, window, area))
 }
 
 fn saved_floating_area(
@@ -822,41 +820,38 @@ pub fn clamp_size(size: (i32, i32), (min, max): ((i32, i32), (i32, i32))) -> (i3
     (axis(size.0, min.0, max.0), axis(size.1, min.1, max.1))
 }
 
-pub(crate) fn clamp_floating_size(window: &Window, size: Size<i32, Logical>) -> Size<i32, Logical> {
+fn clamp_floating_size(window: &Window, size: Size<i32, Logical>) -> Size<i32, Logical> {
     if window.toplevel().is_none() {
         return size;
     }
     clamp_size((size.w, size.h), size_hints(window)).into()
 }
 
+pub(crate) fn restore_floating_area(
+    comp: &CompState,
+    space: &Space<Window>,
+    window: &Window,
+    mut area: Rectangle<i32, Logical>,
+) -> Rectangle<i32, Logical> {
+    let previous = area.size;
+    area.size = clamp_floating_size(window, previous);
+    keep_grown_titlebar_usable(comp, space, window, &mut area, previous);
+    area
+}
+
 #[derive(Default)]
 struct CommittedMinimum(std::cell::Cell<(i32, i32)>);
 
-/// The commit drain has applied the root's state and buffer geometry.
-/// Remember the minimum even when placement or a grab owns the slot.
-pub fn apply_floating_minimum(
-    comp: &CompState,
-    space: &mut Space<Window>,
-    window: &Window,
-    surface: &WlSurface,
-) -> bool {
-    if !window
-        .toplevel()
-        .is_some_and(|top| top.wl_surface() == surface)
-    {
+/// Check the latest committed minimum after a commit, map or grab release.
+/// Leave it unread while another path owns the slot.
+pub fn apply_floating_minimum(comp: &CompState, space: &mut Space<Window>, window: &Window) -> bool {
+    let Some(top) = window.toplevel() else {
         return false;
-    }
-    let hints = size_hints(window);
-    let previous = window
-        .user_data()
-        .get_or_insert(CommittedMinimum::default)
-        .0
-        .replace(hints.0);
-    let (min_w, min_h) = hints.0;
-    if min_w <= previous.0 && min_h <= previous.1 {
-        return false;
-    }
-    let Some(id) = comp.registry.id_for_handle(&SurfaceHandle::wl(surface)) else {
+    };
+    let Some(id) = comp
+        .registry
+        .id_for_handle(&SurfaceHandle::wl(top.wl_surface()))
+    else {
         return false;
     };
     if !comp.registry.get(id).is_some_and(|record| record.mapped())
@@ -869,15 +864,43 @@ pub fn apply_floating_minimum(
     let Some(mut area) = slot::rect(space, window) else {
         return false;
     };
+    let hints = size_hints(window);
+    let previous = window
+        .user_data()
+        .get_or_insert(CommittedMinimum::default)
+        .0
+        .replace(hints.0);
+    let (min_w, min_h) = hints.0;
     if !(min_w > previous.0 && min_w > area.size.w || min_h > previous.1 && min_h > area.size.h) {
         return false;
     }
-    area.size = clamp_size((area.size.w, area.size.h), hints).into();
-    if let Some((_, usable)) = target(comp, space, id, window) {
-        area.loc = keep_titlebar_usable(window, area, usable);
-    }
+    let previous_size = area.size;
+    area.size = clamp_size((previous_size.w, previous_size.h), hints).into();
+    keep_grown_titlebar_usable(comp, space, window, &mut area, previous_size);
     apply(space, window, area, false);
     true
+}
+
+fn keep_grown_titlebar_usable(
+    comp: &CompState,
+    space: &Space<Window>,
+    window: &Window,
+    area: &mut Rectangle<i32, Logical>,
+    previous: Size<i32, Logical>,
+) {
+    if area.size.w <= previous.w && area.size.h <= previous.h {
+        return;
+    }
+    if let Some(output) = stable_output(space, Rectangle::new(area.loc, previous))
+        && let Some(bounds) = space.output_geometry(&output)
+    {
+        let reserved = comp
+            .reserved
+            .get(&output.name())
+            .copied()
+            .unwrap_or_default();
+        area.loc = keep_titlebar_usable(window, *area, usable_area(&output, bounds, reserved));
+    }
 }
 
 fn keep_titlebar_usable(
@@ -885,7 +908,7 @@ fn keep_titlebar_usable(
     area: Rectangle<i32, Logical>,
     usable: Rectangle<i32, Logical>,
 ) -> Point<i32, Logical> {
-    let (left, top, right) = decor::window::extents(window).map_or((0, 0, 0), |e| {
+    let (left, top, right) = decor::window::placement_extents(window).map_or((0, 0, 0), |e| {
         (
             e.left.ceil() as i32,
             e.top.ceil() as i32,
@@ -927,6 +950,28 @@ pub fn apply_interactive(
 /// Host input uses the physical cursor converted to output-layout logical
 /// coordinates. Dispatcher deltas remain in the window's world for movement.
 pub fn apply_interactive_at(
+    comp: &mut CompState,
+    space: &mut Space<Window>,
+    window: &Window,
+    grab: &mut Interactive,
+    pointer: Point<f64, Logical>,
+    shift: bool,
+) -> bool {
+    let changed = apply_grab_step(comp, space, window, grab, pointer, shift);
+    if !grab.ended {
+        return changed;
+    }
+    if grab.edges != 0 {
+        shell::unstage_resizing(window);
+    }
+    let grew = apply_floating_minimum(comp, space, window);
+    if grab.edges != 0 && !grew {
+        shell::send(window);
+    }
+    changed || grew
+}
+
+fn apply_grab_step(
     comp: &mut CompState,
     space: &mut Space<Window>,
     window: &Window,
@@ -1065,6 +1110,7 @@ fn move_window(
         shell::set_maximized(window, false);
     }
     if grab.edges == 0 {
+        let mut restore_size = None;
         if (dx != 0 || dy != 0) && comp.placement(grab.id).constrained() {
             let (restored, anchor, keep_titlebar) =
                 if let Some(saved) = comp.float_geometry(grab.id) {
@@ -1079,6 +1125,7 @@ fn move_window(
                         false,
                     )
                 };
+            restore_size = Some(restored);
             let restored = clamp_floating_size(window, restored);
             let (w, h) = (restored.w.max(1), restored.h.max(1));
             let restored = Size::from((w, h));
@@ -1105,7 +1152,10 @@ fn move_window(
             grab.start = Some((origin, restored));
         }
         let proposed = Rectangle::new(origin + Point::from((dx, dy)), size);
-        let snapped = super::snap::move_rect(comp, space, window, grab.id, proposed, tile_zone);
+        let mut snapped = super::snap::move_rect(comp, space, window, grab.id, proposed, tile_zone);
+        if let Some(previous) = restore_size {
+            keep_grown_titlebar_usable(comp, space, window, &mut snapped, previous);
+        }
         space.map_element(window.clone(), snapped.loc, false);
     } else {
         let (top, bottom, left, right) = (
@@ -1147,7 +1197,9 @@ fn move_window(
             super::snap::resize_rect(comp, space, window, grab.id, proposed, grab.edges, hints);
         let (location, size) = (snapped.loc, snapped.size);
         shell::stage(window, size, true);
-        shell::send(window);
+        if !grab.ended {
+            shell::send(window);
+        }
         slot::set_expected_size(window, size);
         space.map_element(window.clone(), location, false);
         grab.last_size = Some(size);

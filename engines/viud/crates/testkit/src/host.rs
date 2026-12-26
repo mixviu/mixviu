@@ -166,6 +166,11 @@ impl TestHost {
                     if let Some(handle) = SurfaceHandle::of_window(&window) {
                         self.surface_event(SurfaceEvent::Placed(handle));
                     }
+                    world::comp::geometry::apply_floating_minimum(
+                        &self.comp,
+                        &mut self.space.state,
+                        &window,
+                    );
                     self.serviced_lifecycle
                         .push((window.uuid().unwrap(), "placed"));
                     self.draw_orders[self.active_world].insert_top(
@@ -517,14 +522,14 @@ impl WireTrait for TestHost {
     }
 
     fn committed_input_geometry(&mut self, surface: &WlSurface) {
+        let mut root = surface.clone();
+        while let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
+            root = parent;
+        }
         for space in [&mut self.space, &mut self.other_space] {
-            if let Some(window) = protocols::window::find::in_space(&space.state, surface) {
-                world::comp::geometry::apply_floating_minimum(
-                    &self.comp,
-                    &mut space.state,
-                    &window,
-                    surface,
-                );
+            if let Some(window) = protocols::window::find::in_space(&space.state, &root) {
+                self.comp
+                    .observe_committed_window(&mut space.state, &window, surface);
                 break;
             }
         }

@@ -1350,10 +1350,6 @@ pub fn apply_interactive(lp: &mut Loop) {
         lp.state.schedule_redraw(RedrawReason::WindowState);
     }
     if grab.ended {
-        if grab.edges != 0 {
-            shell::unstage_resizing(&window);
-            shell::send(&window);
-        }
         return;
     }
     lp.inner.comp.interactive = Some(grab);

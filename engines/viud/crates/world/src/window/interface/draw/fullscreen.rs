@@ -9,7 +9,7 @@ use dispatcher::wire::trait_::wire_trait::WireTrait;
 use protocols::window::find;
 use protocols::window::shell;
 use smithay::desktop::Window;
-use smithay::utils::{Logical, Point, Size};
+use smithay::utils::{Logical, Point, Rectangle, Size};
 
 #[derive(Default)]
 struct Pending(std::cell::Cell<bool>);
@@ -134,25 +134,24 @@ pub fn fullscreen_set_in_space(
             .and_then(|handle| comp.registry.id_for_handle(&handle));
         let placement =
             id.and_then(|id| crate::comp::geometry::placement_area(comp, space, id, window));
-        let (loc, size) = placement.map_or_else(
-            || {
-                (
-                    restore.restore_loc,
-                    crate::comp::geometry::clamp_floating_size(window, restore.restore_size),
-                )
-            },
-            |area| (area.loc, area.size),
-        );
+        let area = placement.unwrap_or_else(|| {
+            crate::comp::geometry::restore_floating_area(
+                comp,
+                space,
+                window,
+                Rectangle::new(restore.restore_loc, restore.restore_size),
+            )
+        });
 
-        space.map_element(window.clone(), loc, false);
+        space.map_element(window.clone(), area.loc, false);
 
-        slot::set_expected_size(window, size);
+        slot::set_expected_size(window, area.size);
 
         shell::set_fullscreen(window, false);
         if let Some(id) = id {
             shell::set_maximized(window, comp.placement(id).maximized());
         }
-        shell::stage(window, size, false);
+        shell::stage(window, area.size, false);
         shell::send(window);
     }
 

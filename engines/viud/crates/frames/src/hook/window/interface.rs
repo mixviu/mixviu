@@ -442,10 +442,17 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
     // Dialog/child windows (a set xdg `parent` / X11 `WM_TRANSIENT_FOR`, e.g.
     // nautilus's merge-conflict window) size themselves — leave them `Auto`; lock+grace
     // the rest to the mapped size.
-    if shell::has_parent(&window) {
+    let auto_size = shell::has_parent(&window);
+    if auto_size {
         slot::set_expected_auto(&window);
     } else {
         slot::set_expected_size(&window, geometry.size);
+    }
+    let grew = {
+        let (comp, space) = state.inner.comp_space_of_mut(owner_world);
+        world::comp::geometry::apply_floating_minimum(comp, space, &window)
+    };
+    if !auto_size && !grew {
         shell::stage(&window, geometry.size, false);
         shell::send_initial_placement(&window);
         dispatcher::wayland::compositor::place::arm_size_propagation(&window, geometry.size);

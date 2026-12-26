@@ -1491,7 +1491,7 @@ fn check_floating_restore_hints(state: xdg_toplevel::State) {
     let mut h = Harness::new();
     let (surface, _, top) = h.mapped_toplevel(640, 480);
     let (id, window) = window(&h, &surface);
-    let origin = (110, 90).into();
+    let origin = (1280, 90).into();
     h.wire
         .inner
         .space
@@ -1509,8 +1509,8 @@ fn check_floating_restore_hints(state: xdg_toplevel::State) {
     }
     h.roundtrip();
     let saved = h.comp().float_geometry(id);
-    top.set_min_size(0, 600);
-    top.set_max_size(620, 0);
+    top.set_min_size(740, 0);
+    top.set_max_size(0, 460);
     h.client.commit(&surface);
     h.roundtrip();
     let before = count(&h, &top);
@@ -1521,10 +1521,10 @@ fn check_floating_restore_hints(state: xdg_toplevel::State) {
     }
     h.roundtrip();
     assert_eq!(count(&h, &top), before + 1);
-    configured(&h, &top, (620, 600), false);
+    configured(&h, &top, (740, 460), false);
     assert_eq!(
         slot::rect(&h.wire.inner.space.state, &window),
-        Some(Rectangle::new(origin, (620, 600).into())),
+        Some(Rectangle::new((1180, 90).into(), (740, 460).into())),
     );
     assert_eq!(h.comp().float_geometry(id), saved);
 }
@@ -1542,6 +1542,26 @@ fn floating_restore_hints_from_tiled() {
 #[test]
 fn floating_restore_hints_from_fullscreen() {
     check_floating_restore_hints(xdg_toplevel::State::Fullscreen);
+}
+
+#[test]
+fn floating_restore_without_growth_keeps_the_saved_corner() {
+    let mut h = Harness::new();
+    let (surface, _, _) = h.mapped_toplevel(640, 480);
+    let (id, window) = window(&h, &surface);
+    let origin = (1340, 90).into();
+    h.wire
+        .inner
+        .space
+        .state
+        .map_element(window.clone(), origin, false);
+    maximize(&mut h, id, &window, true);
+    maximize(&mut h, id, &window, false);
+    h.roundtrip();
+    assert_eq!(
+        slot::rect(&h.wire.inner.space.state, &window),
+        Some(Rectangle::new(origin, (640, 480).into())),
+    );
 }
 
 #[test]
@@ -1595,21 +1615,116 @@ fn floating_minimum_below_the_slot_sends_no_configure() {
 
 #[test]
 fn floating_minimum_raised_during_resize_leaves_the_grab_in_charge() {
+    check_floating_minimum_after_grab(true);
+}
+
+#[test]
+fn floating_minimum_raised_during_move_leaves_the_grab_in_charge() {
+    check_floating_minimum_after_grab(false);
+}
+
+fn check_floating_minimum_after_grab(resize: bool) {
     let mut h = Harness::new();
     let (surface, _, top) = h.mapped_toplevel(640, 480);
+    let (_, window) = window(&h, &surface);
     let serial = h.press(&surface, 0x110);
-    top.resize(
-        h.client.seat(0),
-        serial,
-        xdg_toplevel::ResizeEdge::BottomRight,
-    );
+    if resize {
+        top.resize(
+            h.client.seat(0),
+            serial,
+            xdg_toplevel::ResizeEdge::BottomRight,
+        );
+    } else {
+        top._move(h.client.seat(0), serial);
+    }
     h.roundtrip();
-    assert_eq!(h.comp().interactive.map(|grab| grab.edges), Some(10));
+    assert_eq!(
+        h.comp().interactive.map(|grab| grab.edges),
+        Some(if resize { 10 } else { 0 }),
+    );
     let before = count(&h, &top);
     top.set_min_size(0, 600);
     h.client.commit(&surface);
     h.roundtrip();
     assert_eq!(count(&h, &top), before);
+    h.release(&surface, 0x110);
+    h.roundtrip();
+    let host = &mut h.wire.inner;
+    let mut grab = host.comp.interactive.take().expect("grab awaiting release");
+    assert!(grab.ended && !grab.updated);
+    world::comp::geometry::apply_interactive(
+        &mut host.comp,
+        &mut host.space.state,
+        &window,
+        &mut grab,
+    );
+    h.roundtrip();
+    assert_eq!(count(&h, &top), before + 1);
+    configured(&h, &top, (640, 600), false);
+    assert_eq!(slot::decided_size(&window), Some((640, 600).into()));
+    h.client.commit(&surface);
+    h.roundtrip();
+    assert_eq!(count(&h, &top), before + 1);
+}
+
+#[test]
+fn floating_minimum_committed_without_a_buffer_applies_on_remap() {
+    let mut h = Harness::new();
+    let (surface, _, top) = h.mapped_toplevel(640, 480);
+    let (_, window) = window(&h, &surface);
+    let handle = h.handle_of(&surface);
+    slot::set_expected_size(&window, (640, 480).into());
+    h.client.attach_null(&surface);
+    h.roundtrip();
+    assert!(!h.record(&handle).unwrap().mapped());
+    top.set_min_size(0, 600);
+    h.client.commit(&surface);
+    h.roundtrip();
+    assert_eq!(slot::decided_size(&window), Some((640, 480).into()));
+
+    let before = count(&h, &top);
+    h.client.attach(&surface, 640, 480);
+    h.roundtrip();
+    assert!(h.record(&handle).unwrap().mapped());
+    assert_eq!(count(&h, &top), before + 1);
+    configured(&h, &top, (640, 600), false);
+    assert_eq!(slot::decided_size(&window), Some((640, 600).into()));
+}
+
+#[test]
+fn floating_minimum_committed_before_placement_applies_on_first_map() {
+    let mut h = Harness::new();
+    let surface = h.client.create_surface();
+    let (_, top) = h.client.toplevel(&surface);
+    top.set_min_size(0, 600);
+    h.client.commit(&surface);
+    h.roundtrip();
+    h.client.attach(&surface, 640, 480);
+    h.roundtrip();
+    let before = count(&h, &top);
+    assert_eq!(h.tick_frame(), 1);
+    h.roundtrip();
+    let (_, window) = window(&h, &surface);
+    assert_eq!(count(&h, &top), before + 1);
+    configured(&h, &top, (640, 600), false);
+    assert_eq!(slot::decided_size(&window), Some((640, 600).into()));
+}
+
+#[test]
+fn floating_minimum_above_maximum_configures_once() {
+    let mut h = Harness::new();
+    let (surface, _, top) = h.mapped_toplevel(640, 480);
+    let (_, window) = window(&h, &surface);
+    let before = count(&h, &top);
+    for min in [700, 700, 620, 700] {
+        top.set_min_size(min, 0);
+        top.set_max_size(660, 0);
+        h.client.commit(&surface);
+        h.roundtrip();
+        assert_eq!(count(&h, &top), before + 1);
+        configured(&h, &top, (700, 480), false);
+        assert_eq!(slot::decided_size(&window), Some((700, 480).into()));
+    }
 }
 
 #[test]
