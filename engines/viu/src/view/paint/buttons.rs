@@ -3,9 +3,8 @@ use super::*;
 use crate::view::tests::content;
 
 // Exercise the hidden controls too, including both sides of the editor's fork.
-fn scenes(scale: f64, mut check: impl FnMut(&str, &SceneUi, egui::FullOutput)) {
-    let look = crate::appearance::fixture("dark", scale);
-    let ctx = egui::Context::default();
+fn scenes(scales: &[f32], mut check: impl FnMut(&str, f32, &SceneUi, egui::FullOutput)) {
+    let base = crate::appearance::fixture("dark", 1.);
     for name in [
         "toast",
         "notes",
@@ -75,28 +74,35 @@ fn scenes(scale: f64, mut check: impl FnMut(&str, &SceneUi, egui::FullOutput)) {
             _ => {}
         }
         let source = source.replace(row, &format!("model: {model}"));
-        let mut scene = SceneUi::with_look(content(&source, None, false), look.clone());
-        scene.setup(&ctx);
+        let mut scene = SceneUi::new(content(&source, None, false));
+        let ctx = egui::Context::default();
         let size = vec2(
             window["w"].as_f64().unwrap() as f32,
             window["h"].as_f64().unwrap_or(864.) as f32,
         );
-        let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
-            ..Default::default()
-        };
-        let output = ctx.run_ui(input, |ui| {
-            ui.style_mut().animation_time = 0.0;
-            scene.show(ui, &mut Vec::new());
-        });
-        check(name, &scene, output);
+        for &scale in scales {
+            let mut look = (*base).clone();
+            look.text_scale = scale;
+            scene.apply_appearance(Arc::new(look));
+            scene.setup(&ctx);
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                ui.style_mut().animation_time = 0.0;
+                scene.show(ui, &mut Vec::new());
+            });
+            output.textures_delta.clear();
+            check(name, scale, &scene, output);
+        }
     }
 }
 
 #[test]
 fn shell_button_default_geometry() {
     use sha2::{Digest, Sha256};
-    scenes(1., |name, scene, output| {
+    scenes(&[1.], |name, _, scene, output| {
         let mut hash = Sha256::new();
         for item in &scene.layout().placed {
             let r = item.rect;
@@ -130,8 +136,7 @@ fn shell_button_default_geometry() {
 #[test]
 fn shell_button_labels_fit() {
     let mut failures = Vec::new();
-    for scale in [1., 1.5, 2., 3., 0.5] {
-        scenes(scale, |name, scene, output| {
+        scenes(&[1., 1.5, 2., 3., 0.5], |name, scale, scene, output| {
             let placed = &scene.layout().placed;
             let mut seen = 0;
             for (i, item) in placed.iter().enumerate() {
@@ -169,12 +174,11 @@ fn shell_button_labels_fit() {
                 let size = if port_text(node, "button_style") == "panel" {
                     scene.text_styles().ui.size
                 } else {
-                    button_tokens::LABEL_SIZE * scale as f32
+                    button_tokens::LABEL_SIZE * scale
                 };
                 assert_eq!(text.galley.job.sections[0].format.font_id.size, size, "{case}");
             }
             assert!(seen > 0, "{name}");
         });
-    }
     assert!(failures.is_empty(), "{failures:#?}");
 }
