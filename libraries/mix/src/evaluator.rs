@@ -3249,6 +3249,8 @@ pub(crate) const INLINE_SPECIAL_FORMS: &[&str] = &[
     "script_version",
     "script_path",
     "is_reload_candidate",
+    "proc_adopt",
+    "proc_start_ticks",
     "fs_watch",
     "fs_unwatch",
     "timer_once",
@@ -6358,11 +6360,10 @@ impl Evaluator {
     /// Queue the one post-swap `lifecycle.commit` event for this generation.
     ///
     /// Called by the serve driver AFTER the swap has committed: the old
-    /// evaluator's managed children were reaped (`close_native_events`), the
+    /// evaluator's managed children were retired (`close_native_events`), the
     /// shared identity was bumped (`committed_reload`), and the legacy
     /// `die_with_parent` children of earlier generations were swept — so a
-    /// handler that starts behaviour here can never overlap the old
-    /// generation's children.
+    /// handler can adopt children the old generation released.
     ///
     /// The event is a LOCAL queue injection, not a Bus self-emit: it is
     /// dispatched by the pump independent of the broker connection, it is
@@ -14516,6 +14517,25 @@ impl Evaluator {
                         )
                         .map(|v| v.unwrap_or(Value::Nil));
                     }
+                    if name == "proc_adopt" {
+                        self.check_capability(name)?;
+                        let mut globals = self.globals.borrow_mut();
+                        if globals.reload_candidate {
+                            return Err(crate::native_events::refusal(
+                                "PROC_ADOPT_RELOAD_CANDIDATE",
+                                "proc_adopt cannot run during reload preparation; use on lifecycle.commit",
+                            ));
+                        }
+                        crate::builtins::proc_adopt_native(&eval_args, &mut globals.native_events)?;
+                        return Ok(Value::Nil);
+                    }
+                    if name == "proc_start_ticks" {
+                        self.check_capability(name)?;
+                        return crate::builtins::proc_start_ticks_native(
+                            &eval_args,
+                            Some(&self.globals.borrow().native_events),
+                        );
+                    }
                     if matches!(name.as_str(), "kill" | "process_alive") && !eval_args.is_empty() {
                         self.check_capability(name)?;
                         let pid = crate::builtins::pid_int_arg(name, "pid", &eval_args[0])?;
@@ -14528,11 +14548,11 @@ impl Evaluator {
                             }
                         };
                         if pid > 0
-                            && let Some(ok) = self
-                                .globals
-                                .borrow()
-                                .native_events
-                                .signal_child(pid as u32, signal)
+                            && let Some(ok) = self.globals.borrow().native_events.signal_child(
+                                pid as u32,
+                                signal,
+                                name == "process_alive",
+                            )
                         {
                             return Ok(Value::Bool(ok));
                         }
