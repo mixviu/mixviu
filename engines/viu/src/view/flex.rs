@@ -316,6 +316,8 @@ struct Meta {
     source: Source,
     cell: bool,
     leaf: Option<Leaf>,
+    /// Room between children along a flex container's own direction.
+    gap: f32,
 }
 
 struct Origin<'a> {
@@ -732,6 +734,7 @@ impl<'a> Builder<'a> {
             source: source.clone(),
             cell: false,
             leaf,
+            gap: 0.0,
         };
         let created = match node.family.as_str() {
             "column" | "row" | "grid" => {
@@ -791,18 +794,19 @@ impl<'a> Builder<'a> {
                 if responsive {
                     self.responsive.insert(created);
                 }
+                let gap = if main == Axis::Horizontal {
+                    "column_gap"
+                } else {
+                    "row_gap"
+                };
+                let gap = number(node, gap)
+                    .or_else(|| number(node, "gap"))
+                    .unwrap_or_default();
                 if let Some(child) = optional.filter(|_| node.family != "grid") {
-                    let gap = if main == Axis::Horizontal {
-                        "column_gap"
-                    } else {
-                        "row_gap"
-                    };
-                    let gap = number(node, gap)
-                        .or_else(|| number(node, "gap"))
-                        .unwrap_or_default();
                     self.optional.push((created, child, main, gap));
                 }
-                self.tree.set_node_context(created, Some(meta(None))).ok()?;
+                let context = Meta { gap, ..meta(None) };
+                self.tree.set_node_context(created, Some(context)).ok()?;
                 created
             }
             "list" => return self.list(id, node, style, &key, depth),
@@ -996,6 +1000,7 @@ impl<'a> Builder<'a> {
                         source,
                         cell: true,
                         leaf: None,
+                        gap: 0.0,
                     }),
                 )
                 .ok()?;
@@ -1065,6 +1070,7 @@ impl<'a> Builder<'a> {
                     source: Source::Tree,
                     cell: false,
                     leaf: None,
+                    gap,
                 }),
             )
             .ok()?;
@@ -1211,8 +1217,8 @@ fn compute(
 }
 
 /// The least room `id` needs along `main` with fitted text at its floor. Taffy
-/// has already shrunk the nodes, so what each one lost is added back. A box
-/// with a size of its own keeps it, and its text elides inside.
+/// may have shrunk a box below its children, so their needs are added up. A
+/// box with a size of its own keeps it, and its text elides inside.
 fn floor_extent(tree: &TaffyTree<Meta>, id: NodeId, main: Axis) -> f32 {
     let horizontal = main == Axis::Horizontal;
     let along = |size: Size<f32>| if horizontal { size.width } else { size.height };
@@ -1243,27 +1249,15 @@ fn floor_extent(tree: &TaffyTree<Meta>, id: NodeId, main: Axis) -> f32 {
     } else {
         padding.top + padding.bottom + border.top + border.bottom
     };
+    let floors = children
+        .iter()
+        .map(|&child| floor_extent(tree, child, main));
     let content = if (style.flex_direction == FlexDirection::Row) == horizontal {
-        let (mut start, mut end, mut lost) = (f32::MAX, f32::MIN, 0.0);
-        for &child in &children {
-            let layout = tree.unrounded_layout(child);
-            let at = if horizontal {
-                layout.location.x
-            } else {
-                layout.location.y
-            };
-            let size = along(layout.size);
-            start = start.min(at);
-            end = end.max(at + size);
-            lost += floor_extent(tree, child, main) - size;
-        }
-        // The span also counts children that would not shrink and spill out.
-        end - start + lost
+        // Not the span of the children: `justify` can spread them out.
+        let gap = tree.get_node_context(id).map_or(0.0, |meta| meta.gap);
+        floors.sum::<f32>() + children.len().saturating_sub(1) as f32 * gap
     } else {
-        children
-            .iter()
-            .map(|&child| floor_extent(tree, child, main))
-            .fold(0.0, f32::max)
+        floors.fold(0.0, f32::max)
     };
     allocated.max(content + edges)
 }

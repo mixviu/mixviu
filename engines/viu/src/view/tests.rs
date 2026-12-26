@@ -1342,6 +1342,22 @@ f: {{widget: "text", width: 1, shrink: 0, fit: {{min: 10, max: 20}}, text: "x"}}
 }
 
 #[test]
+fn spare_room_between_children_does_not_count_against_an_optional_box() {
+    // The date needs 50 + 30 and has 80, but its first child is only 20 wide.
+    let mut scene = row_scene(
+        120,
+        r#"time: {widget: "text", width: 20, shrink: 0, size: 11, text: "9"}
+date: {widget: "row", optional: true, justify: "between", min_width: 80, children: ["p", "q"]}
+p: {widget: "row", basis: 20, min_width: 0, children: ["a", "b"]}
+a: {widget: "text", width: 30, shrink: 0, size: 11, text: "A"}
+b: {widget: "text", width: 20, shrink: 0, size: 11, text: "B"}
+q: {widget: "text", width: 30, shrink: 0, size: 11, text: "Q"}"#,
+    );
+    clock_frame(&mut scene, 60., &mut readback::Readback::default());
+    assert!(scene.layout.nodes.contains_key("date"));
+}
+
+#[test]
 fn width_never_takes_fitted_text_below_a_fractional_floor() {
     let mut desktop = settings::Desktop::default();
     desktop.ui.text_scale = 1.25;
