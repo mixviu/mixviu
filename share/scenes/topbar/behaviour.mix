@@ -47,8 +47,8 @@ fn sync_popup_inventory()
   $inventory = $r.popup_inventory($ctx, values($POPUPS))
   if $popup_done > $ask or not apply_popup_inventory($inventory, $versions) then return end
   $popup_done = $ask
-  -- An older answer stands in for a newer read that failed; that one is still owed.
-  if $ask == $popup_ask then $state.inventory_owed = 0 end
+  -- Still owed: a newer read that failed, and a loss noted while this one was out.
+  if $ask == $popup_ask and not $state.inventory_due then $state.inventory_owed = 0 end
 end
 -- An unanswered read is owed at the next three minutes, as the icon is.
 fn renew_inventory()
@@ -595,7 +595,7 @@ on clock.deadline async
       try
         if not $state.setting_due then $r.clock_minute($r.read_clock) end
         if $state.icon_owed > 0 then $state.icon_due = true end
-        if $state.inventory_owed > 0 and not $state.inventory_due then
+        if $state.inventory_owed > 0 and not $state.updating then
           $state.inventory_owed = $state.inventory_owed - 1
           $state.inventory_due = true
           schedule_update(false)
