@@ -1310,6 +1310,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_settingsd_restart_repairs_the_same_scope_without_a_new_revision() {
+        use settings::consumer::ScopedFollower;
+        let broker = test_broker::Broker::start();
+        let client = SupervisedClient::connect_options("settingsd", &broker.url)
+            .connect().await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut authority = fixture_authority(dir.path());
+        let mut ctx = fixture_ctx(client, dir.path());
+        connected(&mut authority, &mut ctx).await;
+        let subscriber = NodedClient::connect("scoped-follower", &broker.url).await.unwrap();
+        let mut incoming = subscriber.incoming_async().await.unwrap();
+        let binding = authority.accepted.binding.clone();
+        let topic = topics::delta_topic(&binding.profile);
+        let mut follower = ScopedFollower::new(binding.clone(), vec!["accessibility.text_scale".into()]).unwrap();
+        let subscription = follower.connected(1).unwrap();
+        subscriber.call_with_headers(
+            "noded", "topic.subscribe",
+            &BTreeMap::from([("name".into(), topic.clone())]), "",
+        ).await.unwrap();
+        let work = follower.subscribed(&subscription, true).unwrap();
+        let read = serde_json::to_string(&follower.read_request()).unwrap();
+        let initial = dispatch(&mut authority, "settings.get", &read).unwrap();
+        assert!(follower.answered(&work, serde_json::from_value(initial.clone()).ok()).is_none());
+        ctx.client.deregister().await.unwrap();
+        drop(ctx);
+        drop(authority);
+
+        let (store, accepted) = Store::open(dir.path(), &binding).unwrap();
+        let mut authority = Authority::new(store, accepted).unwrap();
+        let client = SupervisedClient::connect_options("settingsd", &broker.url)
+            .connect().await.unwrap();
+        let mut ctx = fixture_ctx(client, dir.path());
+        connected(&mut authority, &mut ctx).await;
+        let fence = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let event = incoming.recv().await.unwrap();
+                if event.topic() == Some(topic.as_str()) {
+                    break serde_json::from_str::<topics::DeltaBody>(&event.body).unwrap();
+                }
+            }
+        }).await.expect("restart fence");
+        assert_eq!(fence.prev, fence.revision);
+        assert_eq!(fence.incarnation, initial["incarnation"].as_str().unwrap());
+        assert_eq!(json!(fence.revision), initial["revision"]);
+        let repair = follower.delta(1, fence).expect("one scoped repair");
+        assert!(follower.current().is_none());
+        assert_eq!(serde_json::to_string(&follower.read_request()).unwrap(), read);
+        let reply = dispatch(&mut authority, "settings.get", &read).unwrap();
+        assert!(follower.answered(&repair, serde_json::from_value(reply).ok()).is_none());
+        assert_eq!(follower.current().unwrap().values.len(), 1);
+    }
+
+    #[tokio::test]
     async fn mirror_holds_the_delta_until_attach_resolves() {
         let broker = test_broker::Broker::start();
         let client = SupervisedClient::connect_options("settingsd", &broker.url)

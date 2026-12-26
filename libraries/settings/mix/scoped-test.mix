@@ -1,0 +1,42 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$settings=require("scoped.mix")
+fn assert($condition,$message)
+  if not $condition then raise("ASSERT",$message) end
+end
+$binding=$settings.binding()
+assert($binding.profile==env("MIX_SETTINGS_PROFILE","default"),"session profile")
+$state=$settings.follower(["window.gaps"],$binding)
+assert($settings.edit_request($state,"early",{}).status=="refused","early write")
+$state=$settings.connected($state,1)
+assert($state.work.kind=="subscribe","subscribe first")
+$state=$settings.subscribed($state,$state.work,true)
+assert($state.work.kind=="read","targeted read")
+$boot=$state.work
+assert(deep_eq($boot.body.keys,["window.gaps"]),"scope")
+
+fn event($state,$prev,$revision,$changed)
+  return {headers:{topic:$state.topic,broker_service:"settingsd"},args:{schema:1,binding:$state.binding,incarnation:"example",prev:$prev,revision:$revision,changed:$changed}}
+end
+fn reply_at($state,$revision,$gaps)
+  return {status:"current",binding:$state.binding,incarnation:"example",revision:$revision,values:{"window.gaps":$gaps}}
+end
+
+$advance=event($state,"9007199254740999","9007199254741000",{"window.gaps":12})
+$foreign=$advance;$foreign.args.binding.profile="foreign"
+$state=$settings.delivery($state,1,$foreign)
+assert(len($state.buffer)==0,"ignore another binding")
+$state=$settings.delivery($state,1,$advance)
+$state=$settings.answered($state,$boot,reply_at($state,"9007199254740999",8))
+assert($state.current.revision=="9007199254741000" and $state.current.values["window.gaps"]==12,"buffer replay")
+$intent=$settings.edit_request($state,"fenced",{"window.gaps":9})
+assert($intent.body.expected_revision=="9007199254741000","exact revision fence")
+$state=$settings.delivery($state,1,event($state,"9007199254741001","9007199254741002",{"window.gaps":16}))
+assert($state.current==nil and deep_eq($state.work.body,$boot.body),"gap rereads the same scope")
+$repair=$state.work
+$state=$settings.answered($state,$repair,reply_at($state,"9007199254741002",16))
+$restart=event($state,"9007199254741002","9007199254741002",{})
+$state=$settings.delivery($state,1,$restart)
+assert($state.current==nil and $state.work.ticket==$repair.ticket+1,"restart fence re-reads")
+$state=$settings.answered($state,$state.work,reply_at($state,"9007199254741002",16))
+assert($state.work==nil and $settings.edit_request($state,"retry",{}).status=="ready","repair completed")
+print("Scoped settings follower passed")

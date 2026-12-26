@@ -4,8 +4,8 @@
 -- The readiness subscription exists only until all required ports register.
 $startup = require("lib/startup.mix")
 $apps = require("lib/apps.mix")
-$source_settings = path_join(dirname(script_path()), "../../../libraries/settings/mix/scoped.mix")
-$settings_session = require(if is_file($source_settings) then $source_settings else "../../mixviu/libraries/settings/mix/scoped.mix" end)
+$source_settings = realpath(path_join(dirname(script_path()), "../../../libraries/settings/mix/scoped.mix"))
+$settings_session = require($source_settings ?? "../../mixviu/libraries/settings/mix/scoped.mix")
 $settings_binding = $settings_session.binding()
 $runtime = env("XDG_RUNTIME_DIR")
 if $runtime == "" then raise("STARTUP", "XDG_RUNTIME_DIR is required") end

@@ -2,6 +2,7 @@
 -- Follow exact settings keys on the caller's existing Bus connection.
 -- Run subscribe work on the receiving connection. Read work may run in a
 -- job while the caller feeds ordered delta events and the reply ticket here.
+-- Start each new work ticket once. Feed refused reads as nil.
 fn binding()
   $target={instance:env("MIX_SETTINGS_INSTANCE",hostname()),profile:env("MIX_SETTINGS_PROFILE","default")}
   if not all(values($target),fn($id)=re_match($id,"^[A-Za-z0-9_-]{1,64}$")) then
@@ -10,7 +11,8 @@ fn binding()
   return $target
 end
 
-fn follower($keys,$target)
+fn follower($keys,$target=nil)
+  $target=$target ?? binding()
   $keys=sort(unique($keys))
   if len($keys)==0 or len($keys)>64 or not all($keys,fn($key)=type($key)=="string" and $key!="") then
     raise("SETTINGS_SCOPE","Select 1–64 exact settings keys")
@@ -77,16 +79,6 @@ fn scoped_revision($value)
   return type($value)=="string" and re_match($value,"^(0|[1-9][0-9]{0,19})$") and not scoped_older("18446744073709551615",$value)
 end
 
-fn scoped_next_revision($value)
-  $i=len($value)
-  while $i>0 and slice($value,$i-1,$i)=="9"
-    $i=$i-1
-  end
-  $tail=replace(slice($value,$i),"9","0")
-  if $i==0 then return "1"..$tail end
-  return slice($value,0,$i-1)..chr(ord(slice($value,$i-1,$i))+1)..$tail
-end
-
 fn scoped_advance($state,$delta,$buffered)
   $at=$state.current
   if $at==nil or $delta.incarnation!=$at.incarnation then return nil end
@@ -94,7 +86,7 @@ fn scoped_advance($state,$delta,$buffered)
     if $buffered and not scoped_older($at.revision,$delta.revision) then return $at end
     return nil
   end
-  if scoped_next_revision($delta.prev)!=$delta.revision then return nil end
+  if scoped_older($delta.revision,$delta.prev) then return nil end
   if not scoped_older($at.revision,$delta.revision) then return $at end
   if $delta.prev!=$at.revision then return nil end
   for $key in $state.keys

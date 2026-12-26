@@ -14,11 +14,16 @@ pub struct ScopedWork {
     owner: u64,
     ticket: u64,
     kind: WorkKind,
+    request: ReadRequest,
 }
 
 impl ScopedWork {
     pub fn kind(&self) -> WorkKind {
         self.kind
+    }
+
+    pub fn request(&self) -> &ReadRequest {
+        &self.request
     }
 }
 
@@ -49,6 +54,10 @@ pub struct ScopedFollower {
 }
 
 impl ScopedFollower {
+    pub fn for_session(keys: Vec<String>) -> Result<Self, Diagnostic> {
+        Self::new(crate::session::binding()?, keys)
+    }
+
     pub fn new(binding: Binding, mut keys: Vec<String>) -> Result<Self, Diagnostic> {
         binding.validate()?;
         keys.sort();
@@ -101,6 +110,7 @@ impl ScopedFollower {
             owner: self.owner,
             ticket: self.ticket,
             kind,
+            request: self.read_request(),
         };
         self.work = Some(work.clone());
         Some(work)
@@ -186,7 +196,7 @@ impl ScopedFollower {
         if delta.prev == delta.revision {
             return buffered && delta.revision <= current.revision;
         }
-        if delta.prev.0.checked_add(1) != Some(delta.revision.0) {
+        if delta.prev > delta.revision {
             return false;
         }
         if delta.revision <= current.revision {
@@ -253,5 +263,75 @@ impl ScopedFollower {
             reset,
             request_digest: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn binding(profile: &str) -> Binding {
+        Binding { instance: "example".into(), profile: profile.into() }
+    }
+
+    fn read(profile: &str, incarnation: &str, revision: u64, gaps: u32) -> ScopedRead {
+        serde_json::from_value(json!({
+            "status":"current","binding":binding(profile),"incarnation":incarnation,
+            "revision":Revision(revision),"values":{"window.gaps":gaps}
+        })).unwrap()
+    }
+
+    fn delta(profile: &str, incarnation: &str, prev: u64, revision: u64) -> topics::DeltaBody {
+        serde_json::from_value(json!({
+            "schema":1,"binding":binding(profile),"incarnation":incarnation,
+            "prev":Revision(prev),"revision":Revision(revision),"changed":{"window.gaps":12},"resolved":{}
+        })).unwrap()
+    }
+
+    #[test]
+    fn subscribe_then_read_buffers_the_matching_stream_and_repairs_a_gap() {
+        let mut follower = ScopedFollower::new(binding("default"), vec!["window.gaps".into()]).unwrap();
+        let subscription = follower.connected(1).unwrap();
+        assert_eq!(subscription.kind(), WorkKind::Subscribe);
+        assert!(follower.apply("early".into(), Default::default(), Vec::new()).is_err());
+        let initial = follower.subscribed(&subscription, true).unwrap();
+        let scope = serde_json::to_value(follower.read_request()).unwrap();
+        assert_eq!(scope["keys"], json!(["window.gaps"]));
+        assert!(follower.delta(1, delta("other", "inc", 3, 4)).is_none());
+        assert!(follower.delta(1, delta("default", "inc", 3, 4)).is_none());
+        assert!(follower.answered(&initial, Some(read("default", "inc", 3, 8))).is_none());
+        let current = follower.current().unwrap();
+        assert_eq!(current.revision, Revision(4));
+        assert_eq!(current.values["window.gaps"], 12);
+
+        let mut unrelated = delta("default", "inc", 4, 5);
+        unrelated.changed = serde_json::from_value(json!({"input.mouse.speed":72})).unwrap();
+        assert!(follower.delta(1, unrelated).is_none());
+        assert_eq!(follower.current().unwrap().revision, Revision(5));
+        assert!(!follower.current().unwrap().values.contains_key("input.mouse.speed"));
+
+        let repair = follower.delta(1, delta("default", "inc", 6, 7)).unwrap();
+        assert!(follower.current().is_none());
+        assert_eq!(serde_json::to_value(follower.read_request()).unwrap(), scope);
+        assert!(follower.delta(1, delta("default", "inc", 7, 8)).is_none());
+        assert!(follower.answered(&repair, Some(read("default", "inc", 7, 9))).is_none());
+        assert_eq!(follower.current().unwrap().revision, Revision(8));
+    }
+
+    #[test]
+    fn a_late_authority_and_a_reconnect_do_not_reuse_old_replies() {
+        let mut follower = ScopedFollower::new(binding("default"), vec!["window.gaps".into()]).unwrap();
+        let sub = follower.connected(1).unwrap();
+        let initial = follower.subscribed(&sub, true).unwrap();
+        assert!(follower.answered(&initial, Some(read("other", "inc", 3, 8))).is_none());
+        assert!(follower.delta(1, delta("default", "inc", 3, 4)).is_none());
+        let ready = follower.delta(1, delta("default", "inc", 4, 4)).unwrap();
+        let sub = follower.connected(2).unwrap();
+        assert!(follower.answered(&ready, Some(read("default", "inc", 4, 8))).is_none());
+        assert!(follower.delta(1, delta("default", "inc", 4, 4)).is_none());
+        let after = follower.subscribed(&sub, true).unwrap();
+        assert!(follower.answered(&after, Some(read("default", "new", 1, 9))).is_none());
+        assert_eq!(follower.current().unwrap().incarnation, "new");
     }
 }

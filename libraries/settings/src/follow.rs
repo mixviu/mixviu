@@ -30,7 +30,7 @@ use std::time::Duration;
 /// The settings service.
 pub const SERVICE: &str = "settingsd";
 /// The desktop profile an app follows.
-pub const PROFILE: &str = "default";
+pub const PROFILE: &str = crate::session::DEFAULT_PROFILE;
 
 /// One settingsd call to perform: a `settings.get` read, or a
 /// [`Follower::apply`] (whose ticket is 0: no answer is awaited).

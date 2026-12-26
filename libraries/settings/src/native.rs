@@ -33,12 +33,11 @@ pub fn live_generation(client: &Client) -> Option<u64> {
 }
 
 /// Execute the scoped work on the host's existing supervised connection.
-/// Pass an owned request from the follower so the host can feed it deltas
+/// The work owns the request so the host can feed the follower deltas
 /// while this future runs. Use the same deadline for subscribe and read.
 pub async fn execute_scoped_until(
     client: &Client,
     work: &ScopedWork,
-    request: ReadRequest,
     deadline: tokio::time::Instant,
 ) -> Result<Option<ScopedRead>, Diagnostic> {
     let fault = |message: String| Diagnostic::new("scoped_settings_io", "settingsd", message);
@@ -50,13 +49,13 @@ pub async fn execute_scoped_until(
         match work.kind() {
             WorkKind::Subscribe => {
                 client
-                    .subscribe_topic(&topics::delta_topic(&request.binding.profile))
+                    .subscribe_topic(&topics::delta_topic(&work.request().binding.profile))
                     .await
                     .map_err(|error| fault(error.to_string()))?;
                 Ok(None)
             }
             WorkKind::Read => {
-                let body = serde_json::to_value(request).map_err(|error| fault(error.to_string()))?;
+                let body = serde_json::to_value(work.request()).map_err(|error| fault(error.to_string()))?;
                 match client
                     .call_typed("settingsd", "settings.get", body)
                     .await

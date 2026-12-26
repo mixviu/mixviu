@@ -490,6 +490,7 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
     ("<tablet>", "a scoped identifier"),
     ("<app>", "a scoped identifier"),
     ("<name>", "a scoped identifier"),
+    ("<group>", "a registered settings import group identifier"),
     (
         "<action>",
         "a dotted action id: 1-64 ASCII letters, digits, ., - or _",
@@ -539,7 +540,7 @@ pub fn placeholder_ok(placeholder: &str, value: &str) -> bool {
         "<connector>" => connector(value),
         "<panel>" => PANELS.contains(&value),
         "<horizontal_panel>" => ["top", "bottom"].contains(&value),
-        "<tablet>" | "<app>" | "<name>" => scoped_id(value),
+        "<tablet>" | "<app>" | "<name>" | "<group>" => scoped_id(value),
         "<action>" => crate::keymap::valid_action(value),
         "<category>" => CATEGORIES.contains(&value),
         "<desktop_id>" => {

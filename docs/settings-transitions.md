@@ -1,5 +1,10 @@
 # Registry data migration and integrity rules
 
+Registry 10 → 11 introduces `state.imported.<group>`. Existing profiles have
+no migration markers to rewrite. The format-4 reverse omits this
+authority bookkeeping. Imported preference values still follow the ordinary
+reverse checks.
+
 Registry 7 → 8 makes absent `window.gaps` and the bottom, left and right
 `shell.panels.<panel>.gap` keys Auto. Stored values equal to the previous
 defaults (0 and false) migrate to absence; other explicit values remain.
