@@ -4029,8 +4029,20 @@ mod look_tests {
     #[test]
     fn untuned_preferences_keep_their_colours() {
         for (mode, expected) in [
-            (Mode::Dark, ["1b1b1bff", "272727ff", "2e2e2eff", "00000000", "00000000", "00000000", "00000000"]),
-            (Mode::Light, ["00000000", "00000000", "00000000", "00000000", "00000000", "00000000", "00000000"]),
+            (
+                Mode::Dark,
+                [
+                    "2e2e2eff", "3b3b3bff", "434343ff", "12121240", "ffffffff", "f2f2f2f2",
+                    "ffffffff",
+                ],
+            ),
+            (
+                Mode::Light,
+                [
+                    "f2f2f2ff", "e4e4e4ff", "dadadaff", "36363640", "121212ff", "111111f2",
+                    "070707ff",
+                ],
+            ),
         ] {
             let theme = Theme::for_context(DesignContext {
                 mode,
