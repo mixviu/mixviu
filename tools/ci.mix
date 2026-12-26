@@ -714,6 +714,9 @@ fn stage_mix_hygiene()
   run_step(["cargo", "test", "--locked", "-p", "mix", "--features", "test-hooks", "--test", "native_session_pty", "p4_termination_is_hard_and_the_outcome_names_the_policy"])
   run_step(["cargo", "test", "--locked", "-p", "mix-shell", "--lib", "test_hooks::tests"])
   run_step(["cargo", "test", "--locked", "-p", "mix-shell", "--features", "test-hooks", "--lib", "test_hooks::tests"])
+  -- `mixit` is mix with `quickstart`: its own tests of `mixit try` build only then.
+  -- hooks-markers below puts the ordinary binary back.
+  run_step(["cargo", "test", "--locked", "-p", "mix", "--features", "quickstart", "--test", "quickstart"])
   internal_step("hooks-release-guard")
   internal_step("hooks-markers")
 end
