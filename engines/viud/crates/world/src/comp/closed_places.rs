@@ -99,7 +99,9 @@ mod tests {
     fn a_pass_builds_no_row_for_a_sixty_fifth_app() {
         let mut places = ClosedPlaces::default();
         for index in 0..MAX_APPS as u64 {
-            places.capture(SurfaceId(index), format!("app{index}"), |_| Some(json!(index)));
+            places.capture(SurfaceId(index), format!("app{index}"), |_| {
+                Some(json!(index))
+            });
         }
         places.capture(SurfaceId(100), "new".into(), |_| panic!("built a row"));
         // An app that is in the pass still has its room, and a window that
