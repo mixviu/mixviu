@@ -419,6 +419,9 @@ pub(super) fn release_held(state: &mut world::state::Loop) {
 }
 
 #[cfg(test)]
+mod button_tests;
+
+#[cfg(test)]
 mod pad_blank_tests {
     use super::pad_button_edge;
     use world::comp::blank::{BlankPolicy, Edge};

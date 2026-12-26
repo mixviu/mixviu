@@ -6733,6 +6733,7 @@ dependencies = [
  "serde_json",
  "slots",
  "smithay",
+ "testkit",
  "uuid",
  "world",
  "x11-wm",
