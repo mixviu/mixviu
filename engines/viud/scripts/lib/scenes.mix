@@ -2406,7 +2406,8 @@ end
 -- It never reads or writes the durable edge choice.
 fn restore_topbar_default($s)
   $bar = $s.scenes.topbar
-  if not $s.host_live or $s.mode_diagnostic == nil or $bar.mounted != true or $bar.edge != "top" then return $s end
+  -- A desk need not have a topbar scene at all.
+  if $bar == nil or not $s.host_live or $s.mode_diagnostic == nil or $bar.mounted != true or $bar.edge != "top" then return $s end
   $outputs = [nil]
   try
     $rows = $s.io.rpc(env("COMP_SERVICE", "comp"), "comp.props.get", {path:"outputs"})
