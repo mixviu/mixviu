@@ -198,6 +198,12 @@ mod tests {
         if std::env::var_os("VIU_STARTUP_DIAGNOSTIC_CHILD").is_none() {
             return;
         }
+        if std::env::var(MARKER).unwrap() == "64" {
+            // Other tests in the parent open PTYs meanwhile, and one of theirs
+            // can be 64 and inherited here. This case needs it closed.
+            // SAFETY: nothing in this fresh process owns 64; EBADF is fine.
+            unsafe { libc::close(64) };
+        }
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/term");
         let version = crate::bundle::Bundle::load(&root, &["--version".into()]).unwrap();
         assert!(matches!(
