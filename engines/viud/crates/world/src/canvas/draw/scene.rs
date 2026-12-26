@@ -7,7 +7,7 @@ use crate::window::draw::occlude::{Occluders, Visible};
 use crate::window::interface::record::window::LoopWindow;
 use smithay::backend::renderer::{ImportAll, ImportMem, Renderer, Texture};
 use smithay::desktop::Window;
-use smithay::utils::{Physical, Point, Size};
+use smithay::utils::{Physical, Point, Rectangle, Size};
 use std::collections::{HashMap, HashSet};
 use ui_surface::{HandleId, Transform as UiTransform, UiRenderElement, UiSpace};
 use uuid::Uuid;
@@ -19,6 +19,10 @@ pub enum ContentItem<R: Renderer> {
     Window {
         window: Window,
         elements: Vec<crate::window::draw::element::Element<R>>,
+    },
+    CulledWindow {
+        window: Window,
+        reach: Rectangle<i32, Physical>,
     },
     Canvas {
         elem: Box<Element<R>>,
@@ -57,6 +61,7 @@ pub fn scene<R>(
     state: &mut Loop,
     renderer: &mut R,
     size: Size<i32, Physical>,
+    sample_coverage: bool,
 ) -> (Vec<ContentItem<R>>, Visible)
 where
     R: Renderer + ImportAll + ImportMem + dispatcher::frame::SceneDispatch,
@@ -129,6 +134,16 @@ where
         visible.note(&window, &drawn);
         occ.extend(&drawn.opaque);
         if elems.is_empty() {
+            if sample_coverage {
+                if let Some(reach) = drawn.culled_reach {
+                    content.push(ContentItem::CulledWindow { window, reach });
+                } else if drawn.on_pane {
+                    content.push(ContentItem::Window {
+                        window,
+                        elements: elems,
+                    });
+                }
+            }
             return;
         }
         content.push(ContentItem::Window {
