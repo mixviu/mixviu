@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::{ObjectId, PointerEventKind, SeatInput};
 use crate::tooltip::TooltipResponse;
-use egui::{Context, Event, PointerButton, Pos2, Rect, Response, pos2, vec2};
+use egui::{Context, Event, Pos2, Rect, Response, pos2, vec2};
+use smithay_client_toolkit::seat::pointer::{AxisScroll, BTN_LEFT, BTN_RIGHT};
 
 const CLOCK: Pos2 = pos2(20.0, 9.0);
 
@@ -14,21 +15,26 @@ struct Bar {
 }
 
 impl Bar {
+    fn send(&mut self, kind: PointerEventKind) {
+        self.events.extend(
+            self.seat
+                .pointer_event(&ObjectId::null(), true, &kind, CLOCK, 1.0),
+        );
+    }
+
     fn enter(&mut self) {
-        // Wayland Enter delivers PointerMoved to the layer.
-        let wl = ObjectId::null();
-        let enter = PointerEventKind::Enter { serial: 1 };
-        assert!(self.seat.accepts_pointer(&wl, &enter));
-        self.seat.pointer_over = Some((wl, 1));
-        self.events.push(Event::PointerMoved(CLOCK));
+        self.send(PointerEventKind::Enter { serial: 1 });
     }
 
     fn button(&mut self, pressed: bool) {
-        self.events.push(Event::PointerButton {
-            pos: CLOCK,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
+        self.send(if pressed {
+            PointerEventKind::Press {
+                time: 1,
+                button: BTN_LEFT,
+                serial: 2,
+            }
+        } else {
+            release(BTN_LEFT)
         });
     }
 
@@ -105,11 +111,90 @@ fn remount_accepts_enter_even_before_first_draw() {
     let mut bar = Bar::hovered();
     bar.hide();
     assert!(!bar.draw(1.0).hovered());
-    let motion = PointerEventKind::Motion { time: 1 };
-    assert!(!bar.seat.accepts_pointer(&ObjectId::null(), &motion));
     bar.enter();
     assert!(bar.draw(1.1).hovered());
     bar.hide();
     bar.enter();
     assert!(bar.draw(1.2).hovered());
+}
+
+fn release(button: u32) -> PointerEventKind {
+    PointerEventKind::Release {
+        time: 2,
+        button,
+        serial: 3,
+    }
+}
+
+#[test]
+fn remount_motion_without_enter_restores_hover() {
+    let mut bar = Bar::hovered();
+    bar.hide();
+    assert!(!bar.draw(1.0).hovered());
+    bar.send(PointerEventKind::Motion { time: 1 });
+    assert!(bar.draw(1.1).hovered());
+    assert!(bar.seat.over(&ObjectId::null()));
+}
+
+#[test]
+fn remount_click_without_enter_or_motion() {
+    let mut bar = Bar::hovered();
+    bar.hide();
+    assert!(!bar.draw(1.0).hovered());
+    bar.button(true);
+    bar.button(false);
+    assert!(bar.draw(1.1).clicked());
+    assert!(bar.seat.over(&ObjectId::null()));
+}
+
+#[test]
+fn remount_scroll_without_enter_restores_focus() {
+    let mut bar = Bar::hovered();
+    bar.hide();
+    assert!(!bar.draw(1.0).hovered());
+    bar.send(PointerEventKind::Axis {
+        time: 1,
+        horizontal: AxisScroll::default(),
+        vertical: AxisScroll {
+            discrete: 1,
+            ..Default::default()
+        },
+        source: None,
+    });
+    assert!(matches!(
+        bar.events.as_slice(),
+        [Event::MouseWheel { delta, .. }] if delta.y == -1.0
+    ));
+    assert!(bar.seat.over(&ObjectId::null()));
+}
+
+#[test]
+fn remount_rejects_unmatched_releases_even_after_enter() {
+    let mut bar = Bar::hovered();
+    bar.button(true);
+    assert!(bar.draw(0.9).is_pointer_button_down_on());
+    bar.hide();
+    let hidden_press = PointerEventKind::Press {
+        time: 1,
+        button: BTN_LEFT,
+        serial: 4,
+    };
+    let wl = ObjectId::null();
+    let ignored = bar
+        .seat
+        .pointer_event(&wl, false, &hidden_press, CLOCK, 1.0);
+    assert!(ignored.is_none());
+    assert!(!bar.seat.over(&wl));
+    bar.button(false);
+    assert!(bar.events.is_empty());
+    assert!(!bar.draw(1.0).clicked());
+    bar.enter();
+    bar.draw(1.1);
+    bar.button(false);
+    assert!(bar.events.is_empty());
+    bar.button(true);
+    bar.send(release(BTN_RIGHT));
+    assert_eq!(bar.events.len(), 1);
+    bar.button(false);
+    assert!(bar.draw(1.2).clicked());
 }
