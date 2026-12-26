@@ -180,8 +180,11 @@ pub fn tiles_get(
         Ok(target) => target,
         Err(reply) => return reply,
     };
-    let spec = comp.tile_spec(&output, workspace);
-    let (x, y) = tile_layout::seam(comp, &output, workspace, spec.rule, area.size);
+    let key = (output, workspace);
+    let spec = comp.tile_specs.get(&key).copied().unwrap_or_default();
+    let fit = comp.tile_clients.get(&key).copied();
+    let (x, y) = tile_layout::seam(spec.rule, fit, area.size);
+    let (output, workspace) = key;
     let x = f64::from(x) / f64::from(area.size.w.max(1));
     let y = f64::from(y) / f64::from(area.size.h.max(1));
     let slots: serde_json::Map<_, _> = super::TileSlot::ALL
@@ -628,7 +631,7 @@ fn placement_area_with_occupancy(
         Placement::Tiled { slot: tile, output } => {
             let area = decor::window::content_area(
                 window,
-                tile_layout::outer_rect(comp, space, id, window, (&output, tile), outer, occupancy),
+                tile_layout::outer_rect(comp, space, id, window, (output, tile), outer, occupancy),
             );
             let (w, h) = clamp_size((area.size.w, area.size.h), size_hints(window));
             let usable = decor::window::content_area(window, outer);
@@ -724,7 +727,7 @@ pub fn refresh_usable(
         usable: changed,
         windows: false,
     };
-    tile_layout::refresh_clients(comp);
+    tile_layout::refresh_clients(comp, space, changed);
     let occupancy = tile_layout::FillOccupancy::of(comp, space);
     for (id, window) in windows {
         let placement = comp.placement(*id);

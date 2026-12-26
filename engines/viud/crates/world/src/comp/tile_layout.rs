@@ -20,7 +20,7 @@ fn demand(rule: SplitRule, size: Size<i32, Logical>) -> (bool, bool, f64) {
     match rule {
         SplitRule::Fraction { fraction } => (true, false, f64::from(size.w) * fraction),
         // An occupied slot can still be waiting for its first buffer.
-        SplitRule::Client { .. } => (true, false, f64::from(size.w) / 2.0),
+        SplitRule::Client { slot } => (slot.horizontal(), false, f64::from(axes(slot, size).0) / 2.0),
         SplitRule::Pixels { slot, px } => (slot.horizontal(), slot.trailing(), f64::from(px)),
         SplitRule::Aspect { slot, aspect } => {
             let extent = if slot.horizontal() {
@@ -95,7 +95,8 @@ pub(super) struct ClientFit {
     available: Size<i32, Logical>,
     inset: i32,
     committed: Size<i32, Logical>,
-    extent: i32,
+    // None keeps the ordinary half split while the client cannot fit.
+    extent: Option<i32>,
     exact: bool,
 }
 
@@ -163,25 +164,28 @@ fn client_fit(
             gap / 2
         };
     let same_area = previous.filter(|fit| fit.available == available && fit.inset == inset);
-    if let Some(fit) = same_area.filter(|fit| fit.seq == seq) {
-        return Some(fit);
-    }
     let committed = window.geometry().size;
     if committed.w <= 0 || committed.h <= 0 {
         return None;
     }
-    if let Some(fit) = same_area.filter(|fit| fit.committed == committed) {
-        return Some(ClientFit { seq, ..fit });
-    }
     let (along, across) = axes(side, committed);
     let cross = axes(side, available).1;
-    let exact = same_area.is_some_and(|fit| along <= fit.extent - inset && across <= cross);
-    let content = if exact {
-        along
+    let exact = same_area.is_some_and(|fit| {
+        if fit.committed == committed {
+            fit.exact
+        } else {
+            fit.extent.is_some_and(|px| along <= px - inset) && across <= cross
+        }
+    });
+    let extent = if cross <= 0 || axes(side, area.size).1 <= 0 {
+        None
+    } else if exact {
+        Some(along.saturating_add(inset))
     } else {
         // Integer ceiling avoids adding a pixel to an already exact ratio.
         let scaled = i64::from(along) * i64::from(cross) + i64::from(across - 1);
-        i32::try_from(scaled / i64::from(across)).unwrap_or(i32::MAX)
+        let content = i32::try_from(scaled / i64::from(across)).unwrap_or(i32::MAX);
+        Some(content.saturating_add(inset))
     };
     Some(ClientFit {
         id,
@@ -189,27 +193,23 @@ fn client_fit(
         available,
         inset,
         committed,
-        extent: content.saturating_add(inset),
+        extent,
         exact,
     })
 }
 
 fn resolved(rule: SplitRule, fit: Option<ClientFit>) -> SplitRule {
-    match (rule, fit) {
-        (SplitRule::Client { slot }, Some(fit)) => SplitRule::Pixels {
-            slot,
-            px: fit.extent,
-        },
+    match (rule, fit.and_then(|fit| fit.extent)) {
+        (SplitRule::Client { slot }, Some(px)) => SplitRule::Pixels { slot, px },
         _ => rule,
     }
 }
 
-pub(super) fn refresh_clients(comp: &mut CompState) {
+pub(super) fn refresh_clients(comp: &mut CompState, space: &Space<Window>, usable_changed: bool) {
     // The dispatch loop refreshes usable areas even on animation frames.
-    // Placement, mapping, workspace and output edits bump content. Buffer
-    // commits have a separate counter, so only sample the affected client.
+    // Usable geometry is independent of registry edits and buffer commits.
     let revision = (comp.content, comp.tile_gap);
-    let changed = comp.tile_client_revision != revision;
+    let changed = usable_changed || comp.tile_client_revision != revision;
     comp.tile_client_revision = revision;
     for (key, spec) in &comp.tile_specs {
         let SplitRule::Client { slot } = spec.rule else {
@@ -219,15 +219,36 @@ pub(super) fn refresh_clients(comp: &mut CompState) {
         let source = if changed {
             client_window(comp, &key.0, key.1, slot)
         } else {
-            let Some(fit) = old.filter(|fit| fit.seq != comp.commits(fit.id)) else {
+            let Some(fit) = old else {
                 continue;
             };
-            comp.placements.get(&fit.id).map(|(_, w)| (fit.id, w))
+            let seq = comp.commits(fit.id);
+            if seq == fit.seq {
+                continue;
+            }
+            let source = comp.placements.get(&fit.id).map(|(_, w)| (fit.id, w));
+            if let Some((_, window)) = source
+                && window.geometry().size == fit.committed
+            {
+                // A redraw only advances the cursor. Skip chrome, gap,
+                // ratio and minimum-size calculations entirely.
+                if let Some(entry) = comp.tile_clients.get_mut(key) {
+                    entry.seq = seq;
+                }
+                continue;
+            }
+            source
         };
-        let next = comp
-            .usable
-            .get(&key.0)
-            .and_then(|area| client_fit(comp, slot, *area, source?, old));
+        let next = comp.usable.get(&key.0).and_then(|area| {
+            let mut fit = client_fit(comp, slot, *area, source?, old)?;
+            let requested = fit.extent;
+            fit.extent = bounded_extent(comp, space, key, *area, *spec, slot, requested);
+            fit.exact &= fit.extent.is_some() && fit.extent == requested;
+            if fit.extent.is_none() && old.is_none_or(|prior| prior.extent.is_some()) {
+                warn!("client tile cannot fit on {key:?}, using the fill split");
+            }
+            Some(fit)
+        });
         if next != old {
             if let Some(fit) = next {
                 comp.tile_clients.insert(key.clone(), fit);
@@ -239,21 +260,11 @@ pub(super) fn refresh_clients(comp: &mut CompState) {
 }
 
 pub(super) fn seam(
-    comp: &CompState,
-    output: &str,
-    index: u32,
     rule: SplitRule,
+    fit: Option<ClientFit>,
     size: Size<i32, Logical>,
 ) -> (i32, i32) {
-    let rule = if matches!(rule, SplitRule::Client { .. }) {
-        resolved(
-            rule,
-            comp.tile_clients.get(&(output.to_owned(), index)).copied(),
-        )
-    } else {
-        rule
-    };
-    boundaries(rule, size)
+    boundaries(resolved(rule, fit), size)
 }
 
 #[derive(Default)]
@@ -318,19 +329,21 @@ pub(super) fn outer_rect(
     space: &Space<Window>,
     id: SurfaceId,
     window: &Window,
-    (output, tile): (&str, TileSlot),
+    (output, tile): (String, TileSlot),
     area: Rectangle<i32, Logical>,
     occupancy: Option<&FillOccupancy>,
 ) -> Rectangle<i32, Logical> {
     let index = workspace(comp, id);
-    let spec = comp.tile_spec(output, index);
-    if spec.fill && can_fill(comp, space, id, output, index, occupancy) {
+    let key = (output, index);
+    let spec = comp.tile_specs.get(&key).copied().unwrap_or_default();
+    if spec.fill && can_fill(comp, space, id, &key.0, index, occupancy) {
         return area;
     }
-    let boundary = seam(comp, output, index, spec.rule, area.size);
+    let fit = comp.tile_clients.get(&key).copied();
+    let boundary = seam(spec.rule, fit, area.size);
     let mut rect = tile.rectangle_at(area, boundary, gap(comp, window));
     if let SplitRule::Client { slot } = spec.rule
-        && let Some(fit) = comp.tile_clients.get(&(output.to_owned(), index))
+        && let Some(fit) = fit
         && fit.id == id
         && fit.exact
     {
@@ -346,10 +359,12 @@ pub(super) fn outer_rect(
     rect
 }
 
-pub(super) fn accepted(comp: &CompState, id: SurfaceId, size: Size<i32, Logical>) -> bool {
+/// Compare content with content. The seam inset was removed by rectangle_at
+/// and placement_area_with_occupancy has already removed the frame.
+pub(super) fn accepted(comp: &CompState, id: SurfaceId, content: Size<i32, Logical>) -> bool {
     comp.tile_clients
         .values()
-        .any(|fit| fit.id == id && fit.exact && fit.committed == size)
+        .any(|fit| fit.id == id && fit.exact && fit.committed == content)
 }
 
 pub(super) fn set_spec(
@@ -366,6 +381,8 @@ pub(super) fn set_spec(
         comp.tile_specs.remove(&(output, index));
         return Ok(());
     }
+    // Even a retry needs an occupant. Reflow picks up a replacement at the
+    // next refresh, which the split command runs before returning tiles.get.
     let source = if let SplitRule::Client { slot } = spec.rule {
         let Some(source) = client_window(comp, &output, index, slot) else {
             return Err(ControlReply::refused(
@@ -389,7 +406,72 @@ pub(super) fn set_spec(
         let old = old.filter(|_| current.rule == spec.rule);
         client_fit(comp, slot, area, window, old)
     });
-    let rule = resolved(spec.rule, fit);
+    validate_split(comp, space, &key, area, spec.fill, resolved(spec.rule, fit))?;
+    if let Some(fit) = fit {
+        if fit.extent.is_none() {
+            warn!("client tile cannot fit on {key:?}, using the fill split");
+        }
+        comp.tile_clients.insert(key.clone(), fit);
+    } else {
+        comp.tile_clients.remove(&key);
+    }
+    comp.tile_specs.insert(key, spec);
+    Ok(())
+}
+
+/// A new ratio can exceed the entire output. Measure the complement with
+/// the seam at the client's outer edge, then reserve each neighbour's
+/// minimum content, chrome and share of the gap before offering any growth.
+fn bounded_extent(
+    comp: &CompState,
+    space: &Space<Window>,
+    key: &(String, u32),
+    area: Rectangle<i32, Logical>,
+    spec: SplitSpec,
+    side: SplitSide,
+    requested: Option<i32>,
+) -> Option<i32> {
+    use TileSlot::*;
+
+    let whole = axes(side, area.size).0;
+    let mut px = requested?.min(whole - 1);
+    let edge = if side.trailing() { whole } else { 0 };
+    for (&id, (placement, window)) in &comp.placements {
+        let Placement::Tiled { slot, output } = placement else {
+            continue;
+        };
+        let opposite = match side {
+            SplitSide::Left => matches!(slot, Right | TopRight | BottomRight),
+            SplitSide::Right => matches!(slot, Left | TopLeft | BottomLeft),
+            SplitSide::Top => matches!(slot, Bottom | BottomLeft | BottomRight),
+            SplitSide::Bottom => matches!(slot, Top | TopLeft | TopRight),
+        };
+        if !opposite
+            || output != &key.0
+            || workspace(comp, id) != key.1
+            || !comp.registry.get(id).is_some_and(|r| r.mapped())
+            || (spec.fill && can_fill(comp, space, id, output, key.1, None))
+        {
+            continue;
+        }
+        let outer = slot.rectangle_at(area, (edge, edge), gap(comp, window));
+        let room = axes(side, decor::window::content_area(window, outer).size).0;
+        let minimum = axes(side, geometry::size_hints(window).0.into()).0.max(1);
+        px = px.min(room - minimum);
+    }
+    let rule = SplitRule::Pixels { slot: side, px };
+    validate_split(comp, space, key, area, spec.fill, rule).ok()?;
+    Some(px)
+}
+
+fn validate_split(
+    comp: &CompState,
+    space: &Space<Window>,
+    (output, index): &(String, u32),
+    area: Rectangle<i32, Logical>,
+    fill: bool,
+    rule: SplitRule,
+) -> Result<(), ControlReply> {
     let (horizontal, _, extent) = demand(rule, area.size);
     let whole = if horizontal { area.size.w } else { area.size.h };
     if extent.ceil() < 1.0 || extent.ceil() >= f64::from(whole) {
@@ -403,13 +485,13 @@ pub(super) fn set_spec(
         let Placement::Tiled { slot, output: name } = placement else {
             continue;
         };
-        if name != &output
-            || workspace(comp, id) != index
+        if name != output
+            || workspace(comp, id) != *index
             || !comp.registry.get(id).is_some_and(|r| r.mapped())
         {
             continue;
         }
-        let outer = if spec.fill && can_fill(comp, space, id, &output, index, None) {
+        let outer = if fill && can_fill(comp, space, id, output, *index, None) {
             area
         } else {
             slot.rectangle_at(area, seam, gap(comp, window))
@@ -429,12 +511,6 @@ pub(super) fn set_spec(
             ));
         }
     }
-    if let Some(fit) = fit {
-        comp.tile_clients.insert(key.clone(), fit);
-    } else {
-        comp.tile_clients.remove(&key);
-    }
-    comp.tile_specs.insert(key, spec);
     Ok(())
 }
 
