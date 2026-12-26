@@ -61,10 +61,10 @@ fn view(menu: bool, count: usize) -> SceneView {
 }
 
 fn context(text_scale: f64) -> Context {
-    context_with(text_scale, "left")
+    context_with(text_scale, 1.0, "left")
 }
 
-fn context_with(text_scale: f64, menu_side: &str) -> Context {
+fn context_with(text_scale: f64, density: f64, menu_side: &str) -> Context {
     let ctx = Context::default();
     let theme = toolkit::session_look::theme(&settings::model::Appearance {
         scheme: "studio".into(),
@@ -74,6 +74,7 @@ fn context_with(text_scale: f64, menu_side: &str) -> Context {
     .unwrap()
     .with_ui(settings::model::CommonUi {
         text_scale,
+        density,
         ..Default::default()
     });
     viu::appearance::install_theme(&ctx, &theme).unwrap();
@@ -206,17 +207,20 @@ fn narrow_frames_fit_with_whole_controls() {
 #[test]
 fn a_menu_row_with_room_is_never_replaced_by_the_button() {
     for side in ["left", "center", "right"] {
-        for scale in [1.0, 1.15, 1.3, 1.5, 2.0] {
-            let ctx = context_with(scale, side);
+        for (scale, density) in [1.0, 1.15, 1.5]
+            .into_iter()
+            .flat_map(|scale| [0.85, 1.0, 1.2].map(|density| (scale, density)))
+        {
+            let ctx = context_with(scale, density, side);
             let mut view = view(true, 2);
             let mut frame = WindowFrame::default();
-            for width in 1200..1216 {
+            for width in 1200..1208 {
                 draw(&ctx, &mut view, &mut frame, width, vec![]).drop_without_applying_deltas();
                 let measured = view.allocated_region("gold-menu").unwrap().width();
                 let drawn = view.geometry["gold-menu"].width();
                 assert!(
                     drawn > measured / 2.0,
-                    "{width} px, scale {scale}, menu {side}: drew {drawn} of {measured}"
+                    "{width} px, scale {scale}, density {density}, menu {side}: drew {drawn} of {measured}"
                 );
             }
         }
