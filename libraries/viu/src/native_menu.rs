@@ -201,7 +201,9 @@ pub(crate) fn row_width<'a>(ui: &egui::Ui, labels: impl Iterator<Item = &'a str>
 }
 
 pub(crate) fn row_fits<'a>(ui: &egui::Ui, labels: impl Iterator<Item = &'a str>) -> bool {
-    row_width(ui, labels) <= ui.available_width() + 0.001
+    // Egui snaps the row's rectangle, and the mark before it, to this step,
+    // so a row given exactly its measured width can come out a little short.
+    row_width(ui, labels) <= ui.available_width() + 2.0 * egui::emath::GUI_ROUNDING
 }
 
 pub fn draw(ui: &mut egui::Ui, value: &Value, compact: bool, mark: Option<&str>) -> egui::Response {
