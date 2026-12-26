@@ -1,0 +1,243 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$comp=env("MIX_COMP_SERVICE","comp")
+$stops=[100,125,150,175,200,225,250,275,300]
+
+fn initial()
+  return {outputs:{},values:{},other:{},other_stamp:nil,want_other:false,incarnation:nil,revision:nil,want:nil,retry:false,seen:nil,recovery:nil}
+end
+fn scale_key($output)
+  return "displays."..$output..".scale"
+end
+fn is_scale($key)
+  return type($key)=="string" and starts_with($key,"displays.") and re_match($key,"^displays[.][A-Za-z0-9-]{1,32}[.]scale$")
+end
+fn output_for($key)
+  return split($key,".")[1]
+end
+fn connected_key($d,$key)
+  return is_scale($key) and has_key($d.outputs,output_for($key))
+end
+fn ready($s)
+  return $s.connected and not $s.uncertain and $s.displays.revision!=nil and $s.displays.incarnation!=nil and $s.displays.recovery==nil
+end
+fn validate_scale($key,$value)
+  if $value==nil or (type($value)=="number" and contains($stops,$value)) then return end
+  $nearest=100
+  if type($value)=="number" then
+    $nearest=100+25*min(8,max(0,round(($value-100)/25)))
+  end
+  $body={id:"displays.scale.set",params:{output:output_for($key),value:$nearest}}
+  raise("ARGUMENT","Choose a scale from 100 to 300 in steps of 25, or null for Default",{hint:{command:"prefs.execute",body:$body}})
+end
+fn require_output($d,$output)
+  if type($output)!="string" or not has_key($d.outputs,$output) then
+    raise("ARGUMENT","Choose a connected display",{hint:{command:"prefs.page",body:{page:"displays"},reason:"The Displays page lists the connected outputs"}})
+  end
+  return scale_key($output)
+end
+fn live_percent($d,$output)
+  $scale=(($d.outputs ?? {})[$output] ?? {}).scale
+  if $scale==nil then return nil end
+  return round($scale*10000)/100
+end
+fn readout($s,$output)
+  $key=require_output($s.displays,$output)
+  $saved=$s.displays.values[$key]
+  $live=live_percent($s.displays,$output)
+  return {output:$output,key:$key,value:$saved ?? $live,stored:$saved,live:$live,ready:ready($s),revision:$s.displays.revision}
+end
+
+fn selector($d,$binding)
+  return {binding:$binding,view:"values",keys:map(sort(keys($d.outputs)),fn($output)=scale_key($output))}
+end
+fn inventory($rows)
+  $outputs={}
+  for $id in keys($rows)
+    $row=$rows[$id]
+    if type($row)=="map" and type($row.name)=="string" and is_scale(scale_key($row.name)) and type($row.scale)=="number" then
+      $outputs[$row.name]={id:$id,scale:$row.scale}
+    end
+  end
+  return $outputs
+end
+fn other_values($values)
+  $other={}
+  for $key in keys($values)
+    if starts_with($key,"displays.") and not is_scale($key) then $other[$key]=$values[$key] end
+  end
+  return $other
+end
+fn retained_other($d,$notice)
+  $stamp=$d.other_stamp
+  if $stamp!=nil and $stamp.incarnation==$notice.incarnation and newer($stamp.revision,$notice.revision) then return $d end
+  $d.other=other_values($notice.values)
+  $d.other_stamp={incarnation:$notice.incarnation,revision:$notice.revision}
+  return $d
+end
+fn output_event($event)
+  $parts=split($event.path ?? "",".")
+  return $parts[0]=="outputs" and (len($parts)==2 or (len($parts)==3 and $parts[2]=="scale"))
+end
+fn comp_delta($outputs,$event)
+  if not output_event($event) then return $outputs end
+  $parts=split($event.path,".")
+  $id=$parts[1]
+  if len($parts)==2 and $event.new!=nil then
+    $rows={};$rows[$id]=$event.new
+    return merge($outputs,inventory($rows))
+  end
+  $name=filter(keys($outputs),fn($name)=$outputs[$name].id==$id)[0]
+  if $name==nil then return $outputs end
+  if len($parts)==2 then return delete($outputs,$name) end
+  if type($event.new)=="number" then $outputs[$name].scale=$event.new end
+  return $outputs
+end
+fn request_read($d,$scope,$retry=true)
+  $d.revision=nil
+  if $d.want!="outputs" then $d.want=$scope end
+  $d.retry=$retry
+  return $d
+end
+fn gap_scope($s)
+  if $s.displays.want=="outputs" or ($s.busy and $s.pending.op=="display-read" and $s.pending.scope=="outputs") then return "outputs" end
+  return "scales"
+end
+fn begin_read($d,$binding,$catalogue=[])
+  $request={op:"display-read",scope:$d.want,binding:$binding,outputs:$d.outputs,recovery:$d.recovery}
+  if $d.want_other then
+    $request.other={
+      known:keys($d.other),
+      templates:filter(map($catalogue,fn($def)=$def.path),fn($path)=type($path)=="string" and starts_with($path,"displays.<connector>.") and $path!="displays.<connector>.scale"),
+      stamp:$d.other_stamp
+    }
+  end
+  return $request
+end
+fn other_keys($scope,$outputs)
+  $keys=[]
+  for $output in keys($outputs)
+    $prefix="displays."..$output.."."
+    $keys=concat($keys,filter($scope.known,fn($key)=starts_with($key,$prefix)))
+    for $path in $scope.templates
+      push($keys,replace($path,"displays.<connector>.",$prefix))
+    end
+  end
+  return sort(unique($keys))
+end
+fn revision_valid($revision)
+  return type($revision)=="string" and re_match($revision,"^(0|[1-9][0-9]*)$")
+end
+fn receipt_valid($receipt)
+  return type($receipt)=="map" and type($receipt.incarnation)=="string" and revision_valid($receipt.revision)
+end
+-- Called by the job worker. The callback also lets the test verify the wire
+-- requests and the shape of a transport failure.
+fn read_scope($request,$call)
+  $d={outputs:$request.outputs}
+  $out={op:"display-read"}
+  if $request.scope=="outputs" then
+    $comp_reply=$call($comp,"comp.props.get",{path:"outputs"})
+    if $comp_reply.rc!=0 or type($comp_reply.answer)!="map" then return $out end
+    $rows=$comp_reply.answer.value ?? $comp_reply.answer
+    if type($rows)!="map" then return $out end
+    $d.outputs=inventory($rows);$out.outputs=$d.outputs
+  end
+  if $request.recovery!=nil then
+    $status=$call("settingsd","settings.status",{binding:$request.binding,operation_id:$request.recovery.operation_id})
+    if $status.rc!=0 or type($status.answer)!="map" then return $out end
+    $answer=$status.answer
+    if not contains(["current","unknown_operation"],$answer.status) or ($answer.recovering ?? false) then return $out end
+    if $answer.status=="current" and (not receipt_valid($answer.receipt) or $answer.receipt.operation_id!=$request.recovery.operation_id or $answer.receipt.incarnation!=$request.recovery.expected_incarnation) then return $out end
+    if $answer.status=="unknown_operation" and ($answer.receipt!=nil or type($answer.incarnation)!="string" or not contains(["authority","mirror"],$answer.role)) then return $out end
+    $out.status=$answer
+  end
+  $query=selector($d,$request.binding)
+  if $request.other!=nil then
+    $out.other_keys=other_keys($request.other,$d.outputs)
+    $query.keys=sort(concat($query.keys,$out.other_keys))
+  end
+  if len($query.keys)==0 then $out.empty=true;return $out end
+  $settings_reply=$call("settingsd","settings.get",$query)
+  if $settings_reply.rc!=0 or type($settings_reply.answer)!="map" then return $out end
+  $answer=$settings_reply.answer
+  if type($answer.values)=="map" and revision_valid($answer.revision) and type($answer.incarnation)=="string" then
+    $out.read=$answer
+  end
+  return $out
+end
+fn rpc($service,$command,$body)
+  send $service $command body=$body timeout=2
+  return {rc:$rc,answer:$reply}
+end
+fn newer($a,$b)
+  -- Revisions are decimal strings and may exceed Mix's numeric precision.
+  return len($a)>len($b) or (len($a)==len($b) and sort([$a,$b])[1]==$a and $a!=$b)
+end
+fn delta($d,$binding,$event,$gap)
+  if $gap then
+    return request_read($d,"scales")
+  end
+  if not deep_eq($event.binding,$binding) or not revision_valid($event.revision) then return $d end
+  if $d.seen==nil or $d.seen.incarnation!=$event.incarnation or newer($event.revision,$d.seen.revision) then
+    $d.seen={incarnation:$event.incarnation,revision:$event.revision}
+  end
+  if len(keys($d.outputs))==0 then return $d end
+  if $d.revision!=nil and $event.incarnation==$d.incarnation and not newer($event.revision,$d.revision) then return $d end
+  if $d.revision==nil or $event.incarnation!=$d.incarnation or $event.prev!=$d.revision then
+    $d.revision=nil
+    return $d
+  end
+  for $path in keys($event.changed ?? {})
+    if connected_key($d,$path) then $d.values[$path]=$event.changed[$path] end
+  end
+  $d.revision=$event.revision
+  return $d
+end
+fn confirmed($d,$request,$receipt)
+  if not receipt_valid($receipt) or $d.revision==nil or $d.revision!=$request.expected_revision or $d.incarnation!=$receipt.incarnation then return $d end
+  for $key in keys($request.changes)
+    if connected_key($d,$key) then $d.values[$key]=$request.changes[$key] end
+  end
+  for $key in $request.reset if connected_key($d,$key) then $d.values=delete($d.values,$key) end end
+  $d.revision=$receipt.revision
+  return $d
+end
+fn finished_read($d,$body,$started=nil)
+  if $body.outputs!=nil then $d.outputs=$body.outputs end
+  for $key in keys($d.values)
+    if not connected_key($d,$key) then $d.values=delete($d.values,$key) end
+  end
+  if $body.empty then $d.want_other=false;return $d end
+  if $body.read==nil then return $d end
+  $read=$body.read
+  if $d.seen!=nil and ($read.incarnation!=$d.seen.incarnation or newer($d.seen.revision,$read.revision)) then
+    return request_read($d,"scales")
+  end
+  $values={}
+  for $key in keys($read.values)
+    if connected_key($d,$key) then $values[$key]=$read.values[$key] end
+  end
+  $d.values=$values;$d.incarnation=$read.incarnation;$d.revision=$read.revision
+  if $body.other_keys!=nil then
+    $d.want_other=false
+    $stamp=$d.other_stamp
+    $current=if $stamp==nil then true elif $stamp.incarnation==$read.incarnation then not newer($stamp.revision,$read.revision) else deep_eq($stamp,$started) end
+    if $current then
+      for $key in $body.other_keys
+        if has_key($read.values,$key) then $d.other[$key]=$read.values[$key]
+        else $d.other=delete($d.other,$key) end
+      end
+      $d.other_stamp={incarnation:$read.incarnation,revision:$read.revision}
+    end
+  end
+  return $d
+end
+fn prune_queue($s,$label)
+  for $key in keys($s.queue_changes)
+    if is_scale($key) and not connected_key($s.displays,$key) then
+      $s.queue_changes=delete($s.queue_changes,$key)
+      $s.store_error=$label.." "..$key
+    end
+  end
+  return $s
+end
