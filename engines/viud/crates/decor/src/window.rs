@@ -328,9 +328,8 @@ pub fn content_rounds(radius: f32, enabled: bool, square: bool) -> bool {
 /// Report ownership of the corners, including when viud requires square content.
 pub fn clips_content(window: &Window, fullscreen: bool) -> bool {
     square_corners(window, fullscreen)
-        || installed().is_some_and(|theme| {
-            theme.clip_floating && theme.deco.metrics.corner_radius > 0.0
-        })
+        || installed()
+            .is_some_and(|theme| theme.clip_floating && theme.deco.metrics.corner_radius > 0.0)
 }
 
 /// Moves on every [`install`]: chrome state carries it, so a new theme

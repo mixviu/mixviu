@@ -1047,7 +1047,10 @@ fn square_corners_change_clip_ownership_only_on_transitions() {
             assert_eq!(decor::window::square_corners(&window, false), square);
             for pass in 0..10 {
                 let next = snapshot(&lp);
-                assert_eq!(next.windows.values().next().unwrap().content_clipped, square);
+                assert_eq!(
+                    next.windows.values().next().unwrap().content_clipped,
+                    square
+                );
                 let mut changes = PendingPropChanges::new();
                 collect_snapshot_diff(&previous, &next, "comp.window", &mut changes);
                 let changed = changes.contains_key(&path);

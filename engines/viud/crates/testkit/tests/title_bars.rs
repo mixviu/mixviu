@@ -82,7 +82,11 @@ fn check_frame(window: &Window) {
         let shown_paint = painted(scale, content, clip);
         assert!(shown_paint.front.len() > hidden_paint.front.len());
         let rounded = shown_paint.clip.unwrap();
-        let radius = decor::window::installed().unwrap().deco.metrics.corner_radius;
+        let radius = decor::window::installed()
+            .unwrap()
+            .deco
+            .metrics
+            .corner_radius;
         assert!(radius > 0.0);
         assert_eq!(rounded.radius, radius * scale as f32);
         let shown_clip = rounded.rect;
