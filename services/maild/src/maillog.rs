@@ -45,6 +45,25 @@ use std::net::SocketAddr;
 /// the journal one line at a time.
 const MAX_FIELD: usize = 256;
 
+/// Whether `c` is no control character and still changes how the text around
+/// it reads in a terminal: it reorders text (the bidi controls), breaks a
+/// line, or takes no space (Trojan-Source class).
+pub(crate) fn hides_or_reorders(c: char) -> bool {
+    matches!(
+        c,
+        // Soft hyphen, line/paragraph separators, BOM/ZWNBSP.
+        '\u{00AD}' | '\u{2028}' | '\u{2029}' | '\u{FEFF}'
+        // The Unicode `Bidi_Control` set in full: ALM (U+061C),
+        // LRM/RLM (U+200E/200F), the embedding/override block
+        // (U+202A..U+202E) and the isolates (U+2066..U+2069).
+        | '\u{061C}'
+        | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
+        | '\u{2066}'..='\u{2069}'
+        // Zero-width space/non-joiner/joiner + word joiner.
+        | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}'
+    )
+}
+
 /// Escape an untrusted string into a single safe syslog field.
 ///
 /// - / control chars, `DEL`, CR, LF and TAB become `\xNN`
@@ -66,17 +85,10 @@ pub fn sanitize(s: &str) -> String {
                 out.push_str(&format!("\\x{:02X}", ch as u32));
             }
             // controls.
-            '\u{80}'..='\u{9F}'
-            // Soft hyphen, line/paragraph separators, BOM/ZWNBSP.
-            | '\u{00AD}' | '\u{2028}' | '\u{2029}' | '\u{FEFF}'
-            // The Unicode `Bidi_Control` set in full: ALM (U+061C),
-            // LRM/RLM (U+200E/200F), the embedding/override block
-            // (U+202A..U+202E) and the isolates (U+2066..U+2069).
-            | '\u{061C}'
-            | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}'
-            // Zero-width space/non-joiner/joiner + word joiner.
-            | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' => {
+            '\u{80}'..='\u{9F}' => {
+                out.push_str(&format!("\\u{{{:04X}}}", ch as u32));
+            }
+            _ if hides_or_reorders(ch) => {
                 out.push_str(&format!("\\u{{{:04X}}}", ch as u32));
             }
             _ => out.push(ch),
