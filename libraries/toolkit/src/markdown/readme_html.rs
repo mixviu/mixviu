@@ -512,22 +512,23 @@ fn inline_events<'a>(
 /// As in a browser, a complete comment inside a code span shows nothing; one
 /// that never closes is text, as ever.
 fn code_text(raw: &str) -> CowStr<'static> {
-    let mut plain = String::with_capacity(raw.len());
+    let run = |text: &str| decoded(&text.replace("\r\n", " ").replace(['\r', '\n'], " "));
+    let mut text = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(at) = rest.find("<!--") {
         // One that never closes takes in all that follows, so look no further.
         let Some((Token::Comment, tail)) = token(&rest[at..]) else {
             break;
         };
-        plain.push_str(&rest[..at]);
+        // Each piece alone: `&am<!-- x -->p;` is not a reference.
+        text.push_str(&run(&rest[..at]));
         rest = tail;
     }
-    plain.push_str(rest);
-    let text = decoded(&plain.replace("\r\n", " ").replace(['\r', '\n'], " "));
+    text.push_str(&run(rest));
     if text.starts_with(' ') && text.ends_with(' ') && !text.bytes().all(|c| c == b' ') {
         return text[1..text.len() - 1].to_owned().into();
     }
-    text
+    text.into()
 }
 
 #[derive(Default)]
@@ -818,6 +819,8 @@ mod tests {
             ("x  \n<b> y</b>", "x  \n**y**"),
             // An image starts the line, even with no words for it.
             ("x<br>![](u) y", "x  \n![](u) y"),
+            ("x<br><code></code> y", "x  \ny"),
+            ("<p>x<br><code></code> y</p>", "x  \ny"),
         ] {
             assert_eq!(readme(source), Document::parse(markdown), "{source}");
         }
@@ -976,6 +979,7 @@ mod tests {
             ("<kbd>a<!-- x -->b</kbd>", "`ab`"),
             ("<p><code>a<!-- x -->b</code></p>", "`ab`"),
             ("<code>a<!-- x -->b<!-- y -->c</code>", "`abc`"),
+            ("<code>&am<!-- x -->p;</code>", "`&amp;`"),
         ] {
             assert_eq!(readme(source), Document::parse(markdown), "{source}");
         }
@@ -1048,8 +1052,9 @@ mod tests {
 
     #[test]
     fn an_untagged_block_over_the_node_limit_stays_literal() {
-        // Two events per line, so the limit is passed halfway down the block.
-        let source = format!("<div>\n{}", "x\n".repeat(MAX_NODES));
+        // Two events per line, so the limit is passed halfway down the block. The
+        // div is closed, so nothing else refuses it.
+        let source = format!("<div></div>\n{}", "x\n".repeat(MAX_NODES));
         assert_eq!(readme(&source), Document::parse(&source));
     }
 }
