@@ -7,6 +7,7 @@ use comp_model::{
 };
 use recorder::bus::Recording;
 use serde_json::{Value, json};
+use smithay::output::{Output, WeakOutput};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use std::{
     cell::{Cell, RefCell},
@@ -14,7 +15,7 @@ use std::{
     rc::Rc,
     time::{Duration, Instant},
 };
-use world::state::Loop;
+use world::{comp::output_scale::physical_size, state::Loop};
 
 type Answer = Box<dyn FnOnce(ControlReply)>;
 #[derive(Clone)]
@@ -58,6 +59,57 @@ impl History {
         }
     }
 }
+struct RecordedOutput {
+    identity: WeakOutput,
+    pixels: (f64, f64),
+}
+
+impl RecordedOutput {
+    fn resolve<'a>(
+        &self,
+        lp: &'a Loop,
+        target: &CaptureFrameSpec,
+    ) -> Result<&'a Output, &'static str> {
+        let output = lp
+            .inner
+            .space_state()
+            .state
+            .outputs()
+            .find(|o| target.output.as_ref() == Some(&o.name()))
+            .ok_or("output target gone")?;
+        if self.identity != *output {
+            return Err("output target replaced");
+        }
+        if physical_size(output) != Some(self.pixels) {
+            return Err("output pixel dimensions changed");
+        }
+        if target
+            .output_generation
+            .is_some_and(|expected| expected != lp.inner.comp.output_generation(&output.name()))
+        {
+            return Err("output logical geometry changed");
+        }
+        Ok(output)
+    }
+}
+
+// Observe removal even if the same output is remapped before the next tick.
+pub(crate) fn outputs_changed(lp: &Loop) {
+    let Some(session) = CURRENT.with_borrow(Clone::clone) else {
+        return;
+    };
+    let s = session.borrow();
+    if s.failed.is_some() || s.recording.as_ref().is_some_and(|r| !r.is_recording()) {
+        return;
+    }
+    if let Some(output) = &s.output
+        && let Err(error) = output.resolve(lp, &s.targets[0])
+    {
+        drop(s);
+        fail(&session, error);
+    }
+}
+
 struct Session {
     frames_parked: fn(&Loop) -> bool,
     request_id: String,
@@ -68,6 +120,7 @@ struct Session {
     params: RecordCommand,
     path: String,
     targets: Vec<CaptureFrameSpec>,
+    output: Option<RecordedOutput>,
     scene_markers: Vec<(&'static str, Value)>,
     outside: Vec<comp_model::capture::CaptureWindow>,
     locked: bool,
@@ -315,6 +368,8 @@ pub fn command(
                 return;
             }
         }
+        // A take has one output target or one or more window-only targets.
+        let mut recorded_output = None;
         for target in &mut targets {
             if let Some(listed) = &target.listed_windows {
                 for window in listed {
@@ -361,8 +416,19 @@ pub fn command(
                     answer(refused("output generation changed"));
                     return;
                 }
+                let Some(pixels) = physical_size(output) else {
+                    answer(refused("output has no mode"));
+                    return;
+                };
+                recorded_output = Some(RecordedOutput {
+                    identity: output.downgrade(),
+                    pixels,
+                });
                 target.output = Some(output.name());
-                target.output_generation = Some(generation);
+                // Only logical targets need the generation fence through readback.
+                // A whole-frame copy can span a scale or layout change.
+                target.output_generation =
+                    (target.region.is_some() || target.listed_windows.is_some()).then_some(generation);
                 if let Some(listed) = &target.listed_windows {
                     for window in listed {
                         if !world::comp::recording::on_output(lp, *window, output) {
@@ -410,6 +476,7 @@ pub fn command(
             pixel_counter: 0,
             path,
             targets,
+            output: recorded_output,
             scene_markers: Vec::new(),
             outside: Vec::new(),
             locked: false,
@@ -956,25 +1023,6 @@ fn capture_tick(lp: &mut Loop, session: &Rc<RefCell<Session>>) {
         let s = session.borrow();
         let mut signature = Vec::new();
         for target in &s.targets {
-            if target.listed_windows.is_some() {
-                let output = lp
-                    .inner
-                    .space_state()
-                    .state
-                    .outputs()
-                    .find(|o| target.output.as_ref() == Some(&o.name()));
-                if output.is_none_or(|o| {
-                    target.output_generation != Some(lp.inner.comp.output_generation(&o.name()))
-                }) {
-                    drop(s);
-                    fail(session, "output target gone or generation changed");
-                    return;
-                }
-                // Filtered scene damage is evaluated by its own renderer tracker.
-                // No global scene revision may force a filtered readback.
-                signature.push(1);
-                continue;
-            }
             if let Some(window) = target.window {
                 if lp
                     .inner
@@ -1009,22 +1057,22 @@ fn capture_tick(lp: &mut Loop, session: &Rc<RefCell<Session>>) {
                 ) {
                     signature.extend([w.geometry().size.w as u64, w.geometry().size.h as u64]);
                 }
-            } else {
-                let outputs: Vec<_> = lp.inner.space_state().state.outputs().cloned().collect();
-                let output = outputs
-                    .iter()
-                    .find(|o| target.output.as_ref().is_none_or(|name| *name == o.name()));
-                let Some(output) = output else {
-                    drop(s);
-                    fail(session, "output target gone");
-                    return;
+            } else if let Some(binding) = &s.output {
+                let output = match binding.resolve(lp, target) {
+                    Ok(output) => output,
+                    Err(error) => {
+                        drop(s);
+                        fail(session, error);
+                        return;
+                    }
                 };
-                if target.output_generation != Some(lp.inner.comp.output_generation(&output.name()))
-                {
-                    drop(s);
-                    fail(session, "output generation changed");
-                    return;
+                if target.listed_windows.is_some() {
+                    // Filtered scene damage is evaluated by its own renderer tracker.
+                    signature.push(1);
+                    continue;
                 }
+                // Sample changed geometry even if the redraw stamp is still quiet.
+                signature.push(lp.inner.comp.output_generation(&output.name()));
                 let parked = matches!(lp.inner.status_session, world::state::StatusSession::Paused)
                     || (s.frames_parked)(lp);
                 signature.extend(
@@ -1273,14 +1321,18 @@ fn assign_first_capture(s: &mut Session, mut recording: Recording, captured_us: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use smithay::output::{Output, Scale};
+    use smithay::output::Scale;
 
-    fn start_output(lp: &mut Loop, path: &std::path::Path, target: Value) -> Rc<RefCell<Session>> {
-        let op = comp_model::capture::parse_record(
+    fn output_start(path: &std::path::Path, target: Value) -> RecordCommand {
+        comp_model::capture::parse_record(
             "comp.record.start",
-            &json!({"request_id":"take","path":path,"target":target,"max_seconds":60}),
+            &json!({"request_id":recorder::bus::private_token().unwrap(),
+                "path":path,"target":target,"max_seconds":60}),
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    fn start_output(lp: &mut Loop, op: RecordCommand) -> Rc<RefCell<Session>> {
         command(lp, op, |_| false, |_| {});
         let session = CURRENT.with_borrow(Clone::clone).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -1297,6 +1349,114 @@ mod tests {
     }
 
     #[test]
+    fn stale_whole_output_start_is_refused() {
+        let (mut lp, _events) = crate::panel::panel_test_loop();
+        let output = lp.inner.space_state().state.outputs().next().unwrap().clone();
+        set_scale(&mut lp, &output, 2.5);
+        let op = output_start(
+            std::path::Path::new("/tmp/stale.vfl"),
+            json!({"output":output.name(),"output_generation":1}),
+        );
+        set_scale(&mut lp, &output, 2.0);
+        let refused = Rc::new(Cell::new(false));
+        let got = refused.clone();
+        command(&mut lp, op, |_| false, move |reply| {
+            assert_eq!(reply.wire_json()["message"], "output generation changed");
+            got.set(true);
+        });
+        assert!(refused.get());
+        assert!(CURRENT.with_borrow(|s| s.is_none()));
+    }
+
+    fn check_output_failure(target: Value, change: impl FnOnce(&mut Loop, &Output), reason: &str) {
+        let (mut lp, _events) = crate::panel::panel_test_loop();
+        let output = lp.inner.space_state().state.outputs().next().unwrap().clone();
+        set_scale(&mut lp, &output, 2.5);
+        let root = std::env::temp_dir().join(recorder::bus::private_token().unwrap());
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("take.vfl");
+        let mut op = output_start(&path, target);
+        // Model a filtered take after the last listed window has closed.
+        if let RecordCommand::Start { targets, .. } = &mut op
+            && let Some(listed) = &mut targets[0].listed_windows
+        {
+            listed.clear();
+        }
+        let session = start_output(&mut lp, op);
+        {
+            let mut s = session.borrow_mut();
+            let mut recording = Recording::new_bounded(
+                s.id.clone(), s.path.clone(), 800, 600, 30, "vfl".into(), None,
+            ).unwrap();
+            recording.frame(Some((800, 600, vec![0; 800 * 600 * 3].into(), 0))).unwrap();
+            s.recording = Some(recording);
+            s.warmup_done = true;
+            answer_start(&mut s);
+        }
+        change(&mut lp, &output);
+        capture_tick(&mut lp, &session);
+        let mut s = session.borrow_mut();
+        assert_eq!(s.failed.as_deref(), Some(reason));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !finish_recording(&mut s) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let reply = s.recording.as_ref().unwrap().terminal.as_ref().unwrap();
+        assert_eq!(reply["error"], reason);
+        assert_eq!(reply["frames"], 1);
+        assert!(reply["recovery_path"].is_string());
+        assert_eq!(reply.get("frames_path"), Some(&Value::Null));
+        assert_eq!(reply.get("markers_path"), Some(&Value::Null));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn mode_or_rotation_changes_pixel_dimensions() {
+        use smithay::utils::Transform;
+        for rotate in [false, true] {
+            check_output_failure(json!({}), move |_, output| {
+                let mut mode = output.current_mode().unwrap();
+                mode.size = (640, 480).into();
+                output.change_current_state(
+                    (!rotate).then_some(mode), rotate.then_some(Transform::_90), None, None,
+                );
+            }, "output pixel dimensions changed");
+        }
+    }
+
+    #[test]
+    fn removal_or_replacement_ends_take_even_between_ticks() {
+        for remap in [false, true] {
+            check_output_failure(json!({}), move |lp, output| {
+                lp.inner.space_state_mut().state.unmap_output(output);
+                crate::control::refresh_usable(lp);
+                if remap {
+                    lp.inner.space_state_mut().state.map_output(output, (0, 0));
+                    crate::control::refresh_usable(lp);
+                }
+            }, "output target gone");
+        }
+        check_output_failure(json!({}), |lp, output| {
+            let replacement = Output::new(output.name(), output.physical_properties());
+            replacement.change_current_state(output.current_mode(), None, Some(output.current_scale()), None);
+            let space = &mut lp.inner.space_state_mut().state;
+            space.unmap_output(output);
+            space.map_output(&replacement, (0, 0));
+        }, "output target replaced");
+    }
+
+    #[test]
+    fn region_and_listed_output_keep_the_logical_fence() {
+        for target in [
+            json!({"region":{"x":1,"y":2,"width":20,"height":10}}),
+            json!({"output":"example-output","windows":[{"id":1,"generation":1}]}),
+        ] {
+            check_output_failure(target, |lp, output| set_scale(lp, output, 2.0), "output logical geometry changed");
+        }
+    }
+
+    #[test]
     fn whole_output_survives_scale() {
         use smithay::backend::{
             egl::{EGLContext, EGLDisplay, native::EGLSurfacelessDisplay},
@@ -1310,13 +1470,14 @@ mod tests {
         let output = lp.inner.space_state().state.outputs().next().unwrap().clone();
         set_scale(&mut lp, &output, 2.5);
         let path = std::env::temp_dir().join(format!("{}.vfl", recorder::bus::private_token().unwrap()));
-        let session = start_output(&mut lp, &path, json!({"output":output.name(),"output_generation":1}));
+        let op = output_start(&path, json!({"output":output.name(),"output_generation":1}));
+        let session = start_output(&mut lp, op);
         // SAFETY: the display and context belong to this test thread.
         let display = unsafe { EGLDisplay::new(EGLSurfacelessDisplay).unwrap() };
         let context = EGLContext::new(&display).unwrap();
         let mut renderer = unsafe { GlesRenderer::new(context).unwrap() };
         let bar = SolidColorBuffer::new((40, 300), [1.0; 4]);
-        let mut draw = |lp: &mut Loop| {
+        let mut draw = |lp: &mut Loop, move_during_read: bool| {
             capture_tick(lp, &session);
             assert!(session.borrow().failed.is_none(), "{:?}", session.borrow().failed);
             assert!(screencopy::file::requested(&output));
@@ -1346,22 +1507,27 @@ mod tests {
                 screencopy::file::CaptureSource::Offscreen,
                 true,
             );
+            if move_during_read {
+                lp.inner.space_state_mut().state.map_output(&output, (100, 0));
+                crate::control::refresh_usable(lp);
+            }
             let deadline = Instant::now() + Duration::from_secs(3);
             while session.borrow().pending {
                 assert!(Instant::now() < deadline);
                 screencopy::file::poll(&mut renderer, &output);
             }
         };
-        draw(&mut lp); // warm-up
-        draw(&mut lp);
+        draw(&mut lp, false); // warm-up
+        draw(&mut lp, false);
         let start = session.borrow().start.clone().unwrap();
         assert_eq!((&start["width"], &start["height"]), (&json!(800), &json!(600)));
         set_scale(&mut lp, &output, 2.0);
-        draw(&mut lp);
+        draw(&mut lp, true);
+        draw(&mut lp, false);
         let mut s = session.borrow_mut();
         let recording = s.recording.as_mut().unwrap();
         assert!(recording.is_recording(), "{:?}", recording.error);
-        assert_eq!((recording.frames, recording.repeated, recording.dropped), (2, 0, 0));
+        assert_eq!((recording.frames, recording.repeated, recording.dropped), (3, 0, 0));
         assert!(recording.stop(false));
         let deadline = Instant::now() + Duration::from_secs(5);
         while !recording.poll() {
@@ -1409,6 +1575,7 @@ mod tests {
             params,
             path,
             targets: vec![],
+            output: None,
             scene_markers: Vec::new(),
             outside: Vec::new(),
             locked: false,
@@ -2118,6 +2285,7 @@ mod tests {
             params,
             path: "/tmp/pending-record-unit.vfl".into(),
             targets: vec![],
+            output: None,
             scene_markers: Vec::new(),
             outside: Vec::new(),
             locked: false,
