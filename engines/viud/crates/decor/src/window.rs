@@ -532,13 +532,14 @@ pub fn constrained(window: &Window) -> bool {
 /// `outer` (an output's usable area, for a maximised window). `outer` itself
 /// when the window has no chrome.
 pub fn content_area(window: &Window, outer: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
-    match installed()
+    placement_extents(window).map_or(outer, |extents| inset(outer, extents))
+}
+
+/// Chrome for normal placement, including a restore before the fullscreen exit ACK.
+pub fn placement_extents(window: &Window) -> Option<DecoExtents> {
+    installed()
         .filter(|_| owns_frame(window))
         .map(|theme| frame_extents(window, &theme.deco))
-    {
-        Some(extents) => inset(outer, extents),
-        None => outer,
-    }
 }
 
 pub(crate) fn owns_frame(window: &Window) -> bool {
