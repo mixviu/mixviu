@@ -798,6 +798,7 @@
                 url: broker.url.clone(),
                 key: fresh_key().unwrap(),
                 connection: None,
+                lost: LostRequestLog::default(),
                 parent: None,
                 own_lease: None,
                 renew_due: tokio::time::Instant::now(),
