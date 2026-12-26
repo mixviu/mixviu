@@ -58,6 +58,8 @@ fn ch_accept($s,$replace)
     catch $message end
   elif $s.request.mode=="save_files" then $paths=map($s.request.files,fn($n)=viu_files("join",{folder:$s.folder,name:$n}))
   elif $s.request.directory and len($paths)==0 then $paths=[$s.folder] end
+  $refusal=$model.ch_count_refusal(len($paths))
+  if $refusal!="" then $s.error=$refusal;return $s end
   $s.pending={request:$s.id,paths:$paths,folder:$s.folder,choices:$s.choices,replace:$replace}
   if $s.request.current_filter!=nil then $s.pending.current_filter=$s.request.current_filter end
   return ch_effect($s,"accept",$s.pending)
