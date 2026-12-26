@@ -35,7 +35,9 @@ use smithay_client_toolkit::seat::keyboard::{
     KeyCode, KeyEvent, KeyboardHandler, Keymap, Keysym, Modifiers, RawModifiers, RepeatInfo,
 };
 use smithay_client_toolkit::seat::pointer::cursor_shape::CursorShapeManager;
-use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind, PointerHandler};
+use smithay_client_toolkit::seat::pointer::{
+    PointerData, PointerEvent, PointerEventKind, PointerHandler,
+};
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{
@@ -49,6 +51,8 @@ use smithay_client_toolkit::{
 use super::gpu::{Gpu, Skipped, Target};
 use super::{LayerOptions, LayerProgram, Outputs, SurfaceInfo, input, kinetic, scale, timing};
 
+#[cfg(test)]
+mod remount;
 mod visibility;
 use visibility::{Manager, Watcher};
 
@@ -154,8 +158,8 @@ struct State<P> {
 struct SeatInput {
     pointer: Option<(wl_pointer::WlPointer, wl_seat::WlSeat)>,
     shape_device: Option<WpCursorShapeDeviceV1>,
-    /// The surface the pointer is over, and the serial of its enter.
-    pointer_over: Option<(ObjectId, u32)>,
+    /// The surface the pointer is over.
+    pointer_over: Option<ObjectId>,
     cursor: egui::CursorIcon,
     /// The keyboard and the seat it belongs to.
     keyboard: Option<(wl_keyboard::WlKeyboard, wl_seat::WlSeat)>,
@@ -176,6 +180,123 @@ struct SeatInput {
     /// The surface the held buttons were pressed on: their releases go
     /// there, even after the pointer left it.
     button_target: Option<ObjectId>,
+}
+
+impl SeatInput {
+    fn over(&self, wl: &ObjectId) -> bool {
+        self.pointer_over.as_ref() == Some(wl)
+    }
+
+    fn pointer_event(
+        &mut self,
+        wl: &ObjectId,
+        visible: bool,
+        kind: &PointerEventKind,
+        pos: egui::Pos2,
+        zoom: f32,
+    ) -> Option<egui::Event> {
+        if !visible {
+            return None;
+        }
+        // Egui gets nothing from an unmapped button, so it must not count as
+        // the first sign of focus: the next scroll would have no position.
+        let button = match *kind {
+            PointerEventKind::Press { button, .. } | PointerEventKind::Release { button, .. } => {
+                Some(input::button(button)?)
+            }
+            _ => None,
+        };
+        // The compositor can keep focus across unmap. Motion, a press or
+        // a scroll on this mapping is then the first sign of that focus.
+        if !matches!(
+            kind,
+            PointerEventKind::Leave { .. } | PointerEventKind::Release { .. }
+        ) {
+            if !self.over(wl) {
+                self.pointer_over = Some(wl.clone());
+            }
+            self.last_pos = pos;
+        }
+        let modifiers = input::modifiers(&self.modifiers);
+        Some(match *kind {
+            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                egui::Event::PointerMoved(pos)
+            }
+            PointerEventKind::Leave { .. } => {
+                if !self.over(wl) {
+                    return None;
+                }
+                self.pointer_over = None;
+                egui::Event::PointerGone
+            }
+            PointerEventKind::Press { .. } | PointerEventKind::Release { .. } => {
+                let button = button?;
+                let pressed = matches!(kind, PointerEventKind::Press { .. });
+                if pressed {
+                    if self.button_target.as_ref() != Some(wl) {
+                        self.buttons.clear();
+                        self.button_target = Some(wl.clone());
+                    }
+                    if !self.buttons.contains(&button) {
+                        self.buttons.push(button);
+                    }
+                } else {
+                    // A release can outlive the mapping that saw its press.
+                    if self.button_target.as_ref() != Some(wl) {
+                        return None;
+                    }
+                    let index = self.buttons.iter().position(|b| *b == button)?;
+                    self.buttons.remove(index);
+                    if self.buttons.is_empty() {
+                        self.button_target = None;
+                    }
+                }
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers,
+                }
+            }
+            PointerEventKind::Axis {
+                horizontal,
+                vertical,
+                source,
+                ..
+            } => {
+                // Wheel detents scroll by lines, continuous motion by points.
+                let (unit, delta) = if horizontal.discrete != 0 || vertical.discrete != 0 {
+                    (
+                        egui::MouseWheelUnit::Line,
+                        input::wheel(f64::from(horizontal.discrete), f64::from(vertical.discrete)),
+                    )
+                } else {
+                    (
+                        egui::MouseWheelUnit::Point,
+                        input::wheel(horizontal.absolute, vertical.absolute) / zoom,
+                    )
+                };
+                egui::Event::MouseWheel {
+                    source: input::wheel_source(source),
+                    unit,
+                    delta,
+                    // End would discard this frame's delta. The host owns momentum.
+                    phase: egui::TouchPhase::Move,
+                    modifiers,
+                }
+            }
+        })
+    }
+
+    fn forget_pointer(&mut self, wl: &ObjectId) {
+        if self.over(wl) {
+            self.pointer_over = None;
+        }
+        if self.button_target.as_ref() == Some(wl) {
+            self.button_target = None;
+            self.buttons.clear();
+        }
+    }
 }
 
 impl Default for SeatInput {
@@ -349,7 +470,13 @@ impl<P: LayerProgram + 'static> State<P> {
                     surface.frame_pending = false;
                     surface.pending_since = None;
                     surface.frame_gen = surface.frame_gen.wrapping_add(1);
-                    hide_fling(
+                    let wl = surface.layer.wl_surface().id();
+                    self.input.forget_pointer(&wl);
+                    for (_, input) in &mut self.parked_inputs {
+                        input.forget_pointer(&wl);
+                    }
+                    hide_input(
+                        &surface.ctx,
                         &mut surface.kinetic,
                         &mut surface.events,
                         &mut surface.repaint_at,
@@ -524,22 +651,8 @@ impl<P: LayerProgram + 'static> State<P> {
                 self.input.held.clear();
                 self.stop_repeat();
             }
-            if self
-                .input
-                .pointer_over
-                .as_ref()
-                .is_some_and(|(o, _)| removed.contains(o))
-            {
-                self.input.pointer_over = None;
-            }
-            if self
-                .input
-                .button_target
-                .as_ref()
-                .is_some_and(|t| removed.contains(t))
-            {
-                self.input.button_target = None;
-                self.input.buttons.clear();
+            for wl in &removed {
+                self.input.forget_pointer(wl);
             }
         }
         let handle = self.handle.clone();
@@ -808,22 +921,21 @@ impl<P: LayerProgram + 'static> State<P> {
                 }
             }
         }
-        let over = self
-            .input
-            .pointer_over
-            .as_ref()
-            .is_some_and(|(over, _)| *over == wl.id());
-        if over && cursor != self.input.cursor {
+        if self.input.over(&wl.id()) && cursor != self.input.cursor {
             self.input.cursor = cursor;
             self.set_cursor();
         }
     }
 
     fn set_cursor(&self) {
-        if let (Some(device), Some((_, serial))) =
-            (&self.input.shape_device, &self.input.pointer_over)
+        // Cursor requests require the actual enter serial, even when the
+        // first event after a remap was motion or a button.
+        if let Some(device) = &self.input.shape_device
+            && let Some((pointer, _)) = &self.input.pointer
+            && let Some(data) = pointer.data::<PointerData>()
+            && let Some(serial) = data.latest_enter_serial()
         {
-            device.set_shape(*serial, input::shape(self.input.cursor));
+            device.set_shape(serial, input::shape(self.input.cursor));
         }
     }
 
@@ -942,12 +1054,17 @@ fn cancel_fling(
     }
 }
 
-fn hide_fling(
+fn hide_input(
+    ctx: &egui::Context,
     kinetic: &mut kinetic::Kinetic,
     events: &mut Vec<egui::Event>,
     repaint_at: &mut Option<Instant>,
     dirty: &mut bool,
 ) {
+    // The context survives unmap. A leave may never arrive, PointerGone
+    // keeps buttons down, and synthesising a release could click the widget.
+    ctx.input_mut(|input| input.pointer = Default::default());
+    ctx.stop_dragging();
     cancel_fling(kinetic, events, false, dirty);
     // Preserve the one Cancel for egui to consume on reshow, clearing other
     // pending input. Later interrupts leave this queue and dirty bit untouched.
@@ -1099,7 +1216,13 @@ mod tests {
             |fired| *fired += 1
         ));
         assert!(timer.is_armed());
-        hide_fling(&mut k, &mut events, &mut repaint_at, &mut dirty);
+        hide_input(
+            &egui::Context::default(),
+            &mut k,
+            &mut events,
+            &mut repaint_at,
+            &mut dirty,
+        );
         assert!(timer.arm(
             &handle,
             kinetic::deadline(repaint_at, k.deadline()),
@@ -1321,8 +1444,7 @@ mod tests {
         ];
         let at = surfaces[0].0.deadline();
         assert!(surfaces[0].3.arm(&handle, at, |fired| *fired += 1));
-        // Leave explicitly cancels globally, then push_to sees PointerGone
-        // and cancels again. Enter's PointerMoved does not cancel or produce
+        // Repeated leaves cancel globally via push_to. Enter's PointerMoved does not produce
         // synthetic scroll input; real pointer input is forwarded separately.
         for event in [
             egui::Event::PointerGone,
@@ -1727,7 +1849,7 @@ impl<P: LayerProgram + 'static> State<P> {
             pointer.release();
         }
         let held = std::mem::take(&mut self.input.buttons);
-        let over = self.input.pointer_over.take().map(|(o, _)| o);
+        let over = self.input.pointer_over.take();
         // Releases go where the buttons were pressed, even if the pointer
         // has left that surface since.
         let released_on = self.input.button_target.take().or_else(|| over.clone());
@@ -1863,121 +1985,68 @@ impl<P: LayerProgram + 'static> PointerHandler for State<P> {
         }
         for event in events {
             let wl = event.surface.id();
+            let Some(surface) = self.by_wl(&wl) else {
+                continue;
+            };
             // Logical pixels to egui points, at that surface's zoom.
-            let zoom = self.by_wl(&wl).map_or(1.0, |s| s.ctx.zoom_factor());
+            let zoom = surface.ctx.zoom_factor();
+            let visible = surface.visible;
             let pos = egui::pos2(
                 event.position.0 as f32 / zoom,
                 event.position.1 as f32 / zoom,
             );
-            match event.kind {
-                PointerEventKind::Enter { serial } => {
-                    self.input.pointer_over = Some((wl.clone(), serial));
-                    self.input.last_pos = pos;
-                    self.input.cursor = egui::CursorIcon::Default;
-                    self.set_cursor();
-                    self.push_to(&wl, egui::Event::PointerMoved(pos));
-                }
-                PointerEventKind::Leave { .. } => {
+            let was_over = self.input.over(&wl);
+            let Some(input) = self
+                .input
+                .pointer_event(&wl, visible, &event.kind, pos, zoom)
+            else {
+                // A button that means nothing to egui still stops a running scroll.
+                if matches!(event.kind, PointerEventKind::Press { .. }) {
                     self.cancel_kinetic();
-                    if self
-                        .input
-                        .pointer_over
-                        .as_ref()
-                        .is_some_and(|(o, _)| *o == wl)
-                    {
-                        self.input.pointer_over = None;
-                    }
-                    self.push_to(&wl, egui::Event::PointerGone);
                 }
-                PointerEventKind::Motion { .. } => {
-                    self.input.last_pos = pos;
+                continue;
+            };
+            if matches!(event.kind, PointerEventKind::Enter { .. })
+                || (!was_over && self.input.over(&wl))
+            {
+                self.input.cursor = egui::CursorIcon::Default;
+                self.set_cursor();
+                // Unlike PointerButton, MouseWheel has no position in egui.
+                if matches!(input, egui::Event::MouseWheel { .. }) {
                     self.push_to(&wl, egui::Event::PointerMoved(pos));
-                }
-                PointerEventKind::Press { button, .. }
-                | PointerEventKind::Release { button, .. } => {
-                    self.cancel_kinetic();
-                    if let Some(button) = input::button(button) {
-                        let pressed = matches!(event.kind, PointerEventKind::Press { .. });
-                        self.input.buttons.retain(|b| *b != button);
-                        if pressed {
-                            self.input.buttons.push(button);
-                            self.input.button_target = Some(wl.clone());
-                        } else if self.input.buttons.is_empty() {
-                            self.input.button_target = None;
-                        }
-                        let modifiers = input::modifiers(&self.input.modifiers);
-                        self.push_to(
-                            &wl,
-                            egui::Event::PointerButton {
-                                pos,
-                                button,
-                                pressed,
-                                modifiers,
-                            },
-                        );
-                    }
-                }
-                PointerEventKind::Axis {
-                    time,
-                    ref horizontal,
-                    ref vertical,
-                    source,
-                    ..
-                } => {
-                    let modifiers = input::modifiers(&self.input.modifiers);
-                    // A wheel's detents scroll by lines; a touchpad's
-                    // continuous motion by points.
-                    let (unit, delta) = if horizontal.discrete != 0 || vertical.discrete != 0 {
-                        (
-                            egui::MouseWheelUnit::Line,
-                            input::wheel(
-                                f64::from(horizontal.discrete),
-                                f64::from(vertical.discrete),
-                            ),
-                        )
-                    } else {
-                        (
-                            egui::MouseWheelUnit::Point,
-                            input::wheel(horizontal.absolute, vertical.absolute) / zoom,
-                        )
-                    };
-                    if self.input_allowed(&wl) {
-                        let now = Instant::now();
-                        if let Some(s) = self.by_wl(&wl) {
-                            restart_fling(
-                                &mut s.kinetic,
-                                &mut s.events,
-                                source.map(|s| s == wl_pointer::AxisSource::Finger),
-                                delta,
-                                [horizontal.stop, vertical.stop],
-                                s.visible,
-                                &mut s.dirty,
-                            );
-                            s.kinetic.axis(
-                                time,
-                                now,
-                                source.map(|s| s == wl_pointer::AxisSource::Finger),
-                                delta,
-                                [horizontal.stop, vertical.stop],
-                            );
-                            let id = s.id;
-                            self.arm_timer(id);
-                        }
-                    }
-                    self.push_to(
-                        &wl,
-                        egui::Event::MouseWheel {
-                            source: input::wheel_source(source),
-                            unit,
-                            delta,
-                            // Movement only: End would discard this frame's
-                            // delta. The host owns finger momentum and its timer.
-                            phase: egui::TouchPhase::Move,
-                            modifiers,
-                        },
-                    );
                 }
             }
+            if let PointerEventKind::Axis {
+                time,
+                horizontal,
+                vertical,
+                source,
+            } = event.kind
+                && let egui::Event::MouseWheel { delta, .. } = input
+                && self.input_allowed(&wl)
+                && let Some(s) = self.by_wl(&wl)
+            {
+                let finger = source.map(|s| s == wl_pointer::AxisSource::Finger);
+                restart_fling(
+                    &mut s.kinetic,
+                    &mut s.events,
+                    finger,
+                    delta,
+                    [horizontal.stop, vertical.stop],
+                    s.visible,
+                    &mut s.dirty,
+                );
+                s.kinetic.axis(
+                    time,
+                    Instant::now(),
+                    finger,
+                    delta,
+                    [horizontal.stop, vertical.stop],
+                );
+                let id = s.id;
+                self.arm_timer(id);
+            }
+            self.push_to(&wl, input);
         }
     }
 }

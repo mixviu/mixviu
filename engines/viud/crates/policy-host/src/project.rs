@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use comp_model::snapshot::{
     BindingsSnapshot, CompSnapshot, CornersSnapshot, DecorationSnapshot, DmabufFailureRecord,
-    DmabufLedgerSnapshot, FocusSnapshot, FocusWindowSnapshot,
+    DmabufLedgerSnapshot, FocusSnapshot, FocusWindowSnapshot, InteractiveSnapshot,
     FullTreeCache, HostInputSnapshot, InfoSnapshot, InputSnapshot, LayerSnapshot, OcclusionCounters,
     OcclusionProps, OcclusionSnapshot, OutputSnapshot, PortSnapshot,
     OutputWorkspaceSnapshot, ReadScopes, RectSnapshot, SourceSnapshot, SurfaceSnapshot, WindowExtras,
@@ -169,15 +169,34 @@ pub fn project(lp: &Loop, identity: Identity, scopes: &ReadScopes) -> CompSnapsh
         .map(|(key, surface)| {
             let mut row = project_window_row(surface);
             let id = surfaces::SurfaceId(row.id);
-            row.agent_seat = crate::control::window_of(lp, id)
+            let window = crate::control::window_of(lp, id);
+            row.agent_seat = window
+                .as_ref()
                 .and_then(|window| {
                     window
                         .wl_surface()
                         .map(|surface| crate::input::agent_seat_offered(lp, &surface))
                 })
                 .unwrap_or(false);
-            let visual = crate::control::window_of(lp, id)
-                .map(|window| world::window::draw::frame::scene::visual_of(&window))
+            row.interactive = lp
+                .inner
+                .comp
+                .interactive
+                .filter(|grab| grab.id == id && !grab.ended)
+                .map(|grab| InteractiveSnapshot {
+                    op: if grab.edges == 0 { "move" } else { "resize" },
+                    edges: grab.edges,
+                    // Dispatch::interactive_allowed requires the primary seat for xdg.
+                    // The dispatcher installs every interactive grab on its primary pointer.
+                    seat: "human",
+                    source: grab.source.name(),
+                });
+            row.resizing = window
+                .as_ref()
+                .is_some_and(protocols::window::shell::resizing);
+            let visual = window
+                .as_ref()
+                .map(world::window::draw::frame::scene::visual_of)
                 .unwrap_or_else(|| lp.inner.comp.visual(id));
             row.opacity = visual.opacity;
             row.z = visual.z;
@@ -483,6 +502,7 @@ struct Placement {
     fullscreen: bool,
     wayland_surface_id: u32,
     content_clipped: bool,
+    square_corners: bool,
     fullscreen_pending: bool,
     maximized: bool,
     foreign_id: Option<String>,
@@ -653,6 +673,7 @@ impl Placements {
         let foreign_id = root
             .as_ref()
             .and_then(|surface| lp.state.foreign.identifier_of(surface));
+        let corners = decor::window::content_corners(window, window.is_fullscreen());
         self.by_handle.insert(
             handle,
             Placement {
@@ -674,7 +695,8 @@ impl Placements {
                     .map_or(0, |layout| layout.action_buttons.len()),
                 fullscreen: window.is_fullscreen(),
                 wayland_surface_id: root.as_ref().map_or(0, |s| s.id().protocol_id()),
-                content_clipped: decor::window::clips_content(window, window.is_fullscreen()),
+                content_clipped: corners.owns_content,
+                square_corners: corners.square,
                 fullscreen_pending: world::window::interface::draw::fullscreen::pending(window),
                 maximized: id.is_some_and(|id| lp.inner.comp.placement(id).maximized()),
                 foreign_id,
@@ -819,6 +841,7 @@ fn project_surface(
         window: WindowExtras {
             wayland_surface_id: placement.wayland_surface_id,
             content_clipped: placement.content_clipped,
+            square_corners: placement.square_corners,
             fullscreen_pending: placement.fullscreen_pending,
             window_x,
             window_y,

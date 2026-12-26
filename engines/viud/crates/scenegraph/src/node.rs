@@ -19,11 +19,12 @@ use smithay::backend::renderer::element::surface::{
 use smithay::backend::renderer::{ImportAll, ImportDma, ImportMem, Renderer, Texture};
 use smithay::desktop::Window;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Physical, Point, Scale};
+use smithay::utils::{Physical, Point, Rectangle, Scale};
 
 type UI = ui_surface::UiRenderElement;
 pub enum CoverageOwner {
     Window(Window),
+    CulledWindow(Window, Rectangle<i32, Physical>),
     Background(WlSurface),
 }
 
@@ -51,6 +52,10 @@ pub enum DrawNode<R: Renderer> {
     Window {
         window: Window,
         elements: Vec<world::window::draw::element::Element<R>>,
+    },
+    CulledWindow {
+        window: Window,
+        reach: Rectangle<i32, Physical>,
     },
     /// Canvas content such as the cursor or a listed capture element.
     Canvas {
@@ -135,6 +140,14 @@ where
         let mut elements = Vec::new();
         let mut meta = Vec::new();
         for (band, node) in self.nodes {
+            if let DrawNode::CulledWindow { window, reach } = node {
+                if band > slots::world::frame::base::LAYER_BACKGROUND
+                    && let Some(observe) = observe.as_mut()
+                {
+                    observe(CoverageOwner::CulledWindow(window, reach), &[]);
+                }
+                continue;
+            }
             // World content is exactly windows + UI-world panels; everything
             // else (bevy, parallax, screen UI, layershell, pointer, solids) is
             // screen-space. Client windows are tagged WINDOW (a subset of world):
@@ -176,6 +189,7 @@ where
 {
     pub fn lower(self, renderer: &mut R) -> Vec<SceneElement<R>> {
         match self {
+            DrawNode::CulledWindow { .. } => Vec::new(),
             DrawNode::Window { elements, .. } => elements
                 .into_iter()
                 .map(|element| {

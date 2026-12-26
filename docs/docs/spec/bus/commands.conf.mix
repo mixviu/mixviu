@@ -767,6 +767,7 @@
     {name:"scenes.install", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
     {name:"scenes.list", owner:"viud", version:"0.2.5", status:"accepted", class:"query", schema:"none"},
     {name:"scenes.model", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
+    {name:"scenes.model.patch", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
     {name:"scenes.move", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
     {name:"scenes.open", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
     {name:"scenes.promote", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
@@ -1350,8 +1351,19 @@
       "generation": "positive integer",
       "value": "object (complete model; <=262144 encoded bytes)"
     },
-    "reply": "{name:string,accepted:true,revision:number}",
-    "source": "engines/viud/scripts/lib/scenes.mix:2083"
+    "reply": "{name:string,accepted:true,revision:number,patch_base:number}",
+    "source": "engines/viud/scripts/lib/scenes.mix:publish_scene_model"
+  },
+  "scenes.model.patch": {
+    "params": {
+      "name": "string",
+      "generation": "positive integer",
+      "base": "patch_base from the last successful publication",
+      "path": "list of 1 to 32 existing nonempty map keys without dots",
+      "value": "non-null replacement (complete result <=262144 encoded bytes)"
+    },
+    "reply": "{name:string,accepted:true,revision:number,patch_base:number}",
+    "source": "engines/viud/scripts/lib/scenes.mix:publish_scene_model"
   },
   "scenes.fork": {
     "params": {
