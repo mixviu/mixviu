@@ -2,13 +2,25 @@
 -- version: 0.1.0
 -- Isolated Viu/Bus check. Run with mix apps/prefs/tests/displays-bus-check.mix [VIU MIX NODED].
 $tests=dirname(script_path())
-$app=dirname($tests)
+$source=dirname($tests)
 $pb=require("../../../../tests/lib/private_bus.mix")
 $bin=env("MIX_PREFIX","/opt/mix").."/bin"
 $viu=args()[0] ?? $bin.."/viu"
 $mix=args()[1] ?? $bin.."/mix"
 $noded=args()[2] ?? $bin.."/noded"
 $dir=trim(run_argv_must(["mktemp","-d","/var/tmp/prefs-r2-bus.XXXXXX"]))
+$app=$dir.."/apps/prefs"
+mkdir(dirname($app),{parents:true})
+run_argv_must(["cp","-a",$source,$app])
+$root=dirname(dirname($source))
+for $folder in ["libraries","share","services"] symlink($root.."/"..$folder,$dir.."/"..$folder) end
+-- Expose the queue in the isolated copy's existing info reply.
+$entry=$app.."/app.mix"
+$info_reply='reply(0,json_encode($core.info($state)))'
+$test_reply='$info=$core.info($state)
+  $info.display_queue={busy:$state.busy,op:$state.pending.op,want:$state.displays.want,want_other:$state.displays.want_other}
+  reply(0,json_encode($info))'
+write_file($entry,replace(read_file($entry),$info_reply,$test_reply))
 fn rpc($service,$command,$args)
   send $service $command body=$args timeout=1
   return {code:$rc,body:$reply ?? $result}
@@ -106,18 +118,34 @@ end
   check(rpc("settingsd","fixture.fail-reads",{fail:false}).code==0,"send a new notice to restart display reads")
   settle("prefs","prefs.execute",$params,fn($r)=$r.code==0 and $r.body.result.ready)
 
-  $before=rpc("settingsd","fixture.log",{}).body
-  $inventories=rpc("comp-fixture","fixture.reads",{}).body.reads
-  check(rpc("settingsd","fixture.bad-apply",{}).code==0,"arm a malformed receipt and queued gaps")
-  $set=rpc("prefs","prefs.execute",{id:"displays.scale.set",params:{output:"HDMI-A-1",value:200}})
-  check($set.code==0,"start the write with a malformed receipt: "..json_encode($set))
-  $recovered=settle("prefs","prefs.execute",$params,fn($r)=$r.code==0 and $r.body.result.ready and $r.body.result.stored==200 and not $r.body.writing)
-  $after=rpc("settingsd","fixture.log",{}).body
-  $operation=$after.applies[len($before.applies)].operation_id
-  check(len($after.applies)==len($before.applies)+1 and contains(slice($after.status_checks,len($before.status_checks)),$operation),"an invalid receipt triggers lookup of the original operation without another write")
-  check(re_match($recovered.result.revision,"^[1-9][0-9]*$"),"the recovered fence comes from the authoritative read")
-  $inventory_after=rpc("comp-fixture","fixture.reads",{}).body.reads
-  check($inventory_after==$inventories+1,"a prefix gap preserves the inventory read queued behind the write ("..$inventories.." then "..$inventory_after..")")
+  $value=200
+  for $fault in ["wrong-operation","missing-operation","stale-revision","invalid-revision"]
+    $before=rpc("settingsd","fixture.log",{}).body
+    $inventories=rpc("comp-fixture","fixture.reads",{}).body.reads
+    check(rpc("settingsd","fixture.hold-apply",{fault:$fault}).code==0,"arm the held apply reply for "..$fault)
+    $set=rpc("prefs","prefs.execute",{id:"displays.scale.set",params:{output:"HDMI-A-1",value:$value}})
+    check($set.code==0,"start the held write: "..json_encode($set))
+    $held=settle("settingsd","fixture.held-apply",{},fn($r)=$r.code==0 and type($r.body.operation_id)=="string" and not $r.body.released)
+    if $fault=="wrong-operation" then
+      $pending=rpc("prefs","prefs.info",{}).body.display_queue
+      check($pending.busy and $pending.op=="write" and $pending.want==nil and not $pending.want_other,"write is pending before either gap: "..json_encode($pending))
+      check(rpc("comp-fixture","fixture.gap",{}).code==0,"publish the compositor gap during the held write")
+      settle("prefs","prefs.info",{},fn($r)=$r.code==0 and $r.body.display_queue.busy and $r.body.display_queue.op=="write" and $r.body.display_queue.want=="outputs" and not $r.body.display_queue.want_other)
+      check(rpc("settingsd","fixture.prefix-gap",{}).code==0,"publish the prefix gap during the held write")
+      $queued=settle("prefs","prefs.info",{},fn($r)=$r.code==0 and $r.body.display_queue.busy and $r.body.display_queue.op=="write" and $r.body.display_queue.want_other)
+      check($queued.display_queue.want=="outputs","handling the prefix gap preserves the queued inventory")
+      check(rpc("comp-fixture","fixture.reads",{}).body.reads==$inventories,"the inventory has not started during the held write")
+    end
+    check(rpc("settingsd","fixture.release-apply",{operation_id:$held.operation_id}).code==0,"release the reply for the held operation")
+    $recovered=settle("prefs","prefs.execute",$params,fn($r)=$r.code==0 and $r.body.result.ready and $r.body.result.stored==$value and not $r.body.writing)
+    $after=rpc("settingsd","fixture.log",{}).body
+    check(len($after.applies)==len($before.applies)+1 and contains(slice($after.status_checks,len($before.status_checks)),$held.operation_id),$fault.." triggers lookup of the original operation without another write")
+    check(re_match($recovered.result.revision,"^[1-9][0-9]*$"),"the recovered fence comes from the authoritative read")
+    if $fault=="wrong-operation" then
+      check(rpc("comp-fixture","fixture.reads",{}).body.reads==$inventories+1,"exactly one inventory read follows release")
+    end
+    $value=$value+25
+  end
   print("PASS native notice routing, conflict and receipt recovery, prefix gap repair, reconnect, bounded read retry and queued inventory")
 catch $message,$error
   print($dir)

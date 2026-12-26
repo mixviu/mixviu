@@ -783,7 +783,7 @@ on viu.job.completed
         if not any($state.catalog,fn($k)=$k.path==$state.key) then $state.key=$state.catalog[0].path end
         $state=$core.choose($state,$state.key)
       end
-    elif $d.rc==0 and $has_scale and (not $displays.receipt_valid($receipt) or $receipt.incarnation!=$pending.request.expected_incarnation) then
+    elif $d.rc==0 and $has_scale and not $displays.receipt_matches($receipt,$pending.request) then
       $state=$writes.display_refusal($state,$pending.request,{status:"outcome_unknown"},$d.rc)
     elif $d.rc==0 then
       $scale_only=$core.scale_only(keys($state.inflight_changes))

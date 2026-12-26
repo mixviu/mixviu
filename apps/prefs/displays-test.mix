@@ -66,12 +66,17 @@ check(type($request.operation_id)=="string","apply has an operation ID")
 $receipt={operation_id:$request.operation_id,incarnation:$s.incarnation,revision:"8"}
 $accepted=$displays.confirmed($s.displays,$request,$receipt)
 check($accepted.values[$key]==175 and $accepted.revision=="8","the apply receipt inserts the first stored value")
-for $revision in [nil,"",8,"08","-1"]
-  $bad=merge($receipt,{revision:$revision})
-  check(not $displays.receipt_valid($bad) and deep_eq($displays.confirmed($s.displays,$request,$bad),$s.displays),"a malformed receipt revision cannot replace the display fence")
-  $bad_status=$displays.read_scope(merge($scope,{recovery:$request}),fn($service,$command,$body)={rc:0,answer:{status:"current",receipt:$bad}})
-  check($bad_status.status==nil and $bad_status.read==nil,"status cannot settle recovery with a malformed receipt revision")
+$bad_receipts=[delete($receipt,"operation_id"),merge($receipt,{operation_id:"different-operation"})]
+for $revision in [nil,"",8,"08","-1","6","18446744073709551616"]
+  push($bad_receipts,merge($receipt,{revision:$revision}))
 end
+for $bad in $bad_receipts
+  check(not $displays.receipt_matches($bad,$request) and deep_eq($displays.confirmed($s.displays,$request,$bad),$s.displays),"a mismatched, stale or malformed receipt cannot replace the display fence")
+  $bad_status=$displays.read_scope(merge($scope,{recovery:$request}),fn($service,$command,$body)={rc:0,answer:{status:"current",receipt:$bad}})
+  check($bad_status.status==nil and $bad_status.read==nil,"status cannot settle recovery with an invalid receipt")
+end
+check($displays.receipt_matches(merge($receipt,{revision:$request.expected_revision}),$request),"a receipt may keep the expected revision for a no-op")
+check($displays.receipt_matches(merge($receipt,{revision:"18446744073709551615"}),$request),"the maximum wire revision retains precision")
 $mixed=merge($request,{changes:merge($changed,{"appearance.mode":"dark"})})
 check(deep_eq($accepted.values,$displays.confirmed($s.displays,$mixed,$receipt).values),"a mixed receipt confirms just the scale subset")
 $writing=$s;$writing.inflight_changes=$changed

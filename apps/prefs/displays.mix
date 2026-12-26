@@ -125,10 +125,12 @@ fn other_keys($scope,$outputs)
   return sort(unique($keys))
 end
 fn revision_valid($revision)
-  return type($revision)=="string" and re_match($revision,"^(0|[1-9][0-9]*)$")
+  return type($revision)=="string" and re_match($revision,"^(0|[1-9][0-9]*)$") and not newer($revision,"18446744073709551615")
 end
-fn receipt_valid($receipt)
-  return type($receipt)=="map" and type($receipt.incarnation)=="string" and revision_valid($receipt.revision)
+fn receipt_matches($receipt,$request)
+  if type($receipt)!="map" or type($receipt.operation_id)!="string" or type($receipt.incarnation)!="string" then return false end
+  if $receipt.operation_id!=$request.operation_id or $receipt.incarnation!=$request.expected_incarnation then return false end
+  return revision_valid($receipt.revision) and revision_valid($request.expected_revision) and not newer($request.expected_revision,$receipt.revision)
 end
 -- Called by the job worker. The callback also lets the test verify the wire
 -- requests and the shape of a transport failure.
@@ -147,7 +149,7 @@ fn read_scope($request,$call)
     if $status.rc!=0 or type($status.answer)!="map" then return $out end
     $answer=$status.answer
     if not contains(["current","unknown_operation"],$answer.status) or ($answer.recovering ?? false) then return $out end
-    if $answer.status=="current" and (not receipt_valid($answer.receipt) or $answer.receipt.operation_id!=$request.recovery.operation_id or $answer.receipt.incarnation!=$request.recovery.expected_incarnation) then return $out end
+    if $answer.status=="current" and not receipt_matches($answer.receipt,$request.recovery) then return $out end
     if $answer.status=="unknown_operation" and ($answer.receipt!=nil or type($answer.incarnation)!="string" or not contains(["authority","mirror"],$answer.role)) then return $out end
     $out.status=$answer
   end
@@ -194,7 +196,7 @@ fn delta($d,$binding,$event,$gap)
   return $d
 end
 fn confirmed($d,$request,$receipt)
-  if not receipt_valid($receipt) or $d.revision==nil or $d.revision!=$request.expected_revision or $d.incarnation!=$receipt.incarnation then return $d end
+  if not receipt_matches($receipt,$request) or $d.revision!=$request.expected_revision or $d.incarnation!=$receipt.incarnation then return $d end
   for $key in keys($request.changes)
     if connected_key($d,$key) then $d.values[$key]=$request.changes[$key] end
   end

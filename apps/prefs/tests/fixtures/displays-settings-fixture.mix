@@ -4,7 +4,8 @@ $binding={instance:"example",profile:"default"}
 $inc="fixture-incarnation";$rev=1;$values={"appearance.density":"comfortable"};$receipt=nil;$applies=[];$gets=[];$conflict=true;$unknown=true
 $key="displays.HDMI-A-1.scale"
 $mode_key="displays.HDMI-A-1.mode"
-$malformed_gets=0;$fail_reads=false;$bad_apply=false;$status_checks=[]
+$malformed_gets=0;$fail_reads=false;$status_checks=[]
+$apply_fault=nil;$held_apply=nil
 fn revision()
   return to_string($rev)
 end
@@ -37,7 +38,7 @@ on settings.get
   else $selected=$values end
   reply(0,json_encode({binding:$binding,incarnation:$inc,revision:revision(),values:$selected}))
 end
-on settings.apply
+on settings.apply async
   $request=$event.args;push($applies,$request)
   if $conflict then
     $conflict=false
@@ -51,16 +52,24 @@ on settings.apply
     if $unknown then
       $unknown=false
       reply(10,json_encode({status:"outcome_unknown"}))
-    elif $bad_apply then
-      $bad_apply=false
-      -- Hold the write open while the inventory and prefix notices arrive.
-      send "comp-fixture" "fixture.gap" body={} timeout=1
-      if $rc!=0 then reply(10,json_encode({message:"Could not publish the compositor gap"}));return end
-      publish("settingsd.desktop.keys.default.displays",json_encode({gap:true}))
-      sleep(0.15)
+    elif $apply_fault!=nil then
+      $fault=$apply_fault;$apply_fault=nil
+      $held_apply={operation_id:$request.operation_id,released:false}
+      $deadline=monotonic()+5
+      -- Yield to the fixture commands until the driver releases this reply.
+      while not $held_apply.released and monotonic()<$deadline
+        sleep(0.01)
+      end
+      $released=$held_apply.released;$held_apply=nil
+      if not $released then reply(10,json_encode({message:"Driver did not release the apply reply"}));return end
       $rev=$rev+1;$values=merge($values,$patch)
       $receipt={operation_id:$request.operation_id,incarnation:$inc,revision:revision()}
-      reply(0,json_encode({receipt:merge($receipt,{revision:"invalid"})}))
+      $answer=$receipt
+      if $fault=="wrong-operation" then $answer.operation_id="different-operation"
+      elif $fault=="missing-operation" then $answer=delete($answer,"operation_id")
+      elif $fault=="stale-revision" then $answer.revision="1"
+      else $answer.revision="invalid" end
+      reply(0,json_encode({receipt:$answer}))
     else
       change($patch)
       $receipt={operation_id:$request.operation_id,incarnation:$inc,revision:revision()}
@@ -73,9 +82,23 @@ on fixture.fail-reads
   if not $fail_reads then change({}) end
   reply(0,"{}")
 end
-on fixture.bad-apply
-  $bad_apply=true
+on fixture.hold-apply
+  $apply_fault=$event.args.fault
   reply(0,"{}")
+end
+on fixture.release-apply
+  if $held_apply==nil or $held_apply.operation_id!=$event.args.operation_id then
+    reply(10,json_encode({message:"No held reply for this operation"}));return
+  end
+  $held_apply.released=true
+  reply(0,"{}")
+end
+on fixture.prefix-gap
+  $published=publish("settingsd.desktop.keys.default.displays",json_encode({gap:true}))
+  reply(if $published==0 then 0 else 10 end,"{}")
+end
+on fixture.held-apply
+  reply(0,json_encode($held_apply ?? {}))
 end
 on fixture.other
   $patch={};$patch[$key]=$event.args.value
