@@ -279,7 +279,7 @@ pub struct CompState {
     placements: HashMap<SurfaceId, (Placement, smithay::desktop::Window)>,
     float_geometries: HashMap<SurfaceId, FloatGeometry>,
     tile_specs: BTreeMap<(String, u32), comp_model::tiling::SplitSpec>,
-    tile_clients: BTreeMap<(String, u32), tile_layout::ClientFit>,
+    tile_clients: BTreeMap<(String, u32), tile_layout::ClientLayout>,
     tile_client_revision: Option<(u64, u32)>,
     tile_inputs: HashMap<SurfaceId, tile_layout::TileInput>,
     tile_views: BTreeMap<(String, u32), serde_json::Value>,

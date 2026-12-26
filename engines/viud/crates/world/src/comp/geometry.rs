@@ -182,11 +182,9 @@ pub fn tiles_get(
     };
     let key = (output, workspace);
     let spec = comp.tile_specs.get(&key).copied().unwrap_or_default();
-    let fit = comp.tile_clients.get(&key).copied();
-    let (x, y) = tile_layout::seam(spec.rule, fit, area.size);
+    let layout = comp.tile_clients.get(&key).copied();
+    let (x, y) = tile_layout::split(spec.rule, layout, area.size);
     let (output, workspace) = key;
-    let x = f64::from(x) / f64::from(area.size.w.max(1));
-    let y = f64::from(y) / f64::from(area.size.h.max(1));
     let slots: serde_json::Map<_, _> = super::TileSlot::ALL
         .into_iter()
         .map(|slot| {
@@ -631,7 +629,7 @@ fn placement_area_with_occupancy(
         Placement::Tiled { slot: tile, output } => {
             let area = decor::window::content_area(
                 window,
-                tile_layout::outer_rect(comp, space, id, window, (output, tile), outer, occupancy),
+                tile_layout::outer_rect(comp, space, id, window, (output, tile), outer, occupancy)?,
             );
             let (w, h) = clamp_size((area.size.w, area.size.h), size_hints(window));
             let usable = decor::window::content_area(window, outer);

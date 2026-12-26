@@ -365,7 +365,7 @@ pub fn armed(
             (output.clone(), *slot),
             area,
             None,
-        ),
+        )?,
         _ => area,
     };
     Some(Candidate {
