@@ -3464,23 +3464,16 @@ pub fn run_from(mut args: Vec<String>, started: Instant) -> eframe::Result {
         return Ok(());
     }
     let title = bundle.manifest.title.clone();
-    let size = bundle.manifest.size;
     let service = bundle.manifest.app().to_owned();
     let live_service =
         std::env::var("MIX_VIU_SERVICE").unwrap_or_else(|_| bundle.manifest.service.clone());
     let app_id = crate::launch::app_id(&bundle);
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_fullscreen(bundle.manifest.fullscreen)
-        .with_transparent(bundle.manifest.frame.is_some())
-        .with_decorations(bundle.manifest.frame.is_none())
-        .with_inner_size(size)
-        .with_app_id(app_id);
-    if let Some(version) = bundle.manifest.saved_version {
-        viewport = crate::saved_state::Saved::load(bundle.manifest.app(), version, false)
+    let saved = bundle.manifest.saved_version.map(|version| {
+        crate::saved_state::Saved::load(bundle.manifest.app(), version, false)
             .store
             .window
-            .viewport(viewport);
-    }
+    });
+    let viewport = window_viewport(&bundle.manifest, app_id, saved.as_ref());
     let policy_ready = elapsed_ms(started);
     eframe::run_native(
         &title,
@@ -3534,6 +3527,31 @@ pub fn run_from(mut args: Vec<String>, started: Instant) -> eframe::Result {
             Ok(Box::new(host))
         }),
     )
+}
+
+/// The window of a Mix app. It gets the shared least size, or its own first
+/// size on an axis where that is smaller. A saved size below it is raised.
+fn window_viewport(
+    manifest: &crate::bundle::Manifest,
+    app_id: String,
+    saved: Option<&toolkit::saved::Frame>,
+) -> egui::ViewportBuilder {
+    let first = egui::Vec2::from(manifest.size);
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_fullscreen(manifest.fullscreen)
+        .with_transparent(manifest.frame.is_some())
+        .with_decorations(manifest.frame.is_none())
+        .with_inner_size(first)
+        .with_app_id(app_id);
+    if let Some(saved) = saved {
+        viewport = saved.viewport(viewport);
+    }
+    if !manifest.fullscreen {
+        let minimum = first.min(toolkit::window::MIN_SIZE.into());
+        viewport.inner_size = viewport.inner_size.map(|size| size.max(minimum));
+        viewport = viewport.with_min_inner_size(minimum);
+    }
+    viewport
 }
 
 fn elapsed_ms(started: Instant) -> f64 {
@@ -4222,6 +4240,46 @@ pub(crate) fn not_ready(error: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_mix_app_window_has_the_shared_least_size() {
+        let view = |size, fullscreen, saved: Option<[f32; 2]>| {
+            let manifest = crate::bundle::Manifest {
+                size,
+                fullscreen,
+                ..Default::default()
+            };
+            let saved = saved.map(|size| toolkit::saved::Frame {
+                size: Some(size),
+                ..Default::default()
+            });
+            let view = super::window_viewport(&manifest, "mix.example".into(), saved.as_ref());
+            (
+                view.inner_size.map(<[f32; 2]>::from),
+                view.min_inner_size.map(<[f32; 2]>::from),
+            )
+        };
+        let least = toolkit::window::MIN_SIZE;
+        assert_eq!(
+            view([900.0, 560.0], false, None),
+            (Some([900.0, 560.0]), Some(least))
+        );
+        // An app that opens smaller keeps its own size on that axis.
+        assert_eq!(
+            view([300.0, 560.0], false, None),
+            (Some([300.0, 560.0]), Some([300.0, least[1]]))
+        );
+        // A saved title-bar-sized window opens at the least size again.
+        assert_eq!(
+            view([900.0, 560.0], false, Some([170.0, 28.0])),
+            (Some(least), Some(least))
+        );
+        assert_eq!(
+            view([900.0, 560.0], false, Some([700.0, 500.0])),
+            (Some([700.0, 500.0]), Some(least))
+        );
+        assert_eq!(view([1600.0, 900.0], true, None).1, None);
+    }
+
     struct HostedApp {
         host: super::Host,
         ctx: egui::Context,
