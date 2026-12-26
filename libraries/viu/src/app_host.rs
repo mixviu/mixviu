@@ -4439,7 +4439,10 @@ end
         assert_eq!(hold(&mut app, egui::Key::B, egui::Modifiers::COMMAND), 1);
         assert_eq!(places(&app), before, "a new press flips it back");
         app.key(egui::Key::Home, egui::Modifiers::NONE);
-        assert_eq!(hold(&mut app, egui::Key::ArrowDown, egui::Modifiers::NONE), 3);
+        assert_eq!(
+            hold(&mut app, egui::Key::ArrowDown, egui::Modifiers::NONE),
+            3
+        );
         app.assert_selection(&["d"]);
     }
 
