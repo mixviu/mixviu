@@ -548,12 +548,12 @@ title: "Locally edited bar"
     $host_state.generation = $host_state.generation + 1
     $m.panel_generation = to_string($host_state.generation)
     $host_state.panels.top.mode = "hidden"
-    $host_state.panels.top.visible = false
+    $host_state.panels.top.visible = true
     $host_state.extra_panels.o_test_2.top.mode = "hidden"
     $host_state.extra_panels.o_test_2.top.visible = false
     $mark = log_mark()
     $m = $l.restore_topbar_default($l.adopt_edge_modes($m, true))
-    check($host_state.panels.top.mode == "pinned" and $host_state.extra_panels.o_test_2.top.mode == "pinned", "old host pins the bar on both seated outputs")
+    check($host_state.panels.top.mode == "pinned" and $host_state.extra_panels.o_test_2.top.mode == "pinned", "old host pins the bar on both seated outputs, including a hover-revealed hidden bar")
     $m = $l.retry_edge_modes($m)
     check(len(since($mark,"shell.panel.pin")) == 2 and len(since($mark,"shell.panel.modes.adopt")) == 1, "old host pins once per seated output and generation")
     $m = $l.edge_mode_intent($m, $sender, $intent)
