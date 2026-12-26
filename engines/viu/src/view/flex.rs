@@ -1217,7 +1217,12 @@ fn leaf_size(
             panel,
             height,
         } => {
-            if let Some(icon) = icon.filter(|_| label.is_empty() && !panel) {
+            if *panel && label.is_empty() {
+                Size {
+                    width: button_tokens::PANEL_PADDING_X,
+                    height: line(false, styles.ui.size) + button_tokens::PANEL_PADDING_Y,
+                }
+            } else if let Some(icon) = icon.filter(|_| label.is_empty()) {
                 let side = geometry.height.max(icon);
                 Size {
                     width: side,
