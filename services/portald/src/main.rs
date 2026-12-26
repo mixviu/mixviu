@@ -21,8 +21,8 @@ enum Command {
     Serve {
         #[arg(long)]
         instance: String,
-        /// The settings profile followed. Defaults to the desktop profile
-        /// every settings client follows.
+        /// Assert the settings profile matches the session. Defaults to
+        /// the profile selected by MIX_SETTINGS_PROFILE.
         #[arg(long)]
         profile: Option<String>,
         /// Holds the validated appearance cache. Defaults to $STATE_DIRECTORY;
@@ -103,10 +103,13 @@ fn main() -> anyhow::Result<()> {
     } else {
         None
     };
-    let profile = profile
-        .map_or_else(settings::session::profile, Ok)
+    let session_profile = settings::session::profile()
         .map_err(|diagnostic| anyhow::anyhow!(diagnostic.message))?;
-    let binding = Binding { instance, profile };
+    anyhow::ensure!(
+        profile.as_ref().is_none_or(|profile| profile == &session_profile),
+        "--profile must match the session profile {session_profile:?}. Set MIX_SETTINGS_PROFILE for the session before starting portald, or omit --profile."
+    );
+    let binding = Binding { instance, profile: session_profile };
     binding
         .validate()
         .map_err(|diagnostic| anyhow::anyhow!(diagnostic.message))?;

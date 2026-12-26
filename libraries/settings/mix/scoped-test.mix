@@ -4,7 +4,8 @@ fn assert($condition,$message)
   if not $condition then raise("ASSERT",$message) end
 end
 $binding=$settings.binding()
-assert($binding.profile==env("MIX_SETTINGS_PROFILE","default"),"session profile")
+$fallback=require("default-profile.mix")
+assert($binding.profile==env("MIX_SETTINGS_PROFILE",$fallback),"configured or shared fallback profile")
 $wire=json_parse(read_file(path_join(dirname(realpath(script_path())),"scoped-reply.json")))
 $wire.binding=$binding
 $state=$settings.follower(["window.gaps"],$binding)
@@ -64,4 +65,26 @@ $state=$settings.answered($state,$reading,$wire)
 assert($state.current==nil and $state.work.ticket==$reading.ticket+1,"buffered same-revision fence causes one repair read")
 $state=$settings.answered($state,$state.work,$wire)
 assert($state.work==nil and $state.current.revision==$wire.revision,"repair settles")
+
+for $incarnation in [$wire.incarnation,"replacement"]
+  $state=$settings.registration($state,2,$registration)
+  assert($state.current==nil and $state.work.kind=="read","registration invalidates a confirmed scope")
+  $reply=$wire
+  $reply.incarnation=$incarnation
+  $state=$settings.answered($state,$state.work,$reply)
+  assert($state.work==nil and $state.current.incarnation==$incarnation,"same or changed incarnation settles after one read")
+end
+
+$state=$settings.registration($state,2,$registration)
+$work=$state.work
+$state=$settings.registration($state,2,$registration)
+$state=$settings.registration($state,2,$registration)
+$state=$settings.answered($state,$work,nil)
+assert($state.registration_pending==$work.ticket and $state.work.kind=="read","failed read retains and retries a registration")
+$state=$settings.answered($state,$state.work,nil)
+assert($state.registration_pending==$work.ticket and $state.work==nil,"failed retry parks without losing the registration")
+$state=$settings.delivery($state,2,event($state,$wire.revision,$wire.revision,{}))
+assert($state.work.kind=="read","fence wakes the parked subscriber")
+$state=$settings.answered($state,$state.work,$wire)
+assert($state.registration_pending==nil and $state.current!=nil and $state.work==nil,"confirmed read covers the registration")
 print("Scoped settings follower passed")

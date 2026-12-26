@@ -975,7 +975,9 @@ fn reverse_round_trip_omits_import_bookkeeping() {
         "state.imported.fixture".into(),
         json!({
             "state":"completed", "source":"fixture", "imported":["appearance.mode"],
-            "kept":[], "refused":{}, "skipped":false
+            "kept":[], "refused":{"input.mouse.natural_scroll":{
+                "code":"ambiguous_requires_opt_in","hint":"Confirm the legacy value before seeding"
+            }}, "skipped":false
         }),
     );
     registry::validate(&marked).unwrap();

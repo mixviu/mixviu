@@ -452,12 +452,7 @@ impl Ctx {
                     .ok()
                     .filter(Value::is_object)
                     .unwrap_or_else(|| json!({"status":"authority_unreachable"}));
-                answer = if error.get("hint").is_some() {
-                    error
-                } else {
-                    import_hint(error)
-                }
-                .to_string();
+                answer = import_hint(error).to_string();
             }
             if let Err(error) = client
                 .respond_parts(generation, &from, &name, id.as_deref(), rc, &answer)
@@ -1238,6 +1233,8 @@ mod tests {
     fn import_dispatch_adds_hints_to_a_bad_body_and_an_unknown_group() {
         let dir = tempfile::tempdir().unwrap();
         let mut authority = fixture_authority(dir.path());
+        let supplied = json!({"status":"validation_failed","hint":"Use the registered importer"});
+        assert_eq!(import_hint(supplied.clone()), supplied);
         let request =
             json!({"binding":authority.accepted.binding,"group":"unknown","source":"unknown"});
         for body in ["{", &request.to_string()] {
@@ -1365,6 +1362,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_settingsd_restart_repairs_the_same_scope_without_a_new_revision() {
+        restart_repairs_the_same_scope(false).await;
+    }
+
+    #[tokio::test]
+    async fn a_settingsd_restart_repairs_the_same_scope_with_a_new_incarnation() {
+        restart_repairs_the_same_scope(true).await;
+    }
+
+    async fn restart_repairs_the_same_scope(new_incarnation: bool) {
         use settings::consumer::ScopedFollower;
         let broker = test_broker::Broker::start();
         let client = SupervisedClient::connect_options("settingsd", &broker.url)
@@ -1412,13 +1418,19 @@ mod tests {
         drop(ctx);
         drop(authority);
 
-        let (store, accepted) = Store::open(dir.path(), &binding).unwrap();
+        let replacement = tempfile::tempdir().unwrap();
+        let root = if new_incarnation { replacement.path() } else { dir.path() };
+        let (store, accepted) = if new_incarnation {
+            Store::create(root, binding, Default::default()).unwrap()
+        } else {
+            Store::open(root, &binding).unwrap()
+        };
         let mut authority = Authority::new(store, accepted).unwrap();
         let client = SupervisedClient::connect_options("settingsd", &broker.url)
             .connect()
             .await
             .unwrap();
-        let mut ctx = fixture_ctx(client, dir.path());
+        let mut ctx = fixture_ctx(client, root);
         connected(&mut authority, &mut ctx).await;
         let fence = tokio::time::timeout(Duration::from_secs(3), async {
             loop {
@@ -1431,9 +1443,10 @@ mod tests {
         .await
         .expect("restart fence");
         assert_eq!(fence.prev, fence.revision);
-        assert_eq!(fence.incarnation, initial["incarnation"].as_str().unwrap());
+        assert_eq!(fence.incarnation != initial["incarnation"].as_str().unwrap(), new_incarnation);
         assert_eq!(json!(fence.revision), initial["revision"]);
-        let repair = follower.delta(1, fence).expect("one scoped repair");
+        // Feed the registration without relying on delivery of its fence.
+        let repair = follower.registered(1).expect("one scoped repair after registration");
         assert!(follower.current().is_none());
         assert_eq!(
             serde_json::to_string(&follower.read_request()).unwrap(),
@@ -1446,6 +1459,7 @@ mod tests {
                 .is_none()
         );
         assert_eq!(follower.current().unwrap().values.len(), 1);
+        assert_eq!(follower.current().unwrap().incarnation, fence.incarnation);
     }
 
     #[tokio::test]

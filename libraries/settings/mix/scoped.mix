@@ -5,8 +5,9 @@
 -- Start each new work ticket once. Feed refused reads as nil.
 -- Feed noded.props.changed through registration and bus.connected through
 -- connected, even while there is no outstanding work.
+$_default_profile=require("default-profile.mix")
 fn binding()
-  $target={instance:env("MIX_SETTINGS_INSTANCE",hostname()),profile:env("MIX_SETTINGS_PROFILE","default")}
+  $target={instance:"${MIX_SETTINGS_INSTANCE ?? hostname()}",profile:"${MIX_SETTINGS_PROFILE ?? $_default_profile}"}
   if not all(values($target),fn($id)=re_match($id,"^[A-Za-z0-9_-]{1,64}$")) then
     raise("SETTINGS_BINDING","Use 1–64 ASCII letters, digits, dash or underscore")
   end
@@ -19,7 +20,7 @@ fn follower($keys,$target=nil)
   if len($keys)==0 or len($keys)>64 or not all($keys,fn($key)=type($key)=="string" and $key!="") then
     raise("SETTINGS_SCOPE","Select 1–64 exact settings keys")
   end
-  return {binding:$target,keys:$keys,topic:"settingsd.desktop.delta."..$target.profile,generation:nil,ticket:0,work:nil,subscribed:false,buffer:[],gap:false,registration_pending:false,current:nil}
+  return {binding:$target,keys:$keys,topic:"settingsd.desktop.delta."..$target.profile,generation:nil,ticket:0,work:nil,subscribed:false,buffer:[],gap:false,registration_pending:nil,current:nil}
 end
 
 fn scoped_work($state,$kind)
@@ -30,7 +31,7 @@ end
 
 fn disconnected($state)
   $state.generation=nil;$state.work=nil;$state.subscribed=false
-  $state.buffer=[];$state.gap=false;$state.registration_pending=false;$state.current=nil
+  $state.buffer=[];$state.gap=false;$state.registration_pending=nil;$state.current=nil
   return $state
 end
 
@@ -56,25 +57,28 @@ end
 
 fn subscribed($state,$work,$ok)
   if not deep_eq($state.work,$work) or $work.kind!="subscribe" then return $state end
-  $registered=$state.registration_pending
+  $registered=$state.registration_pending==$work.ticket
   $state.work=nil;$state.subscribed=$ok
-  $state.buffer=[];$state.gap=false;$state.registration_pending=false
+  $state.buffer=[];$state.gap=false
   if $ok then return scoped_work($state,"read") end
   if $registered then return scoped_work($state,"subscribe") end
   return $state
 end
 
 fn registration($state,$generation,$event)
-  if $state.generation!=$generation or $state.current!=nil then return $state end
+  if $state.generation!=$generation then return $state end
   if $event.headers.topic!="noded.props.changed" or $event.headers.broker_service!="noded" or $event.headers.broker_origin!="local" then return $state end
   $body=$event.args
   if $event.headers.gap!="true" then
     if $body.path!="services.registered" or not contains($body.new ?? [],"settingsd") or contains($body.old ?? [],"settingsd") then return $state end
   end
+  $state.current=nil
+  -- A failed read retains the registration's ticket. Several events during
+  -- one read share a ticket and request at most one follow-up.
+  $state.registration_pending=$state.ticket
   if $state.work==nil then
     return scoped_work($state,if $state.subscribed then "read" else "subscribe" end)
   end
-  $state.registration_pending=true
   return $state
 end
 
@@ -140,16 +144,18 @@ fn answered($state,$work,$body)
   if type($body)=="map" and $body.status=="current" and deep_eq($body.binding,$state.binding) and type($body.incarnation)=="string" and $body.incarnation!="" and scoped_revision($body.revision) and type($body.values)=="map" and deep_eq(sort(keys($body.values)),$state.keys) and not ($body.recovering ?? false) and not ($body.stale ?? false) then
     $state.current=$body
   end
-  $repair=$state.gap
+  $registered=$state.registration_pending==$work.ticket
+  if $state.current!=nil and not $registered then $state.registration_pending=nil end
+  $repair=$state.gap or $registered
   if $state.current==nil then
-    $repair=$repair or $state.registration_pending or any($state.buffer,fn($delta)=$delta.prev==$delta.revision)
+    $repair=$repair or any($state.buffer,fn($delta)=$delta.prev==$delta.revision)
   else
     for $delta in $state.buffer
       $state.current=scoped_advance($state,$delta)
       if $state.current==nil then $repair=true;break end
     end
   end
-  $state.buffer=[];$state.gap=false;$state.registration_pending=false
+  $state.buffer=[];$state.gap=false
   if $repair then return scoped_lost($state) end
   return $state
 end

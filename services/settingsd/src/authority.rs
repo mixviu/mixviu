@@ -490,6 +490,9 @@ fn diagnostics(errors: Vec<Diagnostic>) -> Value {
 }
 
 pub(crate) fn import_hint(mut error: Value) -> Value {
+    if error["hint"].as_str().is_some_and(|hint| !hint.trim().is_empty()) {
+        return error;
+    }
     let hint = match error["status"].as_str() {
         Some("wrong_target") => "Use the settings authority for the selected session binding",
         Some("authority_unreachable") => {

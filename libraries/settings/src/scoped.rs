@@ -55,7 +55,9 @@ pub struct ScopedFollower {
     work: Option<ScopedWork>,
     buffered: Vec<topics::DeltaBody>,
     gap: bool,
-    registration_pending: bool,
+    // Ticket active when the registration arrived. An unsuccessful read
+    // retains it, and only newer evidence can request another retry.
+    registration_pending: Option<u64>,
     current: Option<ScopedRead>,
 }
 
@@ -91,7 +93,7 @@ impl ScopedFollower {
             work: None,
             buffered: Vec::new(),
             gap: false,
-            registration_pending: false,
+            registration_pending: None,
             current: None,
         })
     }
@@ -143,17 +145,18 @@ impl ScopedFollower {
         self.current = None;
         self.buffered.clear();
         self.gap = false;
-        self.registration_pending = false;
+        self.registration_pending = None;
     }
 
-    /// Feed a settingsd registration on this connection. An unconfirmed
-    /// follower retries once on that event, even if its last subscribe failed.
+    /// Invalidate the current fence on a settingsd registration. Events
+    /// received during the same work coalesce into one follow-up read.
     pub fn registered(&mut self, generation: u64) -> Option<ScopedWork> {
-        if self.generation != Some(generation) || self.current.is_some() {
+        if self.generation != Some(generation) {
             return None;
         }
+        self.current = None;
+        self.registration_pending = Some(self.ticket);
         if self.work.is_some() {
-            self.registration_pending = true;
             return None;
         }
         let kind = if self.subscribed {
@@ -172,7 +175,7 @@ impl ScopedFollower {
         self.subscribed = ok;
         self.gap = false;
         self.buffered.clear();
-        let registered = std::mem::take(&mut self.registration_pending);
+        let registered = self.registration_pending == Some(work.ticket);
         if ok {
             self.issue(WorkKind::Read)
         } else {
@@ -263,9 +266,12 @@ impl ScopedFollower {
         });
         let buffered = std::mem::take(&mut self.buffered);
         let gap = std::mem::take(&mut self.gap);
-        let registered = std::mem::take(&mut self.registration_pending);
+        let registered = self.registration_pending == Some(work.ticket);
+        if self.current.is_some() && !registered {
+            self.registration_pending = None;
+        }
         let repair = if self.current.is_some() {
-            gap || !buffered.into_iter().all(|delta| self.advance(delta))
+            gap || registered || !buffered.into_iter().all(|delta| self.advance(delta))
         } else {
             gap || registered
                 || buffered
@@ -472,7 +478,60 @@ mod tests {
                 .answered(&retry, Some(read("other", "inc", 8, 12)))
                 .is_none()
         );
-        assert!(follower.registered(1).is_none());
         assert_eq!(follower.connected(2).unwrap().kind(), WorkKind::Subscribe);
+    }
+
+    #[test]
+    fn a_registration_repairs_a_confirmed_scope_even_if_the_authority_identity_is_unchanged() {
+        for (incarnation, revision) in [("inc", 9), ("new", 1)] {
+            let mut follower =
+                ScopedFollower::new(binding("other"), vec!["window.gaps".into()]).unwrap();
+            let subscribe = follower.connected(1).unwrap();
+            let work = follower.subscribed(&subscribe, true).unwrap();
+            assert!(follower.answered(&work, Some(read("other", "inc", 9, 8))).is_none());
+
+            let repair = follower.registered(1).unwrap();
+            assert_eq!(repair.kind(), WorkKind::Read);
+            assert_eq!(repair.request(), work.request());
+            assert!(follower.current().is_none());
+            assert!(follower.answered(&repair, Some(read("other", incarnation, revision, 12))).is_none());
+            let current = follower.current().unwrap();
+            assert_eq!(current.incarnation, incarnation);
+            assert_eq!(current.revision, Revision(revision));
+            assert_eq!(current.values["window.gaps"], 12);
+        }
+    }
+
+    #[test]
+    fn a_registration_survives_failed_reads_without_a_retry_loop() {
+        let mut follower =
+            ScopedFollower::new(binding("other"), vec!["window.gaps".into()]).unwrap();
+        let subscribe = follower.connected(1).unwrap();
+        let work = follower.subscribed(&subscribe, true).unwrap();
+        assert!(follower.registered(1).is_none());
+        assert!(follower.registered(1).is_none());
+        let retry = follower.answered(&work, None).unwrap();
+        assert_eq!(retry.request(), work.request());
+        assert_eq!(follower.registration_pending, Some(work.ticket));
+        assert!(follower.answered(&retry, None).is_none());
+        assert_eq!(follower.registration_pending, Some(work.ticket));
+
+        // A repair fence can wake the subscribed follower while it is parked.
+        let repair = follower.delta(1, delta("other", "new", 1, 1)).unwrap();
+        assert!(follower.answered(&repair, Some(read("other", "new", 1, 12))).is_none());
+        assert_eq!(follower.registration_pending, None);
+    }
+
+    #[test]
+    fn a_successful_reply_cannot_cover_a_registration_received_during_its_read() {
+        let mut follower =
+            ScopedFollower::new(binding("other"), vec!["window.gaps".into()]).unwrap();
+        let subscribe = follower.connected(1).unwrap();
+        let work = follower.subscribed(&subscribe, true).unwrap();
+        assert!(follower.registered(1).is_none());
+        let repair = follower.answered(&work, Some(read("other", "old", 9, 8))).unwrap();
+        assert!(follower.current().is_none());
+        assert!(follower.answered(&repair, Some(read("other", "new", 1, 12))).is_none());
+        assert_eq!(follower.current().unwrap().incarnation, "new");
     }
 }

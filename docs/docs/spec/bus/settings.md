@@ -43,8 +43,9 @@ The retained `settingsd.desktop.snapshot.<profile>`,
 
 ## Session binding and scoped writes
 
-Set `MIX_SETTINGS_PROFILE` before starting the session. The desk unit and the
-Rust and Mix binding helpers fall back to `default`. A selected profile needs
+Set `MIX_SETTINGS_PROFILE` before starting the session. The desk unit falls
+back to `default`, and the Rust and Mix binding helpers share that fallback
+through `default-profile.mix`. A selected profile needs
 its own provisioned settings store. The scoped helpers capture the binding
 and accept only matching replies and deltas.
 
@@ -56,7 +57,10 @@ with the work ticket. A fence buffered during a read triggers one repair read
 even if the reply has the same incarnation and revision. Feed verified local
 `noded.props.changed` deliveries through the registration handler and pass
 connection changes to the follower. A failed subscription or read waits
-for a settingsd registration or a reconnect. It refuses edits with a retry hint until
+for a settingsd registration or a reconnect. A registration also invalidates
+an already confirmed scope, and a registration received during a read schedules
+one fresh read even if that read fails. A failed retry waits for more lifecycle
+evidence. The follower refuses edits with a retry hint until
 the scope is confirmed, then builds an ordinary `settings.apply` request with
 the current fence. It never polls.
 

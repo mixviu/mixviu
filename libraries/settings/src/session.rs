@@ -4,7 +4,11 @@
 //! win; the package session authority defaults to this machine's hostname.
 use crate::{Binding, Diagnostic};
 
-pub const DEFAULT_PROFILE: &str = "default";
+// Shared with the Mix binding helper. The module returns one bare profile name.
+pub const DEFAULT_PROFILE: &str = include_str!("../mix/default-profile.mix")
+    .split_at("return ".len())
+    .1
+    .trim_ascii();
 
 pub fn profile() -> Result<String, Diagnostic> {
     match std::env::var("MIX_SETTINGS_PROFILE") {
