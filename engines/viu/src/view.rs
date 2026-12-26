@@ -732,12 +732,9 @@ impl SceneUi {
         paint::paint(self, ui, emit, readback);
     }
 
-    pub(crate) fn fit_height(&self, ctx: &egui::Context, width: f32) -> f32 {
+    pub(crate) fn fit_layout(&self, ctx: &egui::Context, width: f32) -> SceneLayout {
         let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, f32::INFINITY));
         self.layout_at(ctx, bounds)
-            .nodes
-            .get("root")
-            .map_or(0.0, egui::Rect::height)
     }
 
     fn layout_at(&self, ctx: &egui::Context, bounds: egui::Rect) -> SceneLayout {
