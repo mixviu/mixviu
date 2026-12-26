@@ -558,9 +558,8 @@ impl LayerProgram for Program {
         if let Some(hint) = hint {
             tips.push((APP_ROW, hint.into()));
         }
-        let picked = menu::with_tooltips(ui, &tips, |ui| {
-            menu::context_at(ui, rows, anchor, opening)
-        });
+        let picked =
+            menu::with_tooltips(ui, &tips, |ui| menu::context_at(ui, rows, anchor, opening));
         if let Some(path) = popup.open_path.lock().unwrap().take() {
             let _ = menu::open_path(ui.ctx(), &path);
         }

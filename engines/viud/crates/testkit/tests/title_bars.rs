@@ -139,7 +139,7 @@ fn title_bar_eligibility_geometry_and_app_memory() {
     assert_eq!(title_bar::choices(&w).person, Some(true));
     top.set_app_id("dev.mixos.term".into());
     h.roundtrip();
-    configure(&mut h, &surface, &w, Mode::ServerSide);
+    configure(&mut h, &surface, &w, Mode::ClientSide);
     assert_eq!(
         title_bar::validate(&w, true, false),
         Ok(Some("mix.term".into()))
