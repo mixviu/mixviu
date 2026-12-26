@@ -20,19 +20,40 @@ $POPUPS = {}
 for $row in values($BUTTONS) $POPUPS[$row.key] = $row.name end
 $VISITS = {}
 $OPEN = {}
+$popup_versions = {}
+$popup_ask = 0
+$popup_done = 0
 -- Selection follows the loader's inventory, including closes from elsewhere.
-fn apply_popup_inventory($inventory)
+fn apply_popup_inventory($inventory, $versions = nil)
   global $OPEN
   if type($inventory) != "map" or ($inventory.delta != true and type($inventory.scenes) != "list") then return false end
   for $name in values($POPUPS)
+    -- A delta for this button may have arrived during the snapshot read.
+    if $versions != nil and $versions[$name] != $popup_versions[$name] then continue end
     $open = $r.popup_open($inventory, $name)
+    if $open == nil then continue end
+    if $versions == nil then $popup_versions[$name] = ($popup_versions[$name] ?? 0) + 1 end
     if $open == true then $OPEN[$name] = true end
     if $open == false then $OPEN = delete($OPEN,$name) end
   end
   return true
 end
+-- A snapshot older than one already used changes nothing.
 fn sync_popup_inventory()
-  apply_popup_inventory($r.popup_inventory($ctx, values($POPUPS)))
+  global $popup_ask, $popup_done
+  $popup_ask = $popup_ask + 1
+  $ask = $popup_ask
+  $versions = $popup_versions
+  $inventory = $r.popup_inventory($ctx, values($POPUPS))
+  if $popup_done > $ask or not apply_popup_inventory($inventory, $versions) then return end
+  $popup_done = $ask
+  -- Still owed: a newer read that failed, and a loss noted while this one was out.
+  if $ask == $popup_ask and not $state.inventory_due then $state.inventory_owed = 0 end
+end
+-- An unanswered read is owed at the next three minutes, as the icon is.
+fn renew_inventory()
+  $state.inventory_due = true
+  $state.inventory_owed = 3
 end
 fn popup_selection($model)
   for $key, $popup in {apps:"launcher", clock:"calendar"}
@@ -87,9 +108,10 @@ $LAUNCH_WAIT_S = 30
 -- How long a refusal, or a sent action, stays on the bar.
 $NOTICE_S = 30
 
-$state = {ready: false, clock_armed: false, ticking: false, themed: {"start-here": "brand:cyclops", "start-here-kde": ""}, icon_due: true, icon_owed: 3, icon_asks: 0,
+$state = {ready: false, clock_armed: false, ticking: false, themed: {"start-here": "brand:cyclops", "start-here-kde": ""}, icon_due: true, icon_owed: 3, inventory_owed: 0, icon_asks: 0,
   waiting: {}, arrivals: 0, armed: nil, armed_at: 0,
-  notice: {}, bus_activity: {}, clock: $r.CLOCK}
+  notice: {}, bus_activity: {}, clock: $r.CLOCK, gap: false, event_reads: 0, reading: 0,
+  updating: false, draw_due: false, inventory_due: false, setting_due: false}
 
 -- This desk's identity: $MIX_ETC/desk.env, written by the desk installer with
 -- DESK=name and VT=number. Never infer it from hostname or foreground VT.
@@ -392,15 +414,69 @@ on launch.waiting async
   end
 end
 
+fn read_setting()
+  $state.setting_due = false
+  $r.clock_event($r.read_clock)
+end
+
+-- The selected button and launcher mark should follow clicks and service
+-- arrivals promptly. One local task drains changes, including any that arrive
+-- during a read. Even push_model can ask the loader and the icon service.
+fn schedule_update($draw = true)
+  if $draw then $state.draw_due = true end
+  if $state.updating then return end
+  $state.updating = true
+  try
+    task_start("topbar.update", "{}")
+  catch $message, $error
+    $state.updating = false
+    raise($error.code, $message, $error.details)
+  end
+end
+
+on topbar.update async
+  if len(keys($event.headers)) != 0 then return end
+  try
+    while $state.setting_due or $state.inventory_due or $state.draw_due
+      -- Each step clears its flag first, so a raise costs that step alone.
+      try
+        if $state.setting_due then
+          read_setting()
+          if $state.clock.changed then $state.draw_due = true end
+        end
+        if $state.inventory_due then
+          $state.inventory_due = false
+          $before = $OPEN
+          sync_popup_inventory()
+          if not deep_eq($before, $OPEN) then $state.draw_due = true end
+        end
+        if $state.draw_due then
+          $state.draw_due = false
+          push_model()
+        end
+      catch $message
+        eprint("topbar update: " .. to_string($message))
+      end
+    end
+  finally
+    $state.updating = false
+  end
+end
+
 on apps.changed
   renew_icons()
-  push_model()
+  schedule_update()
 end
 
 on scenes.changed
   $before = $OPEN
-  if $event.headers.gap == "true" or not apply_popup_inventory($r.event_args($event)) then sync_popup_inventory() end
-  if not deep_eq($before, $OPEN) then push_model() end
+  $a = $r.event_args($event)
+  if $event.headers.gap == "true" or $a.gap == true or not apply_popup_inventory($a) then
+    renew_inventory()
+    schedule_update(false)
+  elif not deep_eq($before, $OPEN) then
+    schedule_update()
+  end
 end
 
 on props.changed
@@ -418,26 +494,24 @@ on props.changed
     -- Another service changed the list, but a restart of apps may be in it too.
     retry_clicks()
   end
-  -- A gap can hide settingsd arriving, whatever path it came with.
-  $clock = $gap or $r.arrived($a, "settingsd")
-  if $clock then $state.clock = $r.read_clock($state.clock) end
-  -- A missed registration may be reported on the next activity update.
-  if ($registered or $gap) and not $state.ready then sync_popup_inventory() end
-  if $a.path == "bus.activity" and type($a.new) == "map" then
-    $state.bus_activity = $a.new
-    push_model()
-  elif $registered or $gap then
-    if not $state.ready or $gap or $arrived or ($clock and $state.clock.changed) then
-      push_model()
-    end
-  end
+  -- An explicit arrival gets a prompt read. A possible missed one waits
+  -- for the minute, unless another event reads the setting first.
+  if $gap then $state.gap = true end
+  $clock = $r.arrived($a, "settingsd")
+  if $clock then $state.setting_due = true end
+  $recover = ($registered or $gap) and not $state.ready
+  if $recover then renew_inventory() end
+  $activity = $a.path == "bus.activity" and type($a.new) == "map"
+  if $activity then $state.bus_activity = $a.new end
+  $draw = $activity or $recover or $gap or $arrived
+  if $draw or $clock then schedule_update($draw) end
 end
 
 on bus.connected
   if len(keys($event.headers)) != 0 then return end
   apps_here()
   read_bus_activity()
-  $state.clock = $r.read_clock($state.clock)
+  read_setting()
   $state.ready = false
   $ready = $r.ready($ctx)
   $state.ready = $ready.ok
@@ -446,7 +520,7 @@ on bus.connected
 end
 
 on "settingsd.desktop.keys.default.time"
-  $state.clock = $r.read_clock($state.clock)
+  read_setting()
   if $state.clock.changed then push_model() end
 end
 
@@ -488,13 +562,13 @@ on clock.deadline async
     while true
       sleep($p.seconds_to_next_minute(time()))
       try
-        if $state.clock.owed > 0 then
-          $was = $state.clock
-          $clock = $r.read_clock($was, true)
-          -- An event may have read it while this answer was on its way.
-          if deep_eq($state.clock, $was) then $state.clock = $clock end
-        end
+        if not $state.setting_due then $r.clock_minute($r.read_clock) end
         if $state.icon_owed > 0 then $state.icon_due = true end
+        if $state.inventory_owed > 0 and not $state.updating then
+          $state.inventory_owed = $state.inventory_owed - 1
+          $state.inventory_due = true
+          schedule_update(false)
+        end
         push_model()
       catch $message
         eprint("topbar clock: " .. to_string($message))
@@ -510,7 +584,7 @@ subscribe($r.scenes_topic($ctx))
 subscribe($NODED .. ".props.changed")
 subscribe($r.CLOCK_TOPIC)
 read_bus_activity()
-$state.clock = $r.read_clock($state.clock)
+read_setting()
 $ready = $r.ready($ctx)
 -- A failed startup handshake waits for the next registration/connection event.
 $state.ready = $ready.ok
