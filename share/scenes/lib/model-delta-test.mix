@@ -25,6 +25,13 @@ end
 verify("equal", {x:[1,nil]}, {x:[1,nil]}, nil)
 verify("one leaf", {a:{b:1}}, {a:{b:2}}, ["a","b"])
 verify("two leaves", {a:{x:1,y:2}}, {a:{x:2,y:3}}, ["a"])
+$deep = 1
+$deeper = 2
+for $i = 1 to 40
+  $deep = {k:$deep}
+  $deeper = {k:$deeper}
+end
+verify("path stops at 32 keys", $deep, $deeper, split(trim(repeat("k ", 32)), " "))
 verify("two roots", {x:1,y:2}, {x:2,y:3}, [])
 verify("added", {a:{}}, {a:{x:1}}, ["a"])
 verify("removed", {a:{x:1}}, {a:{}}, ["a"])

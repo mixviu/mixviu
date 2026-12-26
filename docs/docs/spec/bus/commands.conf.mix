@@ -1359,7 +1359,7 @@
       "name": "string",
       "generation": "positive integer",
       "base": "patch_base from the last successful publication",
-      "path": "nonempty list of existing nonempty map keys without dots",
+      "path": "list of 1 to 32 existing nonempty map keys without dots",
       "value": "non-null replacement (complete result <=262144 encoded bytes)"
     },
     "reply": "{name:string,accepted:true,revision:number,patch_base:number}",

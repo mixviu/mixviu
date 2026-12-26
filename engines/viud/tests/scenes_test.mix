@@ -312,7 +312,7 @@ fn model_publications($s)
   $s.scenes.probe.model.nullable = nil
   -- A string can be indexed like a list. Reject its shape before walking
   -- the model, even if its first character is also a missing key.
-  for $path in ["clock",[]]
+  for $path in ["clock",[],split(repeat("clock,", 32) .. "clock", ",")]
     $hint = model_refused($s, "model.patch", merge($a,{path:$path}), "SCENES_MODEL")
     check(contains($hint, "nonempty path"), "reject malformed path before lookup")
   end
@@ -348,6 +348,20 @@ fn model_publications($s)
   $s = $l.reconcile_one($s, "probe", false)
   check($s.scenes.probe.patch_base != $a.base, "reload fences old base")
   $_ = model_refused($s, "model.patch", $a, "SCENES_MODEL_BASE")
+  -- The host may have applied a patch whose receipt never came: the next
+  -- partial is refused, and an equal whole model is sent, not skipped.
+  $a.base = $s.scenes.probe.patch_base
+  $held = $s.scenes.probe.model
+  $host_state.nil_command = "shell.scene.patch"
+  $lost = refused($s, "model.patch", merge($a,{path:["clock","time"],value:"10:02"}), "SCENES_SNAPSHOT")
+  $host_state.nil_command = nil
+  check($lost.scenes.probe.patch_base == $a.base, "a lost receipt leaves the base number")
+  $_ = model_refused($lost, "model.patch", merge($a,{path:["label"],value:"new"}), "SCENES_MODEL_BASE")
+  $n = len(calls("shell.scene.patch"))
+  $lost = $l.request($lost, "model", merge($id,{value:$held}))
+  check($lost.rc == 0 and len(calls("shell.scene.patch")) == $n + 1 and calls("shell.scene.patch")[-1].body.path == "model", "an equal whole model repairs the host")
+  $lost = $l.request($lost, "model.patch", merge($a,{base:$lost.response.patch_base,path:["label"],value:"new"}))
+  check($lost.rc == 0 and $lost.scenes.probe.model.label == "new", "a receipt allows partials again")
 end
 
 -- Scene Editor (plan §4.1) helpers: every case gets its own scene root.
