@@ -291,9 +291,9 @@ pub(crate) fn draw(
                         let r =
                             ui.interact(rect, ui.scope_id().with((id, key, index)), Sense::click());
                         let ink = if r.hovered() {
-                            ui.painter()
-                                .rect_filled(rect, Look::radius(look.r_s), look.card_hover);
-                            look.on(look.card_hover).text
+                            let (fill, hover) = look.layer(look.card_hover);
+                            ui.painter().rect_filled(rect, Look::radius(look.r_s), fill);
+                            hover.text
                         } else {
                             look.text
                         };
@@ -394,7 +394,10 @@ pub(crate) fn draw(
                         )
                     });
                     geometry.insert(format!("{id}.row.{key}.category"), rect);
-                    toolkit::menu::button_popup(ui, &r).show(|ui| {
+                    let frame = toolkit::menu::frame(ui);
+                    let (fill, popup) = look.layer(frame.fill);
+                    let menu = toolkit::menu::button_popup(ui, &r).frame(frame.fill(fill));
+                    menu.show(|ui| {
                         ui.set_min_width(width.max(200.0));
                         for (index, choice) in row["categories"]
                             .as_array()
@@ -407,7 +410,7 @@ pub(crate) fn draw(
                                 ui.label(
                                     egui::RichText::new(text(row, "recent_label"))
                                         .size(text_size(ui, 12.0))
-                                        .color(look.text),
+                                        .color(popup.text),
                                 );
                             }
                             let on = choice["value"] == row["value"];
@@ -436,10 +439,11 @@ pub(crate) fn draw(
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if !text(row, "add_label").is_empty() {
+                            let ink = look.link_ink(look.accent);
                             let galley = ui.painter().layout_no_wrap(
                                 text(row, "add_label").into(),
                                 text_font(ui, 14.0),
-                                look.accent,
+                                ink,
                             );
                             let (rect, r) = ui.allocate_exact_size(
                                 vec2(galley.size().x + 20.0, 24.0_f32.max(galley.size().y)),
@@ -448,14 +452,14 @@ pub(crate) fn draw(
                             ui.painter().galley(
                                 egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0),
                                 galley,
-                                look.accent,
+                                ink,
                             );
                             toolkit::button::paint_icon(
                                 ui,
                                 toolkit::Icon::MoveUpRight,
                                 egui::pos2(rect.right() - 8.0, rect.center().y),
                                 16.0,
-                                look.accent,
+                                ink,
                             );
                             r.widget_info(|| {
                                 egui::WidgetInfo::labeled(
@@ -581,14 +585,14 @@ pub(crate) fn draw(
                                 crop(texture.size_vec2(), size),
                             );
                         } else {
-                            ui.painter()
-                                .rect_filled(rect, Look::radius(look.r_s), look.card);
+                            let (fill, card) = look.layer(look.card);
+                            ui.painter().rect_filled(rect, Look::radius(look.r_s), fill);
                             toolkit::button::paint_icon(
                                 ui,
                                 toolkit::Icon::Image,
                                 rect.center(),
                                 24.0,
-                                look.on(look.card).icon,
+                                card.icon,
                             );
                         }
                     }
@@ -606,14 +610,14 @@ pub(crate) fn draw(
                             vec2(20.0, 20.0),
                         );
                         let remove = ui.interact(close, r.id.with("remove"), Sense::click());
-                        ui.painter()
-                            .circle_filled(close.center(), 10.0, look.button);
+                        let (fill, ink) = look.thumbnail_button();
+                        ui.painter().circle_filled(close.center(), 10.0, fill);
                         toolkit::button::paint_icon(
                             ui,
                             toolkit::Icon::X,
                             close.center(),
                             12.0,
-                            look.on(look.button).text,
+                            ink,
                         );
                         remove.widget_info(|| {
                             egui::WidgetInfo::labeled(
