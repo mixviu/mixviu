@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-//! The `comp.*` catalogue: 67 commands in three families and 14 base topics.
+//! The `comp.*` catalogue: 68 commands in three families and 14 base topics.
 
 pub use crate::observation::{
     CORNER_CLICKED_TOPIC_SUFFIX, CORNER_CLICKED_V2_TOPIC_SUFFIX, CORNER_ENTERED_TOPIC_SUFFIX,
@@ -102,6 +102,7 @@ pub fn command_class(command: &str) -> Option<CommandClass> {
         | "comp.window.expect"
         | "comp.window.place_as"
         | "comp.window.tile_key"
+        | "comp.tiles.split"
         | "comp.window.maximize"
         | "comp.window.unmaximize"
         | "comp.window.fullscreen"
@@ -151,12 +152,13 @@ pub fn read_only(command: &str) -> bool {
         )
 }
 
-/// The 28 commands the port answers directly (not a window or input
+/// The commands the port exposes directly (not a window or input
 /// family member).
 pub const DIRECT_COMMANDS: &[&str] = &[
     "comp.actions",
     "comp.callers",
     "comp.tiles.get",
+    "comp.tiles.split",
     "comp.debug",
     "comp.debug.recent",
     "comp.debug.set",
@@ -243,6 +245,11 @@ pub fn actions() -> serde_json::Value {
         "class": if read_only(name) { "query" } else if command_class(name) == Some(CommandClass::Input) { "input" } else { "intent" },
         "schema": if name == "comp.input.pointer.off" {
             serde_json::to_value(schemars::schema_for!(crate::request::PointerOffArgs)).expect("JSON schema")
+        } else if name == "comp.tiles.split" {
+            json!({"type":"object","additionalProperties":false,"required":["spec"],
+                "properties":{"output":{"type":"string"},"workspace":{"type":"integer","minimum":1},
+                    "spec":{"type":"object","description":crate::tiling::SPLIT_FORMS}},
+                "description":"Set the tile split for an output and workspace. A fraction sets the left share. Omit output or workspace to use the current target."})
         } else if matches!(name, "comp.window.keep_above" | "comp.window.all_workspaces") {
             json!({"type":"object","additionalProperties":false,"required":["id"],
                 "properties":{"id":{"type":"integer","minimum":1},"on":{"type":"boolean"}},
@@ -313,7 +320,7 @@ mod tests {
             counts,
             std::collections::BTreeMap::from([
                 ("read", 20),
-                ("window", 35),
+                ("window", 36),
                 ("input", 7),
                 ("capture", 4),
                 ("debug", 1)
@@ -323,12 +330,12 @@ mod tests {
     }
 
     #[test]
-    fn the_surface_is_67_commands_and_14_base_topics() {
-        assert_eq!(DIRECT_COMMANDS.len(), 28);
+    fn the_surface_is_68_commands_and_14_base_topics() {
+        assert_eq!(DIRECT_COMMANDS.len(), 29);
         assert_eq!(WINDOW_COMMANDS.len(), 33);
         assert_eq!(INPUT_COMMANDS.len(), 6);
         let commands = all_commands().collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(commands.len(), 67, "no command is in two families");
+        assert_eq!(commands.len(), 68, "no command is in two families");
         assert!(commands.iter().all(|command| command.starts_with("comp.")));
         assert!(
             READ_COMMANDS
