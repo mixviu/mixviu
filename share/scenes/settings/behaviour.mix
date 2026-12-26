@@ -134,6 +134,8 @@ on props.changed
 end
 subscribe("settingsd.desktop.look.default")
 subscribe("settingsd.desktop.keys.default.shell.panels")
+-- In settingsd.desktop.keys.<profile>.<prefix>, desktop is the domain.
+-- Retargeting changes the instance in the body, within the default profile.
 subscribe("settingsd.desktop.keys.default.displays")
 subscribe($COMP .. ".props.changed")
 subscribe($NODED .. ".props.changed")

@@ -46,6 +46,7 @@ $context_event = {value:nil}
 $popup_calls = {args:nil, installs:0}
 $restart_control = {armed:false,expected_exit:nil,reads:0}
 $settings_model = {}
+$display_notice = {}
 $vars = merge($pb.client_env($bus), {MIX_NODED_URL:env("MIX_NODED_URL"),HOME:$root,XDG_RUNTIME_DIR:$root,XDG_CONFIG_HOME:$root .. "/config",
   XDG_STATE_HOME:$root .. "/state",XDG_DATA_HOME:$root .. "/data",XDG_CACHE_HOME:$root .. "/cache",
   WAYLAND_DISPLAY:"wayland-panel-snapshot",MIX_VIU_COMP_SERVICE:"comp-headless",
@@ -101,6 +102,10 @@ on scenes.model
 end
 on scenes.ready
   reply(0, "{}")
+end
+on settingsd.desktop.keys.default.displays
+  global $display_notice
+  $display_notice = $event.args
 end
 -- Observe the real panel behaviour's Bus call; loader refusal semantics are
 -- exercised separately by scenes_test against the real request implementation.
@@ -315,7 +320,7 @@ fn settings_panel()
   $until = monotonic() + 15
   while $panel == nil
     $right = rpc("shell", "shell.props.get").panels.right
-    if $right.page == "settings.appearance" and $right.mapped and $right.fraction == 1 then
+    if $right.page == "settings.appearance" and $right.held and $right.mapped and $right.fraction == 1 then
       $output = rpc("comp-headless", "comp.props.get", {path:"outputs"})[$right.output]
       $surfaces = rpc("comp-headless", "comp.props.get", {path:"surfaces"})
       for $s in values($surfaces)
@@ -334,6 +339,43 @@ fn settings_panel()
   return $panel
 end
 
+fn settings_click_at($output, $rect)
+  check($rect != nil and $rect.width > 0 and $rect.height > 0, "Settings control is not visible")
+  rpc("comp-headless", "comp.input.pointer.move", {seat:"agent",output:$output,x:$rect.x + $rect.width / 2,y:$rect.y + $rect.height / 2})
+  sleep(0.1)
+  rpc("comp-headless", "comp.input.pointer.button", {seat:"agent",button:"left",action:"click"})
+end
+
+fn settings_runtime()
+  -- Hold the first real scale apply reply at the caller while viud relays out.
+  -- Both pointer actions still enter the shipped synchronous Bus handler.
+  $lib = $root .. "/settings-lib"
+  run_argv_must(["cp", "-R", $repo .. "/share/scenes/lib", $lib])
+  $path = $lib .. "/runtime.mix"
+  $source = replace(read_file($path), "fn call(", "fn fixture_forward_call(")
+  write_file($path, $source .. '
+fn call($target, $command, $args)
+  $out = fixture_forward_call($target, $command, $args)
+  if $target == "settingsd" and $command == "settings.apply" then
+    for $key in keys($args.changes)
+      if not starts_with($key, "displays.") then continue end
+      $trace = env("XDG_RUNTIME_DIR") .. "/scale-applies"
+      append_file($trace, json_encode({request:$args,ok:$out.ok}) .. "\n")
+      if $args.changes[$key] == 125 then
+        $until = monotonic() + 8
+        while not is_file($trace .. ".release")
+          if monotonic() >= $until then raise("SETTINGS_TEST", "scale reply was never released") end
+          sleep(0.01)
+        end
+      end
+    end
+  end
+  return $out
+end
+')
+  return $lib
+end
+
 fn settings_click_case()
   global $vars
   start_child("settingsd", [$config.settingsd,"serve","--instance","side-percent","--root",$root .. "/profile"])
@@ -341,63 +383,86 @@ fn settings_click_case()
   start_child("host", [$viu,"--host"])
   ready("shell", "shell.ping")
   rpc("shell", "shell.scene.load", {source:read_file($repo .. "/share/scenes/settings/scene.mix"),model_generation:1})
-  $vars.SCENES_LIB = $repo .. "/share/scenes/lib"
+  $vars.SCENES_LIB = settings_runtime()
   $vars.SCENES_SERVICE = "panel-snapshot-gate"
   $vars.SCENE_GENERATION = "1"
+  $vars.MIX_INSTANCE = "desktop"
   start_child("behaviour", [$mix,"--serve",$repo .. "/share/scenes/settings/behaviour.mix","--name","scene-quoin-settings"])
   ready("scene-quoin-settings", "HELP")
   rpc("shell", "shell.panel.hold", {edge:"right",owner:"settings-click",held:true,page:"settings.appearance"})
   $panel = settings_panel()
   $binding = {instance:"side-percent",profile:"default"}
-  $tiles = [{name:"ocean",col:0,row:0},{name:"crimson",col:0,row:1},{name:"stone",col:0,row:2},
-    {name:"forest",col:1,row:0},{name:"sunset",col:1,row:1},{name:"mono",col:1,row:2}]
-  for $tile in $tiles
-    rpc("comp-headless", "comp.input.pointer.move", {seat:"agent",output:$panel.output,x:$panel.x + 80 + $tile.col * 210,y:$panel.y + 81 + $tile.row * 32})
-    sleep(0.1)
-    rpc("comp-headless", "comp.input.pointer.button", {seat:"agent",button:"left",action:"click"})
+  $layout_args = {scene:"quoin-settings",output:$panel.output}
+  for $scheme in ["ocean","crimson","stone","forest","sunset","mono"]
+    $layout = rpc("shell", "shell.scene.layout", $layout_args)
+    settings_click_at($panel.output, $layout.nodes["scheme_" .. $scheme])
     $until = monotonic() + 5
-    while rpc("settingsd", "settings.get", {binding:$binding,view:"values",keys:["appearance.scheme"]}).values["appearance.scheme"] != $tile.name
-      check(monotonic() < $until, "Pointer tile did not change scheme: " .. $tile.name)
+    while rpc("settingsd", "settings.get", {binding:$binding,view:"values",keys:["appearance.scheme"]}).values["appearance.scheme"] != $scheme
+      check(monotonic() < $until, "Pointer tile did not change scheme: " .. $scheme)
       sleep(0.05)
     end
   end
   $output_path = "outputs." .. $panel.output
   $output = rpc("comp-headless", "comp.props.get", {path:$output_path})
   $key = "displays." .. $output.name .. ".scale"
-  check(rpc("settingsd", "settings.get", {binding:$binding,view:"values",keys:[$key]}).values[$key] == nil, "scale fixture must start unset")
+  $selector = {binding:$binding,view:"values",keys:[$key]}
+  $before = rpc("settingsd", "settings.get", $selector)
+  check($before.values[$key] == nil, "scale fixture must start unset")
   check($output.scale == 1 and $settings_model.scales[0].text == "100 %", "scene must show the unset output's live scale")
-  $layout = rpc("shell", "shell.scene.layout", {scene:"quoin-settings",output:$panel.output,nodes:["scale_plus"]})
+  $layout = rpc("shell", "shell.scene.layout", $layout_args)
   check(($layout.rows.scales ?? [])[0] != nil, "the scale row must be visible")
-  $plus = $layout.rows.scales[0].nodes.scale_plus
-  check($plus != nil and $plus.width > 0 and $plus.height > 0, "the scale stepper must be visible")
-  rpc("comp-headless", "comp.input.pointer.move", {seat:"agent",output:$panel.output,x:$plus.x + $plus.width / 2,y:$plus.y + $plus.height / 2})
-  sleep(0.1)
-  rpc("comp-headless", "comp.input.pointer.button", {seat:"agent",button:"left",action:"click"})
+  $trace = $root .. "/scale-applies"
+  settings_click_at($panel.output, $layout.rows.scales[0].nodes.scale_minus)
+  rpc("shell", "shell.scene.layout", $layout_args)
+  check(not is_file($trace) and rpc("settingsd", "settings.get", $selector).values[$key] == nil, "disabled minus wrote the scale")
+  settings_click_at($panel.output, $layout.rows.scales[0].nodes.scale_plus)
   $until = monotonic() + 5
-  while rpc("comp-headless", "comp.props.get", {path:$output_path .. ".scale"}) != 1.25 or $settings_model.scales[0].text != "125 %"
-    check(monotonic() < $until, "viud or Settings did not adopt 125 %")
+  while not is_file($trace) or rpc("comp-headless", "comp.props.get", {path:$output_path .. ".scale"}) != 1.25
+    check(monotonic() < $until, "first apply did not reach viud")
     sleep(0.025)
   end
-  check(rpc("settingsd", "settings.get", {binding:$binding,view:"values",keys:[$key]}).values[$key] == 125, "scene did not store the new scale")
+  $layout = rpc("shell", "shell.scene.layout", $layout_args)
+  while $layout.scale != 1.25
+    check(monotonic() < $until, "Settings did not lay out at 125 %")
+    $layout = rpc("shell", "shell.scene.layout", $layout_args)
+  end
+  settings_click_at($panel.output, $layout.rows.scales[0].nodes.scale_plus)
+  rpc("shell", "shell.scene.layout", $layout_args)
+  check($settings_model.scales[0].text == "100 %", "first reply must still be pending at the second click")
+  write_file($trace .. ".release", "continue")
+  $until = monotonic() + 5
+  while rpc("comp-headless", "comp.props.get", {path:$output_path .. ".scale"}) != 1.5 or $settings_model.scales[0].text != "150 %"
+    check(monotonic() < $until, "two overlapping clicks did not reach 150 %")
+    sleep(0.025)
+  end
+  $applies = map(split(trim(read_file($trace)), "\n"), fn($line) = json_parse($line))
+  $revision = to_number($before.revision)
+  check(len($applies) == 2 and all($applies, fn($apply) = $apply.ok) and
+    deep_eq(map($applies, fn($apply) = $apply.request.changes[$key]), [125,150]) and
+    deep_eq(map($applies, fn($apply) = to_number($apply.request.expected_revision)), [$revision,$revision+1]),
+    "double click must apply consecutive stops with distinct revisions: " .. json_encode($applies))
+  $after = rpc("settingsd", "settings.get", $selector)
+  check($after.values[$key] == 150 and to_number($after.revision) == $revision+2, "expected exactly two accepted scale writes")
   $panel = settings_panel()
-  rpc("comp-headless", "comp.input.pointer.move", {seat:"agent",output:$panel.output,x:$panel.x + 80,y:$panel.y + 81})
-  sleep(0.1)
-  rpc("comp-headless", "comp.input.pointer.button", {seat:"agent",button:"left",action:"click"})
+  $layout = rpc("shell", "shell.scene.layout", $layout_args)
+  settings_click_at($panel.output, $layout.nodes.scheme_ocean)
   $until = monotonic() + 5
   while rpc("settingsd", "settings.get", {binding:$binding,view:"values",keys:["appearance.scheme"]}).values["appearance.scheme"] != "ocean"
     check(monotonic() < $until, "Settings stopped accepting pointer input after rescaling")
     sleep(0.025)
   end
-  print("SETTINGS_SCALE_125_RIGHT_EDGE_POINTER_CONFIRMED")
-  $read = rpc("settingsd", "settings.get", {binding:$binding,view:"values",keys:[$key]})
-  $changes = {}; $changes[$key] = 150
+  print("SETTINGS_DOUBLE_PLUS_125_150_RIGHT_EDGE_POINTER_CONFIRMED")
+  $read = rpc("settingsd", "settings.get", $selector)
+  $changes = {}; $changes[$key] = 175
   rpc("settingsd", "settings.apply", {binding:$binding,expected_incarnation:$read.incarnation,
     expected_revision:$read.revision,operation_id:uuid(),changes:$changes,reset:[]})
   $until = monotonic() + 5
-  while $settings_model.scales[0].text != "150 %"
+  while $settings_model.scales[0].text != "175 %" or to_number($display_notice.revision ?? "0") != to_number($read.revision) + 1
     check(monotonic() < $until, "scene did not adopt the external settings delta")
     sleep(0.025)
   end
+  check(deep_eq($display_notice.binding, $binding) and $display_notice.values[$key] == 175, "fixed display topic must carry the non-desktop binding")
+  print("SETTINGS_EXTERNAL_DISPLAY_DELTA_SIDE_PERCENT_CONFIRMED")
   check(not contains(read_file($root .. "/behaviour.log"), "Settings click failed:"), "successful clicks must not log failures")
   send scene-quoin-settings shell.settings.scheme body='{"node":"unknown-control"}' timeout=3
   check($rc != 0, "unknown control must be refused")
@@ -1115,4 +1180,5 @@ end
 subscribe("comp-headless.corner.clicked.v2")
 subscribe("comp-headless.corner.entered")
 subscribe("shell.panel.changed")
+if $config.case == "settings-click" then subscribe("settingsd.desktop.keys.default.displays") end
 task_start("snapshot.run", "{}")
