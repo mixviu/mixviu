@@ -8,7 +8,7 @@
 //! on its own node, forwards writes to the authority and relays its
 //! receipts. Everything is driven by events: a commit, a push, a broker
 //! (re)connect, a forwarded write's outcome. Nothing polls.
-use crate::authority::{Authority, Role};
+use crate::authority::{Authority, Role, import_hint};
 use crate::mirroring::{self, AttachRequest, Attached, RevisionPush};
 use crate::store::Store;
 use bus::native_client::{BoundedIncomingEvent, ConnState, IncomingCommand, SupervisedClient};
@@ -27,6 +27,7 @@ pub const COMMANDS: &[&str] = &[
     "settings.get",
     "settings.validate",
     "settings.apply",
+    "settings.import",
     "settings.reset",
     "settings.status",
     "settings.source",
@@ -37,7 +38,12 @@ pub const COMMANDS: &[&str] = &[
 pub const MIRROR_ATTACH: &str = "settings.mirror.attach";
 pub const MIRROR_REVISION: &str = "settings.mirror.revision";
 /// The writes a mirror forwards to its authority.
-const WRITES: [&str; 3] = ["settings.validate", "settings.apply", "settings.reset"];
+const WRITES: [&str; 4] = [
+    "settings.validate",
+    "settings.apply",
+    "settings.import",
+    "settings.reset",
+];
 // A push carries a full sealed cache plus binding and per-topic revision metadata.
 const MAX_REVISION_PUSH_BYTES: usize = crate::store::MAX_STORE_BYTES as usize + 64 * 1024;
 
@@ -57,7 +63,7 @@ pub fn manifest() -> Vec<bus::CommandDescriptor> {
             } else { format!("Desktop settings contract {}", settings::CONTRACT_VERSION) },
             !matches!(
                 *command_name,
-                "settings.apply" | "settings.reset" | MIRROR_ATTACH | MIRROR_REVISION
+                "settings.apply" | "settings.import" | "settings.reset" | MIRROR_ATTACH | MIRROR_REVISION
             ),
         )
     }))
@@ -138,6 +144,7 @@ pub fn dispatch(authority: &mut Authority, command_name: &str, body: &str) -> Re
         }
         "settings.validate" => authority.validate(&decode(body)?),
         "settings.apply" => authority.apply(decode(body)?),
+        "settings.import" => authority.import(decode(body).map_err(import_hint)?),
         "settings.reset" => {
             let req: ApplyRequest = decode(body)?;
             if !req.changes.is_empty() {
@@ -433,13 +440,20 @@ impl Ctx {
                     mirroring::FORWARD_TIMEOUT,
                 )
                 .await;
-            let (rc, answer, reached) = match reply {
+            let (rc, mut answer, reached) = match reply {
                 Ok((rc, answer, _)) if mirroring::from_authority(rc, &answer) => (rc, answer, true),
                 other => {
                     tracing::warn!(node, reply=?other, "write not forwarded; authority unreachable");
                     (10, mirroring::unreachable(&node).to_string(), false)
                 }
             };
+            if name == "settings.import" && rc != 0 {
+                let error = serde_json::from_str::<Value>(&answer)
+                    .ok()
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| json!({"status":"authority_unreachable"}));
+                answer = import_hint(error).to_string();
+            }
             if let Err(error) = client
                 .respond_parts(generation, &from, &name, id.as_deref(), rc, &answer)
                 .await
@@ -881,7 +895,7 @@ async fn sleep_until(at: Option<Instant>) {
 /// The authority pushes to every mirror again; a mirror re-attaches.
 async fn connected(authority: &mut Authority, ctx: &mut Ctx) {
     let generation = ctx.client.connection_generation();
-    if generation > 1 && generation != ctx.generation {
+    if generation != ctx.generation {
         authority.fence_delta();
     }
     ctx.generation = generation;
@@ -1190,6 +1204,45 @@ mod tests {
         Authority::new(store, accepted).unwrap()
     }
 
+    #[test]
+    fn the_mix_scoped_reply_fixture_uses_the_authoritys_revision_wire_form() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut authority = fixture_authority(dir.path());
+        authority.accepted.binding.profile = "other".into();
+        authority.accepted.incarnation = "01890a2e-9af9-7abc-8abc-123456789012".into();
+        authority.accepted.revision = Revision(9_007_199_254_740_999);
+        authority
+            .accepted
+            .values
+            .insert("window.gaps".into(), json!(8));
+        let request = json!({"binding":authority.accepted.binding,"keys":["window.gaps"]});
+        let mut reply = dispatch(&mut authority, "settings.get", &request.to_string()).unwrap();
+        reply.as_object_mut().unwrap().retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "binding" | "incarnation" | "revision" | "status" | "values"
+            )
+        });
+        assert_eq!(
+            serde_json::to_string(&reply).unwrap(),
+            include_str!("../../../libraries/settings/mix/scoped-reply.json").trim()
+        );
+    }
+
+    #[test]
+    fn import_dispatch_adds_hints_to_a_bad_body_and_an_unknown_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut authority = fixture_authority(dir.path());
+        let supplied = json!({"status":"validation_failed","hint":"Use the registered importer"});
+        assert_eq!(import_hint(supplied.clone()), supplied);
+        let request =
+            json!({"binding":authority.accepted.binding,"group":"unknown","source":"unknown"});
+        for body in ["{", &request.to_string()] {
+            let error = dispatch(&mut authority, "settings.import", body).unwrap_err();
+            assert!(error["hint"].as_str().is_some_and(|hint| !hint.is_empty()));
+        }
+    }
+
     fn fixture_ctx(client: SupervisedClient, root: &std::path::Path) -> Ctx {
         Ctx {
             client: Arc::new(client),
@@ -1308,6 +1361,117 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_settingsd_restart_repairs_the_same_scope_without_a_new_revision() {
+        restart_repairs_the_same_scope(false).await;
+    }
+
+    #[tokio::test]
+    async fn a_settingsd_restart_repairs_the_same_scope_with_a_new_incarnation() {
+        restart_repairs_the_same_scope(true).await;
+    }
+
+    async fn restart_repairs_the_same_scope(new_incarnation: bool) {
+        use settings::consumer::ScopedFollower;
+        let broker = test_broker::Broker::start();
+        let client = SupervisedClient::connect_options("settingsd", &broker.url)
+            .connect()
+            .await
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let binding = Binding {
+            instance: "fixture".into(),
+            profile: "other".into(),
+        };
+        let (store, accepted) =
+            Store::create(dir.path(), binding.clone(), Default::default()).unwrap();
+        let mut authority = Authority::new(store, accepted).unwrap();
+        let mut ctx = fixture_ctx(client, dir.path());
+        connected(&mut authority, &mut ctx).await;
+        let subscriber = NodedClient::connect("scoped-follower", &broker.url)
+            .await
+            .unwrap();
+        let mut incoming = subscriber.incoming_async().await.unwrap();
+        let mut follower =
+            ScopedFollower::new(binding.clone(), vec!["accessibility.text_scale".into()]).unwrap();
+        let subscription = follower.connected(1).unwrap();
+        let topic = subscription.delta_topic();
+        assert_eq!(topic, "settingsd.desktop.delta.other");
+        subscriber
+            .call_with_headers(
+                "noded",
+                "topic.subscribe",
+                &BTreeMap::from([("name".into(), topic.clone())]),
+                "",
+            )
+            .await
+            .unwrap();
+        let work = follower.subscribed(&subscription, true).unwrap();
+        assert_eq!(work.request().binding.profile, "other");
+        let read = serde_json::to_string(work.request()).unwrap();
+        let initial = dispatch(&mut authority, "settings.get", &read).unwrap();
+        assert!(
+            follower
+                .answered(&work, serde_json::from_value(initial.clone()).ok())
+                .is_none()
+        );
+        ctx.client.deregister().await.unwrap();
+        drop(ctx);
+        drop(authority);
+
+        let replacement = tempfile::tempdir().unwrap();
+        let root = if new_incarnation {
+            replacement.path()
+        } else {
+            dir.path()
+        };
+        let (store, accepted) = if new_incarnation {
+            Store::create(root, binding, Default::default()).unwrap()
+        } else {
+            Store::open(root, &binding).unwrap()
+        };
+        let mut authority = Authority::new(store, accepted).unwrap();
+        let client = SupervisedClient::connect_options("settingsd", &broker.url)
+            .connect()
+            .await
+            .unwrap();
+        let mut ctx = fixture_ctx(client, root);
+        connected(&mut authority, &mut ctx).await;
+        let fence = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let event = incoming.recv().await.unwrap();
+                if event.topic() == Some(topic.as_str()) {
+                    break serde_json::from_str::<topics::DeltaBody>(&event.body).unwrap();
+                }
+            }
+        })
+        .await
+        .expect("restart fence");
+        assert_eq!(fence.prev, fence.revision);
+        assert_eq!(
+            fence.incarnation != initial["incarnation"].as_str().unwrap(),
+            new_incarnation
+        );
+        assert_eq!(json!(fence.revision), initial["revision"]);
+        // Feed the registration without relying on delivery of its fence.
+        let repair = follower
+            .registered(1)
+            .expect("one scoped repair after registration");
+        assert!(follower.current().is_none());
+        assert_eq!(
+            serde_json::to_string(&follower.read_request()).unwrap(),
+            read
+        );
+        let reply = dispatch(&mut authority, "settings.get", &read).unwrap();
+        assert!(
+            follower
+                .answered(&repair, serde_json::from_value(reply).ok())
+                .is_none()
+        );
+        assert_eq!(follower.current().unwrap().values.len(), 1);
+        assert_eq!(follower.current().unwrap().incarnation, fence.incarnation);
+    }
+
+    #[tokio::test]
     async fn mirror_holds_the_delta_until_attach_resolves() {
         let broker = test_broker::Broker::start();
         let client = SupervisedClient::connect_options("settingsd", &broker.url)
@@ -1386,6 +1550,7 @@ mod tests {
                 "settings.get",
                 "settings.validate",
                 "settings.apply",
+                "settings.import",
                 "settings.reset",
                 "settings.status",
                 "settings.source",

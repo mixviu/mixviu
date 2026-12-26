@@ -21,10 +21,10 @@ enum Command {
     Serve {
         #[arg(long)]
         instance: String,
-        /// The settings profile followed. Defaults to the desktop profile
-        /// every settings client follows.
-        #[arg(long, default_value = settings::follow::PROFILE)]
-        profile: String,
+        /// Assert the settings profile matches the session. Defaults to
+        /// the profile selected by MIX_SETTINGS_PROFILE.
+        #[arg(long)]
+        profile: Option<String>,
         /// Holds the validated appearance cache. Defaults to $STATE_DIRECTORY;
         /// without either the portal runs cache-less.
         #[arg(long)]
@@ -103,7 +103,18 @@ fn main() -> anyhow::Result<()> {
     } else {
         None
     };
-    let binding = Binding { instance, profile };
+    let session_profile =
+        settings::session::profile().map_err(|diagnostic| anyhow::anyhow!(diagnostic.message))?;
+    anyhow::ensure!(
+        profile
+            .as_ref()
+            .is_none_or(|profile| profile == &session_profile),
+        "--profile must match the session profile {session_profile:?}. Set MIX_SETTINGS_PROFILE for the session before starting portald, or omit --profile."
+    );
+    let binding = Binding {
+        instance,
+        profile: session_profile,
+    };
     binding
         .validate()
         .map_err(|diagnostic| anyhow::anyhow!(diagnostic.message))?;
@@ -138,7 +149,7 @@ mod tests {
             .unwrap()
             .command;
         assert_eq!(screencast_max_framerate, None);
-        assert_eq!(profile, settings::follow::PROFILE);
+        assert_eq!(profile, None);
         assert_eq!(
             "30".parse::<portald::screencast::MaxFramerate>()
                 .unwrap()

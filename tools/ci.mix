@@ -395,6 +395,7 @@ fn stage_mix_scripts($mix, $test_env, $bin)
     if not $planning then print("REGISTERED_TEST " .. json_encode({case:$case, rc:$r.exit_code, duration_ms:$r.duration_ms})) end
   end
   run_step([$mix, "tools/mesh/tests/all.mix"])
+  run_step([$mix, "libraries/settings/mix/scoped-test.mix"], $test_env, nil, 4)
   for $case in sort(glob("apps/term/*-test.mix"))
     run_step([$mix, $case])
   end

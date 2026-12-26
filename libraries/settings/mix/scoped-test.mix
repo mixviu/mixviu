@@ -1,0 +1,90 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$settings=require("scoped.mix")
+fn assert($condition,$message)
+  if not $condition then raise("ASSERT",$message) end
+end
+$binding=$settings.binding()
+$fallback=require("default-profile.mix")
+assert($binding.profile==env("MIX_SETTINGS_PROFILE",$fallback),"configured or shared fallback profile")
+$wire=json_parse(read_file(path_join(dirname(realpath(script_path())),"scoped-reply.json")))
+$wire.binding=$binding
+$state=$settings.follower(["window.gaps"],$binding)
+assert($settings.edit_request($state,"early",{}).status=="refused","early write")
+$state=$settings.connected($state,1)
+assert($state.work.kind=="subscribe","subscribe first")
+assert($state.work.topic=="settingsd.desktop.delta."..$binding.profile,"subscribe to the session profile")
+$state=$settings.subscribed($state,$state.work,true)
+assert($state.work.kind=="read","targeted read")
+$boot=$state.work
+assert(deep_eq($boot.body.keys,["window.gaps"]),"scope")
+assert(deep_eq($boot.body.binding,$binding),"read the session profile")
+
+fn event($state,$prev,$revision,$changed)
+  return {headers:{topic:$state.topic,broker_service:"settingsd"},args:{schema:1,binding:$state.binding,incarnation:"01890a2e-9af9-7abc-8abc-123456789012",prev:$prev,revision:$revision,changed:$changed}}
+end
+fn reply_at($state,$revision,$gaps)
+  return {status:"current",binding:$state.binding,incarnation:"01890a2e-9af9-7abc-8abc-123456789012",revision:$revision,values:{"window.gaps":$gaps}}
+end
+
+$advance=event($state,"9007199254740999","9007199254741000",{"window.gaps":12})
+$foreign=$advance;$foreign.args.binding.profile="foreign"
+$state=$settings.delivery($state,1,$foreign)
+assert(len($state.buffer)==0,"ignore another binding")
+$state=$settings.delivery($state,1,$advance)
+$state=$settings.answered($state,$boot,$wire)
+assert($state.current.revision=="9007199254741000" and $state.current.values["window.gaps"]==12,"buffer replay")
+$intent=$settings.edit_request($state,"fenced",{"window.gaps":9})
+assert($intent.body.expected_revision=="9007199254741000","exact revision fence")
+$state=$settings.delivery($state,1,event($state,"9007199254741001","9007199254741002",{"window.gaps":16}))
+assert($state.current==nil and deep_eq($state.work.body,$boot.body),"gap rereads the same scope")
+$repair=$state.work
+$state=$settings.answered($state,$repair,reply_at($state,"9007199254741002",16))
+$restart=event($state,"9007199254741002","9007199254741002",{})
+$state=$settings.delivery($state,1,$restart)
+assert($state.current==nil and $state.work.ticket==$repair.ticket+1,"restart fence re-reads")
+$state=$settings.answered($state,$state.work,reply_at($state,"9007199254741002",16))
+assert($state.work==nil and $settings.edit_request($state,"retry",{}).status=="ready","repair completed")
+
+$registration={headers:{topic:"noded.props.changed",broker_service:"noded",broker_origin:"local"},args:{path:"services.registered",old:[],new:["settingsd"]}}
+$state=$settings.connected($state,2)
+$state=$settings.subscribed($state,$state.work,false)
+assert($state.work==nil,"failed subscription waits")
+$state=$settings.registration($state,2,$registration)
+assert($state.work.kind=="subscribe","registration retries subscribe")
+$gap=event($state,$wire.revision,$wire.revision,{})
+$gap.headers.gap="true"
+$state=$settings.delivery($state,2,$gap)
+$state=$settings.subscribed($state,$state.work,true)
+$state=$settings.answered($state,$state.work,nil)
+assert($state.work==nil,"a loss before subscribe completed is covered by the first read")
+$state=$settings.registration($state,2,$registration)
+assert($state.work.kind=="read","registration retries a failed read")
+$reading=$state.work
+$state=$settings.delivery($state,2,event($state,$wire.revision,$wire.revision,{}))
+$state=$settings.answered($state,$reading,$wire)
+assert($state.current==nil and $state.work.ticket==$reading.ticket+1,"buffered same-revision fence causes one repair read")
+$state=$settings.answered($state,$state.work,$wire)
+assert($state.work==nil and $state.current.revision==$wire.revision,"repair settles")
+
+for $incarnation in [$wire.incarnation,"replacement"]
+  $state=$settings.registration($state,2,$registration)
+  assert($state.current==nil and $state.work.kind=="read","registration invalidates a confirmed scope")
+  $reply=$wire
+  $reply.incarnation=$incarnation
+  $state=$settings.answered($state,$state.work,$reply)
+  assert($state.work==nil and $state.current.incarnation==$incarnation,"same or changed incarnation settles after one read")
+end
+
+$state=$settings.registration($state,2,$registration)
+$work=$state.work
+$state=$settings.registration($state,2,$registration)
+$state=$settings.registration($state,2,$registration)
+$state=$settings.answered($state,$work,nil)
+assert($state.registration_pending==$work.ticket and $state.work.kind=="read","failed read retains and retries a registration")
+$state=$settings.answered($state,$state.work,nil)
+assert($state.registration_pending==$work.ticket and $state.work==nil,"failed retry parks without losing the registration")
+$state=$settings.delivery($state,2,event($state,$wire.revision,$wire.revision,{}))
+assert($state.work.kind=="read","fence wakes the parked subscriber")
+$state=$settings.answered($state,$state.work,$wire)
+assert($state.registration_pending==nil and $state.current!=nil and $state.work==nil,"confirmed read covers the registration")
+print("Scoped settings follower passed")

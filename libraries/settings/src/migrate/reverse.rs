@@ -235,13 +235,20 @@ pub fn reverse(values: &Values) -> Reversed {
         desktop.terminal.font.size = size;
         handled.insert("appearance.mono_size".to_owned());
     }
-    blocking.extend(values.keys().filter(|k| !handled.contains(*k)).cloned());
+    let is_preference = |key: &String| !key.starts_with(crate::import::PREFIX);
+    blocking.extend(
+        values
+            .keys()
+            .filter(|k| is_preference(k) && !handled.contains(*k))
+            .cloned(),
+    );
     // The round trip: every value the reversed record does not give back.
     match migrate(&desktop) {
         Ok(back) => {
             let keys: BTreeSet<&String> = values.keys().chain(back.values.keys()).collect();
             blocking.extend(
                 keys.into_iter()
+                    .filter(|key| is_preference(key))
                     .filter(|k| values.get(*k).map(loose) != back.values.get(*k).map(loose))
                     .cloned(),
             );

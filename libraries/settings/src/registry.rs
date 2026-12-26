@@ -53,7 +53,7 @@ pub use shell::{PANEL_THICKNESS_STEPS, snap_panel_thickness};
 pub type Values = BTreeMap<String, Value>;
 
 /// The registry's own version, reported by [`describe`].
-pub const REGISTRY_VERSION: u32 = 10;
+pub const REGISTRY_VERSION: u32 = 11;
 pub mod theming;
 pub mod transitions;
 /// The contract version a key first shipped in, for every v2 key.
@@ -242,6 +242,8 @@ pub enum Kind {
     StartupPlacement,
     /// A leaf of an app domain (terminal, email, ced), checked by its module.
     AppDomain,
+    /// An authority-owned pending claim set or completed import receipt.
+    ImportMarker,
     /// A `tune.*` entry, checked against `design::tunables()`.
     Tunable,
     /// A live catalogue entry: the type name of the owner's value.
@@ -488,6 +490,7 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
     ("<tablet>", "a scoped identifier"),
     ("<app>", "a scoped identifier"),
     ("<name>", "a scoped identifier"),
+    ("<group>", "a registered settings import group identifier"),
     (
         "<action>",
         "a dotted action id: 1-64 ASCII letters, digits, ., - or _",
@@ -537,7 +540,7 @@ pub fn placeholder_ok(placeholder: &str, value: &str) -> bool {
         "<connector>" => connector(value),
         "<panel>" => PANELS.contains(&value),
         "<horizontal_panel>" => ["top", "bottom"].contains(&value),
-        "<tablet>" | "<app>" | "<name>" => scoped_id(value),
+        "<tablet>" | "<app>" | "<name>" | "<group>" => scoped_id(value),
         "<action>" => crate::keymap::valid_action(value),
         "<category>" => CATEGORIES.contains(&value),
         "<desktop_id>" => {

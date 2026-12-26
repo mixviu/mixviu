@@ -3,6 +3,7 @@
 //! Shared bounded consumer engine. Hosts execute returned work on their existing
 //! worker, feed deliveries/lifecycle/loss, and acknowledge stages on their UI
 //! event loop. This engine owns neither a connection nor a renderer runtime.
+pub use crate::scoped::{LIFECYCLE_TOPIC, ScopedFollower, ScopedRead, ScopedWork};
 use crate::{
     domains::ChangePlan,
     fallback::{Prepared, PresentationKind, Request},
@@ -19,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-static NEXT_CONSUMER: AtomicU64 = AtomicU64::new(1);
+pub(crate) static NEXT_CONSUMER: AtomicU64 = AtomicU64::new(1);
 
 /// Identity of accepted or installed data, without copying the full projection.
 #[derive(Clone, Debug, PartialEq, Serialize)]

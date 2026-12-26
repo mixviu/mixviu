@@ -51,6 +51,7 @@ pub(crate) fn concrete(pattern: &str) -> String {
             "<app>" => "term",
             "<action>" => "nav.back",
             "<name>" => "browser",
+            "<group>" => "fixture",
             "<category>" => "web",
             "<desktop_id>" => "org.example.Clock.desktop",
             "<token>" => token,
@@ -112,6 +113,7 @@ fn sample(kind: &Kind, default: Option<&Value>) -> Value {
         Kind::Chords => json!(["Ctrl+Alt+U"]),
         Kind::Spawn => json!({"command": ["term"], "bindings": ["Super+T"]}),
         Kind::StartupPlacement => json!({"workspace":4,"placement":"maximized"}),
+        Kind::ImportMarker => json!({"state":"pending","claims":["window.gaps"]}),
         Kind::Tunable | Kind::AppDomain | Kind::Catalogue(_) => unreachable!(),
     }
 }
@@ -335,7 +337,7 @@ fn the_counts_match_the_design() {
         ("power", (6, 2)),
         ("shell", (16, 0)),
         ("sound", (13, 7)),
-        ("state", (2, 0)),
+        ("state", (3, 0)),
         ("system", (4, 4)),
         ("terminal", (14, 0)),
         ("time+", (9, 0)),
@@ -353,10 +355,10 @@ fn the_counts_match_the_design() {
                 .any(|p| d.path.starts_with(p))
         })
         .collect();
-    assert_eq!(desktop.len(), 174);
+    assert_eq!(desktop.len(), 175);
     assert_eq!(desktop.iter().filter(|d| d.is_live()).count(), 15);
-    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 159);
-    assert_eq!(keys().len(), 213);
+    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 160);
+    assert_eq!(keys().len(), 214);
 }
 
 #[test]
