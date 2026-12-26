@@ -514,8 +514,13 @@ impl Pattern {
         self.conn.flush().unwrap();
     }
     pub fn inset_geometry(&mut self) {
+        self.geometry_width(180);
+    }
+
+    /// A 200 x 160 buffer whose window starts 10 in and is `width` wide.
+    pub fn geometry_width(&mut self, width: i32) {
         self.buffer = buffer(&self.shm, &self.queue.handle(), 200, 160, |_, _| 0xff336699);
-        self.xdg.set_window_geometry(10, 10, 180, 140);
+        self.xdg.set_window_geometry(10, 10, width, 140);
         self.commit(true);
         self.roundtrip();
     }

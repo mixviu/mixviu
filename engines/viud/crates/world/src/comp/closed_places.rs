@@ -27,8 +27,8 @@ impl ClosedPlaces {
         self.by_app.is_empty()
     }
 
-    /// Closes past the limits of the pass: after [`MAX_APPS`] other apps, or
-    /// after [`MAX_BUILT`] rows. Their apps keep the places saved before.
+    /// Closes past the limits of the pass: after [`MAX_APPS`] other apps,
+    /// [`MAX_WINDOWS`] windows of the same app, or [`MAX_BUILT`] rows.
     pub fn left_out(&self) -> usize {
         self.left_out
     }
@@ -63,13 +63,13 @@ impl ClosedPlaces {
             self.left_out += 1;
             return;
         }
-        match self.by_app.get(app.as_str()) {
-            Some(rows) if rows.len() >= MAX_WINDOWS => return,
-            None if self.by_app.len() >= MAX_APPS => {
-                self.left_out += 1;
-                return;
-            }
-            _ => {}
+        let full = match self.by_app.get(app.as_str()) {
+            Some(rows) => rows.len() >= MAX_WINDOWS,
+            None => self.by_app.len() >= MAX_APPS,
+        };
+        if full {
+            self.left_out += 1;
+            return;
         }
         self.built += 1;
         let Some(row) = row(&app) else {
@@ -96,6 +96,7 @@ mod tests {
             places.capture(SurfaceId(index), "term".into(), |_| Some(json!(index)));
         }
         places.capture(SurfaceId(8), "term".into(), |_| panic!("built a ninth row"));
+        assert_eq!(places.left_out(), 1);
         places.capture(SurfaceId(0), "term".into(), |_| Some(json!(10)));
         places.capture(SurfaceId(1), "other".into(), |_| Some(json!(11)));
         assert_eq!(

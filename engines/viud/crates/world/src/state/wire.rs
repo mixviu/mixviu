@@ -44,7 +44,7 @@ impl Orchestrator {
         let mut closed = std::mem::take(&mut self.comp.closed_places);
         closed.capture(record.id(), app_id, |app_id| {
             // The protocol objects may already be dead. The Space still owns the
-            // element, and its last drawn size lives on the Window.
+            // element, and its last drawn shape lives on the Window.
             let (space, window) = self.all_world_spaces().into_iter().find_map(|space| {
                 let window = space
                     .state
@@ -52,16 +52,16 @@ impl Orchestrator {
                     .find(|window| SurfaceHandle::of_window(window).as_ref() == Some(handle))?;
                 Some((space, window))
             })?;
-            let size = crate::comp::input_geometry::last_drawn_size(window)?;
+            let drawn = crate::comp::input_geometry::last_drawn(window)?;
             let location = space.state.element_location(window)?;
             Some(crate::comp::place_row(
                 &self.comp,
                 record,
                 window,
                 space,
-                size,
+                drawn.size(),
                 app_id,
-                Some(Rectangle::new(location, size)),
+                Some(drawn.bounds_at(location)),
             ))
         });
         self.comp.closed_places = closed;

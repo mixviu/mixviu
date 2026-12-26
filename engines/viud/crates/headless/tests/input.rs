@@ -751,6 +751,7 @@ fn close_places_disconnect_saves_both_windows_with_last_drawn_sizes() {
 
 fn inset_close_window(
     app: &str,
+    width: i32,
     x: i32,
     two_outputs: bool,
 ) -> (Bus, process::Process, pattern::Pattern, Value) {
@@ -768,7 +769,7 @@ fn inset_close_window(
     let stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
     let mut client = pattern::Pattern::named(stream, app, false);
     client.wait_callback(0);
-    client.inset_geometry();
+    client.geometry_width(width);
     let live = move_for_close(&bus, &window_truth(&bus)[0], x);
     (bus, process, client, live)
 }
@@ -777,7 +778,7 @@ fn inset_close_window(
 #[ignore = "needs a GPU render node and built viud and mixd"]
 fn close_places_destroyed_toplevel_keeps_its_last_drawn_size() {
     let app = "close-places-role";
-    let (bus, _process, mut client, live) = inset_close_window(app, 240, false);
+    let (bus, _process, mut client, live) = inset_close_window(app, 180, 240, false);
     client.destroy_toplevel();
     let saved = remembered_after_close(&bus, &[&live["id"]]);
     assert_saved_geometry(&saved["apps"][app], &live, (180, 140));
@@ -785,10 +786,23 @@ fn close_places_destroyed_toplevel_keeps_its_last_drawn_size() {
 
 #[test]
 #[ignore = "needs a GPU render node and built viud and mixd"]
+fn close_places_null_buffer_picks_the_screen_that_a_snapshot_picks() {
+    let app = "close-places-shadow";
+    // The window itself is mostly on headless-0. With the shadow to its right,
+    // which a snapshot counts, most of it is on headless-1.
+    let (bus, _process, mut client, live) = inset_close_window(app, 60, 1230, true);
+    assert_eq!(live["output"], "o_headless_1", "{live}");
+    client.unmap();
+    let saved = remembered_after_close(&bus, &[&live["id"]]);
+    assert_saved_geometry(&saved["apps"][app], &live, (60, 140));
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud and mixd"]
 fn close_places_null_buffer_saves_once() {
     let app = "close-places-unmap";
     // The corner is on headless-0, and most of the window is on headless-1.
-    let (bus, process, mut client, live) = inset_close_window(app, 1230, true);
+    let (bus, process, mut client, live) = inset_close_window(app, 180, 1230, true);
     assert_eq!(live["output"], "o_headless_1", "{live}");
     client.unmap();
     let saved = remembered_after_close(&bus, &[&live["id"]]);

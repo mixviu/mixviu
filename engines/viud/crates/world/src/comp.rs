@@ -210,7 +210,7 @@ pub fn ordinary_app(record: &SurfaceRecord<SurfaceHandle>) -> Option<String> {
 }
 
 /// Build a remembered row from the caller's resolved window and size.
-/// At close, the last drawn rectangle can supply the bounds for output selection.
+/// At close, the last drawn bounds can stand in for output selection.
 pub fn place_row(
     comp: &CompState,
     record: &SurfaceRecord<SurfaceHandle>,
