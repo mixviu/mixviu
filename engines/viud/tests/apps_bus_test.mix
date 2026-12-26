@@ -542,7 +542,7 @@ try
   $argv_args = $launch[0].schema.oneOf[1].properties
   check(has_key($argv_args, "argv") and not has_key($argv_args, "place"), "argv schema must match desktop-ID-only placement")
   $flat_place = {workspace: 3, output: "example-output", placement: "tiled", slot: "right",
-    geometry: {x: -2, y: 3, w: 80, h: 60}, ordinal: 2, keep_above: false, all_workspaces: true}
+    geometry: {x: -2, y: 3, w: 80, h: 60}, ordinal: 2, remembered: true, keep_above: false, all_workspaces: true}
   check(deep_eq(sort(keys($id_args.place.properties)), sort(keys($flat_place))), "launch place schema fields")
   $before = len(call("comp", "fake.expected", "{}").result)
   for $verb in ["apps.launch", "apps.start"]
@@ -581,7 +581,7 @@ try
   chmod($tmp .. "/bin/restore-recorder", 0o755)
   fixture("data/applications/restore.desktop", "[Desktop Entry]\nType=Application\nName=Restore\nExec=" .. $tmp .. "/bin/restore-recorder restore-arg\n")
   check(call("apps", "apps.reload", "{}").rc == 0, "reload restore fixture")
-  $restore_place = {workspace: 2, placement: "floating", output: "example-output", geometry: {x: -20, y: 30, w: 800, h: 600}, ordinal: 1}
+  $restore_place = {remembered: true, workspace: 2, placement: "floating", output: "example-output", geometry: {x: -20, y: 30, w: 800, h: 600}, ordinal: 1}
   for $verb in ["apps.start", "apps.launch"]
     $before_restore = len(call("comp", "fake.expected", "{}").result)
     $r = call("apps", $verb, json_encode({id: "restore", place: $restore_place}))
