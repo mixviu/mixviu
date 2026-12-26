@@ -50,7 +50,9 @@ impl State {
     fn writable_mode_record(&self, edge: &str) -> Option<&crate::preferences::Record> {
         shell_edge(edge)
             .and_then(|edge| self.preferences.record(edge))
-            .filter(|r| !settings::registry::retired_panel_key(&format!("shell.panels.{}.mode", r.id)))
+            .filter(|r| {
+                !settings::registry::retired_panel_key(&format!("shell.panels.{}.mode", r.id))
+            })
     }
 
     pub(super) fn mode_owner(&self, edge: &str) -> Owner {
@@ -75,7 +77,10 @@ impl State {
 
     fn protected_mode(&self, edge: &str) -> bool {
         self.mode_writes.iter().any(|p| p.edge == edge)
-            || self.scene_mode_flight.as_ref().is_some_and(|p| p.edge == edge)
+            || self
+                .scene_mode_flight
+                .as_ref()
+                .is_some_and(|p| p.edge == edge)
     }
 
     pub(super) fn apply_stored_mode(&mut self, edge: &str) {
@@ -102,15 +107,24 @@ pub(super) fn adopt_table(
 ) -> (u8, Value) {
     let loader = std::env::var("SCENES_SERVICE").unwrap_or_else(|_| "scenes".into());
     if command.from != loader || command.header("broker_origin") != Some("local") {
-        return (10, json!({"error_code":"FORBIDDEN","hint":"The local scene loader owns edge modes"}));
+        return (
+            10,
+            json!({"error_code":"FORBIDDEN","hint":"The local scene loader owns edge modes"}),
+        );
     }
     let Some(modes) = args["modes"].as_object().and_then(|modes| {
-        modes.iter().map(|(edge, value)| {
-            shell_edge(edge)?;
-            Some((edge.clone(), PanelMode::parse(value.as_str()?)?))
-        }).collect::<Option<BTreeMap<_, _>>>()
+        modes
+            .iter()
+            .map(|(edge, value)| {
+                shell_edge(edge)?;
+                Some((edge.clone(), PanelMode::parse(value.as_str()?)?))
+            })
+            .collect::<Option<BTreeMap<_, _>>>()
     }) else {
-        return (10, json!({"error_code":"INVALID_ARGUMENT","hint":"Use a modes map keyed by edge"}));
+        return (
+            10,
+            json!({"error_code":"INVALID_ARGUMENT","hint":"Use a modes map keyed by edge"}),
+        );
     };
     let previous = std::mem::replace(&mut shared.scene_modes, modes);
     let first = shared.scene_mode_owner.replace(loader).is_none();
@@ -126,11 +140,17 @@ pub(super) fn adopt_table(
             applied.push(edge);
         }
     }
-    let owners: BTreeMap<_, _> = EDGES.into_iter().map(|edge| (edge, shared.mode_owner(edge).as_str())).collect();
+    let owners: BTreeMap<_, _> = EDGES
+        .into_iter()
+        .map(|edge| (edge, shared.mode_owner(edge).as_str()))
+        .collect();
     shared.observe_panels();
     shared.bus_wake.notify_one();
     shared.wake();
-    (0, json!({"generation":shared.panel_generation,"applied":applied,"owners":owners}))
+    (
+        0,
+        json!({"generation":shared.panel_generation,"applied":applied,"owners":owners}),
+    )
 }
 
 pub(super) struct Source {
@@ -140,13 +160,23 @@ pub(super) struct Source {
 
 impl Source {
     pub fn human() -> Self {
-        Self { seat: "human", revision: None }
+        Self {
+            seat: "human",
+            revision: None,
+        }
     }
 }
 
 pub(super) fn explicit(input: PanelInput) -> bool {
-    matches!(input, PanelInput::SetMode(_) | PanelInput::Pin | PanelInput::Release
-        | PanelInput::Dock | PanelInput::PinToggle | PanelInput::DockToggle)
+    matches!(
+        input,
+        PanelInput::SetMode(_)
+            | PanelInput::Pin
+            | PanelInput::Release
+            | PanelInput::Dock
+            | PanelInput::PinToggle
+            | PanelInput::DockToggle
+    )
 }
 
 pub(super) struct Pending {
@@ -176,9 +206,18 @@ pub(super) fn queue(
     mode: PanelMode,
     source: Source,
 ) {
-    let fence = shared.settings_snapshot.as_ref()
+    let fence = shared
+        .settings_snapshot
+        .as_ref()
         .zip(shared.writable_mode_record(edge))
-        .map(|(s, r)| (r.id.clone(), s.binding.clone(), s.incarnation.clone(), s.revision));
+        .map(|(s, r)| {
+            (
+                r.id.clone(),
+                s.binding.clone(),
+                s.incarnation.clone(),
+                s.revision,
+            )
+        });
     // One latest intent per owning edge; retain the original rollback target.
     let before = shared
         .mode_writes
@@ -212,7 +251,8 @@ pub(super) fn adopted(shared: &mut State, snapshot: &settings::Snapshot) {
 pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) -> Option<(u8, Value)> {
     let (writes, request) = {
         let mut shared = state.lock().unwrap();
-        if shared.mode_flight.is_some() || shared.scene_mode_flight.is_some() || shared.mode_refresh {
+        if shared.mode_flight.is_some() || shared.scene_mode_flight.is_some() || shared.mode_refresh
+        {
             return None;
         }
         shared.settings_snapshot.as_ref()?;
@@ -229,22 +269,38 @@ pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) -> Opt
             for pending in &writes {
                 let snapshot = shared.settings_snapshot.as_ref().unwrap();
                 let owner = shared.writable_mode_record(&pending.edge).unwrap();
-                if pending.fence.as_ref().is_some_and(|(id, binding, incarnation, revision)| {
-                    *id != owner.id || *binding != snapshot.binding
-                        || *incarnation != snapshot.incarnation
-                        || (!pending.deferred && *revision != snapshot.revision)
-                }) || pending.source.revision.is_some_and(|r| r != snapshot.revision) {
+                if pending
+                    .fence
+                    .as_ref()
+                    .is_some_and(|(id, binding, incarnation, revision)| {
+                        *id != owner.id
+                            || *binding != snapshot.binding
+                            || *incarnation != snapshot.incarnation
+                            || (!pending.deferred && *revision != snapshot.revision)
+                    })
+                    || pending
+                        .source
+                        .revision
+                        .is_some_and(|r| r != snapshot.revision)
+                {
                     return Err(json!({"error_code":"conflict"}));
                 }
                 let mode_key = format!("shell.panels.{}.mode", owner.id);
                 let mode = match pending.mode {
                     PanelMode::Pinned => json!("overlay"),
                     PanelMode::Docked => json!("dock"),
-                    PanelMode::Hidden => snapshot.values.get(&mode_key).cloned().unwrap_or(json!("dock")),
+                    PanelMode::Hidden => snapshot
+                        .values
+                        .get(&mode_key)
+                        .cloned()
+                        .unwrap_or(json!("dock")),
                 };
                 let values = [
                     (mode_key, mode),
-                    (format!("shell.panels.{}.autohide", owner.id), json!(pending.mode == PanelMode::Hidden)),
+                    (
+                        format!("shell.panels.{}.autohide", owner.id),
+                        json!(pending.mode == PanelMode::Hidden),
+                    ),
                 ];
                 if values.iter().any(|(key, value)| {
                     settings::registry::effective(&snapshot.values, key).as_ref() != Some(value)
@@ -313,8 +369,13 @@ fn rollback(shared: &mut State, pending: &Pending) {
         return;
     }
     let mode = shared.stored_mode(&pending.edge).unwrap_or(pending.before);
-    let output = shared.outputs[&pending.output]["name"].as_str().unwrap_or_default();
-    if let Some(panel) = shared.panels.get_mut(&(output.into(), pending.edge.clone())) {
+    let output = shared.outputs[&pending.output]["name"]
+        .as_str()
+        .unwrap_or_default();
+    if let Some(panel) = shared
+        .panels
+        .get_mut(&(output.into(), pending.edge.clone()))
+    {
         let _ = panel.apply(shared.started.elapsed(), PanelInput::SetMode(mode));
     }
 }
@@ -324,7 +385,10 @@ pub(super) fn start_scene_write(shared: &mut State) -> Option<(String, Value)> {
         return None;
     }
     let owner = shared.scene_mode_owner.clone()?;
-    let index = shared.mode_writes.iter().position(|p| shared.mode_owner(&p.edge) == Owner::Scenes)?;
+    let index = shared
+        .mode_writes
+        .iter()
+        .position(|p| shared.mode_owner(&p.edge) == Owner::Scenes)?;
     let p = shared.mode_writes.remove(index);
     let args = json!({"edge":p.edge,"mode":p.mode.as_str(),"output":p.output,"page":p.page,
         "seat":p.source.seat,"generation":shared.panel_generation,"seq":p.seq});
@@ -332,18 +396,42 @@ pub(super) fn start_scene_write(shared: &mut State) -> Option<(String, Value)> {
     Some((owner, args))
 }
 
-pub(super) async fn submit_scene(client: &bus::SupervisedClient, owner: String, args: Value) -> (u8, Value) {
-    match client.call_with_headers_raw_within(
-        &owner, "scenes.edge.mode", &BTreeMap::new(), &args.to_string(), Duration::from_secs(3)
-    ).await {
-        Ok((rc, body, _)) => (rc, serde_json::from_str(&body).unwrap_or_else(|_| json!({"error_code":"SCENES_MODE_REPLY"}))),
-        Err(error) => (10, json!({"error_code":"SCENES_MODE_UNAVAILABLE","message":error.to_string()})),
+pub(super) async fn submit_scene(
+    client: &bus::SupervisedClient,
+    owner: String,
+    args: Value,
+) -> (u8, Value) {
+    match client
+        .call_with_headers_raw_within(
+            &owner,
+            "scenes.edge.mode",
+            &BTreeMap::new(),
+            &args.to_string(),
+            Duration::from_secs(3),
+        )
+        .await
+    {
+        Ok((rc, body, _)) => (
+            rc,
+            serde_json::from_str(&body)
+                .unwrap_or_else(|_| json!({"error_code":"SCENES_MODE_REPLY"})),
+        ),
+        Err(error) => (
+            10,
+            json!({"error_code":"SCENES_MODE_UNAVAILABLE","message":error.to_string()}),
+        ),
     }
 }
 
 pub(super) fn finish_scene_write(shared: &mut State, rc: u8, reply: &Value) -> bool {
-    let p = shared.scene_mode_flight.take().expect("scene mode in flight");
-    let stored = rc == 0 && reply["stored"] == true && reply["edge"] == p.edge && reply["mode"] == p.mode.as_str();
+    let p = shared
+        .scene_mode_flight
+        .take()
+        .expect("scene mode in flight");
+    let stored = rc == 0
+        && reply["stored"] == true
+        && reply["edge"] == p.edge
+        && reply["mode"] == p.mode.as_str();
     if stored {
         shared.scene_modes.insert(p.edge.clone(), p.mode);
         if shared.mode_owner(&p.edge) == Owner::Scenes {
@@ -351,7 +439,9 @@ pub(super) fn finish_scene_write(shared: &mut State, rc: u8, reply: &Value) -> b
         }
     } else {
         rollback(shared, &p);
-        shared.errors.insert(format!("panel.mode.{}", p.edge), reply.to_string());
+        shared
+            .errors
+            .insert(format!("panel.mode.{}", p.edge), reply.to_string());
     }
     shared.observe_panels();
     shared.wake();
@@ -378,7 +468,15 @@ fn managed_state(autohide: bool) -> Shared {
 
 #[cfg(test)]
 fn queue_bottom(shared: &mut State, before: PanelMode, after: PanelMode) {
-    queue(shared, "bottom", "o_example".into(), "scene-panel".into(), before, after, Source::human());
+    queue(
+        shared,
+        "bottom",
+        "o_example".into(),
+        "scene-panel".into(),
+        before,
+        after,
+        Source::human(),
+    );
 }
 
 #[cfg(test)]
@@ -531,10 +629,15 @@ async fn first_settings_snapshot_builds_the_latest_intent() {
         shared.settings_snapshot = Some(idle_bus::snapshot(7, "first"));
     }
     let task = tokio::spawn(async move { flush(&state, &client).await });
-    let request = idle_bus::ready("first settings apply", requests.recv()).await.unwrap();
+    let request = idle_bus::ready("first settings apply", requests.recv())
+        .await
+        .unwrap();
     assert_eq!(request.command, "settings.apply");
     assert_eq!(request.args["expected_revision"], "7");
-    assert_eq!(request.args["changes"]["shell.panels.bottom.autohide"], true);
+    assert_eq!(
+        request.args["changes"]["shell.panels.bottom.autohide"],
+        true
+    );
     task.abort();
     forward.abort();
     settings_forward.abort();
@@ -544,38 +647,84 @@ async fn first_settings_snapshot_builds_the_latest_intent() {
 #[test]
 fn loader_adopt_uses_record_ownership_and_preserves_pending_intent() {
     let mut state = State::new();
-    state.preferences = crate::preferences::Preferences::prepare(&crate::preferences::panels_of(&[
-        ("shell.panels.top.enabled", json!(true)),
-        ("shell.panels.top.edge", json!("left")),
-        ("shell.panels.bottom.edge", json!("top")),
-    ])).unwrap();
+    state.preferences =
+        crate::preferences::Preferences::prepare(&crate::preferences::panels_of(&[
+            ("shell.panels.top.enabled", json!(true)),
+            ("shell.panels.top.edge", json!("left")),
+            ("shell.panels.bottom.edge", json!("top")),
+        ]))
+        .unwrap();
     state.settings_snapshot = Some(idle_bus::snapshot(1, "first"));
     assert_eq!(state.mode_owner("left").as_str(), Some("scenes"));
     assert_eq!(state.mode_owner("top").as_str(), Some("settings"));
-    assert_eq!(state.panel("first", "left").snapshot().mode, PanelMode::Hidden);
-    assert_eq!(state.panel("first", "top").snapshot().mode, PanelMode::Docked);
-    queue(&mut state, "left", "o_second".into(), "scene-launcher".into(),
-        PanelMode::Hidden, PanelMode::Docked, Source { seat:"agent", revision:None });
+    assert_eq!(
+        state.panel("first", "left").snapshot().mode,
+        PanelMode::Hidden
+    );
+    assert_eq!(
+        state.panel("first", "top").snapshot().mode,
+        PanelMode::Docked
+    );
+    queue(
+        &mut state,
+        "left",
+        "o_second".into(),
+        "scene-launcher".into(),
+        PanelMode::Hidden,
+        PanelMode::Docked,
+        Source {
+            seat: "agent",
+            revision: None,
+        },
+    );
     assert!(start_scene_write(&mut state).is_none());
     let command = bus::IncomingCommand {
-        generation:0, from:"scenes".into(), command:"shell.panel.modes.adopt".into(), id:None,
-        args:json!({}), body:"{}".into(), headers:BTreeMap::from([("broker_origin".into(),"local".into())]),
+        generation: 0,
+        from: "scenes".into(),
+        command: "shell.panel.modes.adopt".into(),
+        id: None,
+        args: json!({}),
+        body: "{}".into(),
+        headers: BTreeMap::from([("broker_origin".into(), "local".into())]),
     };
     let modes = json!({"modes":{"left":"pinned","top":"hidden","right":"pinned"}});
     let (rc, reply) = adopt_table(&mut state, &command, &modes);
     assert_eq!(rc, 0);
     assert_eq!(reply["applied"], json!(["right"]));
-    assert_eq!(state.panel("first", "left").snapshot().mode, PanelMode::Hidden);
-    assert_eq!(state.panel("later", "right").snapshot().mode, PanelMode::Pinned);
-    assert_eq!(state.panel("later", "top").snapshot().mode, PanelMode::Docked);
+    assert_eq!(
+        state.panel("first", "left").snapshot().mode,
+        PanelMode::Hidden
+    );
+    assert_eq!(
+        state.panel("later", "right").snapshot().mode,
+        PanelMode::Pinned
+    );
+    assert_eq!(
+        state.panel("later", "top").snapshot().mode,
+        PanelMode::Docked
+    );
     let (owner, args) = start_scene_write(&mut state).unwrap();
     assert_eq!(owner, "scenes");
-    assert_eq!(args, json!({"edge":"left","output":"o_second","page":"scene-launcher","mode":"docked",
-        "seat":"agent","generation":state.panel_generation,"seq":1}));
-    assert!(finish_scene_write(&mut state, 0, &json!({"edge":"left","mode":"docked","stored":true})));
-    assert_eq!(state.panel("first", "left").snapshot().mode, PanelMode::Docked);
+    assert_eq!(
+        args,
+        json!({"edge":"left","output":"o_second","page":"scene-launcher","mode":"docked",
+        "seat":"agent","generation":state.panel_generation,"seq":1})
+    );
+    assert!(finish_scene_write(
+        &mut state,
+        0,
+        &json!({"edge":"left","mode":"docked","stored":true})
+    ));
+    assert_eq!(
+        state.panel("first", "left").snapshot().mode,
+        PanelMode::Docked
+    );
     assert!(state.mode_writes.is_empty());
-    let (_, replay) = adopt_table(&mut state, &command, &json!({"modes":{"left":"docked","top":"hidden","right":"pinned"}}));
+    let (_, replay) = adopt_table(
+        &mut state,
+        &command,
+        &json!({"modes":{"left":"docked","top":"hidden","right":"pinned"}}),
+    );
     assert_eq!(replay["applied"], json!([]));
     assert!(start_scene_write(&mut state).is_none());
 }

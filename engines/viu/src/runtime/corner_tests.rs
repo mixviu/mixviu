@@ -59,19 +59,39 @@ fn seated_corner_modes_queue_once_and_transient_inputs_do_not_write() {
             let source = format!(
                 "---\nscene: 1\nname: base\ncitizen: scene-base\nwindow: {{\"kind\":\"edge\",\"edge\":\"{edge}\"}}\n---\n```mix\nroot: {{widget: text, text: base}}\n```\n"
             );
-            shared.store.request_mounted(SceneCommand::Load, "", &json!({"source":source}),
-                Some(&SceneMount {output:"example", owner:"scenes", accepted_at:1})).unwrap();
+            shared
+                .store
+                .request_mounted(
+                    SceneCommand::Load,
+                    "",
+                    &json!({"source":source}),
+                    Some(&SceneMount {
+                        output: "example",
+                        owner: "scenes",
+                        accepted_at: 1,
+                    }),
+                )
+                .unwrap();
             shared.settings_snapshot = Some(idle_bus::snapshot(1, "first"));
             shared.scene_mode_owner = Some("scenes".into());
-            for input in [PanelInput::Reveal, PanelInput::Hide, PanelInput::ToggleShown,
-                PanelInput::CornerEntered, PanelInput::CornerLeft, PanelInput::HolderReveal,
-                PanelInput::HolderConceal] {
+            for input in [
+                PanelInput::Reveal,
+                PanelInput::Hide,
+                PanelInput::ToggleShown,
+                PanelInput::CornerEntered,
+                PanelInput::CornerLeft,
+                PanelInput::HolderReveal,
+                PanelInput::HolderConceal,
+            ] {
                 shared.input("example", edge, input);
             }
             assert_eq!(shared.mode_seq, 0);
         }
-        for (seq, button, expected) in [(1, "left", PanelMode::Pinned),
-            (2, "right", PanelMode::Docked), (3, "right", PanelMode::Hidden)] {
+        for (seq, button, expected) in [
+            (1, "left", PanelMode::Pinned),
+            (2, "right", PanelMode::Docked),
+            (3, "right", PanelMode::Hidden),
+        ] {
             click(&state, corner, button, &[]);
             modes(&state, edge, expected);
             let shared = state.lock().unwrap();
@@ -81,9 +101,14 @@ fn seated_corner_modes_queue_once_and_transient_inputs_do_not_write() {
             assert!(!shared.panels.contains_key(&("default".into(), edge.into())));
         }
         let mut shared = state.lock().unwrap();
-        shared.holds.insert(("example".into(), edge.into()), PanelHold {
-            owner:"scenes".into(), page:Some("scene-base".into()), anchor:None
-        });
+        shared.holds.insert(
+            ("example".into(), edge.into()),
+            PanelHold {
+                owner: "scenes".into(),
+                page: Some("scene-base".into()),
+                anchor: None,
+            },
+        );
         drop(shared);
         click(&state, corner, "left", &[]);
         assert_eq!(state.lock().unwrap().mode_seq, 3);

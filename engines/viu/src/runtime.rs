@@ -453,11 +453,7 @@ impl State {
         }
         self.panels.get_mut(&key).unwrap()
     }
-    fn fresh_panel(
-        &self,
-        edge: &str,
-        geometry: Option<edges::LogicalSize>,
-    ) -> PanelStateMachine {
+    fn fresh_panel(&self, edge: &str, geometry: Option<edges::LogicalSize>) -> PanelStateMachine {
         let pref = shell_edge(edge)
             .and_then(|edge| self.preferences.record(edge))
             .map(|r| r.preference);
@@ -562,7 +558,13 @@ impl State {
     fn input(&mut self, output: &str, edge: &str, input: PanelInput) {
         self.input_at(output, edge, input, Some(mode::Source::human()));
     }
-    fn input_at(&mut self, output: &str, edge: &str, input: PanelInput, source: Option<mode::Source>) {
+    fn input_at(
+        &mut self,
+        output: &str,
+        edge: &str,
+        input: PanelInput,
+        source: Option<mode::Source>,
+    ) {
         if mode::explicit(input) && self.holds.contains_key(&(output.into(), edge.into())) {
             return;
         }
@@ -2455,7 +2457,9 @@ async fn worker_connected(
             }
         }
         let _ = mode::flush(&state, &client).await;
-        if scene_mode_write.is_none() && let Some((owner, args)) = mode::start_scene_write(&mut state.lock().unwrap()) {
+        if scene_mode_write.is_none()
+            && let Some((owner, args)) = mode::start_scene_write(&mut state.lock().unwrap())
+        {
             let client = client.clone();
             scene_mode_write = Some(tokio::spawn(async move {
                 let seq = args["seq"].as_u64().unwrap();
@@ -2826,12 +2830,23 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value, gap: bool) {
         if shared.holds.contains_key(&(output.clone(), edge.into())) {
             return;
         }
-        let seat = if body["seat"] == "agent" { "agent" } else { "human" };
-        shared.input_at(&output, edge, input, Some(mode::Source {seat, revision: None}));
-        shared.panel_seats.insert(
-            (output, edge.into()),
-            seat.into(),
+        let seat = if body["seat"] == "agent" {
+            "agent"
+        } else {
+            "human"
+        };
+        shared.input_at(
+            &output,
+            edge,
+            input,
+            Some(mode::Source {
+                seat,
+                revision: None,
+            }),
         );
+        shared
+            .panel_seats
+            .insert((output, edge.into()), seat.into());
     }
 }
 fn dispatch(
@@ -3049,7 +3064,10 @@ fn dispatch_inner(
                     // even under the pointer, unless it already has a dock.
                     let mode = panel.snapshot().mode;
                     dismiss = mode != PanelMode::Docked;
-                    let base_seated = shared.page_order(&output, edge).iter().any(|id| id != &page);
+                    let base_seated = shared
+                        .page_order(&output, edge)
+                        .iter()
+                        .any(|id| id != &page);
                     let panel = shared.panel(&output, edge);
                     if base_seated && mode == PanelMode::Pinned {
                         dismiss = false;
@@ -3153,9 +3171,7 @@ fn dispatch_inner(
                 return (10, json!({"error_code":"INVALID_ARGS","field":"intent"}));
             }
             let explicit = mode::explicit(input);
-            if explicit
-                && let Some(hold) = shared.holds.get(&(output.clone(), edge.into()))
-            {
+            if explicit && let Some(hold) = shared.holds.get(&(output.clone(), edge.into())) {
                 let hint = if let Some(scene) = shared.held_scene(&output, edge, hold) {
                     let (command, _) = popup_close(&scene);
                     if scene == "editor" {
@@ -3189,7 +3205,9 @@ fn dispatch_inner(
                     Ok(_) => return (10, json!({"error_code":"conflict"})),
                     Err(_) => return (10, json!({"error_code":"INVALID_ARGUMENT"})),
                 }
-            } else { None };
+            } else {
+                None
+            };
             let owner = shared.mode_owner(edge);
             let page = shared.effective_page(&output, edge);
             let own_scene = explicit && !restore && {
@@ -3204,23 +3222,35 @@ fn dispatch_inner(
                 receipt["mode"] = json!(shared.panel(&output, edge).snapshot().mode.as_str());
                 receipt["applied"] = json!(false);
                 receipt["reason"] = json!("SCENE_SELF_MODE");
-                receipt["hint"] = json!("set default_mode in template.conf.mix; the user's choice is stored per edge");
+                receipt["hint"] = json!(
+                    "set default_mode in template.conf.mix; the user's choice is stored per edge"
+                );
                 return (0, receipt);
             }
-            let source = (!restore && !own_scene).then_some(mode::Source {seat: "bus", revision});
+            let source = (!restore && !own_scene).then_some(mode::Source {
+                seat: "bus",
+                revision,
+            });
             shared.input_at(&output, edge, input, source);
             let live = shared.panel(&output, edge).snapshot().mode;
             receipt["mode"] = json!(live.as_str());
             if explicit && page.is_none() {
                 receipt["reason"] = json!("EDGE_EMPTY");
-                receipt["hint"] = json!(format!("scenes.move {{name, edge:{}}} puts a panel here", json!(edge)));
+                receipt["hint"] = json!(format!(
+                    "scenes.move {{name, edge:{}}} puts a panel here",
+                    json!(edge)
+                ));
             } else if restore || own_scene {
                 receipt["reason"] = json!("LIVE_ONLY");
                 receipt["hint"] = json!("Use a panel control to make a stored choice");
             } else if explicit {
                 let queued = shared.mode_writes.iter().any(|p| p.edge == edge);
-                if queued && (owner != mode::Owner::Settings || shared.mode_flight.is_some()
-                    || shared.scene_mode_flight.is_some() || shared.mode_refresh) {
+                if queued
+                    && (owner != mode::Owner::Settings
+                        || shared.mode_flight.is_some()
+                        || shared.scene_mode_flight.is_some()
+                        || shared.mode_refresh)
+                {
                     receipt["pending"] = json!(true);
                     receipt["hint"] = json!("The panel owner will confirm the queued mode");
                 } else if queued || shared.stored_mode(edge) == Some(live) {
@@ -3230,7 +3260,10 @@ fn dispatch_inner(
                     receipt["hint"] = json!("The panel is already in this mode");
                 }
             } else if input == PanelInput::Hide && live != PanelMode::Hidden {
-                receipt["hint"] = json!(format!("shell.panel.mode {{edge:{}, mode:\"hidden\"}} keeps it hidden", json!(edge)));
+                receipt["hint"] = json!(format!(
+                    "shell.panel.mode {{edge:{}, mode:\"hidden\"}} keeps it hidden",
+                    json!(edge)
+                ));
             }
             receipt
         }
@@ -4048,9 +4081,16 @@ mod idle_tests {
         ));
         comp.wait("comp.panel.mode", 1).await;
         assert_eq!(comp.count("comp.props.get"), 1);
-        let error = caller.call("shell", "shell.panel.mode", json!({
-            "edge":"bottom","mode":"hidden","expected_revision":"1"
-        })).await.unwrap_err();
+        let error = caller
+            .call(
+                "shell",
+                "shell.panel.mode",
+                json!({
+                    "edge":"bottom","mode":"hidden","expected_revision":"1"
+                }),
+            )
+            .await
+            .unwrap_err();
         assert!(error.to_string().contains("SETTINGS_NOT_READY"), "{error}");
         assert_eq!(
             state
