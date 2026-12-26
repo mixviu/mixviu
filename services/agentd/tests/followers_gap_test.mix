@@ -175,6 +175,7 @@ try
   $sent = publish("agent.session.ended", json_encode({session: "acp"}), {command: "agent.session.ended"})
   check($sent == 0, "ended publish failed")
   check(wait_file($tmp .. "/resumed"), "ACP did not resume the agent at its ended event")
+  check(wait_file($tmp .. "/gap-acp.out", '"id":4'), "ACP did not answer the load: " .. read_file($tmp .. "/gap-acp.out"))
   print("PASS ACP resumes a load at the ended event, whatever the session reads as")
   -- Every print to /dev/full raises, as it does when the reader has gone.
   $full = citizen($here .. "/../scripts/agent_cli.mix", "gap-full", {MIX_AGENTD_CLI_WAIT:

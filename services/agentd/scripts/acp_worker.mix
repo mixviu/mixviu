@@ -6,7 +6,7 @@ $TARGET = env("MIX_AGENTD_ACP_SERVICE", "agent")
 $AGENT = env("MIX_AGENTD_ACP_AGENT", "codex")
 $CONNECTION = env("MIX_AGENTD_ACP_CONNECTION")
 $S = {sessions: {}, requests: {}, permissions: {}, sets: {},
-  reading_gap: false, gap_again: false, pending_input: []}
+  reading_gap: false, gap_again: false, exited: {}, pending_input: []}
 
 fn body()
   return $event.args ?? {}
@@ -319,7 +319,7 @@ on acp.input
   reply(0, "{}")
 end
 
--- $exited: an ended event says that the agent exited. After a gap only the
+-- $exited: an ended event says that the agent exited. Without one only the
 -- status can say so, and a session that is still closing is left alone.
 fn read_ended($sid, $exited)
   $v = catch_up($sid)
@@ -347,7 +347,9 @@ on bus.gap async
       $S.gap_again = false
       for $sid in keys($S.sessions)
         try
-          read_ended($sid, false)
+          $exited = $S.exited[$sid] ?? false
+          $S.exited = delete($S.exited, $sid)
+          read_ended($sid, $exited)
         catch $message
           session_failed($sid, $message)
         end
@@ -386,12 +388,15 @@ end
 
 on agent.session.ended
   $sid = body().session
-  if $S.sessions[$sid] != nil and not gap_pending() then
-    try
-      read_ended($sid, true)
-    catch $message
-      session_failed($sid, $message)
-    end
+  if $S.sessions[$sid] == nil then return nil end
+  if gap_pending() then
+    $S.exited[$sid] = true
+    return nil
+  end
+  try
+    read_ended($sid, true)
+  catch $message
+    session_failed($sid, $message)
   end
 end
 

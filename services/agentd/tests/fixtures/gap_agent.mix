@@ -41,6 +41,7 @@ on agent.session.read
       update: {sessionUpdate: "agent_message_chunk", content: {type: "text", text: "recovered " .. $sid}}})
     push($events, {session: $sid, seq: 3, kind: "stop", stop: "end_turn", request: $requests[$sid]})
   end
+  if is_file($dir .. "/resumed") then push($events, {session: $sid, seq: 4, kind: "resumed"}) end
   $status = if $finished then "ready" else "running" end
   reply(0, {session: {session: $sid, status: $status}, events: filter($events, fn($e) = $e.seq > $since), more: false})
 end
