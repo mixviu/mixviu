@@ -48,6 +48,7 @@ serde_json = { workspace = true, optional = true }
 hickory-proto = { version = "0.26.1", default-features = false, optional = true }
 
 [dev-dependencies]
+rand.workspace = true
 hickory-proto = { version = "0.26.1", default-features = false }
 tempfile.workspace = true
 
