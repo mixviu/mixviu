@@ -4,6 +4,7 @@ use crate::store::{Accepted, Store, canonical, valid_operation_id};
 use serde_json::{Value, json};
 use settings::*;
 
+#[path = "authority/import.rs"]
 mod import;
 
 /// What a settingsd serves from (F1, design §5.4).
