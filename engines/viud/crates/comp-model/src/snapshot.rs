@@ -2033,7 +2033,7 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
     descriptor!(
         &[L("windows"), S, L("content_clipped")],
         Bool,
-        "viud owns the floating content corner clip; clients may omit their matching mask"
+        "viud owns the content corners, including square ones. Clients should omit their own mask"
     ),
     descriptor!(
         &[L("windows"), S, L("wayland_surface_id")],

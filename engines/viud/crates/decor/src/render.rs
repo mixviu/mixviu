@@ -559,9 +559,8 @@ where
             }
         }
     }
-    // The frame, rounded all the way round unless maximised: the content is cut
-    // to it (phase 2, `clip::Clipped`), the titlebar band rounds its top.
-    let radius = if state.maximized || (!ssd && !theme.clip_floating) {
+    // Constrained and bare frames are square, including the outline and shadow.
+    let radius = if state.maximized || hidden {
         0.0
     } else {
         deco.metrics.corner_radius * s
@@ -572,7 +571,8 @@ where
     let frame_w = content.size.w + pixels(extents.left) + pixels(extents.right + extra_width);
     let frame_h = content.size.h + pixels(extents.top) + pixels(extents.bottom);
     let frame_rect = Rectangle::<i32, Physical>::new(origin, (frame_w, frame_h).into());
-    if radius > 0.0 {
+    // A floating CSD client can supply its own alpha mask.
+    if radius > 0.0 && (ssd || theme.clip_floating) {
         out.clip = Some(crate::clip::Clip {
             rect: frame_rect,
             radius,
@@ -605,13 +605,6 @@ where
             theme.palette.outline_unfocused
         };
         let b = s;
-        // A client supplying its own rounded alpha still gets a rounded
-        // compositor outline; disabling the content clip must not square it.
-        let radius = if state.maximized {
-            0.0
-        } else {
-            deco.metrics.corner_radius * s
-        };
         let radius = radius.min(frame_w as f32 / 2.0).min(frame_h as f32 / 2.0);
         let rr = radius.ceil().max(b.ceil()) as i32;
         let colour = [border.r, border.g, border.b, border.a];
@@ -691,11 +684,6 @@ where
     let shadow = deco.metrics.shadow;
     let alpha = deco.shadow_alpha(state.focus());
     if alpha > 0.0 && shadow.softness > 0.0 {
-        let radius = if state.maximized {
-            0.0
-        } else {
-            deco.metrics.corner_radius * s
-        };
         let softness = shadow.softness * s;
         let skey = ShadowKey {
             radius_bits: radius.to_bits(),

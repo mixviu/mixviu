@@ -316,19 +316,21 @@ pub fn installed() -> Option<Rc<ChromeTheme>> {
     THEME.with_borrow(Clone::clone)
 }
 
-/// The content-clip predicate, shared by drawing and the native client report.
-pub fn content_rounds(radius: f32, enabled: bool, constrained: bool) -> bool {
-    enabled && !constrained && radius > 0.0
+/// Square corners need neither a compositor clip nor a client's alpha mask.
+pub fn square_corners(window: &Window, fullscreen: bool) -> bool {
+    fullscreen || constrained(window) || crate::title_bar::hidden(window)
 }
 
+pub fn content_rounds(radius: f32, enabled: bool, square: bool) -> bool {
+    enabled && !square && radius > 0.0
+}
+
+/// Report ownership of the corners, including when viud requires square content.
 pub fn clips_content(window: &Window, fullscreen: bool) -> bool {
-    installed().is_some_and(|theme| {
-        content_rounds(
-            theme.deco.metrics.corner_radius,
-            theme.clip_floating,
-            constrained(window) || fullscreen,
-        )
-    })
+    square_corners(window, fullscreen)
+        || installed().is_some_and(|theme| {
+            theme.clip_floating && theme.deco.metrics.corner_radius > 0.0
+        })
 }
 
 /// Moves on every [`install`]: chrome state carries it, so a new theme

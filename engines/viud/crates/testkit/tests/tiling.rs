@@ -3,11 +3,13 @@
 
 use comp_model::reply::ControlReply;
 use comp_model::request::{Request, WindowOp, classify};
+use comp_model::snapshot::{CompSnapshot, PortSnapshot, ReadScopes, dispatch_read};
 use dispatcher::wayland::sessionlock::Phase;
 use policy::bindings::BindingAction;
 use policy_host::geometry;
 use serde_json::{Value, json};
 use smithay::desktop::Window;
+use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode;
 use surfaces::SurfaceId;
 use testkit::Harness;
 use world::camera::transform::translate::slot;
@@ -381,9 +383,20 @@ fn aspect_split_reflows_and_emits_only_changed_tiles() {
     assert!(tile_events(&mut h).is_empty());
 }
 
+fn configure_decoration(
+    h: &mut Harness,
+    window: &Window,
+    surface: &wayland_client::protocol::wl_surface::WlSurface,
+    mode: Mode,
+) {
+    dispatcher::wayland::xdg::decoration::mode::configure(window.toplevel().unwrap(), Some(mode));
+    h.roundtrip();
+    h.client.commit(surface);
+    h.roundtrip();
+}
+
 #[test]
-fn hidden_title_bars_remove_the_tile_gap() {
-    use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode;
+fn hidden_and_client_title_bars_remove_the_tile_gap() {
     let (mut h, left, _, left_window, left_surface, _) = fixture();
     let (right, _, right_window, right_surface) = second_window(&mut h);
     let windows = [(left, left_window.clone()), (right, right_window.clone())];
@@ -393,14 +406,7 @@ fn hidden_title_bars_remove_the_tile_gap() {
         (&left_window, &left_surface),
         (&right_window, &right_surface),
     ] {
-        let top = window.toplevel().unwrap();
-        top.with_pending_state(|state| {
-            state.decoration_mode = Some(Mode::ServerSide);
-        });
-        top.send_configure();
-        h.roundtrip();
-        h.client.commit(surface);
-        h.roundtrip();
+        configure_decoration(&mut h, window, surface, Mode::ServerSide);
     }
     h.wire.inner.comp.set_tile_gap(9);
     for (id, window, tile) in [
@@ -441,6 +447,16 @@ fn hidden_title_bars_remove_the_tile_gap() {
             1920
         );
     }
+
+    h.wire.inner.comp.set_tile_gap(8);
+    configure_decoration(&mut h, &left_window, &left_surface, Mode::ClientSide);
+    assert_eq!(decor::title_bar::state(&left_window), "client");
+    assert_eq!(decor::title_bar::state(&right_window), "hidden");
+    refresh_tiles(&mut h, &windows);
+    let space = &h.wire.inner.space.state;
+    let left = slot::rect(space, &left_window).unwrap();
+    let right = slot::rect(space, &right_window).unwrap();
+    assert_eq!(left.loc.x + left.size.w, right.loc.x);
 }
 
 #[test]
@@ -927,8 +943,6 @@ fn workspace_fill_expands_when_its_background_neighbour_is_minimised() {
 
 #[test]
 fn tile_event_and_window_list_report_the_content_rect_with_a_title_bar() {
-    use comp_model::snapshot::{PortSnapshot, ReadScopes, dispatch_read};
-    use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode;
     use smithay::utils::Rectangle;
 
     let (mut h, id, generation, window, surface, _) = fixture();
@@ -936,12 +950,7 @@ fn tile_event_and_window_list_report_the_content_rect_with_a_title_bar() {
         decor::ChromeStyle::Win11,
         None,
     ));
-    let top = window.toplevel().unwrap();
-    top.with_pending_state(|state| state.decoration_mode = Some(Mode::ServerSide));
-    top.send_configure();
-    h.roundtrip();
-    h.client.commit(&surface);
-    h.roundtrip();
+    configure_decoration(&mut h, &window, &surface, Mode::ServerSide);
     decor::title_bar::set_person(&window, true);
     assert!(!decor::title_bar::hidden(&window));
     h.wire.inner.comp.set_tile_gap(0);
@@ -962,6 +971,23 @@ fn tile_event_and_window_list_report_the_content_rect_with_a_title_bar() {
 
     let mut lp = h.policy_loop();
     std::mem::swap(&mut h.wire.inner.comp, &mut lp.inner.comp);
+    let snapshot = snapshot(&lp);
+    let (rc, body) = dispatch_read(&snapshot, "comp.windows.list", &json!({}));
+    assert_eq!(rc, 0);
+    let list: Value = serde_json::from_str(&body).unwrap();
+    let row = &list["windows"][0];
+    assert_eq!(row["id"], id.0);
+    for (field, window_field) in [
+        ("y", "window_y"),
+        ("height", "window_height"),
+        ("x", "window_x"),
+        ("width", "window_width"),
+    ] {
+        assert_eq!(row[window_field].as_f64(), event_rect[field].as_f64());
+    }
+}
+
+fn snapshot(lp: &world::state::Loop) -> CompSnapshot {
     let identity = policy_host::Identity {
         service: "comp-testkit".into(),
         version: "test".into(),
@@ -980,19 +1006,75 @@ fn tile_event_and_window_list_report_the_content_rect_with_a_title_bar() {
             broker: "testkit",
         },
     };
-    let snapshot = policy_host::project(&lp, identity, &ReadScopes::All);
-    let (rc, body) = dispatch_read(&snapshot, "comp.windows.list", &json!({}));
-    assert_eq!(rc, 0);
-    let list: Value = serde_json::from_str(&body).unwrap();
-    let row = &list["windows"][0];
-    assert_eq!(row["id"], id.0);
-    for (field, window_field) in [
-        ("y", "window_y"),
-        ("height", "window_height"),
-        ("x", "window_x"),
-        ("width", "window_width"),
-    ] {
-        assert_eq!(row[window_field].as_f64(), event_rect[field].as_f64());
+    policy_host::project(lp, identity, &ReadScopes::All)
+}
+
+#[test]
+fn square_corners_change_clip_ownership_only_on_transitions() {
+    use comp_model::diff::collect_snapshot_diff;
+    use comp_model::observation::PendingPropChanges;
+    use smithay::backend::renderer::pixman::PixmanRenderer;
+    use smithay::utils::Rectangle;
+
+    for mode in [Mode::ClientSide, Mode::ServerSide] {
+        let (mut h, id, _, window, surface, _) = fixture();
+        configure_decoration(&mut h, &window, &surface, mode);
+        let mut lp = h.policy_loop();
+        std::mem::swap(&mut h.wire.inner.comp, &mut lp.inner.comp);
+        // Start with client masking so taking and releasing it are both observable.
+        let mut theme = decor::ChromeTheme::from_source(decor::ChromeStyle::Win11, None);
+        theme.clip_floating = false;
+        decor::window::install(theme.clone());
+        let mut previous = snapshot(&lp);
+        let (key, row) = previous.windows.first_key_value().unwrap();
+        assert!(!row.content_clipped);
+        let path = format!("windows.{key}.content_clipped");
+        let mut count = 0;
+        for square in [true, false] {
+            if mode == Mode::ClientSide {
+                let placement = if square {
+                    Placement::Tiled {
+                        slot: world::comp::TileSlot::Left,
+                        output: "testkit-0".into(),
+                    }
+                } else {
+                    Placement::Floating
+                };
+                lp.inner.comp.set_placement(id, &window, placement);
+            } else {
+                decor::title_bar::set_person(&window, !square);
+            }
+            assert_eq!(decor::window::square_corners(&window, false), square);
+            for pass in 0..10 {
+                let next = snapshot(&lp);
+                assert_eq!(next.windows.values().next().unwrap().content_clipped, square);
+                let mut changes = PendingPropChanges::new();
+                collect_snapshot_diff(&previous, &next, "comp.window", &mut changes);
+                let changed = changes.contains_key(&path);
+                assert_eq!(changed, pass == 0);
+                count += usize::from(changed);
+                previous = next;
+            }
+
+            // With clipping enabled, only the decorated floating frame rounds.
+            theme.clip_floating = true;
+            decor::window::install(theme.clone());
+            let rect = Rectangle::from_size((640, 480).into());
+            let paint = decor::render::elements(
+                &mut PixmanRenderer::new().unwrap(),
+                &window,
+                rect,
+                (640, 480).into(),
+                1.0,
+                rect,
+                decor::render::Pass::Presented,
+                1.0,
+            );
+            assert_eq!(paint.clip.is_none(), square);
+            theme.clip_floating = false;
+            decor::window::install(theme.clone());
+        }
+        assert_eq!(count, 2);
     }
 }
 

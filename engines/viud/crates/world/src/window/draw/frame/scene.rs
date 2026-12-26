@@ -277,9 +277,9 @@ fn content_clip(
     rect: Rectangle<i32, Physical>,
     radius: f32,
     enabled: bool,
-    constrained: bool,
+    square: bool,
 ) -> Option<decor::clip::Clip> {
-    decor::window::content_rounds(radius, enabled, constrained)
+    decor::window::content_rounds(radius, enabled, square)
         .then_some(decor::clip::Clip { rect, radius })
 }
 
@@ -775,7 +775,7 @@ where
             ),
             theme.deco.metrics.corner_radius * zoom as f32 * ctx.scale as f32,
             theme.clip_floating,
-            decor::window::constrained(window) || window.is_fullscreen(),
+            decor::window::square_corners(window, window.is_fullscreen()),
         )
     });
     let clip_program = clip.and_then(|_| decor::clip::program(renderer));

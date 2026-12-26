@@ -912,6 +912,14 @@ fn a_changed_tile_gap_re_places_tiled_windows_on_the_next_refresh() {
     let mut h = Harness::new();
     let (surface, _, _) = h.mapped_toplevel(640, 480);
     let (id, window) = window(&h, &surface);
+    // Only a tile with a server title bar reserves half the gap.
+    dispatcher::wayland::xdg::decoration::mode::configure(
+        window.toplevel().unwrap(),
+        Some(DecorationMode::ServerSide),
+    );
+    h.roundtrip();
+    h.client.commit(&surface);
+    h.roundtrip();
     tile(&mut h, id, &window, TileSlot::Left);
     refresh(&mut h, id, &window);
     let flush = h.wire.inner.space.state.element_location(&window).unwrap();
