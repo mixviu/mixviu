@@ -13,6 +13,10 @@ PartOf=session@%i.target
 [Service]
 ExecStartPre=/usr/bin/install -d -m 0700 @{run}/session/%i/desktop
 ExecStartPre=/usr/bin/find @{run}/session/%i/desktop -mindepth 1 -delete
+# apps@ has saved the window places and stopped its registry. Give the apps
+# time to exit while Wayland is still available, and also sweep after a crash.
+ExecStop=-@{prefix}/bin/mix @{share}/viud/scripts/apps_sweep.mix %i
+ExecStopPost=-@{prefix}/bin/mix @{share}/viud/scripts/apps_sweep.mix %i
 ExecStopPost=-/usr/bin/find @{run}/session/%i/desktop -mindepth 1 -delete
 Type=notify
 NotifyAccess=main

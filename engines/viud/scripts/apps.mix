@@ -153,7 +153,10 @@ on "apps.icon" desc "resolve an icon name (or absolute path) to a themed icon fi
   end
 end
 
--- Managed app state belongs to this evaluator generation.
+-- The compositor clears this directory at session start and stop. Direct
+-- invocations without a desktop runtime directory keep generation ownership.
+$runtime = env("MIX_APPS_RUNTIME_DIR", env("XDG_RUNTIME_DIR"))
+$live_path = $runtime == "" ? nil : $runtime .. "/apps-live.json"
 $live = {}
 $generation = substr(replace(uuid(), "-", ""), 0, 12)
 $serial = 0
@@ -177,9 +180,17 @@ fn record_row($kind, $data)
   -- any partial write instead of trusting the old cached counters.
   if has_key($history, "append_error") then raise("APPS_HISTORY", to_string($history.append_error)) end
 end
-if not is_reload_candidate() then record_row("gap", {reason: "citizen_start"}) end
-on lifecycle.commit
-  record_row("gap", {reason: "reload"})
+fn save_live()
+  try
+    $a.live_table_write($live_path, $live)
+  catch $why
+    eprint("apps: could not save live table: " .. $why)
+  end
+end
+
+fn report_exit($row, $body, $kind)
+  record_row($kind, merge($row, $body))
+  publish(serve_name() .. ".exited", json_encode($body), {command: "apps.exited"})
 end
 
 fn local_origin()
@@ -222,7 +233,7 @@ fn start_app($request, $activation_token = nil)
   end
   if len(keys($live)) >= 120 then return {rc: 10, body: {error: "limit", error_code: "RESOURCE_LIMIT"}} end
   $id = $request.id
-  $opts = {exit_event: true}
+  $opts = {exit_event: true, keep: $live_path != nil}
   if $id != nil then
     $entry = $a.find_app($apps, $id)
     if $entry == nil then return {rc: 14, body: {error: "not_found"}} end
@@ -269,9 +280,27 @@ fn start_app($request, $activation_token = nil)
     eprint("apps.start " .. ($id ?? $name) .. ": spawn failed")
     return {rc: 11, body: {error: "spawn_failed", id: $id}}
   end
-  $body = {handle: $handle, id: $id, pid: $pid, argv: $argv, started_utc: utc_now()}
+  $ticks = nil
+  if $live_path != nil then
+    try
+      $ticks = proc_start_ticks($pid)
+    catch $why, $error
+      -- Keep the in-memory row for the native exit event, even when the
+      -- monitor reaped the child before we could record its identity.
+      -- 0 means "start time unknown": a RELOAD before that event reports the
+      -- app as lost and never adopts by this row.
+      if $error.code == "PROC_GONE" then
+        $ticks = 0
+      else
+        eprint("apps.start " .. $handle .. ": " .. $why)
+      end
+    end
+  end
+  $started = time()
+  $body = {handle: $handle, id: $id, pid: $pid, argv: $argv, started_utc: date_format($started, "%Y-%m-%dT%H:%M:%SZ", {utc: true})}
   if $placement_status != nil then $body.place = $placement_status end
-  $live[$handle] = merge($body, {name: $name, since: monotonic(), state: "running", reason: "exit", timers: []})
+  $live[$handle] = merge($body, {name: $name, start_ticks: $ticks, started_at: $started, state: "running", reason: "exit", timers: []})
+  if $ticks != nil then save_live() end
   -- State on the successful spawn, before the first Bus boundary. Use the
   -- resolved desktop id so compatibility aliases share the listed entry.
   if $id != nil then
@@ -366,7 +395,7 @@ fn stop_apps($request)
   for $r in $selected
     push($stopping, {handle: $r.handle, pid: $r.pid})
     if $live[$r.handle] == nil then continue end
-    if not $force and $live[$r.handle].state == "stopping" and ($live[$r.handle].reason == "force" or $live[$r.handle].deadline <= monotonic() + $timeout) then continue end
+    if not $force and $live[$r.handle].state == "stopping" and ($live[$r.handle].reason == "force" or ($live[$r.handle].deadline != nil and $live[$r.handle].deadline <= monotonic() + $timeout)) then continue end
     for $timer in $live[$r.handle].timers
       cancel_timer($timer)
     end
@@ -375,6 +404,7 @@ fn stop_apps($request)
     $live[$r.handle].reason = $force ? "force" : "stop"
     $live[$r.handle].stop_token = uuid()
     $live[$r.handle].deadline = monotonic() + $timeout
+    save_live()
     record_row("stop_request", $live[$r.handle])
     if $force then
       signal_app($r.handle, 9)
@@ -407,6 +437,51 @@ fn stop_apps($request)
   return {rc: 0, body: {stopping: $stopping}}
 end
 
+fn adopt_live()
+  global $live
+  $rows = $a.live_table_read($live_path)
+  $lost = []
+  $stopping = []
+  for $row in $rows
+    $restored = merge($row, {started_at: date_parse($row.started_utc), reason: "exit", timers: []})
+    if $row.start_ticks == 0 then
+      push($lost, $row)
+      continue
+    end
+    try
+      proc_adopt($row.pid, {tag: $row.handle, start_ticks: $row.start_ticks})
+    catch $why, $error
+      if $error.code != "PROC_OWNED" then
+        -- Gone, or impossible to watch: account for it and carry on.
+        if $error.code != "PROC_GONE" then eprint("apps: cannot adopt " .. $row.handle .. ": " .. $why) end
+        push($lost, $row)
+        continue
+      end
+      eprint("apps: duplicate adoption of " .. $row.handle .. ": " .. $why)
+      if $live[$row.handle] != nil then continue end
+    end
+    $live[$row.handle] = $restored
+    if $row.state == "stopping" then push($stopping, $row.handle) end
+  end
+  if len($rows) > 0 then save_live() end
+  for $row in $lost
+    report_exit($row, {handle: $row.handle, id: $row.id, pid: $row.pid,
+      exit_code: nil, signal: nil, reason: "lost", ran_ms: nil}, "lost")
+  end
+  -- Stop timers belong to the retired generation. Resume interrupted stops
+  -- using the normal graceful sequence and default timeout.
+  for $handle in $stopping
+    stop_apps({handle: $handle})
+  end
+end
+
+on lifecycle.commit
+  record_row("gap", {reason: "reload"})
+  -- The runtime drains and closes the retiring generation before it queues
+  -- this event, so the table has one writer and is final here.
+  adopt_live()
+end
+
 on apps.actions desc "describe the apps.launch request"
   $place = {type: "object", additionalProperties: false, properties: $PLACE_PROPERTIES}
   $schema = {type: "object", oneOf: [
@@ -421,7 +496,7 @@ on apps.actions desc "describe the apps.launch request"
       cwd: {type: "string"}
     }}
   ]}
-  reply(0, json_encode({actions: [{id: "apps.launch", label: "Launch an app", class: "system", enabled: true, schema: $schema}]}))
+  reply(0, json_encode({actions: [{id: "apps.launch", label: "Launch an app", description: "Launch an app whose handle stays valid across registry reloads and restarts during this desktop session.", class: "system", enabled: true, schema: $schema}]}))
 end
 
 -- Both names call this same implementation and return the identical superset.
@@ -435,13 +510,13 @@ on apps.launch desc "alias of apps.start; see apps.actions for the request schem
   record_row($r.rc == 0 ? "start" : "refused", $r.body)
   reply($r.rc, json_encode($r.body))
 end
-on apps.stop desc "stop owned apps by opaque handle or id; timeout_ms starts after window classification (up to 200 ms later); mesh callers allowed until Bus 2c"
+on apps.stop desc "stop owned apps by opaque handle (valid across registry reloads and restarts) or id; timeout_ms starts after window classification (up to 200 ms later); mesh callers allowed until Bus 2c"
   $request = event_args()
   $r = stop_apps($request)
   if $r.rc != 0 then record_row("refused", {reason: $r.body.error}) end
   reply($r.rc, json_encode($r.body))
 end
-on apps.running desc "list managed app handles, optionally filtered by id; mesh callers allowed until Bus 2c"
+on apps.running desc "list managed app handles, including apps adopted after a registry reload or restart; optionally filter by id; mesh callers allowed until Bus 2c"
   $request = event_args()
   if len(filter(keys($request), fn($k) = $k != "id")) > 0 or (has_key($request, "id") and (type($request.id) != "string" or $request.id == "")) then
     reply(10, json_encode({error: "invalid_request"}))
@@ -501,10 +576,10 @@ on proc.exited
   for $timer in $r.timers
     cancel_timer($timer)
   end
-  $body = {handle: $r.handle, id: $r.id, pid: $r.pid, exit_code: $exit.exit_code, signal: $exit.signal, reason: $r.reason, ran_ms: floor((monotonic() - $r.since) * 1000)}
+  $body = {handle: $r.handle, id: $r.id, pid: $r.pid, exit_code: $exit.exit_code, signal: $exit.signal, reason: $r.reason, ran_ms: max(0, floor((time() - $r.started_at) * 1000))}
   $live = delete($live, $r.handle)
-  record_row("exit", merge($r, $body))
-  publish(serve_name() .. ".exited", json_encode($body), {command: "apps.exited"})
+  save_live()
+  report_exit($r, $body, "exit")
 end
 on timer.tick
   if len(keys($event.headers ?? {})) != 0 then return end
@@ -662,4 +737,9 @@ on "apps.props.set" desc "set a local citizen property (icon_theme, terminal, al
     record_row("refused", {reason: "unknown_property"})
     reply(14, json_encode({error: "not_found"}))
   end
+end
+
+if not is_reload_candidate() then
+  record_row("gap", {reason: "citizen_start"})
+  adopt_live()
 end
