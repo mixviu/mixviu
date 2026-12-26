@@ -98,7 +98,8 @@ fn restart_restores_split_and_slots_with_logical_float_geometry_at_a_new_scale()
     model::environment::preference::base::save_fields_at(&path.0, fields).unwrap();
     drop(before);
 
-    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path.0).unwrap()).unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path.0).unwrap()).unwrap();
     let mut after = Harness::new();
     let host = &mut after.wire.inner;
     host.output
@@ -233,10 +234,12 @@ fn empty_shutdown_keeps_the_previous_capture_and_a_fresh_apps_snapshot_is_reused
     let h = Harness::new();
     let mut lp = h.policy_loop();
     let output = h.wire.inner.output.name();
-    let split = |workspace, fraction| json!([{
-        "output": output, "workspace": workspace,
-        "spec": {"layout": "split", "fraction": fraction, "fill": false}
-    }]);
+    let split = |workspace, fraction| {
+        json!([{
+            "output": output, "workspace": workspace,
+            "spec": {"layout": "split", "fraction": fraction, "fill": false}
+        }])
+    };
     let open = json!({"example.term": [{"workspace": 1, "placement": "tiled", "slot": "left"}]});
     let (fields, _, _) = policy_host::remember::snapshot_fields(h.comp(), open, json!({}), 42);
     let windows = fields["remembered_windows"].clone();
