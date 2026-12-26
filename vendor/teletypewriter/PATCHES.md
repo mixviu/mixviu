@@ -19,6 +19,10 @@ On entry to MixOS (2026-10-12) the launch hook's doc comment was reworded to
 drop a retired project name. The full-file and `launch_api_hunk` hashes were
 re-recorded; `child_mapping_hunk` is unchanged.
 
+On 2026-12-26 the PTY pair became close-on-exec on Linux (`open_pair`, in place
+of `openpty`). Upstream leaves both ends inheritable, so the shell in a second
+tab held the first tab's terminal open. Only the full-file hash was re-recorded.
+
 `patch_guard.rs` runs in term-core's unit tests and verifies the exact upstream
 revision pins, workspace patch, complete Unix source hash and handoff hunks.
 It also includes mutations proving those checks reject drift. Real PTY
