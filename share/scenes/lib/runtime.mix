@@ -98,17 +98,16 @@ fn clock_event($read)
   end
 end
 
--- A burst of gaps costs one minute read, without restarting the retry budget.
+-- A burst of gaps costs one minute read. An unanswered read for a new gap is
+-- owed three retries, like any first read; a gap among those restarts nothing.
 fn clock_minute($read)
   global $state
   if $state.reading > 0 then return end
-  if $state.gap then
+  $again = $state.clock.owed > 0
+  if $state.gap or $again then
     $state.gap = false
-    $state.clock.owed = max($state.clock.owed, 1)
-  end
-  if $state.clock.owed > 0 then
     $before = $state.event_reads
-    $clock = $read($state.clock, true)
+    $clock = $read($state.clock, $again)
     if $state.event_reads == $before then $state.clock = $clock end
   end
 end
