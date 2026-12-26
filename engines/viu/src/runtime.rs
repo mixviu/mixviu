@@ -721,7 +721,11 @@ impl State {
     }
 
     fn clear_panel_tip(&mut self, output: &str, edge: &str) {
-        if self.tips.get(output).is_some_and(|(owner, _)| owner == edge) {
+        if self
+            .tips
+            .get(output)
+            .is_some_and(|(owner, _)| owner == edge)
+        {
             self.tips.remove(output);
             self.wake();
         }
