@@ -123,7 +123,7 @@ $ctx = {}
 $POPUPS = {launcher:"launcher",calendar:"calendar"}
 $real = require($1 .. "/../lib/runtime.mix")
 $state = {ready:true, themed:{miss:true}, pushes:0, clock:$real.CLOCK, tasks:0, reads:0, syncs:0,
-  gap:false, reading:0, event_reads:0, icon_owed:0, updating:false, setting_due:false, draw_due:false, inventory_due:false}
+  gap:false, reading:0, event_reads:0, icon_owed:0, inventory_owed:0, updating:false, setting_due:false, draw_due:false, inventory_due:false}
 $r = {event_args:$real.event_args, arrived:$real.arrived, clock_event:$real.clock_event, clock_minute:$real.clock_minute,
   read_clock:fn($c,$again=false) = answer_clock($c,$again), popup_open:$real.popup_open, popup_inventory:fn($c,$names) = snapshot()}
 fn answer_clock($clock,$again)
@@ -141,6 +141,15 @@ fn snapshot()
   if $state.broken then
     $state.setting_due = true
     raise("BUS","disconnected")
+  end
+  if $state.mute then return nil end
+  $other = $state.overlap
+  $state.overlap = nil
+  if $other == "older answers first" then
+    apply_popup_inventory({scenes:[{name:"calendar",open:false}]}, $popup_versions)
+  elif $other == "newer answers first" then
+    sync_popup_inventory()
+    return {scenes:[{name:"calendar",open:false},{name:"launcher",open:false}]}
   end
   if $state.close then scenes({headers:{},args:{delta:true,scenes:[{name:"calendar",open:false}]}}) end
   return {scenes:[{name:"calendar",open:true},{name:"launcher",open:true}]}
@@ -240,6 +249,30 @@ $OPEN = {}
 scenes({headers:{gap:"true"},args:{}})
 drain()
 if not deep_eq($OPEN,{launcher:true}) then raise("TEST","late inventory undid a popup delta") end
+$state.close = false
+for $order in ["older answers first","newer answers first"]
+  $OPEN = {}
+  $state.overlap = $order
+  scenes({headers:{gap:"true"},args:{}})
+  drain()
+  if not deep_eq($OPEN,{calendar:true,launcher:true}) then raise("TEST","the newest inventory wins: " .. $order) end
+end
+-- An unanswered inventory is asked for again at the next three minutes.
+$state.mute = true
+$state.syncs = 0
+scenes({headers:{gap:"true"},args:{}})
+drain()
+for $i in [1,2,3,4,5]
+  minute()
+  drain()
+end
+if $state.syncs != 4 then raise("TEST","an unanswered inventory is owed three reads: " .. to_string($state.syncs)) end
+$state.mute = false
+scenes({headers:{gap:"true"},args:{}})
+drain()
+minute()
+drain()
+if $state.syncs != 5 then raise("TEST","an answered inventory is not asked again") end
 ')
   $out = run_argv([env("MIX_TEST_MIX_EXE", "mix"), $probe, $dir], {timeout:4})
   if not $out.ok then raise("TEST", $out.stderr) end
