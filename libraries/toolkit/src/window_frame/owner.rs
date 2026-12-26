@@ -235,7 +235,8 @@ impl WindowOwner {
         self.rows.values().any(WindowRow::ours)
     }
 
-    /// Reads only this surface's rows again.
+    /// Reads only this surface's rows again, or the list if none is left: the
+    /// row may have been added or replaced by a record that was lost.
     async fn confirm(&mut self, get: &mut impl AsyncFnMut(&str) -> Option<Value>) {
         let ids: Vec<String> = self
             .rows
@@ -245,6 +246,9 @@ impl WindowOwner {
             .collect();
         for id in ids {
             self.read_row(&id, get).await;
+        }
+        if !self.bound() {
+            self.resync(get).await;
         }
     }
 
@@ -653,14 +657,7 @@ async fn follow(
                 retry.update(window.stale || !subscribed || !watching || !registry);
             }
             () = retry.due() => {}
-            () = run.ended() => {
-                if suspended {
-                    window.confirm(&mut get).await;
-                } else if !window.bound() {
-                    // The lost record may be the one that added this window.
-                    window.resync(&mut get).await;
-                }
-            }
+            () = run.ended() => window.confirm(&mut get).await,
             // At most one read a second, however much input arrives.
             () = async {
                 tokio::time::sleep_until(input_at).await;
@@ -872,11 +869,23 @@ mod tests {
         assert!(!renews(REGISTRY, back("services.other")));
         assert!(!renews("other.props.changed", back("services.registered")));
         assert!(renews(REGISTRY, json!({"gap":true,"lost_count":3})));
+        let mut marked = event(REGISTRY, json!({}));
+        let mut forged = event(REGISTRY, back("services.registered"));
+        for (event, header, value) in [
+            (&mut marked, "gap", "true"),
+            (&mut forged, "broker_service", "other"),
+        ] {
+            if let BoundedIncomingEvent::Command(command) = event {
+                command.headers.insert(header.into(), value.into());
+            }
+        }
+        assert!(renews_watch(&marked, "comp-test"));
+        assert!(!renews_watch(&forged, "comp-test"));
         assert!(!renews("comp-test.props.changed", json!({"gap":true})));
     }
 
     #[tokio::test]
-    async fn an_unbound_window_finds_its_row_with_one_read() {
+    async fn a_check_after_a_lost_record_finds_the_row_and_its_mask() {
         let mut window = WindowOwner::new("comp", 42, 9, 123);
         let mut props = Props {
             row: Value::Null,
@@ -886,12 +895,22 @@ mod tests {
             .rebind(&mut async |path: &str| props.get(path).await)
             .await;
         assert!(!window.bound());
+        // The record that added the row was lost.
         props = Props::default();
         window
-            .resync(&mut async |path: &str| props.get(path).await)
+            .confirm(&mut async |path: &str| props.get(path).await)
             .await;
         assert_eq!(props.requests, ["windows"]);
         assert!(window.bound() && window.decision().clipped);
+        // The record that ended the clip was lost; the window is visible.
+        props = Props::default();
+        props.row["content_clipped"] = json!(false);
+        window
+            .confirm(&mut async |path: &str| props.get(path).await)
+            .await;
+        assert_eq!(props.requests, ["windows.s1"]);
+        assert!(!window.decision().clipped);
+        props.requests.clear();
         let unmapped = json!({"path":"windows.s1.wayland_surface_id","new":null});
         send(
             &mut window,
@@ -900,7 +919,7 @@ mod tests {
         )
         .await;
         assert!(!window.bound());
-        assert_eq!(props.requests, ["windows"]);
+        assert!(props.requests.is_empty());
     }
 
     #[tokio::test]
