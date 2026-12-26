@@ -60,6 +60,8 @@ pub mod transitions;
 pub const SINCE: &str = "1.0.0";
 /// Changes plus resets in one batch, all or nothing.
 pub const MAX_BATCH: usize = 64;
+/// Longest concrete key: the startup placement prefix and a desktop file id.
+pub const MAX_KEY_BYTES: usize = "apps_startup.place.".len() + 255;
 
 /// Historical top-panel values remain readable, but scenes owns the bar.
 pub fn retired_panel_key(path: &str) -> bool {

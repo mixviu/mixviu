@@ -4,6 +4,9 @@ use super::*;
 use settings::import::{ImportRefusal, ImportRequest, Marker, PREFIX};
 use std::collections::{BTreeMap, BTreeSet};
 
+// Room for 64 maximum-length keys with refusals, at most 1/64 of the store.
+const MAX_MARKER_BYTES: usize = 32 * 1024;
+
 /// Each migration slice registers its sole source and the registry patterns
 /// it owns. Its importer maps the old keys to these paths before calling.
 /// Register the group one release before its importer so explicit defaults
@@ -39,7 +42,45 @@ fn marker(value: &Value) -> Result<Marker, Value> {
         .map_err(|e| json!({"status":"storage_failed","message":e.to_string()}))
 }
 
-fn refusal(code: &str, hint: impl Into<String>) -> ImportRefusal {
+pub(super) fn check_names<'a>(mut names: impl Iterator<Item = &'a String>) -> Result<(), Value> {
+    if names.any(|name| name.len() > registry::MAX_KEY_BYTES) {
+        return Err(json!({
+            "status":"validation_failed",
+            "hint":format!("Use settings names of at most {} bytes", registry::MAX_KEY_BYTES)
+        }));
+    }
+    Ok(())
+}
+
+fn checked_marker(key: &str, marker: Marker) -> Result<Value, Value> {
+    // Measure with the store's escaping and indentation, including the key.
+    // The wrapper also covers the separator beside other settings.
+    let value = json!(marker);
+    let entry = BTreeMap::from([("values", BTreeMap::from([(key, &value)]))]);
+    let bytes = crate::store::encode(&entry)
+        .map_err(|e| json!({"status":"storage_failed","message":e.to_string()}))?;
+    if bytes.len() > MAX_MARKER_BYTES {
+        return Err(json!({
+            "status":"validation_failed",
+            "hint":"Import records are limited to 32 KiB. Use shorter names or fewer keys."
+        }));
+    }
+    Ok(value)
+}
+
+fn refusal(code: &str, hint: &str) -> ImportRefusal {
+    // Some registry diagnostics quote the supplied value or field name.
+    // Keep a useful instruction instead of a fragment of that input.
+    let code = if code.len() <= 32 {
+        code
+    } else {
+        "validation_failed"
+    };
+    let hint = if hint.len() <= 128 {
+        hint
+    } else {
+        "Check the value against settings.describe for this key"
+    };
     ImportRefusal {
         code: code.into(),
         hint: hint.into(),
@@ -103,14 +144,17 @@ pub(super) fn record_claims(
             Some(Marker::Pending { claims }) => claims,
             None => BTreeSet::new(),
         };
+        let mut changed = false;
         for path in request.changes.keys().chain(&request.reset) {
             if group.claims(path) && !claims.iter().any(|old| covers(old, path)) {
                 claims.retain(|old| !covers(path, old));
                 claims.insert(path.clone());
+                changed = true;
             }
         }
-        if !claims.is_empty() {
-            next.insert(key, json!(Marker::Pending { claims }));
+        if changed {
+            let value = checked_marker(&key, Marker::Pending { claims })?;
+            next.insert(key, value);
         }
     }
     Ok(())
@@ -139,6 +183,17 @@ impl Authority {
                 json!({"status":"outcome_unknown","message":"Recovery required before importing"}),
             );
         }
+        if !registry::scoped_id(&request.group) {
+            return Err(json!({
+                "status":"validation_failed",
+                "hint":"Use a registered group of 1–64 ASCII letters, digits, dashes or underscores"
+            }));
+        }
+        check_names(
+            std::iter::once(&request.source)
+                .chain(request.changes.keys())
+                .chain(&request.seed_ambiguous),
+        )?;
         if request.changes.len() > registry::MAX_BATCH
             || !request
                 .seed_ambiguous
@@ -210,7 +265,7 @@ impl Authority {
                         changes.insert(path, value);
                     }
                     Err(error) => {
-                        refused.insert(path, refusal(&error.code, error.message));
+                        refused.insert(path, refusal(&error.code, &error.message));
                     }
                 }
             }
@@ -219,13 +274,16 @@ impl Authority {
         // eligible for a corrected request.
         let mut values =
             registry::apply(&self.accepted.values, &changes, &[]).map_err(diagnostics)?;
-        let completed = json!(Marker::Completed {
-            source: request.source,
-            imported: changes.into_keys().collect(),
-            kept,
-            refused,
-            skipped,
-        });
+        let completed = checked_marker(
+            &key,
+            Marker::Completed {
+                source: request.source,
+                imported: changes.into_keys().collect(),
+                kept,
+                refused,
+                skipped,
+            },
+        )?;
         values.insert(key, completed.clone());
         self.commit_values(canonical(values), None)?;
         Ok(self.import_answer(&completed))
@@ -248,6 +306,7 @@ mod tests {
             "input.mouse.speed",
             "input.mouse.acceleration",
             "input.mouse.natural_scroll",
+            "keymaps.<app>.<action>",
         ],
         ambiguous: &["input.mouse.natural_scroll"],
     }];
@@ -299,6 +358,75 @@ mod tests {
             },
             TEST_GROUPS,
         )
+    }
+
+    #[test]
+    fn a_refusal_bounds_registry_diagnostics_that_quote_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut authority = create(dir.path(), binding("default"));
+        let mut input = request(binding("default"));
+        let path = "keymaps.example.open";
+        input.changes.insert(path.into(), json!(["é".repeat(512)]));
+        let result = authority.import_with_groups(input, TEST_GROUPS).unwrap();
+        let error = &result["marker"]["refused"][path];
+        assert_eq!(error["code"], "validation_failed");
+        let hint = error["hint"].as_str().unwrap();
+        assert!(!hint.is_empty() && hint.len() <= 128);
+        assert!(!hint.contains('é'));
+    }
+
+    #[test]
+    fn pending_claims_share_one_budget_across_batches() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut authority = create(dir.path(), binding("default"));
+        // The fixture has an open family, unlike the two fixed pilot groups.
+        let app = "a".repeat(64);
+        for batch in 0..4 {
+            let reset = (0..registry::MAX_BATCH)
+                .map(|i| {
+                    let action = batch * registry::MAX_BATCH + i;
+                    format!("keymaps.{app}.{action:064}")
+                })
+                .collect();
+            let before = authority.accepted.revision;
+            let id = format!("claims-{batch}");
+            let result = apply(&mut authority, id, registry::Values::new(), reset);
+            if batch < 3 {
+                result.unwrap();
+            } else {
+                assert_eq!(result.unwrap_err()["status"], "validation_failed");
+                assert_eq!(authority.accepted.revision, before);
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_batch_of_longest_keys_fits_but_escaping_cannot_exceed_the_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut authority = create(dir.path(), binding("default"));
+        let mut input = request(binding("default"));
+        input.changes = (0..registry::MAX_BATCH)
+            .map(|i| (format!("{i:02}{}", "$".repeat(272)), json!(true)))
+            .collect();
+        let error = authority.import_with_groups(input, TEST_GROUPS).unwrap_err();
+        assert_eq!(error["status"], "validation_failed");
+        assert!(!authority.accepted.values.contains_key(KEY));
+
+        let mut input = request(binding("default"));
+        input.changes = (0..registry::MAX_BATCH)
+            .map(|i| {
+                let path = format!("apps_startup.place.{i:0247}.desktop");
+                assert_eq!(path.len(), registry::MAX_KEY_BYTES);
+                assert!(registry::lookup(&path).is_ok());
+                (path, json!(true))
+            })
+            .collect();
+        let result = authority.import_with_groups(input, TEST_GROUPS).unwrap();
+        let refused = result["marker"]["refused"].as_object().unwrap();
+        assert_eq!(refused.len(), registry::MAX_BATCH);
+        let entry = json!({"values":authority.accepted.values});
+        let bytes = crate::store::encode(&entry).unwrap();
+        assert!(bytes.len() < MAX_MARKER_BYTES);
     }
 
     #[test]

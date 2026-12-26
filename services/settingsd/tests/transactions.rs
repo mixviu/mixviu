@@ -64,6 +64,46 @@ fn pilot_request(key: &str) -> import::ImportRequest {
 }
 
 #[test]
+fn oversized_import_names_leave_the_store_unchanged_and_allow_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = authority(dir.path());
+    let primary = dir.path().join("desktop.conf.mix");
+    let before = std::fs::read(&primary).unwrap();
+    let long = "x".repeat(registry::MAX_KEY_BYTES + 1);
+    let mut group = pilot_request(EDGE);
+    group.group = "x".repeat(65);
+    let mut source = pilot_request(EDGE);
+    source.source = long.clone();
+    let mut batch = pilot_request(EDGE);
+    batch.changes = (0..registry::MAX_BATCH)
+        .map(|i| (format!("{long}{i}"), json!("hidden")))
+        .collect();
+    for (input, limit) in [(batch, "274"), (source, "274"), (group, "64")] {
+        let error = state.import(input).unwrap_err();
+        assert_eq!(error["status"], "validation_failed");
+        assert!(error["hint"].as_str().unwrap().contains(limit));
+        assert!(state.accepted.values.is_empty());
+        assert_eq!(std::fs::read(&primary).unwrap(), before);
+    }
+    let result = state.import(pilot_request(EDGE)).unwrap();
+    assert_eq!(result["marker"]["imported"], json!([EDGE]));
+}
+
+#[test]
+fn oversized_reset_selector_cannot_become_a_claim() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = authority(dir.path());
+    let mut reset = request(&state, "long-reset", "dark");
+    reset.changes.clear();
+    let segment = "a".repeat(registry::MAX_KEY_BYTES);
+    reset.reset = vec!["ced.*".into(), format!("shell.edges.{segment}.*")];
+    let error = state.apply(reset).unwrap_err();
+    assert_eq!(error["status"], "validation_failed");
+    assert!(error["hint"].as_str().unwrap().contains("274"));
+    assert!(state.accepted.values.is_empty());
+}
+
+#[test]
 fn pilot_imports_only_accept_their_source_and_replay_the_first_seed() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = authority(dir.path());

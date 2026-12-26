@@ -17,6 +17,21 @@ existing key requires explicit opt-in via `seed_ambiguous`. A choice,
 default or reset (including a covering prefix) claims its destination
 before import. As in registry 11, reverse conversion omits the markers.
 
+Before writing, `settingsd downgrade --to 4` names the groups with pending
+claims or completed imports in the profile. When both groups have records
+it warns as follows.
+
+> Downgrading discards import records for ced_light, panel_modes, so imports can run again and overwrite explicit defaults or resets after an upgrade.
+
+Each pending or completed marker is limited to 32 KiB in the encoded
+store, including its key and indentation. The store limit is 2 MiB.
+The longest settings key is 274 bytes, including the 255-byte desktop
+file ID in `apps_startup.place.<desktop_id>`. The same byte limit applies
+to source names and reset selectors. Group IDs follow the registry's
+64-byte limit. Stored refusal codes and hints use at most 32 and 128 bytes
+respectively. An oversized name or marker rejects the batch without
+recording a result. A corrected import can retry.
+
 Registry 10 → 11 introduces `state.imported.<group>`. Existing profiles have
 no migration markers to rewrite. The format-4 reverse omits this
 authority bookkeeping. Imported preference values still follow the ordinary
