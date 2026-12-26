@@ -413,7 +413,7 @@ fn restored_title_bar_choice_sizes_the_tile_when_the_app_id_is_early_or_late() {
 }
 
 #[test]
-fn a_choice_wins_over_app_memory_and_is_saved_only_where_viud_draws_the_frame() {
+fn a_choice_wins_over_app_memory_and_is_saved_even_where_viud_draws_no_frame() {
     let app = "example.title-bar-memory";
     decor::title_bar::remember(app, true).unwrap();
     for (choice, state) in [(None, "hidden"), (Some(true), "shown")] {
@@ -434,8 +434,8 @@ fn a_choice_wins_over_app_memory_and_is_saved_only_where_viud_draws_the_frame() 
     }
     decor::title_bar::remember(app, false).unwrap();
 
-    // The client draws this one's title bar: the choice is kept, does nothing,
-    // and is not written to the session.
+    // viud draws no title bar here, as when the preference is off for a while:
+    // the choice does nothing now, and a restart must not lose it.
     let mut h = Harness::new();
     h.wire
         .inner
@@ -446,7 +446,7 @@ fn a_choice_wins_over_app_memory_and_is_saved_only_where_viud_draws_the_frame() 
     assert_eq!(decor::title_bar::state(&window), "client");
     let host = &h.wire.inner;
     let saved = policy_host::remember::capture_windows(&host.comp, vec![&host.space], &[]);
-    assert!(saved[app][0].get("title_bar").is_none(), "{saved}");
+    assert_eq!(saved[app][0]["title_bar"], json!(false), "{saved}");
 }
 
 #[test]

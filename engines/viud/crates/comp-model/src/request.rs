@@ -219,7 +219,7 @@ pub struct ExpectPlacement {
     /// leaves the per-app memory and rules to decide. Unlike
     /// `comp.window.decorations` it is not refused for an app that draws its own
     /// title bar: the window does not exist yet, so nobody can know. On such a
-    /// window the choice has no effect and is not saved again.
+    /// window the choice has no effect while the app draws its own.
     pub title_bar: Option<bool>,
 }
 
