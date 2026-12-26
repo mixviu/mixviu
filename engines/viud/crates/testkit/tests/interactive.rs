@@ -771,7 +771,10 @@ fn grab_minimum_grows_a_resize_dropped_by_session_lock() {
     let _lock = h.client.lock_session();
     h.roundtrip();
     assert_eq!(h.wire.state.session_lock.phase(), Phase::Locking);
-    assert!(h.comp().interactive.is_some(), "resize awaits the host pass");
+    assert!(
+        h.comp().interactive.is_some(),
+        "resize awaits the host pass"
+    );
 
     let output = h.wire.inner.output.name();
     h.wire.state.session_lock.mark_built(&output);
@@ -827,7 +830,10 @@ fn grab_minimum_grows_on_release_after_the_original_minimum_is_restored() {
     let_go(&mut h);
     apply(&mut h, &window);
     let height = slot::decided_size(&window).unwrap().h;
-    assert!(height >= 600, "released resize left height {height} below 600");
+    assert!(
+        height >= 600,
+        "released resize left height {height} below 600"
+    );
 }
 
 #[test]
