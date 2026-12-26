@@ -595,7 +595,14 @@ on bus.gap
   $closes = $gap_closes
   $gap_builds = false
   $gap_closes = false
-  if $builds then reconcile(nil) end
+  if $builds then
+    -- A failed build read must not lose the closes taken with it.
+    try
+      reconcile(nil)
+    catch $m
+      eprint("streamd: open builds could not be read: " .. $m)
+    end
+  end
   if $closes then recover_closes() end
 end
 
