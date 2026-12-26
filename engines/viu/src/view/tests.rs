@@ -1249,6 +1249,43 @@ fn fitted_clock_uses_the_design_line_height() {
     assert_eq!(scene.layout.nodes["time"].height(), 25.);
 }
 
+#[test]
+fn fitted_sizes_are_kept_only_once_the_new_fonts_are_in_use() {
+    let look = |weight| {
+        let mut desktop = settings::Desktop::default();
+        desktop.appearance.font_weight = Some(weight);
+        Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap())
+    };
+    let source = clock_source(true, true, "9:59");
+    let mut scene = SceneUi::with_look(content(&source, None, false), look(400));
+    let ctx = egui::Context::default();
+    scene.setup(&ctx);
+    let kept_after_a_pass = |scene: &mut SceneUi| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(360., 52.),
+                )),
+                ..Default::default()
+            },
+            |ui| scene.show(ui, &mut Vec::new()),
+        );
+        output.textures_delta.clear();
+        scene
+            .responsive_layouts
+            .borrow()
+            .iter()
+            .any(Option::is_some)
+    };
+    assert!(!kept_after_a_pass(&mut scene));
+    assert!(kept_after_a_pass(&mut scene));
+    // `show` installs the new look inside the pass.
+    scene.apply_appearance(look(700));
+    assert!(!kept_after_a_pass(&mut scene));
+    assert!(kept_after_a_pass(&mut scene));
+}
+
 fn row_scene(width: u32, nodes: &str) -> SceneUi {
     let source = format!(
         "---\nscene: 1\nname: fit-row\ncitizen: test\n---\n```mix\nroot: {{widget: \"row\", min_width: {width}, max_width: {width}, gap: 10, children: [\"time\", \"date\"]}}\n{nodes}\n```\n"

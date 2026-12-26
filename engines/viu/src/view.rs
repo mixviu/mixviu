@@ -435,6 +435,9 @@ pub struct SceneUi {
     // Overlay height probes and painted passes can alternate at different
     // bounds. Keep one fit result for each.
     responsive_layouts: RefCell<[Option<CachedLayout>; 2]>,
+    /// The pass in which the look was last installed. egui starts using new
+    /// fonts with the pass after it, so sizes measured in this one are not kept.
+    fonts_pass: Option<u64>,
     /// Each scrolling list's offset (points from its top).
     scroll: BTreeMap<String, f32>,
     /// The look installed on the context: (look identity, dialog).
@@ -464,6 +467,7 @@ impl SceneUi {
             textures: BTreeMap::new(),
             layout: SceneLayout::default(),
             responsive_layouts: RefCell::default(),
+            fonts_pass: None,
             scroll: BTreeMap::new(),
             installed: None,
             focused: None,
@@ -663,6 +667,7 @@ impl SceneUi {
             .map_or(0, |look| Arc::as_ptr(look) as usize);
         crate::appearance::install(ctx, &self.theme(), self.text_scale(), self.content.dialog);
         self.responsive_layouts = RefCell::default();
+        self.fonts_pass = Some(ctx.cumulative_pass_nr());
         self.installed = Some((identity, self.content.dialog));
     }
 
@@ -684,6 +689,7 @@ impl SceneUi {
         if self.installed != Some((identity, self.content.dialog)) {
             crate::appearance::install(&ctx, &self.theme(), self.text_scale(), self.content.dialog);
             self.responsive_layouts = RefCell::default();
+            self.fonts_pass = Some(ctx.cumulative_pass_nr());
             self.installed = Some((identity, self.content.dialog));
         }
         // Escape: a dialog hides (Quoin's chrome::dialog), an edge reports it.
@@ -742,7 +748,8 @@ impl SceneUi {
             scroll.allocated_width(),
             &measure,
         );
-        *slot = layout.responsive.then(|| CachedLayout {
+        let settled = self.fonts_pass != Some(ctx.cumulative_pass_nr());
+        *slot = (settled && layout.responsive).then(|| CachedLayout {
             context: ctx.clone(),
             pixels_per_point,
             bounds,
