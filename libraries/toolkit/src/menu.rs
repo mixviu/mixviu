@@ -1450,11 +1450,19 @@ pub fn context_with_tooltips(
     entries: &[Entry],
     tooltips: &[(&'static str, String)],
 ) -> Option<Cow<'static, str>> {
+    with_tooltips(ui, tooltips, |ui| context(ui, response, entries))
+}
+
+/// Attach the same disabled-row hints to a standalone menu.
+pub fn with_tooltips<T>(
+    ui: &mut Ui,
+    tooltips: &[(&'static str, String)],
+    draw: impl FnOnce(&mut Ui) -> T,
+) -> T {
     let ctx = ui.ctx().clone();
-    // The rows read the same place as an anchored menu's.
     let key = crate::window_id(ctx.viewport_id(), "toolkit.anchored-tooltips");
     ctx.data_mut(|d| d.insert_temp(key, tooltips.to_vec()));
-    let picked = context(ui, response, entries);
+    let picked = draw(ui);
     ctx.data_mut(|d| d.remove::<Vec<(&'static str, String)>>(key));
     picked
 }

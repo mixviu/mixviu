@@ -60,6 +60,13 @@ fn mix_app_name(app: &str) -> Option<&str> {
         .or_else(|| app.strip_prefix("dev.mixos."))
 }
 
+/// Resolve the actual viewport before preference canonicalisation.
+pub fn app_menu_target(window: &Window) -> Option<(String, String)> {
+    let app = app_id(window)?;
+    let (service, viewport) = titlebar_target(&app)?;
+    Some((service.into(), viewport.into()))
+}
+
 fn titlebar_target(app: &str) -> Option<(&str, &str)> {
     // The generic viu host and shipped bundles use these app-id namespaces.
     let name = mix_app_name(app)
@@ -139,9 +146,14 @@ pub fn execute_action(window: &Window, command: &str) -> bool {
         return false;
     }
     let app = app_id(window).unwrap_or_default();
+    emit_action(&service, menu_viewport(&app), command)
+}
+
+/// Queue an action after the placement menu has checked the target.
+pub fn emit_action(service: &str, viewport: Option<&str>, command: &str) -> bool {
     ACTION_EMIT.with_borrow(|emit| {
         emit.as_ref()
-            .is_some_and(|emit| emit(&service, menu_viewport(&app), command))
+            .is_some_and(|emit| emit(service, viewport, command))
     })
 }
 
@@ -338,8 +350,9 @@ pub(crate) fn frame_corners(
     let fullscreen = fullscreen || committed_fullscreen(window);
     let server_frame = !fullscreen && owns_frame(window);
     let ssd = server_frame && theme.is_some();
-    let hidden = server_frame && crate::title_bar::hidden(window);
-    let square = fullscreen || constrained(window) || hidden;
+    let bar_hidden = crate::title_bar::hidden(window);
+    let hidden = server_frame && bar_hidden;
+    let square = fullscreen || constrained(window) || bar_hidden;
     FrameCorners {
         fullscreen,
         ssd,
