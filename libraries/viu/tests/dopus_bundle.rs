@@ -421,7 +421,7 @@ fn chooser_mix_mounts_shared_frame_and_keeps_native_save_focus_and_rows() {
     open["request"]["title"] = json!("Open file");
     open["request"]["accept_label"] = json!("Open");
     open["request"]["current_name"] = serde_json::Value::Null;
-    runtime.event("chooser.open".into(), open).unwrap();
+    runtime.event("chooser.open".into(), open.clone()).unwrap();
     let completion = done(&runtime, &rx);
     assert_eq!(completion.reply.unwrap().rc, 0);
     let model = completion.model.unwrap();
@@ -433,6 +433,77 @@ fn chooser_mix_mounts_shared_frame_and_keeps_native_save_focus_and_rows() {
     assert_eq!(toggled.reply.unwrap().rc, 0);
     assert_eq!(toggled.model.unwrap()["places_hidden"], false);
     assert!(!preference.exists());
+
+    // The list keeps its room, and the buttons stay in view, with every number
+    // of extra choices.
+    for (count, height) in [(16, 450.0), (16, 240.0), (2, 450.0), (0, 450.0)] {
+        let options = json!([{"id":"yes","label":"Yes"},{"id":"no","label":"No"}]);
+        open["request"]["choices"] = (0..count)
+            .map(|i| json!({"id":format!("c{i}"),"label":format!("Choice {i}"),"options":options,"default":"yes"}))
+            .collect();
+        runtime
+            .event("chooser.open".into(), open.clone())
+            .unwrap();
+        let model = done(&runtime, &rx).model.unwrap();
+        assert_eq!(model["option_rows"], count);
+        let mut view = viu::gold_frame::mount(&source, model).unwrap();
+        let ctx = egui::Context::default();
+        viu::appearance::install(&ctx);
+        let mut time = 0.0;
+        let mut frame = |view: &mut viu::view::SceneView, tab: bool| {
+            time += 0.1;
+            let events = [true, false]
+                .into_iter()
+                .filter(|_| tab)
+                .map(|pressed| egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .collect();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(615.0, height),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                view.show(ui);
+            });
+            let last = format!("Choice {}", count - 1);
+            let shown = output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text)
+                    if text.galley.text() == last
+                        && shape.clip_rect.contains(text.pos)
+                        && shape.clip_rect.contains(text.pos + text.galley.size()))
+            });
+            output.drop_without_applying_deltas();
+            shown
+        };
+        for _ in 0..3 {
+            frame(&mut view, false);
+        }
+        let at = |id: &str| view.geometry[id];
+        let case = format!("{count} choices at {height}");
+        assert!(at("gold-header").bottom() <= at("location").top(), "{case}");
+        assert!(at("location").bottom() <= at("files").top(), "{case}");
+        assert!(at("files").bottom() <= at("accept").top(), "{case}");
+        assert!(at("accept").bottom() <= height, "{case}");
+        let room = at("accept").top() - at("location").bottom();
+        assert!(at("files").height() >= room / 2.0, "{case}: {room}");
+        if count == 16 {
+            assert!(!frame(&mut view, false), "{case}");
+            // Tab reaches the last choice, which comes into view.
+            assert!((0..60).any(|_| frame(&mut view, true)), "{case}");
+        } else if count == 2 {
+            assert!(frame(&mut view, false), "{case}");
+        }
+    }
 }
 
 #[test]
