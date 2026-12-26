@@ -1014,13 +1014,21 @@ fn clock_frame(
     bar: f32,
     readback: &mut readback::Readback,
 ) -> Vec<(String, f32, egui::Rect)> {
+    bar_frame(scene, egui::vec2(360., bar), readback)
+}
+
+fn bar_frame(
+    scene: &mut SceneUi,
+    bar: egui::Vec2,
+    readback: &mut readback::Readback,
+) -> Vec<(String, f32, egui::Rect)> {
     let ctx = egui::Context::default();
     scene.setup(&ctx);
     let mut output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(360., bar),
+                bar,
             )),
             ..Default::default()
         },
@@ -1113,6 +1121,114 @@ fn fitted_clocks_keep_their_text_in_both_bars() {
                         .iter()
                         .any(|(label, size, _)| label == "10:00" && *size == expected_time)
                 );
+            }
+        }
+    }
+}
+
+/// The shipped bars, as opposed to the look-alikes above: `sized` gives the
+/// scene as it was before its texts could fit.
+fn shipped_bar(bottom: bool, sized: bool) -> Arc<Content> {
+    let (source, swaps): (&str, &[(&str, &str)]) = if bottom {
+        (
+            include_str!("../../../../share/scenes/panel/scene.mix"),
+            &[
+                (r#""fit":{"max":19,"min":15}"#, r#""size":19"#),
+                (r#""optional":true,"#, ""),
+            ],
+        )
+    } else {
+        (
+            include_str!("../../../../share/scenes/topbar/scene.mix"),
+            &[
+                (r#""fit":{"max":17,"min":13}"#, r#""size":17"#),
+                (r#""fit":{"max":12,"min":10}"#, r#""size":12"#),
+            ],
+        )
+    };
+    let mut source = source.to_owned();
+    for (fitted, before) in swaps {
+        assert!(source.contains(fitted), "{fitted}");
+        if sized {
+            source = source.replace(fitted, before);
+        }
+    }
+    let mut document = scene::parse(&source).unwrap();
+    let model = document.model.as_mut().unwrap();
+    model["clock"]["time"] = json!("9:59");
+    if bottom {
+        model["clock"]["date"] = json!("Sun 27 Dec");
+    } else {
+        for name in ["apps", "term", "files", "shot", "settings"] {
+            model[name]["has_icon"] = json!(false);
+        }
+        for name in ["restart", "poweroff"] {
+            model[name]["show_label"] = json!(true);
+        }
+    }
+    let tree = scene::resolve(&document).unwrap();
+    let lists = crate::templates::validate_templates(&tree).unwrap();
+    Arc::new(Content {
+        tree,
+        lists,
+        revision: 1,
+        frame: None,
+        dialog: false,
+    })
+}
+
+#[test]
+fn shipped_bars_keep_large_text_inside() {
+    for (scale, interface, bottom_size, top_size) in [
+        (1., None, 19., 17.),
+        (1.25, None, 19., 21.),
+        (1.5, None, 28., 23.),
+        (2., None, 33., 23.),
+        (3., None, 33., 23.),
+        (3., Some(18.), 33., 23.),
+    ] {
+        let mut desktop = settings::Desktop::default();
+        desktop.ui.text_scale = scale;
+        desktop.appearance.font_size = interface;
+        let look =
+            Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
+        for (bottom, height, expected) in [(true, 52., bottom_size), (false, 36., top_size)] {
+            let case = format!("bottom={bottom}, scale={scale}, font={interface:?}");
+            let bar = egui::vec2(1920., height);
+            let mut scene = SceneUi::with_look(shipped_bar(bottom, false), look.clone());
+            let text = bar_frame(&mut scene, bar, &mut readback::Readback::default());
+            let rects = &scene.layout.nodes;
+            let time = text.iter().find(|(label, ..)| label == "9:59").unwrap();
+            assert_eq!(time.1, expected, "{case}");
+            assert!(rects["root"].contains_rect(rects["clock"]), "{case}");
+            assert!(rects["clock"].contains_rect(rects["clock_time"]), "{case}");
+            if bottom {
+                let shown = scale <= 1.25;
+                assert_eq!(rects.contains_key("clock_date"), shown, "{case}");
+                if shown {
+                    assert!(rects["clock"].contains_rect(rects["clock_date"]), "{case}");
+                }
+            } else {
+                for (button, label) in [
+                    ("apps_btn", "apps_t"),
+                    ("term_btn", "term_t"),
+                    ("files_btn", "files_t"),
+                    ("shot_btn", "shot_t"),
+                    ("settings_btn", "settings_t"),
+                    ("pw_restart", "pw_restart_t"),
+                    ("pw_off", "pw_off_t"),
+                ] {
+                    let (button, rect) = (rects[button].y_range(), rects[label].y_range());
+                    assert!(
+                        button.min <= rect.min && rect.max <= button.max,
+                        "{case}: {label} {rect:?} in {button:?}"
+                    );
+                }
+            }
+            if scale == 1. {
+                let mut before = SceneUi::with_look(shipped_bar(bottom, true), look.clone());
+                bar_frame(&mut before, bar, &mut readback::Readback::default());
+                assert_eq!(*rects, before.layout.nodes, "{case}");
             }
         }
     }
