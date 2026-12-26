@@ -73,3 +73,68 @@ Step 2 introduces desk-rooted roles and revocable grants after design review.
 Step 3 migrates legitimate callers before enforcement; reads stay open and
 input is refused while the session is locked. Capture has its own class for
 future grants because it exposes screen pixels.
+
+## Durable handover diagnostics
+
+Each native instance appends `handover-<socket>.jsonl` under
+`slots::persist::path::base::state_dir()`: currently `$XDG_STATE_HOME/mix/viud`,
+or `/home/user/.local/state/mix/viud` with the default environment. The socket
+separates instances sharing a home. No configuration is required. Rows use
+`write_all` and `sync_data` because a host reset can lose the page cache.
+The directory is synced on open and rotation to preserve the file names.
+Rotation at 1 MiB keeps one `.jsonl.1` file of at most 1 MiB. A live file
+already over the cap is truncated before appending. Oversized rows are
+skipped with one warning per instance. A returned I/O error warns once and
+disables the trail. A hung disk stalls viud during a synchronous trail write.
+
+Rows contain `ts` (UTC RFC 3339 milliseconds), `boot_ns` (CLOCK_BOOTTIME),
+`pid`, `socket`, `seq`, `event`, `phase`, nullable `connector`, `crtc`, `mode`
+(`WxH@Hz`), and `ok`, `error`, `elapsed_ms` on `deferred`, `queued`,
+`submitted` and `end` rows. History envelope
+fields are included (`ts_utc`, `source`, `kind`, `class`, `ref`, `data`);
+`node` is null until a history reader supplies node provenance. Sequence
+numbers restart per process. Recorded rows are private operator data.
+
+`VtWatch` marks session startup. The first watcher readiness reports
+`VtWaiting` or `VtActive`. A background session can wait here indefinitely
+before `SeatAcquired` and the first native output initialisation.
+
+`PauseSession` marks receipt; `CrtcClear` records each disabling attempt,
+including revoked-master errors. `DisplayPaused` and `InputSuspended` mark
+completion. All pause rows stay in memory until the display/input pause
+transaction returns, so trail I/O cannot delay CRTC release. A reset during
+that transaction can therefore leave no pause rows.
+
+`ActivateSession` covers initial attachment and resume. `ReclaimModeset`
+starts for every connector are durable before the device-wide activation;
+their ends share that manager call's result. `SurfaceReset` records each
+surface reset. `FirstVblank` marks watchdog retirement and includes
+`since_activate_ms`. `InitializeOutput` records startup and runtime mode
+fallback attempts; `SubmitModeset` covers real modeset submissions outside
+steady page flips. `ModeChange` covers provisional changes and reverts.
+`OutputDrop` records output removal. `DpmsOn`, `DpmsOff` and
+`DpmsReclaimModeset` cover panel power recovery. `Blank`/`Unblank` record
+logical requests; `BlankTest`/`BlankCommit` record individual atomic work,
+including cleanup and restoration.
+`ConnectorPropsTest`/`ConnectorPropsCommit` cover connector colour-property
+transactions using `ALLOW_MODESET`.
+
+For `SubmitModeset`, group attempts on a pipe by `submission_ns` (the first
+start's boot time). An attempt writes one `start` before queueing. A rejection
+awaiting recovery records `deferred` with the error and `commit_pending`.
+Watchdog re-kicks write a row only when the error, `commit_pending` or outcome
+changes. A `queued` row means the queue accepted the frame. An older flip that
+triggers a delayed submit records `submitted`. Only a vblank returning the
+matching frame ID ends the attempt successfully. Queue failure, missing
+feedback frame, completion error, lost flip rescued by the idle watchdog or
+cancellation ends it with `ok: false` and a reason. The `end` row includes
+`retry_count` and the UTC timestamps of the first and last queue calls
+(`first_ts` and `last_ts`). Ordinary flips and timer ticks in themselves
+produce no rows.
+
+After a crash, preserve both files before restarting repeatedly. Read `.1`
+then `.jsonl`; group by socket and PID, and compare `boot_ns` within the same
+host boot (retain the host boot identity alongside the files). A final start
+without an end bounds the unfinished operation; it does not prove its cause.
+Pause rows are retrospective, with their original timestamps. Existing
+journal messages remain useful for error detail. This adds no history verb.
