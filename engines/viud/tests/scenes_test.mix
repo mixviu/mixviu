@@ -559,6 +559,9 @@ title: "Locally edited bar"
     $m = $l.edge_mode_intent($m, $sender, $intent)
     check($m.mode_diagnostic.error_code == "SCENES_HOST_TOO_OLD" and not $m.response.stored and read_file($mode_path) == $before, "old host has no storage capability")
   end
+  $mark = log_mark()
+  $bare = $l.restore_topbar_default(merge($m, {scenes:delete($m.scenes, "topbar")}))
+  check($bare.mode_diagnostic.error_code == "SCENES_HOST_TOO_OLD" and len(since($mark,"shell.panel.pin")) == 0, "a desk without a topbar scene has nothing to restore")
   $host_state.old_mode_host = false
   $host_state.generation = $host_state.generation + 1
   $m.panel_generation = to_string($host_state.generation)
