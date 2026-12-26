@@ -402,7 +402,8 @@ end
 on agent.session.ended
   $sid = body().session
   if $S.sessions[$sid] == nil then return nil end
-  $S.exited[$sid] = true
+  -- Before the reopen is set, the exit is of a run that this load did not close.
+  if $S.sessions[$sid].reopen != nil then $S.exited[$sid] = true end
   if not gap_pending() then recover($sid) end
 end
 
