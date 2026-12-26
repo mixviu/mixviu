@@ -202,13 +202,24 @@ fn undefined_in_interpolation(name: &str) -> MixError {
     } else {
         ""
     };
+    // A default would hide this mistake for good, so do not offer one.
+    let hint = match without_inner_dollar(name) {
+        // Only the head of the path is known here, so no corrected form.
+        Some(_) => "drop the inner $: interpolation takes the bare name".to_owned(),
+        None => format!("use ${{{name} ?? default}} for a fallback"),
+    };
     MixError::RuntimeError {
         span: None,
-        msg: format!(
-            "undefined variable '${name}' in interpolation \
-             (use ${{{name} ?? default}} for a fallback){number}"
-        ),
+        msg: format!("undefined variable '${name}' in interpolation ({hint}){number}"),
     }
+}
+
+/// The spec of `${$name…}` as it was meant, `name…`; nothing for any other
+/// spec. A `$` further in, as in `${m[$key]}`, is an ordinary expression.
+pub(crate) fn without_inner_dollar(spec: &str) -> Option<&str> {
+    let bare = spec.trim().strip_prefix('$')?;
+    bare.starts_with(|c: char| c.is_alphabetic() || c == '_')
+        .then_some(bare)
 }
 
 pub(crate) fn split_interp_coalesce(spec: &str) -> (&str, Option<(InterpCoalesce, &str)>) {
