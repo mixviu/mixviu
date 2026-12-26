@@ -147,6 +147,86 @@ fn restart_restores_split_and_slots_with_logical_float_geometry_at_a_new_scale()
 }
 
 #[test]
+fn restored_tile_float_geometry_is_clamped_to_the_current_output() {
+    let mut before = Harness::new();
+    let output = before.wire.inner.output.name();
+    let (left, left_window) = open(&mut before, "example.term");
+    let host = &mut before.wire.inner;
+    host.space.state.map_element(left_window.clone(), (400, 300), false);
+    slot::set_expected_size(&left_window, (600, 400).into());
+    geometry::set_placement(
+        &mut host.comp,
+        &mut host.space.state,
+        left,
+        &left_window,
+        Placement::Tiled {
+            slot: TileSlot::Left,
+            output: output.clone(),
+        },
+    );
+    let windows = policy_host::remember::capture_windows(
+        &host.comp,
+        vec![&host.space, &host.other_space],
+        &[],
+    );
+    let (fields, _, _) = policy_host::remember::snapshot_fields(
+        windows,
+        json!({}),
+        1,
+        host.comp.saved_tile_splits(),
+    );
+    let path = SnapshotFile(std::env::temp_dir().join(format!(
+        "viud-restart-clamp-test-{}.json",
+        std::process::id()
+    )));
+    model::environment::preference::base::save_fields_at(&path.0, fields).unwrap();
+    drop(before);
+
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path.0).unwrap()).unwrap();
+    let mut after = Harness::new();
+    let host = &mut after.wire.inner;
+    // A much larger scale: the saved float rectangle no longer fits.
+    host.output
+        .change_current_state(None, None, Some(Scale::Integer(4)), None);
+    host.space.state.map_output(&host.output, (0, 0));
+    policy_host::remember::restore_fields(
+        &mut host.comp,
+        &saved["remembered_windows"],
+        &saved["remembered_tile_splits"],
+    );
+    let (id, window) = open(&mut after, "example.term");
+    let host = &mut after.wire.inner;
+    let bounds = host.space.state.output_geometry(&host.output).unwrap();
+    let inside = |loc: smithay::utils::Point<i32, smithay::utils::Logical>,
+                  size: smithay::utils::Size<i32, smithay::utils::Logical>| {
+        loc.x >= bounds.loc.x
+            && loc.y >= bounds.loc.y
+            && loc.x + size.w <= bounds.loc.x + bounds.size.w
+            && loc.y + size.h <= bounds.loc.y + bounds.size.h
+    };
+    assert!(matches!(host.comp.placement(id), Placement::Tiled { .. }));
+    let float = host.comp.float_geometry(id).unwrap();
+    assert!(
+        inside(float.location, float.size),
+        "saved float geometry {float:?} escapes {bounds:?}"
+    );
+    geometry::set_placement(
+        &mut host.comp,
+        &mut host.space.state,
+        id,
+        &window,
+        Placement::Floating,
+    );
+    let loc = host.space.state.element_location(&window).unwrap();
+    let size = slot::expected_size(&window).unwrap_or(window.geometry().size);
+    assert!(
+        inside(loc, size),
+        "un-tiled window at {loc:?} {size:?} escapes {bounds:?}"
+    );
+}
+
+#[test]
 fn late_app_id_cannot_override_pid_hint_or_consume_its_app_rows() {
     let mut h = Harness::new();
     let output = h.wire.inner.output.name();
