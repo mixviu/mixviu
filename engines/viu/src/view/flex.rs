@@ -262,15 +262,12 @@ impl FittedText {
             }
         };
         let fixed_line = self.line_height.or(self.style.line_height);
-        let height_limit = if fixed_line.is_some_and(|line| line > bounds.height + EPSILON) {
-            0.0
-        } else {
-            let extent = if fixed_line.is_some() {
-                self.measured.y
-            } else {
-                self.line(self.max)
-            };
-            limit(bounds.height, extent).min(limit(bounds.height, self.measured.y))
+        let height_limit = match fixed_line {
+            Some(line) if line > bounds.height + EPSILON => 0.0,
+            Some(_) => limit(bounds.height, self.measured.y),
+            // Font row metrics include their own leading. The scene's
+            // proportional line already supplies that space.
+            None => limit(bounds.height, self.line(self.max)),
         };
         let width_limit = limit(bounds.width, self.measured.x).max(self.min);
         let mut size = (height_limit.min(width_limit) + EPSILON).floor();
@@ -293,7 +290,7 @@ impl FittedText {
         if actual.x > bounds.width + EPSILON && size > self.min {
             corrected = corrected.min((size * bounds.width / actual.x).floor().max(self.min));
         }
-        if actual.y > bounds.height + EPSILON {
+        if fixed_line.is_some() && actual.y > bounds.height + EPSILON {
             corrected = corrected.min((size * bounds.height / actual.y).floor());
         }
         actual *= corrected / size;
