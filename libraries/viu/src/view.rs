@@ -3062,7 +3062,10 @@ impl SceneView {
                 remaining.height()
             })
             .max(0.0);
-            let size = requested.clamp(0.0, maximum);
+            let limit = placement["max_fraction"]
+                .as_f64()
+                .map_or(maximum, |share| maximum.min(share as f32 * dimension));
+            let size = requested.clamp(0.0, limit.max(0.0));
             let mut rect = remaining;
             match edge {
                 "left" => {
