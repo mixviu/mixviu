@@ -34,15 +34,35 @@ struct Ink {
     icon: Option<Color32>,
     plain_text: Color32,
     plain_value: Color32,
+    plain_icon: Color32,
+    plain_warning: Color32,
+    plain_accent: Color32,
+    plain_on_accent: Color32,
 }
 
 impl Ink {
+    fn strongest(&self) -> Color32 {
+        let bg = design::roles::from_bytes(self.background.to_array());
+        toolkit::style::colour(design::desktop_palette::tile_ink(bg))
+    }
+
+    fn choose(&self, role: &str, tune: Option<Color32>, plain: Color32) -> Color32 {
+        tune.filter(|&c| self.readable(c, role))
+            .or_else(|| self.readable(plain, role).then_some(plain))
+            .unwrap_or_else(|| self.strongest())
+    }
+
     fn readable(&self, colour: Color32, role: &str) -> bool {
         use design::roles::{PAIRS, from_bytes};
+        let background = if role == "on.accent" {
+            "accent"
+        } else {
+            "surface"
+        };
         let pair = PAIRS
             .iter()
-            .find(|p| p.foreground == role && p.background == "surface")
-            .expect("shared surface contrast pair");
+            .find(|p| p.foreground == role && p.background == background)
+            .expect("shared contrast pair");
         let drawn = self.background.blend(colour);
         pair.measure(
             from_bytes(drawn.to_array()),
@@ -101,18 +121,18 @@ impl Look {
             return look;
         }
         let tune = |slot| theme.tuned_colour(slot);
-        let text = tune("text");
-        let icon = tune("icon");
-        if text.is_some() || icon.is_some() {
-            look.ink = Some(Ink {
-                background: look.window,
-                contrast: theme.context().contrast,
-                text,
-                icon,
-                plain_text: look.text,
-                plain_value: look.value,
-            });
-        }
+        look.ink = Some(Ink {
+            background: look.window,
+            contrast: theme.context().contrast,
+            text: tune("text"),
+            icon: tune("icon"),
+            plain_text: look.text,
+            plain_value: look.value,
+            plain_icon: look.icon,
+            plain_warning: look.warning,
+            plain_accent: look.accent,
+            plain_on_accent: look.on_accent,
+        });
         look.window = tune("chrome").unwrap_or(look.window);
         look.sidebar = tune("dock").unwrap_or(look.sidebar);
         look.sidebar_selected = tune("row_selected").unwrap_or(look.sidebar_selected);
@@ -127,24 +147,82 @@ impl Look {
         look.field = tune("field").unwrap_or(look.field);
         look.field_border = tune("field_border").unwrap_or(look.field_border);
         look.warning = tune("warning").unwrap_or(look.warning);
-        look.on(look.window)
+        let (fill, mut page) = look.layer(look.window);
+        // A translucent window is checked against the actual root in draw.
+        if look.window.a() == 255 {
+            page.window = fill;
+        }
+        page
     }
 
     // Start from the served tunes on each surface, so a local fallback
     // never discards a readable tune on the next card or control.
-    pub(crate) fn on(mut self, fill: Color32) -> Self {
+    fn on(mut self, fill: Color32) -> Self {
         if let Some(ink) = &mut self.ink {
             ink.background = ink.background.blend(fill);
-            let text = ink.text.filter(|&c| ink.readable(c, "ink"));
-            self.text = text.unwrap_or(ink.plain_text);
-            self.value = text.unwrap_or(ink.plain_value);
-            self.icon = ink
-                .icon
-                .or(ink.text)
-                .filter(|&c| ink.readable(c, "icon"))
-                .unwrap_or_else(|| ink.plain_text.gamma_multiply(0.95));
+            self.text = ink.choose("ink", ink.text, ink.plain_text);
+            self.value = ink.choose("ink", ink.text, ink.plain_value);
+            let icon = ink.icon.filter(|&c| ink.readable(c, "icon")).or(ink.text);
+            self.icon = ink.choose("icon", icon, ink.plain_icon);
         }
         self
+    }
+
+    // Some mid-tones cannot support the text floor even with black or white.
+    // In that case keep the parent surface. Return the paint and inks together.
+    pub(crate) fn layer(self, fill: Color32) -> (Color32, Self) {
+        let child = self.on(fill);
+        if let (Some(parent), Some(ink)) = (self.ink, child.ink)
+            && !ink.readable(child.text, "ink")
+        {
+            let strongest = parent.strongest();
+            let bg = if parent.readable(strongest, "ink") {
+                parent.background
+            } else {
+                strongest
+            };
+            return (bg, self.on(bg));
+        }
+        (fill, child)
+    }
+
+    fn warning_ink(&self) -> Color32 {
+        self.ink.map_or(self.warning, |ink| {
+            ink.choose("warning", Some(self.warning), ink.plain_warning)
+        })
+    }
+
+    fn radio_dot(&self) -> Color32 {
+        self.ink.map_or(self.on_accent, |mut ink| {
+            ink.background = ink.background.blend(self.accent);
+            ink.choose("on.accent", Some(self.on_accent), ink.plain_on_accent)
+        })
+    }
+
+    // A thumbnail can contain any colour. Paint the measured composite
+    // opaquely so the pixels underneath cannot change the button contrast.
+    pub(crate) fn thumbnail_button(&self) -> (Color32, Color32) {
+        let (fill, button) = self.layer(self.button);
+        // The cross is an icon, so an icon tune reaches it. Untuned, it keeps
+        // the full-strength text colour it has always had.
+        button
+            .ink
+            .map_or((fill, button.text), |ink| (ink.background, button.icon))
+    }
+
+    pub(crate) fn link_ink(&self, colour: Color32) -> Color32 {
+        self.ink.map_or(colour, |ink| {
+            ink.choose("link", Some(colour), ink.plain_accent)
+        })
+    }
+
+    fn faded(&self, colour: Color32, alpha: f32) -> Color32 {
+        let faded = colour.gamma_multiply(alpha);
+        if self.ink.is_some_and(|ink| !ink.readable(faded, "ink")) {
+            colour
+        } else {
+            faded
+        }
     }
 
     fn untuned(theme: &toolkit::Theme, values: &Value) -> Self {
@@ -541,7 +619,12 @@ pub(crate) fn draw(
     let look = Look::of(&theme, &value["settings"]);
     let look = if look.window.a() < 255 && look.ink.is_some() {
         let root = crate::appearance::root_surface(ui.ctx(), ui.visuals());
-        look.on(root.blend(look.window))
+        let composite = root.blend(look.window);
+        let (fill, mut page) = look.layer(composite);
+        if fill != composite {
+            page.window = fill;
+        }
+        page
     } else {
         look
     };
@@ -556,9 +639,8 @@ pub(crate) fn draw(
             pos2(area.left() + 8.0, area.top()),
             pos2(area.left() + 288.0, area.bottom() - 8.0),
         );
-        ui.painter()
-            .rect_filled(card, Look::radius(look.r_s), look.sidebar);
-        let look = look.on(look.sidebar);
+        let (fill, look) = look.layer(look.sidebar);
+        ui.painter().rect_filled(card, Look::radius(look.r_s), fill);
         let inner = card.shrink(look.xxs.max(4.0));
         let mut side = ui.new_child(
             egui::UiBuilder::new()
@@ -577,11 +659,12 @@ pub(crate) fn draw(
         let mut query = search_query(ui.ctx(), query_key, accepted_query);
         let r = side
             .scope(|ui| {
-                let fill = theme.tuned_colour("field").unwrap_or(look.window);
-                let ink = look.on(fill).text;
+                let field_fill = theme.tuned_colour("field").unwrap_or(look.window);
+                let (fill, search) = look.layer(field_fill);
+                let ink = search.text;
                 ui.visuals_mut().weak_text_color = Some(ink);
                 ui.visuals_mut().text_edit_bg_color = Some(fill);
-                if theme.tuned_colour("text").is_some() {
+                if look.ink.is_some() {
                     ui.visuals_mut().override_text_color = Some(ink);
                 }
                 let field = toolkit::field::text_edit(
@@ -621,16 +704,26 @@ pub(crate) fn draw(
                         Sense::click(),
                     );
                     let selected = p["id"] == value["root"];
-                    collection::row_surface(ui, rect, selected, r.hovered());
-                    let row = if r.hovered() {
-                        look.on(ui.visuals().widgets.hovered.weak_bg_fill)
+                    let hover = ui.visuals().widgets.hovered.weak_bg_fill;
+                    let (fill, row) = if !selected && r.hovered() {
+                        look.layer(hover)
                     } else {
-                        look
+                        (hover, look)
                     };
-                    let row_ink = |secondary| match row.ink {
-                        Some(ink) if !selected && secondary && ink.icon.is_some() => row.icon,
-                        Some(ink) if !selected && !secondary && ink.text.is_some() => row.text,
-                        _ => collection::row_ink(ui, selected, secondary),
+                    collection::row_surface(ui, rect, selected, r.hovered() && fill == hover);
+                    let row_ink = |secondary| {
+                        let shared = collection::row_ink(ui, selected, secondary);
+                        match row.ink {
+                            Some(ink) if !selected && secondary => {
+                                if ink.icon.is_some() || !ink.readable(shared, "icon") {
+                                    row.icon
+                                } else {
+                                    shared
+                                }
+                            }
+                            Some(_) if !selected => row.text,
+                            _ => shared,
+                        }
                     };
                     let mut content = rect.shrink2(vec2(metrics.pad, 0.0));
                     if let Some(glyph) = crate::icons::Icon::from_name(text(p, "icon")) {
@@ -907,6 +1000,7 @@ pub(crate) fn draw(
                             } else {
                                 look.accent.gamma_multiply(0.5)
                             };
+                            let ink = look.link_ink(ink);
                             let galley = ui.painter().layout_no_wrap(
                                 text(extra, "label").into(),
                                 text_font(ui, 14.0),
@@ -960,9 +1054,9 @@ pub(crate) fn draw(
                         browser_notice(ui, &look, notice);
                     }
                     if value["pending"].is_object() {
-                        let look = look.on(look.card);
+                        let (fill, look) = look.layer(look.card);
                         egui::Frame::NONE
-                            .fill(look.card)
+                            .fill(fill)
                             .corner_radius(Look::radius(look.r_s))
                             .inner_margin(egui::Margin::symmetric(look.row_pad() as i8, 4))
                             .show(ui, |ui| {
@@ -1005,8 +1099,8 @@ pub(crate) fn draw(
                         } else {
                             look.card
                         };
+                        let (fill, look) = look.layer(fill);
                         ui.painter().rect_filled(rect, Look::radius(look.r_s), fill);
-                        let look = look.on(fill);
                         if let Some(glyph) = toolkit::Icon::from_name(text(p, "icon")) {
                             toolkit::button::paint_icon(
                                 ui,
@@ -1230,11 +1324,12 @@ fn cards(
                 }
             }
         }
+        let (fill, card) = look.layer(look.card);
         egui::Frame::NONE
-            .fill(look.card)
+            .fill(fill)
             .corner_radius(Look::radius(look.r_s))
             .show(ui, |ui| {
-                let look = &look.on(look.card);
+                let look = &card;
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for (index, row) in array(&section["rows"])
@@ -1291,7 +1386,7 @@ fn browser_notice(ui: &mut Ui, look: &Look, notice: &str) {
             ui.ctx(),
             crate::icons::Icon::from_name("circle-alert").unwrap(),
             16.0,
-            look.warning,
+            look.warning_ink(),
         ));
         ui.label(
             RichText::new(notice)
@@ -1345,7 +1440,7 @@ impl Labels {
                 toolkit::Icon::CircleAlert,
                 at + vec2(6.0, 8.0),
                 12.0,
-                look.warning,
+                look.warning_ink(),
             );
             ui.painter().galley(at + vec2(16.0, 0.0), g, look.text);
         }
@@ -1387,16 +1482,17 @@ fn standard_button(ui: &mut Ui, text: &str, look: &Look) -> Response {
     } else {
         look.button
     };
+    let (fill, button) = look.layer(fill);
     ui.painter()
         .rect_filled(rect, Look::radius(look.r_xl), fill);
-    let ink = look.on(fill).text;
+    let ink = button.text;
     ui.painter().galley(
         rect.center() - galley.size() / 2.0,
         galley,
         if ui.is_enabled() {
             ink
         } else {
-            ink.gamma_multiply(0.65)
+            button.faded(ink, 0.65)
         },
     );
     focus_ring(ui, &response, rect, look.r_xl, look);
@@ -1494,7 +1590,7 @@ fn radio_rows(
                         well: look.field,
                         outline: look.swatch_border,
                         hover: look.text,
-                        dot: look.on_accent,
+                        dot: look.radio_dot(),
                     }),
                 );
                 click
@@ -1848,8 +1944,9 @@ fn draw_control(
                                 ui.allocate_exact_size(vec2(each, height), Sense::click());
                             let ink = if selected || r.hovered() {
                                 let fill = if selected { raised } else { look.card_hover };
+                                let (fill, item) = look.layer(fill);
                                 ui.painter().rect_filled(rect, Look::radius(radius), fill);
-                                look.on(fill).text
+                                item.text
                             } else {
                                 look.text
                             };
@@ -1907,7 +2004,8 @@ fn draw_control(
                     } else {
                         look.field
                     };
-                    let ink = look.on(fill).text;
+                    let (fill, item) = look.layer(fill);
+                    let ink = item.text;
                     let galley = ui.painter().layout_no_wrap(
                         text(choice, "label").into(),
                         text_font(ui, 13.0),
@@ -1972,9 +2070,10 @@ fn draw_control(
             let height = 32.0_f32.max(text_height(ui, 14.0));
             let (rect, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+            let (fill, field) = look.layer(look.field);
             ui.painter()
-                .rect_filled(rect, Look::radius(look.r_xl), look.field);
-            let field = look.on(look.field);
+                .rect_filled(rect, Look::radius(look.r_xl), fill);
+            let (selection, active) = field.layer(look.sidebar_selected);
             let each = rect.width() / array(&row["choices"]).count().max(1) as f32;
             for (index, choice) in array(&row["choices"]).enumerate() {
                 let r = Rect::from_min_size(
@@ -1984,11 +2083,8 @@ fn draw_control(
                 let response = ui.interact(r, ui.scope_id().with((id, key, index)), Sense::click());
                 let selected = choice["value"] == row["value"];
                 if selected {
-                    ui.painter().rect_filled(
-                        r.shrink(1.0),
-                        Look::radius(look.r_xl),
-                        look.sidebar_selected,
-                    );
+                    ui.painter()
+                        .rect_filled(r.shrink(1.0), Look::radius(look.r_xl), selection);
                 }
                 let title = if selected {
                     format!("✓ {}", text(choice, "label"))
@@ -2001,11 +2097,7 @@ fn draw_control(
                     egui::Align2::CENTER_CENTER,
                     &title,
                     text_font(ui, 14.0),
-                    if selected {
-                        field.on(look.sidebar_selected).text
-                    } else {
-                        field.text
-                    },
+                    if selected { active.text } else { field.text },
                 );
                 response.widget_info(|| {
                     egui::WidgetInfo::selected(
@@ -2168,17 +2260,18 @@ fn draw_control(
                 ),
                 Sense::click(),
             );
-            let value = if r.hovered() {
+            let item = if r.hovered() {
+                let (fill, item) = look.layer(look.card_hover);
                 ui.painter()
-                    .rect_filled(rect, chrome.style.field_radius as f32, look.card_hover);
-                look.on(look.card_hover).value
+                    .rect_filled(rect, chrome.style.field_radius as f32, fill);
+                item
             } else {
-                look.value
+                *look
             };
             let ink = if ui.is_enabled() {
-                value
+                item.value
             } else {
-                value.gamma_multiply(0.65)
+                item.faded(item.value, 0.65)
             };
             toolkit::button::paint_icon(
                 ui,
@@ -2555,11 +2648,12 @@ fn draw_inline_row(
                     egui::ScrollArea::vertical()
                         .id_salt((id, key, "pick-scroll"))
                         .show(ui, |ui| {
+                            let (fill, card) = look.layer(look.card);
                             egui::Frame::NONE
-                                .fill(look.card)
+                                .fill(fill)
                                 .corner_radius(Look::radius(look.r_s))
                                 .show(ui, |ui| {
-                                    let look = &look.on(look.card);
+                                    let look = &card;
                                     ui.set_width(ui.available_width());
                                     ui.spacing_mut().item_spacing.y = 0.0;
                                     for (position, (index, choice)) in choices.iter().enumerate() {
@@ -2601,7 +2695,7 @@ fn draw_inline_row(
                                                 toolkit::Icon::Check,
                                                 rect.right_center() - vec2(look.m + 8.0, 0.0),
                                                 16.0,
-                                                look.accent,
+                                                look.link_ink(look.accent),
                                             );
                                         }
                                         r.widget_info(|| {
@@ -3033,10 +3127,13 @@ fn append_list(
     }
     ui.add_space(look.s);
     let mut extended = ui.data(|d| d.get_temp::<bool>(more_id)).unwrap_or(false);
-    let look = &look.on(look.card);
+    // The optional switch and the choices occupy separate cards on the
+    // same parent. Composite once for both, never over the search field.
+    let (fill, card) = look.layer(look.card);
+    let look = &card;
     if row["extended"] == true {
         egui::Frame::NONE
-            .fill(look.card)
+            .fill(fill)
             .corner_radius(Look::radius(look.r_s))
             .show(ui, |ui| {
                 egui::Frame::NONE
@@ -3074,7 +3171,7 @@ fn append_list(
         })
         .collect();
     egui::Frame::NONE
-        .fill(look.card)
+        .fill(fill)
         .corner_radius(Look::radius(look.r_s))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -3751,13 +3848,13 @@ fn cosmic_icon_button(
     };
     let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(24.0), sense);
     let ink = if response.hovered() && enabled {
-        ui.painter()
-            .circle_filled(rect.center(), 12.0, look.button_hover);
-        look.on(look.button_hover).value
+        let (fill, button) = look.layer(look.button_hover);
+        ui.painter().circle_filled(rect.center(), 12.0, fill);
+        button.value
     } else if enabled {
         look.value
     } else {
-        look.value.gamma_multiply(0.5)
+        look.faded(look.value, 0.5)
     };
     toolkit::button::paint_icon(ui, icon, rect.center(), 16.0, ink);
     focus_ring(ui, &response, rect, look.r_xl, look);
@@ -3773,16 +3870,86 @@ mod look_tests {
     use toolkit::Theme;
 
     fn with_text(colour: Color32) -> Theme {
+        tuned(Mode::Dark, &[("text", colour)])
+    }
+
+    fn tuned(mode: Mode, colours: &[(&str, Color32)]) -> Theme {
         let mut overlay = toolkit::theme::Overlay::default();
-        overlay
-            .chrome
-            .insert("text".into(), StyleColour(colour.to_srgba_unmultiplied()));
+        for &(slot, colour) in colours {
+            overlay
+                .chrome
+                .insert(slot.into(), StyleColour(colour.to_srgba_unmultiplied()));
+        }
         Theme::for_context(DesignContext {
-            mode: Mode::Dark,
+            mode,
             ..Default::default()
         })
         .with_overlay(overlay)
         .unwrap()
+    }
+
+    fn check_inks(look: Look, background: Color32) {
+        let ink = look.ink.expect("surface tunes need page contrast checks");
+        assert_eq!(ink.background, background);
+        assert!(ink.readable(look.text, "ink"), "{look:?}");
+        assert!(ink.readable(look.value, "ink"), "{look:?}");
+        assert!(ink.readable(look.icon, "icon"), "{look:?}");
+    }
+
+    fn check_card(mode: Mode, fill: Color32) {
+        let theme = tuned(mode, &[("card", fill)]);
+        let look = Look::of(&theme, &Value::Null);
+        // The shared repair can move the authored fill. Exercise the served
+        // card and the opposite-polarity surface independently.
+        check_inks(look.on(look.card), look.window.blend(look.card));
+        check_inks(look.on(fill), fill);
+    }
+
+    #[test]
+    fn light_card_alone_in_dark_mode() {
+        check_card(Mode::Dark, Color32::WHITE);
+    }
+
+    #[test]
+    fn dark_card_alone_in_light_mode() {
+        check_card(Mode::Light, Color32::BLACK);
+    }
+
+    #[test]
+    fn mid_grey_hover_alone() {
+        let theme = tuned(Mode::Dark, &[("hover", Color32::from_gray(128))]);
+        let look = Look::of(&theme, &Value::Null);
+        let (fill, hover) = look.layer(look.card_hover);
+        check_inks(hover, look.window.blend(fill));
+        let (fill, card) = look.layer(look.card);
+        let bg = look.window.blend(fill);
+        let (fill, hover) = card.layer(card.card_hover);
+        check_inks(hover, bg.blend(fill));
+        // Neither black nor white can reach the ink floor on this local fill.
+        let (fill, hover) = card.layer(Color32::from_gray(128));
+        assert_eq!(fill, bg);
+        check_inks(hover, bg);
+    }
+
+    #[test]
+    fn failing_icon_tries_passing_text_before_plain_icon() {
+        let yellow = Color32::from_rgb(255, 215, 95);
+        let theme = tuned(
+            Mode::Dark,
+            &[("icon", Color32::from_gray(160)), ("text", yellow)],
+        );
+        let look = Look::of(&theme, &Value::Null);
+        let card = look.on(Color32::from_gray(80));
+        let ink = card.ink.unwrap();
+        assert!(!ink.readable(ink.icon.unwrap(), "icon"));
+        assert!(ink.readable(yellow, "icon"));
+        assert_eq!(card.icon, yellow);
+    }
+
+    #[test]
+    fn unreadable_plain_fallback_is_checked_too() {
+        let look = Look::of(&with_text(Color32::WHITE), &Value::Null);
+        check_inks(look.on(Color32::WHITE), Color32::WHITE);
     }
 
     #[test]
@@ -3856,6 +4023,54 @@ mod look_tests {
                 }
             }
         }
+    }
+
+    /// Fixed values, so a change to the untuned page shows up here.
+    #[test]
+    fn untuned_preferences_keep_their_colours() {
+        for (mode, expected) in [
+            (
+                Mode::Dark,
+                [
+                    "2e2e2eff", "3b3b3bff", "434343ff", "12121240", "ffffffff", "f2f2f2f2",
+                    "ffffffff",
+                ],
+            ),
+            (
+                Mode::Light,
+                [
+                    "f2f2f2ff", "e4e4e4ff", "dadadaff", "36363640", "121212ff", "111111f2",
+                    "070707ff",
+                ],
+            ),
+        ] {
+            let theme = Theme::for_context(DesignContext {
+                mode,
+                ..Default::default()
+            });
+            let look = Look::of(&theme, &Value::Null);
+            let drawn = [
+                look.window,
+                look.sidebar,
+                look.card,
+                look.field,
+                look.text,
+                look.icon,
+                look.value,
+            ]
+            .map(|c| c.to_array().map(|b| format!("{b:02x}")).concat());
+            assert_eq!(drawn, expected, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn close_button_takes_an_icon_tune_and_is_unchanged_without_one() {
+        let green = Color32::from_rgb(120, 255, 160);
+        let plain = Look::of(&tuned(Mode::Dark, &[]), &Value::Null);
+        assert_eq!(plain.thumbnail_button(), (plain.button, plain.text));
+        let theme = tuned(Mode::Dark, &[("icon", green)]);
+        let look = Look::of(&theme, &Value::Null);
+        assert_eq!(look.thumbnail_button().1, green);
     }
 
     #[test]
