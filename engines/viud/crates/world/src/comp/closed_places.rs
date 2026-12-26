@@ -8,6 +8,7 @@ use std::{
 };
 use surfaces::SurfaceId;
 
+pub const MAX_APPS: usize = 64;
 pub const MAX_WINDOWS: usize = 8;
 
 #[derive(Default)]
@@ -44,11 +45,13 @@ impl ClosedPlaces {
         row: impl FnOnce(&str) -> Option<Value>,
     ) {
         self.discard(id);
-        if self
-            .by_app
-            .get(app.as_str())
-            .is_some_and(|rows| rows.len() >= MAX_WINDOWS)
-        {
+        // A client chooses its app IDs, so both counts are bounded before the
+        // row is built, whatever the number of windows that close in a pass.
+        let full = self.by_app.get(app.as_str()).map_or_else(
+            || self.by_app.len() >= MAX_APPS,
+            |rows| rows.len() >= MAX_WINDOWS,
+        );
+        if full {
             return;
         }
         let Some(row) = row(&app) else {
@@ -90,5 +93,19 @@ mod tests {
                 json!(10)
             ]
         );
+    }
+
+    #[test]
+    fn a_pass_builds_no_row_for_a_sixty_fifth_app() {
+        let mut places = ClosedPlaces::default();
+        for index in 0..MAX_APPS as u64 {
+            places.capture(SurfaceId(index), format!("app{index}"), |_| Some(json!(index)));
+        }
+        places.capture(SurfaceId(100), "new".into(), |_| panic!("built a row"));
+        // An app that is in the pass still has its room, and a window that
+        // changes its app ID gives its own room back first.
+        places.capture(SurfaceId(101), "app0".into(), |_| Some(json!(101)));
+        places.capture(SurfaceId(1), "new".into(), |_| Some(json!(1)));
+        assert_eq!(places.into_rows().count(), MAX_APPS + 1);
     }
 }

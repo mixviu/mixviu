@@ -4,10 +4,8 @@ use dispatcher::wire::trait_::wire_trait::WireTrait;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
-use world::comp::closed_places::MAX_WINDOWS;
+use world::comp::closed_places::{MAX_APPS, MAX_WINDOWS};
 use world::state::Loop;
-
-const MAX_APPS: usize = 64;
 
 /// Whether we wrote the places, and how many apps we kept without a window.
 pub fn snapshot(lp: &Loop) -> Result<(bool, usize), String> {
