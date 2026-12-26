@@ -336,6 +336,7 @@ where
         on_pane: true,
         visible: true,
         on_pane_awake: true,
+        culled_reach: None,
         opaque: Vec::new(),
     };
     if !force_capture && !visual_of(window).transformed() {
@@ -402,6 +403,7 @@ where
                             on_pane: true,
                             visible: false,
                             on_pane_awake: true,
+                            culled_reach: Some(reach),
                             opaque: Vec::new(),
                         },
                     );
