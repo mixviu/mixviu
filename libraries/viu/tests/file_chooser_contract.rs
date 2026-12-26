@@ -91,14 +91,17 @@ fn check_footer(size: Vec2) {
         }
         let row = h.get_by_label("Reports").rect();
         let footer = h.get_by_label("Open").rect();
+        let tracks: Vec<_> = h
+            .query_all_by_role(Role::ScrollBar)
+            .map(|bar| bar.rect())
+            .collect();
         assert!(
-            h.query_all_by_role(Role::ScrollBar).any(|bar| {
-                let track = bar.rect();
+            tracks.iter().any(|track| {
                 track.height() > track.width()
                     && track.top() >= row.bottom()
                     && track.bottom() <= footer.top()
             }),
-            "{size:?}: expected a vertical choices scrollbar between the file list and the footer"
+            "{size:?}: expected a vertical choices scrollbar between {row:?} and {footer:?}, got {tracks:?}"
         );
         let at = h.get_by_label(label).rect().center();
         h.hover_at(at);

@@ -590,7 +590,9 @@ impl FileChooser {
             let wanted = self
                 .options_content_height
                 .unwrap_or((reserved - gap).max(0.0));
-            let room = available - gap;
+            // The compact dialog can offer more layout space than its viewport.
+            let visible = ui.clip_rect().bottom() - ui.cursor().top();
+            let room = available.min(visible) - gap;
             if list_height + wanted > room {
                 // Within the body's budget (the dialog has reserved its footer),
                 // give the list at least half and let the options scroll.
