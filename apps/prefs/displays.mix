@@ -89,9 +89,14 @@ fn newer($a,$b)
   return len($a)>len($b) or (len($a)==len($b) and sort([$a,$b])[1]==$a and $a!=$b)
 end
 fn delta($d,$binding,$event,$gap)
-  if not deep_eq($event.binding,$binding) or len(keys($d.outputs))==0 then return $d end
+  if len(keys($d.outputs))==0 then return $d end
+  if $gap then
+    $d.revision=nil
+    return $d
+  end
+  if not deep_eq($event.binding,$binding) then return $d end
   if $d.revision!=nil and $event.incarnation==$d.incarnation and not newer($event.revision,$d.revision) then return $d end
-  if $gap or $d.revision==nil or $event.incarnation!=$d.incarnation or $event.prev!=$d.revision then
+  if $d.revision==nil or $event.incarnation!=$d.incarnation or $event.prev!=$d.revision then
     $d.revision=nil
     return $d
   end

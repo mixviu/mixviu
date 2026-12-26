@@ -768,7 +768,13 @@ on viu.job.completed
       $scale_only=$core.scale_only(keys($state.inflight_changes))
       $wallpaper_only=all(keys($state.inflight_changes),fn($key)=starts_with($key,"wallpaper."))
       if $wallpaper_only then $state.values=merge($state.values,$state.inflight_changes) end
-      if $scale_only then $state.displays=$displays.confirmed($state.displays,$state.pending.request,$answer.receipt) end
+      if $scale_only then
+        $request=$state.pending.request
+        $state.displays=$displays.confirmed($state.displays,$request,$answer.receipt)
+        if $state.revision==$request.expected_revision and $state.incarnation==$answer.receipt.incarnation then
+          $state.revision=$answer.receipt.revision
+        end
+      end
       $state.inflight_changes={};$state.dirty=false;$state.status="Write accepted; reading authoritative values"
       if $scale_only then $state.status=$nav.text_for("display-scale-saved")
       elif $wallpaper_only and $state.nav.page=="wallpaper" then
@@ -950,143 +956,65 @@ on prefs.intent
   end
 end
 
-on settingsd.desktop.keys.default.wallpaper
-  $state.wallpaper_refresh=true
+fn observe_display_settings($s,$change,$gap)
+  if not $s.connected or len(keys($s.displays.outputs))==0 then return $s end
+  $before=$s.displays.values
+  $ready=$s.displays.revision!=nil
+  $s.displays=$displays.delta($s.displays,$s.binding,$change,$gap)
+  if $s.displays.revision==nil then $s.displays=$displays.read_settings($s.displays,$s.binding) end
+  if not $gap and deep_eq($change.binding,$s.binding) and $change.incarnation==$s.incarnation and $change.prev==$s.revision and $core.scale_only(keys($change.changed ?? {})) then
+    $s.revision=$change.revision
+  end
+  $s=queued_prefs($s)
+  if not deep_eq($before,$s.displays.values) or $ready!=($s.displays.revision!=nil) then publish_prefs($s) end
+  return $s
 end
-
-on settingsd.desktop.keys.default.appearance
-  $state=hint_prefs($state)
-end
-
-on settingsd.desktop.keys.default.window
-  $state=hint_prefs($state)
-end
-
--- Dock still reads bottom.* on this shared prefix topic. The Panel page
--- uses scenes.changed; there is no top-only settings subscription.
-on settingsd.desktop.keys.default.shell.panels
-  $state=hint_prefs($state)
-end
-
-on settingsd.desktop.keys.default.workspaces
-  $state=hint_prefs($state)
-end
-
-on settingsd.desktop.delta.default
-  if not $state.connected or len(keys($state.displays.outputs))==0 then return end
-  $before=$state.displays.values
-  $ready=$state.displays.revision!=nil
-  $state.displays=$displays.delta($state.displays,$state.binding,$event.args,$event.headers.gap=="true")
-  if $state.displays.revision==nil then $state.displays=$displays.read_settings($state.displays,$state.binding) end
-  $state=queued_prefs($state)
-  if not deep_eq($before,$state.displays.values) or $ready!=($state.displays.revision!=nil) then publish_prefs($state) end
-end
-
-on props.changed
-  if $event.headers.topic!=$displays.comp..".props.changed" or not $state.connected then return end
-  if $event.headers.gap=="true" or $event.args.gap==true then
-    $state.displays=$displays.refresh($state.displays,$state.binding)
+fn observe_outputs($s,$change,$gap)
+  if not $s.connected then return $s end
+  if $gap then
+    $s.displays=$displays.refresh($s.displays,$s.binding)
   else
-    $before=$state.displays.outputs
-    $state.displays.outputs=$displays.comp_delta($before,$event.args)
-    if deep_eq($before,$state.displays.outputs) then return end
-    if not deep_eq(sort(keys($before)),sort(keys($state.displays.outputs))) then
-      $state.displays=$displays.read_settings($state.displays,$state.binding)
+    $before=$s.displays.outputs
+    $s.displays.outputs=$displays.comp_delta($before,$change)
+    if deep_eq($before,$s.displays.outputs) then return $s end
+    if not deep_eq(sort(keys($before)),sort(keys($s.displays.outputs))) then
+      $s.displays=$displays.read_settings($s.displays,$s.binding)
     end
   end
-  $state=queued_prefs($state);publish_prefs($state)
+  $s=queued_prefs($s);publish_prefs($s)
+  return $s
 end
 
-on settingsd.desktop.keys.default.sound
-  $state=hint_prefs($state)
-end
-
-on settingsd.desktop.keys.default.power
-  $state=hint_prefs($state)
-end
-
-on settingsd.desktop.keys.default.input
-  $state=hint_prefs($state)
-end
-
-on settingsd.desktop.keys.default.keymaps
-  $state=hint_prefs($state)
-end
-
-on settingsd.desktop.keys.default.apps_default
-  $state=hint_prefs($state)
-end
-
-on settingsd.desktop.keys.default.apps_startup
-  $state=hint_prefs($state)
-end
-
-on settingsd.desktop.keys.default.xwayland
-  $state=hint_prefs($state)
-end
-
-on settingsd.desktop.keys.default.agent_seat
-  $state=hint_prefs($state)
-end
-
-on settingsd.desktop.keys.default.time
-  $state=hint_prefs($state)
-end
-
-on settingsd.desktop.keys.default.region
-  $state=hint_prefs($state)
-end
-
-on settingsd.desktop.keys.default.accessibility
-  $state=hint_prefs($state)
-end
-
-on settingsd.desktop.keys.default.terminal
-  $state=hint_prefs($state)
-end
-
-on settingsd.desktop.keys.default.email
-  $state=hint_prefs($state)
-end
-
-on settingsd.desktop.keys.default.ced
-  $state=hint_prefs($state)
-end
-
-on settingsd.desktop.keys.default.apps
-  $state=hint_prefs($state)
-end
-
-on settingsd.desktop.keys.default.tune
-  $state=hint_prefs($state)
-end
-
-on settingsd.desktop.keys.default.state
-  $state=hint_prefs($state)
-end
-
-on sound.changed
-  $state=follow_sound($sound.changed($state,monotonic()))
-end
-on settingsd.desktop.look.default
-  $state=hint_prefs($state)
-end
-on bus.connected
-  -- A change may have been missed while the Bus was away.
-  $state.connected=true;$state=$sound.changed($state,monotonic());$state=$panel.refresh($state);$state=hint_prefs($state)
-  if $state.subscribed then $state.displays=$displays.refresh($state.displays,$state.binding);publish_prefs($state) end
-end
-on scenes.changed
-  $change=$event.args ?? {}
-  if $event.headers.gap=="true" or $change.delta!=true then
-    $state=$panel.hint($state)
-  else
-    $before=$state.panel
-    $state=$panel.delta($state,$change)
-    if not deep_eq($before,$state.panel) then publish_prefs($state) end
+-- The host routes notices here with their topic name, including the
+-- compositor service selected at launch.
+on prefs.notice
+  $topic=$event.args.command
+  $change=$event.args.args ?? {}
+  $gap=$event.headers.gap=="true" or $change.gap==true
+  if $topic=="settingsd.desktop.delta.default" then
+    $state=observe_display_settings($state,$change,$gap)
+  elif $topic==$displays.comp..".props.changed" or $topic=="bus.overflow" then
+    $state=observe_outputs($state,$change,$gap or $topic=="bus.overflow")
+  elif $topic=="settingsd.desktop.keys.default.wallpaper" then
+    $state.wallpaper_refresh=true
+  elif starts_with($topic,"settingsd.desktop.keys.default.") or $topic=="settingsd.desktop.look.default" then
+    $state=hint_prefs($state)
+  elif $topic=="sound.changed" then
+    $state=follow_sound($sound.changed($state,monotonic()))
+  elif $topic=="bus.connected" then
+    -- A change may have been missed while the Bus was away.
+    $state.connected=true;$state=$sound.changed($state,monotonic());$state=$panel.refresh($state);$state=hint_prefs($state)
+    if $state.subscribed then $state.displays=$displays.refresh($state.displays,$state.binding);publish_prefs($state) end
+  elif $topic=="bus.disconnected" then
+    $state.displays.revision=nil
+    $state.connected=false;$state.stale=true;$state.needs_read=true;publish_prefs($state)
+  elif $topic==$panel.topic() then
+    if $gap or $change.delta!=true then
+      $state=$panel.hint($state)
+    else
+      $before=$state.panel
+      $state=$panel.delta($state,$change)
+      if not deep_eq($before,$state.panel) then publish_prefs($state) end
+    end
   end
-end
-on bus.disconnected
-  $state.displays.revision=nil
-  $state.connected=false;$state.stale=true;$state.needs_read=true;publish_prefs($state)
 end
