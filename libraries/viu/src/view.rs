@@ -1387,7 +1387,8 @@ impl SceneView {
                         if self.tree.name == "gold-frame" && key == "gold-band" {
                             crate::gold_frame::fit_band(
                                 ui.ctx(), area.width(), &mut active,
-                                self.tree.model["frame"]["prefer_standard_room"] == true,
+                                self.tree.model["frame"]["prefer_standard_room"] == true
+                                    && node.ports["groups"]["gold-toolbar"]["minimum"] == "content.minimum",
                                 || measure("gold-menu", true),
                             );
                         }
