@@ -64,7 +64,8 @@ fn settings_tiles_pointer_clicks_keep_the_control_route_inside_viewport() {
         assert_eq!(events[0].0, "scene-quoin-settings");
         assert_eq!(events[0].1, "shell.settings.scheme");
         assert_eq!(events[0].2["node"], id);
-        assert_eq!(events[0].2["item"]["id"], "appearance");
+        // The tiles are plain rows of the page, not cells of a list.
+        assert!(events[0].2["item"].is_null(), "{name}: {events:?}");
     }
 }
 
