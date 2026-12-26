@@ -7,6 +7,9 @@
   lone-window fill apply. viud uses the committed width/height ratio at the
   usable height, then fits the seam to the client's actual reply. Spare
   height stays below the window. Top and bottom slots work across the width.
+  Growth stops at the neighbour's minimum content size, allowing for its
+  frame and gap. If the fit is impossible, the ordinary fill split applies
+  until the client or layout changes. Only the named slot sets the seam.
   `comp.tiles.get` reports the realised boundary in `split` and keeps the
   requested rule in `spec`.
 

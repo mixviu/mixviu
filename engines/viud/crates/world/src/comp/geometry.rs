@@ -755,7 +755,8 @@ pub fn refresh_usable(
             change.windows = true;
             continue;
         }
-        let Some(content) = placement_area_with_occupancy(comp, space, *id, window, Some(&occupancy))
+        let Some(content) =
+            placement_area_with_occupancy(comp, space, *id, window, Some(&occupancy))
         else {
             continue;
         };

@@ -20,9 +20,11 @@ fn demand(rule: SplitRule, size: Size<i32, Logical>) -> (bool, bool, f64) {
     match rule {
         SplitRule::Fraction { fraction } => (true, false, f64::from(size.w) * fraction),
         // An occupied slot can still be waiting for its first buffer.
-        SplitRule::Client { slot } => {
-            (slot.horizontal(), false, f64::from(axes(slot, size).0) / 2.0)
-        }
+        SplitRule::Client { slot } => (
+            slot.horizontal(),
+            false,
+            f64::from(axes(slot, size).0) / 2.0,
+        ),
         SplitRule::Pixels { slot, px } => (slot.horizontal(), slot.trailing(), f64::from(px)),
         SplitRule::Aspect { slot, aspect } => {
             let extent = if slot.horizontal() {
