@@ -489,11 +489,13 @@ where
     }
     let s = scale as f32;
     let radius = corners.radius * s;
-    let content_clip = |rect| {
-        (corners.owns_content && radius > 0.0).then_some(crate::clip::Clip { rect, radius })
-    };
+    let content_clip =
+        |rect| (corners.owns_content && radius > 0.0).then_some(crate::clip::Clip { rect, radius });
     // Override-redirect windows only get the content clip, never a frame.
-    if window.x11_surface().is_some_and(|x| x.is_override_redirect()) {
+    if window
+        .x11_surface()
+        .is_some_and(|x| x.is_override_redirect())
+    {
         out.clip = content_clip(content);
         return out;
     }

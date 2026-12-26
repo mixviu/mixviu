@@ -1102,7 +1102,9 @@ fn square_corners_change_clip_ownership_only_on_transitions() {
         ] {
             lp.inner.comp.set_placement(id, &window, placement);
             check(&lp, true, 0.0);
-            lp.inner.comp.set_placement(id, &window, Placement::Floating);
+            lp.inner
+                .comp
+                .set_placement(id, &window, Placement::Floating);
             check(&lp, ssd, radius);
         }
         // The compositor applies fullscreen before a client ACK.
