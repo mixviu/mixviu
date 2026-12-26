@@ -390,6 +390,10 @@ impl WireTrait for Orchestrator {
         }
     }
 
+    fn layer_input_geometry_changed(&mut self) {
+        self.comp.mark_input_geometry_dirty();
+    }
+
     fn forget_withdrawn_x11(&mut self, surface: &X11Surface) {
         self.withdrawn_x11.remove(&surface.window_id());
     }

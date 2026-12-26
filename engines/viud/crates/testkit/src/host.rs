@@ -512,6 +512,10 @@ impl WireTrait for TestHost {
     fn restore_focus_for_current_world(&mut self) -> Option<WlSurface> {
         None
     }
+    fn layer_input_geometry_changed(&mut self) {
+        self.comp.mark_input_geometry_dirty();
+    }
+
     fn surface_event(&mut self, event: SurfaceEvent) {
         self.comp.apply(event);
     }

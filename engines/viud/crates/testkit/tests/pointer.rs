@@ -128,6 +128,13 @@ impl PanelDesk {
         self.h.client.state.pointer_leaves.clear();
         self.h.client.state.pointer_motions = 0;
     }
+
+    fn assert_crossing(&self, from: &WlSurface, to: &WlSurface, x: f64, y: f64) {
+        let state = &self.h.client.state;
+        assert_eq!(state.pointer_leaves, [protocol_id(from)]);
+        assert_eq!(state.pointer_enters, [(protocol_id(to), x, y)]);
+        assert_eq!(state.pointer_motions, 0);
+    }
 }
 
 #[test]
@@ -135,16 +142,13 @@ fn a_panel_hidden_and_shown_under_a_still_pointer_crosses_to_the_window_and_back
     let mut desk = PanelDesk::new();
     desk.h.client.attach_null(&desk.panel);
     assert!(desk.reconcile(), "unmapping the panel must request a retarget");
-    assert_eq!(desk.h.client.state.pointer_leaves, [protocol_id(&desk.panel)]);
-    assert_eq!(desk.h.client.state.pointer_enters, [(protocol_id(&desk.window), 46.0, 51.0)]);
+    desk.assert_crossing(&desk.panel, &desk.window, 46.0, 51.0);
     desk.clear_events();
 
     desk.configure_panel();
     desk.h.client.attach(&desk.panel, 100, 30);
     assert!(desk.reconcile(), "mapping the panel must request a retarget");
-    assert_eq!(desk.h.client.state.pointer_leaves, [protocol_id(&desk.window)]);
-    assert_eq!(desk.h.client.state.pointer_enters, [(protocol_id(&desk.panel), 26.0, 11.0)]);
-    assert_eq!(desk.h.client.state.pointer_motions, 0);
+    desk.assert_crossing(&desk.window, &desk.panel, 26.0, 11.0);
 
     let before = desk.h.client.state.buttons.len();
     desk.button(ButtonState::Pressed);
@@ -152,4 +156,117 @@ fn a_panel_hidden_and_shown_under_a_still_pointer_crosses_to_the_window_and_back
     assert_eq!(desk.h.wire.state.seat.seat.get_pointer().unwrap().current_focus().as_ref().map(SurfaceHandle::wl),
         Some(desk.h.handle_of(&desk.panel)));
     desk.button(ButtonState::Released);
+}
+
+#[test]
+fn destroying_the_layer_role_leaves_the_panel_and_enters_the_window() {
+    let mut desk = PanelDesk::new();
+    desk.layer.destroy();
+    assert!(desk.reconcile());
+    desk.assert_crossing(&desk.panel, &desk.window, 46.0, 51.0);
+}
+
+#[test]
+fn destroying_the_panel_surface_enters_the_window() {
+    let mut desk = PanelDesk::new();
+    desk.panel.destroy();
+    assert!(desk.reconcile());
+    let state = &desk.h.client.state;
+    assert_eq!(state.pointer_enters, [(protocol_id(&desk.window), 46.0, 51.0)]);
+    assert!(state.pointer_leaves.is_empty());
+    assert_eq!(state.pointer_motions, 0);
+}
+
+#[test]
+fn resizing_the_panel_retargets_a_still_pointer() {
+    let mut desk = PanelDesk::new();
+    desk.layer.set_size(100, 10);
+    desk.h.client.attach(&desk.panel, 100, 10);
+    assert!(desk.reconcile());
+    desk.assert_crossing(&desk.panel, &desk.window, 46.0, 51.0);
+    desk.clear_events();
+
+    desk.layer.set_size(100, 30);
+    desk.h.client.attach(&desk.panel, 100, 30);
+    assert!(desk.reconcile());
+    desk.assert_crossing(&desk.window, &desk.panel, 26.0, 11.0);
+}
+
+#[test]
+fn moving_the_panel_retargets_a_still_pointer() {
+    let mut desk = PanelDesk::new();
+    desk.layer.set_margin(100, 0, 0, 20);
+    desk.panel.commit();
+    assert!(desk.reconcile());
+    desk.assert_crossing(&desk.panel, &desk.window, 46.0, 51.0);
+    desk.clear_events();
+
+    desk.layer.set_margin(45, 0, 0, 30);
+    desk.panel.commit();
+    assert!(desk.reconcile());
+    desk.assert_crossing(&desk.window, &desk.panel, 16.0, 6.0);
+}
+
+#[test]
+fn changing_the_panel_input_region_retargets_a_still_pointer() {
+    let mut desk = PanelDesk::new();
+    desk.h.client.set_empty_input_region(&desk.panel, true);
+    desk.panel.commit();
+    assert!(desk.reconcile());
+    desk.assert_crossing(&desk.panel, &desk.window, 46.0, 51.0);
+    desk.clear_events();
+
+    desk.h.client.set_empty_input_region(&desk.panel, false);
+    desk.panel.commit();
+    assert!(desk.reconcile());
+    desk.assert_crossing(&desk.window, &desk.panel, 26.0, 11.0);
+}
+
+#[test]
+fn a_hundred_repaints_with_the_same_input_geometry_are_quiet() {
+    let mut desk = PanelDesk::new();
+    for frame in 0..100 {
+        desk.h.client.attach(&desk.panel, 100, 30);
+        assert!(!desk.reconcile(), "repaint {frame} requested a retarget");
+    }
+    let state = &desk.h.client.state;
+    assert!(state.pointer_enters.is_empty());
+    assert!(state.pointer_leaves.is_empty());
+    assert_eq!(state.pointer_motions, 0);
+}
+
+#[test]
+fn a_grab_keeps_focus_through_panel_visibility_changes_until_release() {
+    let mut desk = PanelDesk::new();
+    desk.h.client.attach_null(&desk.panel);
+    desk.h.roundtrip();
+    desk.on_loop(|lp| {
+        assert!(try_retarget_pointer(lp));
+        lp.inner.comp.clear_input_geometry_dirty();
+    });
+    desk.clear_events();
+    desk.button(ButtonState::Pressed);
+    let pointer = desk.h.wire.state.seat.seat.get_pointer().unwrap();
+    assert!(pointer.is_grabbed());
+
+    for _ in 0..2 {
+        desk.configure_panel();
+        desk.h.client.attach(&desk.panel, 100, 30);
+        assert!(!desk.reconcile());
+        assert!(pointer.is_grabbed());
+        assert_eq!(pointer.current_focus().as_ref().map(SurfaceHandle::wl), Some(desk.h.handle_of(&desk.window)));
+        assert!(desk.h.client.state.pointer_enters.is_empty());
+        assert!(desk.h.client.state.pointer_leaves.is_empty());
+        desk.h.client.attach_null(&desk.panel);
+        assert!(!desk.reconcile());
+        assert!(pointer.is_grabbed());
+    }
+    desk.configure_panel();
+    desk.h.client.attach(&desk.panel, 100, 30);
+    assert!(!desk.reconcile());
+    desk.button(ButtonState::Released);
+    assert!(!pointer.is_grabbed());
+    desk.clear_events();
+    assert!(desk.reconcile(), "the change must stay pending until the grab ends");
+    desk.assert_crossing(&desk.window, &desk.panel, 26.0, 11.0);
 }

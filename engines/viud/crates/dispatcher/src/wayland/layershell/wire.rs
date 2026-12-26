@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::state::{Dispatch, RedrawReason};
+use smithay::desktop::LayerMap;
 use smithay::desktop::{
     LayerSurface as SmithayLayerSurface, WindowSurfaceType, layer_map_for_output,
 };
 use smithay::output::Output;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::utils::{Logical, Rectangle};
+use smithay::wayland::compositor::{RectangleKind, SurfaceAttributes, get_role, with_states};
+use smithay::wayland::shell::wlr_layer::LAYER_SURFACE_ROLE;
 use smithay::wayland::shell::wlr_layer::{Layer, LayerSurface, WlrLayerShellState};
 
 pub fn shell_state(dispatch: &mut Dispatch) -> &mut WlrLayerShellState {
@@ -24,6 +28,9 @@ pub fn new_layer_surface(
     // back to the first output only if no current output is resolvable.
     current_output: Option<Output>,
 ) {
+    if !surface.alive() {
+        return;
+    }
     info!("new layer surface namespace={namespace:?}");
 
     let target_output: Option<Output> = output
@@ -67,6 +74,54 @@ struct LayerLayout {
     transform: smithay::utils::Transform,
 }
 
+#[derive(Default)]
+struct ObservedInputGeometry(std::cell::RefCell<Option<InputGeometry>>);
+
+struct InputGeometry {
+    rect: Rectangle<i32, Logical>,
+    layer: Layer,
+    region: Option<Vec<(bool, Rectangle<i32, Logical>)>>,
+}
+
+fn observe_input_geometry(map: &LayerMap, layer: &SmithayLayerSurface) -> bool {
+    let observed = layer
+        .user_data()
+        .get_or_insert(ObservedInputGeometry::default);
+    let mut previous = observed.0.borrow_mut();
+    let Some(rect) = map.layer_geometry(layer).filter(|rect| !rect.is_empty()) else {
+        return previous.take().is_some();
+    };
+    let band = layer.layer();
+    with_states(layer.wl_surface(), |states| {
+        let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+        let region = attributes.current().input_region.as_ref().map(|region| {
+            region
+                .rects
+                .iter()
+                .map(|(kind, rect)| (matches!(kind, RectangleKind::Add), *rect))
+        });
+        if previous.as_ref().is_some_and(|shape| {
+            shape.rect == rect && shape.layer == band && match (&shape.region, region.clone()) {
+                (None, None) => true,
+                (Some(old), Some(new)) => old.iter().copied().eq(new),
+                _ => false,
+            }
+        }) {
+            return false;
+        }
+        *previous = Some(InputGeometry { rect, layer: band, region: region.map(Iterator::collect) });
+        true
+    })
+}
+
+fn observe_arranged_layers(map: &LayerMap) -> bool {
+    let mut changed = false;
+    for layer in map.layers().filter(|layer| layer.layer_surface().alive()) {
+        changed |= observe_input_geometry(map, layer);
+    }
+    changed
+}
+
 pub fn output_scale_changed(output: &Output) {
     let mut layer_map = layer_map_for_output(output);
     // The scale goes first: a client that draws as soon as it is configured
@@ -81,13 +136,15 @@ pub fn output_scale_changed(output: &Output) {
 /// Re-run smithay's layer arrangement for whichever output owns `surface`, if it is a
 /// mapped layer surface. Called on potential changes so a client's LIVE anchor / size / margin /
 /// exclusive-zone change repositions the surface and re-reserves exclusive space. Returns
-/// whether a layer was re-arranged (so the caller can schedule a redraw).
+/// whether to schedule a redraw and whether the applied input geometry changed.
 pub fn arrange_on_commit(
     space: &protocols::space::state::SpaceState,
     surface: &WlSurface,
     reason: RedrawReason,
-) -> bool {
-    let mut arranged = false;
+) -> (bool, bool) {
+    if get_role(surface) != Some(LAYER_SURFACE_ROLE) {
+        return (false, false);
+    }
     for output in space.state.outputs() {
         let mut layer_map = layer_map_for_output(output);
         // `layer_for_surface` borrows the map immutably; `is_some()` drops that borrow
@@ -110,29 +167,39 @@ pub fn arrange_on_commit(
                 && last.get() == Some(layout)
                 && !layer.layer_surface().has_pending_changes()
             {
-                continue;
+                return (false, observe_input_geometry(&layer_map, &layer));
             }
-            layer_map.arrange();
+            let moved = layer_map.arrange();
             last.set(Some(layout));
             // A null-buffer unmap resets the layer role's initial handshake.
             // arrange() supplies geometry but deliberately leaves the initial
             // configure to the compositor, including on a remap commit.
             layer.layer_surface().send_pending_configure();
-            arranged = true;
+            // A reservation can move other layers on this output as well.
+            let input_changed = if moved {
+                observe_arranged_layers(&layer_map)
+            } else {
+                observe_input_geometry(&layer_map, &layer)
+            };
+            return (true, input_changed);
         }
     }
-    arranged
+    (false, false)
 }
 
-pub fn layer_destroyed(space: &protocols::space::state::SpaceState, surface: LayerSurface) {
+pub fn layer_destroyed(space: &protocols::space::state::SpaceState, surface: &WlSurface) -> bool {
     for output in space.state.outputs() {
         let mut layer_map = layer_map_for_output(output);
         let to_unmap = layer_map
             .layers()
-            .find(|l| l.layer_surface() == &surface)
+            .find(|l| l.wl_surface() == surface)
             .cloned();
         if let Some(desktop_layer) = to_unmap {
+            let was_mapped = desktop_layer.user_data().get::<ObservedInputGeometry>()
+                .is_some_and(|observed| observed.0.borrow().is_some());
             layer_map.unmap_layer(&desktop_layer);
+            return observe_arranged_layers(&layer_map) || was_mapped;
         }
     }
+    false
 }

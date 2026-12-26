@@ -3013,6 +3013,12 @@ mod handler_impls {
                 |state: &mut Dispatch, surface: &WlSurface| {
                     use crate::wire::trait_::surface_event::{SurfaceEvent, SurfaceHandle};
                     state.push_surface_event(SurfaceEvent::Destroyed(SurfaceHandle::wl(surface)));
+                    if compositor::get_role(surface)
+                        == Some(smithay::wayland::shell::wlr_layer::LAYER_SURFACE_ROLE)
+                    {
+                        state.deferred.push(Deferred::LayerDestroyed(surface.clone()));
+                        state.schedule_redraw(RedrawReason::Layer);
+                    }
                 },
             );
             let Some(scale) = self.fractional.last_emitted() else {
@@ -3419,7 +3425,8 @@ mod handler_impls {
             self.push_surface_event(crate::wire::trait_::surface_event::SurfaceEvent::Dormant(
                 crate::wire::trait_::surface_event::SurfaceHandle::wl(surface.wl_surface()),
             ));
-            self.deferred.push(Deferred::LayerDestroyed(surface));
+            self.deferred
+                .push(Deferred::LayerDestroyed(surface.wl_surface().clone()));
             self.schedule_redraw(RedrawReason::Layer);
         }
         // A popup created with a NULL xdg parent has its layer parent by this

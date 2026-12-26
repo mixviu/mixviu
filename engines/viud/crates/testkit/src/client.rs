@@ -579,6 +579,17 @@ impl TestClient {
         }
     }
 
+    pub fn set_empty_input_region(&self, surface: &WlSurface, empty: bool) {
+        let compositor = self.compositor.as_ref().unwrap();
+        if empty {
+            let region = compositor.create_region(&self.qh, ());
+            surface.set_input_region(Some(&region));
+            region.destroy();
+        } else {
+            surface.set_input_region(None);
+        }
+    }
+
     /// Attach a fresh `width` x `height` ARGB shm buffer, damage it, commit.
     pub fn attach(&mut self, surface: &WlSurface, width: i32, height: i32) {
         let buffer = self.shm_buffer(width, height);

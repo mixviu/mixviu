@@ -193,4 +193,7 @@ pub trait WireTrait {
     /// Observe applied client input shape after the commit drain has updated
     /// window geometry. Routing remains the host's post-dispatch work.
     fn committed_input_geometry(&mut self, _surface: &WlSurface) {}
+
+    /// An applied layer map change can invalidate stationary pointer focus.
+    fn layer_input_geometry_changed(&mut self) {}
 }
