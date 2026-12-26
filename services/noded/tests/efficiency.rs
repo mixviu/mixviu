@@ -45,6 +45,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[path = "../../../tests/lib/ports.rs"]
 mod ports;
 use ports::Start as _;
 

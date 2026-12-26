@@ -37,6 +37,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
+    net::IpAddr,
     os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::{Child, Command, Stdio},
@@ -46,9 +47,11 @@ use std::{
     },
     time::Duration,
 };
-use tokio::net::UnixStream;
+use tokio::net::{TcpListener, TcpSocket, UnixStream};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
+
+use crate::ports::{self, Start as _};
 
 const NAMES: [&str; 3] = ["alpha", "beta", "gamma"];
 const ALPHA: usize = 0;
@@ -73,18 +76,10 @@ fn ip(i: usize) -> String {
     format!("127.0.0.{}", i + 2)
 }
 
-fn free_port(host: &str) -> u16 {
-    std::net::TcpListener::bind((host, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 /// The login name of this process's uid: the broker account the
 /// daemons verify, and the account a remote caller is vouched as.
 fn account_name() -> String {
-    let out = Command::new("id").arg("-un").output().unwrap();
+    let out = Command::new("id").arg("-un").start_for_output().unwrap();
     assert!(out.status.success());
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
@@ -116,7 +111,11 @@ impl Mesh {
             .unwrap();
         // Native ingress refuses non-traversable ancestors; no listing.
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o711)).unwrap();
-        let ports: Vec<u16> = (0..NAMES.len()).map(|i| free_port(&ip(i))).collect();
+        let reservations: Vec<_> = (0..NAMES.len()).map(|i| ports::reserve(&ip(i))).collect();
+        let ports: Vec<_> = reservations
+            .iter()
+            .map(|socket| socket.local_addr().unwrap().port())
+            .collect();
         let signing_key = SigningKey::from_bytes(&[42; 32]);
         let pubkey = B64.encode(signing_key.verifying_key().to_bytes());
         let members: Vec<Value> = NAMES
@@ -162,7 +161,7 @@ impl Mesh {
             root,
             processes: Vec::new(),
         };
-        for (i, name) in NAMES.iter().enumerate() {
+        for (i, (name, reservation)) in NAMES.iter().zip(reservations).enumerate() {
             let broker = mesh.roots[i].clone();
             for dir in ["etc/noded", "var/noded", "run", "home", "blobs"] {
                 fs::create_dir_all(broker.join(dir)).unwrap();
@@ -192,41 +191,47 @@ impl Mesh {
                 serde_json::to_vec_pretty(&json!({"node_name": name, "peers": []})).unwrap(),
             )
             .unwrap();
-            let process =
-                mesh.spawn(
-                    i,
-                    "noded",
-                    Command::new(test_binaries::binary("noded", env!("CARGO_MANIFEST_DIR")))
-                        .args(["serve", "--no-monitor", "--no-log"]),
-                );
+            let process = mesh.spawn(
+                i,
+                "noded",
+                Command::new(test_binaries::binary("noded", env!("CARGO_MANIFEST_DIR")))
+                    .args(["serve", "--no-monitor", "--no-log"]),
+                Some(reservation),
+            );
             mesh.processes.push(process);
         }
         mesh
     }
 
-    fn spawn(&self, i: usize, label: &str, command: &mut Command) -> Process {
+    fn spawn(
+        &self,
+        i: usize,
+        label: &str,
+        command: &mut Command,
+        reservation: Option<TcpSocket>,
+    ) -> Process {
         let root = &self.roots[i];
         let log = fs::File::options()
             .create(true)
             .append(true)
             .open(root.join(format!("{label}.log")))
             .unwrap();
-        Process(Some(
-            command
-                .env_clear()
-                .env("PATH", "/usr/bin:/bin")
-                .env("HOME", root.join("home"))
-                .env("MIX_ETC", root.join("etc"))
-                .env("MIX_VAR", root.join("var"))
-                .env("MIX_RUN", root.join("run"))
-                .env("MIX_NODE_CONFIG", root.join("etc/node.conf.mix"))
-                .env("MIX_BROKER_ACCOUNT", account_name())
-                .env("RUST_LOG", "info,blobd=debug")
-                .stdout(Stdio::from(log.try_clone().unwrap()))
-                .stderr(Stdio::from(log))
-                .spawn()
-                .unwrap(),
-        ))
+        command
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", root.join("home"))
+            .env("MIX_ETC", root.join("etc"))
+            .env("MIX_VAR", root.join("var"))
+            .env("MIX_RUN", root.join("run"))
+            .env("MIX_NODE_CONFIG", root.join("etc/node.conf.mix"))
+            .env("MIX_BROKER_ACCOUNT", account_name())
+            .env("RUST_LOG", "info,blobd=debug")
+            .stdout(Stdio::from(log.try_clone().unwrap()))
+            .stderr(Stdio::from(log));
+        if let Some(reservation) = reservation {
+            ports::release(reservation);
+        }
+        Process(Some(command.start().unwrap()))
     }
 
     /// The real blobd binary on broker `i`, with no lane.
@@ -238,6 +243,7 @@ impl Mesh {
             Command::new(test_binaries::binary("blobd", env!("CARGO_MANIFEST_DIR")))
                 .arg("-c")
                 .arg(&path),
+            None,
         );
         self.processes.push(process);
     }
@@ -259,7 +265,9 @@ impl Mesh {
     /// The real binary given beta's own loopback address as its lane: L1
     /// refuses it, exit 2, with the class named.
     async fn loopback_lane_is_refused(&self) {
-        let bind = format!("{}:{}", ip(BETA), free_port(&ip(BETA)));
+        // The daemon rejects the address before binding, so keep it held.
+        let reservation = ports::reserve(&ip(BETA));
+        let bind = reservation.local_addr().unwrap().to_string();
         let path = self.blobd_config(BETA, "loopback", Some(&bind));
         let mut process = self.spawn(
             BETA,
@@ -267,6 +275,7 @@ impl Mesh {
             Command::new(test_binaries::binary("blobd", env!("CARGO_MANIFEST_DIR")))
                 .arg("-c")
                 .arg(&path),
+            None,
         );
         let child = process.0.as_mut().unwrap();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
@@ -506,10 +515,7 @@ async fn fetched(events: &mut UnboundedReceiver<IncomingCommand>, blob: &str) ->
 }
 
 /// A listener that only counts the connections it is offered.
-fn counting_listener(host: &str, port: u16) -> Arc<AtomicUsize> {
-    let listener = std::net::TcpListener::bind((host, port)).unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+fn counting_listener(listener: TcpListener) -> Arc<AtomicUsize> {
     let count = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&count);
     tokio::spawn(async move {
@@ -688,9 +694,15 @@ async fn blobd_v2_remote_reach_owner_lane_host_and_frame_budget() {
         assert!(!pins.contains(&"forged"), "{stat}");
 
         // lane_host_mismatch: a source naming another host is never dialled.
-        let decoy = free_port(OTHER_HOST);
-        let to_other = counting_listener(OTHER_HOST, decoy);
-        let to_beta = counting_listener(&ip(BETA), decoy);
+        let beta_ip: IpAddr = ip(BETA).parse().unwrap();
+        let (other_socket, beta_socket) = ports::reserve_with(OTHER_HOST, |mut address| {
+            let other_socket = ports::hold(address)?;
+            address.set_ip(beta_ip);
+            Ok((other_socket, ports::hold(address)?))
+        });
+        let decoy = other_socket.local_addr().unwrap().port();
+        let to_other = counting_listener(other_socket.listen(128).unwrap());
+        let to_beta = counting_listener(beta_socket.listen(128).unwrap());
         let _other = other_host_source(&mesh, decoy).await;
         until_ok(&alpha, "blobd-other.beta", "blob.lane.get", json!({"blob": missing})).await;
         let (_watch, mut events) = mesh.watcher(ALPHA, "blob.fetched").await;

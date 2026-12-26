@@ -9,7 +9,7 @@
 //! broker, and a script that outlived a broker restart stayed dead. A
 //! `send` now re-probes (bounded by its `timeout=`) and re-reads the URL.
 //!
-//! The broker is the real embedded noded (`test-broker`). The verified
+//! The real embedded noded (`test-broker`) runs in this process. The verified
 //! Unix lane is disabled with a missing `MIX_NODE_CONFIG`, so the probe
 //! takes the URL path these tests steer.
 #![cfg(target_os = "linux")]
@@ -19,6 +19,11 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use test_broker::Broker;
+use tokio::net::TcpSocket;
+
+#[path = "../../../tests/lib/ports.rs"]
+mod ports;
+use ports::Start as _;
 
 /// One broker fixture at a time: the bounce test reuses a fixed port.
 static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -38,11 +43,10 @@ fn mix(dir: &Path, script: &str) -> Command {
     cmd
 }
 
-fn closed_url() -> String {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = l.local_addr().unwrap().port();
-    drop(l);
-    format!("ws://127.0.0.1:{port}/ws")
+fn closed_url() -> (String, TcpSocket) {
+    let reservation = ports::reserve("127.0.0.1");
+    let address = reservation.local_addr().unwrap();
+    (format!("ws://{address}/ws"), reservation)
 }
 
 /// `rc=` values the script printed, in order.
@@ -59,6 +63,7 @@ fn a_send_after_a_failed_connect_follows_a_new_url() {
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let broker = Broker::start();
     let dir = tempfile::tempdir().unwrap();
+    let (dead, reservation) = closed_url();
     let script = format!(
         "export MIX_NODED_URL=\"{dead}\"\n\
          send zz-no-such-svc ping timeout=2\n\
@@ -67,10 +72,10 @@ fn a_send_after_a_failed_connect_follows_a_new_url() {
          export MIX_NODED_URL=\"{live}\"\n\
          send zz-no-such-svc ping timeout=2\n\
          print(\"rc=${{rc}}\")\n",
-        dead = closed_url(),
         live = broker.url,
     );
-    let out = mix(dir.path(), &script).output().unwrap();
+    let out = mix(dir.path(), &script).start_for_output().unwrap();
+    ports::release(reservation);
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{stdout}\n{stderr}");
@@ -117,7 +122,7 @@ fn a_send_after_a_broker_restart_reconnects() {
     let child = mix(dir.path(), &script)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .start()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     while !sent.is_file() {

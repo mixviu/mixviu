@@ -29,8 +29,46 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::UnixStream;
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
+#[path = "../../../tests/lib/ports.rs"]
 mod ports;
 use ports::Start as _;
+
+#[test]
+#[cfg(target_os = "linux")]
+fn reservations_are_unique_below_the_ephemeral_range_and_hold_both_protocols() {
+    use std::io::ErrorKind;
+    use std::net::{TcpStream, UdpSocket};
+
+    let ephemeral_start: u16 = fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let first = ports::reserve("127.0.0.4");
+    let first_address = first.local_addr().unwrap();
+    assert_eq!(
+        TcpStream::connect(first_address).unwrap_err().kind(),
+        ErrorKind::ConnectionRefused
+    );
+    ports::release(first);
+    let second = ports::reserve("127.0.0.4");
+    let second_address = second.local_addr().unwrap();
+
+    let both = ports::reserve_tcp_udp("127.0.0.4");
+    let address = both.0.local_addr().unwrap();
+    assert_ne!(first_address.port(), second_address.port());
+    assert_ne!(first_address.port(), address.port());
+    assert_ne!(second_address.port(), address.port());
+    assert!(first_address.port() < ephemeral_start);
+    assert!(second_address.port() < ephemeral_start);
+    assert!(address.port() < ephemeral_start);
+    assert_eq!(both.1.local_addr().unwrap(), address);
+    assert_eq!(ports::hold(address).unwrap_err().kind(), ErrorKind::AddrInUse);
+    assert_eq!(UdpSocket::bind(address).unwrap_err().kind(), ErrorKind::AddrInUse);
+    ports::release(both);
+}
 
 /// Other tests start children all the time, and each holds copies of this
 /// process's sockets for a moment.
