@@ -857,10 +857,7 @@ mod tests {
                 &[0, 0, 1][..],
             ),
             // The same for code with nothing in it, but not for its wrapper.
-            (
-                "<h1>A</h1>\n<code></code>\n<h2>B</h2>\n",
-                &[0, 0, 1][..],
-            ),
+            ("<h1>A</h1>\n<code></code>\n<h2>B</h2>\n", &[0, 0, 1][..]),
             (
                 "<h1>A</h1>\n<div>\n<code></code>\n<h2>B</h2>\n</div>\n",
                 &[0, 1, 1, 1, 1][..],
