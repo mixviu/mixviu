@@ -797,23 +797,23 @@ fn mode_case()
   ready("shell","shell.ping")
   start_child("loader",[$mix,"--serve",$repo.."/engines/viud/scripts/scenes.mix","--name","scenes"])
   ready("scenes","scenes.list")
+  -- Another citizen: a scene may not set its own edge, and this test does.
+  $seat_source = "---\nscene: 1\nname: mode-bottom\ncitizen: mode-witness\nwindow: {\"kind\":\"edge\",\"edge\":\"bottom\"}\n---\n```mix\nroot: {widget: text, text: 'Mode witness'}\n```\n"
+  if $config.case != "mode-owner" then rpc("shell","shell.scene.load",{source:$seat_source}) end
   if $config.case=="mode-owner" then
     $revision=rpc("settingsd","settings.status",{binding:$binding}).revision
-    mode_wait("left","docked",$revision)
-    send shell shell.panel.mode body=json_encode({edge:"left",mode:"pinned"}) timeout=5
-    $refusal=type($result)=="string" ? json_parse($result) : $result
-    check($rc!=0 and any($refusal.diagnostics,fn($d)=$d.code=="retired_key"),"retired top owner refusal lost: "..json_encode($refusal))
-    mode_wait("left","docked",$revision)
+    $historical=mode_wait("left","hidden",$revision)
+    check($historical.mode_owner=="scenes" and $historical.settings_owner=="top","retired top record can size the edge but cannot own its mode")
+    rpc("shell","shell.scene.load",{source:replace(replace($seat_source,"mode-bottom","mode-right"),'"edge":"bottom"','"edge":"right"')})
     rpc("shell","shell.panel.mode",{edge:"right",mode:"pinned"})
     $stored=rpc("settingsd","settings.get",{binding:$binding,view:"values",prefix:"shell.panels"}).values
     check($stored["shell.panels.left.mode"]=="overlay" and $stored["shell.panels.right.mode"]=="dock","mode wrote edge name instead of owning record id")
-    -- An unmanaged edge is Quoin's own: the pin applies live, nothing persists.
+    -- An empty edge can change live without writing its settings or the loader.
     $before=rpc("settingsd","settings.status",{binding:$binding}).revision
     send shell shell.panel.pin body=json_encode({edge:"bottom"}) timeout=5
     $live=type($result)=="string" ? json_parse($result) : $result
-    check($rc==0 and $live.mode=="pinned" and $live.persisted==false and $live.reason=="PANEL_NOT_MANAGED","unmanaged pin not applied live: rc "..to_string($rc).." "..json_encode($live))
-    check(rpc("settingsd","settings.status",{binding:$binding}).revision==$before,"unmanaged pin wrote settings")
-    check(contains(read_file($root.."/host.log"),"bottom mode is not persisted"),"unmanaged diagnostic missing")
+    check($rc==0 and $live.mode=="pinned" and $live.persisted==false and $live.reason=="EDGE_EMPTY","empty pin not applied live: rc "..to_string($rc).." "..json_encode($live))
+    check(rpc("settingsd","settings.status",{binding:$binding}).revision==$before,"empty pin wrote settings")
     return
   end
   for $name in ["launcher","calendar"]
@@ -878,13 +878,14 @@ fn mode_case()
   mode_wait("left","hidden",$stored.revision)
   $before=read_file($root.."/profile/desktop.conf.mix")
   rpc("shell","shell.panel.show",{edge:"left"})
-  for $command in ["shell.panel.mode","shell.panel.pin","shell.panel.dock","shell.panel.hide"]
+  for $command in ["shell.panel.mode","shell.panel.pin","shell.panel.dock"]
     $local=rpc("shell",$command,{edge:"top",mode:"docked"})
-    check($local.persisted==false and $local.reason=="TOP_MODE_NOT_PERSISTED","top mode silently claimed persistence")
+    check($local.persisted==false and $local.reason=="EDGE_EMPTY","empty top edge silently claimed persistence")
   end
+  $local=rpc("shell","shell.panel.hide",{edge:"top"})
+  check($local.mode=="docked" and contains($local.hint,"shell.panel.mode"),"transient hide missed its hint")
   sleep(0.3)
   check(read_file($root.."/profile/desktop.conf.mix")==$before,"transient reveal or top mode wrote settings")
-  check(contains(read_file($root.."/host.log"),"top mode is not persisted"),"top diagnostic missing")
   print("PANEL_MODES_PERSISTED_AND_REFUSAL_REVERTED")
 end
 fn side_percent_case()
