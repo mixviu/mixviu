@@ -237,7 +237,9 @@ fn offscreen_trickle_candidates() {
 
     let mut desk = Desk::new(100, Transform::Normal);
     let right = output("right", 100, Transform::Normal);
-    desk.lp.inner.map_output_everywhere(&right, (3840, 0).into());
+    desk.lp
+        .inner
+        .map_output_everywhere(&right, (3840, 0).into());
     let mut waiting = |x| {
         let (surface, _, _) = desk.h.mapped_toplevel(100, 100);
         let window = desk.harness_window(&desk.h.handle_of(&surface));
@@ -286,8 +288,14 @@ fn offscreen_trickle_candidates() {
     );
     thumbnail::captured(&preview);
     let targets = trickle_targets(&desk.lp);
-    for window in [covered, hidden, both, off] {
-        assert_eq!(targets.iter().filter(|(w, _)| w == &window).count(), 1);
+    for (kind, window) in [
+        ("covered", covered),
+        ("hidden", hidden),
+        ("covered and hidden", both),
+        ("off screen", off),
+    ] {
+        let count = targets.iter().filter(|(w, _)| w == &window).count();
+        assert_eq!(count, 1, "{kind}");
     }
     assert_eq!(targets.len(), 4);
     assert!(!targets.iter().any(|(w, _)| w == &edge));
@@ -307,10 +315,13 @@ fn offscreen_window_answers_frames_and_close_after_unplug() {
     use comp_model::{reply::ControlReply, request::WindowOp};
     use frames::draw::present::callbacks;
     use std::time::{Duration, Instant};
+    use world::window::draw::occlude;
 
     let mut desk = Desk::new(100, Transform::Normal);
     let right = output("right", 100, Transform::Normal);
-    desk.lp.inner.map_output_everywhere(&right, (3840, 0).into());
+    desk.lp
+        .inner
+        .map_output_everywhere(&right, (3840, 0).into());
     let (surface, xdg, toplevel) = desk.h.mapped_toplevel(320, 200);
     let handle = desk.h.handle_of(&surface);
     let window = desk.harness_window(&handle);
@@ -324,7 +335,7 @@ fn offscreen_window_answers_frames_and_close_after_unplug() {
         .host_space_mut()
         .state
         .map_element(window.clone(), (4000, 100), false);
-    use world::window::draw::occlude;
+    // A disconnected output never replaces its last draw vote.
     occlude::record::record(
         "right",
         None,
@@ -368,6 +379,7 @@ fn offscreen_window_answers_frames_and_close_after_unplug() {
             &mut desk.h.wire.inner.comp.registry,
         );
         assert!(start.elapsed() >= Duration::from_secs(1));
+        assert!(Instant::now() < until, "late offscreen frame {frame}");
         assert_eq!(desk.h.client.state.frame_callbacks, frame);
     }
     assert_eq!(

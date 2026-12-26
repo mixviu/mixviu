@@ -184,7 +184,7 @@ pub fn decision(window: &Window) -> Decision {
 
 /// Whether a live pane drew or covered the window. A removed monitor can
 /// still have a vote because its panes will never render again.
-pub fn on_pane(window: &Window, live: &[String]) -> bool {
+pub fn on_pane(window: &Window, live: impl Fn(&str) -> bool) -> bool {
     let Some(uuid) = window.uuid() else {
         return false;
     };
@@ -192,7 +192,7 @@ pub fn on_pane(window: &Window, live: &[String]) -> bool {
         record
             .votes
             .iter()
-            .any(|((key, _), pane)| pane.contains_key(&uuid) && live.contains(key))
+            .any(|((key, _), pane)| pane.contains_key(&uuid) && live(key))
     })
 }
 

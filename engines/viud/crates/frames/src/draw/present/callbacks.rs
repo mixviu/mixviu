@@ -242,32 +242,24 @@ fn trickle_candidates(state: &Loop) -> Vec<(Window, Output)> {
         return Vec::new();
     }
     let space = &state.inner.space_state().state;
+    let live: Vec<_> = space
+        .outputs()
+        .map(|o| (world::state::output_key(o), o))
+        .collect();
+    let active = state.inner.active_output_key();
+    let fallback = live.iter().find(|(key, _)| *key == active).or(live.first());
+    let Some((_, output)) = fallback else {
+        return Vec::new();
+    };
     let mut targets: Vec<(Window, Output)> = record::occluded()
         .into_iter()
         .filter_map(|(uuid, outputs)| {
-            let window = space.elements().find(|w| w.uuid() == Some(uuid))?.clone();
-            let output = space
-                .outputs()
-                .find(|o| {
-                    outputs
-                        .iter()
-                        .any(|key| *key == world::state::output_key(o))
-                })?
-                .clone();
-            awaits_frame(&window).then_some((window, output))
+            let window = space.elements().find(|w| w.uuid() == Some(uuid))?;
+            let (_, output) = live.iter().find(|(key, _)| outputs.contains(key))?;
+            awaits_frame(window).then(|| (window.clone(), (*output).clone()))
         })
         .collect();
     let comp = &state.inner.comp;
-    let active = state.inner.active_output_key();
-    let Some(output) = space
-        .outputs()
-        .find(|o| world::state::output_key(o) == active)
-        .or_else(|| space.outputs().next())
-        .cloned()
-    else {
-        return targets;
-    };
-    let live: Vec<_> = space.outputs().map(world::state::output_key).collect();
     // Every world, not only the spawn target: a hidden client in a world that
     // is not hosted keeps its policy state and its pending callbacks.
     for world_space in state.inner.all_world_spaces() {
@@ -280,7 +272,7 @@ fn trickle_candidates(state: &Loop) -> Vec<(Window, Output)> {
             };
             let hidden = comp.hidden_id(id);
             // Drawn windows have their own pacer. Covered ones were checked above.
-            if !hidden && record::on_pane(window, &live) {
+            if !hidden && record::on_pane(window, |key| live.iter().any(|(k, _)| k == key)) {
                 continue;
             }
             if targets.iter().any(|(w, _)| w == window) || !awaits_frame(window) {
@@ -297,18 +289,17 @@ fn trickle_candidates(state: &Loop) -> Vec<(Window, Output)> {
                             .any(|bounds| rect.overlaps(bounds))
                     }))
             {
-                targets.push((window.clone(), output.clone()));
+                targets.push((window.clone(), (*output).clone()));
             }
         }
     }
     targets
 }
 
-/// Arm the trickle when a covered, hidden or off-screen window waits: a
-/// one-shot timer sends it (throttled by smithay to once per
-/// [`OCCLUDED_TRICKLE`] per surface) and re-arms only while such a window
-/// still waits. Never schedules a redraw: a window that stays idle costs no
-/// frame and, once its callback is answered, no further wake. Called after
+/// Arm the trickle when a covered, hidden or off-screen window waits. The
+/// one-shot timer limits sends to once per [`OCCLUDED_TRICKLE`] and re-arms
+/// only while such a window still waits. Never schedules a redraw or wakes
+/// the loop again once all callbacks have been answered. Called after
 /// each presented frame and on every main-loop pass: a hidden window's commit
 /// damages nothing, so no frame may follow it to arm the timer.
 pub fn trickle(state: &Loop) {
