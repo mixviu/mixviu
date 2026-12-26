@@ -166,18 +166,34 @@ fn dmarc_result_passed(r: &MaDmarcResult) -> bool {
     matches!(r, MaDmarcResult::Pass)
 }
 
-fn map_dmarc_outcome(result: MaDmarcResult, policy: Option<DmarcPolicy>) -> DmarcOutcome {
-    // With a record and no aligned pass, retain maild's policy failure.
-    // Without a record, surface evaluation errors without applying policy.
-    match (result, policy) {
-        (MaDmarcResult::Pass, _) => DmarcOutcome::Pass,
-        (_, Some(policy)) => DmarcOutcome::Fail {
-            policy,
-            alignment: Alignment::Relaxed,
-        },
-        (MaDmarcResult::TempError(_), None) => DmarcOutcome::TempError,
-        (MaDmarcResult::PermError(_), None) => DmarcOutcome::PermError,
-        (MaDmarcResult::None | MaDmarcResult::Fail(_), None) => DmarcOutcome::None,
+fn map_dmarc_outcome(
+    spf: &MaDmarcResult,
+    dkim: &MaDmarcResult,
+    policy: Option<DmarcPolicy>,
+) -> DmarcOutcome {
+    use MaDmarcResult::{Fail, Pass, PermError, TempError};
+
+    let Some(policy) = policy else {
+        // mail-auth 0.17 copies a record discovery error to both legs.
+        // An individual mechanism cannot decide DMARC without a record.
+        return match (spf, dkim) {
+            (TempError(a), TempError(b)) if a == b => DmarcOutcome::TempError,
+            (PermError(a), PermError(b)) if a == b => DmarcOutcome::PermError,
+            _ => DmarcOutcome::None,
+        };
+    };
+    let fail = DmarcOutcome::Fail {
+        policy,
+        alignment: Alignment::Relaxed,
+    };
+    // An aligned pass wins. Local policy ranks a definite failure ahead
+    // of errors, but SPF softfail and neutral leave the alignment leg empty.
+    match (spf, dkim) {
+        (Pass, _) | (_, Pass) => DmarcOutcome::Pass,
+        (Fail(_), _) | (_, Fail(_)) => fail,
+        (TempError(_), _) | (_, TempError(_)) => DmarcOutcome::TempError,
+        (PermError(_), _) | (_, PermError(_)) => DmarcOutcome::PermError,
+        _ => fail,
     }
 }
 
@@ -192,9 +208,11 @@ pub(crate) fn map_dmarc(out: &DmarcOutput, peer_ip: IpAddr, org_domain: String) 
     // pick the relevant policy (sp vs p).
     let policy_evaluated = policy_published;
 
-    // mail-auth 0.17.3 src/dmarc/output.rs:140 ranks Pass above every other
-    // result, so this passes exactly when the SPF or DKIM leg aligned.
-    let outcome = map_dmarc_outcome(out.result(), out.record().map(|_| policy_evaluated));
+    let outcome = map_dmarc_outcome(
+        out.spf_result(),
+        out.dkim_result(),
+        out.record().map(|_| policy_evaluated),
+    );
 
     let disposition = match (&outcome, policy_evaluated) {
         (
@@ -283,33 +301,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dmarc_errors_preserve_failure_with_policy_and_surface_without_policy() {
-        use mail_auth::DnsError;
-
-        for (error, temporary) in [
-            (
-                MaDmarcResult::TempError(mail_auth::Error::Dns(DnsError::Resolver(
-                    "offline".into(),
-                ))),
-                true,
-            ),
-            (
-                MaDmarcResult::PermError(mail_auth::Error::Dns(DnsError::MultipleRecords)),
-                false,
-            ),
+    fn dmarc_mixed_result_precedence() {
+        use MaDmarcResult::{Fail, Pass, PermError, TempError};
+        let fail = Fail(MaError::NotAligned);
+        let temp = TempError(MaError::Dns(mail_auth::DnsError::Resolver(
+            "offline".into(),
+        )));
+        let perm = PermError(MaError::Parse);
+        let none = MaDmarcResult::None;
+        for (a, b, expected) in [
+            (&fail, &temp, "fail"),
+            (&fail, &perm, "fail"),
+            (&Pass, &fail, "pass"),
+            (&Pass, &temp, "pass"),
+            (&temp, &perm, "temperror"),
+            (&temp, &none, "temperror"),
+            (&perm, &none, "permerror"),
+            (&none, &none, "fail"),
         ] {
-            let missing = map_dmarc_outcome(error.clone(), None);
-            assert!(matches!(
-                (missing, temporary),
-                (DmarcOutcome::TempError, true) | (DmarcOutcome::PermError, false)
-            ));
-            assert!(matches!(
-                map_dmarc_outcome(error, Some(DmarcPolicy::Reject)),
-                DmarcOutcome::Fail {
-                    policy: DmarcPolicy::Reject,
-                    ..
-                }
-            ));
+            for (spf, dkim) in [(a, b), (b, a)] {
+                let outcome = map_dmarc_outcome(spf, dkim, Some(DmarcPolicy::Reject));
+                assert_eq!(outcome.result_word(), expected, "{spf:?} / {dkim:?}");
+                assert_eq!(map_dmarc_outcome(spf, dkim, None).result_word(), "none");
+            }
+        }
+        for (error, expected) in [(&temp, "temperror"), (&perm, "permerror")] {
+            assert_eq!(
+                map_dmarc_outcome(error, error, None).result_word(),
+                expected
+            );
         }
     }
 
