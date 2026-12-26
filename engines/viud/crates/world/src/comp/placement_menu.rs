@@ -10,8 +10,8 @@ use smithay::{
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Point, Rectangle, Size},
 };
-use std::time::{Duration, Instant};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 use surfaces::SurfaceId;
 
 const MAP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -48,14 +48,24 @@ pub(super) struct Target {
 pub fn pick_app(lp: &mut Loop, id: SurfaceId, generation: u64, serial: u64, command: &str) -> bool {
     service(lp);
     let comp = &mut lp.inner.comp;
-    let Some(menu) = comp.window_menu.as_ref() else { return false };
-    let Some((service, viewport)) = &menu.app else { return false };
-    if menu.id != id || menu.state.generation != generation || menu.serial != serial
+    let Some(menu) = comp.window_menu.as_ref() else {
+        return false;
+    };
+    let Some((service, viewport)) = &menu.app else {
+        return false;
+    };
+    if menu.id != id
+        || menu.state.generation != generation
+        || menu.serial != serial
         || decor::window::app_menu_target(&menu.window) != menu.app
     {
         return false;
     }
-    let queued = decor::window::emit_action(service, (!viewport.is_empty()).then_some(viewport.as_str()), command);
+    let queued = decor::window::emit_action(
+        service,
+        (!viewport.is_empty()).then_some(viewport.as_str()),
+        command,
+    );
     if queued {
         dismiss(comp);
     }

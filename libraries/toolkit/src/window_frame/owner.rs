@@ -742,7 +742,10 @@ mod tests {
 
     #[tokio::test]
     async fn live_followers_publish_each_surface_to_its_own_viewport() {
-        tokio::task::LocalSet::new().run_until(async {
+        tokio::task::LocalSet::new().run_until(check_live_followers()).await;
+    }
+
+    async fn check_live_followers() {
         let broker = test_broker::Broker::start();
         let comp = Arc::new(SupervisedClient::connect_options("comp", &broker.url)
             .connect().await.unwrap());
@@ -820,7 +823,9 @@ mod tests {
         crate::install(&ctx, &crate::Theme::embedded());
         let measure = |viewport_id| {
             let mut height = 0.0;
-            ctx.run_ui(egui::RawInput { viewport_id, ..Default::default() }, |ui| {
+            let mut input = egui::RawInput { viewport_id, ..Default::default() };
+            input.viewports.entry(viewport_id).or_default();
+            ctx.run_ui(input, |ui| {
                 let top = ui.available_rect_before_wrap().top();
                 crate::titlebar::show(ui, "Test", None, &crate::Registry::<()>::new(), &(), &crate::Strings::new(""));
                 height = ui.available_rect_before_wrap().top() - top;
@@ -830,7 +835,6 @@ mod tests {
         assert_eq!(measure(root),0.0);
         assert!(measure(child)>0.0);
         for task in [root_task, child_task, responder] { task.abort(); }
-        }).await;
     }
 
     #[tokio::test]

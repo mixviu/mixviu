@@ -621,12 +621,15 @@ impl SceneView {
         let tree = &self.frame.as_deref().unwrap_or(self).tree;
         let mut menus = tree.nodes.values().filter_map(|node| {
             let def = node.ports.get("definition")?;
-            (def["kind"] == "menubar" && node.ports.get("hidden") != Some(&Value::Bool(true))).then_some(def)
+            (def["kind"] == "menubar" && node.ports.get("hidden") != Some(&Value::Bool(true)))
+                .then_some(def)
         });
         // Gold frames have an authored menu node. In other scenes a single
         // visible menubar can be read without guessing among multiple bars.
         let definition = if self.frame.is_some() {
-            tree.nodes.get("gold-menu").and_then(|node| node.ports.get("definition"))
+            tree.nodes
+                .get("gold-menu")
+                .and_then(|node| node.ports.get("definition"))
         } else {
             menus.next().filter(|_| menus.next().is_none())
         };

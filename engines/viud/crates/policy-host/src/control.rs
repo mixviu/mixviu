@@ -178,8 +178,13 @@ pub fn refresh_default_output(lp: &mut Loop) {
 pub fn window(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
     if !matches!(
         op,
-        WindowOp::PlacementMenu { .. } | WindowOp::Menu { .. } | WindowOp::Decorations { .. }
-        | WindowOp::Action { menu_serial: Some(_), .. }
+        WindowOp::PlacementMenu { .. }
+            | WindowOp::Menu { .. }
+            | WindowOp::Decorations { .. }
+            | WindowOp::Action {
+                menu_serial: Some(_),
+                ..
+            }
     ) && let Some(id) = named_window(op)
     {
         world::comp::placement_menu::dismiss_target(&mut lp.inner.comp, SurfaceId(id));
@@ -556,13 +561,26 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             generation,
             command,
             menu_serial: Some(serial),
-        } => Some(if world::comp::placement_menu::pick_app(lp, SurfaceId(*id), *generation, *serial, command) {
-            ControlReply::Body(serde_json::json!({"id":id,"generation":generation,"queued":true}))
-        } else {
-            ControlReply::refused("menu_unavailable", serde_json::json!({
-                "id":id,"hint":"Reopen the target window's menu and choose an available action."
-            }))
-        }),
+        } => Some(
+            if world::comp::placement_menu::pick_app(
+                lp,
+                SurfaceId(*id),
+                *generation,
+                *serial,
+                command,
+            ) {
+                ControlReply::Body(
+                    serde_json::json!({"id":id,"generation":generation,"queued":true}),
+                )
+            } else {
+                ControlReply::refused(
+                    "menu_unavailable",
+                    serde_json::json!({
+                        "id":id,"hint":"Reopen the target window's menu and choose an available action."
+                    }),
+                )
+            },
+        ),
         WindowOp::Action {
             id,
             generation,
