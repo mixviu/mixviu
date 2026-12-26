@@ -918,17 +918,16 @@ pub fn apply_floating_minimum(
     else {
         return false;
     };
-    if !comp.registry.get(id).is_some_and(|record| record.mapped()) {
+    if !comp.registry.get(id).is_some_and(|record| record.mapped())
+        || comp.interactive.as_ref().is_some_and(|grab| grab.id == id)
+    {
+        // A grab can resize against a lower minimum before the client restores it.
         if let Some(minimum) = window.user_data().get::<CommittedMinimum>() {
             minimum.0.set(None);
         }
         return false;
     }
-    if slot::is_auto(window)
-        || comp.placement(id).constrained()
-        || fullscreen_owns(window)
-        || comp.interactive.as_ref().is_some_and(|grab| grab.id == id)
-    {
+    if slot::is_auto(window) || comp.placement(id).constrained() || fullscreen_owns(window) {
         return false;
     }
     let Some(mut area) = slot::rect(space, window) else {
