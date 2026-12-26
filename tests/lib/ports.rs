@@ -43,7 +43,9 @@ pub fn reserve(ip: &str) -> TcpSocket {
 /// Hold the same number for TCP and UDP until the daemon is ready to start.
 #[allow(dead_code, reason = "most callers only need TCP")]
 pub fn reserve_tcp_udp(ip: &str) -> (TcpSocket, UdpSocket) {
-    reserve_with(ip, |address| Ok((hold(address)?, UdpSocket::bind(address)?)))
+    reserve_with(ip, |address| {
+        Ok((hold(address)?, UdpSocket::bind(address)?))
+    })
 }
 
 /// Try another number if any bind in the reservation finds it in use.
@@ -61,7 +63,10 @@ pub fn reserve_with<T>(ip: &str, bind: impl Fn(SocketAddr) -> io::Result<T>) -> 
     } else {
         END
     };
-    assert!(end > FIRST, "no test port range from {FIRST} and below {end}");
+    assert!(
+        end > FIRST,
+        "no test port range from {FIRST} and below {end}"
+    );
     for _ in 0..200 {
         let port = FIRST + rand::random::<u16>() % (end - FIRST);
         if !HANDED_OUT.lock().unwrap().insert(port) {

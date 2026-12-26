@@ -191,13 +191,14 @@ impl Mesh {
                 serde_json::to_vec_pretty(&json!({"node_name": name, "peers": []})).unwrap(),
             )
             .unwrap();
-            let process = mesh.spawn(
-                i,
-                "noded",
-                Command::new(test_binaries::binary("noded", env!("CARGO_MANIFEST_DIR")))
-                    .args(["serve", "--no-monitor", "--no-log"]),
-                Some(reservation),
-            );
+            let process =
+                mesh.spawn(
+                    i,
+                    "noded",
+                    Command::new(test_binaries::binary("noded", env!("CARGO_MANIFEST_DIR")))
+                        .args(["serve", "--no-monitor", "--no-log"]),
+                    Some(reservation),
+                );
             mesh.processes.push(process);
         }
         mesh

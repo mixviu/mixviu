@@ -65,8 +65,14 @@ fn reservations_are_unique_below_the_ephemeral_range_and_hold_both_protocols() {
     assert!(second_address.port() < ephemeral_start);
     assert!(address.port() < ephemeral_start);
     assert_eq!(both.1.local_addr().unwrap(), address);
-    assert_eq!(ports::hold(address).unwrap_err().kind(), ErrorKind::AddrInUse);
-    assert_eq!(UdpSocket::bind(address).unwrap_err().kind(), ErrorKind::AddrInUse);
+    assert_eq!(
+        ports::hold(address).unwrap_err().kind(),
+        ErrorKind::AddrInUse
+    );
+    assert_eq!(
+        UdpSocket::bind(address).unwrap_err().kind(),
+        ErrorKind::AddrInUse
+    );
     ports::release(both);
 }
 
