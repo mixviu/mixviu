@@ -338,45 +338,8 @@ impl Widget {
             return Ok(self.combo_width(ui) + 2.0 * ui.spacing().button_padding.x);
         }
         if self.kind == "menubar" && self.properties["style"] == "gold" {
-            let c = toolkit::chrome::Chrome::of(ui.ctx());
-            let form = toolkit::menu::form(ui.ctx());
-            if form["hosted"] == true {
-                return Ok(0.0);
-            }
-            let width = if form["effective"] == "bar" {
-                self.value(model)
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|menu| {
-                        ui.painter()
-                            .layout_no_wrap(
-                                menu["label"].as_str().unwrap_or("").into(),
-                                toolkit::chrome::Chrome::menu_font(ui.style()),
-                                c.palette.text,
-                            )
-                            .size()
-                            .x
-                            + 2.0 * c.metrics.menu_title_padding.x
-                    })
-                    .sum()
-            } else {
-                c.style.icon_button as f32
-            };
-            let mark = if crate::window_frame::client_of(ui.ctx())
-                && self.properties["header_icon"].is_string()
-            {
-                c.metrics.mark + c.metrics.mark_gap
-            } else {
-                0.0
-            };
-            return Ok(width
-                + mark
-                + if c.menu_side != design::MenuSide::Center {
-                    c.metrics.title_bar_margin
-                } else {
-                    0.0
-                });
+            let form = toolkit::menu::effective(ui.ctx());
+            return Ok(self.gold_menu_width(ui, model, form));
         }
         if self.kind == "command-bar" && self.properties["style"] == "gold" {
             if self.properties["hostable"] == false {
@@ -519,9 +482,42 @@ impl Widget {
             })
     }
 
+    fn gold_menu_width(&self, ui: &egui::Ui, model: &Value, form: design::MenuStyle) -> f32 {
+        let c = toolkit::chrome::Chrome::of(ui.ctx());
+        let width = match form {
+            design::MenuStyle::Titlebar => return 0.0,
+            design::MenuStyle::Button => c.style.icon_button as f32,
+            design::MenuStyle::Bar => crate::native_menu::row_width(
+                ui,
+                self.value(model)
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|menu| menu["label"].as_str().unwrap_or("")),
+            ),
+        };
+        let mark = if crate::window_frame::client_of(ui.ctx())
+            && self.properties["header_icon"].is_string()
+        {
+            c.metrics.mark + c.metrics.mark_gap
+        } else {
+            0.0
+        };
+        let pad = if c.menu_side != design::MenuSide::Center {
+            c.metrics.title_bar_margin
+        } else {
+            0.0
+        };
+        width + mark + pad
+    }
+
     /// The native header keeps its standard tail while optional actions give
     /// up room. Measure that tail with the current theme, just like its icons.
     pub fn minimum_width(&self, ui: &egui::Ui, model: &Value) -> Result<f32, String> {
+        if self.kind == "menubar" && self.properties["style"] == "gold" {
+            let compact = self.gold_menu_width(ui, model, design::MenuStyle::Button);
+            return Ok(self.intrinsic_width(ui, model)?.min(compact));
+        }
         if self.kind == "command-bar"
             && self.properties["style"] == "gold"
             && self.properties["hostable"] != false
