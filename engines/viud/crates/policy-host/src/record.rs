@@ -1273,6 +1273,111 @@ fn assign_first_capture(s: &mut Session, mut recording: Recording, captured_us: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use smithay::output::{Output, Scale};
+
+    fn start_output(lp: &mut Loop, path: &std::path::Path, target: Value) -> Rc<RefCell<Session>> {
+        let op = comp_model::capture::parse_record(
+            "comp.record.start",
+            &json!({"request_id":"take","path":path,"target":target,"max_seconds":60}),
+        )
+        .unwrap();
+        command(lp, op, |_| false, |_| {});
+        let session = CURRENT.with_borrow(Clone::clone).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !preflight_ready(&session) {
+            assert!(Instant::now() < deadline, "{:?}", session.borrow().failed);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        session
+    }
+
+    fn set_scale(lp: &mut Loop, output: &Output, scale: f64) {
+        output.change_current_state(None, None, Some(Scale::Fractional(scale)), None);
+        crate::control::refresh_usable(lp);
+    }
+
+    #[test]
+    fn whole_output_survives_scale() {
+        use smithay::backend::{
+            egl::{EGLContext, EGLDisplay, native::EGLSurfacelessDisplay},
+            renderer::{
+                Bind, damage::OutputDamageTracker, element::Kind,
+                element::solid::{SolidColorBuffer, SolidColorRenderElement},
+                gles::GlesRenderer,
+            },
+        };
+        let (mut lp, _events) = crate::panel::panel_test_loop();
+        let output = lp.inner.space_state().state.outputs().next().unwrap().clone();
+        set_scale(&mut lp, &output, 2.5);
+        let path = std::env::temp_dir().join(format!("{}.vfl", recorder::bus::private_token().unwrap()));
+        let session = start_output(&mut lp, &path, json!({"output":output.name(),"output_generation":1}));
+        // SAFETY: the display and context belong to this test thread.
+        let display = unsafe { EGLDisplay::new(EGLSurfacelessDisplay).unwrap() };
+        let context = EGLContext::new(&display).unwrap();
+        let mut renderer = unsafe { GlesRenderer::new(context).unwrap() };
+        let bar = SolidColorBuffer::new((40, 300), [1.0; 4]);
+        let mut draw = |lp: &mut Loop| {
+            capture_tick(lp, &session);
+            assert!(session.borrow().failed.is_none(), "{:?}", session.borrow().failed);
+            assert!(screencopy::file::requested(&output));
+            let size = output.current_mode().unwrap().size;
+            let mut texture = screencopy::offscreen_texture(&mut renderer, size).unwrap();
+            let mut target = renderer.bind(&mut texture).unwrap();
+            let element = SolidColorRenderElement::from_buffer(
+                &bar,
+                (0, 0),
+                output.current_scale().fractional_scale(),
+                1.0,
+                Kind::Unspecified,
+            );
+            OutputDamageTracker::from_output(&output)
+                .render_output(&mut renderer, &mut target, 0, &[element], [0.0, 0.0, 0.0, 1.0])
+                .unwrap()
+                .sync
+                .wait()
+                .unwrap();
+            screencopy::file::service(
+                &mut renderer,
+                screencopy::Source {
+                    framebuffer: &target,
+                    readback: screencopy::Readback { size, origin_bottom_left: false },
+                },
+                &output,
+                screencopy::file::CaptureSource::Offscreen,
+                true,
+            );
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while session.borrow().pending {
+                assert!(Instant::now() < deadline);
+                screencopy::file::poll(&mut renderer, &output);
+            }
+        };
+        draw(&mut lp); // warm-up
+        draw(&mut lp);
+        let start = session.borrow().start.clone().unwrap();
+        assert_eq!((&start["width"], &start["height"]), (&json!(800), &json!(600)));
+        set_scale(&mut lp, &output, 2.0);
+        draw(&mut lp);
+        let mut s = session.borrow_mut();
+        let recording = s.recording.as_mut().unwrap();
+        assert!(recording.is_recording(), "{:?}", recording.error);
+        assert_eq!((recording.frames, recording.repeated, recording.dropped), (2, 0, 0));
+        assert!(recording.stop(false));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !recording.poll() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // VFL v2 derives its rectangle from the actual changed pixels. The
+        // 40-logical-pixel bar shrinks from 100 to 80 pixels on the same canvas.
+        let chunk = std::fs::read(path.join("chunk-000000.bin")).unwrap();
+        let second = 17 + u32::from_le_bytes(chunk[..4].try_into().unwrap()) as usize;
+        assert_eq!(chunk[second + 16], 3);
+        let rect = &chunk[second + 17..second + 33];
+        let expected = [80_u32, 0, 20, 600].map(u32::to_le_bytes);
+        assert_eq!(rect, expected.as_flattened());
+        std::fs::remove_dir_all(path).unwrap();
+    }
 
     fn session_fixture(id: &str, root: &std::path::Path) -> Rc<RefCell<Session>> {
         let session = pending_fixture(id, root);
