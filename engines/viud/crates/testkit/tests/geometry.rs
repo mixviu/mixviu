@@ -1646,8 +1646,7 @@ fn check_floating_minimum_after_grab(resize: bool) {
     h.client.commit(&surface);
     h.roundtrip();
     assert_eq!(count(&h, &top), before);
-    h.release(&surface, 0x110);
-    h.roundtrip();
+    h.release_grab(0x110);
     let host = &mut h.wire.inner;
     let mut grab = host.comp.interactive.take().expect("grab awaiting release");
     assert!(grab.ended && !grab.updated);

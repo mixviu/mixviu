@@ -460,25 +460,7 @@ fn motion(h: &mut Harness, location: (f64, f64)) {
 /// Let the button go on the server's primary pointer. Not `Harness::release`:
 /// the grab clears client focus, so the client sees no release to assert on.
 fn let_go(h: &mut Harness) {
-    let pointer = h
-        .wire
-        .state
-        .seat
-        .seat
-        .get_pointer()
-        .expect("primary pointer");
-    let dispatch = &mut h.wire.state;
-    pointer.button(
-        dispatch,
-        &ButtonEvent {
-            serial: SERIAL_COUNTER.next_serial(),
-            time: 0,
-            button: BTN_LEFT,
-            state: smithay::backend::input::ButtonState::Released,
-        },
-    );
-    pointer.frame(dispatch);
-    h.roundtrip();
+    h.release_grab(BTN_LEFT);
 }
 
 /// Commit `state` on the server toplevel of `surface` and have the client
