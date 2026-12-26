@@ -256,7 +256,7 @@ fn stage_test_headless_input($mix)
   $input = require("ci/headless_input.mix")
   -- The tests start these from the debug directory. Build the shell apart from
   -- the service engine, as everywhere else in this recipe.
-  run_step(["cargo", "build", "--locked", "-p", "mixd"])
+  run_step(["cargo", "build", "--locked", "-p", "mixd", "-p", "noded"])
   ensure_mix($mix)
   run_step(["cargo", "build", "--locked", "-p", "viud", "-p", "testkit", "--bins", "--features", "viud/test-support"])
   $test_env = mix_test_env(recipe_path($mix))
