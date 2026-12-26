@@ -245,6 +245,7 @@ fn initial($root, $templates, $host, $me, $io)
   $s = {root:$root, root_handle:dir_open($root), templates:$templates, host:$host, me:$me, io:$io,
     desired:{schema_version:1, enabled:[], origins:{}, recovery:{}}, state_digest:"",
     state_ok:true, state_error:nil,
+    mode_generation:nil, mode_seq:{}, adopted_modes:{}, mode_diagnostic:nil, mode_fallback_outputs:{},
     scenes:{editor:editor_entry($templates)}, retiring:{}, panels:{}, panel_revision:0, panel_generation:nil, open:nil,
     dialog:nil, dialog_capable:nil, first_run_enabled:env("SCENES_FIRST_RUN", "1") != "0",
     recovery_attempted:{}, recovery_diagnostics:{}, faults:[], holds:{}, holds_started:false,
@@ -414,7 +415,7 @@ fn inventory($s)
   end
   return {needs_setup:needs_setup($s), root:$s.root, templates_root:$s.templates, state_ok:$s.state_ok,
     panel_retry_reads:$s.panel_retry_reads ?? 0,
-    editor:editor_record($s), scenes:$rows, diagnostic:$s.diagnostic, recovery_prune_error:$s.recovery_prune_error,
+    editor:editor_record($s), scenes:$rows, diagnostic:$s.diagnostic ?? $s.mode_diagnostic, recovery_prune_error:$s.recovery_prune_error,
     retired:retired_rows($s), retired_list_error:$s.retired_list_error,
     review_usage:review_totals($reviews.all)}
 end
@@ -555,6 +556,14 @@ fn read_state($s)
     fail("SCENES_STATE", "invalid state schema", {file:$path})
   end
   if len($v.enabled) > 128 or len(keys($v.origins)) > 128 then fail("SCENES_LIMIT", "too many scenes", {}) end
+  if has_key($v, "modes") then
+    if type($v.modes) != "map" then fail("SCENES_STATE", "invalid edge modes map", {}) end
+    for $edge in $EDGES
+      if has_key($v.modes, $edge) and not valid_mode($v.modes[$edge]) then
+        fail("SCENES_STATE", "invalid saved edge mode", {edge:$edge})
+      end
+    end
+  end
   for each $n in $v.enabled
     if not valid_name($n) then fail("SCENES_NAME", "invalid enabled scene name", {name:$n}) end
   end
@@ -839,6 +848,15 @@ fn candidate($s, $name, $dir)
     fail("SCENES_METADATA", "invalid strict template metadata", {file:$dir .. "/template.conf.mix", upstream:{error_code:$error.code, message:$message}})
   end
   if type($meta) != "map" then fail("SCENES_METADATA", "template metadata must be strict map data", {file:$dir .. "/template.conf.mix"}) end
+  $default_mode = metadata_mode($meta, $dir)
+  $origin = ($s.desired.origins ?? {})[$name]
+  if $default_mode == nil and valid_name($origin) and (($s.desired.forks ?? {})[$name]) == nil then
+    $shipped = $s.templates .. "/" .. $origin
+    if $shipped != $dir and regular($shipped .. "/template.conf.mix") then
+      $shipped_meta = data_parse(bounded_read($shipped .. "/template.conf.mix", 65536))
+      $default_mode = metadata_mode($shipped_meta, $shipped)
+    end
+  end
   $behaviour = ""
   if exists($dir .. "/behaviour.mix", {follow_symlinks:false}) then
     if not regular($dir .. "/behaviour.mix") then fail("SCENES_FILES", "behaviour must be a regular file", {}) end
@@ -851,8 +869,19 @@ fn candidate($s, $name, $dir)
   $edge = $doc.mount.edge
   if not contains(["left", "top", "bottom"], $edge) then $edge = "right" end
   if seated($kind) then $edge = nil end
-  return {source:$source, model:$doc.model, page:$page, edge:$edge, kind:$kind, title:$meta.title ?? $name,
+  return {source:$source, model:$doc.model, page:$page, edge:$edge, kind:$kind, title:$meta.title ?? $name, default_mode:$default_mode,
     digest:$source_digest, behaviour_digest:$behaviour, meta_digest:hash_sha256($meta_text)}
+end
+
+fn valid_mode($mode)
+  return contains(["hidden", "pinned", "docked"], $mode)
+end
+
+fn metadata_mode($meta, $dir)
+  if type($meta) != "map" or (has_key($meta, "default_mode") and not valid_mode($meta.default_mode)) then
+    fail("SCENES_METADATA", "default_mode must be hidden, pinned or docked", {file:$dir .. "/template.conf.mix"})
+  end
+  return $meta.default_mode
 end
 
 -- Per-file attempted digests and display fields, whatever the scene's state.
@@ -2103,7 +2132,7 @@ fn drive_popups_inner($s)
       $p = $s.panels[$edge]
     end
     if $p.page == $previous and $p.mode != $r.mode then
-      $s = panel_command($s, $edge, "shell.panel.mode", {edge:$edge, mode:$r.mode})
+      $s = panel_command($s, $edge, "shell.panel.mode", {edge:$edge, mode:$r.mode, intent:"restore"})
       $p = $s.panels[$edge]
     end
     -- Restoration owns selection and persistent mode, not pointer/holder
@@ -2218,6 +2247,9 @@ fn validate_panel_snapshot_inner($s, $snapshot)
   for $edge in $EDGES
     $p = $snapshot.panels[$edge]
     if not panel_fields($p, $spec.panel) then fail("SCENES_SNAPSHOT", "missing panel fields", {edge:$edge}) end
+    if $p.mode_owner != nil and not contains(["settings", "scenes"], $p.mode_owner) then
+      fail("SCENES_SNAPSHOT", "invalid panel mode owner", {edge:$edge})
+    end
     if $p.output != $snapshot.output or $p.edge != $edge or not all($p.pages, fn($id) = type($id) == "string") or len(unique($p.pages)) != len($p.pages) or not all($p.declared, fn($id) = type($id) == "string") then
       fail("SCENES_SNAPSHOT", "inconsistent panel identity", {edge:$edge})
     end
@@ -2325,6 +2357,148 @@ fn panel_changed($s, $event)
   return legacy_handover($s)
 end
 
+fn edge_mode_table($s)
+  $modes = {}
+  for $edge in $EDGES
+    $saved = ($s.desired.modes ?? {})[$edge]
+    if $saved != nil then $modes[$edge] = $saved end
+  end
+  for $name in sort($s.desired.enabled)
+    try
+      $scene = candidate($s, $name, scene_dir($s, $name))
+      if $scene.edge != nil and $scene.default_mode != nil and not has_key($modes, $scene.edge) then
+        $modes[$scene.edge] = $scene.default_mode
+      end
+    catch $ignored
+      -- Reconciliation reports the candidate diagnostic.
+    end
+  end
+  return $modes
+end
+
+fn adopt_edge_modes($s, $returning = false)
+  if not $s.state_ok or not $s.host_live then return $s end
+  if not $returning and ($s.mode_diagnostic ?? {}).error_code == "SCENES_HOST_TOO_OLD" then return $s end
+  $modes = edge_mode_table($s)
+  if not $returning and $s.mode_generation != nil and $s.mode_diagnostic == nil and deep_eq($modes, $s.adopted_modes) then return $s end
+  try
+    $reply = $s.io.rpc($s.host, "shell.panel.modes.adopt", {modes:$modes})
+    if contains(["UNKNOWN_COMMAND", "SCENES_HOST_TOO_OLD"], $reply.error_code) then
+      fail("SCENES_HOST_TOO_OLD", "the host cannot adopt edge modes", {})
+    end
+    if type($reply.generation) != "string" or $reply.generation == "" or type($reply.owners) != "map" then
+      fail("SCENES_MODE_RECEIPT", "missing panel mode adoption receipt", {})
+    end
+    if $s.mode_generation != $reply.generation then $s.mode_seq = {} end
+    $s.mode_generation = $reply.generation
+    $s.adopted_modes = $modes
+    $s.mode_diagnostic = nil
+  catch $message, $error
+    if $error.code == "SCENES_HOST_TOO_OLD" or contains(["UNKNOWN_COMMAND", "SCENES_HOST_TOO_OLD"], (($error.details ?? {}).upstream ?? {}).error_code) then
+      $s.mode_generation = nil
+      $s.mode_diagnostic = {error_code:"SCENES_HOST_TOO_OLD", message:"the host cannot adopt edge modes", hint:"ship viu with shell.panel.modes.adopt"}
+    else
+      $s.mode_diagnostic = {error_code:$error.code, message:$message, context:$error.details}
+    end
+  end
+  return $s
+end
+
+-- This is a boot default for a seated topbar while the exchange is unavailable.
+-- It never reads or writes the durable edge choice.
+fn restore_topbar_default($s)
+  $bar = $s.scenes.topbar
+  if not $s.host_live or $s.mode_diagnostic == nil or $bar.mounted != true or $bar.edge != "top" then return $s end
+  $outputs = [nil]
+  try
+    $rows = $s.io.rpc(env("COMP_SERVICE", "comp"), "comp.props.get", {path:"outputs"})
+    if type($rows) == "map" and len($rows) > 0 then $outputs = keys($rows) end
+  catch $ignored
+    -- The host can still resolve its default output.
+  end
+  for each $output in $outputs
+    if $output != nil and $s.panel_generation != nil and $s.mode_fallback_outputs[$output] == $s.panel_generation then continue end
+    try
+      $selector = $output == nil ? {edge:"top"} : {edge:"top", output:$output}
+      $snapshot = $s.io.rpc($s.host, "shell.panel.state", $selector)
+      $top = $snapshot.panels.top
+      if type($snapshot.generation) != "string" or type($snapshot.output) != "string" or $top.page != $bar.page or $top.held == true then continue end
+      if $s.mode_fallback_outputs[$snapshot.output] == $snapshot.generation then continue end
+      -- A hover reveal can be visible while the bar is still hidden by mode.
+      if $top.mode == "hidden" then
+        if $top.mode_owner == "settings" then continue end
+        $args = {edge:"top", output:$snapshot.output}
+        if $s.mode_diagnostic.error_code == "SCENES_HOST_TOO_OLD" then
+          $reply = $s.io.rpc($s.host, "shell.panel.pin", $args)
+        else
+          $default = candidate($s, "topbar", scene_dir($s, "topbar")).default_mode
+          if $default == nil then continue end
+          $reply = $s.io.rpc($s.host, "shell.panel.mode", merge($args, {mode:$default, intent:"restore"}))
+        end
+        if $reply == nil or $reply.accepted == false or $reply.applied == false or $reply.error_code != nil then continue end
+      elif not contains(["pinned", "docked"], $top.mode) then
+        continue
+      end
+      $s.mode_fallback_outputs[$snapshot.output] = $snapshot.generation
+    catch $ignored
+      -- Retry this output on a later lifecycle event.
+    end
+  end
+  return $s
+end
+
+fn retry_edge_modes($s)
+  if $s.mode_generation != nil and $s.mode_diagnostic == nil then return $s end
+  return restore_topbar_default(adopt_edge_modes($s))
+end
+
+fn edge_mode_intent($s, $headers, $args)
+  $s.rc = 10
+  if $headers.broker_origin != "local" or $headers.from != $s.host or $headers.topic != nil then
+    $s.response = {error_code:"FORBIDDEN", hint:"send panel choices from the local scene host"}
+    return $s
+  end
+  if $s.mode_generation == nil or $args.generation != $s.mode_generation then
+    $s.response = {error_code:"STALE_HOST", hint:"the host restarted; it will send its current choice again"}
+    return $s
+  end
+  if not contains($EDGES, $args.edge) or not valid_mode($args.mode) or type($args.seq) != "number" or $args.seq < 1 or $args.seq > 9007199254740991 or floor($args.seq) != $args.seq or type($args.output) != "string" or $args.output == "" or type($args.page) != "string" or $args.page == "" or not contains(["human", "agent", "bus"], $args.seat) then
+    $s.response = {error_code:"SCENES_ARGUMENT", hint:"send an edge, mode, output, seated page, seat and positive sequence"}
+    return $s
+  end
+  $edge = $args.edge
+  if not $s.state_ok then
+    $s.response = {error_code:"SCENES_STATE_UNREADABLE", hint:$STATE_UNREADABLE}
+    return $s
+  end
+  if $args.seq <= ($s.mode_seq[$edge] ?? 0) then
+    $s.rc = 0
+    $saved = ($s.desired.modes ?? {})[$edge]
+    $s.response = {edge:$edge, mode:$saved, stored:$saved == $args.mode, ignored:true}
+    return $s
+  end
+  $previous = $s.desired
+  try
+    require_state($s)
+    if ($s.desired.modes ?? {})[$edge] != $args.mode then
+      if $s.desired.modes == nil then $s.desired.modes = {} end
+      $s.desired.modes[$edge] = $args.mode
+      $s = persist($s)
+    end
+  catch $message, $error
+    $s.desired = $previous
+    $s.state_digest = ""
+    $s = load_state($s)
+    $s.response = {error_code:$error.code, message:$message, hint:$message, context:$error.details}
+    return $s
+  end
+  $s.mode_seq[$edge] = $args.seq
+  $s.adopted_modes[$edge] = $args.mode
+  $s.rc = 0
+  $s.response = {edge:$edge, mode:$args.mode, stored:true}
+  return $s
+end
+
 -- A host-side unload notice for one of our scenes (dialog pre-emption).
 fn scene_notice($s, $notice)
   if type($notice) != "map" or not has_key($s.scenes, $notice.scene ?? "") then return $s end
@@ -2347,7 +2521,7 @@ fn scene_notice($s, $notice)
   return $s
 end
 
-fn services($s, $names, $reconnect)
+fn services($s, $names, $reconnect, $mode_event = true)
   if type($names) != "list" then fail("SCENES_SNAPSHOT", "expected full service registration snapshot", {}) end
   for each $name in $names
     if type($name) != "string" then fail("SCENES_SNAPSHOT", "malformed service snapshot", {}) end
@@ -2366,12 +2540,14 @@ fn services($s, $names, $reconnect)
       $s.scenes[$name].mounted = false
     end
   end
+  if not $live then $s.mode_generation = nil end
   if $returning then
     $s.sync_needed = true
     $s.dialog_capable = nil
     -- Visibility is not replayed: a remounted dialog comes back hidden.
     $s.scenes.editor.visible = false
     try
+    if $mode_event then $s = adopt_edge_modes(load_state($s), true) end
     -- A broker reconnect need not mean Quoin restarted. Recover the actual
     -- loader-owned mounts so an offline disable cannot leave an old seat up.
     $hosted = $s.io.rpc($s.host, "shell.scenes.list", {})
@@ -2415,6 +2591,7 @@ fn services($s, $names, $reconnect)
       $s.desired.recovery[$edge].phase = $s.desired.recovery[$edge].name == $s.open ? "select" : "recover"
     end
     $s = panel_snapshot($s)
+    if $mode_event then $s = restore_topbar_default($s) end
     $s.sync_needed = false
     catch $message, $error
       $s.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
@@ -2432,12 +2609,14 @@ fn services($s, $names, $reconnect)
   end
   -- Release rescans the disk; every later snapshot retries an owed handover
   -- (state, not the edge: the first mount after release may have failed).
+  -- The returning path already attempted adoption for this event.
   if $live and not $returning then
     if $released then
       $s = rescan($s, false)
     else
       $s = legacy_handover($s)
     end
+    if $mode_event then $s = retry_edge_modes($s) end
   end
   -- A native exit proves the process is gone, but the broker may still be
   -- retiring its name. A fresh registry read in start closes that handover.
@@ -3722,7 +3901,11 @@ fn request_inner($s, $command, $args)
     if $command == "editor.close" then return editor_close($s, $args) end
     if $command == "fork" then return fork($s, $args) end
     if $command == "promote" then return promote($s, $args) end
-    if $command == "move" then return move($s, $args) end
+    if $command == "move" then
+      $s = move($s, $args)
+      if $s.rc == 0 then $s = adopt_edge_modes($s) end
+      return $s
+    end
     if contains(["install", "remove", "enable", "disable", "reset", "open", "close", "toggle"], $command) then require_state($s) end
     if $command == "open" and has_key($args, "expected_open") then
       if type($args.name) != "string" then fail("SCENES_ARGUMENT", "open requires a string name", {}) end
@@ -3761,7 +3944,9 @@ fn request_inner($s, $command, $args)
       end
       if $args.enable == true and not contains($s.desired.enabled, $name) then $s.desired.enabled = push($s.desired.enabled, $name) end
       $s = persist($s)
+      $s = adopt_edge_modes($s)
       $s = reconcile_one($s, $name, false)
+      $s = restore_topbar_default($s)
       $s.response = {name:$name, installed:true, enabled:$args.enable == true}
       if failure($s.scenes[$name]) != nil then
         $s.rc = 10
@@ -3787,7 +3972,9 @@ fn request_inner($s, $command, $args)
         if $s.open == $name then $s.open = nil end
       end
       $s = persist($s)
+      $s = adopt_edge_modes($s)
       $s = reconcile_one($s, $name, false)
+      $s = restore_topbar_default($s)
       $s = drive_popups($s)
     elif $command == "reload" then
       -- An explicit reload also retries a crash record naming this scene.
@@ -3831,6 +4018,7 @@ fn request_inner($s, $command, $args)
       end
       $s.response = {name:$name, recovery:$backup}
       $s = cap_recovery($s, $backup)
+      if $retirement == nil then $s = adopt_edge_modes($s) end
       return $s
     elif $command == "reset" then
       -- Restoring a retired template would only have the next start retire it.
