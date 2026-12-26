@@ -1159,7 +1159,11 @@ fn fitted_sizes_are_kept_only_once_the_new_fonts_are_in_use() {
             |ui| scene.show(ui, &mut Vec::new()),
         );
         output.textures_delta.clear();
-        scene.responsive_layouts.borrow().iter().any(Option::is_some)
+        scene
+            .responsive_layouts
+            .borrow()
+            .iter()
+            .any(Option::is_some)
     };
     assert!(!kept_after_a_pass(&mut scene));
     assert!(kept_after_a_pass(&mut scene));
