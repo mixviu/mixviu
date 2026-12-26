@@ -92,23 +92,45 @@ pub fn resolve(args: &serde_json::Value) -> Result<serde_json::Value, String> {
         .collect::<serde_json::Map<String, Value>>();
     Ok(json!({"bindings":bindings,"notes":notes}))
 }
+/// Whether a held key's repeats run `binding` again. The binding says so with
+/// `repeat`; without it, one that shows a tick (a boolean `checked`) is an
+/// on/off command and runs once for each press, and any other one repeats.
+fn repeats(binding: &serde_json::Value) -> bool {
+    binding["repeat"]
+        .as_bool()
+        .unwrap_or(!binding["checked"].is_boolean())
+}
+/// Whether the presses of `chord` waiting in `input` run `binding`. The caller
+/// takes the key either way, so no widget gets a repeat that runs nothing.
+pub(crate) fn runs(
+    binding: &serde_json::Value,
+    input: &egui::InputState,
+    chord: &egui::KeyboardShortcut,
+) -> bool {
+    repeats(binding)
+        || input.events.iter().any(|event| {
+            matches!(event, egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. }
+                if *key == chord.logical_key && modifiers.matches_logically(chord.modifiers))
+        })
+}
 pub fn pressed(ctx: &egui::Context, actions: &serde_json::Value) -> Vec<serde_json::Value> {
     let typing = ctx.egui_wants_keyboard_input();
     let mut fired = Vec::new();
     ctx.input_mut(|input| {
         let held = input.modifiers;
         input.events.retain(|event| {
-            let (key, modifiers) = match event {
+            let (key, modifiers, repeat) = match event {
                 egui::Event::Key {
                     key,
                     pressed: true,
+                    repeat,
                     modifiers,
                     ..
-                } => (*key, *modifiers),
-                egui::Event::Copy if !typing => (egui::Key::C, held),
-                egui::Event::Cut if !typing => (egui::Key::X, held),
+                } => (*key, *modifiers, *repeat),
+                egui::Event::Copy if !typing => (egui::Key::C, held, false),
+                egui::Event::Cut if !typing => (egui::Key::X, held, false),
                 egui::Event::Paste(_) | egui::Event::PasteImage(_) if !typing => {
-                    (egui::Key::V, held)
+                    (egui::Key::V, held, false)
                 }
                 _ => return true,
             };
@@ -122,7 +144,9 @@ pub fn pressed(ctx: &egui::Context, actions: &serde_json::Value) -> Vec<serde_js
             }) && action["enabled"] == true
                 && !(typing && action["scope"] == "browsing")
             {
-                fired.push(action["id"].clone());
+                if !repeat || repeats(action) {
+                    fired.push(action["id"].clone());
+                }
                 return false;
             }
             true
@@ -240,6 +264,63 @@ mod tests {
         ctx.run_ui(egui::RawInput { events:vec![event(egui::Key::B),event(egui::Key::A)], ..Default::default() },|ui| {
             assert_eq!(super::pressed(ui.ctx(),&serde_json::json!([{"id":"a","shortcut":"A","enabled":true},{"id":"b","shortcut":"B","enabled":true}])),vec![serde_json::json!("b"),serde_json::json!("a")]);
         }).drop_without_applying_deltas();
+    }
+    #[test]
+    fn a_held_key_runs_an_on_off_command_once() {
+        use serde_json::json;
+        for (extra, expected) in [
+            (json!({}), [1, 1, 1]),
+            (json!({"checked":null}), [1, 1, 1]),
+            (json!({"checked":true}), [1, 0, 0]),
+            (json!({"checked":false}), [1, 0, 0]),
+            (json!({"repeat":false}), [1, 0, 0]),
+            (json!({"checked":true,"repeat":true}), [1, 1, 1]),
+        ] {
+            let ctx = egui::Context::default();
+            let mut action = json!({"id":"x","shortcut":"Ctrl+B","chord":"Ctrl+B","enabled":true});
+            action
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            // Held: presses with no release between them, first for each path.
+            for (chord, key) in [(false, egui::Key::B), (true, egui::Key::B)] {
+                for (press, runs) in expected.into_iter().enumerate() {
+                    let event = |pressed| egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: egui::Modifiers::COMMAND,
+                    };
+                    ctx.run_ui(
+                        egui::RawInput {
+                            events: vec![event(true)],
+                            ..Default::default()
+                        },
+                        |ui| {
+                            let ran = if chord {
+                                usize::from(crate::input::consume_chord(ui.ctx(), &action))
+                            } else {
+                                super::pressed(ui.ctx(), &json!([action])).len()
+                            };
+                            assert_eq!(ran, runs, "{extra} chord={chord} press {press}");
+                            assert!(ui.input(|i| i.events.is_empty()), "the key is taken");
+                        },
+                    )
+                    .drop_without_applying_deltas();
+                    if press == 2 {
+                        ctx.run_ui(
+                            egui::RawInput {
+                                events: vec![event(false)],
+                                ..Default::default()
+                            },
+                            |_| {},
+                        )
+                        .drop_without_applying_deltas();
+                    }
+                }
+            }
+        }
     }
     #[test]
     fn user_override_keys_dispatch_without_a_defaults_filter() {
