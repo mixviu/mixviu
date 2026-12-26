@@ -796,18 +796,14 @@ pub fn size_hints(window: &Window) -> ((i32, i32), (i32, i32)) {
             // Even sixteen 8K displays side by side fit within this logical
             // size. Leave signed coordinate sums and scaling ample headroom.
             const MAX_HINT: i32 = 131_072;
-            let bound = |size: Size<i32, Logical>| {
-                (size.w.clamp(0, MAX_HINT), size.h.clamp(0, MAX_HINT))
-            };
+            let bound =
+                |size: Size<i32, Logical>| (size.w.clamp(0, MAX_HINT), size.h.clamp(0, MAX_HINT));
             smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
                 let mut cached = states
                     .cached_state
                     .get::<smithay::wayland::shell::xdg::SurfaceCachedState>();
                 let current = cached.current();
-                (
-                    bound(current.min_size),
-                    bound(current.max_size),
-                )
+                (bound(current.min_size), bound(current.max_size))
             })
         })
         .unwrap_or_default()
