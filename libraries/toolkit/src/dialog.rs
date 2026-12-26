@@ -389,7 +389,12 @@ impl Dialog {
                         .auto_shrink(resize.is_none())
                         .show(ui, |ui| {
                             if compact {
-                                ui.set_max_size(body_max);
+                                ui.set_max_height(body_max.y);
+                                // Only a resizable body may fill the window. Any
+                                // other wraps at the width of its dialog.
+                                if resize.is_some() {
+                                    ui.set_max_width(body_max.x);
+                                }
                             } else {
                                 // The bar sits at the edge of the dialog, not of a
                                 // short line, and a focus ring keeps its top edge.
@@ -704,6 +709,41 @@ mod tests {
                             "footer ends at {bottom} in {screen:?}"
                         );
                         assert!(dialog.rect.height() <= screen.height(), "{:?}", dialog.rect);
+                    }
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn text_in_a_short_window_wraps_inside_its_dialog() {
+        let ctx = Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 260.0));
+        for frame in 0..6 {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut text = egui::Rect::NOTHING;
+                    let mut clip = egui::Rect::NOTHING;
+                    let dialog = Dialog::new(Id::unique("short-window"), "Shortcuts")
+                        .buttons(choices())
+                        .show(ui.ctx(), |ui| {
+                            text = ui.label("A sentence that is long. ".repeat(12)).rect;
+                            clip = ui.clip_rect();
+                            for _ in 0..40 {
+                                ui.label("Row");
+                            }
+                        });
+                    if frame > 0 {
+                        assert!(
+                            text.right() <= clip.right() && text.right() <= dialog.rect.right(),
+                            "frame {frame}: {text:?} in {clip:?} of {:?}",
+                            dialog.rect
+                        );
                     }
                 },
             )

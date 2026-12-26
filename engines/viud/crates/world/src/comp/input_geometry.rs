@@ -7,13 +7,30 @@
 
 use std::sync::Mutex;
 
-use smithay::desktop::Window;
+use smithay::desktop::{Space, Window};
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, Size};
 use smithay::wayland::seat::WaylandFocus;
 
 use super::CompState;
 
 impl CompState {
+    /// Observe applied geometry through the same commit hook in viud and testkit.
+    pub fn observe_committed_window(
+        &mut self,
+        space: &mut Space<Window>,
+        window: &Window,
+        surface: &WlSurface,
+    ) {
+        let resized = window
+            .toplevel()
+            .is_some_and(|top| top.wl_surface() == surface)
+            && super::geometry::apply_floating_minimum(self, space, window);
+        if observe(window) || resized {
+            self.mark_input_geometry_dirty();
+        }
+    }
+
     pub fn mark_input_geometry_dirty(&mut self) {
         self.input_geometry_dirty = true;
     }
@@ -78,7 +95,7 @@ pub(crate) fn last_drawn(window: &Window) -> Option<LastDrawn> {
 
 /// Called only after the commit drain applies the root's state and bbox.
 /// Pending synchronised-child state cannot stand in for the applied root.
-pub(crate) fn observe(window: &Window) -> bool {
+fn observe(window: &Window) -> bool {
     let shape = Shape {
         drawn: protocols::window::ident::is_drawn(window),
         geometry: window.geometry(),

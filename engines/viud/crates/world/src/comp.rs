@@ -47,6 +47,7 @@ pub mod region;
 pub mod scenes;
 pub mod session_lock;
 pub mod snap;
+mod tile_layout;
 pub mod tiling;
 pub mod usable;
 pub mod visibility;
@@ -56,7 +57,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use dispatcher::wire::trait_::surface_event::{
-    InteractiveOp, SurfaceEvent, SurfaceHandle, WindowRequest,
+    InteractiveOp, InteractiveSource, SurfaceEvent, SurfaceHandle, WindowRequest,
 };
 pub use placement::{Placement, TileSlot, TileSplit};
 use policy::workspaces::{DefaultOutput, WorkspaceState};
@@ -295,7 +296,7 @@ pub struct Interactive {
     pub id: SurfaceId,
     /// 0 = move; else the `xdg_toplevel.resize_edge` bits.
     pub edges: u32,
-    pub float_on_resize: bool,
+    pub source: InteractiveSource,
     pub delta: (f64, f64),
     pub start: Option<(Point<i32, Logical>, Size<i32, Logical>)>,
     /// Immutable dispatcher pointer position at grab start, in Space coordinates.
@@ -350,7 +351,8 @@ pub struct CompState {
     /// Non-floating placements. Absence is Floating, independent of saved geometry.
     placements: HashMap<SurfaceId, (Placement, smithay::desktop::Window)>,
     float_geometries: HashMap<SurfaceId, FloatGeometry>,
-    tile_splits: BTreeMap<(String, u32), TileSplit>,
+    tile_specs: BTreeMap<(String, u32), comp_model::tiling::SplitSpec>,
+    tile_views: BTreeMap<(String, u32), serde_json::Value>,
     /// `window.gaps`: pixels between adjacent tiles (none at the screen edge).
     tile_gap: u32,
     pub snap_zones: snap::Zones,
@@ -625,7 +627,7 @@ impl CompState {
                     InteractiveOp::Begin {
                         edges,
                         pointer,
-                        float_on_resize,
+                        source,
                     } => {
                         self.drag = (edges == 0).then(|| {
                             tiling::Drag::new(self.placement(id), self.float_geometry(id))
@@ -634,7 +636,7 @@ impl CompState {
                         self.interactive = Some(Interactive {
                             id,
                             edges,
-                            float_on_resize,
+                            source,
                             delta: (0.0, 0.0),
                             start: None,
                             pointer_start: pointer,
@@ -1184,17 +1186,29 @@ impl CompState {
         }
     }
 
-    pub fn tile_split(&mut self, output: &str, workspace: u32) -> &mut TileSplit {
-        self.tile_splits
-            .entry((output.to_owned(), workspace))
-            .or_default()
-    }
-
-    pub fn tile_split_for(&self, output: &str, workspace: u32) -> TileSplit {
-        self.tile_splits
+    pub fn tile_spec(&self, output: &str, workspace: u32) -> comp_model::tiling::SplitSpec {
+        self.tile_specs
             .get(&(output.to_owned(), workspace))
             .copied()
             .unwrap_or_default()
+    }
+
+    pub fn has_tile_layout(&self) -> bool {
+        !self.tile_views.is_empty()
+            || self
+                .placements
+                .values()
+                .any(|(placement, _)| matches!(placement, Placement::Tiled { .. }))
+    }
+
+    /// Diff the final tile view at publication time, keeping the last view
+    /// through an accepted session lock.
+    pub fn observe_tiles(
+        &mut self,
+        space: &smithay::desktop::Space<smithay::desktop::Window>,
+        locked: bool,
+    ) -> Vec<comp_model::observation::ObservationRecord> {
+        tile_layout::observe(self, space, locked)
     }
 
     /// The inner gap between tiles, in logical pixels.
@@ -1273,7 +1287,7 @@ mod panel_return_tests {
             op: InteractiveOp::Begin {
                 edges: 0,
                 pointer: (0.0, 0.0).into(),
-                float_on_resize: false,
+                source: InteractiveSource::Client,
             },
         });
         assert!(comp.interactive.is_some_and(|grab| grab.id == id));

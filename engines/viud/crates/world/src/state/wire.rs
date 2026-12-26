@@ -5,7 +5,7 @@ use crate::state::{Orchestrator, StateDRMBinding};
 use crate::window::interface::record::data::{DiscardPlaceholder, WindowData};
 use crate::window::lifecycle::event::WindowLifecycleEvent;
 use dispatcher::state::{Dispatch, PopupWindowBounds};
-use dispatcher::wire::trait_::surface_event::{SurfaceEvent, SurfaceHandle};
+use dispatcher::wire::trait_::surface_event::{InteractiveOp, SurfaceEvent, SurfaceHandle};
 use dispatcher::wire::trait_::wire_trait::{ActivationOrigin, WireTrait};
 use protocols::window::find;
 use protocols::window::ident;
@@ -183,11 +183,11 @@ impl WireTrait for Orchestrator {
             .cloned()
     }
 
-    fn prepare_initial_placement(&mut self, window: &Window) {
+    fn prepare_initial_placement(&mut self, window: &Window, dragged: bool) {
         let pid = ident::pid(window, &self.loader.display_handle);
         // Temporarily split compositor state from the world storage borrow.
         let mut comp = std::mem::take(&mut self.comp);
-        crate::comp::expected::prepare(&mut comp, &self.space_state().state, window, pid);
+        crate::comp::expected::prepare(&mut comp, &self.space_state().state, window, pid, dragged);
         self.comp = comp;
     }
 
@@ -433,6 +433,15 @@ impl WireTrait for Orchestrator {
         {
             self.capture_closing_place(handle);
         }
+        if let SurfaceEvent::Interactive {
+            handle,
+            op: InteractiveOp::Abandon,
+        } = &event
+            && let Some(grab) = self.comp.interactive
+            && self.comp.registry.id_for_handle(handle) == Some(grab.id)
+        {
+            self.close_interactive_resize(grab);
+        }
         self.comp.apply(event);
     }
 
@@ -441,10 +450,12 @@ impl WireTrait for Orchestrator {
         while let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
             root = parent;
         }
-        if let Some(window) = find::in_space(&self.owning_space(&root).state, &root)
-            && crate::comp::input_geometry::observe(&window)
-        {
-            self.comp.mark_input_geometry_dirty();
+        let world = self
+            .surface_world(&root)
+            .unwrap_or_else(|| self.worlds.spawn_target());
+        let (comp, space) = self.comp_space_of_mut(world);
+        if let Some(window) = find::in_space(space, &root) {
+            comp.observe_committed_window(space, &window, surface);
         }
     }
 
@@ -688,6 +699,23 @@ impl WireTrait for Orchestrator {
 }
 
 impl Orchestrator {
+    /// A dropped grab skips the interactive geometry step that normally
+    /// clears Resizing. Close the configure sequence if the window is mapped.
+    pub(crate) fn close_interactive_resize(&self, grab: crate::comp::Interactive) {
+        if grab.edges != 0
+            && let Some(record) = self
+                .comp
+                .registry
+                .get(grab.id)
+                .filter(|record| record.mapped())
+            && let Some(window) =
+                crate::comp::window_for_handle(&self.comp, self.all_world_spaces(), record.handle())
+        {
+            protocols::window::shell::unstage_resizing(&window);
+            protocols::window::shell::send_pending(&window);
+        }
+    }
+
     /// [`WireTrait::reanchor_pointer`]'s body, with the output already resolved by
     /// the caller (see there for why it has to be).
     fn reanchor_pointer_here(&mut self) -> Point<f64, Logical> {

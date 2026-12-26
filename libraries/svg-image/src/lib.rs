@@ -18,6 +18,12 @@ pub const MAX_BYTES: usize = 1024 * 1024;
 pub const TEXT_NEEDS_FONTS: &str = "SVG text needs explicit font files";
 pub const MAX_NODES: usize = 4096;
 const MAX_DEPTH: usize = 128;
+// The CSS parser behind usvg takes time that grows with the square of each
+// style sheet or attribute. An image may cost as much as one block this long;
+// the many short attributes that drawing programs write cost next to nothing.
+const MAX_STYLE_BLOCK: usize = 64 * 1024;
+const STYLE_TOO_LONG: &str = "SVG styles take too long to read. \
+     Split long style sheets into short ones, or use attributes such as fill.";
 pub const MAX_PIXELS: u64 = 8 * 1024 * 1024;
 pub const MAX_SIDE: u32 = 8192;
 // The embedded raster limit used by viu's raster_decode.
@@ -60,6 +66,7 @@ fn references(s: &str) -> Result<(), String> {
 fn validate_xml(doc: &roxmltree::Document<'_>, text: &Text) -> Result<bool, String> {
     let mut count = 0;
     let mut has_text = false;
+    let mut style_cost = 0;
     for node in doc.descendants() {
         if node.is_element() {
             count += 1;
@@ -81,6 +88,16 @@ fn validate_xml(doc: &roxmltree::Document<'_>, text: &Text) -> Result<bool, Stri
                     );
                 }
                 _ => {}
+            }
+            // The two places usvg takes CSS from, read as it reads them.
+            let is_css = node.has_tag_name("style")
+                && matches!(node.attribute("type"), None | Some("text/css"));
+            let sheet = is_css.then(|| node.text()).flatten();
+            for css in [sheet, node.attribute("style")].into_iter().flatten() {
+                style_cost += (css.len() as u64).pow(2);
+                if style_cost > (MAX_STYLE_BLOCK as u64).pow(2) {
+                    return Err(STYLE_TOO_LONG.into());
+                }
             }
             for attr in node.attributes() {
                 let value = attr.value();
@@ -247,6 +264,60 @@ mod tests {
             Svg::read(&source[..]).err().unwrap(),
             "SVG text needs explicit font files"
         );
+    }
+
+    /// An image with these style sheets and style attributes, by length.
+    fn styled(sheets: &[usize], attributes: &[usize]) -> Result<(), String> {
+        let mut source =
+            "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>".to_string();
+        for len in sheets {
+            source += &format!("<style>{}</style>", " ".repeat(*len));
+        }
+        for len in attributes {
+            source += &format!("<path d='M0 0h9v9z' style='{}'/>", " ".repeat(*len));
+        }
+        source += "</svg>";
+        Svg::read(source.as_bytes()).map(|_| ())
+    }
+
+    #[test]
+    fn long_style_blocks_are_refused_before_they_are_parsed() {
+        let max = super::MAX_STYLE_BLOCK;
+        for (sheets, attributes) in [
+            (vec![max], vec![]),
+            (vec![], vec![max]),
+            (vec![max / 2; 2], vec![max / 2; 2]),
+        ] {
+            assert_eq!(styled(&sheets, &attributes), Ok(()));
+        }
+        for (sheets, attributes) in [
+            (vec![max + 1], vec![]),
+            (vec![], vec![max + 1]),
+            (vec![max / 2; 3], vec![max / 2; 2]),
+        ] {
+            assert_eq!(
+                styled(&sheets, &attributes),
+                Err(super::STYLE_TOO_LONG.into())
+            );
+        }
+    }
+
+    #[test]
+    fn many_short_style_attributes_are_not_a_long_block() {
+        // Drawing programs write one on every shape: 800 KB in all here.
+        assert_eq!(styled(&[], &[400; 2000]), Ok(()));
+    }
+
+    #[test]
+    fn a_style_element_that_is_not_css_costs_nothing() {
+        let text = " ".repeat(super::MAX_STYLE_BLOCK + 1);
+        for (kind, loads) in [("text/plain", true), ("text/css", false)] {
+            let source = format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>\
+                 <style type='{kind}'>{text}</style></svg>"
+            );
+            assert_eq!(Svg::read(source.as_bytes()).is_ok(), loads, "{kind}");
+        }
     }
 
     #[test]

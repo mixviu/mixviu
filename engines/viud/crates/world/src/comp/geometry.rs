@@ -7,9 +7,12 @@
 use std::{cmp::Reverse, collections::BTreeMap};
 
 use crate::camera::transform::translate::slot;
-use crate::comp::{CompState, FloatGeometry, Interactive, Placement, usable::Reserved};
+use crate::comp::{
+    CompState, FloatGeometry, Interactive, Placement, tile_layout, usable::Reserved,
+};
 use crate::window::interface::record::window::LoopWindow;
 use dispatcher::state::PopupWindowBounds;
+use dispatcher::wire::trait_::surface_event::InteractiveSource;
 use protocols::window::shell;
 use smithay::desktop::{Space, Window};
 use smithay::output::Output;
@@ -173,29 +176,21 @@ pub fn tiles_get(
     workspace: Option<u32>,
 ) -> comp_model::reply::ControlReply {
     use comp_model::reply::ControlReply;
-    use policy::workspaces::{DefaultOutput, WorkspaceState};
+    use comp_model::tiling::SplitRule;
     use serde_json::json;
-    let selected = space.outputs().find(|o| {
-        output.is_none_or(|name| {
-            o.name() == name || comp_model::snapshot::output_key(&o.name()) == name
-        })
-    });
-    let default = selected.map(|o| DefaultOutput {
-        key: comp_model::snapshot::output_key(&o.name()),
-        name: o.name(),
-    });
-    let Some(key) = WorkspaceState::resolve_output(default.as_ref(), output) else {
-        return ControlReply::refused("unknown_output", json!({"output": output}));
+    let (output, workspace, area) = match tiles_target(comp, space, output, workspace) {
+        Ok(target) => target,
+        Err(reply) => return reply,
     };
-    let output = default.expect("resolved output").name;
-    let workspace = workspace.unwrap_or_else(|| comp.workspaces.current_for(Some(&key)));
-    if !(1..=comp.workspaces.count).contains(&workspace) {
-        return ControlReply::refused(
-            "invalid_argument",
-            json!({"argument": "workspace", "count": comp.workspaces.count}),
-        );
-    }
-    let split = comp.tile_split_for(&output, workspace);
+    let spec = comp.tile_spec(&output, workspace);
+    let (x, y) = tile_layout::boundaries(spec.rule, area.size);
+    let (x, y) = match spec.rule {
+        SplitRule::Fraction { fraction } => (fraction, 0.5),
+        SplitRule::Aspect { slot, .. } | SplitRule::Pixels { slot, .. } if slot.horizontal() => {
+            (f64::from(x) / f64::from(area.size.w.max(1)), 0.5)
+        }
+        _ => (0.5, f64::from(y) / f64::from(area.size.h.max(1))),
+    };
     let slots: serde_json::Map<_, _> = super::TileSlot::ALL
         .into_iter()
         .map(|slot| {
@@ -224,9 +219,64 @@ pub fn tiles_get(
             )
         })
         .collect();
-    ControlReply::Body(
-        json!({"output": key, "workspace": workspace, "split": {"x": split.x, "y": split.y}, "slots": slots}),
-    )
+    ControlReply::Body(json!({
+        "output": comp_model::snapshot::output_key(&output), "workspace": workspace,
+        "split": {"x": x, "y": y}, "spec": spec.body(), "slots": slots,
+    }))
+}
+
+pub fn tiles_split(
+    comp: &mut CompState,
+    space: &Space<Window>,
+    output: Option<&str>,
+    workspace: Option<u32>,
+    spec: comp_model::tiling::SplitSpec,
+) -> Result<(), comp_model::reply::ControlReply> {
+    let (output, workspace, area) = tiles_target(comp, space, output, workspace)?;
+    tile_layout::set_spec(comp, space, output, workspace, area, spec)
+}
+
+fn tiles_target(
+    comp: &CompState,
+    space: &Space<Window>,
+    output: Option<&str>,
+    workspace: Option<u32>,
+) -> Result<(String, u32, Rectangle<i32, Logical>), comp_model::reply::ControlReply> {
+    use comp_model::reply::ControlReply;
+    use policy::workspaces::{DefaultOutput, WorkspaceState};
+    use serde_json::json;
+    let selected = space.outputs().find(|o| {
+        output.is_none_or(|name| {
+            o.name() == name || comp_model::snapshot::output_key(&o.name()) == name
+        })
+    });
+    let default = selected.map(|o| DefaultOutput {
+        key: comp_model::snapshot::output_key(&o.name()),
+        name: o.name(),
+    });
+    let Some(key) = WorkspaceState::resolve_output(default.as_ref(), output) else {
+        return Err(ControlReply::refused(
+            "unknown_output",
+            json!({"output": output}),
+        ));
+    };
+    let selected = selected.expect("resolved output");
+    let output = selected.name();
+    let workspace = workspace.unwrap_or_else(|| comp.workspaces.current_for(Some(&key)));
+    if !(1..=comp.workspaces.count).contains(&workspace) {
+        return Err(ControlReply::refused(
+            "invalid_argument",
+            json!({"argument": "workspace", "count": comp.workspaces.count}),
+        ));
+    }
+    let Some(outer) = space.output_geometry(selected) else {
+        return Err(ControlReply::refused(
+            "unknown_output",
+            json!({"output": output}),
+        ));
+    };
+    let reserved = comp.reserved.get(&output).copied().unwrap_or_default();
+    Ok((output, workspace, usable_area(selected, outer, reserved)))
 }
 
 /// Work-area observation and actual window placement/configure changes are
@@ -495,7 +545,7 @@ fn transition(
         // Floating changes where that exit must land, without moving it now.
         if restoring_float
             && let Some(mut restore) = window.fullscreen()
-            && let Some(area) = floating_area(comp, space, id, window)
+            && let Some(area) = saved_floating_area(comp, space, id, window)
         {
             restore.restore_loc = area.loc;
             restore.restore_size = area.size;
@@ -543,6 +593,16 @@ fn floating_area(
     id: SurfaceId,
     window: &Window,
 ) -> Option<Rectangle<i32, Logical>> {
+    let area = saved_floating_area(comp, space, id, window)?;
+    Some(restore_floating_area(comp, space, window, area))
+}
+
+fn saved_floating_area(
+    comp: &CompState,
+    space: &Space<Window>,
+    id: SurfaceId,
+    window: &Window,
+) -> Option<Rectangle<i32, Logical>> {
     comp.float_geometry(id)
         .map(|saved| Rectangle::new(saved.location, saved.size))
         .or_else(|| {
@@ -567,6 +627,16 @@ pub fn placement_area(
     id: SurfaceId,
     window: &Window,
 ) -> Option<Rectangle<i32, Logical>> {
+    placement_area_with_occupancy(comp, space, id, window, None)
+}
+
+fn placement_area_with_occupancy(
+    comp: &CompState,
+    space: &Space<Window>,
+    id: SurfaceId,
+    window: &Window,
+    occupancy: Option<&tile_layout::FillOccupancy>,
+) -> Option<Rectangle<i32, Logical>> {
     let (_, outer) = target(comp, space, id, window)?;
     match comp.placement(id) {
         Placement::Floating => None,
@@ -576,14 +646,10 @@ pub fn placement_area(
             Some(Rectangle::new(area.loc, (w, h).into()))
         }
         Placement::Tiled { slot: tile, output } => {
-            let workspace = comp
-                .registry
-                .get(id)
-                .and_then(|record| record.workspace())
-                .unwrap_or_else(|| comp.current_workspace());
-            let split = comp.tile_split_for(&output, workspace);
-            let area =
-                decor::window::content_area(window, tile.rectangle(outer, split, comp.tile_gap()));
+            let area = decor::window::content_area(
+                window,
+                tile_layout::outer_rect(comp, space, id, window, (&output, tile), outer, occupancy),
+            );
             let (w, h) = clamp_size((area.size.w, area.size.h), size_hints(window));
             let usable = decor::window::content_area(window, outer);
             let right = matches!(
@@ -678,6 +744,7 @@ pub fn refresh_usable(
         usable: changed,
         windows: false,
     };
+    let occupancy = tile_layout::FillOccupancy::of(comp, space);
     for (id, window) in windows {
         let placement = comp.placement(*id);
         if !placement.constrained() {
@@ -704,13 +771,8 @@ pub fn refresh_usable(
             change.windows = true;
             continue;
         }
-        let workspace = comp
-            .registry
-            .get(*id)
-            .and_then(|record| record.workspace())
-            .unwrap_or_else(|| comp.current_workspace());
-        comp.tile_split(&output, workspace);
-        let Some(area) = placement_area(comp, space, *id, window) else {
+        let Some(area) = placement_area_with_occupancy(comp, space, *id, window, Some(&occupancy))
+        else {
             continue;
         };
         let maximized = window.toplevel().map_or_else(
@@ -729,6 +791,11 @@ pub fn refresh_usable(
             change.windows = true;
         }
     }
+    // Output removal floats its tiles on a surviving display. Retire the
+    // split as well so the removal delta carries the default spec.
+    comp.tile_specs.retain(|(output, index), _| {
+        comp.usable.contains_key(output) && (1..=comp.workspaces.count).contains(index)
+    });
     change
 }
 
@@ -786,15 +853,17 @@ pub fn size_hints(window: &Window) -> ((i32, i32), (i32, i32)) {
     window
         .toplevel()
         .map(|toplevel| {
+            // Even sixteen 8K displays side by side fit within this logical
+            // size. Leave signed coordinate sums and scaling ample headroom.
+            const MAX_HINT: i32 = 131_072;
+            let bound =
+                |size: Size<i32, Logical>| (size.w.clamp(0, MAX_HINT), size.h.clamp(0, MAX_HINT));
             smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
                 let mut cached = states
                     .cached_state
                     .get::<smithay::wayland::shell::xdg::SurfaceCachedState>();
                 let current = cached.current();
-                (
-                    (current.min_size.w, current.min_size.h),
-                    (current.max_size.w, current.max_size.h),
-                )
+                (bound(current.min_size), bound(current.max_size))
             })
         })
         .unwrap_or_default()
@@ -810,6 +879,129 @@ pub fn clamp_size(size: (i32, i32), (min, max): ((i32, i32), (i32, i32))) -> (i3
         }
     };
     (axis(size.0, min.0, max.0), axis(size.1, min.1, max.1))
+}
+
+fn clamp_floating_size(window: &Window, size: Size<i32, Logical>) -> Size<i32, Logical> {
+    if window.toplevel().is_none() {
+        return size;
+    }
+    clamp_size((size.w, size.h), size_hints(window)).into()
+}
+
+pub(crate) fn restore_floating_area(
+    comp: &CompState,
+    space: &Space<Window>,
+    window: &Window,
+    mut area: Rectangle<i32, Logical>,
+) -> Rectangle<i32, Logical> {
+    let previous = area.size;
+    area.size = clamp_floating_size(window, previous);
+    keep_grown_titlebar_usable(comp, space, window, &mut area, previous);
+    area
+}
+
+#[derive(Default)]
+struct CommittedMinimum(std::cell::Cell<Option<(i32, i32)>>);
+
+/// Check the latest committed minimum after a commit, map or grab release.
+/// Leave it unread while another path owns the slot.
+pub fn apply_floating_minimum(
+    comp: &CompState,
+    space: &mut Space<Window>,
+    window: &Window,
+) -> bool {
+    use dispatcher::wire::trait_::surface_event::SurfaceHandle;
+
+    let Some(top) = window.toplevel() else {
+        return false;
+    };
+    let Some(id) = comp
+        .registry
+        .id_for_handle(&SurfaceHandle::wl(top.wl_surface()))
+    else {
+        return false;
+    };
+    if !comp.registry.get(id).is_some_and(|record| record.mapped()) {
+        if let Some(minimum) = window.user_data().get::<CommittedMinimum>() {
+            minimum.0.set(None);
+        }
+        return false;
+    }
+    if slot::is_auto(window)
+        || comp.placement(id).constrained()
+        || fullscreen_owns(window)
+        || comp.interactive.as_ref().is_some_and(|grab| grab.id == id)
+    {
+        return false;
+    }
+    let Some(mut area) = slot::rect(space, window) else {
+        return false;
+    };
+    let hints = size_hints(window);
+    let previous = window
+        .user_data()
+        .get_or_insert(CommittedMinimum::default)
+        .0
+        .replace(Some(hints.0));
+    let (min_w, min_h) = hints.0;
+    let mut current_size = area.size;
+    if previous.is_none() {
+        // A remap can retain its old slot but commit a smaller buffer.
+        let content = window.geometry().size;
+        current_size.w = current_size.w.min(content.w);
+        current_size.h = current_size.h.min(content.h);
+    }
+    let previous = previous.unwrap_or_default();
+    if !(min_w > previous.0 && min_w > current_size.w
+        || min_h > previous.1 && min_h > current_size.h)
+    {
+        return false;
+    }
+    let previous_size = area.size;
+    area.size = clamp_size((previous_size.w, previous_size.h), hints).into();
+    keep_grown_titlebar_usable(comp, space, window, &mut area, previous_size);
+    apply(space, window, area, false);
+    true
+}
+
+fn keep_grown_titlebar_usable(
+    comp: &CompState,
+    space: &Space<Window>,
+    window: &Window,
+    area: &mut Rectangle<i32, Logical>,
+    previous: Size<i32, Logical>,
+) {
+    if area.size.w <= previous.w && area.size.h <= previous.h {
+        return;
+    }
+    if let Some(output) = stable_output(space, Rectangle::new(area.loc, previous))
+        && let Some(bounds) = space.output_geometry(&output)
+    {
+        let reserved = comp
+            .reserved
+            .get(&output.name())
+            .copied()
+            .unwrap_or_default();
+        area.loc = keep_titlebar_usable(window, *area, usable_area(&output, bounds, reserved));
+    }
+}
+
+fn keep_titlebar_usable(
+    window: &Window,
+    area: Rectangle<i32, Logical>,
+    usable: Rectangle<i32, Logical>,
+) -> Point<i32, Logical> {
+    let (left, top, right) = decor::window::placement_extents(window).map_or((0, 0, 0), |e| {
+        (
+            e.left.ceil() as i32,
+            e.top.ceil() as i32,
+            e.right.ceil() as i32,
+        )
+    });
+    let at = (f64::from(area.loc.x - left), f64::from(area.loc.y - top));
+    let titlebar = (area.size.w.saturating_add(left + right), top.max(1)).into();
+    let (x, y) = super::usable::inside_area(usable, at, titlebar);
+    (x as i32 + left, y as i32 + top).into()
 }
 
 /// End a grab for an explicit policy operation, without committing a drag zone.
@@ -841,6 +1033,28 @@ pub fn apply_interactive(
 /// Host input uses the physical cursor converted to output-layout logical
 /// coordinates. Dispatcher deltas remain in the window's world for movement.
 pub fn apply_interactive_at(
+    comp: &mut CompState,
+    space: &mut Space<Window>,
+    window: &Window,
+    grab: &mut Interactive,
+    pointer: Point<f64, Logical>,
+    shift: bool,
+) -> bool {
+    let changed = apply_grab_step(comp, space, window, grab, pointer, shift);
+    if !grab.ended {
+        return changed;
+    }
+    if grab.edges != 0 {
+        shell::unstage_resizing(window);
+    }
+    let grew = apply_floating_minimum(comp, space, window);
+    if grab.edges != 0 && !grew {
+        shell::send(window);
+    }
+    changed || grew
+}
+
+fn apply_grab_step(
     comp: &mut CompState,
     space: &mut Space<Window>,
     window: &Window,
@@ -937,7 +1151,8 @@ fn move_window(
     tile_zone: Option<&super::tiling::Candidate>,
 ) -> bool {
     let constrained_resize = grab.edges != 0 && comp.placement(grab.id).constrained();
-    if fullscreen_owns(window) || (constrained_resize && !grab.float_on_resize) {
+    let refuses_resize = constrained_resize && grab.source != InteractiveSource::Shortcut;
+    if fullscreen_owns(window) || refuses_resize {
         grab.ended = true;
         return false;
     }
@@ -979,6 +1194,7 @@ fn move_window(
         shell::set_maximized(window, false);
     }
     if grab.edges == 0 {
+        let mut restore_size = None;
         if (dx != 0 || dy != 0) && comp.placement(grab.id).constrained() {
             let (restored, anchor, keep_titlebar) =
                 if let Some(saved) = comp.float_geometry(grab.id) {
@@ -993,6 +1209,8 @@ fn move_window(
                         false,
                     )
                 };
+            restore_size = Some(restored);
+            let restored = clamp_floating_size(window, restored);
             let (w, h) = (restored.w.max(1), restored.h.max(1));
             let restored = Size::from((w, h));
             let pointer = grab.pointer_start + Point::from(grab.delta);
@@ -1018,7 +1236,10 @@ fn move_window(
             grab.start = Some((origin, restored));
         }
         let proposed = Rectangle::new(origin + Point::from((dx, dy)), size);
-        let snapped = super::snap::move_rect(comp, space, window, grab.id, proposed, tile_zone);
+        let mut snapped = super::snap::move_rect(comp, space, window, grab.id, proposed, tile_zone);
+        if let Some(previous) = restore_size {
+            keep_grown_titlebar_usable(comp, space, window, &mut snapped, previous);
+        }
         space.map_element(window.clone(), snapped.loc, false);
     } else {
         let (top, bottom, left, right) = (
@@ -1060,7 +1281,9 @@ fn move_window(
             super::snap::resize_rect(comp, space, window, grab.id, proposed, grab.edges, hints);
         let (location, size) = (snapped.loc, snapped.size);
         shell::stage(window, size, true);
-        shell::send(window);
+        if !grab.ended {
+            shell::send(window);
+        }
         slot::set_expected_size(window, size);
         space.map_element(window.clone(), location, false);
         grab.last_size = Some(size);

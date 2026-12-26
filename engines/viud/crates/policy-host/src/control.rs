@@ -137,7 +137,9 @@ fn refresh_output_generations(lp: &mut Loop) {
             ))
         })
         .collect();
-    lp.inner.comp.observe_outputs(&present);
+    if lp.inner.comp.observe_outputs(&present) {
+        crate::record::outputs_changed(lp);
+    }
     for output in lp.inner.host_space().state.outputs() {
         let generation = lp.inner.comp.output_generation(&output.name());
         let data = output.user_data();
@@ -287,6 +289,7 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
                 },
             },
         ),
+        WindowOp::ListRules => Some(comp_model::rules::list()),
         WindowOp::SnapshotWindows => Some(match crate::remember::snapshot(lp) {
             Ok((true, kept)) => {
                 lp.inner.comp.places_saved = Some(std::time::Instant::now());
@@ -358,6 +361,29 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             output.as_deref(),
             *workspace,
         )),
+        WindowOp::TilesSplit {
+            output,
+            workspace,
+            spec,
+        } => {
+            let (comp, space) = lp.inner.comp_space_mut();
+            if let Err(reply) = world::comp::geometry::tiles_split(
+                comp,
+                space,
+                output.as_deref(),
+                *workspace,
+                *spec,
+            ) {
+                return Some(reply);
+            }
+            refresh_usable(lp);
+            Some(world::comp::geometry::tiles_get(
+                &lp.inner.comp,
+                &lp.inner.host_space().state,
+                output.as_deref(),
+                *workspace,
+            ))
+        }
         WindowOp::PlaceAs { id, generation, .. } | WindowOp::TileKey { id, generation, .. } => {
             let (sid, window) = match motion_window(lp, *id, *generation) {
                 Ok(target) => target,
@@ -1350,10 +1376,6 @@ pub fn apply_interactive(lp: &mut Loop) {
         lp.state.schedule_redraw(RedrawReason::WindowState);
     }
     if grab.ended {
-        if grab.edges != 0 {
-            shell::unstage_resizing(&window);
-            shell::send(&window);
-        }
         return;
     }
     lp.inner.comp.interactive = Some(grab);

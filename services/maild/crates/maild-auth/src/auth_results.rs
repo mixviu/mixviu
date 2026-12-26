@@ -9,7 +9,7 @@
 #![allow(dead_code)]
 
 use crate::mapping::{map_dmarc, naive_org_domain};
-use crate::types::{AuthResultsHeader, DmarcOutcome, DmarcResult};
+use crate::types::{AuthResultsHeader, DmarcResult};
 use mail_auth::{AuthenticationResults, DmarcOutput};
 use std::net::IpAddr;
 
@@ -34,11 +34,7 @@ pub fn with_dmarc_result(
         "Authentication-Results: {}\r\n",
         ar.with_dmarc_result(output)
     );
-    let word = match dmarc.outcome {
-        DmarcOutcome::TempError => "temperror",
-        DmarcOutcome::PermError => "permerror",
-        _ => dmarc.outcome.verdict(),
-    };
+    let word = dmarc.outcome.result_word();
     // Keep mail-auth's escaped properties and reason comment. Use the same
     // policy verdict as the other surfaces when a record was applied.
     rewrite_dmarc_word(&mut header, word);
@@ -46,8 +42,28 @@ pub fn with_dmarc_result(
 }
 
 fn rewrite_dmarc_word(header: &mut String, word: &str) {
-    let marker = "\r\n\tdmarc=";
-    let Some(start) = header.rfind(marker) else {
+    // Only rewrite an outer method, never a result quoted in ARC commentary.
+    let marker = ";\r\n\tdmarc=";
+    let mut depth = 0_u32;
+    let mut quoted = false;
+    let mut escaped = false;
+    let Some(start) = header.bytes().enumerate().find_map(|(i, c)| {
+        if escaped {
+            escaped = false;
+        } else if c == b'\\' && (quoted || depth > 0) {
+            escaped = true;
+        } else if c == b'"' && depth == 0 {
+            quoted = !quoted;
+        } else if !quoted {
+            match c {
+                b'(' => depth += 1,
+                b')' => depth = depth.saturating_sub(1),
+                b';' if depth == 0 && header[i..].starts_with(marker) => return Some(i),
+                _ => {}
+            }
+        }
+        None
+    }) else {
         tracing::warn!("mail-auth header is missing the expected DMARC clause");
         return;
     };
@@ -62,6 +78,18 @@ fn rewrite_dmarc_word(header: &mut String, word: &str) {
 #[cfg(test)]
 mod tests {
     use super::rewrite_dmarc_word;
+
+    #[test]
+    fn correction_preserves_arc_chain_results() {
+        let arc = ";\r\n\tarc=pass (i=1;\r\n\tdmarc=none header.from=forward.example)";
+        let prefix = format!("Authentication-Results: mail.example.org{arc};\r\n\tdmarc=");
+        let mut header = format!("{prefix}none header.from=example.org{arc}\r\n");
+        rewrite_dmarc_word(&mut header, "fail");
+        assert_eq!(
+            header,
+            format!("{prefix}fail header.from=example.org{arc}\r\n")
+        );
+    }
 
     #[test]
     fn header_without_dmarc_clause_is_left_unchanged() {
