@@ -2273,6 +2273,13 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   $s = $l.request($s, "reset", {name:"editor"})
   $host_state.load_only_error = nil
   check($s.rc == 10 and deep_eq($s.scenes.editor.model, {sentinel:"last-good"}), "editor reset failure retains pre-finish model snapshot")
+  $s = se_fresh("editor-reset-shipped", $tpl)
+  $s = $l.request($s, "editor.open", {})
+  $s = $l.request($s, "install", {template:"editor"})
+  $s.scenes.editor.model = {sentinel:"running"}
+  $m = log_mark()
+  $s = $l.request($s, "reset", {name:"editor"})
+  check($s.rc == 0 and $s.scenes.editor.copy == "shipped" and $s.scenes.editor.user_dirty and len(loads_of($m, "editor")) == 0 and deep_eq($s.scenes.editor.model, {sentinel:"running"}), "resetting the user copy keeps the running shipped editor model")
 
   -- Saves to both directories survive rollback and either crash boundary.
   for $point in ["normal", "review-saved", "review-restored"]
