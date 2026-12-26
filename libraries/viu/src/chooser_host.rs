@@ -309,8 +309,7 @@ impl Window {
                     .as_f64()
                     .unwrap_or(240.0) as f32;
                 let size = ctx.content_rect().size();
-                if let Some(height) =
-                    taller(&mut self.least, minimum_height(&ctx, minimum), size.y)
+                if let Some(height) = taller(&mut self.least, minimum_height(&ctx, minimum), size.y)
                 {
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
                         size.x, height,
