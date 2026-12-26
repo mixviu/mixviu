@@ -54,9 +54,10 @@ check(len(filter($s.queue,fn($j)=$j.command=="agent.session.read"))==0,"finished
 $s=$a.gap($s,$marker)
 $task=filter($s.queue,fn($j)=$j.command=="agent.session.read")[0]
 $s=$a.select_session($s,"peer","same")
-check($s.agents.read_ticket==$task.ticket and len(filter($s.queue,fn($j)=$j.command=="agent.session.read"))==1,"selection waits behind the active read")
+$next=filter($s.queue,fn($j)=$j.command=="agent.session.read" and $j.ticket!=$task.ticket)
+check(len($next)==1 and $next[0].node=="peer" and $next[0].body.since==0 and $s.agents.read_ticket==$next[0].ticket,"a new selection reads at once, not behind the old read")
 $s.queue=filter($s.queue,fn($j)=$j.ticket!=$task.ticket)
 $s=$a.received($s,$task,{rc:0,body:{rc:0,body:json_encode({session:$row,events:[$stop]})}})
 $next=filter($s.queue,fn($j)=$j.command=="agent.session.read")
-check(len($next)==1 and $next[0].node=="peer" and $next[0].body.since==0 and $s.agents.transcript.seq==0,"selection starts its own transcript after the old read completes")
+check(len($next)==1 and $next[0].node=="peer" and $next[0].body.since==0 and $s.agents.transcript.seq==0,"the old selection reply is dropped and asks for nothing more")
 print("Workshop agent contracts PASS")

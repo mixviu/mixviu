@@ -63,7 +63,8 @@ fn select_session($s,$node,$session)
   if selected($s,$node,$session) and $counter.compare($s.agents.transcript.seq,0)>0 then return $s end
   $s.agents.selected={node:$node,session:$session}
   $s.agents.transcript={session:$session,events:[],items:[],seq:0,bytes:0,seen:0,evicted:false,gap:false,filling:false}
-  $s.agents.read_again=false
+  -- A read still out belongs to the old selection; its reply is dropped by ticket.
+  $s.agents.read_ticket=nil;$s.agents.read_again=false
   $s.agents.config_options=nil;$s.agents.modes=nil;$s.agents.draft="";$s.agents.prompting=false
   return read_transcript($s)
 end
@@ -235,7 +236,6 @@ fn received($s,$task,$d)
     $s.agents.read_ticket=nil
     $again=$s.agents.read_again
     $s.agents.read_again=false
-    if not selected($s,$node,$task.body.session) then return if $again then read_transcript($s) else $s end end
     if $transport!=nil or $code!=0 then
       $s.agents.transcript.filling=false;$s.agents.error=if $transport!=nil then "agent.session.read: "..$transport else $data.message end
       return if $again then read_transcript($s) else $s end
