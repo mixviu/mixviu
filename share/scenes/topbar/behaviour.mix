@@ -47,7 +47,8 @@ fn sync_popup_inventory()
   $inventory = $r.popup_inventory($ctx, values($POPUPS))
   if $popup_done > $ask or not apply_popup_inventory($inventory, $versions) then return end
   $popup_done = $ask
-  $state.inventory_owed = 0
+  -- An older answer stands in for a newer read that failed; that one is still owed.
+  if $ask == $popup_ask then $state.inventory_owed = 0 end
 end
 -- An unanswered read is owed at the next three minutes, as the icon is.
 fn renew_inventory()
