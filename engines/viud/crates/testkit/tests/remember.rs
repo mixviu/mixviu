@@ -389,7 +389,11 @@ fn restored_title_bar_choice_sizes_the_tile_when_the_app_id_is_early_or_late() {
             );
             let host = &h.wire.inner;
             let area = geometry::placement_area(&host.comp, &host.space.state, id, &window);
-            (decor::title_bar::state(&window), area.unwrap().size.h)
+            let size = area.unwrap().size;
+            // What the client was last told, not only what viud would answer now.
+            let told = h.client.state.toplevel_configures.last().unwrap().size;
+            assert_eq!(told, (size.w, size.h), "late {late}, choice {choice:?}");
+            (decor::title_bar::state(&window), size.h)
         };
         let (shown, with_bar) = tile(None);
         let (hidden, without_bar) = tile(Some(false));
@@ -415,8 +419,7 @@ fn a_choice_wins_over_app_memory_and_is_saved_only_where_viud_draws_the_frame() 
         let (_, window) = open_framed(&mut h, app);
         assert_eq!(decor::title_bar::state(&window), state);
         let host = &h.wire.inner;
-        let saved =
-            policy_host::remember::capture_windows(&host.comp, vec![&host.space], &[]);
+        let saved = policy_host::remember::capture_windows(&host.comp, vec![&host.space], &[]);
         assert_eq!(
             saved[app][0].get("title_bar").and_then(|v| v.as_bool()),
             choice
