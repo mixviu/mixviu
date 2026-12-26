@@ -61,9 +61,14 @@ fn view(menu: bool, count: usize) -> SceneView {
 }
 
 fn context(text_scale: f64) -> Context {
+    context_with(text_scale, "left")
+}
+
+fn context_with(text_scale: f64, menu_side: &str) -> Context {
     let ctx = Context::default();
     let theme = toolkit::session_look::theme(&settings::model::Appearance {
         scheme: "studio".into(),
+        menu_side: menu_side.into(),
         ..Default::default()
     })
     .unwrap()
@@ -191,6 +196,28 @@ fn narrow_frames_fit_with_whole_controls() {
                         assert_eq!(rect.y_range(), band.y_range(), "{case}, cut caption");
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Egui snaps a drawn rectangle to 1/32 of a point, so a group can get a
+/// little less than it measured. A row that fits must still be drawn as a row.
+#[test]
+fn a_menu_row_with_room_is_never_replaced_by_the_button() {
+    for side in ["left", "center", "right"] {
+        for scale in [1.0, 1.15, 1.3, 1.5, 2.0] {
+            let ctx = context_with(scale, side);
+            let mut view = view(true, 2);
+            let mut frame = WindowFrame::default();
+            for width in 1200..1216 {
+                draw(&ctx, &mut view, &mut frame, width, vec![]).drop_without_applying_deltas();
+                let measured = view.allocated_region("gold-menu").unwrap().width();
+                let drawn = view.geometry["gold-menu"].width();
+                assert!(
+                    drawn > measured / 2.0,
+                    "{width} px, scale {scale}, menu {side}: drew {drawn} of {measured}"
+                );
             }
         }
     }
