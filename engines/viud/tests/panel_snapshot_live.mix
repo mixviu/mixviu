@@ -839,9 +839,7 @@ fn mode_case()
     -- The compositor consumes this during frames and rejects a partial value.
     write_atomic($root.."/panel-corner-click",$output..":"..$edge)
     mode_wait($edge,"pinned")
-    -- Wait for the confirming settings snapshot, then check the echo did not
-    -- toggle again. Restart is deliberately the first persistence oracle:
-    -- skipping the write must fail here, not at a preceding readback check.
+    -- Check both displays after the confirming settings echo.
     $until=monotonic()+5
     while is_file($root.."/panel-corner-click")
       check(monotonic()<$until,"corner fixture not consumed")

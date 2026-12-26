@@ -414,7 +414,9 @@ pub(super) fn start_scene_write(shared: &mut State) -> Option<(String, Value)> {
     {
         let mut p = shared.mode_writes.remove(index);
         if p.page.is_empty() {
-            let output = shared.outputs[&p.output]["name"].as_str().unwrap_or_default();
+            let output = shared.outputs[&p.output]["name"]
+                .as_str()
+                .unwrap_or_default();
             let Some((_, page)) = shared.edge_page(output, &p.edge) else {
                 continue;
             };
