@@ -1210,6 +1210,25 @@ inner: {{widget: "text", fit: {{min: 20, max: 24}}, text: "{text}"}}"#
 }
 
 #[test]
+fn an_optional_box_goes_when_children_that_cannot_shrink_spill_out_of_it() {
+    // The date has 60 of the 100: 45 fits, 105 does not.
+    for (width, shown) in [(20, true), (50, false)] {
+        let mut scene = row_scene(
+            100,
+            &format!(
+                r#"time: {{widget: "text", width: 30, shrink: 0, size: 11, text: "9:59"}}
+date: {{widget: "row", optional: true, gap: 2, children: ["a", "b", "f"]}}
+a: {{widget: "text", width: {width}, shrink: 0, size: 11, text: "A"}}
+b: {{widget: "text", width: {width}, shrink: 0, size: 11, text: "B"}}
+f: {{widget: "text", width: 1, shrink: 0, fit: {{min: 10, max: 20}}, text: "x"}}"#
+            ),
+        );
+        clock_frame(&mut scene, 60., &mut readback::Readback::default());
+        assert_eq!(scene.layout.nodes.contains_key("date"), shown, "{width}");
+    }
+}
+
+#[test]
 fn width_never_takes_fitted_text_below_a_fractional_floor() {
     let mut desktop = settings::Desktop::default();
     desktop.ui.text_scale = 1.25;
