@@ -2694,8 +2694,9 @@ async fn worker_connected(
                         .then(|| shared.mode_writes.iter().find(|p| p.seq > previous_seq && body["edge"] == p.edge).map(|p| p.seq))
                         .flatten()
                 };
+                let failure = mode::flush(&state, &client).await;
                 if let Some(seq) = settings_seq {
-                    if let Some(failure) = mode::flush(&state, &client).await {
+                    if let Some(failure) = failure {
                         (rc, body) = failure;
                     } else if !state.lock().unwrap().mode_writes.iter().any(|p| p.seq == seq) {
                         body.as_object_mut().unwrap().remove("pending");
@@ -2710,21 +2711,26 @@ async fn worker_connected(
                     headers.insert("retain".into(),"false".into());
                     let _=client.call_with_headers_raw("noded","topic.publish",&headers,&wire).await;
                 }
-                let scene_write = {
+                let (scene_seq, scene_write) = {
                     let mut shared = state.lock().unwrap();
-                    if rc == 0 && command.id.is_some()
+                    let seq = if rc == 0 && command.id.is_some()
                         && body["pending"] == true && body["mode_owner"] == "scenes"
-                        && scene_mode_reply.is_none() && scene_mode_write.is_none()
-                        && shared.mode_writes.len() == 1
-                        && shared.mode_writes[0].seq > previous_seq
-                        && body["edge"] == shared.mode_writes[0].edge
                     {
+                        shared.mode_writes.iter().find(|p| p.seq > previous_seq && body["edge"] == p.edge).map(|p| p.seq)
+                    } else { None };
+                    let write = if scene_mode_write.is_none() {
                         mode::start_scene_write(&mut shared)
-                    } else { None }
+                    } else { None };
+                    (seq, write)
                 };
                 if let Some((owner, args)) = scene_write {
                     let seq = args["seq"].as_u64().unwrap();
-                    scene_mode_reply = Some((seq, command, body));
+                    let finalise = scene_seq == Some(seq);
+                    if finalise {
+                        scene_mode_reply = Some((seq, command, body));
+                    } else if command.id.is_some() {
+                        let _=client.respond_parts(command.generation,&command.from,&command.command,command.id.as_deref(),rc,&body.to_string()).await;
+                    }
                     let client = client.clone();
                     scene_mode_write = Some(tokio::spawn(async move {
                         (seq, mode::submit_scene(&client, owner, args).await)
@@ -4167,6 +4173,92 @@ mod idle_tests {
         task.abort();
         forward.abort();
         caller_forward.abort();
+    }
+
+    #[tokio::test]
+    async fn pending_modes_drain_on_first_snapshots_and_after_echo_timeout() {
+        let broker = test_broker::Broker::start();
+        let settings = idle_bus::Service::start(&broker, "settingsd").await;
+        let comp = idle_bus::Service::start(&broker, "comp").await;
+        let scenes = idle_bus::Service::start(&broker, &mode::loader_service()).await;
+        settings.responses.lock().unwrap().insert(
+            "settings.apply".into(),
+            json!({"receipt":{"revision":"2"}}),
+        );
+        scenes.responses.lock().unwrap().insert(
+            "scenes.edge.mode".into(),
+            json!({"edge":"top","mode":"docked","stored":true}),
+        );
+        let state = Arc::new(Mutex::new(State::new()));
+        {
+            let mut shared = state.lock().unwrap();
+            for (edge, before, after) in [
+                ("bottom", PanelMode::Docked, PanelMode::Pinned),
+                ("top", PanelMode::Hidden, PanelMode::Docked),
+            ] {
+                mode::queue(
+                    &mut shared,
+                    edge,
+                    "o_example".into(),
+                    "scene-panel".into(),
+                    before,
+                    after,
+                    mode::Source::human(),
+                );
+            }
+        }
+        let (client, incoming, forward) = idle_bus::native(&broker, "shell").await;
+        let (_send, recv) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(worker_connected(
+            client,
+            "shell".into(),
+            "comp".into(),
+            state.clone(),
+            recv,
+            incoming,
+        ));
+        settings.wait("settings.apply", 1).await;
+        assert_eq!(settings.count("settings.get"), 1);
+        assert_eq!(scenes.count("scenes.edge.mode"), 0);
+        {
+            let mut shared = state.lock().unwrap();
+            mode::queue(
+                &mut shared,
+                "bottom",
+                "o_example".into(),
+                "scene-panel".into(),
+                PanelMode::Pinned,
+                PanelMode::Hidden,
+                mode::Source::human(),
+            );
+        }
+        // The authority acknowledges apply but withholds the echo. A later
+        // command leaves the queued intent eligible after the refresh.
+        comp.client
+            .call("shell", "shell.ui.stats", json!({}))
+            .await
+            .unwrap();
+        settings.wait("settings.get", 2).await;
+        settings.wait("settings.apply", 2).await;
+        settings.settings_changed(2, "first").await;
+        assert_eq!(scenes.count("scenes.edge.mode"), 0);
+        scenes
+            .client
+            .call(
+                "shell",
+                "shell.panel.modes.adopt",
+                json!({"modes":{"top":"pinned"}}),
+            )
+            .await
+            .unwrap();
+        scenes.wait("scenes.edge.mode", 1).await;
+        state_ready(&state, "scene mode committed", |s| {
+            s.scene_modes.get("top") == Some(&PanelMode::Docked)
+        })
+        .await;
+        assert!(state.lock().unwrap().mode_writes.is_empty());
+        task.abort();
+        forward.abort();
     }
 
     #[tokio::test]
