@@ -894,17 +894,19 @@ end
     $reused_row = merge($saved[0], {handle: "reused", pid: $stranger, start_ticks: $stranger_ticks + 1})
     -- An older app had the PID that the survivor has now.
     $older_row = merge($saved[0], {handle: "older", start_ticks: $saved[0].start_ticks - 1})
+    -- An app that had gone before its start time could be read.
+    $brisk_row = merge($saved[0], {handle: "brisk", pid: $stranger, start_ticks: 0})
     -- Damaged rows are skipped: they neither stop the registry nor let it
     -- touch a process that it cannot identify.
     $damaged = ["text", merge($saved[0], {handle: "no-ticks", pid: $stranger, start_ticks: nil}),
       merge($saved[0], {handle: "no-date", pid: $stranger, start_ticks: $stranger_ticks, started_utc: "soon"}),
       merge($saved[0], {handle: "same-pid"})]
-    write_atomic($table, json_encode(concat([$older_row], $saved, [$dead_row, $reused_row], $damaged)), {mode: 0o600})
+    write_atomic($table, json_encode(concat([$older_row], $saved, [$dead_row, $reused_row, $brisk_row], $damaged)), {mode: 0o600})
     start_registry()
     $rows = call("apps", "apps.running", "{}").result
     check(len($rows) == 1 and $rows[0].handle == $survivor.handle and $rows[0].pid == $survivor.pid, "crash recovery lost the surviving handle")
     check(deep_eq(json_parse(read_file($table)), $saved), "crash recovery retained stale rows")
-    for $handle in ["older", "dead", "reused"]
+    for $handle in ["older", "dead", "reused", "brisk"]
       $exit = await_exit($handle)
       check($exit.reason == "lost" and $exit.exit_code == nil and $exit.signal == nil and $exit.ran_ms == nil, "lost exit has wrong status")
       check(call("apps", "apps.stop", json_encode({handle: $handle, mode: "force"})).rc == 14, "stale handle still accepts stop")
@@ -919,8 +921,8 @@ end
     check(not process_alive($helper), "apps.stop did not signal the adopted process group")
     check(process_alive($stranger) and proc_start_ticks($stranger) == $stranger_ticks, "wrong birth time let registry stop a stranger")
     $lost = filter(call("apps", "apps.history", "{}").result.rows, fn($row) = $row.kind == "lost" and $row.data.handle != $brief.handle)
-    check(deep_eq(sort(map($lost, fn($row) = $row.data.handle)), ["dead", "older", "reused"]), "lost rows missing from history")
-    for $handle in ["older", "dead", "reused", $old, $brief.handle, $survivor.handle]
+    check(deep_eq(sort(map($lost, fn($row) = $row.data.handle)), ["brisk", "dead", "older", "reused"]), "lost rows missing from history")
+    for $handle in ["older", "dead", "reused", "brisk", $old, $brief.handle, $survivor.handle]
       check(len(filter($exits, fn($row) = $row.handle == $handle)) == 1, "duplicate exit for " .. $handle)
     end
     for $handle in [$old, $survivor.handle]

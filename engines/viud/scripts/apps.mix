@@ -287,8 +287,8 @@ fn start_app($request, $activation_token = nil)
     catch $why, $error
       -- Keep the in-memory row for the native exit event, even when the
       -- monitor reaped the child before we could record its identity.
-      -- A row with no real start time: a RELOAD before that event still
-      -- reports the app as lost, and nothing can be adopted by it.
+      -- 0 means "start time unknown": a RELOAD before that event reports the
+      -- app as lost and never adopts by this row.
       if $error.code == "PROC_GONE" then
         $ticks = 0
       else
@@ -444,6 +444,10 @@ fn adopt_live()
   $stopping = []
   for $row in $rows
     $restored = merge($row, {started_at: date_parse($row.started_utc), reason: "exit", timers: []})
+    if $row.start_ticks == 0 then
+      push($lost, $row)
+      continue
+    end
     try
       proc_adopt($row.pid, {tag: $row.handle, start_ticks: $row.start_ticks})
     catch $why, $error
