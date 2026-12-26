@@ -595,8 +595,12 @@ fn chooser_mix_mounts_shared_frame_and_keeps_native_save_focus_and_rows() {
             let shown = output.shapes.iter().any(|shape| {
                 matches!(&shape.shape, egui::Shape::Text(drawn)
                     if drawn.galley.text() == text
-                        && shape.clip_rect.contains(drawn.pos)
-                        && shape.clip_rect.contains(drawn.pos + drawn.galley.size()))
+                        // Text starts at a whole point, and the clip need not.
+                        && shape.clip_rect.expand(1.0).contains(drawn.pos)
+                        && shape
+                            .clip_rect
+                            .expand(1.0)
+                            .contains(drawn.pos + drawn.galley.size()))
             });
             output.drop_without_applying_deltas();
             (sent, shown)

@@ -52,6 +52,12 @@ pub fn minimum_height(ctx: &egui::Context, minimum: f32) -> f32 {
     let grown = toolkit::field::text_height(body, 1) - toolkit::field::text_height(0.0, 1);
     minimum + 5.0 * grown
 }
+/// The height an open window has to grow to, once for each new least height. A
+/// new minimum alone does not resize a window, and a tiled one may not grow.
+fn taller(least: &mut f32, minimum: f32, height: f32) -> Option<f32> {
+    let before = std::mem::replace(least, minimum);
+    (before > 0.0 && minimum > before && height < minimum).then_some(minimum)
+}
 fn is_driven_input(command: &str) -> bool {
     command.starts_with("files.ui.") && !matches!(command, "files.ui.tree" | "files.ui.capture")
 }
@@ -78,6 +84,10 @@ struct Window {
     input_error: Option<String>,
     created: std::time::Instant,
     mapped: bool,
+    /// The size the window opened at. A later change would resize it.
+    opened: Option<[f32; 2]>,
+    /// The least height at the last pass, or 0 before the first.
+    least: f32,
     applied_focus: Option<Value>,
     fatal: Option<String>,
     frame: crate::window_frame::WindowFrame,
@@ -142,6 +152,8 @@ impl Window {
             input_error: None,
             created: std::time::Instant::now(),
             mapped: false,
+            opened: None,
+            least: 0.0,
             applied_focus: None,
             fatal: None,
             frame: crate::window_frame::WindowFrame::undecorated(),
@@ -293,6 +305,17 @@ impl Window {
                 let mut projected = self.model.clone();
                 projected["__viu_window_client"] = json!(crate::window_frame::is_client(&settings));
                 projected["__viu_metrics"] = metrics(&ctx);
+                let minimum = self.model["viewport"]["minimum"][1]
+                    .as_f64()
+                    .unwrap_or(240.0) as f32;
+                let size = ctx.content_rect().size();
+                if let Some(height) =
+                    taller(&mut self.least, minimum_height(&ctx, minimum), size.y)
+                {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                        size.x, height,
+                    )));
+                }
                 if let Err(error) = view.apply_model(projected) {
                     self.error = error;
                 }
@@ -359,7 +382,8 @@ impl Window {
                     && (240.0..=8000.0).contains(&h)
                 {
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
-                        w as f32, h as f32,
+                        w as f32,
+                        (h as f32).max(self.least),
                     )));
                     let _ = reply.send((0, json!({"accepted":true})));
                     continue;
@@ -1104,7 +1128,7 @@ impl eframe::App for Shell {
             .map(|(id, w)| (id.clone(), w.clone()))
             .collect();
         for (id, window) in windows {
-            let locked = window.lock().unwrap();
+            let mut locked = window.lock().unwrap();
             if locked.view.is_none() {
                 continue;
             }
@@ -1132,6 +1156,7 @@ impl eframe::App for Shell {
                 .as_str()
                 .unwrap_or("viu.files")
                 .to_owned();
+            let size = *locked.opened.get_or_insert(size);
             drop(locked);
             ui.ctx().show_viewport_deferred(
                 viewport(&id),
@@ -1328,6 +1353,19 @@ mod tests {
             last_ui: Default::default(),
             app: "dopus".into(),
         }
+    }
+
+    #[test]
+    fn an_open_window_grows_once_for_each_new_least_height() {
+        let mut least = 0.0;
+        // The window opens tall enough by itself.
+        assert_eq!(taller(&mut least, 240.0, 200.0), None);
+        assert_eq!(taller(&mut least, 455.0, 240.0), Some(455.0));
+        // A tiled window stays short; it is not asked again.
+        assert_eq!(taller(&mut least, 455.0, 240.0), None);
+        // Smaller text never resizes a window, nor larger text a tall one.
+        assert_eq!(taller(&mut least, 240.0, 455.0), None);
+        assert_eq!(taller(&mut least, 455.0, 600.0), None);
     }
 
     #[test]
