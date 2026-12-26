@@ -56,7 +56,12 @@ fn rpc($host, $command, $body)
   if $command == "noded.props.get" then return {services:{registered:$host_state.names}} end
   if $command == "shell.panel.modes.adopt" then
     if $host_state.old_mode_host then
-      raise("SCENES_UPSTREAM", "scene host refused request", {upstream:{error_code:"UNKNOWN_COMMAND"}})
+      raise("SCENES_UPSTREAM", "scene host refused request", {upstream:{error_code:$host_state.old_mode_code ?? "UNKNOWN_COMMAND"}})
+    end
+    if $host_state.fail_mode_adopt then raise("SCENES_TRANSPORT", "temporary adopt failure", {}) end
+    if $host_state.apply and $body.modes.top != nil then
+      $host_state.panels.top.mode = $body.modes.top
+      $host_state.panels.top.visible = $body.modes.top != "hidden"
     end
     return {generation:to_string($host_state.generation ?? 99),owners:{top:"scenes", bottom:"settings"}}
   end
@@ -140,6 +145,10 @@ fn rpc($host, $command, $body)
   if $host_state.apply and $command == "shell.panel.mode" then
     $host_state.panels[$body.edge].mode = $body.mode
     $host_state.panels[$body.edge].visible = $body.mode != "hidden"
+  end
+  if $host_state.apply and $command == "shell.panel.pin" then
+    $host_state.panels[$body.edge].mode = "pinned"
+    $host_state.panels[$body.edge].visible = true
   end
   if $command == "shell.scenes.list" and $host_state.hosted != nil then return $host_state.hosted end
   if $command == "shell.scenes.list" then
@@ -410,8 +419,10 @@ title: "Locally edited bar"
     $m = $l.edge_mode_intent($m, $sender, $intent)
     check($m.response.stored and $m.desired.modes.top == $mode, "acknowledgement follows persisted mode")
     $before = read_file($mode_path)
-    $m = $l.edge_mode_intent($m, $sender, merge($intent,{mode:"hidden"}))
-    check($m.response.ignored and read_file($mode_path) == $before, "repeated sequence cannot write")
+    $m = $l.edge_mode_intent($m, $sender, $intent)
+    check($m.response.ignored and $m.response.stored and read_file($mode_path) == $before, "replay acknowledges the durable mode without writing")
+    $m = $l.edge_mode_intent($m, $sender, merge($intent,{mode:$mode == "hidden" ? "pinned" : "hidden"}))
+    check($m.response.ignored and not $m.response.stored and read_file($mode_path) == $before, "replay cannot acknowledge a different mode")
     $m = $l.load_state($l.initial($mode_root, $shipped, "test-shell", "test-scenes", $mode_io))
     check($m.desired.modes.top == $mode and $m.desired.extension.keep and $m.desired.modes.future.workspace == "example", "restart preserves mode and extensions")
     $m.host_live = true
@@ -424,11 +435,38 @@ title: "Locally edited bar"
     $m = $l.adopt_edge_modes($m)
     check(len(calls("shell.panel.modes.adopt")) == len($adopts), "unchanged table sends nothing")
   end
+  $saved_host = $host_state
+  $m.scenes.topbar = {mounted:true, edge:"top", page:"scene-topbar"}
+  $host_state.apply = true
+  $host_state.panels.top = {mode:"hidden", pages:["scene-topbar"],page:"scene-topbar"}
   $host_state.old_mode_host = true
-  $m = $l.adopt_edge_modes($m, true)
-  $m = $l.edge_mode_intent($m, $sender, $intent)
-  check($m.mode_diagnostic.error_code == "SCENES_HOST_TOO_OLD" and not $m.response.stored and read_file($mode_path) == $before, "old host has no storage capability")
+  for $code in ["UNKNOWN_COMMAND", "SCENES_HOST_TOO_OLD"]
+    $host_state.old_mode_code = $code
+    $host_state.generation = $host_state.generation + 1
+    $m.panel_generation = to_string($host_state.generation)
+    $host_state.panels.top.mode = "hidden"
+    $mark = log_mark()
+    $m = $l.restore_topbar_default($l.adopt_edge_modes($m, true))
+    check($host_state.panels.top.visible and $host_state.panels.top.mode == "pinned", "old host visibly pins the top bar")
+    $m = $l.retry_edge_modes($m)
+    check(len(since($mark,"shell.panel.pin")) == 1 and len(since($mark,"shell.panel.modes.adopt")) == 1, "old host pins once per generation")
+    $m = $l.edge_mode_intent($m, $sender, $intent)
+    check($m.mode_diagnostic.error_code == "SCENES_HOST_TOO_OLD" and not $m.response.stored and read_file($mode_path) == $before, "old host has no storage capability")
+  end
   $host_state.old_mode_host = false
+  $host_state.generation = $host_state.generation + 1
+  $m.panel_generation = to_string($host_state.generation)
+  $host_state.panels.top.mode = "hidden"
+  $host_state.fail_mode_adopt = true
+  $mark = log_mark()
+  $m = $l.restore_topbar_default($l.adopt_edge_modes($m, true))
+  $restores = since($mark,"shell.panel.mode")
+  check($host_state.panels.top.visible and $host_state.panels.top.mode == "pinned" and len($restores) == 1 and $restores[0].body.intent == "restore", "transient failure applies the template default live")
+  check(not $l.panel_pending(merge($m,{sync_needed:false})), "failed adopt does not arm panel recovery timer")
+  $host_state.fail_mode_adopt = false
+  $m = $l.retry_edge_modes($m)
+  check($m.mode_generation == to_string($host_state.generation) and $m.mode_diagnostic == nil and $host_state.panels.top.mode == "docked" and read_file($mode_path) == $before, "next lifecycle event restores the durable choice")
+  for $key in keys($saved_host) $host_state[$key] = $saved_host[$key] end
   $host_state.generation = nil
   write_file($log, "")
 end

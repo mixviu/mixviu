@@ -71,7 +71,7 @@ on timer.tick
   $state.panel_retry_reads = ($state.panel_retry_reads ?? 0) + 1
   try
     if $state.sync_needed then
-      $state = refresh_services($state, true)
+      $state = refresh_services($state, true, false)
     else
       $state = $loader.panel_snapshot($state)
     end
@@ -143,10 +143,10 @@ fn schedule_handover($s)
   return $s
 end
 
-fn refresh_services($s, $reconnect)
+fn refresh_services($s, $reconnect, $mode_event = true)
   $r = $s.io.rpc("noded", "noded.props.get", {})
   $returning = contains((($r ?? {}).services ?? {}).registered ?? [], $s.host) and (not $s.host_live or $reconnect)
-  $s = schedule_handover($loader.services($s, (($r ?? {}).services ?? {}).registered, $reconnect))
+  $s = schedule_handover($loader.services($s, (($r ?? {}).services ?? {}).registered, $reconnect, $mode_event))
   if $returning then
     $s = wake_upgrade($s)
   end
@@ -456,6 +456,9 @@ on "shell.scene.changed"
     $state.scenes[$notice.scene].diagnostics = $notice.diagnostics ?? []
   end
   $state = $loader.scene_notice($state, $notice)
+  if $event.headers.gap != "true" and type($notice.ops) == "list" and contains($notice.ops, "unloaded") then
+    $state = $loader.retry_edge_modes($state)
+  end
   $state = panel_progress($state)
 end
 
@@ -668,6 +671,7 @@ end
 on scenes.ready desc "Behaviour ready {name,generation}; reply requests complete model publication"
   $state = $loader.request($state, "ready", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
+  if $state.rc == 0 then $state = $loader.retry_edge_modes($state) end
   $state = panel_progress($state)
 end
 
