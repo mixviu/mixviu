@@ -639,7 +639,10 @@ fn keep_above_is_saved_at_the_next_snapshot() {
     bus.call(SERVICE, "comp.windows.snapshot", json!({}));
     let after = bus.call(SERVICE, "comp.windows.remembered", json!({}));
     let mut closed = before["apps"]["places-a"].clone();
-    closed[0].as_object_mut().unwrap().remove("open_at_shutdown");
+    closed[0]
+        .as_object_mut()
+        .unwrap()
+        .remove("open_at_shutdown");
     assert_eq!(after["apps"]["places-a"], closed);
     assert_eq!(after["apps"]["places-b"][0]["keep_above"], true);
 }
