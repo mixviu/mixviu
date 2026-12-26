@@ -1120,6 +1120,35 @@ impl CompState {
             .unwrap_or_default()
     }
 
+    pub fn saved_tile_splits(&self) -> serde_json::Value {
+        let splits: Vec<_> = self
+            .tile_specs
+            .iter()
+            .filter(|((_, workspace), _)| *workspace <= self.workspaces.count)
+            .map(|((output, workspace), spec)| {
+                serde_json::json!({"output": output, "workspace": workspace, "spec": spec.body()})
+            })
+            .collect();
+        serde_json::Value::Array(splits)
+    }
+
+    pub fn restore_tile_splits(&mut self, splits: &serde_json::Value) {
+        for row in splits.as_array().into_iter().flatten() {
+            let Some(output) = row["output"].as_str().filter(|name| !name.is_empty()) else {
+                continue;
+            };
+            let Some(workspace) = row["workspace"]
+                .as_u64()
+                .filter(|index| (1..=u64::from(self.workspaces.count)).contains(index))
+            else {
+                continue;
+            };
+            if let Some(spec) = comp_model::tiling::SplitSpec::parse(&row["spec"]) {
+                self.tile_specs.insert((output.into(), workspace as u32), spec);
+            }
+        }
+    }
+
     pub fn has_tile_layout(&self) -> bool {
         !self.tile_views.is_empty()
             || self

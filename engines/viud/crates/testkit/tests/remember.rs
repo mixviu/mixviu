@@ -1,8 +1,122 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use serde_json::json;
+use smithay::desktop::Window;
+use smithay::output::Scale;
 use smithay::reexports::wayland_server::Resource;
 use smithay::wayland::seat::WaylandFocus;
+use surfaces::SurfaceId;
 use testkit::Harness;
+use world::camera::transform::translate::slot;
+use world::comp::{Placement, TileSlot, geometry};
+
+fn open(h: &mut Harness, app: &str) -> (SurfaceId, Window) {
+    let surface = h.client.create_surface();
+    let (_, top) = h.client.toplevel(&surface);
+    top.set_app_id(app.into());
+    h.client.commit(&surface);
+    h.roundtrip();
+    h.client.attach(&surface, 280, 170);
+    h.roundtrip();
+    h.tick_frame();
+    let handle = h.handle_of(&surface);
+    let window = world::comp::window_for_handle(
+        h.comp(),
+        h.wire.inner.all_world_spaces(),
+        &handle,
+    )
+    .unwrap();
+    (h.record(&handle).unwrap().id(), window)
+}
+
+#[test]
+fn restart_restores_split_and_slots_with_logical_float_geometry_at_a_new_scale() {
+    let mut before = Harness::new();
+    let output = before.wire.inner.output.name();
+    let spec = json!({"slot": "right", "px": 300, "fill": true, "layout": "split"});
+    let (left, left_window) = open(&mut before, "example.term");
+    let (right, right_window) = open(&mut before, "example.mirror");
+    let (_, floating) = open(&mut before, "example.float");
+    let host = &mut before.wire.inner;
+    let place = |slot| Placement::Tiled {
+        slot,
+        output: output.clone(),
+    };
+    for (window, at) in [
+        (&left_window, (12, 30)),
+        (&right_window, (480, 75)),
+        (&floating, (320, 90)),
+    ] {
+        host.space.state.map_element(window.clone(), at, false);
+        slot::set_expected_size(window, (280, 170).into());
+    }
+    geometry::tiles_split(
+        &mut host.comp,
+        &host.space.state,
+        Some(&output),
+        Some(1),
+        comp_model::tiling::SplitSpec::parse(&spec).unwrap(),
+    )
+    .unwrap();
+    for (id, window, side) in [
+        (left, &left_window, TileSlot::Left),
+        (right, &right_window, TileSlot::Right),
+    ] {
+        geometry::set_placement(&mut host.comp, &mut host.space.state, id, window, place(side));
+    }
+    let left_float = host.comp.float_geometry(left).unwrap();
+    let right_float = host.comp.float_geometry(right).unwrap();
+    let windows = policy_host::remember::capture_windows(
+        &host.comp,
+        vec![&host.space, &host.other_space],
+        &[],
+    );
+    let (fields, _, _) =
+        policy_host::remember::snapshot_fields(&host.comp, windows, json!({}), 1);
+    let path =
+        std::env::temp_dir().join(format!("viud-restart-layout-test-{}.json", std::process::id()));
+    model::environment::preference::base::save_fields_at(&path, fields).unwrap();
+    drop(before);
+
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_file(path.with_extension("json.lock")).unwrap();
+    let mut after = Harness::new();
+    let host = &mut after.wire.inner;
+    host.output
+        .change_current_state(None, None, Some(Scale::Integer(2)), None);
+    host.space.state.map_output(&host.output, (0, 0));
+    policy_host::remember::restore_fields(
+        &mut host.comp,
+        &saved["remembered_windows"],
+        &saved["remembered_tile_splits"],
+    );
+    assert_eq!(host.comp.tile_spec(&output, 1).body(), spec);
+    // The phone window may map first, with no startup launch hint.
+    let (right, right_window) = open(&mut after, "example.mirror");
+    let (left, left_window) = open(&mut after, "example.term");
+    let (id, window) = open(&mut after, "example.float");
+    let host = &mut after.wire.inner;
+    assert_eq!(host.comp.placement(left), place(TileSlot::Left));
+    assert_eq!(host.comp.placement(right), place(TileSlot::Right));
+    assert_eq!(host.comp.float_geometry(left), Some(left_float));
+    assert_eq!(host.comp.float_geometry(right), Some(right_float));
+    geometry::refresh_usable(
+        &mut host.comp,
+        &mut host.space.state,
+        &[(left, left_window), (right, right_window)],
+    );
+    let comp_model::ControlReply::Body(layout) =
+        geometry::tiles_get(&host.comp, &host.space.state, Some(&output), Some(1))
+    else {
+        panic!("restored output has no split");
+    };
+    assert_eq!(layout["split"]["x"], json!(660.0 / 960.0));
+    assert_eq!(host.comp.placement(id), Placement::Floating);
+    assert_eq!(host.space.state.element_location(&window), Some((320, 90).into()));
+    assert_eq!(slot::size_of(&window), Some((280, 170).into()));
+    let (second, _) = open(&mut after, "example.term");
+    assert_eq!(after.comp().placement(second), Placement::Floating);
+}
 
 #[test]
 fn capture_is_bounded_filtered_and_survives_a_host_restart() {
