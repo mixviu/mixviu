@@ -71,6 +71,13 @@ fn answer_clock($clock,$again)
     changed()
     return merge($clock,{h24:true, owed:0, changed:true})
   end
+  if $state.newer_event then
+    $state.newer_event = false
+    $state.fail = true
+    changed()
+    $state.fail = false
+    return merge($clock,{h24:true, owed:0, changed:true})
+  end
   if $state.fail then return merge($clock,{owed:$again ? $clock.owed - 1 : 3, changed:false}) end
   return merge($clock,{changed:true, owed:0})
 end
@@ -87,6 +94,10 @@ fn snapshot()
     apply_popup_inventory({scenes:[{name:"calendar",open:false}]}, $popup_versions)
   elif $other == "newer answers first" then
     sync_popup_inventory()
+    return {scenes:[{name:"calendar",open:false},{name:"launcher",open:false}]}
+  elif $other == "gap during the read" then
+    scenes({headers:{gap:"true"},args:{}})
+    $state.mute = true
     return {scenes:[{name:"calendar",open:false},{name:"launcher",open:false}]}
   elif $other == "newer fails" then
     $state.mute = true
@@ -186,6 +197,11 @@ schedule_update()
 drain()
 if $state.setting_due or $state.inventory_due or $state.draw_due or $state.updating or $state.pushes != $pushes + 1 then raise("TEST","a raise stranded an update") end
 $state.broken = false
+-- Of two event reads, the older answer loses even to a newer failure.
+$state.newer_event = true
+changed()
+if $state.clock.h24 or $state.clock.owed != 3 then raise("TEST","an older event answer replaced a newer one") end
+minute()
 -- A late snapshot must respect a newer close while still updating its sibling.
 $state.close = true
 $OPEN = {}
@@ -206,6 +222,13 @@ drain()
 minute()
 drain()
 if not deep_eq($OPEN,{calendar:true,launcher:true}) then raise("TEST","a failed newer inventory is still owed") end
+$state.overlap = "gap during the read"
+scenes({headers:{gap:"true"},args:{}})
+drain()
+$state.mute = false
+minute()
+drain()
+if not deep_eq($OPEN,{calendar:true,launcher:true}) then raise("TEST","a gap during a read is still owed") end
 -- An unanswered inventory is asked for again at the next three minutes.
 $state.mute = true
 $state.syncs = 0

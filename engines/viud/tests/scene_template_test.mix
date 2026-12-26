@@ -445,6 +445,18 @@ minute()
 minute()
 expect("an unanswered change of width", ["marker","marker","draw","draw"])
 if $state.marker_size != 28 then raise("TEST","the changed width counts once it is answered") end
+-- An older answer does not settle a newer read that failed.
+$state = $fresh
+fn failed_width()
+  $answers.panel = false
+  sync_marker()
+  $answers.panel = true
+end
+$during = fn() = failed_width()
+sync_marker()
+minute()
+minute()
+expect("a newer unanswered width", ["marker","marker","marker","draw","draw"])
 -- The panel grows to 400 px while the answer for 300 px is out.
 $state = merge($fresh, {ready:false})
 $during = fn() = sync_marker({panels:{right:{width_px:400}}})
