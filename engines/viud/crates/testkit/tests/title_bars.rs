@@ -40,6 +40,7 @@ fn check_frame(window: &Window) {
         decor::render::elements(
             &mut renderer,
             window,
+            false,
             content,
             size,
             scale,
@@ -64,7 +65,8 @@ fn check_frame(window: &Window) {
         assert!(!hidden_paint.front.is_empty(), "the outline remains");
         assert!(!hidden_paint.back.is_empty(), "the shadow remains");
         assert!(hidden_paint.clip.is_none(), "square content needs no clip");
-        assert!(decor::window::square_corners(window, false));
+        assert_eq!(hidden_paint.outline_radius, 0.0);
+        assert_eq!(hidden_paint.shadow_radius, 0.0);
         assert!(decor::window::clips_content(window, false));
         // With no rounded clip, measure the frame by its outline.
         let hidden_frame = hidden_paint
@@ -89,6 +91,8 @@ fn check_frame(window: &Window) {
             .corner_radius;
         assert!(radius > 0.0);
         assert_eq!(rounded.radius, radius * scale as f32);
+        assert_eq!(shown_paint.outline_radius, rounded.radius);
+        assert_eq!(shown_paint.shadow_radius, rounded.radius);
         let shown_clip = rounded.rect;
         let band = (f64::from(shown.top) * scale).round() as i32
             - (f64::from(hidden.top) * scale).round() as i32;

@@ -316,20 +316,44 @@ pub fn installed() -> Option<Rc<ChromeTheme>> {
     THEME.with_borrow(Clone::clone)
 }
 
-/// Square corners need neither a compositor clip nor a client's alpha mask.
-pub fn square_corners(window: &Window, fullscreen: bool) -> bool {
-    fullscreen || constrained(window) || crate::title_bar::hidden(window)
+/// One decision for the chrome, the content clip and the client's alpha mask.
+pub(crate) struct FrameCorners {
+    pub fullscreen: bool,
+    pub ssd: bool,
+    pub hidden: bool,
+    pub radius: f32,
+    pub owns_content: bool,
 }
 
-pub fn content_rounds(radius: f32, enabled: bool, square: bool) -> bool {
-    enabled && !square && radius > 0.0
+pub(crate) fn frame_corners(
+    window: &Window,
+    fullscreen: bool,
+    theme: Option<&ChromeTheme>,
+) -> FrameCorners {
+    // The compositor owns fullscreen before the entry ACK. The committed
+    // state keeps it square until the client completes the exit.
+    let fullscreen = fullscreen || committed_fullscreen(window);
+    let server_frame = !fullscreen && owns_frame(window);
+    let ssd = server_frame && theme.is_some();
+    let hidden = server_frame && crate::title_bar::hidden(window);
+    let square = fullscreen || constrained(window) || hidden;
+    FrameCorners {
+        fullscreen,
+        ssd,
+        hidden,
+        radius: if square {
+            0.0
+        } else {
+            theme.map_or(0.0, |theme| theme.deco.metrics.corner_radius)
+        },
+        // A zero-radius theme still owns the mask when clipping is enabled.
+        owns_content: square || ssd || theme.is_some_and(|theme| theme.clip_floating),
+    }
 }
 
 /// Report ownership of the corners, including when viud requires square content.
 pub fn clips_content(window: &Window, fullscreen: bool) -> bool {
-    square_corners(window, fullscreen)
-        || installed()
-            .is_some_and(|theme| theme.clip_floating && theme.deco.metrics.corner_radius > 0.0)
+    frame_corners(window, fullscreen, installed().as_deref()).owns_content
 }
 
 /// Moves on every [`install`]: chrome state carries it, so a new theme
@@ -352,23 +376,18 @@ pub fn ssd_enabled() -> bool {
 ///   refusal. Read live, so a MotifHints change (property_notify schedules
 ///   the frame) takes effect at the next frame with no stored mode.
 pub fn decorated(window: &Window) -> bool {
+    installed().is_some() && owns_frame(window) && !committed_fullscreen(window)
+}
+
+fn committed_fullscreen(window: &Window) -> bool {
     if let Some(x11) = window.x11_surface() {
-        return installed().is_some()
-            && policy::x11::decoration_mode(
-                x11.is_override_redirect(),
-                ssd_enabled(),
-                x11.is_fullscreen(),
-                x11.is_decorated(),
-            ) == policy::x11::DecorationMode::ServerSide;
+        return x11.is_fullscreen();
     }
-    let Some(toplevel) = window.toplevel() else {
-        return false;
-    };
-    installed().is_some()
-        && dispatcher::wayland::xdg::decoration::mode::server_side(toplevel)
-        && !toplevel.with_committed_state(|state| {
+    window.toplevel().is_some_and(|toplevel| {
+        toplevel.with_committed_state(|state| {
             state.is_some_and(|state| state.states.contains(xdg_toplevel::State::Fullscreen))
         })
+    })
 }
 
 /// The room `window`'s chrome takes around its content (logical px), when it

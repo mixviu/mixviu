@@ -133,9 +133,11 @@ smithay::render_elements! {
 pub struct Elements<R: ImportMem> {
     pub front: Vec<ChromeElement<R>>,
     pub back: Vec<ChromeElement<R>>,
-    /// The rounded rectangle the window's content is cut to
-    /// ([`crate::clip::Clipped`]); `None` when nothing is cut (maximised).
+    /// The rounded rectangle the window's content is cut to, if any.
     pub clip: Option<crate::clip::Clip>,
+    /// Physical radii of the outline and shadow rasters, zero when absent.
+    pub outline_radius: f32,
+    pub shadow_radius: f32,
 }
 
 impl<R: ImportMem> Default for Elements<R> {
@@ -144,6 +146,8 @@ impl<R: ImportMem> Default for Elements<R> {
             front: Vec::new(),
             back: Vec::new(),
             clip: None,
+            outline_radius: 0.0,
+            shadow_radius: 0.0,
         }
     }
 }
@@ -458,11 +462,12 @@ where
 
 /// `window`'s chrome around its content at `content` (physical px: the slot as
 /// drawn), at `scale` physical px per logical px (output scale × zoom),
-/// clipped to `clip` (the pane being drawn), for `pass`. Empty when the window
-/// gets no chrome ([`crate::window::decorated`]).
+/// clipped to `clip` (the pane being drawn), for `pass`. `fullscreen` is the
+/// compositor's placement, which can precede the client's committed state.
 pub fn elements<R>(
     renderer: &mut R,
     window: &Window,
+    fullscreen: bool,
     content: Rectangle<i32, Physical>,
     content_size: Size<i32, smithay::utils::Logical>,
     scale: f64,
@@ -478,12 +483,18 @@ where
     let Some(theme) = crate::window::installed() else {
         return out;
     };
-    if toplevel_has(window, xdg_toplevel::State::Fullscreen)
-        || window
-            .x11_surface()
-            .is_some_and(|x| x.is_fullscreen() || x.is_override_redirect())
-        || scale <= 0.0
-    {
+    let corners = crate::window::frame_corners(window, fullscreen, Some(&theme));
+    if corners.fullscreen || scale <= 0.0 {
+        return out;
+    }
+    let s = scale as f32;
+    let radius = corners.radius * s;
+    let content_clip = |rect| {
+        (corners.owns_content && radius > 0.0).then_some(crate::clip::Clip { rect, radius })
+    };
+    // Override-redirect windows only get the content clip, never a frame.
+    if window.x11_surface().is_some_and(|x| x.is_override_redirect()) {
+        out.clip = content_clip(content);
         return out;
     }
     let ChromeTheme { deco, .. } = &*theme;
@@ -494,10 +505,9 @@ where
     };
     let mut wc = cell.borrow_mut();
     let state = refresh(&mut wc.chrome, window, content_size);
-    let ssd = crate::window::decorated(window);
-    let hidden = ssd && crate::title_bar::hidden(window);
+    let ssd = corners.ssd;
+    let hidden = corners.hidden;
     let mut layout = (*wc.layout(deco, crate::window::generation(), hidden)).clone();
-    let s = scale as f32;
     let extents = if ssd {
         crate::window::frame_extents(window, deco)
     } else {
@@ -559,25 +569,13 @@ where
             }
         }
     }
-    // Constrained and bare frames are square, including the outline and shadow.
-    let radius = if state.maximized || hidden {
-        0.0
-    } else {
-        deco.metrics.corner_radius * s
-    };
     // Round each inset from the same physical content rect. Rounding the
     // whole frame independently can move its far edges when the bar toggles.
     let extra_width = (layout.window.w - layout.content.w - extents.left - extents.right).max(0.0);
     let frame_w = content.size.w + pixels(extents.left) + pixels(extents.right + extra_width);
     let frame_h = content.size.h + pixels(extents.top) + pixels(extents.bottom);
     let frame_rect = Rectangle::<i32, Physical>::new(origin, (frame_w, frame_h).into());
-    // A floating CSD client can supply its own alpha mask.
-    if radius > 0.0 && (ssd || theme.clip_floating) {
-        out.clip = Some(crate::clip::Clip {
-            rect: frame_rect,
-            radius,
-        });
-    }
+    out.clip = content_clip(frame_rect);
     // Logged when it changes (map, move, resize, maximise), not per frame:
     // what the content is cut to, for diagnosis.
     if wc.last_clip != out.clip {
@@ -642,7 +640,8 @@ where
             wc.commit.increment();
         }
         let ids = ensure_ids(&mut wc.outline_ids);
-        if let Some((_, buffer, rr)) = &wc.outline {
+        if let Some((key, buffer, rr)) = &wc.outline {
+            out.outline_radius = f32::from_bits(key.radius_bits);
             let c = *rr;
             let cols = [
                 (0, c, 0.0, c as f64),
@@ -705,7 +704,8 @@ where
             wc.shadow_commit.increment();
         }
         let ids = ensure_ids(&mut wc.shadow_ids);
-        if let Some((_, buffer, corner)) = &wc.shadow {
+        if let Some((key, buffer, corner)) = &wc.shadow {
+            out.shadow_radius = f32::from_bits(key.radius_bits);
             let c = *corner as i32;
             let soft = softness.round() as i32;
             let frame = Rectangle::<i32, Physical>::new(

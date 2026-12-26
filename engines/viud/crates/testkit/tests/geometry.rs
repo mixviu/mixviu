@@ -920,6 +920,8 @@ fn a_changed_tile_gap_re_places_tiled_windows_on_the_next_refresh() {
     h.roundtrip();
     h.client.commit(&surface);
     h.roundtrip();
+    decor::title_bar::set_person(&window, true);
+    assert_eq!(decor::title_bar::state(&window), "shown");
     tile(&mut h, id, &window, TileSlot::Left);
     refresh(&mut h, id, &window);
     let flush = h.wire.inner.space.state.element_location(&window).unwrap();
@@ -1642,6 +1644,27 @@ fn fullscreen(h: &mut Harness, window: &Window, enabled: bool) {
             false,
         )
     );
+}
+
+#[test]
+fn fullscreen_owns_csd_corners_until_the_exit_commit() {
+    let mut h = Harness::new();
+    let (surface, _, _) = h.mapped_toplevel(640, 480);
+    let (_, window) = window(&h, &surface);
+    let mut theme = decor::ChromeTheme::from_source(decor::ChromeStyle::Win11, None);
+    theme.clip_floating = false;
+    decor::window::install(theme);
+    let owned = || decor::window::clips_content(&window, window.is_fullscreen());
+    assert!(!owned());
+    for enabled in [true, false] {
+        fullscreen(&mut h, &window, enabled);
+        assert_eq!(window.is_fullscreen(), enabled);
+        assert!(owned());
+        h.roundtrip();
+        h.client.commit(&surface);
+        h.roundtrip();
+        assert_eq!(owned(), enabled);
+    }
 }
 
 #[test]

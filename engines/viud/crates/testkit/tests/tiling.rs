@@ -449,7 +449,16 @@ fn hidden_and_client_title_bars_remove_the_tile_gap() {
     }
 
     h.wire.inner.comp.set_tile_gap(8);
+    decor::title_bar::set_person(&left_window, true);
+    decor::title_bar::set_person(&right_window, true);
+    refresh_tiles(&mut h, &windows);
+    let space = &h.wire.inner.space.state;
+    let left_rect = slot::rect(space, &left_window).unwrap();
+    let right_rect = slot::rect(space, &right_window).unwrap();
+    assert_eq!(right_rect.loc.x - left_rect.loc.x - left_rect.size.w, 8);
+
     configure_decoration(&mut h, &left_window, &left_surface, Mode::ClientSide);
+    decor::title_bar::set_person(&right_window, false);
     assert_eq!(decor::title_bar::state(&left_window), "client");
     assert_eq!(decor::title_bar::state(&right_window), "hidden");
     refresh_tiles(&mut h, &windows);
@@ -457,6 +466,7 @@ fn hidden_and_client_title_bars_remove_the_tile_gap() {
     let left = slot::rect(space, &left_window).unwrap();
     let right = slot::rect(space, &right_window).unwrap();
     assert_eq!(left.loc.x + left.size.w, right.loc.x);
+    assert_eq!(right.loc.x + right.size.w, 1920);
 }
 
 #[test]
@@ -1009,75 +1019,114 @@ fn snapshot(lp: &world::state::Loop) -> CompSnapshot {
     policy_host::project(lp, identity, &ReadScopes::All)
 }
 
+fn check_painted_corners(window: &Window, owned: bool, radius: f32) {
+    use smithay::backend::renderer::pixman::PixmanRenderer;
+    use smithay::utils::Rectangle;
+
+    let rect = Rectangle::new((20, 50).into(), (640, 480).into());
+    let paint = decor::render::elements(
+        &mut PixmanRenderer::new().unwrap(),
+        window,
+        window.is_fullscreen(),
+        rect,
+        (640, 480).into(),
+        1.0,
+        Rectangle::from_size((720, 600).into()),
+        decor::render::Pass::Presented,
+        1.0,
+    );
+    assert_eq!(paint.outline_radius, radius);
+    assert_eq!(paint.shadow_radius, radius);
+    assert_eq!(paint.front.is_empty(), window.is_fullscreen());
+    assert_eq!(paint.back.is_empty(), window.is_fullscreen());
+    if owned && radius > 0.0 {
+        let clip = paint.clip.unwrap();
+        assert_eq!(clip.radius, radius);
+        if !decor::window::decorated(window) {
+            assert_eq!(clip.rect, rect);
+        }
+    } else {
+        assert!(paint.clip.is_none());
+    }
+}
+
 #[test]
 fn square_corners_change_clip_ownership_only_on_transitions() {
     use comp_model::diff::collect_snapshot_diff;
     use comp_model::observation::PendingPropChanges;
-    use smithay::backend::renderer::pixman::PixmanRenderer;
-    use smithay::utils::Rectangle;
+    use world::window::interface::data::WindowFullscreen;
 
     for mode in [Mode::ClientSide, Mode::ServerSide] {
         let (mut h, id, _, window, surface, _) = fixture();
         configure_decoration(&mut h, &window, &surface, mode);
         let mut lp = h.policy_loop();
         std::mem::swap(&mut h.wire.inner.comp, &mut lp.inner.comp);
-        // Start with client masking so taking and releasing it are both observable.
+        let ssd = mode == Mode::ServerSide;
+        decor::title_bar::set_person(&window, true);
         let mut theme = decor::ChromeTheme::from_source(decor::ChromeStyle::Win11, None);
+        let radius = theme.deco.metrics.corner_radius;
+        assert!(radius > 0.0);
         theme.clip_floating = false;
         decor::window::install(theme.clone());
         let mut previous = snapshot(&lp);
         let (key, row) = previous.windows.first_key_value().unwrap();
-        assert!(!row.content_clipped);
+        assert_eq!(row.content_clipped, ssd);
         let path = format!("windows.{key}.content_clipped");
         let mut count = 0;
-        for square in [true, false] {
-            if mode == Mode::ClientSide {
-                let placement = if square {
-                    Placement::Tiled {
-                        slot: world::comp::TileSlot::Left,
-                        output: "testkit-0".into(),
-                    }
-                } else {
-                    Placement::Floating
-                };
-                lp.inner.comp.set_placement(id, &window, placement);
-            } else {
-                decor::title_bar::set_person(&window, !square);
-            }
-            assert_eq!(decor::window::square_corners(&window, false), square);
-            for pass in 0..10 {
-                let next = snapshot(&lp);
-                assert_eq!(
-                    next.windows.values().next().unwrap().content_clipped,
-                    square
-                );
+        let mut check = |lp: &world::state::Loop, owned: bool, radius: f32| {
+            check_painted_corners(&window, owned, radius);
+            for _ in 0..10 {
+                let next = snapshot(lp);
+                let before = previous.windows.values().next().unwrap().content_clipped;
+                let after = next.windows.values().next().unwrap().content_clipped;
+                assert_eq!(after, owned);
                 let mut changes = PendingPropChanges::new();
                 collect_snapshot_diff(&previous, &next, "comp.window", &mut changes);
                 let changed = changes.contains_key(&path);
-                assert_eq!(changed, pass == 0);
+                assert_eq!(changed, before != owned);
                 count += usize::from(changed);
                 previous = next;
             }
+        };
 
-            // With clipping enabled, only the decorated floating frame rounds.
-            theme.clip_floating = true;
-            decor::window::install(theme.clone());
-            let rect = Rectangle::from_size((640, 480).into());
-            let paint = decor::render::elements(
-                &mut PixmanRenderer::new().unwrap(),
-                &window,
-                rect,
-                (640, 480).into(),
-                1.0,
-                rect,
-                decor::render::Pass::Presented,
-                1.0,
-            );
-            assert_eq!(paint.clip.is_none(), square);
-            theme.clip_floating = false;
-            decor::window::install(theme.clone());
+        // SSD clips even with floating client clipping disabled.
+        check(&lp, ssd, radius);
+        for placement in [
+            Placement::Tiled {
+                slot: world::comp::TileSlot::Left,
+                output: "testkit-0".into(),
+            },
+            Placement::Maximized {
+                output: "testkit-0".into(),
+            },
+        ] {
+            lp.inner.comp.set_placement(id, &window, placement);
+            check(&lp, true, 0.0);
+            lp.inner.comp.set_placement(id, &window, Placement::Floating);
+            check(&lp, ssd, radius);
         }
-        assert_eq!(count, 2);
+        // The compositor applies fullscreen before a client ACK.
+        window.set_fullscreen(Some(WindowFullscreen {
+            restore_loc: (123, 87).into(),
+            restore_size: (640, 480).into(),
+        }));
+        check(&lp, true, 0.0);
+        window.set_fullscreen(None);
+        check(&lp, ssd, radius);
+        if ssd {
+            decor::title_bar::set_person(&window, false);
+            check(&lp, true, 0.0);
+            decor::title_bar::set_person(&window, true);
+            check(&lp, true, radius);
+        }
+        theme.clip_floating = true;
+        decor::window::install(theme.clone());
+        check(&lp, true, radius);
+        theme.deco.metrics.corner_radius = 0.0;
+        decor::window::install(theme);
+        check(&lp, true, 0.0);
+        // Three CSD round trips and one theme handover. SSD stays owned.
+        assert_eq!(count, if ssd { 0 } else { 7 });
     }
 }
 
