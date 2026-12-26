@@ -28,26 +28,17 @@ fn sync_marker($hint = nil)
 end
 
 fn refresh()
-  $state.ready = $r.ensure_ready($ctx, $state.ready)
-  if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
+  if not $state.ready then
+    $state.ready = $r.ensure_ready($ctx, $state.ready)
+    if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
+    sync_marker()
+  end
   $state.model = $m.calendar(time(), $state.offset, $state.clock.h24, $state.clock.first_day)
   $state.model.marker_size = $state.marker_size
   return $r.publish_model($ctx, $state.model)
 end
 
--- The clock setting, read for an event. It settles any gap before it. The minute
--- task does not read while this read is out, and drops its own answer when this
--- one started later, so an older answer never replaces a newer one.
-fn read_setting()
-  $state.gap = false
-  $state.event_reads = $state.event_reads + 1
-  $state.reading = $state.reading + 1
-  try
-    $state.clock = $r.read_clock($state.clock)
-  finally
-    $state.reading = $state.reading - 1
-  end
-end
+fn read_setting() = $r.clock_event($r.read_clock)
 
 fn start_clock()
   if $state.clock_armed then return end
@@ -67,15 +58,7 @@ on clock.deadline async
     while true
       sleep($p.seconds_to_next_minute(time()))
       try
-        if $state.gap and $state.reading == 0 then
-          $state.gap = false
-          $state.clock.owed = max($state.clock.owed, 1)
-        end
-        if $state.clock.owed > 0 and $state.reading == 0 then
-          $before = $state.event_reads
-          $clock = $r.read_clock($state.clock, true)
-          if $state.event_reads == $before then $state.clock = $clock end
-        end
+        $r.clock_minute($r.read_clock)
         refresh()
       catch $message
         eprint("calendar clock: " .. to_string($message))
