@@ -1265,7 +1265,11 @@ d: {{widget: "text", width: 30, shrink: 0, size: 11, text: "D"}}"#
     let (root, child) = (kept.layout.nodes["root"], kept.layout.nodes["d"]);
     assert!(child.right() > root.right() + 1., "{child:?} in {root:?}");
     // A maximum that never binds changes nothing; one below the need caps it.
-    for (max, shown) in [("", false), ("max_width: 60, ", false), ("max_width: 20, ", true)] {
+    for (max, shown) in [
+        ("", false),
+        ("max_width: 60, ", false),
+        ("max_width: 20, ", true),
+    ] {
         let squeezed = laid_out(&format!("optional: true, min_width: 0, {max}"));
         assert_eq!(squeezed.layout.nodes.contains_key("date"), shown, "{max}");
     }
