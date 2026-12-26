@@ -466,7 +466,8 @@ end
 
 on lifecycle.commit
   record_row("gap", {reason: "reload"})
-  -- The retiring generation can still finish requests during its drain.
+  -- The runtime drains and closes the retiring generation before it queues
+  -- this event, so the table has one writer and is final here.
   adopt_live()
 end
 

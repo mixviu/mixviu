@@ -855,6 +855,13 @@ end
   finally
     if process_alive($old_app.pid) then kill(-$old_app.pid, 9) end
   end
+  -- An app that ends just before a RELOAD is accounted for exactly once,
+  -- whichever generation sees it go.
+  $brief = call("apps", "apps.start", json_encode({id: "hold"})).result
+  check(kill(-$brief.pid, 9), "could not end the app before RELOAD")
+  check(call("apps", "RELOAD", "{}").rc == 0, "second reload refused")
+  await_exit($brief.handle)
+  check(len(call("apps", "apps.running", json_encode({id: "hold"})).result) == 0, "RELOAD kept a dead app")
   check(call("apps", "apps.props.watch", "{\"path\":\"apps.allow_argv\"}").result.value == false, "argv gate survived reload")
   if $limit_failure != nil then raise("APPS_BUS_TEST", $limit_failure) end
 
@@ -881,7 +888,12 @@ end
     check(not process_alive($svc_pid), "registry survived SIGKILL")
     $dead_row = merge($saved[0], {handle: "dead", pid: $old_app.pid, start_ticks: $ticks})
     $reused_row = merge($saved[0], {handle: "reused", pid: $stranger, start_ticks: $stranger_ticks + 1})
-    write_atomic($table, json_encode(concat($saved, [$dead_row, $reused_row])), {mode: 0o600})
+    -- Damaged rows are skipped: they neither stop the registry nor let it
+    -- touch a process that it cannot identify.
+    $damaged = ["text", merge($saved[0], {handle: "no-ticks", pid: $stranger, start_ticks: nil}),
+      merge($saved[0], {handle: "no-date", pid: $stranger, start_ticks: $stranger_ticks, started_utc: "soon"}),
+      merge($saved[0], {handle: "same-pid"})]
+    write_atomic($table, json_encode(concat($saved, [$dead_row, $reused_row], $damaged)), {mode: 0o600})
     start_registry()
     $rows = call("apps", "apps.running", "{}").result
     check(len($rows) == 1 and $rows[0].handle == $survivor.handle and $rows[0].pid == $survivor.pid, "crash recovery lost the surviving handle")
@@ -900,14 +912,27 @@ end
     end
     check(not process_alive($helper), "apps.stop did not signal the adopted process group")
     check(process_alive($stranger) and proc_start_ticks($stranger) == $stranger_ticks, "wrong birth time let registry stop a stranger")
-    $lost = filter(call("apps", "apps.history", "{}").result.rows, fn($row) = $row.kind == "lost")
+    $lost = filter(call("apps", "apps.history", "{}").result.rows, fn($row) = $row.kind == "lost" and $row.data.handle != $brief.handle)
     check(deep_eq(sort(map($lost, fn($row) = $row.data.handle)), ["dead", "reused"]), "lost rows missing from history")
-    for $handle in ["dead", "reused", $old, $survivor.handle]
+    for $handle in ["dead", "reused", $old, $brief.handle, $survivor.handle]
       check(len(filter($exits, fn($row) = $row.handle == $handle)) == 1, "duplicate exit for " .. $handle)
     end
     for $handle in [$old, $survivor.handle]
       check(len(filter($starts, fn($row) = $row.handle == $handle)) == 1, "adoption emitted a second start")
     end
+    -- An unreadable table must not keep the registry down for the session.
+    check(kill($svc_pid, 9), "second registry SIGKILL failed")
+    $until = monotonic() + 0.5
+    while process_alive($svc_pid) and monotonic() < $until
+      sleep(0.005)
+    end
+    write_atomic($table, "[{\"handle\":", {mode: 0o600})
+    start_registry()
+    check(len(call("apps", "apps.running", "{}").result) == 0, "a torn table produced rows")
+    $again = call("apps", "apps.start", json_encode({id: "hold"})).result
+    check(len(json_parse(read_file($table))) == 1, "the table did not recover after damage")
+    check(call("apps", "apps.stop", json_encode({handle: $again.handle, mode: "force"})).rc == 0, "could not stop after recovery")
+    await_exit($again.handle)
   finally
     if process_alive($survivor.pid) then kill(-$survivor.pid, 9) end
     stop_pid($helper)
