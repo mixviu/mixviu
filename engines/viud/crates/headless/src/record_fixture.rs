@@ -11,10 +11,13 @@ pub fn before_frame(state: &mut Loop, output: &smithay::output::Output) {
         return;
     };
     let click = std::path::Path::new(&root).join("panel-corner-click");
-    if let Ok(edge) = std::fs::read_to_string(&click) {
+    if let Ok(request) = std::fs::read_to_string(&click)
+        && let Some((display, edge)) = request.trim().split_once(':')
+        && display == output.name()
+    {
         let _ = std::fs::remove_file(click);
         let size = output.current_mode().unwrap().size;
-        let point = match edge.trim() {
+        let point = match edge {
             "left" => (1.0, 1.0),
             "bottom" => (1.0, f64::from(size.h - 1)),
             "right" => (f64::from(size.w - 1), f64::from(size.h - 1)),

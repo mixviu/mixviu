@@ -830,7 +830,7 @@ fn mode_case()
   end
   for $edge in ["bottom","left","right"]
     -- The compositor consumes this during frames and rejects a partial value.
-    write_atomic($root.."/panel-corner-click",$edge)
+    write_atomic($root.."/panel-corner-click","headless-0:"..$edge)
     mode_wait($edge,"pinned")
     -- Wait for the confirming settings snapshot, then check the echo did not
     -- toggle again. Restart is deliberately the first persistence oracle:
