@@ -179,6 +179,9 @@ fn scene_corner_borrows_first_display_page_and_keeps_click_attribution() {
 #[test]
 fn an_owner_that_takes_over_in_flight_applies_its_own_mode() {
     let mut state = scene_state();
+    // The default settings own the bottom edge, so start without their records.
+    state.preferences = crate::preferences::Preferences::default();
+    assert_eq!(state.mode_owner("bottom").as_str(), Some("scenes"));
     mount_page(&mut state, "bottom");
     state.input_at("first", "bottom", PanelInput::Pin, Some(Source::human()));
     start_scene_write(&mut state).expect("queued scene write");
