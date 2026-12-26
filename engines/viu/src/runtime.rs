@@ -3218,15 +3218,14 @@ fn dispatch_inner(
                 let hold = shared.holds.remove(&key);
                 if let Some(page) = hold.and_then(|hold| hold.page) {
                     let now = shared.started.elapsed();
-                    let panel = shared.panel(&output, edge);
                     // A popup only borrows visibility. Dismiss the panel live,
                     // even under the pointer. Keep docks and pinned bars.
-                    let mode = panel.snapshot().mode;
                     let base_seated = shared
                         .page_order(&output, edge)
                         .iter()
                         .any(|id| id != &page);
                     let panel = shared.panel(&output, edge);
+                    let mode = panel.snapshot().mode;
                     dismiss = mode == PanelMode::Hidden
                         || (mode == PanelMode::Pinned && !is_bar(edge) && !base_seated);
                     if dismiss && mode == PanelMode::Pinned {
@@ -4299,22 +4298,20 @@ mod idle_tests {
         let broker = test_broker::Broker::start();
         let settings = idle_bus::Service::start(&broker, "settingsd").await;
         let comp = idle_bus::Service::start(&broker, "comp").await;
-        let scenes = idle_bus::Service::start(&broker, &mode::loader_service()).await;
+        let (scenes, mut requests, scenes_forward) =
+            idle_bus::native(&broker, &mode::loader_service()).await;
         settings
             .responses
             .lock()
             .unwrap()
             .insert("settings.apply".into(), json!({"receipt":{"revision":"2"}}));
-        scenes.responses.lock().unwrap().insert(
-            "scenes.edge.mode".into(),
-            json!({"edge":"top","mode":"docked","stored":true}),
-        );
         let state = Arc::new(Mutex::new(State::new()));
         {
             let mut shared = state.lock().unwrap();
             for (edge, before, after) in [
                 ("bottom", PanelMode::Docked, PanelMode::Pinned),
                 ("top", PanelMode::Hidden, PanelMode::Docked),
+                ("left", PanelMode::Hidden, PanelMode::Docked),
             ] {
                 mode::queue(
                     &mut shared,
@@ -4339,7 +4336,7 @@ mod idle_tests {
         ));
         settings.wait("settings.apply", 1).await;
         assert_eq!(settings.count("settings.get"), 1);
-        assert_eq!(scenes.count("scenes.edge.mode"), 0);
+        assert!(state.lock().unwrap().scene_mode_flight.is_none());
         {
             let mut shared = state.lock().unwrap();
             mode::queue(
@@ -4360,25 +4357,58 @@ mod idle_tests {
             .unwrap();
         settings.wait("settings.get", 2).await;
         settings.wait("settings.apply", 2).await;
-        settings.settings_changed(2, "first").await;
-        assert_eq!(scenes.count("scenes.edge.mode"), 0);
         scenes
-            .client
             .call(
                 "shell",
                 "shell.panel.modes.adopt",
-                json!({"modes":{"top":"pinned"}}),
+                json!({"modes":{"top":"pinned","left":"pinned"}}),
             )
             .await
             .unwrap();
-        scenes.wait("scenes.edge.mode", 1).await;
-        state_ready(&state, "scene mode committed", |s| {
-            s.scene_modes.get("top") == Some(&PanelMode::Docked)
+        assert!(state.lock().unwrap().scene_mode_flight.is_none());
+        // The settings echo releases the first scene write. Its reply alone
+        // releases the next write, with no other command sent to the worker.
+        settings.settings_changed(2, "first").await;
+        for edge in ["top", "left"] {
+            loop {
+                let request = idle_bus::ready("next queued scene write", requests.recv())
+                    .await
+                    .unwrap();
+                let (reply, submitted) = match request.command.as_str() {
+                    "scenes.list" => (json!({"scenes":[]}), false),
+                    "scenes.edge.mode" => {
+                        assert_eq!(request.args["edge"], edge);
+                        assert_eq!(request.args["mode"], "docked");
+                        (json!({"edge":edge,"mode":"docked","stored":true}), true)
+                    }
+                    command => panic!("unexpected loader command: {command}"),
+                };
+                scenes
+                    .respond_parts(
+                        request.generation,
+                        &request.from,
+                        &request.command,
+                        request.id.as_deref(),
+                        0,
+                        &reply.to_string(),
+                    )
+                    .await
+                    .unwrap();
+                if submitted {
+                    break;
+                }
+            }
+        }
+        state_ready(&state, "both scene modes committed", |s| {
+            ["top", "left"]
+                .iter()
+                .all(|edge| s.scene_modes.get(*edge) == Some(&PanelMode::Docked))
         })
         .await;
         assert!(state.lock().unwrap().mode_writes.is_empty());
         task.abort();
         forward.abort();
+        scenes_forward.abort();
     }
 
     #[tokio::test]
