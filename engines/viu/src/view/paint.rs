@@ -706,11 +706,7 @@ pub(crate) fn paint(
                     let icon = toolkit::Icon::from_name(port_text(&node, "icon"));
                     let label = super::button_label(&node, icon);
                     let icon_only = icon.is_some() && label.is_empty();
-                    let size = if panel {
-                        styles.ui.size
-                    } else {
-                        button_tokens::LABEL_SIZE
-                    };
+                    let size = styles.button_size(panel);
                     let label = (!label.is_empty()).then(|| {
                         painter.layout_no_wrap(
                             label.to_owned(),

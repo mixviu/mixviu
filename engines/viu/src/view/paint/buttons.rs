@@ -5,6 +5,7 @@ use crate::view::tests::content;
 // Exercise the hidden controls too, including both sides of the editor's fork.
 fn scenes(scale: f64, mut check: impl FnMut(&str, &SceneUi, egui::FullOutput)) {
     let look = crate::appearance::fixture("dark", scale);
+    let ctx = egui::Context::default();
     for name in [
         "toast",
         "notes",
@@ -75,24 +76,19 @@ fn scenes(scale: f64, mut check: impl FnMut(&str, &SceneUi, egui::FullOutput)) {
         }
         let source = source.replace(row, &format!("model: {model}"));
         let mut scene = SceneUi::with_look(content(&source, None, false), look.clone());
-        let ctx = egui::Context::default();
         scene.setup(&ctx);
         let size = vec2(
             window["w"].as_f64().unwrap() as f32,
             window["h"].as_f64().unwrap_or(864.) as f32,
         );
-        let mut frame = || {
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
-                ..Default::default()
-            };
-            ctx.run_ui(input, |ui| {
-                ui.style_mut().animation_time = 0.0;
-                scene.show(ui, &mut Vec::new());
-            })
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
         };
-        frame().drop_without_applying_deltas();
-        let output = frame();
+        let output = ctx.run_ui(input, |ui| {
+            ui.style_mut().animation_time = 0.0;
+            scene.show(ui, &mut Vec::new());
+        });
         check(name, &scene, output);
     }
 }
@@ -107,9 +103,6 @@ fn shell_button_default_geometry() {
             for v in [r.left(), r.top(), r.right(), r.bottom()] {
                 hash.update(v.to_le_bytes());
             }
-            if node_of(scene, item).unwrap().family == "button" {
-                println!("{name} {} {r:?}", item.id);
-            }
         }
         for shape in output.shapes {
             if let egui::Shape::Text(t) = shape.shape {
@@ -117,12 +110,26 @@ fn shell_button_default_geometry() {
                 hash.update(t.pos.y.to_le_bytes());
             }
         }
-        println!("{name} {:x}", hash.finalize());
+        // All placed edges and painted text origins on 0d34a36f0, in draw order.
+        let expected = match name {
+            "toast" => "31ec0d71b66b79330040c258e1954c2005c8d3fcb4a8c402256728ce474f12a3",
+            "notes" => "fbc610ecdf3d606ce800acd6407fda8234909eced873d2d83af30bedd1fb6b2a",
+            "volume" => "9226836fdf6b1918bef3751201fa24c31abc2271d46d786b8fe192dd487a9cce",
+            "calendar" => "8c29582f932fcb8331b21a3a894eba4f36706c8fabd4e267cd1fe7430f038d08",
+            "workspace-rename" => "a863f0c9b03653e32bdb7df8493fe7363e46a9b44730c0d41b2042d4d450f4d9",
+            "network" => "803b1dc3a4c4988599189346e1a28bdbcc2d118159838fe84701f2c5a92a25a8",
+            "editor" => "b94acb040c983ad50a0d718abe635046a7904910ec8fdad47fc62fcaeeb5ef9d",
+            "installed" => "bb3b0ec4a499edabf5f01dc4819c77553572c7738a6bc9fe7fdfb7023d517da4",
+            "fork" => "6222a27e46dc52396324e7ac62c87f91ed678e3deba03f9b63d6687555094568",
+            _ => unreachable!(),
+        };
+        assert_eq!(format!("{:x}", hash.finalize()), expected, "{name}");
     });
 }
 
 #[test]
 fn shell_button_labels_fit() {
+    let mut failures = Vec::new();
     for scale in [1., 1.5, 2., 3., 0.5] {
         scenes(scale, |name, scene, output| {
             let placed = &scene.layout().placed;
@@ -145,16 +152,20 @@ fn shell_button_labels_fit() {
                 }
                 seen += 1;
                 let case = format!("{name} {scale} {label} {:?}", item.rect);
-                let (text, clip) = output.shapes.iter().find_map(|s| {
+                let Some((text, clip)) = output.shapes.iter().find_map(|s| {
                     let egui::Shape::Text(t) = &s.shape else {
                         return None;
                     };
                     (t.galley.job.text == label && item.rect.contains(t.pos + t.galley.size() * 0.5))
                         .then_some((t, s.clip_rect))
-                }).unwrap_or_else(|| panic!("{case} missing"));
+                }) else {
+                    failures.push(format!("{case} missing"));
+                    continue;
+                };
                 let ink = text.galley.mesh_bounds.translate(text.pos.to_vec2());
-                assert!(item.rect.contains_rect(ink), "{case} ink {ink:?}");
-                assert!(clip.contains_rect(ink), "{case} ink {ink:?} clip {clip:?}");
+                if !item.rect.contains_rect(ink) || !clip.contains_rect(ink) {
+                    failures.push(format!("{case} ink {ink:?} clip {clip:?}"));
+                }
                 let size = if port_text(node, "button_style") == "panel" {
                     scene.text_styles().ui.size
                 } else {
@@ -165,4 +176,5 @@ fn shell_button_labels_fit() {
             assert!(seen > 0, "{name}");
         });
     }
+    assert!(failures.is_empty(), "{failures:#?}");
 }

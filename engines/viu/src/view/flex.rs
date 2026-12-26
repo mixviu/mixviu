@@ -91,6 +91,15 @@ impl TextStyle {
 }
 
 impl TextStyles {
+    pub(super) fn button_size(self, panel: bool) -> f32 {
+        // The UI scale already includes both text and interface size.
+        if panel {
+            self.ui.size
+        } else {
+            self.ui.size(Some(button_tokens::LABEL_SIZE))
+        }
+    }
+
     pub fn line(&self, mono: bool, size: f32) -> f32 {
         if mono { self.mono } else { self.ui }.line(size)
     }
@@ -865,6 +874,17 @@ impl<'a> Builder<'a> {
                 );
                 let icon = toolkit::Icon::from_name(port_text(node, "icon"));
                 let label = super::button_label(node, icon).to_owned();
+                let panel = port_text(node, "button_style") == "panel";
+                let mut style = style;
+                // A definite height bypasses flex's intrinsic measurement.
+                // Keep the authored height until the label needs more room.
+                if !label.is_empty()
+                    && let Some(height) = number(node, "height")
+                {
+                    let size = self.styles.button_size(panel);
+                    let text = (self.measure)(&label, size, false, false);
+                    style.size.height = len(height.max(text.y));
+                }
                 let leaf = Leaf::Button {
                     icon: icon.map(|_| {
                         number(node, "icon_size").unwrap_or(if label.is_empty() {
@@ -875,7 +895,7 @@ impl<'a> Builder<'a> {
                     }),
                     label,
                     geometry,
-                    panel: port_text(node, "button_style") == "panel",
+                    panel,
                 };
                 self.tree
                     .new_leaf_with_context(style, meta(Some(leaf)))
@@ -1150,10 +1170,11 @@ fn leaf_size(
         Leaf::Button {
             label, panel: true, ..
         } => {
-            let w = measure(label, styles.ui.size, false, false).x;
+            let size = styles.button_size(true);
+            let w = measure(label, size, false, false).x;
             Size {
                 width: (w + button_tokens::PANEL_PADDING_X).ceil(),
-                height: line(false, styles.ui.size) + button_tokens::PANEL_PADDING_Y,
+                height: line(false, size) + button_tokens::PANEL_PADDING_Y,
             }
         }
         Leaf::Button {
@@ -1169,7 +1190,7 @@ fn leaf_size(
                     height: side,
                 }
             } else {
-                let text = measure(label, button_tokens::LABEL_SIZE, false, false);
+                let text = measure(label, styles.button_size(false), false, false);
                 let icon_room = icon.map_or(0.0, |side| side + button_tokens::ICON_GAP);
                 Size {
                     width: (text.x + icon_room + 2.0 * geometry.padding()).ceil(),
