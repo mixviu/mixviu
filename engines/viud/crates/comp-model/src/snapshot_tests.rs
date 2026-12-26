@@ -193,6 +193,7 @@ fn fixture() -> CompSnapshot {
         window: WindowExtras {
             wayland_surface_id: 0,
             content_clipped: false,
+            square_corners: false,
             fullscreen_pending: false,
             window_x: 52.0,
             window_y: 72.0,
@@ -251,6 +252,7 @@ fn fixture() -> CompSnapshot {
             title_bar_reason: None,
             wayland_surface_id: 0,
             content_clipped: false,
+            square_corners: false,
             fullscreen_pending: false,
             agent_seat: false,
             opacity: 1.0,

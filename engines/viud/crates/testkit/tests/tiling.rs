@@ -1071,64 +1071,80 @@ fn square_corners_change_clip_ownership_only_on_transitions() {
         let mut previous = snapshot(&lp);
         let (key, row) = previous.windows.first_key_value().unwrap();
         assert_eq!(row.content_clipped, ssd);
+        assert!(!row.square_corners);
         let path = format!("windows.{key}.content_clipped");
+        let shape_path = format!("windows.{key}.square_corners");
         let mut count = 0;
-        let mut check = |lp: &world::state::Loop, owned: bool, radius: f32| {
+        let mut shapes = 0;
+        let mut check = |lp: &world::state::Loop, owned: bool, square: bool, radius: f32| {
             check_painted_corners(&window, owned, radius);
             for _ in 0..10 {
                 let next = snapshot(lp);
-                let before = previous.windows.values().next().unwrap().content_clipped;
-                let after = next.windows.values().next().unwrap().content_clipped;
-                assert_eq!(after, owned);
+                let before = previous.windows.values().next().unwrap();
+                let after = next.windows.values().next().unwrap();
+                assert_eq!(after.content_clipped, owned);
+                assert_eq!(after.square_corners, square);
                 let mut changes = PendingPropChanges::new();
                 collect_snapshot_diff(&previous, &next, "comp.window", &mut changes);
                 let changed = changes.contains_key(&path);
-                assert_eq!(changed, before != owned);
+                assert_eq!(changed, before.content_clipped != owned);
                 count += usize::from(changed);
+                let shape_changed = changes.contains_key(&shape_path);
+                assert_eq!(shape_changed, before.square_corners != square);
+                shapes += usize::from(shape_changed);
                 previous = next;
             }
         };
 
         // SSD clips even with floating client clipping disabled.
-        check(&lp, ssd, radius);
+        check(&lp, ssd, false, radius);
+        let tile = Placement::Tiled {
+            slot: world::comp::TileSlot::Left,
+            output: "testkit-0".into(),
+        };
         for placement in [
-            Placement::Tiled {
-                slot: world::comp::TileSlot::Left,
-                output: "testkit-0".into(),
-            },
+            tile.clone(),
             Placement::Maximized {
                 output: "testkit-0".into(),
             },
         ] {
             lp.inner.comp.set_placement(id, &window, placement);
-            check(&lp, true, 0.0);
+            check(&lp, true, true, 0.0);
             lp.inner
                 .comp
                 .set_placement(id, &window, Placement::Floating);
-            check(&lp, ssd, radius);
+            check(&lp, ssd, false, radius);
         }
         // The compositor applies fullscreen before a client ACK.
         window.set_fullscreen(Some(WindowFullscreen {
             restore_loc: (123, 87).into(),
             restore_size: (640, 480).into(),
         }));
-        check(&lp, true, 0.0);
+        check(&lp, true, true, 0.0);
         window.set_fullscreen(None);
-        check(&lp, ssd, radius);
+        check(&lp, ssd, false, radius);
         if ssd {
             decor::title_bar::set_person(&window, false);
-            check(&lp, true, 0.0);
+            check(&lp, true, true, 0.0);
             decor::title_bar::set_person(&window, true);
-            check(&lp, true, radius);
+            check(&lp, true, false, radius);
         }
         theme.clip_floating = true;
         decor::window::install(theme.clone());
-        check(&lp, true, radius);
+        // With clipping enabled, tiling changes only the shape for CSD too.
+        check(&lp, true, false, radius);
+        lp.inner.comp.set_placement(id, &window, tile);
+        check(&lp, true, true, 0.0);
+        lp.inner
+            .comp
+            .set_placement(id, &window, Placement::Floating);
+        check(&lp, true, false, radius);
         theme.deco.metrics.corner_radius = 0.0;
         decor::window::install(theme);
-        check(&lp, true, 0.0);
+        check(&lp, true, false, 0.0);
         // Three CSD round trips and one theme handover. SSD stays owned.
         assert_eq!(count, if ssd { 0 } else { 7 });
+        assert_eq!(shapes, if ssd { 10 } else { 8 });
     }
 }
 

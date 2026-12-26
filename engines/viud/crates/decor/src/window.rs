@@ -317,11 +317,14 @@ pub fn installed() -> Option<Rc<ChromeTheme>> {
 }
 
 /// One decision for the chrome, the content clip and the client's alpha mask.
-pub(crate) struct FrameCorners {
-    pub fullscreen: bool,
-    pub ssd: bool,
-    pub hidden: bool,
-    pub radius: f32,
+pub struct FrameCorners {
+    pub(crate) fullscreen: bool,
+    pub(crate) ssd: bool,
+    pub(crate) hidden: bool,
+    pub(crate) radius: f32,
+    /// Placement or a hidden title bar requires square client paint,
+    /// independently of the current theme radius.
+    pub square: bool,
     pub owns_content: bool,
 }
 
@@ -341,6 +344,7 @@ pub(crate) fn frame_corners(
         fullscreen,
         ssd,
         hidden,
+        square,
         radius: if square {
             0.0
         } else {
@@ -351,9 +355,13 @@ pub(crate) fn frame_corners(
     }
 }
 
-/// Report ownership of the corners, including when viud requires square content.
+/// Project shape and ownership together from the same frame decision.
+pub fn content_corners(window: &Window, fullscreen: bool) -> FrameCorners {
+    frame_corners(window, fullscreen, installed().as_deref())
+}
+
 pub fn clips_content(window: &Window, fullscreen: bool) -> bool {
-    frame_corners(window, fullscreen, installed().as_deref()).owns_content
+    content_corners(window, fullscreen).owns_content
 }
 
 /// Moves on every [`install`]: chrome state carries it, so a new theme
