@@ -830,6 +830,7 @@ fn close_places_keeps_floating_geometry_under_maximized_and_tiled_windows() {
         ("close-places-tile", "tiled", Some("left")),
     ] {
         let mut client = place_window(&process, app);
+        client.allow_resize();
         let live = move_for_close(&bus, &window_truth(&bus)[0], 120);
         let mut args = target(&live);
         args["placement"] = json!(placement);
@@ -850,6 +851,7 @@ fn close_places_keeps_floating_geometry_under_maximized_and_tiled_windows() {
         client.destroy_window();
         let saved = remembered_after_close(&bus, &[&live["id"]]);
         let mut row = saved["apps"][app][0].clone();
+        assert!(row.is_object(), "{saved}");
         row.as_object_mut().unwrap().remove("saved_at");
         assert_eq!(row, expected);
     }

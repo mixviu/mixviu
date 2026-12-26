@@ -529,6 +529,7 @@ impl Pattern {
 
     pub fn destroy_toplevel(&mut self) {
         self._top.destroy();
+        self.xdg.destroy();
         self.roundtrip();
     }
 
