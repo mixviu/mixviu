@@ -128,6 +128,9 @@ pub struct ClientState {
     pub popup_repositioned: Vec<(u32, u32)>,
     /// The serial of the last `wl_pointer.enter`, on any bound seat.
     pub enter_serial: Option<u32>,
+    pub pointer_enters: Vec<(u32, f64, f64)>,
+    pub pointer_leaves: Vec<u32>,
+    pub pointer_motions: usize,
     /// Every `wl_pointer.button` received: `(serial, button, pressed, seat)`, with
     /// `seat` an index into the client's bound seats ([`TestClient::seat`]). The
     /// serial and that seat are what `xdg_toplevel.move` / `.resize` must name.
@@ -1008,7 +1011,19 @@ impl Dispatch<WlPointer, usize> for ClientState {
         _qh: &QueueHandle<Self>,
     ) {
         match event {
-            wl_pointer::Event::Enter { serial, .. } => state.enter_serial = Some(serial),
+            wl_pointer::Event::Enter {
+                serial,
+                surface,
+                surface_x,
+                surface_y,
+            } => {
+                state.enter_serial = Some(serial);
+                state.pointer_enters.push((protocol_id(&surface), surface_x, surface_y));
+            }
+            wl_pointer::Event::Leave { surface, .. } => {
+                state.pointer_leaves.push(protocol_id(&surface));
+            }
+            wl_pointer::Event::Motion { .. } => state.pointer_motions += 1,
             wl_pointer::Event::Button {
                 serial,
                 button,

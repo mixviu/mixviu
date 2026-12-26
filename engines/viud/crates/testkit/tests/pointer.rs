@@ -4,7 +4,17 @@
 //! the client receives it with a serial it can hand to `xdg_toplevel.move` /
 //! `.resize` (the harness half; the real-grab tests build on this).
 
-use testkit::Harness;
+use dispatcher::wire::trait_::surface_event::SurfaceHandle;
+use policy_host::input::try_retarget_pointer;
+use smithay::backend::input::ButtonState;
+use smithay::input::pointer::{ButtonEvent, MotionEvent};
+use smithay::utils::SERIAL_COUNTER;
+use testkit::{Harness, client::protocol_id};
+use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
+    Anchor, ZwlrLayerSurfaceV1,
+};
+use world::state::Loop;
 
 const BTN_LEFT: u32 = 0x110;
 
@@ -30,4 +40,116 @@ fn a_press_reaches_the_client_with_a_serial_and_its_seat() {
     let _primary = h.client.seat(seat);
     let released = h.release(&surface, BTN_LEFT);
     assert_ne!(released, serial, "each button event has its own serial");
+}
+
+struct PanelDesk {
+    h: Harness,
+    lp: Loop,
+    panel: WlSurface,
+    layer: ZwlrLayerSurfaceV1,
+    window: WlSurface,
+}
+
+impl PanelDesk {
+    fn new() -> Self {
+        let mut h = Harness::new();
+        let (window, _, _) = h.mapped_toplevel(500, 300);
+        let space = &mut h.wire.inner.space.state;
+        let mapped = space.elements().next().unwrap().clone();
+        space.relocate_element(&mapped, (0, 0));
+        let mut lp = h.policy_loop();
+        world::camera::pin::pin(&mut lp.inner);
+        let panel = h.client.create_surface();
+        let layer = h.client.layer(&panel, "panel");
+        let mut desk = Self { h, lp, panel, layer, window };
+        desk.configure_panel();
+        desk.h.client.attach(&desk.panel, 100, 30);
+        desk.h.roundtrip();
+        // Establish focus with a single motion before testing stationary changes.
+        desk.on_loop(|lp| {
+            let pointer = lp.state.seat.seat.get_pointer().unwrap();
+            pointer.motion(&mut lp.state, None, &MotionEvent {
+                location: (46.0, 51.0).into(),
+                serial: SERIAL_COUNTER.next_serial(),
+                time: 0,
+            });
+            assert!(try_retarget_pointer(lp));
+            lp.inner.comp.clear_input_geometry_dirty();
+        });
+        assert_eq!(desk.h.client.state.pointer_enters, [(protocol_id(&desk.panel), 26.0, 11.0)]);
+        desk.clear_events();
+        desk
+    }
+
+    fn configure_panel(&mut self) {
+        self.layer.set_anchor(Anchor::Top | Anchor::Left);
+        self.layer.set_margin(40, 0, 0, 20);
+        self.layer.set_size(100, 30);
+        self.panel.commit();
+        self.h.roundtrip();
+    }
+
+    fn on_loop(&mut self, f: impl FnOnce(&mut Loop)) {
+        std::mem::swap(&mut self.lp.state, &mut self.h.wire.state);
+        std::mem::swap(&mut self.lp.inner.comp, &mut self.h.wire.inner.comp);
+        f(&mut self.lp);
+        std::mem::swap(&mut self.lp.inner.comp, &mut self.h.wire.inner.comp);
+        std::mem::swap(&mut self.lp.state, &mut self.h.wire.state);
+        self.h.roundtrip();
+    }
+
+    fn reconcile(&mut self) -> bool {
+        self.h.roundtrip();
+        let mut ran = false;
+        self.on_loop(|lp| {
+            if lp.inner.comp.input_geometry_dirty() && try_retarget_pointer(lp) {
+                lp.inner.comp.clear_input_geometry_dirty();
+                ran = true;
+            }
+        });
+        ran
+    }
+
+    fn button(&mut self, state: ButtonState) {
+        let dispatch = &mut self.h.wire.state;
+        let pointer = dispatch.seat.seat.get_pointer().unwrap();
+        pointer.button(dispatch, &ButtonEvent {
+            button: BTN_LEFT,
+            state,
+            serial: SERIAL_COUNTER.next_serial(),
+            time: 0,
+        });
+        pointer.frame(dispatch);
+        self.h.roundtrip();
+    }
+
+    fn clear_events(&mut self) {
+        self.h.client.state.pointer_enters.clear();
+        self.h.client.state.pointer_leaves.clear();
+        self.h.client.state.pointer_motions = 0;
+    }
+}
+
+#[test]
+fn a_panel_hidden_and_shown_under_a_still_pointer_crosses_to_the_window_and_back() {
+    let mut desk = PanelDesk::new();
+    desk.h.client.attach_null(&desk.panel);
+    assert!(desk.reconcile(), "unmapping the panel must request a retarget");
+    assert_eq!(desk.h.client.state.pointer_leaves, [protocol_id(&desk.panel)]);
+    assert_eq!(desk.h.client.state.pointer_enters, [(protocol_id(&desk.window), 46.0, 51.0)]);
+    desk.clear_events();
+
+    desk.configure_panel();
+    desk.h.client.attach(&desk.panel, 100, 30);
+    assert!(desk.reconcile(), "mapping the panel must request a retarget");
+    assert_eq!(desk.h.client.state.pointer_leaves, [protocol_id(&desk.window)]);
+    assert_eq!(desk.h.client.state.pointer_enters, [(protocol_id(&desk.panel), 26.0, 11.0)]);
+    assert_eq!(desk.h.client.state.pointer_motions, 0);
+
+    let before = desk.h.client.state.buttons.len();
+    desk.button(ButtonState::Pressed);
+    assert_eq!(desk.h.client.state.buttons.len(), before + 1);
+    assert_eq!(desk.h.wire.state.seat.seat.get_pointer().unwrap().current_focus().as_ref().map(SurfaceHandle::wl),
+        Some(desk.h.handle_of(&desk.panel)));
+    desk.button(ButtonState::Released);
 }
