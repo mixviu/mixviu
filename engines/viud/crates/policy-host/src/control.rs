@@ -287,6 +287,7 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
                 },
             },
         ),
+        WindowOp::ListRules => Some(comp_model::rules::list()),
         WindowOp::SnapshotWindows => Some(match crate::remember::snapshot(lp) {
             Ok((true, kept)) => {
                 lp.inner.comp.places_saved = Some(std::time::Instant::now());
