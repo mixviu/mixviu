@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! viud's applied decision, not a second interpretation of window placement.
+use super::Corners;
 use bus::native_client::{
     BoundedIncomingEvent, BoundedIncomingReceiver, ConnState, SupervisedClient,
 };
@@ -60,10 +61,6 @@ pub(super) fn hidden_input(ctx: &egui::Context) {
     }
 }
 
-pub(super) fn key(ctx: &egui::Context) -> egui::Id {
-    egui::Id::unique(("toolkit.viud-content-clip", ctx.viewport_id()))
-}
-
 // Any follower exit restores client masking and painting, including failed
 // setup and unwind.
 struct FollowerOwner {
@@ -73,14 +70,18 @@ struct FollowerOwner {
 
 impl FollowerOwner {
     fn publish(&self, decision: Decision) {
-        let key = egui::Id::unique(("toolkit.viud-content-clip", self.viewport));
+        let key = Corners::key(self.viewport);
+        let corners = Corners {
+            clipped: decision.clipped,
+            square: decision.square,
+        };
         let follow = egui::Id::unique(("toolkit.follow-occlusion", self.viewport));
         let hidden = compositor_hidden::key(self.viewport);
         let repaint = self.ctx.data_mut(|d| {
             let was_hidden = d.get_temp::<bool>(hidden).unwrap_or(false);
             let hide = decision.hidden && d.get_temp::<bool>(follow) == Some(true);
-            let changed = d.get_temp::<bool>(key).unwrap_or(false) != decision.clipped;
-            d.insert_temp(key, decision.clipped);
+            let changed = d.get_temp::<Corners>(key).unwrap_or_default() != corners;
+            d.insert_temp(key, corners);
             d.insert_temp(hidden, hide);
             !hide && (was_hidden || changed)
         });
@@ -113,6 +114,7 @@ impl Drop for FollowerOwner {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Decision {
     clipped: bool,
+    square: bool,
     hidden: bool,
 }
 
@@ -123,6 +125,7 @@ struct WindowRow {
     same_pid: bool,
     same_surface: bool,
     clipped: bool,
+    square: bool,
     invisible: bool,
     minimized: bool,
     occluded: bool,
@@ -173,6 +176,7 @@ impl WindowOwner {
                 same_pid: row["pid"].as_u64() == Some(self.pid),
                 same_surface: row["wayland_surface_id"].as_u64() == Some(self.surface),
                 clipped: row["content_clipped"] == true,
+                square: row["square_corners"] == true,
                 invisible: row["visible"] == false,
                 minimized: row["minimized"] == true,
                 occluded: row["occluded"] == true,
@@ -186,11 +190,13 @@ impl WindowOwner {
             .filter(|row| row.ours())
             .map(|row| Decision {
                 clipped: row.clipped,
+                square: row.square,
                 // viud's occlusion record requires complete opaque coverage.
                 hidden: row.invisible || row.minimized || row.occluded,
             })
             .reduce(|a, b| Decision {
                 clipped: a.clipped || b.clipped,
+                square: a.square || b.square,
                 hidden: a.hidden && b.hidden,
             })
             .unwrap_or_default()
@@ -329,11 +335,14 @@ impl WindowOwner {
                 row.same_surface = v.as_u64() == Some(self.surface)
             }
             ("content_clipped", Some(Value::Bool(v))) => row.clipped = *v,
+            ("square_corners", Some(Value::Bool(v))) => row.square = *v,
             ("visible", Some(Value::Bool(v))) => row.invisible = !*v,
             ("minimized", Some(Value::Bool(v))) => row.minimized = *v,
             ("occluded", Some(Value::Bool(v))) => row.occluded = *v,
             ("pid" | "wayland_surface_id", _) => self.read_row(id, get).await,
-            ("content_clipped" | "visible" | "minimized" | "occluded", _) if row.ours() => {
+            ("content_clipped" | "square_corners" | "visible" | "minimized" | "occluded", _)
+                if row.ours() =>
+            {
                 self.read_row(id, get).await;
             }
             _ => {}
@@ -855,6 +864,7 @@ mod tests {
         let mut props = Props::default();
         for path in [
             "windows.s10.content_clipped",
+            "windows.s10.square_corners",
             "windows.s10.visible",
             "windows.s1.x",
             "surfaces.s1.occluded",
@@ -894,6 +904,41 @@ mod tests {
         send(&mut window, &mut props, delta).await;
         assert_eq!(props.requests, ["windows.s1"]);
         assert!(window.decision().clipped);
+    }
+
+    #[tokio::test]
+    async fn a_shape_delta_alone_repaints_without_a_read() {
+        let mut window = subscribed().await;
+        let mut props = Props::default();
+        let ctx = egui::Context::default();
+        let owner = FollowerOwner {
+            ctx: ctx.clone(),
+            viewport: egui::ViewportId::ROOT,
+        };
+        owner.publish(window.decision());
+        assert!(!Corners::of(&ctx).square, "older rows omit the shape");
+        let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = wakes.clone();
+        ctx.set_request_repaint_callback(move |request| {
+            assert_eq!(request.viewport_id, egui::ViewportId::ROOT);
+            observed.fetch_add(1, Ordering::Relaxed);
+        });
+        for square in [true, true, false] {
+            for _ in 0..3 {
+                ctx.run_ui(egui::RawInput::default(), |_| {})
+                    .drop_without_applying_deltas();
+            }
+            let before = Corners::of(&ctx);
+            wakes.store(0, Ordering::Relaxed);
+            let delta = json!({"path": "windows.s1.square_corners", "new": square});
+            send(&mut window, &mut props, event("comp.props.changed", delta)).await;
+            owner.publish(window.decision());
+            let after = Corners::of(&ctx);
+            assert!(before.clipped && after.clipped);
+            assert_eq!(after.square, square);
+            assert_eq!(wakes.load(Ordering::Relaxed), usize::from(before != after));
+        }
+        assert!(props.requests.is_empty());
     }
 
     #[tokio::test]
@@ -1067,11 +1112,15 @@ mod tests {
     async fn ended_follower_stream_restores_client_mask_for_its_viewport() {
         let ctx = egui::Context::default();
         let viewport = egui::ViewportId::from_hash_of("child");
-        let root_key = key(&ctx);
-        let child_key = egui::Id::unique(("toolkit.viud-content-clip", viewport));
+        let root_key = Corners::key(egui::ViewportId::ROOT);
+        let child_key = Corners::key(viewport);
+        let corners = Corners {
+            clipped: true,
+            square: true,
+        };
         ctx.data_mut(|d| {
-            d.insert_temp(root_key, true);
-            d.insert_temp(child_key, true);
+            d.insert_temp(root_key, corners);
+            d.insert_temp(child_key, corners);
         });
         let (sender, mut incoming) = bus::native_client::bounded_incoming_injector(1);
         let owner = FollowerOwner {
@@ -1084,8 +1133,9 @@ mod tests {
             while let Some(_event) = incoming.recv().await {}
         }
         .await;
-        assert_eq!(ctx.data(|d| d.get_temp::<bool>(child_key)), Some(false));
-        assert_eq!(ctx.data(|d| d.get_temp::<bool>(root_key)), Some(true));
+        let child = ctx.data(|d| d.get_temp::<Corners>(child_key));
+        assert_eq!(child, Some(Corners::default()));
+        assert_eq!(Corners::of(&ctx), corners);
     }
 
     #[test]
@@ -1130,11 +1180,15 @@ mod tests {
     #[test]
     fn every_output_must_hide_the_surface_but_any_can_clip_it() {
         let hidden = json!({"pid":42,"wayland_surface_id":9,"occluded":true});
-        let shown = json!({"pid":42,"wayland_surface_id":9,"visible":true,"content_clipped":true});
+        let shown = json!({
+            "pid":42,"wayland_surface_id":9,"visible":true,
+            "content_clipped":true,"square_corners":true
+        });
         let other = json!({"pid":42,"wayland_surface_id":8,"visible":true});
         let mut window = holding(&[("a", hidden), ("b", shown.clone()), ("other", other)]);
         assert!(!window.decision().hidden);
         assert!(window.decision().clipped);
+        assert!(window.decision().square);
         let mut minimized = shown;
         minimized["minimized"] = true.into();
         window.set_row("b", &minimized);
@@ -1158,6 +1212,7 @@ mod tests {
         };
         let hide = Decision {
             clipped: true,
+            square: false,
             hidden: true,
         };
         owner.publish(hide);
