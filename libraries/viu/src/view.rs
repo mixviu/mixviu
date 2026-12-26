@@ -3062,7 +3062,8 @@ impl SceneView {
                 remaining.height()
             })
             .max(0.0);
-            // A declared share bounds a fixed size too, as it bounds a drag.
+            // A declared largest share bounds a size or a fraction as it bounds a
+            // drag: a share of `dimension`, the base of every fraction here.
             let maximum = placement["max_fraction"].as_f64().map_or(maximum, |share| {
                 maximum.min((share as f32 * dimension).max(0.0))
             });
@@ -5224,28 +5225,35 @@ mod round7_tests {
     }
 
     #[test]
-    fn dock_strip_with_a_fixed_size_keeps_to_its_largest_share() {
-        let mut view = SceneView::new(
-            r#"---
+    fn dock_strips_keep_to_their_largest_share() {
+        // A share of the whole dock, not of the room the head leaves, or of
+        // `reference_extent` where the scene gives one.
+        for (foot, tops) in [
+            ("size:300,max_fraction:0.25", [1300., 600., 375.]),
+            ("fraction:0.5,max_fraction:0.25", [1200., 600., 375.]),
+            ("size:300,max_fraction:0.25,reference_extent:400", [1500., 700., 400.]),
+            ("size:150", [1450., 650., 350.]),
+        ] {
+            let source = r#"---
 scene: 1
-name: column-grow
+name: dock-share
 citizen: test
 ---
 ```mix
-{root:{widget:"dock",children:["head","foot","body"],placements:{head:{edge:"top",size:300},foot:{edge:"bottom",size:300,max_fraction:0.25},body:{edge:"fill"}}},
+{root:{widget:"dock",children:["head","foot","body"],placements:{head:{edge:"top",size:300},foot:{edge:"bottom",FOOT},body:{edge:"fill"}}},
  head:{widget:"column",children:[]},
  foot:{widget:"column",children:[]},
  body:{widget:"column",children:[]}}
 ```
-"#,
-        )
-        .unwrap();
-        let ctx = egui::Context::default();
-        // A share of the whole dock, not of the room the head leaves.
-        for (height, foot) in [(1600., 300.), (800., 200.), (500., 125.)] {
-            show_column_scene(&ctx, &mut view, height);
-            assert_eq!(view.geometry["foot"].top(), height - foot);
-            assert_eq!(view.geometry["body"].top(), 300.);
+"#
+            .replace("FOOT", foot);
+            let mut view = SceneView::new(&source).unwrap();
+            let ctx = egui::Context::default();
+            for (height, top) in [1600., 800., 500.].into_iter().zip(tops) {
+                show_column_scene(&ctx, &mut view, height);
+                assert_eq!(view.geometry["foot"].top(), top, "{foot} in {height}");
+                assert_eq!(view.geometry["body"].top(), 300.);
+            }
         }
     }
 

@@ -123,7 +123,7 @@ are zero-based character positions, with an exclusive end.
 
 `dock` allocates application-declared edges and a final fill child. Resizable
 edges use `min_fraction` and `max_fraction` for both native dragging and intent
-admission. An edge with a fixed `size` keeps to `max_fraction` too, when it is set.
+admission. When `max_fraction` is set, an edge keeps to it whether `size` or `fraction` gives its size.
 `split` owns a divider, bounded ratio and double-click reset. Numeric
 admission uses the same native point precision as pointer-generated values.
 Dock `outline`/`outline_width` ports draw app-selected focus or status borders
