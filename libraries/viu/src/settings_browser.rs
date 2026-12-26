@@ -3656,6 +3656,42 @@ fn cosmic_icon_button(
 }
 
 #[cfg(test)]
+mod look_tests {
+    use super::*;
+    use design::family::style::StyleColour;
+    use design::{DesignContext, Mode};
+    use toolkit::Theme;
+
+    fn with_text(colour: Color32) -> Theme {
+        let mut overlay = toolkit::theme::Overlay::default();
+        overlay.chrome.insert(
+            "text".into(),
+            StyleColour(colour.to_srgba_unmultiplied()),
+        );
+        Theme::for_context(DesignContext {
+            mode: Mode::Dark,
+            ..Default::default()
+        })
+        .with_overlay(overlay)
+        .unwrap()
+    }
+
+    #[test]
+    fn preferences_follows_tuned_text() {
+        let yellow = Color32::from_rgb(255, 215, 95);
+        let theme = with_text(yellow);
+        assert_eq!(toolkit::chrome::Chrome::for_theme(&theme).palette.text, yellow);
+        for values in [Value::Null, json!({"appearance.density": "compact"})] {
+            let look = Look::of(&theme, &values);
+            // Page heading and card labels share the same text ink.
+            assert_eq!(look.text, yellow);
+            assert_eq!(look.value, yellow);
+            assert_eq!(look.icon, yellow);
+        }
+    }
+}
+
+#[cfg(test)]
 mod choice_control_tests {
     use super::*;
 
