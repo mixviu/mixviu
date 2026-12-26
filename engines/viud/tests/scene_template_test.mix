@@ -252,8 +252,8 @@ try
   write_file($cal_probe, '$ctx = {}
 $real = require(' .. json_encode($root .. "/share/scenes/lib/runtime.mix") .. ')
 $seen = []
-$answers = {clock: true, ready: true}
-$fresh = {ready: true, marker_size: 38, marker_ask: 0, marker_done: 0, offset: 0, gap: false, event_reads: 0, reading: 0, clock: {owed: 0, day: "monday", changed: false}}
+$answers = {clock: true, ready: true, panel: true}
+$fresh = {ready: true, marker_size: 38, marker_ask: 1, marker_done: 1, offset: 0, gap: false, event_reads: 0, reading: 0, clock: {owed: 0, day: "monday", changed: false}}
 $state = $fresh
 $during = nil
 -- As runtime.mix does: an unanswered read is owed three more, or one fewer when asked
@@ -280,7 +280,7 @@ fn panel($verb, $args)
   $other = $during
   $during = nil
   if $other != nil then $other() end
-  return {ok:true, value:{width_px:300}}
+  return $answers.panel ? {ok:true, value:{width_px:300}} : {ok:false}
 end
 fn draw($model)
   global $seen
@@ -426,6 +426,16 @@ expect("first ready minute", ["ask","marker","draw"])
 if $state.model.marker_size != 28 then raise("TEST","300 px panel needs a 28 px marker") end
 minute()
 expect("no panel polling", ["draw"])
+-- Nobody answers for the width at first: each minute asks until it is known.
+$state = merge($fresh, {ready:false, marker_ask:0, marker_done:0})
+$answers.panel = false
+minute()
+minute()
+$answers.panel = true
+minute()
+minute()
+expect("an unanswered width", ["ask","marker","draw","marker","draw","marker","draw","draw"])
+if $state.marker_size != 28 then raise("TEST","the width counts once it is answered") end
 -- The panel grows to 400 px while the answer for 300 px is out.
 $state = merge($fresh, {ready:false})
 $during = fn() = sync_marker({panels:{right:{width_px:400}}})

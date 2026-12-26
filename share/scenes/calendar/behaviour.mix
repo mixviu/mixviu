@@ -39,6 +39,9 @@ fn refresh()
     $state.ready = $r.ensure_ready($ctx, $state.ready)
     if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
     sync_marker()
+  elif $state.marker_done == 0 then
+    -- The first width was never answered.
+    sync_marker()
   end
   $state.model = $m.calendar(time(), $state.offset, $state.clock.h24, $state.clock.first_day)
   $state.model.marker_size = $state.marker_size
