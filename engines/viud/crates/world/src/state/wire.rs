@@ -375,16 +375,21 @@ impl WireTrait for Orchestrator {
         {
             registry.set_keyboard_focus(None);
         }
-        if let SurfaceEvent::Interactive {
+        let dropped_grab = if let SurfaceEvent::Interactive {
             handle,
             op: InteractiveOp::Abandon,
         } = &event
             && let Some(grab) = self.comp.interactive
             && self.comp.registry.id_for_handle(handle) == Some(grab.id)
         {
-            self.close_interactive_resize(grab);
-        }
+            Some(grab)
+        } else {
+            None
+        };
         self.comp.apply(event);
+        if let Some(grab) = dropped_grab {
+            self.finish_dropped_grab(grab);
+        }
     }
 
     fn committed_input_geometry(&mut self, surface: &WlSurface) {
@@ -641,20 +646,35 @@ impl WireTrait for Orchestrator {
 }
 
 impl Orchestrator {
-    /// A dropped grab skips the interactive geometry step that normally
-    /// clears Resizing. Close the configure sequence if the window is mapped.
-    pub(crate) fn close_interactive_resize(&self, grab: crate::comp::Interactive) {
-        if grab.edges != 0
-            && let Some(record) = self
-                .comp
-                .registry
-                .get(grab.id)
-                .filter(|record| record.mapped())
+    /// Settle the window's minimum and resize configure after clearing a grab.
+    /// The caller clears it first: a window still grabbed is left alone.
+    pub(crate) fn finish_dropped_grab(&mut self, grab: crate::comp::Interactive) {
+        use protocols::window::shell;
+
+        debug_assert!(
+            self.comp
+                .interactive
+                .as_ref()
+                .is_none_or(|live| live.id != grab.id),
+            "the dropped grab must be cleared first"
+        );
+        if let Some(record) = self
+            .comp
+            .registry
+            .get(grab.id)
+            .filter(|record| record.mapped())
             && let Some(window) =
                 crate::comp::window_for_handle(&self.comp, self.all_world_spaces(), record.handle())
+            && let Some(owner) = self.world_of_window(&window)
         {
-            protocols::window::shell::unstage_resizing(&window);
-            protocols::window::shell::send_pending(&window);
+            let (comp, space) = self.comp_space_of_mut(owner);
+            if grab.edges != 0 {
+                shell::unstage_resizing(&window);
+            }
+            let grew = crate::comp::geometry::apply_floating_minimum(comp, space, &window);
+            if grab.edges != 0 && !grew {
+                shell::send_pending(&window);
+            }
         }
     }
 
