@@ -5226,13 +5226,17 @@ mod round7_tests {
 
     #[test]
     fn dock_strips_keep_to_their_largest_share() {
-        // A share of the whole dock, not of the room the head leaves, or of
-        // `reference_extent` where the scene gives one.
+        // A share of the whole dock, or of `reference_extent` where the scene
+        // gives one, not of the room the head leaves. With no share set, only
+        // that room bounds the strip.
         for (foot, tops) in [
             ("size:300,max_fraction:0.25", [1300., 600., 375.]),
             ("fraction:0.5,max_fraction:0.25", [1200., 600., 375.]),
-            ("size:300,max_fraction:0.25,reference_extent:400", [1500., 700., 400.]),
-            ("size:150", [1450., 650., 350.]),
+            (
+                "size:300,max_fraction:0.25,reference_extent:400",
+                [1500., 700., 400.],
+            ),
+            ("size:1290", [310., 300., 300.]),
         ] {
             let source = r#"---
 scene: 1
