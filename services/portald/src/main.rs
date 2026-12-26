@@ -103,13 +103,18 @@ fn main() -> anyhow::Result<()> {
     } else {
         None
     };
-    let session_profile = settings::session::profile()
-        .map_err(|diagnostic| anyhow::anyhow!(diagnostic.message))?;
+    let session_profile =
+        settings::session::profile().map_err(|diagnostic| anyhow::anyhow!(diagnostic.message))?;
     anyhow::ensure!(
-        profile.as_ref().is_none_or(|profile| profile == &session_profile),
+        profile
+            .as_ref()
+            .is_none_or(|profile| profile == &session_profile),
         "--profile must match the session profile {session_profile:?}. Set MIX_SETTINGS_PROFILE for the session before starting portald, or omit --profile."
     );
-    let binding = Binding { instance, profile: session_profile };
+    let binding = Binding {
+        instance,
+        profile: session_profile,
+    };
     binding
         .validate()
         .map_err(|diagnostic| anyhow::anyhow!(diagnostic.message))?;

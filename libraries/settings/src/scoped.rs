@@ -488,13 +488,21 @@ mod tests {
                 ScopedFollower::new(binding("other"), vec!["window.gaps".into()]).unwrap();
             let subscribe = follower.connected(1).unwrap();
             let work = follower.subscribed(&subscribe, true).unwrap();
-            assert!(follower.answered(&work, Some(read("other", "inc", 9, 8))).is_none());
+            assert!(
+                follower
+                    .answered(&work, Some(read("other", "inc", 9, 8)))
+                    .is_none()
+            );
 
             let repair = follower.registered(1).unwrap();
             assert_eq!(repair.kind(), WorkKind::Read);
             assert_eq!(repair.request(), work.request());
             assert!(follower.current().is_none());
-            assert!(follower.answered(&repair, Some(read("other", incarnation, revision, 12))).is_none());
+            assert!(
+                follower
+                    .answered(&repair, Some(read("other", incarnation, revision, 12)))
+                    .is_none()
+            );
             let current = follower.current().unwrap();
             assert_eq!(current.incarnation, incarnation);
             assert_eq!(current.revision, Revision(revision));
@@ -518,7 +526,11 @@ mod tests {
 
         // A repair fence can wake the subscribed follower while it is parked.
         let repair = follower.delta(1, delta("other", "new", 1, 1)).unwrap();
-        assert!(follower.answered(&repair, Some(read("other", "new", 1, 12))).is_none());
+        assert!(
+            follower
+                .answered(&repair, Some(read("other", "new", 1, 12)))
+                .is_none()
+        );
         assert_eq!(follower.registration_pending, None);
     }
 
@@ -529,9 +541,15 @@ mod tests {
         let subscribe = follower.connected(1).unwrap();
         let work = follower.subscribed(&subscribe, true).unwrap();
         assert!(follower.registered(1).is_none());
-        let repair = follower.answered(&work, Some(read("other", "old", 9, 8))).unwrap();
+        let repair = follower
+            .answered(&work, Some(read("other", "old", 9, 8)))
+            .unwrap();
         assert!(follower.current().is_none());
-        assert!(follower.answered(&repair, Some(read("other", "new", 1, 12))).is_none());
+        assert!(
+            follower
+                .answered(&repair, Some(read("other", "new", 1, 12)))
+                .is_none()
+        );
         assert_eq!(follower.current().unwrap().incarnation, "new");
     }
 }

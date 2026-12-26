@@ -1419,7 +1419,11 @@ mod tests {
         drop(authority);
 
         let replacement = tempfile::tempdir().unwrap();
-        let root = if new_incarnation { replacement.path() } else { dir.path() };
+        let root = if new_incarnation {
+            replacement.path()
+        } else {
+            dir.path()
+        };
         let (store, accepted) = if new_incarnation {
             Store::create(root, binding, Default::default()).unwrap()
         } else {
@@ -1443,10 +1447,15 @@ mod tests {
         .await
         .expect("restart fence");
         assert_eq!(fence.prev, fence.revision);
-        assert_eq!(fence.incarnation != initial["incarnation"].as_str().unwrap(), new_incarnation);
+        assert_eq!(
+            fence.incarnation != initial["incarnation"].as_str().unwrap(),
+            new_incarnation
+        );
         assert_eq!(json!(fence.revision), initial["revision"]);
         // Feed the registration without relying on delivery of its fence.
-        let repair = follower.registered(1).expect("one scoped repair after registration");
+        let repair = follower
+            .registered(1)
+            .expect("one scoped repair after registration");
         assert!(follower.current().is_none());
         assert_eq!(
             serde_json::to_string(&follower.read_request()).unwrap(),
