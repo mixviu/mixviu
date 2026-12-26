@@ -208,9 +208,12 @@ pub fn capture_windows(
             world::comp::Placement::Tiled { slot, .. } => ("tiled", Some(slot.name())),
         };
         let mut row = json!({"keep_above":record.keep_above(),"all_workspaces":record.all_workspaces(),"app_id":app_id,"workspace":record.workspace(),"placement":kind,"slot":slot,"float_geometry":geometry,"output":output});
-        // Only a choice made on this window is saved; the per-app memory and
-        // rules are re-derived at restore, so unchanged windows write nothing.
-        if let Some(show) = decor::title_bar::choices(&window).person {
+        // Only a choice made on this window, and only where viud draws the frame:
+        // elsewhere it does nothing. The per-app memory has its own preference
+        // and the rules theirs, so an unchanged window writes nothing.
+        if let Some(show) = decor::title_bar::choices(&window).person
+            && decor::title_bar::refusal(&window).is_none()
+        {
             row["title_bar"] = json!(show);
         }
         rows.push(row);

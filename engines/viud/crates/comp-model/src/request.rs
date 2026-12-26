@@ -214,8 +214,12 @@ pub struct ExpectPlacement {
     pub ttl_ms: u64,
     pub geometry: Option<RestoreGeometry>,
     pub ordinal: Option<u8>,
-    /// The window's own title-bar choice (shown/hidden) from a saved session row;
-    /// `None` leaves the per-app memory and rules to decide.
+    /// The window's own title-bar choice: true shown, false hidden. A saved
+    /// session row sets it, and any `comp.window.expect` caller may. `None`
+    /// leaves the per-app memory and rules to decide. Unlike
+    /// `comp.window.decorations` it is not refused for an app that draws its own
+    /// title bar: the window does not exist yet, so nobody can know. On such a
+    /// window the choice has no effect and is not saved again.
     pub title_bar: Option<bool>,
 }
 

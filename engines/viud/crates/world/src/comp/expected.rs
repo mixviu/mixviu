@@ -270,8 +270,8 @@ fn apply(
 ) {
     let _ = comp.registry.set_keep_above(id, spec.keep_above);
     let _ = comp.registry.set_all_workspaces(id, spec.all_workspaces);
-    // The window's own title-bar choice from its saved row, before the frame
-    // and placement are computed; the per-app memory still applies when absent.
+    // Before the placement below, whose area depends on the frame. The per-app
+    // memory still applies when there is no choice.
     if let Some(show) = spec.title_bar {
         decor::title_bar::set_person(window, show);
     }
