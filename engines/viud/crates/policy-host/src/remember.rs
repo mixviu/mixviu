@@ -151,10 +151,18 @@ pub fn closed(lp: &mut Loop) {
     if closed.is_empty() || just_saved(comp.places_saved.map(|at| at.elapsed())) {
         return;
     }
+    if closed.left_out() > 0 {
+        model::info!(
+            "window places at close: {} closes past the limits of one pass keep their earlier places",
+            closed.left_out()
+        );
+    }
     let mut rows = closed.into_rows().collect();
+    // A row is never built for a longer ID, so a longer one matches no row.
     let open = comp
         .registry
         .windows()
+        .filter(|window| window.app_id().is_some_and(|id| id.len() <= 256))
         .filter_map(world::comp::ordinary_app)
         .collect();
     remove_open_apps(&mut rows, &open);

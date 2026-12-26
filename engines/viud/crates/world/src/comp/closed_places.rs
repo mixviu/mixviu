@@ -10,16 +10,27 @@ use surfaces::SurfaceId;
 
 pub const MAX_APPS: usize = 64;
 pub const MAX_WINDOWS: usize = 8;
+/// Rows built in one pass. Each one searches the open windows, so a window that
+/// opens and closes again does not get its share back.
+const MAX_BUILT: usize = MAX_APPS * MAX_WINDOWS;
 
 #[derive(Default)]
 pub struct ClosedPlaces {
     by_app: BTreeMap<Arc<str>, Vec<(SurfaceId, Value)>>,
     by_window: HashMap<SurfaceId, Arc<str>>,
+    built: usize,
+    left_out: usize,
 }
 
 impl ClosedPlaces {
     pub fn is_empty(&self) -> bool {
         self.by_app.is_empty()
+    }
+
+    /// Closes past the limits of the pass: after [`MAX_APPS`] other apps, or
+    /// after [`MAX_BUILT`] rows. Their apps keep the places saved before.
+    pub fn left_out(&self) -> usize {
+        self.left_out
     }
 
     pub fn into_rows(self) -> impl Iterator<Item = Value> {
@@ -44,16 +55,22 @@ impl ClosedPlaces {
         app: String,
         row: impl FnOnce(&str) -> Option<Value>,
     ) {
-        self.discard(id);
-        // A client chooses its app IDs, so both counts are bounded before the
-        // row is built, whatever the number of windows that close in a pass.
-        let full = self.by_app.get(app.as_str()).map_or_else(
-            || self.by_app.len() >= MAX_APPS,
-            |rows| rows.len() >= MAX_WINDOWS,
-        );
-        if full {
+        // A client chooses its app IDs and how often a window closes, so every
+        // count is bounded before the row is built.
+        if self.built >= MAX_BUILT {
+            self.left_out += 1;
             return;
         }
+        self.discard(id);
+        match self.by_app.get(app.as_str()) {
+            Some(rows) if rows.len() >= MAX_WINDOWS => return,
+            None if self.by_app.len() >= MAX_APPS => {
+                self.left_out += 1;
+                return;
+            }
+            _ => {}
+        }
+        self.built += 1;
         let Some(row) = row(&app) else {
             return;
         };
@@ -107,7 +124,40 @@ mod tests {
         // An app that is in the pass still has its room, and a window that
         // changes its app ID gives its own room back first.
         places.capture(SurfaceId(101), "app0".into(), |_| Some(json!(101)));
-        places.capture(SurfaceId(1), "new".into(), |_| Some(json!(1)));
-        assert_eq!(places.into_rows().count(), MAX_APPS + 1);
+        assert_eq!(places.left_out(), 1);
+        places.capture(SurfaceId(1), "new".into(), |_| Some(json!("new")));
+        assert_eq!(places.left_out(), 1);
+        let rows: Vec<_> = places.into_rows().collect();
+        assert_eq!(rows.len(), MAX_APPS + 1);
+        assert!(rows.contains(&json!("new")) && !rows.contains(&json!(1)));
+    }
+
+    #[test]
+    fn one_window_that_closes_again_and_again_does_not_get_its_share_back() {
+        let mut places = ClosedPlaces::default();
+        let mut built = 0;
+        // Under a new app ID each time, and with a row that is not kept.
+        for index in 0..2 * MAX_BUILT {
+            places.capture(SurfaceId(1), format!("app{index}"), |_| {
+                built += 1;
+                (index % 2 == 0).then(|| json!(index))
+            });
+        }
+        assert_eq!(built, MAX_BUILT);
+        assert_eq!(places.left_out(), MAX_BUILT);
+    }
+
+    #[test]
+    fn a_pass_has_room_for_every_window_of_every_app() {
+        let mut places = ClosedPlaces::default();
+        for index in 0..MAX_BUILT {
+            places.capture(
+                SurfaceId(index as u64),
+                format!("app{}", index % MAX_APPS),
+                |_| Some(json!(index)),
+            );
+        }
+        assert_eq!(places.left_out(), 0);
+        assert_eq!(places.into_rows().count(), MAX_BUILT);
     }
 }
