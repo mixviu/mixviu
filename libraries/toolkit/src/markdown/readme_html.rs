@@ -412,8 +412,8 @@ fn inline_events<'a>(
                 if after_break {
                     text = text.trim_start_matches(whitespace).to_owned().into();
                 }
+                after_break &= text.is_empty();
                 events.push(Event::Code(text));
-                after_break = false;
                 code = None;
             } else {
                 match event {
@@ -497,8 +497,13 @@ fn inline_events<'a>(
                 }
             }
             events.push(event.clone());
-            // Tags and breaks show nothing, so the line has not started yet.
-            after_break &= matches!(event, Event::Start(_) | Event::End(_) | Event::HardBreak);
+            after_break = match event {
+                Event::HardBreak => true,
+                Event::End(TagEnd::Image) => false,
+                // Other tags show nothing, so the line has not started yet.
+                Event::Start(_) | Event::End(_) => after_break,
+                _ => false,
+            };
         }
     }
     (open.is_empty() && code.is_none()).then_some(events)
@@ -509,13 +514,13 @@ fn inline_events<'a>(
 fn code_text(raw: &str) -> CowStr<'static> {
     let mut plain = String::with_capacity(raw.len());
     let mut rest = raw;
-    while let Some(at) = rest.find('<') {
-        if let Some((Token::Comment, tail)) = token(&rest[at..]) {
-            rest = tail;
-        } else {
-            plain.push_str(&rest[..=at]);
-            rest = &rest[at + 1..];
-        }
+    while let Some(at) = rest.find("<!--") {
+        // One that never closes takes in all that follows, so look no further.
+        let Some((Token::Comment, tail)) = token(&rest[at..]) else {
+            break;
+        };
+        plain.push_str(&rest[..at]);
+        rest = tail;
     }
     plain.push_str(rest);
     let text = decoded(&plain.replace("\r\n", " ").replace(['\r', '\n'], " "));
@@ -690,9 +695,9 @@ fn block_events(mut raw: &str) -> Option<Vec<(Event<'static>, usize)>> {
             if out.after_break {
                 text = text.trim_start_matches(whitespace).to_owned().into();
             }
+            out.after_break &= text.is_empty();
             out.events.push(Event::Code(text));
             out.text_seen = true;
-            out.after_break = false;
         } else {
             if !kind.is_transparent() {
                 out.inline();
@@ -810,6 +815,9 @@ mod tests {
             ("<p>x<br><b> y</b></p>", "x  \n**y**"),
             ("x<br><code> y</code>", "x  \n`y`"),
             ("<p>x<br><code> y</code></p>", "x  \n`y`"),
+            ("x  \n<b> y</b>", "x  \n**y**"),
+            // An image starts the line, even with no words for it.
+            ("x<br>![](u) y", "x  \n![](u) y"),
         ] {
             assert_eq!(readme(source), Document::parse(markdown), "{source}");
         }
@@ -967,6 +975,7 @@ mod tests {
             ("<code>a<!-- x -->b</code>", "`ab`"),
             ("<kbd>a<!-- x -->b</kbd>", "`ab`"),
             ("<p><code>a<!-- x -->b</code></p>", "`ab`"),
+            ("<code>a<!-- x -->b<!-- y -->c</code>", "`abc`"),
         ] {
             assert_eq!(readme(source), Document::parse(markdown), "{source}");
         }
