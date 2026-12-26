@@ -805,10 +805,12 @@ impl<A: WireTrait + 'static> Wire<A> {
                     );
                 }
                 Deferred::LayerDestroyed(surface) => {
-                    crate::wayland::layershell::dispatch::wire::layer_destroyed(
+                    if crate::wayland::layershell::dispatch::wire::layer_destroyed(
                         self.inner.host_space(),
-                        surface,
-                    );
+                        &surface,
+                    ) {
+                        self.inner.layer_input_geometry_changed();
+                    }
                 }
                 // The two teardowns differ in shape, not in timing: an xdg toplevel is keyed by
                 // its surface (the uuid lives in that surface's data map), while an X11 window
@@ -977,12 +979,15 @@ impl<A: WireTrait + 'static> Wire<A> {
         // changes take effect (and reserved space updates) without a remap.
         let mut layer_relayout = false;
         for (surface, reason) in &committed {
-            if crate::wayland::layershell::dispatch::wire::arrange_on_commit(
-                self.inner.host_space(),
-                surface,
-                *reason,
-            ) {
-                layer_relayout = true;
+            let (arranged, input_changed) =
+                crate::wayland::layershell::dispatch::wire::arrange_on_commit(
+                    self.inner.host_space(),
+                    surface,
+                    *reason,
+                );
+            layer_relayout |= arranged;
+            if input_changed {
+                self.inner.layer_input_geometry_changed();
             }
         }
         if layer_relayout {

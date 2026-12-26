@@ -128,6 +128,9 @@ pub struct ClientState {
     pub popup_repositioned: Vec<(u32, u32)>,
     /// The serial of the last `wl_pointer.enter`, on any bound seat.
     pub enter_serial: Option<u32>,
+    pub pointer_enters: Vec<(u32, f64, f64)>,
+    pub pointer_leaves: Vec<u32>,
+    pub pointer_motions: usize,
     /// Every `wl_pointer.button` received: `(serial, button, pressed, seat)`, with
     /// `seat` an index into the client's bound seats ([`TestClient::seat`]). The
     /// serial and that seat are what `xdg_toplevel.move` / `.resize` must name.
@@ -518,13 +521,22 @@ impl TestClient {
     /// `surface` becomes a 100x30 layer surface on the top layer, output left
     /// to the compositor.
     pub fn layer(&mut self, surface: &WlSurface, namespace: &str) -> ZwlrLayerSurfaceV1 {
+        self.layer_on_output(surface, namespace, None)
+    }
+
+    pub fn layer_on_output(
+        &self,
+        surface: &WlSurface,
+        namespace: &str,
+        output: Option<&WlOutput>,
+    ) -> ZwlrLayerSurfaceV1 {
         let layer = self
             .layer_shell
             .as_ref()
             .expect("globals bound")
             .get_layer_surface(
                 surface,
-                None,
+                output,
                 zwlr_layer_shell_v1::Layer::Top,
                 namespace.to_string(),
                 &self.qh,
@@ -532,6 +544,17 @@ impl TestClient {
             );
         layer.set_size(100, 30);
         layer
+    }
+
+    pub fn bind_output(&self, index: usize) -> WlOutput {
+        let &(name, _, version) = self
+            .state
+            .globals
+            .iter()
+            .filter(|(_, interface, _)| interface == "wl_output")
+            .nth(index)
+            .expect("advertised output");
+        self.registry.bind(name, version.min(4), &self.qh, ())
     }
 
     pub fn subsurface(&self, child: &WlSurface, parent: &WlSurface) -> WlSubsurface {
@@ -573,6 +596,17 @@ impl TestClient {
             region.destroy();
         } else {
             surface.set_opaque_region(None);
+        }
+    }
+
+    pub fn set_empty_input_region(&self, surface: &WlSurface, empty: bool) {
+        let compositor = self.compositor.as_ref().unwrap();
+        if empty {
+            let region = compositor.create_region(&self.qh, ());
+            surface.set_input_region(Some(&region));
+            region.destroy();
+        } else {
+            surface.set_input_region(None);
         }
     }
 
@@ -1008,7 +1042,21 @@ impl Dispatch<WlPointer, usize> for ClientState {
         _qh: &QueueHandle<Self>,
     ) {
         match event {
-            wl_pointer::Event::Enter { serial, .. } => state.enter_serial = Some(serial),
+            wl_pointer::Event::Enter {
+                serial,
+                surface,
+                surface_x,
+                surface_y,
+            } => {
+                state.enter_serial = Some(serial);
+                state
+                    .pointer_enters
+                    .push((protocol_id(&surface), surface_x, surface_y));
+            }
+            wl_pointer::Event::Leave { surface, .. } => {
+                state.pointer_leaves.push(protocol_id(&surface));
+            }
+            wl_pointer::Event::Motion { .. } => state.pointer_motions += 1,
             wl_pointer::Event::Button {
                 serial,
                 button,

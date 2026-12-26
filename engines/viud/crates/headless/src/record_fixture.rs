@@ -53,8 +53,7 @@ pub fn before_frame(state: &mut Loop, output: &smithay::output::Output) {
         && mode.size.w != width
     {
         mode.size.w = width;
-        output.change_current_state(Some(mode), None, None, None);
-        smithay::desktop::layer_map_for_output(output).arrange();
+        state.inner.change_output_mode(output, mode);
     }
     let mode = std::fs::read_to_string(std::path::Path::new(&root).join("record-input"))
         .unwrap_or_default();

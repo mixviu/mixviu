@@ -94,9 +94,7 @@ fn set_mode_now(
         .redraw
         .release(&world::state::output_key(&ctx.outputs[idx].output));
     ctx.outputs[idx].current_drm_mode = mode;
-    ctx.outputs[idx]
-        .output
-        .change_current_state(Some(m), None, None, None);
+    state.inner.change_output_mode(&ctx.outputs[idx].output, m);
     ctx.outputs[idx].props_applied = false;
     crate::render::execute::blank::refresh(state, ctx);
     ctx.outputs[idx].blank.pending_check = true;

@@ -538,6 +538,18 @@ impl Orchestrator {
         self.set_spawn_target_world(id);
     }
 
+    /// Apply a live mode and request pointer reconciliation if a layer moved.
+    pub fn change_output_mode(
+        &mut self,
+        output: &smithay::output::Output,
+        mode: smithay::output::Mode,
+    ) {
+        output.change_current_state(Some(mode), None, None, None);
+        if dispatcher::wayland::layershell::dispatch::wire::output_mode_changed(output) {
+            self.comp.mark_input_geometry_dirty();
+        }
+    }
+
     /// Map `output` into EVERY world's Space, not just the hosted one.
     ///
     /// Hotplug is a fact about the machine, but a world only ever learns about it while
