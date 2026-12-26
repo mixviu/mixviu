@@ -1,4 +1,4 @@
-use egui::{Key, Rect, Vec2};
+use egui::{Key, Rect, Vec2, accesskit::Role};
 use egui_kittest::{Harness, kittest::Queryable};
 use files::chooser::{Choice, Mode, OptionLabel, Request};
 use std::time::{Duration, Instant};
@@ -109,11 +109,14 @@ fn choices_that_fit_keep_their_geometry() {
     let dir = tempfile::tempdir().unwrap();
     for choices in [0, 2] {
         let h = chooser(egui::vec2(900.0, 700.0), choices, &dir);
-        let labels = ["Reports", "Open", "Cancel", "Choice 0", "Choice 1"];
-        let actual: Vec<Rect> = labels
+        let mut actual: Vec<Rect> = ["Reports", "Open", "Cancel"]
             .iter()
-            .filter_map(|label| h.query_by_label(*label).map(|node| node.rect()))
+            .map(|label| h.get_by_label(*label).rect())
             .collect();
+        actual.extend((0..choices).map(|i| {
+            h.get_by_role_and_label(Role::ComboBox, &format!("Choice {i}"))
+                .rect()
+        }));
         eprintln!("{choices} choices: {actual:?}");
     }
 }
@@ -127,16 +130,19 @@ fn tab_reveals_the_last_choice() {
     for i in 0..16 {
         let label = format!("Choice {i}");
         for _ in 0..12 {
-            if h.get_by_label(&label).is_focused() {
+            if h.get_by_role_and_label(Role::ComboBox, &label).is_focused() {
                 break;
             }
             h.key_press(Key::Tab);
             h.run();
         }
-        assert!(h.get_by_label(&label).is_focused(), "{label}");
+        assert!(
+            h.get_by_role_and_label(Role::ComboBox, &label).is_focused(),
+            "{label}"
+        );
     }
     h.run_steps(30);
-    let last = h.get_by_label("Choice 15").rect();
+    let last = h.get_by_role_and_label(Role::ComboBox, "Choice 15").rect();
     assert!(h.ctx.content_rect().contains_rect(last), "{last:?}");
     assert!(list.bottom() <= last.top() && last.bottom() <= footer.top());
     assert_eq!(h.get_by_label("Reports").rect(), list);
