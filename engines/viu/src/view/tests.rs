@@ -1245,6 +1245,32 @@ q: {widget: "text", width: 30, shrink: 0, size: 11, text: "Q"}"#,
 }
 
 #[test]
+fn an_optional_box_goes_when_the_layout_leaves_its_children_too_little_room() {
+    // The time keeps part of its `basis`, so the squeezed date gets less than
+    // the 30 its child paints. Without `min_width: 0` the date keeps its 30.
+    let nodes = |date: &str| {
+        format!(
+            r#"time: {{widget: "row", basis: 80, children: ["a"]}}
+a: {{widget: "text", width: 50, shrink: 0, size: 11, text: "A"}}
+date: {{widget: "row", {date}children: ["d"]}}
+d: {{widget: "text", width: 30, shrink: 0, size: 11, text: "D"}}"#
+        )
+    };
+    let laid_out = |date: &str| {
+        let mut scene = row_scene(110, &nodes(date));
+        clock_frame(&mut scene, 60., &mut readback::Readback::default());
+        scene
+    };
+    let kept = laid_out("min_width: 0, ");
+    let (root, child) = (kept.layout.nodes["root"], kept.layout.nodes["d"]);
+    assert!(child.right() > root.right() + 1., "{child:?} in {root:?}");
+    let squeezed = laid_out("optional: true, min_width: 0, ");
+    assert!(!squeezed.layout.nodes.contains_key("date"));
+    let whole = laid_out("optional: true, ");
+    assert!(whole.layout.nodes.contains_key("date"));
+}
+
+#[test]
 fn width_never_takes_fitted_text_below_a_fractional_floor() {
     let mut desktop = settings::Desktop::default();
     desktop.ui.text_scale = 1.25;
