@@ -177,6 +177,33 @@ fn scene_corner_borrows_first_display_page_and_keeps_click_attribution() {
 }
 
 #[test]
+fn an_owner_that_takes_over_in_flight_applies_its_own_mode() {
+    let mut state = scene_state();
+    mount_page(&mut state, "bottom");
+    state.input_at("first", "bottom", PanelInput::Pin, Some(Source::human()));
+    start_scene_write(&mut state).expect("queued scene write");
+    let snapshot = state.settings_snapshot.clone().unwrap();
+    state.preferences =
+        crate::preferences::Preferences::prepare(&settings::view::Panels::of(&snapshot.values))
+            .unwrap();
+    assert_eq!(state.mode_owner("bottom").as_str(), Some("settings"));
+    state.apply_stored_mode("bottom");
+    assert_eq!(
+        state.panel("first", "bottom").snapshot().mode,
+        PanelMode::Pinned
+    );
+    assert!(finish_scene_write(
+        &mut state,
+        0,
+        &json!({"edge":"bottom","mode":"pinned","stored":true})
+    ));
+    assert_eq!(
+        state.panel("first", "bottom").snapshot().mode,
+        PanelMode::Docked
+    );
+}
+
+#[test]
 fn scene_bus_mode_on_edge_empty_everywhere_is_live_only() {
     let mut state = scene_state();
     let (rc, receipt) = pin_on_second(&mut state, "left", "operator");
