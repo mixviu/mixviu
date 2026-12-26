@@ -24,7 +24,10 @@ use smithay::output::Output;
 use smithay::reexports::drm::control::{Mode as DrmMode, connector, crtc};
 
 /// The per-frame user data carried through queue_frame -> frame_submitted.
-pub type FrameUserData = Option<OutputPresentationFeedback>;
+pub struct FrameUserData {
+    pub feedback: Option<OutputPresentationFeedback>,
+    pub submission_ns: Option<u64>,
+}
 
 /// Our names for the smithay pipe objects (the only place the full generic
 /// signature is spelled out).
