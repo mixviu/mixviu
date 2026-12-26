@@ -600,6 +600,9 @@ title: "Locally edited bar"
   $mark = log_mark()
   $case = $l.restore_topbar_default(merge($m, {mode_fallback_outputs:{}, mode_generation:to_string($host_state.generation)}))
   check(len($m.desired.modes) > 0 and $host_state.panels.top.mode == "hidden" and len(since($mark,"shell.panel.mode")) == 0, "a choice on its way survives a failed adoption")
+  -- The same host, but the table it adopted had no mode for the bar yet.
+  $case = $l.restore_topbar_default(merge($m, {mode_fallback_outputs:{}, mode_generation:to_string($host_state.generation), adopted_modes:{}}))
+  check($host_state.panels.top.mode == "docked" and $host_state.extra_panels.o_test_2.top.mode == "docked", "a bar enabled after the adoption still gets its mode")
   check(not $l.panel_pending(merge($m,{sync_needed:false})), "failed adopt does not arm panel recovery timer")
   $host_state.fail_mode_adopt = false
   $m = $l.retry_edge_modes($m)

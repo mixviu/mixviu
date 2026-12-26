@@ -2425,9 +2425,9 @@ fn restore_topbar_default($s)
       $top = $snapshot.panels.top
       if type($snapshot.generation) != "string" or type($snapshot.output) != "string" or $top.page != $bar.page or $top.held == true then continue end
       if $s.mode_fallback_outputs[$snapshot.output] == $snapshot.generation then continue end
-      -- This host has adopted the table before: a hidden bar is a choice, and
-      -- its write may still be on the way here.
-      if $s.mode_generation == $snapshot.generation then continue end
+      -- This host was given a mode for the bar before: hidden is then a
+      -- choice, and its write may still be on the way here.
+      if $s.mode_generation == $snapshot.generation and $s.adopted_modes.top != nil then continue end
       -- A hover reveal can be visible while the bar is still hidden by mode.
       if $top.mode == "hidden" then
         if $top.mode_owner == "settings" then continue end
