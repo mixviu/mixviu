@@ -67,8 +67,9 @@ places when the next session starts. A saved place never launches an app.
 viud stores up to eight windows per app for up to 64 app IDs. Each place
 records the workspace, placement, tile slot, floating geometry, output,
 keep-above and all-workspaces flags, and save time (`saved_at` in Unix
-seconds). Titles are omitted. Places never expire by time. Open apps take
-priority. When space runs out, viud drops the oldest closed app first,
+seconds). Titles are omitted. Places never expire by time. At capacity a
+close updates an app already saved, and a new app waits for a free slot.
+A snapshot gives open apps priority and evicts the oldest closed apps first,
 starting with apps saved before timestamps were recorded.
 
 The reply reports `kept`, the number of closed apps retained. If no windows

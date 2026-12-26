@@ -734,8 +734,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // reads; do not spin to empty or run another lifecycle pass here.
         if state.state.protocol_pending {
             state.drain_protocol();
-            policy_host::remember::closed(state);
         }
+        policy_host::remember::closed(state);
         #[cfg(feature = "backend-native")]
         if let Some(handles) = native_handles.as_ref()
             && let Some(native) = handles.borrow().as_ref()

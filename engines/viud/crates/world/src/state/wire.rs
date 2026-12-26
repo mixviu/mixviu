@@ -39,8 +39,15 @@ impl Orchestrator {
                 .find(|window| SurfaceHandle::of_window(window).as_ref() == Some(handle))
             {
                 let size = crate::comp::input_geometry::last_drawn_size(window)?;
+                let location = space.state.element_location(window)?;
                 return Some(crate::comp::place_row(
-                    &self.comp, record, window, space, size, &app_id,
+                    &self.comp,
+                    record,
+                    window,
+                    space,
+                    size,
+                    &app_id,
+                    Some(Rectangle::new(location, size)),
                 ));
             }
         }
