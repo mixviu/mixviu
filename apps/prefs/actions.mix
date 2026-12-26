@@ -7,6 +7,7 @@ $n=require("navigation.mix")
 $email=require("email.mix")
 $io=require("../../libraries/viu/mix/action-io.mix")
 $output_arg=$io.arg("string",true,"Connector name from the Displays page in prefs.page.")
+$displays=require("displays.mix")
 $display_actions={"displays.scale.get":"display-scale-get","displays.scale.set":"display-scale-set"}
 $registry=json_parse(read_file(path_join(dirname(script_path()),"actions.json")))
 $menu_template=json_parse(read_file(path_join(dirname(script_path()),"menus.json")))
@@ -197,8 +198,8 @@ fn bus_actions($s)
   end
   $outputs=keys(($s.displays ?? {}).outputs ?? {})
   for $id in keys($display_actions)
-    $on=len($outputs)>0 and ($id=="displays.scale.get" or ($s.connected and not $s.stale and not $s.uncertain and $s.revision!=nil and $s.displays.revision!=nil and enabled($s,$id)))
-    $reason=if $on then nil else $n.text_for("display-scale-unread") end
+    $on=len($outputs)>0 and $s.connected and ($id=="displays.scale.get" or ($displays.ready($s) and enabled($s,$id)))
+    $reason=if $on then nil elif len($outputs)==0 then $n.text_for("display-empty") else $n.text_for("display-scale-unread") end
     $row={id:$id,label:$n.text_for($display_actions[$id]),enabled:$on,reason:$reason}
     push($rows,$io.row($row,$direct_args[$id],{command:"prefs.execute"}))
   end

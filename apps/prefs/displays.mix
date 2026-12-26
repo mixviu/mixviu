@@ -3,7 +3,7 @@ $comp=env("MIX_COMP_SERVICE","comp")
 $stops=[100,125,150,175,200,225,250,275,300]
 
 fn initial()
-  return {outputs:{},values:{},incarnation:nil,revision:nil}
+  return {outputs:{},values:{},other:{},incarnation:nil,revision:nil,want:nil,retry:false,seen:nil,recovery:nil}
 end
 fn scale_key($output)
   return "displays."..$output..".scale"
@@ -13,6 +13,12 @@ fn is_scale($key)
 end
 fn output_for($key)
   return split($key,".")[1]
+end
+fn connected_key($d,$key)
+  return is_scale($key) and has_key($d.outputs,output_for($key))
+end
+fn ready($s)
+  return $s.connected and not $s.uncertain and $s.displays.revision!=nil and $s.displays.incarnation!=nil and $s.displays.recovery==nil
 end
 fn validate_scale($key,$value)
   if $value==nil or (type($value)=="number" and contains($stops,$value)) then return end
@@ -30,7 +36,7 @@ fn require_output($d,$output)
   return scale_key($output)
 end
 fn live_percent($d,$output)
-  $scale=$d.outputs[$output].scale
+  $scale=(($d.outputs ?? {})[$output] ?? {}).scale
   if $scale==nil then return nil end
   return round($scale*10000)/100
 end
@@ -38,7 +44,7 @@ fn readout($s,$output)
   $key=require_output($s.displays,$output)
   $saved=$s.displays.values[$key]
   $live=live_percent($s.displays,$output)
-  return {output:$output,key:$key,value:$saved ?? $live,stored:$saved,live:$live,ready:$s.displays.revision!=nil,revision:$s.displays.revision}
+  return {output:$output,key:$key,value:$saved ?? $live,stored:$saved,live:$live,ready:ready($s),revision:$s.displays.revision}
 end
 
 fn selector($d,$binding)
@@ -54,9 +60,20 @@ fn inventory($rows)
   end
   return $outputs
 end
-fn comp_delta($outputs,$event)
+fn other_values($values)
+  $other={}
+  for $key in keys($values)
+    if starts_with($key,"displays.") and not is_scale($key) then $other[$key]=$values[$key] end
+  end
+  return $other
+end
+fn output_event($event)
   $parts=split($event.path ?? "",".")
-  if $parts[0]!="outputs" or (len($parts)!=2 and not (len($parts)==3 and $parts[2]=="scale")) then return $outputs end
+  return $parts[0]=="outputs" and (len($parts)==2 or (len($parts)==3 and $parts[2]=="scale"))
+end
+fn comp_delta($outputs,$event)
+  if not output_event($event) then return $outputs end
+  $parts=split($event.path,".")
   $id=$parts[1]
   if len($parts)==2 and $event.new!=nil then
     $rows={};$rows[$id]=$event.new
@@ -68,50 +85,100 @@ fn comp_delta($outputs,$event)
   if type($event.new)=="number" then $outputs[$name].scale=$event.new end
   return $outputs
 end
-fn read_settings($d,$binding)
+fn request_read($d,$scope)
   $d.revision=nil
-  if len(keys($d.outputs))==0 then return initial() end
-  send "settingsd" "settings.get" body=selector($d,$binding) timeout=2
-  if $rc==0 and type($reply.values)=="map" and type($reply.revision)=="string" and type($reply.incarnation)=="string" then
-    $d.values=$reply.values;$d.revision=$reply.revision;$d.incarnation=$reply.incarnation
-  end
+  if $d.want!="outputs" then $d.want=$scope end
+  $d.retry=true
   return $d
 end
-fn refresh($d,$binding)
-  send $comp "comp.props.get" body={path:"outputs"} timeout=2
-  $rows=$reply.value ?? $reply
-  if $rc!=0 or type($rows)!="map" then return initial() end
-  $d.outputs=inventory($rows)
-  return read_settings($d,$binding)
+fn begin_read($d,$binding)
+  return {op:"display-read",scope:$d.want,binding:$binding,outputs:$d.outputs,recovery:$d.recovery}
+end
+fn revision_valid($revision)
+  return type($revision)=="string" and re_match($revision,"^(0|[1-9][0-9]*)$")
+end
+-- Called by the job worker. The callback also lets the test verify the wire
+-- requests and the shape of a transport failure.
+fn read_scope($request,$call)
+  $d={outputs:$request.outputs}
+  $out={op:"display-read"}
+  if $request.scope=="outputs" then
+    $comp_reply=$call($comp,"comp.props.get",{path:"outputs"})
+    if $comp_reply.rc!=0 or type($comp_reply.answer)!="map" then return $out end
+    $rows=$comp_reply.answer.value ?? $comp_reply.answer
+    if type($rows)!="map" then return $out end
+    $d.outputs=inventory($rows);$out.outputs=$d.outputs
+  end
+  if $request.recovery!=nil then
+    $status=$call("settingsd","settings.status",{binding:$request.binding,operation_id:$request.recovery.operation_id})
+    if $status.rc!=0 then return $out end
+    $out.status=$status.answer
+    if not contains(["current","unknown_operation"],$out.status.status) or ($out.status.recovering ?? false) then return $out end
+  end
+  if len(keys($d.outputs))==0 then $out.empty=true;return $out end
+  $settings_reply=$call("settingsd","settings.get",selector($d,$request.binding))
+  if $settings_reply.rc==0 and type($settings_reply.answer.values)=="map" and revision_valid($settings_reply.answer.revision) and type($settings_reply.answer.incarnation)=="string" then
+    $out.read=$settings_reply.answer
+  end
+  return $out
+end
+fn rpc($service,$command,$body)
+  send $service $command body=$body timeout=2
+  return {rc:$rc,answer:$reply}
 end
 fn newer($a,$b)
   -- Revisions are decimal strings and may exceed Mix's numeric precision.
   return len($a)>len($b) or (len($a)==len($b) and sort([$a,$b])[1]==$a and $a!=$b)
 end
 fn delta($d,$binding,$event,$gap)
-  if len(keys($d.outputs))==0 then return $d end
   if $gap then
-    $d.revision=nil
-    return $d
+    return request_read($d,"scales")
   end
-  if not deep_eq($event.binding,$binding) then return $d end
+  if not deep_eq($event.binding,$binding) or not revision_valid($event.revision) then return $d end
+  if $d.seen==nil or $d.seen.incarnation!=$event.incarnation or newer($event.revision,$d.seen.revision) then
+    $d.seen={incarnation:$event.incarnation,revision:$event.revision}
+  end
+  if len(keys($d.outputs))==0 then return $d end
   if $d.revision!=nil and $event.incarnation==$d.incarnation and not newer($event.revision,$d.revision) then return $d end
   if $d.revision==nil or $event.incarnation!=$d.incarnation or $event.prev!=$d.revision then
     $d.revision=nil
     return $d
   end
-  for $path in keys($d.values)
-    if has_key($event.changed,$path) then $d.values[$path]=$event.changed[$path] end
+  for $path in keys($event.changed ?? {})
+    if connected_key($d,$path) then $d.values[$path]=$event.changed[$path] end
   end
   $d.revision=$event.revision
   return $d
 end
 fn confirmed($d,$request,$receipt)
-  if $d.revision!=$request.expected_revision or $d.incarnation!=$receipt.incarnation or $receipt.revision==nil then return $d end
-  for $key in keys($d.values)
-    if has_key($request.changes,$key) then $d.values[$key]=$request.changes[$key]
-    elif contains($request.reset,$key) then $d.values[$key]=nil end
+  if $d.revision==nil or $d.revision!=$request.expected_revision or $d.incarnation!=$receipt.incarnation or $receipt.revision==nil then return $d end
+  for $key in keys($request.changes)
+    if connected_key($d,$key) then $d.values[$key]=$request.changes[$key] end
   end
+  for $key in $request.reset if connected_key($d,$key) then $d.values=delete($d.values,$key) end end
   $d.revision=$receipt.revision
   return $d
+end
+fn finished_read($d,$body)
+  if $body.outputs!=nil then $d.outputs=$body.outputs end
+  for $key in keys($d.values)
+    if not connected_key($d,$key) then $d.values=delete($d.values,$key) end
+  end
+  if $body.empty then return $d end
+  if $body.read==nil then return $d end
+  $read=$body.read
+  if $d.seen!=nil and ($read.incarnation!=$d.seen.incarnation or newer($d.seen.revision,$read.revision)) then
+    return request_read($d,"scales")
+  end
+  $d.values=$read.values;$d.incarnation=$read.incarnation;$d.revision=$read.revision
+  return $d
+end
+fn prune_queue($s,$label)
+  for $key in keys($s.queue_changes)
+    if is_scale($key) and not connected_key($s.displays,$key) then
+      $s.queue_changes=delete($s.queue_changes,$key)
+      $s.store_error=$label.." "..$key
+    end
+  end
+  return $s
 end

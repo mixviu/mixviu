@@ -6,7 +6,8 @@
 -- incarnation.
 
 $max_catalogue_bytes=4*1024*1024
--- Display scales have an exact-key scope following the connected outputs.
+-- Scale uses exact keys. Other display keys arrive via the retained displays
+-- prefix notice, so this read does not fetch scales for disconnected outputs.
 $prefixes=["wallpaper","appearance","window","menu","shell.panels","workspaces","sound","power","input","keymaps","apps_default","apps_startup","xwayland","agent_seat","time","region","accessibility","terminal","email","ced","apps","tune","state"]
 
 -- The cache file, or nil when there is no absolute cache directory.

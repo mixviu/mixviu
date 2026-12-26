@@ -83,15 +83,28 @@ end
 fn refresh_prefs($s,$prefix=nil)
   return start_read($s,$core.read_request($s,$prefix))
 end
+fn pump_display($s)
+  if not $s.connected or not $s.subscribed or $s.busy or $s.displays.want==nil then return $s end
+  $request=$displays.begin_read($s.displays,$s.binding)
+  $s.displays.want=nil;$s.displays.seen=nil
+  viu_timer("prefs-display-read",nil,{})
+  return start_prefs($s,$request)
+end
 fn queued_prefs($s)
   $s=$writes.prune($s)
-  if $s.busy or len(keys($s.queue_changes))==0 or $s.uncertain then return $s end
-  if any(keys($s.queue_changes),fn($key)=$displays.is_scale($key)) and $s.displays.revision==nil then return $s end
-  $changes={};$reset=[]
+  $s=$displays.prune_queue($s,$nav.text_for("display-scale-unplugged"))
+  $s=pump_display($s)
+  if $s.busy or not $s.connected or len(keys($s.queue_changes))==0 or $s.uncertain or $s.displays.recovery!=nil then return $s end
+  $changes={};$reset=[];$inflight={}
   for $key in keys($s.queue_changes)
-    if $s.queue_changes[$key]==nil then push($reset,$key) else $changes[$key]=$s.queue_changes[$key] end
+    $writable=if $displays.is_scale($key) then $displays.ready($s) else not $writes.unsettled($s) end
+    if not $writable then continue end
+    $value=$s.queue_changes[$key]
+    if $value==nil then push($reset,$key) else $changes[$key]=$value end
+    $inflight[$key]=$value;$s.queue_changes=delete($s.queue_changes,$key)
   end
-  $s.inflight_changes=$s.queue_changes;$s.queue_changes={}
+  if len(keys($inflight))==0 then return $s end
+  $s.inflight_changes=$inflight
   return start_prefs($s,{op:"write",request:$core.apply_request($s,$changes,$reset)})
 end
 fn release_request($s,$command,$body)
@@ -177,7 +190,7 @@ fn execute_origin($s,$id,$params,$origin)
   elif $id=="item" then $pages.item_action($s,$params)
   elif $id=="view.refresh" then
     if $s.ui.section=="software" then $s=release_request($s,"releases.list",{})
-    elif $s.nav.page=="displays" then $s.displays=$displays.refresh($s.displays,$s.binding)
+    elif $s.nav.page=="displays" then $s.displays=$displays.request_read($s.displays,"outputs");$s=pump_display($s)
     else
       if $s.nav.page=="wallpaper" then $s.gallery.results={};$s=scan_gallery($s) end
       if $s.nav.page=="email" then $s=query_email($s) end
@@ -423,13 +436,14 @@ on viu.tick
       if $prefix!="menu" then subscribe("settingsd.desktop.keys.default."..$prefix) end
     end
     subscribe("settingsd.desktop.look.default")
+    subscribe("settingsd.desktop.keys.default.displays")
     subscribe("settingsd.desktop.delta.default")
     subscribe($displays.comp..".props.changed")
     subscribe("sound.changed")
     subscribe($panel.topic())
     $state=$panel.refresh($state)
     $state.subscribed=true
-    if $state.connected then $state.displays=$displays.refresh($state.displays,$state.binding) end
+    if $state.connected then $state.displays=$displays.request_read($state.displays,"outputs") end
   end
   if not $state.release_started then $state.release_started=true;$state=release_request($state,"releases.list",{}) end
   if not ($state.catalogue_started ?? false) then
@@ -573,7 +587,7 @@ end
 on prefs.refresh
   try
     $state=refresh_prefs($state)
-    $state.displays=$displays.refresh($state.displays,$state.binding)
+    $state.displays=$displays.request_read($state.displays,"outputs")
   catch $message, $error reply(10,json_encode($pages.refresh_refusal($message,$error)));return end
   $state.dirty=false;publish_prefs($state);reply(0,json_encode({accepted:true}))
 end
@@ -739,7 +753,10 @@ on viu.job.completed
   end
   if $d.tag.id=="prefs-work" and $state.busy and $d.tag.owner==$state.serial then
     $state.busy=false;$state.read_at=monotonic()
-    if $d.rc==0 and $d.body.op=="read" then
+    $pending=$state.pending
+    if $pending.op=="display-read" then
+      $state=complete_display_read($state,$pending,$d.body ?? {})
+    elif $d.rc==0 and $d.body.op=="read" then
       $b=$d.body
       if type($b.read.values)!="map" or type($b.read.revision)!="string" or not re_match($b.read.revision,"^(0|[1-9][0-9]*)$") or type($b.read.incarnation)!="string" then raise("REPLY","Malformed or oversized settings reply") end
       $state=$core.load_catalogue($state,$b)
@@ -768,10 +785,10 @@ on viu.job.completed
       $scale_only=$core.scale_only(keys($state.inflight_changes))
       $wallpaper_only=all(keys($state.inflight_changes),fn($key)=starts_with($key,"wallpaper."))
       if $wallpaper_only then $state.values=merge($state.values,$state.inflight_changes) end
-      if $scale_only then
-        $request=$state.pending.request
+      if any(keys($state.inflight_changes),fn($key)=$displays.is_scale($key)) then
+        $request=$pending.request
         $state.displays=$displays.confirmed($state.displays,$request,$answer.receipt)
-        if $state.revision==$request.expected_revision and $state.incarnation==$answer.receipt.incarnation then
+        if $scale_only and $state.revision==$request.expected_revision and $state.incarnation==$answer.receipt.incarnation then
           $state.revision=$answer.receipt.revision
         end
       end
@@ -783,28 +800,28 @@ on viu.job.completed
       else $state=refresh_prefs($state) end
     elif $answer.status=="wrong_target" and not $state.retargeted and ($answer.binding ?? {}).profile=="default" then
       $state.binding=$answer.binding;$state.catalog=[];$state.catalog_all=[];$state.catalogue_digest=nil;$state.look.catalog=[];$state.incarnation=nil;$state.retargeted=true;$state=refresh_prefs($state)
-      $state.displays=$displays.read_settings($state.displays,$state.binding)
+      $state.displays.other={};$state.displays=$displays.request_read($state.displays,"outputs")
     else
       $state.status="Settings failed: "..json_encode($d.body)
-      if $state.pending.op=="read" then
+      if $pending.op=="read" then
         $state.store_error=$answer.message ?? json_encode($answer)
         if contains($state.store_error,"not found") then $state.look.settings="missing" end
       end
-      if $state.pending.op=="write" then
-        $scale_only=$core.scale_only(keys($state.inflight_changes))
+      if $pending.op=="write" then
+        $request=$pending.request
+        $has_scale=any(keys($state.inflight_changes),fn($key)=$displays.is_scale($key))
         $retryable=contains(["conflict","outcome_unknown","authority_unreachable"],$answer.status) or $d.rc>=20 or contains($answer.message ?? "","not found")
         -- An explicit validation refusal is final even if a transport wrapper
         -- classified it as unavailable. Retry only the unrelated atomic writes.
         if $answer.status=="validation_failed" then $retryable=false end
-        $state=$writes.refused($state,$answer,$retryable)
-        if $retryable then
-          if $answer.status=="authority_unreachable" then $state.uncertain=true
-          elif $scale_only then
-            $state.displays=$displays.read_settings($state.displays,$state.binding)
-            if $state.displays.revision==$state.pending.request.expected_revision and $state.displays.incarnation==$state.pending.request.expected_incarnation then
-              $state.uncertain=true
-            end
-          else $state=refresh_prefs($state) end
+        if $has_scale and $retryable and $answer.status!="authority_unreachable" then
+          $state=$writes.display_refusal($state,$request,$answer,$d.rc)
+        else
+          $state=$writes.refused($state,$answer,$retryable)
+          if $retryable then
+            if $answer.status=="authority_unreachable" then $state.uncertain=true
+            else $state=refresh_prefs($state) end
+          end
         end
       end
     end
@@ -956,12 +973,40 @@ on prefs.intent
   end
 end
 
+fn complete_display_read($s,$request,$body)
+  if not $s.connected or $s.displays.want!=nil then return $s end
+  $s.displays=$displays.finished_read($s.displays,$body)
+  if $s.displays.want!=nil then return $s end
+  if $body.read==nil and not ($body.empty ?? false) then
+    if $s.displays.retry then
+      $s.displays.retry=false
+      $scope=if $body.outputs!=nil then "scales" else $request.scope end
+      viu_timer("prefs-display-read",500,{scope:$scope})
+    end
+    return $s
+  end
+  $recovery=$request.recovery
+  if $recovery==nil then return $s end
+  return $writes.display_recovered($s,$recovery,$body)
+end
+
+on viu.timer
+  if $event.args.timer!="prefs-display-read" or not $state.connected then return end
+  if $state.displays.want==nil then $state.displays.want=$event.args.value.scope end
+  $state=pump_display($state)
+end
+
 fn observe_display_settings($s,$change,$gap)
-  if not $s.connected or len(keys($s.displays.outputs))==0 then return $s end
+  if not $s.connected then return $s end
   $before=$s.displays.values
   $ready=$s.displays.revision!=nil
   $s.displays=$displays.delta($s.displays,$s.binding,$change,$gap)
-  if $s.displays.revision==nil then $s.displays=$displays.read_settings($s.displays,$s.binding) end
+  if $gap and $s.busy and $s.pending.op=="display-read" and $s.pending.scope=="outputs" then
+    $s.displays=$displays.request_read($s.displays,"outputs")
+  end
+  if $s.displays.revision==nil and len(keys($s.displays.outputs))>0 and not ($s.busy and $s.pending.op=="display-read") then
+    $s.displays=$displays.request_read($s.displays,"scales")
+  end
   if not $gap and deep_eq($change.binding,$s.binding) and $change.incarnation==$s.incarnation and $change.prev==$s.revision and $core.scale_only(keys($change.changed ?? {})) then
     $s.revision=$change.revision
   end
@@ -972,13 +1017,15 @@ end
 fn observe_outputs($s,$change,$gap)
   if not $s.connected then return $s end
   if $gap then
-    $s.displays=$displays.refresh($s.displays,$s.binding)
+    $s.displays=$displays.request_read($s.displays,"outputs")
   else
     $before=$s.displays.outputs
     $s.displays.outputs=$displays.comp_delta($before,$change)
-    if deep_eq($before,$s.displays.outputs) then return $s end
-    if not deep_eq(sort(keys($before)),sort(keys($s.displays.outputs))) then
-      $s.displays=$displays.read_settings($s.displays,$s.binding)
+    if $s.busy and $s.pending.op=="display-read" and $s.pending.scope=="outputs" and $displays.output_event($change) then
+      $s.displays=$displays.request_read($s.displays,"outputs")
+    elif deep_eq($before,$s.displays.outputs) then return $s
+    elif not deep_eq(sort(keys($before)),sort(keys($s.displays.outputs))) then
+      $s.displays=$displays.request_read($s.displays,"scales")
     end
   end
   $s=queued_prefs($s);publish_prefs($s)
@@ -997,6 +1044,13 @@ on prefs.notice
     $state=observe_outputs($state,$change,$gap or $topic=="bus.overflow")
   elif $topic=="settingsd.desktop.keys.default.wallpaper" then
     $state.wallpaper_refresh=true
+  elif $topic=="settingsd.desktop.keys.default.displays" then
+    -- Other display keys arrive in the retained prefix view. Scale keeps its
+    -- exact-key read and follows the atomic delta stream for its fence.
+    if not $gap and deep_eq($change.binding,$state.binding) and type($change.values)=="map" then
+      $state.displays.other=$displays.other_values($change.values)
+      publish_prefs($state)
+    end
   elif starts_with($topic,"settingsd.desktop.keys.default.") or $topic=="settingsd.desktop.look.default" then
     $state=hint_prefs($state)
   elif $topic=="sound.changed" then
@@ -1004,9 +1058,11 @@ on prefs.notice
   elif $topic=="bus.connected" then
     -- A change may have been missed while the Bus was away.
     $state.connected=true;$state=$sound.changed($state,monotonic());$state=$panel.refresh($state);$state=hint_prefs($state)
-    if $state.subscribed then $state.displays=$displays.refresh($state.displays,$state.binding);publish_prefs($state) end
+    $state.displays=$displays.request_read($state.displays,"outputs")
+    $state=pump_display($state);publish_prefs($state)
   elif $topic=="bus.disconnected" then
-    $state.displays.revision=nil
+    $state.displays=$displays.request_read($state.displays,"outputs")
+    viu_timer("prefs-display-read",nil,{})
     $state.connected=false;$state.stale=true;$state.needs_read=true;publish_prefs($state)
   elif $topic==$panel.topic() then
     if $gap or $change.delta!=true then

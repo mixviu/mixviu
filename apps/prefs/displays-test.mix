@@ -4,6 +4,7 @@ $core=require("core.mix")
 $pages=require("pages.mix")
 $actions=require("actions.mix")
 $displays=require("displays.mix")
+$writes=require("write-policy.mix")
 
 fn check($condition,$message)
   if not $condition then raise("DISPLAY_SCALE",$message) end
@@ -16,7 +17,7 @@ $s.catalog_all=viu_settings("describe").keys
 $s.connected=true;$s.stale=false;$s.role="authority";$s.revision="6";$s.incarnation="example-incarnation"
 $s.displays.outputs=$displays.inventory({o_hdmi_a_1:{name:"HDMI-A-1",scale:2.5},o_dp_1:{name:"DP-1",scale:1.2}})
 $s.displays.revision="7";$s.displays.incarnation=$s.incarnation
-$values={};$values[$key]=nil;$values[$other]=125;$s.displays.values=$values
+$values={};$values[$other]=125;$s.displays.values=$values
 $s=$pages.open_page($s,"displays",$key)
 $page=$pages.page_view($s,"displays")
 check($page.kind=="sections" and len($page.sections)==2,"one section per connected output")
@@ -29,12 +30,45 @@ check($options[0].label=="100 %" and $options[8].label=="300 %" and $options[9].
 $browser=$pages.browser($s)
 check($browser.sections[1].rows[0].value=="250 %","the stop matching the live default remains selectable")
 check(deep_eq($displays.selector($s.displays,$s.binding),{binding:$s.binding,view:"values",keys:[$other,$key]}),"settings.get names only the two visible scale keys")
+check($pages.stored($s,"displays.eDP-1.scale")==nil and $core.value_of($s,$core.key_info($s,"displays.eDP-1.scale"))==nil,"an unattached catalogue connector is absent")
+$wire=[]
+fn settings_wire($service,$command,$body)
+  global $wire
+  push($wire,{service:$service,command:$command,body:$body})
+  if $command=="comp.props.get" then return {rc:20,answer:nil} end
+  return {rc:0,answer:{values:$values,incarnation:$s.incarnation,revision:"7"}}
+end
+$scope=$displays.begin_read($displays.request_read($s.displays,"scales"),$s.binding)
+$loaded=$displays.read_scope($scope,fn($service,$command,$body)=settings_wire($service,$command,$body))
+check(deep_eq($wire,[{service:"settingsd",command:"settings.get",body:{binding:$s.binding,view:"values",keys:[$other,$key]}}]),"the display job sends the exact scoped values selector")
+check(not has_key($loaded.read.values,$key),"the wire read may omit an unset key")
+$wire=[]
+$failed=$displays.read_scope(merge($scope,{scope:"outputs"}),fn($service,$command,$body)=settings_wire($service,$command,$body))
+check(deep_eq($wire,[{service:$displays.comp,command:"comp.props.get",body:{path:"outputs"}}]),"a failed inventory does not send a settings read")
+$kept=$displays.finished_read($displays.request_read($s.displays,"outputs"),$failed)
+check(deep_eq($kept.outputs,$s.displays.outputs) and $kept.revision==nil,"a failed inventory retains outputs and invalidates the fence")
 
 $plan=$core.admitted($s,$key,175,"displays")
 $request=$core.apply_request($s,$plan.changes,$plan.reset)
 $changed={};$changed[$key]=175
 check(deep_eq(delete($request,"operation_id"),{binding:$s.binding,expected_incarnation:$s.incarnation,expected_revision:"7",changes:$changed,reset:[]}),"apply contains the chosen integer and the display read's fence")
 check(type($request.operation_id)=="string","apply has an operation ID")
+$receipt={operation_id:$request.operation_id,incarnation:$s.incarnation,revision:"8"}
+$accepted=$displays.confirmed($s.displays,$request,$receipt)
+check($accepted.values[$key]==175 and $accepted.revision=="8","the apply receipt inserts the first stored value")
+$mixed=merge($request,{changes:merge($changed,{"appearance.mode":"dark"})})
+check(deep_eq($accepted.values,$displays.confirmed($s.displays,$mixed,$receipt).values),"a mixed receipt confirms just the scale subset")
+$writing=$s;$writing.inflight_changes=$changed
+$refenced=$writes.display_refusal($writing,$request,{status:"conflict"},10)
+check($refenced.displays.want=="scales" and $refenced.queue_changes[$key]==175 and len(keys($refenced.inflight_changes))==0,"a conflict queues the intent behind a fresh scoped read")
+$refenced.displays=$displays.finished_read($refenced.displays,{read:{values:$values,incarnation:$s.incarnation,revision:"12"}})
+check($core.apply_request($refenced,$changed,[]).expected_revision=="12","the conflict retry uses the fresh fence")
+$unknown=$writes.display_refusal($writing,$request,{status:"outcome_unknown"},10)
+check($unknown.displays.recovery.operation_id==$request.operation_id and $unknown.inflight_changes[$key]==175 and not $displays.ready($unknown),"an uncertain write holds the original operation until checked")
+$known=$writes.display_recovered($unknown,$request,{status:{receipt:$receipt}})
+check($known.displays.recovery==nil and len(keys($known.queue_changes))==0 and len(keys($known.inflight_changes))==0,"a durable receipt settles the write without another apply")
+$retry=$writes.display_recovered($unknown,$request,{status:{status:"unknown_operation",role:"authority",incarnation:$s.incarnation}})
+check($retry.displays.recovery==nil and $retry.queue_changes[$key]==175,"an uncommitted operation can retry after a read")
 $plan=$core.admitted($s,$key,nil,"displays")
 $reset=$core.apply_request($s,$plan.changes,$plan.reset)
 check(deep_eq($reset.changes,{}) and deep_eq($reset.reset,[$key]),"Default clears the setting")
@@ -49,10 +83,15 @@ $actions_list=$actions.bus_actions($s).actions
 check(any($actions_list,fn($a)=$a.id=="displays.scale.get" and $a.enabled),"agents can find the read action")
 check(any($actions_list,fn($a)=$a.id=="displays.scale.set" and $a.enabled),"agents can find the set action")
 
-$delta={binding:$s.binding,incarnation:$s.incarnation,prev:"7",revision:"8",changed:merge($changed,{"displays.DP-2.scale":200})}
+$custom={};$custom[$key]=260
+$delta={binding:$s.binding,incarnation:$s.incarnation,prev:"7",revision:"8",changed:merge($custom,{"displays.DP-2.scale":200})}
 $s.displays=$displays.delta($s.displays,$s.binding,$delta,false)
 check($s.displays.revision=="8" and not has_key($s.displays.values,"displays.DP-2.scale"),"delta advances the fence and keeps the exact scope")
-check($displays.readout($s,"HDMI-A-1").value==175,"the read action reports the saved stop")
+check($displays.readout($s,"HDMI-A-1").stored==260 and $pages.browser($s).sections[1].rows[0].value=="260 %","a first off-stop value from settingsd is shown as authored")
+$racing=$displays.finished_read($s.displays,{read:{values:$values,incarnation:$s.incarnation,revision:"7"}})
+check($racing.want=="scales" and $racing.values[$key]==260,"a snapshot behind an observed delta cannot overwrite it")
+$s.displays.other=$displays.other_values({"displays.HDMI-A-1.mode":"1920x1080@60","displays.HDMI-A-1.scale":260})
+check($pages.stored($s,"displays.HDMI-A-1.mode")=="1920x1080@60" and len(keys($s.displays.other))==1,"the prefix payload keeps non-scale display values")
 $delta.prev="8";$delta.revision="9";$delta.changed={};$delta.changed[$key]=nil
 $s.displays=$displays.delta($s.displays,$s.binding,$delta,false)
 $s.displays.outputs=$displays.comp_delta($s.displays.outputs,{path:"outputs.o_hdmi_a_1.scale",new:2})
@@ -61,4 +100,7 @@ $gap=$displays.delta($s.displays,$s.binding,merge($delta,{prev:"11",revision:"12
 check($gap.revision==nil,"a missed revision needs a new scoped read")
 $s.displays.outputs=$displays.comp_delta($s.displays.outputs,{path:"outputs.o_dp_1",new:nil})
 check(len($pages.page_view($s,"displays").sections)==1,"unplugging an output removes its row")
+$s.queue_changes={"displays.DP-1.scale":175,"appearance.mode":"dark"}
+$s=$displays.prune_queue($s,"Disconnected")
+check(deep_eq($s.queue_changes,{"appearance.mode":"dark"}),"unplugging clears its queued scale and leaves unrelated writes eligible")
 print("PASS Prefs display scale")
