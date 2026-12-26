@@ -12,6 +12,16 @@ try
   $ui=require($tmp)
   $status={tabs:[],edit:{},status:"Failed: Finish the open dialog first",chooser_hint:"Enter the full path in the dialog."}
   if $ui.ced_status($status,nil).left!=$status.status then raise("DIALOG_TEXT","a failure must take precedence over the chooser hint") end
+  $tab=fn($id,$path)={document:$id,path:$path,reattach_needed:true}
+  for $case in [
+    {tabs:[$tab("1","/x/a.txt")],told:{"1":"Failed: Permission denied"},want:"/x/a.txt: Failed: Permission denied"},
+    {tabs:[$tab("1",nil)],told:{"1":"Failed: Permission denied"},want:"untitled-1: Failed: Permission denied"},
+    {tabs:[$tab("1","/x/a.txt")],told:{"1":"Failed: a.txt is gone"},want:"Failed: a.txt is gone"},
+    {tabs:[$tab("1","/x/a.txt"),$tab("2","/y/a.txt")],told:{"1":"Failed: a.txt is gone","2":"Failed: /y/a.txt is gone"},want:"/x/a.txt: Failed: a.txt is gone · Failed: /y/a.txt is gone"}
+  ]
+    $left=$ui.ced_status({tabs:$case.tabs,edit:{},status:"",reattach_told:$case.told},{overwrite:false,language:"Text",rev:1,phase:"live",pending:0,selection:{head:{line:1,col:1}}}).left
+    if $left!=$case.want then raise("DIALOG_TEXT","a warning must say which file it is about: "..$left) end
+  end
 for $id in ["save-dialog","goto-dialog"]
   $s={dialog_call:nil,save_path:"kept",goto_text:"3",save_dialog:true,goto_dialog:true}
   $s=$ui.ced_ui_intent($s,{id:$id,action:"answer",value:{choice:"cancel"}})
