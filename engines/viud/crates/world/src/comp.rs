@@ -1121,13 +1121,17 @@ impl CompState {
             .unwrap_or_default()
     }
 
-    pub fn saved_tile_splits(&self, include_output: impl Fn(&str) -> bool) -> serde_json::Value {
-        let splits: Vec<_> = self
+    pub fn saved_tile_splits(&self) -> serde_json::Value {
+        let specs = self
             .tile_specs
             .iter()
-            .filter(|((output, workspace), _)| {
-                *workspace <= self.workspaces.count && include_output(output)
-            })
+            .filter(|((_, workspace), _)| *workspace <= self.workspaces.count);
+        // Keep the live layout first if new splits push the saved set over
+        // the cap. The other rows may belong to displays still to be seen.
+        let splits: Vec<_> = specs
+            .clone()
+            .filter(|((output, _), _)| self.usable.contains_key(output))
+            .chain(specs.filter(|((output, _), _)| !self.usable.contains_key(output)))
             .take(MAX_SAVED_TILE_SPLITS)
             .map(|((output, workspace), spec)| {
                 serde_json::json!({"output": output, "workspace": workspace, "spec": spec.body()})
@@ -1137,8 +1141,8 @@ impl CompState {
     }
 
     pub fn restore_tile_splits(&mut self, splits: &serde_json::Value) {
-        // Outputs may be mapped in stages. Keep bounded candidates until
-        // shutdown can compare them with the final mapped inventory.
+        // Outputs may be mapped in stages or absent for a whole session.
+        // A work-area refresh only retires a split on known removal.
         for row in splits
             .as_array()
             .into_iter()

@@ -299,19 +299,6 @@ fn apply(
         },
         _ => Placement::Floating,
     };
-    if placement.constrained()
-        && let Some(g) = spec.geometry
-    {
-        comp.save_float_geometry(
-            id,
-            FloatGeometry {
-                location: (g.x, g.y).into(),
-                size: (g.w, g.h).into(),
-                output: output.name(),
-            },
-        );
-    }
-    comp.set_placement(id, window, placement.clone());
     let floating = spec.geometry.and_then(|g| {
         let bounds = super::geometry::usable_area(
             output,
@@ -332,6 +319,21 @@ fn apply(
             (w, h).into(),
         ))
     });
+    // Save the clamped rectangle: the saved display or scale may be gone after a
+    // restart, and un-tile/un-maximise reuses this geometry unclamped.
+    if placement.constrained()
+        && let Some(area) = floating
+    {
+        comp.save_float_geometry(
+            id,
+            FloatGeometry {
+                location: area.loc,
+                size: area.size,
+                output: output.name(),
+            },
+        );
+    }
+    comp.set_placement(id, window, placement.clone());
     let area = if placement == Placement::Floating {
         floating
     } else {
