@@ -41,8 +41,15 @@ fn snapshot()
   return {output:"FAKE-1",generation:$st.generation, revision:$st.revision, dialog:$st.dialog == nil ? {occupied:false} : merge($st.dialog,{occupied:true}), panels:$panels}
 end
 
+fn view()
+  return json_encode({dialog:$st.dialog, panels:$st.panels, holds:$holds})
+end
+
+-- The state a service starts with is not a change, so it is never published.
+$st.published = view()
+
 fn changed()
-  $view = json_encode({dialog:$st.dialog, panels:$st.panels, holds:$holds})
+  $view = view()
   if $view == $st.published then return end
   $st.published = $view
   $st.revision = $st.revision + 1
