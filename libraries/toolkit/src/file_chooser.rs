@@ -150,6 +150,7 @@ pub struct FileChooser {
     pending: Option<Receiver<Result<Answer, String>>>,
     started: bool,
     scroll_to_cursor: bool,
+    options_height: Option<f32>,
 }
 
 impl FileChooser {
@@ -226,6 +227,7 @@ impl FileChooser {
             pending: None,
             started: false,
             scroll_to_cursor: false,
+            options_height: None,
         }
     }
 
@@ -572,16 +574,35 @@ impl FileChooser {
         let mut clicked = None;
         let mut double = None;
         self.row_ids.clear();
+        let field_height = field::height_of(ui.ctx());
+        let option_rows = self
+            .contract
+            .as_ref()
+            .map_or(0, |r| r.choices.len() + usize::from(r.filter_menu));
+        let available = ui.available_height();
+        let reserved = field_height * option_rows as f32 * 1.5;
+        // Keep egui's existing 64-point list minimum when the options fit.
+        let list_height = (available - reserved).max(field_height).max(64.0);
+        let (list_height, options_height) = if option_rows > 0 {
+            let wanted = self.options_height.unwrap_or(reserved);
+            let room = available - ui.spacing().item_spacing.y;
+            if list_height + wanted > room {
+                // Within the body's budget (the dialog has reserved its footer),
+                // give the list at least half and let the options scroll.
+                // A very short compact dialog can scroll its body to these panes.
+                let room = room.max(2.0 * field_height);
+                let options = wanted.min(room / 2.0);
+                (room - options, options)
+            } else {
+                (list_height, room - list_height)
+            }
+        } else {
+            (list_height, 0.0)
+        };
         egui::ScrollArea::vertical()
             .id_salt(self.id.with("list"))
-            .max_height(
-                (ui.available_height()
-                    - field::height_of(ui.ctx())
-                        * self.contract.as_ref().map_or(0.0, |r| {
-                            (r.choices.len() + usize::from(r.filter_menu)) as f32 * 1.5
-                        }))
-                .max(field::height_of(ui.ctx())),
-            )
+            .max_height(list_height)
+            .min_scrolled_height(list_height.min(64.0))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 use crate::collection;
@@ -719,7 +740,22 @@ impl FileChooser {
         } else if activate {
             self.pick(&ctx);
         }
-        self.options(ui);
+        if option_rows > 0 {
+            let shown = egui::ScrollArea::vertical()
+                .id_salt(self.id.with("options"))
+                .max_height(options_height)
+                .min_scrolled_height(options_height.min(field_height))
+                .auto_shrink([false, true])
+                .show(ui, |ui| self.options(ui));
+            if shown.inner && !ui.clip_rect().contains_rect(shown.inner_rect) {
+                // At the smallest sizes the compact dialog may scroll as well.
+                ui.scroll_to_rect(shown.inner_rect, None);
+            }
+            let height = shown.content_size.y;
+            if self.options_height.replace(height) != Some(height) {
+                ui.request_repaint();
+            }
+        }
     }
 
     fn up(&mut self, ctx: &Context) {
@@ -736,11 +772,12 @@ impl FileChooser {
         }
     }
 
-    fn options(&mut self, ui: &mut egui::Ui) {
+    fn options(&mut self, ui: &mut egui::Ui) -> bool {
         let Some(request) = &mut self.contract else {
-            return;
+            return false;
         };
         let mut changed = false;
+        let mut focused = false;
         if request.filter_menu {
             ui.horizontal(|ui| {
                 ui.label(own("file-chooser-filter"));
@@ -750,10 +787,14 @@ impl FileChooser {
                     .position(|f| Some(f) == request.current_filter.as_ref())
                     .unwrap_or(0);
                 let labels: Vec<_> = request.filters.iter().map(|f| &f.name).collect();
-                if crate::combo::show(ui, self.id.with("filter"), &mut index, &labels, None)
-                    .accessible_name(own("file-chooser-filter"))
-                    .changed()
-                {
+                let response =
+                    crate::combo::show(ui, self.id.with("filter"), &mut index, &labels, None)
+                        .accessible_name(own("file-chooser-filter"));
+                if response.gained_focus() {
+                    response.scroll_to_me(None);
+                    focused = true;
+                }
+                if response.changed() {
                     request.current_filter = request.filters.get(index).cloned();
                     changed = true;
                 }
@@ -761,14 +802,13 @@ impl FileChooser {
         }
         for choice in &request.choices {
             let value = self.values.get_mut(&choice.id).expect("choice default");
-            if choice.options.is_empty() {
+            let response = if choice.options.is_empty() {
                 let mut checked = value == "true";
-                if ui
-                    .add(toggle::Checkbox::new(&mut checked, &choice.label))
-                    .changed()
-                {
+                let response = ui.add(toggle::Checkbox::new(&mut checked, &choice.label));
+                if response.changed() {
                     *value = checked.to_string();
                 }
+                response
             } else {
                 ui.horizontal(|ui| {
                     ui.label(&choice.label);
@@ -778,18 +818,25 @@ impl FileChooser {
                         .position(|o| &o.id == value)
                         .unwrap_or(0);
                     let labels: Vec<_> = choice.options.iter().map(|o| &o.label).collect();
-                    if crate::combo::show(ui, self.id.with(&choice.id), &mut index, &labels, None)
-                        .accessible_name(&choice.label)
-                        .changed()
-                    {
+                    let response =
+                        crate::combo::show(ui, self.id.with(&choice.id), &mut index, &labels, None)
+                            .accessible_name(&choice.label);
+                    if response.changed() {
                         *value = choice.options[index].id.clone();
                     }
-                });
+                    response
+                })
+                .inner
+            };
+            if response.gained_focus() {
+                response.scroll_to_me(None);
+                focused = true;
             }
         }
         if changed {
             self.open(ui.ctx(), self.directory.clone());
         }
+        focused
     }
 
     fn open(&mut self, ctx: &Context, path: PathBuf) {

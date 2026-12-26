@@ -72,36 +72,48 @@ fn wait_for<S>(h: &mut Harness<'_, S>, ready: impl Fn(&Harness<'_, S>) -> bool) 
     }
 }
 
-#[test]
-fn many_choices_keep_both_buttons_clickable() {
-    for size in [
-        egui::vec2(1280.0, 480.0),
-        egui::vec2(1280.0, 479.0),
-        egui::vec2(1280.0, 481.0),
-        Vec2::from(toolkit::window::MIN_SIZE),
+fn check_footer(size: Vec2) {
+    let dir = tempfile::tempdir().unwrap();
+    for (label, outcome) in [
+        ("Open", Outcome::Picked(vec![dir.path().to_owned()])),
+        ("Cancel", Outcome::Cancelled),
     ] {
-        let dir = tempfile::tempdir().unwrap();
-        for (label, outcome) in [
-            ("Open", Outcome::Picked(vec![dir.path().to_owned()])),
-            ("Cancel", Outcome::Cancelled),
-        ] {
-            let mut h = chooser(size, 16, &dir);
-            for button in ["Open", "Cancel"] {
-                let rect = h.get_by_label(button).rect();
-                assert!(
-                    h.ctx.content_rect().contains_rect(rect),
-                    "{size:?}: {button} {rect:?}"
-                );
-            }
-            let at = h.get_by_label(label).rect().center();
-            h.hover_at(at);
-            h.drag_at(at);
-            h.drop_at(at);
-            h.run();
-            wait_for(&mut h, |h| h.state().1.is_some());
-            assert_eq!(h.state().1, Some(outcome), "{size:?}, {label}");
+        let mut h = chooser(size, 16, &dir);
+        for button in ["Open", "Cancel"] {
+            let rect = h.get_by_label(button).rect();
+            assert!(
+                h.ctx.content_rect().contains_rect(rect),
+                "{size:?}: {button} {rect:?}"
+            );
         }
+        let at = h.get_by_label(label).rect().center();
+        h.hover_at(at);
+        h.drag_at(at);
+        h.drop_at(at);
+        h.run();
+        wait_for(&mut h, |h| h.state().1.is_some());
+        assert_eq!(h.state().1, Some(outcome), "{size:?}, {label}");
     }
+}
+
+#[test]
+fn many_choices_keep_both_buttons_clickable_at_the_compact_threshold() {
+    check_footer(egui::vec2(1280.0, 480.0));
+}
+
+#[test]
+fn many_choices_keep_both_buttons_clickable_below_the_compact_threshold() {
+    check_footer(egui::vec2(1280.0, 479.0));
+}
+
+#[test]
+fn many_choices_keep_both_buttons_clickable_above_the_compact_threshold() {
+    check_footer(egui::vec2(1280.0, 481.0));
+}
+
+#[test]
+fn many_choices_keep_both_buttons_clickable_at_the_minimum_window_size() {
+    check_footer(Vec2::from(toolkit::window::MIN_SIZE));
 }
 
 #[test]
@@ -144,7 +156,9 @@ fn tab_reveals_the_last_choice() {
     h.run_steps(30);
     let last = h.get_by_role_and_label(Role::ComboBox, "Choice 15").rect();
     assert!(h.ctx.content_rect().contains_rect(last), "{last:?}");
-    assert!(list.bottom() <= last.top() && last.bottom() <= footer.top());
+    let options = h.get_by_role(Role::ScrollBar).rect();
+    assert!(list.bottom() <= options.top() && options.bottom() <= footer.top());
+    assert!(options.y_range().contains(last.top()) && options.y_range().contains(last.bottom()));
     assert_eq!(h.get_by_label("Reports").rect(), list);
     assert_eq!(h.get_by_label("Open").rect(), footer);
 }
