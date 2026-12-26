@@ -20,7 +20,11 @@ fn after(start: f64, modifiers: Modifiers, key: Key) -> f64 {
     h.run_steps(2);
     h.get_by_label("Level").focus();
     h.run_steps(2);
-    assert_eq!(*h.state(), start, "focus alone moves nothing");
+    assert_eq!(
+        h.state().clamp(0.0, 102.0),
+        start.clamp(0.0, 102.0),
+        "focus alone moves nothing"
+    );
     h.key_press_modifiers(modifiers, key);
     h.run_steps(3);
     *h.state()
@@ -42,6 +46,9 @@ fn a_key_goes_to_the_next_stop_in_its_direction() {
         (102.0, Key::ArrowLeft, 100.0),
         (102.0, Key::ArrowRight, 102.0),
         (0.0, Key::ArrowLeft, 0.0),
+        // A value from outside the range starts at the end where it is drawn.
+        (-1.0, Key::ArrowRight, 5.0),
+        (106.0, Key::ArrowLeft, 100.0),
     ] {
         let end = after(start, Modifiers::NONE, key);
         assert_eq!(end, stop, "{key:?} from {start}");

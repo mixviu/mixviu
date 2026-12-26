@@ -350,7 +350,12 @@ impl Widget for Slider<'_> {
         let moved_by = |v: f64, amount: f64| {
             if snap && amount != 0.0 {
                 let stops = (amount.abs() / step).round().max(1.0);
-                clamp(crate::field::along(v, &range, step, stops.copysign(amount)))
+                clamp(crate::field::along(
+                    clamp(v),
+                    &range,
+                    step,
+                    stops.copysign(amount),
+                ))
             } else {
                 clamp(v + amount)
             }
