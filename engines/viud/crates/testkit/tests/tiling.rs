@@ -379,13 +379,16 @@ fn client_growth_reserves_the_neighbours_minimum_and_recovers_from_zero_height()
     for (width, height, expected, events) in [
         (600, 720, 900, 1),
         (960, 720, 1280, 1),
-        (810, 363, 1280, 0),
+        (1620, 726, 1280, 0),
     ] {
         h.client.attach(&surface, width, height);
         h.roundtrip();
         refresh_tiles(&mut h, &windows);
         assert_eq!(slot::decided_size(&phone), Some((expected, 1080).into()));
-        assert_eq!(slot::decided_size(&term), Some((1920 - expected, 1080).into()));
+        assert_eq!(
+            slot::decided_size(&term),
+            Some((1920 - expected, 1080).into())
+        );
         let view = command(&mut h, &phone, "comp.tiles.get", json!({}));
         assert_eq!(view["split"]["x"], f64::from(1920 - expected) / 1920.0);
         assert_eq!(tile_events(&mut h).len(), events);
@@ -396,6 +399,20 @@ fn client_growth_reserves_the_neighbours_minimum_and_recovers_from_zero_height()
     refresh_tiles(&mut h, &windows);
     assert!(tile_events(&mut h).is_empty());
     assert_eq!(slot::decided_size(&term), Some((640, 1080).into()));
+
+    // A hint-only commit also changes the limit, in either direction.
+    for minimum in [720, 640] {
+        top.set_min_size(minimum, 0);
+        h.client.commit(&term_surface);
+        h.roundtrip();
+        refresh_tiles(&mut h, &windows);
+        assert_eq!(slot::decided_size(&term), Some((minimum, 1080).into()));
+        assert_eq!(
+            slot::decided_size(&phone),
+            Some((1920 - minimum, 1080).into())
+        );
+        assert_eq!(tile_events(&mut h).len(), 1);
+    }
 
     h.wire.inner.comp.reserved.insert(
         "testkit-0".into(),

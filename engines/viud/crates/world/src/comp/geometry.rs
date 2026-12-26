@@ -755,7 +755,7 @@ pub fn refresh_usable(
             change.windows = true;
             continue;
         }
-        let Some(area) = placement_area_with_occupancy(comp, space, *id, window, Some(&occupancy))
+        let Some(content) = placement_area_with_occupancy(comp, space, *id, window, Some(&occupancy))
         else {
             continue;
         };
@@ -767,20 +767,20 @@ pub fn refresh_usable(
                 })
             },
         );
-        if space.element_location(window) != Some(area.loc)
-            || slot::decided_size(window) != Some(area.size)
+        if space.element_location(window) != Some(content.loc)
+            || slot::decided_size(window) != Some(content.size)
             || maximized != placement.maximized()
         {
             if !maximized
                 && matches!(placement, Placement::Tiled { .. })
-                && tile_layout::accepted(comp, *id, area.size)
+                && tile_layout::accepted(comp, *id, content.size)
             {
                 // Configuring the client's rounded answer back to it can
                 // make it round down again on every commit.
-                slot::set_expected_size(window, area.size);
-                space.map_element(window.clone(), area.loc, false);
+                slot::set_expected_size(window, content.size);
+                space.map_element(window.clone(), content.loc, false);
             } else {
-                apply(space, window, area, placement.maximized());
+                apply(space, window, content, placement.maximized());
             }
             change.windows = true;
         }

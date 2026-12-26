@@ -20,7 +20,9 @@ fn demand(rule: SplitRule, size: Size<i32, Logical>) -> (bool, bool, f64) {
     match rule {
         SplitRule::Fraction { fraction } => (true, false, f64::from(size.w) * fraction),
         // An occupied slot can still be waiting for its first buffer.
-        SplitRule::Client { slot } => (slot.horizontal(), false, f64::from(axes(slot, size).0) / 2.0),
+        SplitRule::Client { slot } => {
+            (slot.horizontal(), false, f64::from(axes(slot, size).0) / 2.0)
+        }
         SplitRule::Pixels { slot, px } => (slot.horizontal(), slot.trailing(), f64::from(px)),
         SplitRule::Aspect { slot, aspect } => {
             let extent = if slot.horizontal() {
@@ -91,7 +93,6 @@ fn gap(comp: &CompState, window: &Window) -> i32 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct ClientFit {
     id: SurfaceId,
-    seq: u64,
     available: Size<i32, Logical>,
     inset: i32,
     committed: Size<i32, Logical>,
@@ -151,8 +152,7 @@ fn client_fit(
     if geometry::fullscreen_owns(window) {
         return previous;
     }
-    let seq = comp.commits(id);
-    if seq == 0 && window.toplevel().is_some() {
+    if comp.commits(id) == 0 && window.toplevel().is_some() {
         return None;
     }
     let available = decor::window::content_area(window, area).size;
@@ -189,7 +189,6 @@ fn client_fit(
     };
     Some(ClientFit {
         id,
-        seq,
         available,
         inset,
         committed,
@@ -205,40 +204,43 @@ fn resolved(rule: SplitRule, fit: Option<ClientFit>) -> SplitRule {
     }
 }
 
+/// Every participant can change its minimum. Only the named side's
+/// committed size drives the seam, even if the fill client rounds too.
+pub(super) struct TileInput {
+    minimum: (i32, i32),
+    source_size: Option<Size<i32, Logical>>,
+}
+
+/// Buffer events follow Window::on_commit. A repaint of the same size
+/// leaves the layout cache untouched, including its revision.
+pub(super) fn on_buffer(comp: &mut CompState, id: SurfaceId) {
+    if !comp.tile_inputs.is_empty()
+        && comp.tile_client_revision.is_some()
+        && let Some(input) = comp.tile_inputs.get(&id)
+        && let Some((_, window)) = comp.placements.get(&id)
+        && (input.minimum != geometry::size_hints(window).0
+            || input
+                .source_size
+                .is_some_and(|size| size != window.geometry().size))
+    {
+        comp.tile_client_revision = None;
+    }
+}
+
 pub(super) fn refresh_clients(comp: &mut CompState, space: &Space<Window>, usable_changed: bool) {
-    // The dispatch loop refreshes usable areas even on animation frames.
     // Usable geometry is independent of registry edits and buffer commits.
-    let revision = (comp.content, comp.tile_gap);
-    let changed = usable_changed || comp.tile_client_revision != revision;
+    let revision = Some((comp.content, comp.tile_gap));
+    if !usable_changed && comp.tile_client_revision == revision {
+        return;
+    }
     comp.tile_client_revision = revision;
+    comp.tile_inputs.clear();
     for (key, spec) in &comp.tile_specs {
         let SplitRule::Client { slot } = spec.rule else {
             continue;
         };
         let old = comp.tile_clients.get(key).copied();
-        let source = if changed {
-            client_window(comp, &key.0, key.1, slot)
-        } else {
-            let Some(fit) = old else {
-                continue;
-            };
-            let seq = comp.commits(fit.id);
-            if seq == fit.seq {
-                continue;
-            }
-            let source = comp.placements.get(&fit.id).map(|(_, w)| (fit.id, w));
-            if let Some((_, window)) = source
-                && window.geometry().size == fit.committed
-            {
-                // A redraw only advances the cursor. Skip chrome, gap,
-                // ratio and minimum-size calculations entirely.
-                if let Some(entry) = comp.tile_clients.get_mut(key) {
-                    entry.seq = seq;
-                }
-                continue;
-            }
-            source
-        };
+        let source = client_window(comp, &key.0, key.1, slot);
         let next = comp.usable.get(&key.0).and_then(|area| {
             let mut fit = client_fit(comp, slot, *area, source?, old)?;
             let requested = fit.extent;
@@ -249,6 +251,20 @@ pub(super) fn refresh_clients(comp: &mut CompState, space: &Space<Window>, usabl
             }
             Some(fit)
         });
+        let owner = source.map(|(id, _)| id);
+        for (&id, (placement, window)) in &comp.placements {
+            if matches!(placement, Placement::Tiled { output, .. } if output == &key.0)
+                && workspace(comp, id) == key.1
+            {
+                comp.tile_inputs.insert(
+                    id,
+                    TileInput {
+                        minimum: geometry::size_hints(window).0,
+                        source_size: (owner == Some(id)).then(|| window.geometry().size),
+                    },
+                );
+            }
+        }
         if next != old {
             if let Some(fit) = next {
                 comp.tile_clients.insert(key.clone(), fit);
@@ -377,6 +393,7 @@ pub(super) fn set_spec(
 ) -> Result<(), ControlReply> {
     // Restoring the stock layout keeps the legacy size-hint behaviour.
     if spec == SplitSpec::default() {
+        comp.tile_client_revision = None;
         comp.tile_clients.remove(&(output.clone(), index));
         comp.tile_specs.remove(&(output, index));
         return Ok(());
@@ -407,6 +424,7 @@ pub(super) fn set_spec(
         client_fit(comp, slot, area, window, old)
     });
     validate_split(comp, space, &key, area, spec.fill, resolved(spec.rule, fit))?;
+    comp.tile_client_revision = None;
     if let Some(fit) = fit {
         if fit.extent.is_none() {
             warn!("client tile cannot fit on {key:?}, using the fill split");
