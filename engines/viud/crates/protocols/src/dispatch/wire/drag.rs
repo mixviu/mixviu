@@ -212,6 +212,17 @@ impl ToplevelDragState {
             .find_map(|d| d.live().map(|a| a.surface))
     }
 
+    /// Is `surface`'s client dragging a tab? A toplevel it creates meanwhile is
+    /// the torn-off one, which may be attached only after its first commit.
+    pub fn is_dragging(&self, surface: &WlSurface) -> bool {
+        self.drags
+            .values()
+            .filter(|d| d.is_alive())
+            .filter_map(|d| d.data::<ToplevelDragData>())
+            .filter(|d| d.active.lock().is_ok_and(|a| *a))
+            .any(|d| d.source.id().same_client_as(&surface.id()))
+    }
+
     /// The carried surface together with its attach offset.
     ///
     /// Needed wherever the carried window has to be re-anchored without a
