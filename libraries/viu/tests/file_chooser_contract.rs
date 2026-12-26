@@ -92,9 +92,13 @@ fn check_footer(size: Vec2) {
         let row = h.get_by_label("Reports").rect();
         let footer = h.get_by_label("Open").rect();
         assert!(
-            h.query_all_by_role(Role::ScrollBar)
-                .any(|bar| bar.rect().top() >= row.bottom() && bar.rect().bottom() <= footer.top()),
-            "{size:?}: expected a choices scrollbar between the file list and the footer"
+            h.query_all_by_role(Role::ScrollBar).any(|bar| {
+                let track = bar.rect();
+                track.height() > track.width()
+                    && track.top() >= row.bottom()
+                    && track.bottom() <= footer.top()
+            }),
+            "{size:?}: expected a vertical choices scrollbar between the file list and the footer"
         );
         let at = h.get_by_label(label).rect().center();
         h.hover_at(at);
@@ -166,7 +170,6 @@ fn tab_reveals_the_last_choice() {
     let list = h.get_by_label("Reports").rect();
     let footer = h.get_by_label("Open").rect();
     let last_before = h.get_by_role_and_label(Role::ComboBox, "Choice 15").rect();
-    assert!(last_before.bottom() > footer.top());
     for i in 0..16 {
         let label = format!("Choice {i}");
         for _ in 0..12 {
@@ -184,6 +187,7 @@ fn tab_reveals_the_last_choice() {
     h.run_steps(30);
     let last = h.get_by_role_and_label(Role::ComboBox, "Choice 15").rect();
     assert!(h.ctx.content_rect().contains_rect(last), "{last:?}");
+    assert!(last.top() < last_before.top());
     let options = h.get_by_role(Role::ScrollBar).rect();
     assert!(list.bottom() <= options.top() && options.bottom() <= footer.top());
     assert!(options.y_range().contains(last.top()) && options.y_range().contains(last.bottom()));
