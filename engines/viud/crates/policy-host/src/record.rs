@@ -1849,18 +1849,28 @@ mod tests {
     }
     #[test]
     fn slow_finaliser_stop_reply_is_observed_within_one_hundred_ms() {
+        // The stop is checked near 5, 15, 35, 75 and 155 ms, then every 100. A
+        // reply at 330 ms is seen near 355: checks that kept doubling, or were
+        // 200 ms apart, would leave it for longer. One at 650 ms does the same
+        // for a change that slows only the later checks.
+        for delay in [330, 650] {
+            assert_stop_reply_is_prompt(Duration::from_millis(delay));
+        }
+    }
+
+    fn assert_stop_reply_is_prompt(delay: Duration) {
         let root = std::env::temp_dir().join(recorder::bus::private_token().unwrap());
         std::fs::create_dir(&root).unwrap();
         let session = drain_fixture("slow-finaliser", &root);
         let mut events = smithay::reexports::calloop::EventLoop::<()>::try_new().unwrap();
         install_stop_waker(&session, events.handle());
         assert!(stop_stream(&mut session.borrow_mut(), false));
-        session
+        let finished = session
             .borrow_mut()
             .recording
             .as_mut()
             .unwrap()
-            .delay_finaliser_for_test(Duration::from_millis(650));
+            .delay_finaliser_for_test(delay);
         let began = Instant::now();
         while session
             .borrow()
@@ -1875,10 +1885,15 @@ mod tests {
                 .dispatch(Some(Duration::from_millis(10)), &mut ())
                 .unwrap();
         }
+        // Counted from the reply, not from the start: how late the finaliser
+        // thread ran is not the stop timer's doing. 50 ms is scheduling slack.
+        let waited = finished
+            .get()
+            .expect("the finaliser marks its reply before it sends it")
+            .elapsed();
         assert!(
-            began.elapsed() < Duration::from_millis(850),
-            "650ms finaliser reply took {:?}",
-            began.elapsed()
+            waited < Duration::from_millis(150),
+            "the reply of a {delay:?} finaliser waited {waited:?} to be seen"
         );
         drop(session);
         std::fs::remove_dir_all(root).unwrap();
