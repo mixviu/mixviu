@@ -34,6 +34,8 @@ fn shortcuts($s,$actions=nil)
   $out=[]
   for $a in ($actions ?? registry($s))
     $binding=$s.bindings[$a.id] ?? {}; $keys=$binding.keys ?? (if $a.shortcut==nil then [] else [$a.shortcut] end)
+    -- On/off commands that show no tick: a held key flips them once.
+    if contains(["view.tree","view.pause"],$a.id) then $a.repeat=false end
     for $key in $keys $entry=$a;$entry.shortcut=$key;push($out,$entry) end
   end
   return $out
