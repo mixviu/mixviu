@@ -984,10 +984,12 @@ fn clock_source(bottom: bool, fit: bool, time: &str) -> String {
     let child = if bottom { "clock_col" } else { "time" };
     let optional = if fit { ", optional: true" } else { "" };
     let details = if bottom {
-        format!(r#"
+        format!(
+            r#"
 clock_col: {{widget: "column", align: "center", children: ["time", "date"]}}
 date: {{widget: "text", size: 11, text: "Sun 27 Dec"{optional}}}
-"#)
+"#
+        )
     } else {
         String::new()
     };
@@ -1016,7 +1018,10 @@ fn clock_frame(
     scene.setup(&ctx);
     let mut output = ctx.run_ui(
         egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360., bar))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(360., bar),
+            )),
             ..Default::default()
         },
         |ui| {
@@ -1065,11 +1070,17 @@ fn fitted_clocks_keep_their_text_in_both_bars() {
             let text = clock_frame(&mut scene, bar, &mut readback);
             let rects = &scene.layout.nodes;
             let time = text.iter().find(|(label, ..)| label == "9:59").unwrap();
-            assert_eq!(time.1, expected_time, "bottom={bottom}, scale={scale}, font={interface:?}");
+            assert_eq!(
+                time.1, expected_time,
+                "bottom={bottom}, scale={scale}, font={interface:?}"
+            );
             assert!(rects["root"].contains_rect(rects["clock"]));
             let show_date = bottom && scale <= 1.25;
             assert_eq!(rects.contains_key("date"), show_date);
-            assert_eq!(text.iter().any(|(label, ..)| label == "Sun 27 Dec"), show_date);
+            assert_eq!(
+                text.iter().any(|(label, ..)| label == "Sun 27 Dec"),
+                show_date
+            );
             if bottom {
                 let (nodes, _) = readback.reply(egui::emath::TSTransform::IDENTITY, None);
                 assert_eq!(nodes["date"]["hidden"] == json!(true), !show_date);
@@ -1080,17 +1091,25 @@ fn fitted_clocks_keep_their_text_in_both_bars() {
                 assert!(rects["clock"].contains_rect(rect), "{id}: {rect:?}");
                 // Taffy snaps rectangle edges while egui can place a galley
                 // at a fractional origin.
-                assert!(rect.expand(0.5).contains_rect(painted), "{label} {size}: {painted:?} outside {rect:?}");
+                assert!(
+                    rect.expand(0.5).contains_rect(painted),
+                    "{label} {size}: {painted:?} outside {rect:?}"
+                );
             }
             if scale == 1. {
                 let original = clock_source(bottom, false, "9:59");
-                let mut original = SceneUi::with_look(content(&original, None, false), look.clone());
+                let mut original =
+                    SceneUi::with_look(content(&original, None, false), look.clone());
                 clock_frame(&mut original, bar, &mut readback::Readback::default());
                 assert_eq!(*rects, original.layout.nodes);
                 let changed = clock_source(bottom, true, "10:00");
                 let mut changed = SceneUi::with_look(content(&changed, None, false), look.clone());
                 let changed = clock_frame(&mut changed, bar, &mut readback::Readback::default());
-                assert!(changed.iter().any(|(label, size, _)| label == "10:00" && *size == expected_time));
+                assert!(
+                    changed
+                        .iter()
+                        .any(|(label, size, _)| label == "10:00" && *size == expected_time)
+                );
             }
         }
     }
@@ -1107,7 +1126,10 @@ fn fitted_clock_uses_the_design_line_height() {
     let mut scene = SceneUi::with_theme(content(&source, None, false), theme);
     assert_eq!(scene.text_styles().ui.line_height, Some(25.));
     let text = clock_frame(&mut scene, 36., &mut readback::Readback::default());
-    assert!(text.iter().any(|(label, size, _)| label == "9:59" && *size == 17.));
+    assert!(
+        text.iter()
+            .any(|(label, size, _)| label == "9:59" && *size == 17.)
+    );
     assert_eq!(scene.layout.nodes["time"].height(), 25.);
 }
 

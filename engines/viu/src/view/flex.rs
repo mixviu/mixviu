@@ -301,7 +301,11 @@ impl FittedText {
             corrected,
             Size {
                 width: actual.x.ceil().min(bounds.width),
-                height: if corrected > 0.0 { self.line(corrected) } else { 0.0 },
+                height: if corrected > 0.0 {
+                    self.line(corrected)
+                } else {
+                    0.0
+                },
             },
         ));
     }
@@ -341,8 +345,16 @@ fn fit_range(node: &Node, style: TextStyle) -> Option<(f32, f32)> {
 
 fn cap_to_parent(style: &mut Style) {
     for (size, min, max) in [
-        (style.size.width, &mut style.min_size.width, &mut style.max_size.width),
-        (style.size.height, &mut style.min_size.height, &mut style.max_size.height),
+        (
+            style.size.width,
+            &mut style.min_size.width,
+            &mut style.max_size.width,
+        ),
+        (
+            style.size.height,
+            &mut style.min_size.height,
+            &mut style.max_size.height,
+        ),
     ] {
         if size == Dimension::auto() {
             if *min == LengthPercentageAuto::auto() {
@@ -430,7 +442,8 @@ impl<'a> Builder<'a> {
         Some(match node.family.as_str() {
             "text" => {
                 let style = self.text_style(flag(node, "mono"));
-                let size = fit_range(node, style).map_or_else(|| style.node_size(node), |(_, max)| max);
+                let size =
+                    fit_range(node, style).map_or_else(|| style.node_size(node), |(_, max)| max);
                 number(node, "line_height")
                     .map(|v| v.clamp(0.1, 4096.))
                     .unwrap_or_else(|| style.line(size))
@@ -736,11 +749,12 @@ impl<'a> Builder<'a> {
                     })
                     .collect();
                 let optional = kids.iter().copied().find(|&child| {
-                    self.tree.get_node_context(child).is_some_and(|m| {
-                        nodes.get(&m.id).is_some_and(|n| flag(n, "optional"))
-                    })
+                    self.tree
+                        .get_node_context(child)
+                        .is_some_and(|m| nodes.get(&m.id).is_some_and(|n| flag(n, "optional")))
                 });
-                let responsive = optional.is_some() || kids.iter().any(|child| self.responsive.contains(child));
+                let responsive =
+                    optional.is_some() || kids.iter().any(|child| self.responsive.contains(child));
                 let mut style = self.container_style(nodes, node, style, main, responsive);
                 if node.family == "grid" {
                     style.display = Display::Grid;
@@ -780,8 +794,14 @@ impl<'a> Builder<'a> {
                     self.responsive.insert(created);
                 }
                 if let Some(child) = optional.filter(|_| node.family != "grid") {
-                    let gap = if main == Axis::Horizontal { "column_gap" } else { "row_gap" };
-                    let gap = number(node, gap).or_else(|| number(node, "gap")).unwrap_or_default();
+                    let gap = if main == Axis::Horizontal {
+                        "column_gap"
+                    } else {
+                        "row_gap"
+                    };
+                    let gap = number(node, gap)
+                        .or_else(|| number(node, "gap"))
+                        .unwrap_or_default();
                     self.optional.push((created, child, main, gap));
                 }
                 self.tree.set_node_context(created, Some(meta(None))).ok()?;
@@ -809,7 +829,10 @@ impl<'a> Builder<'a> {
                         measured: (self.measure)(line, max, mono, bold),
                         resolved: None,
                     };
-                    let id = self.tree.new_leaf_with_context(style, meta(Some(Leaf::Fit(fit)))).ok()?;
+                    let id = self
+                        .tree
+                        .new_leaf_with_context(style, meta(Some(Leaf::Fit(fit))))
+                        .ok()?;
                     self.fitted.push(id);
                     self.responsive.insert(id);
                     return Some(id);
@@ -1062,7 +1085,9 @@ fn leaf_size(
 ) -> Size<f32> {
     let line = |mono: bool, size: f32| styles.line(mono, size);
     let measured = match leaf {
-        Leaf::Fit(fit) => fit.resolved.map_or_else(|| fit.natural(floor), |(_, size)| size),
+        Leaf::Fit(fit) => fit
+            .resolved
+            .map_or_else(|| fit.natural(floor), |(_, size)| size),
         Leaf::Text {
             text,
             size,
@@ -1382,7 +1407,12 @@ pub(crate) fn layout(
             ..SceneLayout::default()
         };
     };
-    let Builder { mut tree, fitted, optional, .. } = builder;
+    let Builder {
+        mut tree,
+        fitted,
+        optional,
+        ..
+    } = builder;
     let available = Size {
         width: AvailableSpace::Definite(body.width()),
         height: height.map_or(AvailableSpace::MaxContent, AvailableSpace::Definite),

@@ -455,32 +455,71 @@ fn check_responsive_layout(doc: &SceneDocument, out: &mut Vec<Diagnostic>) {
         let mut error = |code, message| out.push(Diagnostic::error(code, node.line, message));
         if fitted(node) {
             if node.ports.contains_key("size") {
-                error("text-fit-size", format!("{id}: fit and size both set the font size. Remove size"));
+                error(
+                    "text-fit-size",
+                    format!("{id}: fit and size both set the font size. Remove size"),
+                );
             }
             if may_enable(node.ports.get("wrap")) {
-                error("text-fit-wrap", format!("{id}: fit needs a single line. Remove wrap"));
+                error(
+                    "text-fit-wrap",
+                    format!("{id}: fit needs a single line. Remove wrap"),
+                );
             }
-            if !["width", "height"].iter().any(|axis| constrained_axis(id, axis, doc, &parents)) {
-                error("text-fit-box", format!("{id}: fit needs a definite axis. Give the text or its container a fixed width or height, or allocate space with fill or grow"));
+            if !["width", "height"]
+                .iter()
+                .any(|axis| constrained_axis(id, axis, doc, &parents))
+            {
+                error(
+                    "text-fit-box",
+                    format!(
+                        "{id}: fit needs a definite axis. Give the text or its container a fixed width or height, or allocate space with fill or grow"
+                    ),
+                );
             }
         }
         if optional(node) {
             if fills_main(node, "width") || fills_main(node, "height") {
-                error("optional-grow", format!("{id}: optional conflicts with fill or grow. Remove the fill or grow declaration"));
+                error(
+                    "optional-grow",
+                    format!(
+                        "{id}: optional conflicts with fill or grow. Remove the fill or grow declaration"
+                    ),
+                );
             }
             let parent = parents.get(id.as_str()).copied();
             match parent.map(|id| (id, doc.nodes[id].widget.as_str())) {
                 Some((parent, "row" | "column")) => {
-                    let axis = if doc.nodes[parent].widget == "row" { "width" } else { "height" };
+                    let axis = if doc.nodes[parent].widget == "row" {
+                        "width"
+                    } else {
+                        "height"
+                    };
                     if !constrained_axis(parent, axis, doc, &parents) {
-                        error("optional-content-size", format!("{id}: {parent} has a content-sized {axis}. Give {parent} a definite {axis}"));
+                        error(
+                            "optional-content-size",
+                            format!(
+                                "{id}: {parent} has a content-sized {axis}. Give {parent} a definite {axis}"
+                            ),
+                        );
                     }
                 }
-                _ => error("optional-parent", format!("{id}: optional needs a row or column parent. Move the child into a row or column")),
+                _ => error(
+                    "optional-parent",
+                    format!(
+                        "{id}: optional needs a row or column parent. Move the child into a row or column"
+                    ),
+                ),
             }
         }
-        if optional_counts.get(id.as_str()).is_some_and(|&count| count > 1) {
-            error("optional-count", format!("{id}: only one child can be optional. Keep optional on a single child"));
+        if optional_counts
+            .get(id.as_str())
+            .is_some_and(|&count| count > 1)
+        {
+            error(
+                "optional-count",
+                format!("{id}: only one child can be optional. Keep optional on a single child"),
+            );
         }
     }
 }

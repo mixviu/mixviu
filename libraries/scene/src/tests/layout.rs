@@ -16,9 +16,12 @@ fn document(body: &str) -> SceneDocument {
 fn responsive_error(body: &str, code: &str, hint: &str) {
     let doc = document(body);
     let diagnostics = lint(&doc);
-    assert!(diagnostics.iter().any(|d| {
-        d.code == code && d.severity == Severity::Error && d.message.contains(hint)
-    }), "{diagnostics:?}");
+    assert!(
+        diagnostics.iter().any(|d| {
+            d.code == code && d.severity == Severity::Error && d.message.contains(hint)
+        }),
+        "{diagnostics:?}"
+    );
     assert!(resolve(&doc).is_err());
 }
 

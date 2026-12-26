@@ -992,7 +992,10 @@ pub(crate) fn paint(
     if !scene.layout.omitted.is_empty() {
         motion.keep_unseen(|key| {
             scene.layout.omitted.iter().any(|root| {
-                key == root || key.strip_prefix(root).is_some_and(|tail| tail.starts_with('/'))
+                key == root
+                    || key
+                        .strip_prefix(root)
+                        .is_some_and(|tail| tail.starts_with('/'))
             })
         });
     }
