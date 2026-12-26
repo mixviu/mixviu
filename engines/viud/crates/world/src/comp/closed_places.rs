@@ -55,13 +55,14 @@ impl ClosedPlaces {
         app: String,
         row: impl FnOnce(&str) -> Option<Value>,
     ) {
+        // First, so that the row of an earlier close never outlives this one.
+        self.discard(id);
         // A client chooses its app IDs and how often a window closes, so every
         // count is bounded before the row is built.
         if self.built >= MAX_BUILT {
             self.left_out += 1;
             return;
         }
-        self.discard(id);
         match self.by_app.get(app.as_str()) {
             Some(rows) if rows.len() >= MAX_WINDOWS => return,
             None if self.by_app.len() >= MAX_APPS => {
@@ -145,6 +146,19 @@ mod tests {
         }
         assert_eq!(built, MAX_BUILT);
         assert_eq!(places.left_out(), MAX_BUILT);
+    }
+
+    #[test]
+    fn a_close_past_the_limit_takes_the_earlier_row_of_its_window_with_it() {
+        let mut places = ClosedPlaces::default();
+        places.capture(SurfaceId(1), "kept".into(), |_| Some(json!(1)));
+        places.capture(SurfaceId(2), "app".into(), |_| Some(json!(2)));
+        for _ in 2..MAX_BUILT {
+            places.capture(SurfaceId(3), "other".into(), |_| None);
+        }
+        places.capture(SurfaceId(2), "app".into(), |_| panic!("built a row"));
+        assert_eq!(places.left_out(), 1);
+        assert_eq!(places.into_rows().collect::<Vec<_>>(), vec![json!(1)]);
     }
 
     #[test]
