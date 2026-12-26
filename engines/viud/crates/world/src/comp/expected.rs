@@ -45,6 +45,7 @@ impl Pending {
                         "output",
                         "keep_above",
                         "all_workspaces",
+                        "title_bar",
                     ] {
                         if let Some(value) = row.get(key).filter(|value| !value.is_null()) {
                             args[key] = value.clone();
@@ -269,6 +270,11 @@ fn apply(
 ) {
     let _ = comp.registry.set_keep_above(id, spec.keep_above);
     let _ = comp.registry.set_all_workspaces(id, spec.all_workspaces);
+    // The window's own title-bar choice from its saved row, before the frame
+    // and placement are computed; the per-app memory still applies when absent.
+    if let Some(show) = spec.title_bar {
+        decor::title_bar::set_person(window, show);
+    }
     if let Some(ws) = spec.workspace.filter(|ws| *ws <= comp.workspaces.count) {
         comp.expected_workspaces.insert(id, ws);
         let _ = comp.registry.set_workspace(id, ws);
@@ -365,6 +371,7 @@ mod tests {
             ttl_ms: 15000,
             geometry: None,
             ordinal: None,
+            title_bar: None,
         }
     }
     fn rule() -> ExpectPlacement {
