@@ -647,9 +647,17 @@ impl WireTrait for Orchestrator {
 
 impl Orchestrator {
     /// Settle the window's minimum and resize configure after clearing a grab.
+    /// The caller clears it first: a window still grabbed is left alone.
     pub(crate) fn finish_dropped_grab(&mut self, grab: crate::comp::Interactive) {
         use protocols::window::shell;
 
+        debug_assert!(
+            self.comp
+                .interactive
+                .as_ref()
+                .is_none_or(|live| live.id != grab.id),
+            "the dropped grab must be cleared first"
+        );
         if let Some(record) = self
             .comp
             .registry

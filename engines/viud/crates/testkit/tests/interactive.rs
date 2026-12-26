@@ -661,7 +661,10 @@ const DROPPED_GRAB_MIN_WIDTH: i32 = 1000;
 
 fn drag_with_larger_minimum(resize: bool) -> (Harness, Window) {
     let (h, window) = drag_with_minimum(resize, DROPPED_GRAB_MIN_WIDTH);
-    let width = slot::rect(&h.wire.inner.space.state, &window).unwrap().size.w;
+    let width = slot::rect(&h.wire.inner.space.state, &window)
+        .unwrap()
+        .size
+        .w;
     assert!(width < DROPPED_GRAB_MIN_WIDTH);
     (h, window)
 }
