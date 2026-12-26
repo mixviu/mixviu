@@ -521,13 +521,22 @@ impl TestClient {
     /// `surface` becomes a 100x30 layer surface on the top layer, output left
     /// to the compositor.
     pub fn layer(&mut self, surface: &WlSurface, namespace: &str) -> ZwlrLayerSurfaceV1 {
+        self.layer_on_output(surface, namespace, None)
+    }
+
+    pub fn layer_on_output(
+        &self,
+        surface: &WlSurface,
+        namespace: &str,
+        output: Option<&WlOutput>,
+    ) -> ZwlrLayerSurfaceV1 {
         let layer = self
             .layer_shell
             .as_ref()
             .expect("globals bound")
             .get_layer_surface(
                 surface,
-                None,
+                output,
                 zwlr_layer_shell_v1::Layer::Top,
                 namespace.to_string(),
                 &self.qh,
@@ -535,6 +544,17 @@ impl TestClient {
             );
         layer.set_size(100, 30);
         layer
+    }
+
+    pub fn bind_output(&self, index: usize) -> WlOutput {
+        let &(name, _, version) = self
+            .state
+            .globals
+            .iter()
+            .filter(|(_, interface, _)| interface == "wl_output")
+            .nth(index)
+            .expect("advertised output");
+        self.registry.bind(name, version.min(4), &self.qh, ())
     }
 
     pub fn subsurface(&self, child: &WlSurface, parent: &WlSurface) -> WlSubsurface {

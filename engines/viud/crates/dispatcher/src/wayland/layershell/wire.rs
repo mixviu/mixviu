@@ -136,7 +136,18 @@ pub fn output_scale_changed(output: &Output) {
     for layer in layer_map.layers() {
         protocols::fractional::state::emit_to_surfaces(scale, [layer.wl_surface()]);
     }
+    // The scale path retargets the pointer after reprojection. Keep the
+    // observed shapes current for the next commit as well.
+    arrange_output_layers(&mut layer_map);
+}
+
+pub fn output_mode_changed(output: &Output) -> bool {
+    arrange_output_layers(&mut layer_map_for_output(output))
+}
+
+fn arrange_output_layers(layer_map: &mut LayerMap) -> bool {
     layer_map.arrange();
+    observe_arranged_layers(layer_map)
 }
 
 /// Re-run smithay's layer arrangement for whichever output owns `surface`, if it is a

@@ -5,11 +5,15 @@
 //! `.resize` (the harness half; the real-grab tests build on this).
 
 use dispatcher::wire::trait_::surface_event::SurfaceHandle;
+use dispatcher::wire::trait_::wire_trait::WireTrait;
 use policy_host::input::try_retarget_pointer;
 use smithay::backend::input::ButtonState;
+use smithay::desktop::layer_map_for_output;
 use smithay::input::pointer::{ButtonEvent, MotionEvent};
+use smithay::output::Output;
 use smithay::utils::SERIAL_COUNTER;
 use testkit::{Harness, client::protocol_id};
+use wayland_client::protocol::wl_output::WlOutput;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
@@ -53,7 +57,10 @@ struct PanelDesk {
 
 impl PanelDesk {
     fn new() -> Self {
-        let mut h = Harness::new();
+        Self::with_harness(Harness::new())
+    }
+
+    fn with_harness(mut h: Harness) -> Self {
         let (window, _, _) = h.mapped_toplevel(500, 300);
         let space = &mut h.wire.inner.space.state;
         let mapped = space.elements().next().unwrap().clone();
@@ -96,13 +103,17 @@ impl PanelDesk {
         desk
     }
 
-    fn configure_panel(&mut self) {
+    fn commit_panel_config(&self) {
         // Null-buffer unmap resets the layer-shell role state.
         self.layer.set_layer(Layer::Top);
         self.layer.set_anchor(Anchor::Top | Anchor::Left);
         self.layer.set_margin(40, 0, 0, 20);
         self.layer.set_size(100, 30);
         self.panel.commit();
+    }
+
+    fn configure_panel(&mut self) {
+        self.commit_panel_config();
         self.h.dispatch_before_drain();
         self.on_loop(Loop::drain_protocol);
     }
@@ -156,6 +167,40 @@ impl PanelDesk {
         assert_eq!(state.pointer_leaves, [protocol_id(from)]);
         assert_eq!(state.pointer_enters, [(protocol_id(to), x, y)]);
         assert_eq!(state.pointer_motions, 0);
+    }
+
+    fn recreate_panel(&mut self, output: Option<&WlOutput>, target: &Output) {
+        // One dispatch contains the null attach, role destruction, successor
+        // creation and its initial commit. The root stays alive throughout.
+        self.h.client.attach_null(&self.panel);
+        self.h.client.destroy_layer(&self.layer);
+        self.layer = self.h.client.layer_on_output(&self.panel, "successor", output);
+        self.commit_panel_config();
+        self.reconcile();
+        self.assert_one_live_panel(target);
+        assert!(self.h.client.state.pointer_enters.iter().all(|(id, ..)| *id != protocol_id(&self.panel)));
+
+        self.clear_events();
+        self.h.client.attach(&self.panel, 100, 30);
+        assert!(self.reconcile());
+        assert_eq!(self.h.client.state.pointer_enters, [(protocol_id(&self.panel), 26.0, 11.0)]);
+        assert_eq!(self.h.client.state.pointer_motions, 0);
+        self.assert_one_live_panel(target);
+        self.clear_events();
+    }
+
+    fn assert_one_live_panel(&self, target: &Output) {
+        for output in self.lp.inner.host_space().state.outputs() {
+            let map = layer_map_for_output(output);
+            if output == target {
+                assert_eq!(map.len(), 1, "exactly one layer on the target output");
+                let layer = map.layers().next().unwrap();
+                assert_eq!(layer.namespace(), "successor");
+                assert!(layer.layer_surface().alive());
+            } else {
+                assert_eq!(map.len(), 0, "no layer left on the other output");
+            }
+        }
     }
 }
 
@@ -318,4 +363,126 @@ fn a_grab_keeps_focus_through_panel_visibility_changes_until_release() {
         "the change must stay pending until the grab ends"
     );
     desk.assert_crossing(&desk.window, &desk.panel, 26.0, 11.0);
+}
+
+#[test]
+fn recreating_a_panel_on_the_same_surface_twenty_times_keeps_one_layer() {
+    let mut desk = PanelDesk::new();
+    let output = desk.h.wire.inner.output.clone();
+    for _ in 0..20 {
+        desk.recreate_panel(None, &output);
+    }
+}
+
+#[test]
+fn recreating_a_panel_on_another_output_retires_the_old_layer() {
+    let mut desk = PanelDesk::with_harness(Harness::two_outputs());
+    let output = desk.h.wire.inner.space.state.outputs().find(|output| **output != desk.h.wire.inner.output).unwrap().clone();
+    let origin = desk.h.wire.inner.space.state.output_geometry(&output).unwrap().loc;
+    desk.lp.inner.map_output_everywhere(&output, origin);
+    desk.lp.inner.cursor_output = Some(world::state::output_key(&output));
+    world::camera::pin::pin(&mut desk.lp.inner);
+    let client_output = desk.h.client.bind_output(1);
+    desk.on_loop(|lp| {
+        let pointer = lp.state.seat.seat.get_pointer().unwrap();
+        pointer.motion(&mut lp.state, None, &MotionEvent {
+            location: origin.to_f64() + smithay::utils::Point::from((46.0, 51.0)),
+            serial: SERIAL_COUNTER.next_serial(),
+            time: 0,
+        });
+    });
+    desk.clear_events();
+    desk.recreate_panel(Some(&client_output), &output);
+}
+
+#[test]
+fn panel_visibility_changes_keep_the_still_pointer_on_the_session_lock() {
+    use dispatcher::wayland::sessionlock::Phase;
+    use world::comp::session_lock;
+
+    let mut desk = PanelDesk::new();
+    let locker = desk.h.add_client();
+    let client = &mut desk.h.extra_clients[locker];
+    let lock = client.lock_session();
+    let surface = client.create_surface();
+    let _lock_surface = client.lock_surface(&lock, &surface);
+    desk.h.roundtrip_client(locker);
+    let client = &mut desk.h.extra_clients[locker];
+    let (width, height) = client.state.lock_configure_sizes[0];
+    client.attach(&surface, width as i32, height as i32);
+    desk.h.roundtrip_client(locker);
+    let output = desk.h.wire.inner.output.name();
+    desk.on_loop(|lp| {
+        lp.state.session_lock.mark_built(&output);
+        lp.state.session_lock.mark_presented(&output);
+        policy_host::input::release_keys_for_lock(lp);
+        session_lock::service(lp);
+        assert_eq!(session_lock::phase(lp), Phase::Locked);
+        let pointer = lp.state.seat.seat.get_pointer().unwrap();
+        let position = pointer.current_location();
+        seat::pointer::input::native_motion::dispatch::dispatch(lp, 0, None, pointer, position, None, false);
+    });
+    let pointer = desk.h.wire.state.seat.seat.get_pointer().unwrap();
+    let focus = desk.h.handle_of_client(locker, &surface);
+    assert_eq!(pointer.current_focus().as_ref().map(SurfaceHandle::wl), Some(focus.clone()));
+    assert_eq!(desk.h.extra_clients[locker].state.pointer_enters, [(protocol_id(&surface), 46.0, 51.0)]);
+    desk.clear_events();
+
+    let assert_locked = |desk: &mut PanelDesk, change| {
+        assert!(!desk.reconcile(), "retarget ran while locked on {change}");
+        assert!(desk.h.comp().input_geometry_dirty(), "{change} must stay pending");
+        assert_eq!(pointer.current_focus().as_ref().map(SurfaceHandle::wl), Some(focus.clone()));
+        assert!(desk.h.client.state.pointer_enters.is_empty());
+        let lock_state = &desk.h.extra_clients[locker].state;
+        assert_eq!(lock_state.pointer_enters.len(), 1);
+        assert!(lock_state.pointer_leaves.is_empty());
+        assert_eq!(lock_state.pointer_motions, 0);
+    };
+    desk.h.client.attach_null(&desk.panel);
+    assert_locked(&mut desk, "unmap");
+    desk.configure_panel();
+    desk.h.client.attach(&desk.panel, 100, 30);
+    assert_locked(&mut desk, "map");
+    desk.panel.destroy();
+    assert_locked(&mut desk, "destroy");
+
+    lock.unlock_and_destroy();
+    desk.h.dispatch_before_drain();
+    desk.on_loop(|lp| {
+        lp.drain_protocol();
+        session_lock::service(lp);
+        assert!(!session_lock::active(lp));
+    });
+    assert!(desk.reconcile());
+    assert_eq!(desk.h.client.state.pointer_enters, [(protocol_id(&desk.window), 46.0, 51.0)]);
+    assert_eq!(pointer.current_focus().as_ref().map(SurfaceHandle::wl), Some(desk.h.handle_of(&desk.window)));
+}
+
+#[test]
+fn a_mode_change_can_move_a_panel_under_a_still_pointer() {
+    let mut desk = PanelDesk::new();
+    let output = desk.h.wire.inner.output.clone();
+    desk.layer.set_anchor(Anchor::Top);
+    desk.layer.set_margin(40, 0, 0, 0);
+    desk.panel.commit();
+    assert!(desk.reconcile());
+    desk.on_loop(|lp| {
+        let pointer = lp.state.seat.seat.get_pointer().unwrap();
+        let focus = pointer.current_focus().unwrap();
+        pointer.motion(&mut lp.state, Some((focus, (0.0, 0.0).into())), &MotionEvent {
+            location: (300.0, 51.0).into(),
+            serial: SERIAL_COUNTER.next_serial(),
+            time: 0,
+        });
+    });
+    desk.clear_events();
+
+    let mut mode = output.current_mode().unwrap();
+    mode.size.w = 640;
+    desk.on_loop(|lp| {
+        lp.inner.change_output_mode(&output, mode);
+        world::camera::pin::pin(&mut lp.inner);
+    });
+    assert!(desk.reconcile(), "moving the panel during a mode change must request a retarget");
+    desk.assert_crossing(&desk.window, &desk.panel, 30.0, 11.0);
 }

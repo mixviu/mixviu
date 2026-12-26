@@ -212,9 +212,7 @@ fn bring_up(
         .state
         .redraw
         .completed(&world::state::output_key(&ctx.pipe().output));
-    ctx.pipe()
-        .output
-        .change_current_state(Some(new_mode), None, None, None);
+    state.inner.change_output_mode(&ctx.pipe().output, new_mode);
     Ok(())
 }
 

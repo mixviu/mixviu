@@ -549,6 +549,14 @@ impl Orchestrator {
     /// every monitor while a world is parked and its windows come back entered on
     /// nothing but a monitor that is gone.
     ///
+    /// Apply a live mode and request pointer reconciliation if a layer moved.
+    pub fn change_output_mode(&mut self, output: &smithay::output::Output, mode: smithay::output::Mode) {
+        output.change_current_state(Some(mode), None, None, None);
+        if dispatcher::wayland::layershell::dispatch::wire::output_mode_changed(output) {
+            self.comp.mark_input_geometry_dirty();
+        }
+    }
+
     /// A world's Space keeps its OWN location for the output (smithay keys that per
     /// space), so this sets the same layout in each. Overlay worlds hold no Space and
     /// are skipped. A world created LATER still starts empty and is seeded on first
