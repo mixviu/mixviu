@@ -37,6 +37,8 @@ use std::{borrow::Cow, sync::Arc};
 /// Text equivalent of the painted submenu arrow.
 pub const SUBMENU_ARROW: &str = "⏵";
 
+pub mod app;
+
 /// The command-menu frame. egui's default radius is shared with other popups.
 pub fn frame(ui: &Ui) -> Frame {
     Frame::menu(ui.style()).corner_radius(Chrome::of(ui.ctx()).style.menu_radius)
@@ -1274,6 +1276,7 @@ pub fn open_path(ctx: &Context, path: &[String]) -> Result<Current, String> {
 
 /// Close every open menu. Answers whether one was open.
 pub fn close(ctx: &Context) -> bool {
+    app::cancel(ctx);
     let state_key = state_id(ctx);
     let mut st: State = ctx.data(|d| d.get_temp(state_key)).unwrap_or_default();
     let was = st.nav.open.is_some();
@@ -1480,7 +1483,7 @@ pub fn context_over(
         point
     };
     let menu = Menu {
-        title: String::new(),
+        title: if id == app::id(ctx.viewport_id()) { "App menu".into() } else { String::new() },
         entries: entries.to_vec(),
     };
     let picked = context_at(ui, &menu, anchor, opening.is_some());

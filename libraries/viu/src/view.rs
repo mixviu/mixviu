@@ -617,6 +617,37 @@ impl SceneView {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui) -> Vec<Event> {
+        let picked = self.app_menu(ui);
+        let mut events = self.show_scene(ui);
+        events.extend(picked);
+        events
+    }
+
+    // Read the resolved control even when the dock omits the whole header.
+    // The popup dispatches the very same intent as the original menu widget.
+    fn app_menu(&self, ui: &mut egui::Ui) -> Option<Event> {
+        let tree = &self.frame.as_deref().unwrap_or(self).tree;
+        let mut route = None;
+        let picked = toolkit::menu::app::show(ui, |ctx| {
+            for node in tree.nodes.values() {
+                let Some(def) = node.ports.get("definition") else { continue };
+                if def["kind"] == "menubar" && let Ok(widget) = Widget::decode(def) {
+                    let menus = crate::rich::menu_model(ctx, widget.value(&tree.model));
+                    route = Some((node.ports.get("on_intent").and_then(Value::as_str), widget.id));
+                    return menus;
+                }
+            }
+            Vec::new()
+        })?;
+        let (command, id) = route?;
+        Some(Event::from_intent(command?, &tree.name, Intent {
+            id,
+            action: "command".into(),
+            value: json!({"command":picked,"origin":"menu"}),
+        }))
+    }
+
+    fn show_scene(&mut self, ui: &mut egui::Ui) -> Vec<Event> {
         crate::input::key_focus(ui.ctx(), self.app_key_focus());
         if let Err(error) = self.bind_fonts(ui.ctx()) {
             ui.colored_label(Color32::RED, error);
@@ -635,7 +666,7 @@ impl SceneView {
                         node.set_description(description);
                     });
             }
-            let mut events = frame.show(ui);
+            let mut events = frame.show_scene(ui);
             if let Some(rect) = frame.regions.get("gold-content").copied() {
                 events.extend(
                     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
@@ -2796,6 +2827,16 @@ impl SceneView {
                 .get(child)
                 .is_some_and(|n| n.ports.get("hidden") == Some(&Value::Bool(true)))
             {
+                continue;
+            }
+            // A missing slot normally falls back to the authored dock size.
+            // A bare window must also drop that fallback, including child windows.
+            if nodes.get(child).is_some_and(|node| {
+                matches!(
+                    node.ports.get("window_slot").and_then(Value::as_str),
+                    Some("window.header" | "window.header.content")
+                )
+            }) && toolkit::titlebar::hidden(ui.ctx()) {
                 continue;
             }
             if let Some(rect) = nodes

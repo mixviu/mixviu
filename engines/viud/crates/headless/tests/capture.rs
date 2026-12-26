@@ -5437,12 +5437,16 @@ fn super_window_actions_and_title_bar_bus_verb() {
     let mut csd_app = Pattern::sized(connect(&mut process), "super-csd", (180, 120), false);
     csd_app.wait_callback(0);
     let csd = bus.window_for("super-csd", &mut [&mut csd_app]);
-    let refusal = bus.call_rc("comp.window.decorations", set(&csd, false, false), 10);
-    assert_eq!(refusal["reason"], "This app draws its own title bar");
-    assert_eq!(
-        refusal["hint"],
-        "viud draws no title bar here, so it cannot hide or show one; if the app has a 'use system title bar' setting, turn it on and reopen the window. Super+drag still moves it."
-    );
+    for show in [false, false, true] {
+        let reply = bus.call("comp.window.decorations", set(&csd, show, true));
+        let state = if show { "shown" } else { "hidden" };
+        assert_eq!(reply["title_bar"], state);
+        let row = bus.window_for("super-csd", &mut [&mut csd_app]);
+        assert_eq!(row["title_bar"], state);
+        if !show {
+            assert_eq!(row["title_bar_reason"], "person");
+        }
+    }
 
     // A drag whose window unmaps ends there, even when the window maps again
     // before the release: the next press reaches the app, the window is not
@@ -5512,7 +5516,9 @@ fn super_window_actions_and_title_bar_bus_verb() {
                 rows().map(|row| (row["title_bar"].clone(), row["title_bar_reason"].clone()));
             if seen
                 .iter()
-                .all(|(bar, reason)| bar == expected && reason.is_null())
+                .all(|(bar, reason)| {
+                    bar == expected && if expected.is_null() { reason.is_null() } else { reason == "person" }
+                })
             {
                 break;
             }
@@ -5538,7 +5544,7 @@ fn super_window_actions_and_title_bar_bus_verb() {
         .collect();
     assert_eq!(
         titles,
-        [&json!("hidden"), &json!("shown"), &json!("hidden")]
+        [&json!("hidden"), &json!("shown"), &json!("hidden"), &json!("shown"), &json!("hidden")]
     );
 
     // A drag under way when the session locks ends with the lock: the window

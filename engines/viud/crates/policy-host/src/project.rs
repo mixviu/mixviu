@@ -653,7 +653,7 @@ impl Placements {
                 visible: ident::is_drawn(window),
                 decoration,
                 title_bar: Some(decor::title_bar::state(window)),
-                title_bar_reason: decor::title_bar::refusal(window).map(|(reason, _)| reason),
+                title_bar_reason: decor::title_bar::reason(window),
                 menu_button: decor::window::menu_side(window).is_some(),
                 action_count: decor::render::layout_of(window)
                     .map_or(0, |layout| layout.action_buttons.len()),

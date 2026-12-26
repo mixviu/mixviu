@@ -12,6 +12,11 @@ use crate::strings::Strings;
 use crate::tooltip::TooltipResponse;
 pub mod hosting;
 mod window_menu;
+/// The compositor's decision for this viewport, independent of frame ownership.
+pub fn hidden(ctx: &egui::Context) -> bool {
+    crate::window_frame::title_bar(ctx).hidden
+}
+
 /// Whether the CSD window menu currently owns keyboard input.
 pub fn window_menu_open(ctx: &egui::Context, viewport: egui::ViewportId) -> bool {
     window_menu::is_open(ctx, viewport)
@@ -275,6 +280,15 @@ pub fn show_with<S>(
     let (p, m) = (chrome.palette, chrome.metrics);
     let server = chrome.decorations == Decorations::Server;
     request_decorations(ui.ctx(), server);
+    if let Some(std::borrow::Cow::Borrowed(command)) =
+        crate::menu::app::show(ui, |ctx| registry.model(ctx, state, strings))
+    {
+        fired.push((command, Origin::Menu));
+    }
+    if hidden(ui.ctx()) {
+        hosting::band(ui.ctx(), 0.0);
+        return fired;
+    }
     let height = if server
         && controls.is_empty()
         && crate::menu::effective(ui.ctx()) == design::MenuStyle::Titlebar

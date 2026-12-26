@@ -73,9 +73,20 @@ pub fn resolved(window: &Window) -> Option<(bool, Source)> {
 
 pub fn state(window: &Window) -> &'static str {
     match resolved(window) {
+        Some((true, Source::App)) if !super::window::owns_frame(window) => "client",
         Some((true, _)) => "shown",
         Some((false, _)) => "hidden",
         None => "client",
+    }
+}
+
+/// A snapshot explains a hidden bar. The placement menu uses refusal alone
+/// because an explanation of a choice must not disable the reverse command.
+pub fn reason(window: &Window) -> Option<&'static str> {
+    match resolved(window) {
+        Some((false, source)) => Some(source.name()),
+        Some((true, _)) => None,
+        None => refusal(window).map(|(reason, _)| reason),
     }
 }
 
@@ -144,7 +155,7 @@ pub fn refusal(window: &Window) -> Option<(&'static str, &'static str)> {
             "Title bars are off for all windows",
             "the decorations_ssd preference is off (decoration.enabled in the comp snapshot); turn it on and reopen the window, it applies to windows opened afterwards",
         ))
-    } else if !super::window::owns_frame(window) {
+    } else if window.toplevel().is_none() && !super::window::owns_frame(window) {
         Some((
             "This app draws its own title bar",
             "viud draws no title bar here, so it cannot hide or show one; if the app has a 'use system title bar' setting, turn it on and reopen the window. Super+drag still moves it.",

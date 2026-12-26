@@ -186,7 +186,7 @@ pub fn describe(app: &str) -> Vec<Value> {
         ),
         (
             "ui.menu.popup",
-            json!({"side":"optional left or right","x":"optional horizontal position in content points"}),
+            json!({"side":"optional left or right","x":"optional horizontal position in content points","app":"true requests the app menu on the next frame"}),
             "Open the vertical menu at the top of the window content in any menu form",
             false,
         ),
@@ -1096,6 +1096,13 @@ impl Drive {
             "ui.menu.close" => return Some(ok(id, json!({"closed":menu::close(ctx)}))),
             "ui.menu.form" => return Some(ok(id, menu::form(ctx))),
             "ui.titlebar.form" => return Some(ok(id, crate::titlebar::hosting::form(ctx))),
+            "ui.menu.popup" if args["app"] == true => {
+                return Some(if menu::app::request(ctx) {
+                    ok(id, json!({"requested":true}))
+                } else {
+                    refusal(id, "UNAVAILABLE", "This viewport has no app menu")
+                });
+            }
             "ui.menu.popup" => {
                 let side = match args.get("side") {
                     None => None,
