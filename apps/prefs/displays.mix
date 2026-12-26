@@ -1,0 +1,112 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$comp=env("MIX_COMP_SERVICE","comp")
+$stops=[100,125,150,175,200,225,250,275,300]
+
+fn initial()
+  return {outputs:{},values:{},incarnation:nil,revision:nil}
+end
+fn scale_key($output)
+  return "displays."..$output..".scale"
+end
+fn is_scale($key)
+  return type($key)=="string" and re_match($key,"^displays[.][A-Za-z0-9-]{1,32}[.]scale$")
+end
+fn output_for($key)
+  return split($key,".")[1]
+end
+fn validate_scale($key,$value)
+  if $value==nil or (type($value)=="number" and contains($stops,$value)) then return end
+  $nearest=100
+  if type($value)=="number" then
+    $nearest=100+25*min(8,max(0,round(($value-100)/25)))
+  end
+  $body={id:"displays.scale.set",params:{output:output_for($key),value:$nearest}}
+  raise("ARGUMENT","Choose a scale from 100 to 300 in steps of 25, or null for Default",{hint:{command:"prefs.execute",body:$body}})
+end
+fn require_output($d,$output)
+  if type($output)!="string" or not has_key($d.outputs,$output) then
+    raise("ARGUMENT","Choose a connected display",{hint:{command:"prefs.page",body:{page:"displays"},reason:"The Displays page lists the connected outputs"}})
+  end
+  return scale_key($output)
+end
+fn live_percent($d,$output)
+  $scale=$d.outputs[$output].scale
+  if $scale==nil then return nil end
+  return round($scale*10000)/100
+end
+fn readout($s,$output)
+  $key=require_output($s.displays,$output)
+  $saved=$s.displays.values[$key]
+  $live=live_percent($s.displays,$output)
+  return {output:$output,key:$key,value:$saved ?? $live,stored:$saved,live:$live,ready:$s.displays.revision!=nil,revision:$s.displays.revision}
+end
+
+fn selector($d,$binding)
+  return {binding:$binding,view:"values",keys:map(sort(keys($d.outputs)),fn($output)=scale_key($output))}
+end
+fn inventory($rows)
+  $outputs={}
+  for $id in keys($rows)
+    $row=$rows[$id]
+    if type($row.name)=="string" and is_scale(scale_key($row.name)) and type($row.scale)=="number" then
+      $outputs[$row.name]={id:$id,scale:$row.scale}
+    end
+  end
+  return $outputs
+end
+fn comp_delta($outputs,$event)
+  $parts=split($event.path ?? "",".")
+  if $parts[0]!="outputs" or (len($parts)!=2 and not (len($parts)==3 and $parts[2]=="scale")) then return $outputs end
+  $id=$parts[1]
+  if len($parts)==2 and $event.new!=nil then
+    $rows={};$rows[$id]=$event.new
+    return merge($outputs,inventory($rows))
+  end
+  $name=filter(keys($outputs),fn($name)=$outputs[$name].id==$id)[0]
+  if $name==nil then return $outputs end
+  if len($parts)==2 then return delete($outputs,$name) end
+  if type($event.new)=="number" then $outputs[$name].scale=$event.new end
+  return $outputs
+end
+fn read_settings($d,$binding)
+  $d.revision=nil
+  if len(keys($d.outputs))==0 then return initial() end
+  send "settingsd" "settings.get" body=selector($d,$binding) timeout=2
+  if $rc==0 and type($reply.values)=="map" and type($reply.revision)=="string" and type($reply.incarnation)=="string" then
+    $d.values=$reply.values;$d.revision=$reply.revision;$d.incarnation=$reply.incarnation
+  end
+  return $d
+end
+fn refresh($d,$binding)
+  send $comp "comp.props.get" body={path:"outputs"} timeout=2
+  $rows=$reply.value ?? $reply
+  if $rc!=0 or type($rows)!="map" then return initial() end
+  $d.outputs=inventory($rows)
+  return read_settings($d,$binding)
+end
+fn newer($a,$b)
+  -- Revisions are decimal strings and may exceed Mix's numeric precision.
+  return len($a)>len($b) or (len($a)==len($b) and sort([$a,$b])[1]==$a and $a!=$b)
+end
+fn delta($d,$binding,$event,$gap)
+  if not deep_eq($event.binding,$binding) or len(keys($d.outputs))==0 then return $d end
+  if $d.revision!=nil and $event.incarnation==$d.incarnation and not newer($event.revision,$d.revision) then return $d end
+  if $gap or $d.revision==nil or $event.incarnation!=$d.incarnation or $event.prev!=$d.revision then
+    $d.revision=nil
+    return $d
+  end
+  for $path in keys($d.values)
+    if has_key($event.changed,$path) then $d.values[$path]=$event.changed[$path] end
+  end
+  $d.revision=$event.revision
+  return $d
+end
+fn confirmed($d,$request,$receipt)
+  if $d.revision!=$request.expected_revision or $d.incarnation!=$receipt.incarnation or $receipt.revision==nil then return $d end
+  for $key in keys($d.values)
+    if has_key($request.changes,$key) then $d.values[$key]=$request.changes[$key]
+    elif contains($request.reset,$key) then $d.values[$key]=nil end
+  end
+  $d.revision=$receipt.revision
+  return $d
+end

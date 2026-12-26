@@ -6,6 +6,8 @@
 -- incarnation.
 
 $max_catalogue_bytes=4*1024*1024
+-- Display scales have an exact-key scope following the connected outputs.
+$prefixes=["wallpaper","appearance","window","menu","shell.panels","workspaces","sound","power","input","keymaps","apps_default","apps_startup","xwayland","agent_seat","time","region","accessibility","terminal","email","ced","apps","tune","state"]
 
 -- The cache file, or nil when there is no absolute cache directory.
 fn disk_cache()
@@ -58,7 +60,7 @@ fn read_settings($a,$call,$cache)
   $status=$call("settings.status",{binding:$a.binding})
   if $status.rc!=0 then return failed("status",$status) end
   $selector={binding:$a.binding,view:"values"}
-  if $a.prefix!=nil then $selector.prefix=$a.prefix end
+  if $a.prefix!=nil then $selector.prefix=$a.prefix else $selector.prefixes=$prefixes end
   $read=$call("settings.get",$selector)
   if $read.rc!=0 then return failed("get",$read) end
   $trusted=true

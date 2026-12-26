@@ -8,6 +8,8 @@ $nav=require("navigation.mix")
 $pages=require("pages.mix")
 $panel=require("panel.mix")
 $sound=require("sound.mix")
+$displays=require("displays.mix")
+$settings=require("settings-read.mix")
 $writes=require("write-policy.mix")
 $actions=require("actions.mix")
 $look=require("look.mix")
@@ -84,12 +86,13 @@ end
 fn queued_prefs($s)
   $s=$writes.prune($s)
   if $s.busy or len(keys($s.queue_changes))==0 or $s.uncertain then return $s end
+  if any(keys($s.queue_changes),fn($key)=$displays.is_scale($key)) and $s.displays.revision==nil then return $s end
   $changes={};$reset=[]
   for $key in keys($s.queue_changes)
     if $s.queue_changes[$key]==nil then push($reset,$key) else $changes[$key]=$s.queue_changes[$key] end
   end
   $s.inflight_changes=$s.queue_changes;$s.queue_changes={}
-  return start_prefs($s,{op:"write",request:{binding:$s.binding,expected_incarnation:$s.incarnation,expected_revision:$s.revision,operation_id:viu_token(),changes:$changes,reset:$reset}})
+  return start_prefs($s,{op:"write",request:$core.apply_request($s,$changes,$reset)})
 end
 fn release_request($s,$command,$body)
   if $command!="releases.notes" and $s.release_busy then
@@ -124,6 +127,15 @@ fn execute_direct($s,$id,$params)
       $answer={executed:$id,gallery:$gallery.view($s),dialog:$s.ui.dialog}
       if contains(["images","adopt"],$action) then $answer.operation=($s.gallery.effect ?? {}).token end
       reply(0,json_encode($answer))
+    elif has_key($actions.display_actions,$id) then
+      $fields=keys($actions.direct_args[$id])
+      $pages.check_params($params,$fields,$fields)
+      $key=$displays.require_output($s.displays,$params.output)
+      if $id=="displays.scale.set" then
+        $s=set_prefs($s,$key,$params.value,"displays",true)
+        publish_prefs($s)
+      end
+      reply(0,json_encode({executed:$id,result:$displays.readout($s,$params.output),writing:contains($pages.store_view($s).waiting,$key)}))
     elif $id=="appearance.set" then
       $blocked=$actions.appearance_blocked($s)
       if $blocked!=nil then
@@ -165,6 +177,7 @@ fn execute_origin($s,$id,$params,$origin)
   elif $id=="item" then $pages.item_action($s,$params)
   elif $id=="view.refresh" then
     if $s.ui.section=="software" then $s=release_request($s,"releases.list",{})
+    elif $s.nav.page=="displays" then $s.displays=$displays.refresh($s.displays,$s.binding)
     else
       if $s.nav.page=="wallpaper" then $s.gallery.results={};$s=scan_gallery($s) end
       if $s.nav.page=="email" then $s=query_email($s) end
@@ -356,6 +369,7 @@ fn confirm_dialog($s,$answer)
 end
 fn set_prefs($s,$key,$value,$page=nil,$require_control=false)
   $wallpaper_files.check_setting($key,$value)
+  if $displays.is_scale($key) and ($s.ui.dialog!=nil or $s.quitting) then raise("BUSY",$nav.text_for("busy")) end
   if $require_control then
     -- The Sound page builds its own rows, so control_for does not know them.
     if contains($sound.setting_keys(),$key) then $sound.check_set($s,$key,$value) else $page=$pages.control_for($s,$key).page.id end
@@ -405,12 +419,17 @@ on viu.tick
     $state=$panel.refresh($state);publish_prefs($state)
   end
   if not $state.subscribed then
-    for $prefix in ["wallpaper","appearance","window","shell.panels","workspaces","displays","sound","power","input","keymaps","apps_default","apps_startup","xwayland","agent_seat","time","region","accessibility","terminal","email","ced","apps","tune","state"] subscribe("settingsd.desktop.keys.default."..$prefix) end
+    for $prefix in $settings.prefixes
+      if $prefix!="menu" then subscribe("settingsd.desktop.keys.default."..$prefix) end
+    end
     subscribe("settingsd.desktop.look.default")
+    subscribe("settingsd.desktop.delta.default")
+    subscribe($displays.comp..".props.changed")
     subscribe("sound.changed")
     subscribe($panel.topic())
     $state=$panel.refresh($state)
     $state.subscribed=true
+    if $state.connected then $state.displays=$displays.refresh($state.displays,$state.binding) end
   end
   if not $state.release_started then $state.release_started=true;$state=release_request($state,"releases.list",{}) end
   if not ($state.catalogue_started ?? false) then
@@ -552,7 +571,9 @@ on prefs.appearance.set
   $state=execute_direct($state,"appearance.set",$event.args)
 end
 on prefs.refresh
-  try $state=refresh_prefs($state)
+  try
+    $state=refresh_prefs($state)
+    $state.displays=$displays.refresh($state.displays,$state.binding)
   catch $message, $error reply(10,json_encode($pages.refresh_refusal($message,$error)));return end
   $state.dirty=false;publish_prefs($state);reply(0,json_encode({accepted:true}))
 end
@@ -744,15 +765,19 @@ on viu.job.completed
         $state=$core.choose($state,$state.key)
       end
     elif $d.rc==0 then
+      $scale_only=$core.scale_only(keys($state.inflight_changes))
       $wallpaper_only=all(keys($state.inflight_changes),fn($key)=starts_with($key,"wallpaper."))
       if $wallpaper_only then $state.values=merge($state.values,$state.inflight_changes) end
+      if $scale_only then $state.displays=$displays.confirmed($state.displays,$state.pending.request,$answer.receipt) end
       $state.inflight_changes={};$state.dirty=false;$state.status="Write accepted; reading authoritative values"
-      if $wallpaper_only and $state.nav.page=="wallpaper" then
+      if $scale_only then $state.status=$nav.text_for("display-scale-saved")
+      elif $wallpaper_only and $state.nav.page=="wallpaper" then
         $state.wallpaper_refresh=true
         $state=start_read($state,$core.tick_read($state))
       else $state=refresh_prefs($state) end
     elif $answer.status=="wrong_target" and not $state.retargeted and ($answer.binding ?? {}).profile=="default" then
       $state.binding=$answer.binding;$state.catalog=[];$state.catalog_all=[];$state.catalogue_digest=nil;$state.look.catalog=[];$state.incarnation=nil;$state.retargeted=true;$state=refresh_prefs($state)
+      $state.displays=$displays.read_settings($state.displays,$state.binding)
     else
       $state.status="Settings failed: "..json_encode($d.body)
       if $state.pending.op=="read" then
@@ -760,6 +785,7 @@ on viu.job.completed
         if contains($state.store_error,"not found") then $state.look.settings="missing" end
       end
       if $state.pending.op=="write" then
+        $scale_only=$core.scale_only(keys($state.inflight_changes))
         $retryable=contains(["conflict","outcome_unknown","authority_unreachable"],$answer.status) or $d.rc>=20 or contains($answer.message ?? "","not found")
         -- An explicit validation refusal is final even if a transport wrapper
         -- classified it as unavailable. Retry only the unrelated atomic writes.
@@ -767,6 +793,11 @@ on viu.job.completed
         $state=$writes.refused($state,$answer,$retryable)
         if $retryable then
           if $answer.status=="authority_unreachable" then $state.uncertain=true
+          elif $scale_only then
+            $state.displays=$displays.read_settings($state.displays,$state.binding)
+            if $state.displays.revision==$state.pending.request.expected_revision and $state.displays.incarnation==$state.pending.request.expected_incarnation then
+              $state.uncertain=true
+            end
           else $state=refresh_prefs($state) end
         end
       end
@@ -941,8 +972,29 @@ on settingsd.desktop.keys.default.workspaces
   $state=hint_prefs($state)
 end
 
-on settingsd.desktop.keys.default.displays
-  $state=hint_prefs($state)
+on settingsd.desktop.delta.default
+  if not $state.connected or len(keys($state.displays.outputs))==0 then return end
+  $before=$state.displays.values
+  $ready=$state.displays.revision!=nil
+  $state.displays=$displays.delta($state.displays,$state.binding,$event.args,$event.headers.gap=="true")
+  if $state.displays.revision==nil then $state.displays=$displays.read_settings($state.displays,$state.binding) end
+  $state=queued_prefs($state)
+  if not deep_eq($before,$state.displays.values) or $ready!=($state.displays.revision!=nil) then publish_prefs($state) end
+end
+
+on props.changed
+  if $event.headers.topic!=$displays.comp..".props.changed" or not $state.connected then return end
+  if $event.headers.gap=="true" or $event.args.gap==true then
+    $state.displays=$displays.refresh($state.displays,$state.binding)
+  else
+    $before=$state.displays.outputs
+    $state.displays.outputs=$displays.comp_delta($before,$event.args)
+    if deep_eq($before,$state.displays.outputs) then return end
+    if not deep_eq(sort(keys($before)),sort(keys($state.displays.outputs))) then
+      $state.displays=$displays.read_settings($state.displays,$state.binding)
+    end
+  end
+  $state=queued_prefs($state);publish_prefs($state)
 end
 
 on settingsd.desktop.keys.default.sound
@@ -1022,6 +1074,7 @@ end
 on bus.connected
   -- A change may have been missed while the Bus was away.
   $state.connected=true;$state=$sound.changed($state,monotonic());$state=$panel.refresh($state);$state=hint_prefs($state)
+  if $state.subscribed then $state.displays=$displays.refresh($state.displays,$state.binding);publish_prefs($state) end
 end
 on scenes.changed
   $change=$event.args ?? {}
@@ -1034,5 +1087,6 @@ on scenes.changed
   end
 end
 on bus.disconnected
+  $state.displays.revision=nil
   $state.connected=false;$state.stale=true;$state.needs_read=true;publish_prefs($state)
 end

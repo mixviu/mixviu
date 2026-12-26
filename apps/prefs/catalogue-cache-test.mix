@@ -24,10 +24,10 @@ fn fake_settings($command,$body)
     if $digest!=nil then $reply.registry_digest=$digest end
     $reply=merge($reply,$status_override[to_string($status_calls)] ?? {})
   elif $command=="settings.get" then
-    -- Answer exactly what was asked: one prefix, or every value.
+    -- Answer exactly what was asked: one prefix or the regular Prefs scope.
     $selected={}
     for $key in keys($values)
-      if $body.prefix==nil or starts_with($key,$body.prefix..".") then $selected[$key]=$values[$key] end
+      if any($body.prefixes ?? [$body.prefix],fn($prefix)=starts_with($key,$prefix..".")) then $selected[$key]=$values[$key] end
     end
     $reply={incarnation:$incarnation,revision:"0",values:$selected}
   elif $command=="settings.describe" then
@@ -71,6 +71,7 @@ try
   $cold=open_read($core.initial("fixture"),$cache)
   check(deep_eq(commands(),["settings.status","settings.get","settings.describe"]),"cold start must describe once: "..json_encode(commands()))
   check(deep_eq(describe_bodies(),[{}]),"cold start must describe the whole catalogue")
+  check(len($calls[1].body.prefixes)>0 and not contains($calls[1].body.prefixes,"displays"),"regular settings reads leave display keys to their exact scope")
   check(len($cold.catalog)==2 and $cold.catalogue_digest==$digest,"cold start must load the catalogue and its digest")
   check(is_file($cache) and json_parse(read_file($cache)).registry_digest==$digest,"cold start must save the catalogue under its digest")
   check(deep_eq(sort(keys($cold.values)),sort(keys($values))),"a full read must load every value")
