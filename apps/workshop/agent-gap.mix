@@ -1,0 +1,8 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- lint: globals state dirty
+$agents=require("agents.mix")
+on bus.gap
+  $state=$agents.gap($state,$event.headers)
+  $dirty=true
+end
