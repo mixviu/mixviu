@@ -52,6 +52,10 @@ fn selected($s,$node,$session) return $s.agents.selected!=nil and $s.agents.sele
 fn read_transcript($s)
   if $s.agents.selected==nil then return $s end
   $p=$s.agents.selected;$s.agents.transcript.filling=true
+  if $s.agents.read_ticket!=nil then
+    $s.agents.read_again=true
+    return $s
+  end
   $r=enqueue($s,$p.node,"agent.session.read",{session:$p.session,since:$s.agents.transcript.seq,limit:2000},nil,false)
   $s=$r.state;$s.agents.read_ticket=$r.ticket;return $work.launch($s)
 end
@@ -59,6 +63,7 @@ fn select_session($s,$node,$session)
   if selected($s,$node,$session) and $counter.compare($s.agents.transcript.seq,0)>0 then return $s end
   $s.agents.selected={node:$node,session:$session}
   $s.agents.transcript={session:$session,events:[],items:[],seq:0,bytes:0,seen:0,evicted:false,gap:false,filling:false}
+  $s.agents.read_again=false
   $s.agents.config_options=nil;$s.agents.modes=nil;$s.agents.draft="";$s.agents.prompting=false
   return read_transcript($s)
 end
@@ -228,14 +233,21 @@ fn received($s,$task,$d)
   if $command=="agent.session.read" then
     if $ticket!=$s.agents.read_ticket then return $s end
     $s.agents.read_ticket=nil
+    $again=$s.agents.read_again
+    $s.agents.read_again=false
+    if not selected($s,$node,$task.body.session) then return if $again then read_transcript($s) else $s end end
     if $transport!=nil or $code!=0 then
-      $s.agents.transcript.filling=false;$s.agents.error=if $transport!=nil then "agent.session.read: "..$transport else $data.message end;return $s
+      $s.agents.transcript.filling=false;$s.agents.error=if $transport!=nil then "agent.session.read: "..$transport else $data.message end
+      return if $again then read_transcript($s) else $s end
     end
     $row=$data.session ?? {}
-    if type($row.session)!="string" or not selected($s,$node,$row.session) then return $s end
+    if type($row.session)!="string" or not selected($s,$node,$row.session) then
+      $s.agents.transcript.filling=false
+      return if $again then read_transcript($s) else $s end
+    end
     $s=update_row($s,$node,session_row($row,$node));$before=$s.agents.transcript.seq
     for $event in $data.events ?? [] $s.agents=$transcript.take_event($s.agents,$event) end
-    if $counter.compare($s.agents.transcript.seq,$before)>0 and ($data.more==true or $counter.compare($s.agents.transcript.seen,$s.agents.transcript.seq)>0) then return read_transcript($s) end
+    if $again or ($counter.compare($s.agents.transcript.seq,$before)>0 and ($data.more==true or $counter.compare($s.agents.transcript.seen,$s.agents.transcript.seq)>0)) then return read_transcript($s) end
     $s.agents.transcript.seen=$s.agents.transcript.seq;$s.agents.transcript.filling=false;return $s
   end
   if ($command=="agent.session.list" and $entry.list_ticket!=$ticket) or ($command=="agent.agents" and $entry.instances_ticket!=$ticket) then return $s end
@@ -258,6 +270,11 @@ fn received($s,$task,$d)
   end
   if $again then $s=refresh_node($s,$node) end
   return $s
+end
+fn gap($s,$headers)
+  if not contains(["agent.session.updated","agent.session.ended","agent.permission.requested"],$headers.topic) then return $s end
+  $s=refresh_node($s,local_name($s))
+  return read_transcript($s)
 end
 fn topic($s,$topic,$body)
   if type($body)!="map" or type($body.session)!="string" then return $s end
@@ -310,24 +327,30 @@ fn tree($s)
 end
 fn discovered($s)
   $s=sync_local($s);$known=nodes($s)
+  $read_again=false
   for $id in keys($s.jobs)
     $task=$s.jobs[$id]
     if $task.owner=="agents" and not contains($known,$task.node) and $task.departed!=true then
       $work.answer($task.reply,10,{error_code:"UNAVAILABLE",message:"agentd is no longer advertised on "..$task.node})
       $s.jobs[$id].departed=true;$s.jobs[$id].reply=nil
-      if $task.ticket==$s.agents.read_ticket then $s.agents.read_ticket=nil;$s.agents.transcript.filling=false end
+      if $task.ticket==$s.agents.read_ticket then
+        $s.agents.read_ticket=nil;$read_again=$s.agents.read_again;$s.agents.read_again=false;$s.agents.transcript.filling=false
+      end
     end
   end
   $kept=[]
   for $task in $s.queue
     if $task.owner=="agents" and not contains($known,$task.node) then
       $work.answer($task.reply,10,{error_code:"UNAVAILABLE",message:"agentd is no longer advertised on "..$task.node})
-      if $task.ticket==$s.agents.read_ticket then $s.agents.read_ticket=nil;$s.agents.transcript.filling=false end
+      if $task.ticket==$s.agents.read_ticket then
+        $s.agents.read_ticket=nil;$read_again=$s.agents.read_again;$s.agents.read_again=false;$s.agents.transcript.filling=false
+      end
     else push($kept,$task) end
   end
   $s.queue=$kept
   for $node in keys($s.agents.nodes) if not contains($known,$node) then $s.agents.nodes=delete($s.agents.nodes,$node) end end
   if $s.agents.selected!=nil and not contains($known,$s.agents.selected.node) then $s.agents.prompting=false;$s.agents.error="Selected node no longer advertises agentd" end
+  if $read_again and $s.agents.selected!=nil and contains($known,$s.agents.selected.node) then $s=read_transcript($s) end
   for $node in $known
     $entry=$s.agents.nodes[$node]
     if $node!=local_name($s) and ($entry==nil or $entry.available==false) then $s=refresh_node($s,$node) end

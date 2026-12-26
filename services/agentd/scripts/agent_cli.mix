@@ -105,7 +105,7 @@ end
 
 if env("MIX_AGENTD_CLI_WAIT") != "" then
   $W = json_parse(env("MIX_AGENTD_CLI_WAIT"))
-  $S = {seq: $W.since, turn_seen: false, done: false}
+  $S = {seq: $W.since, done: false, reading: false, read_again: false, timed_out: false}
   subscribe("agent.session.updated")
   subscribe("agent.session.ended")
   subscribe("agent.permission.requested")
@@ -156,7 +156,7 @@ if env("MIX_AGENTD_CLI_WAIT") != "" then
   fn show($e)
     if type($e) != "map" or $e.session != $W.session or ($e.seq ?? 0) <= $S.seq then return nil end
     if $e.truncated == true or $e.seq > $S.seq + 1 then
-      read_on()
+      request_read()
     else
       act($e)
     end
@@ -177,8 +177,6 @@ if env("MIX_AGENTD_CLI_WAIT") != "" then
     return true
   end
 
-  -- The once-off catch-up after the subscriptions have settled: a turn
-  -- whose only events came before them is read back here.
   fn catch_up()
     $view = read_on()
     if $S.done or $view == nil then return nil end
@@ -189,6 +187,35 @@ if env("MIX_AGENTD_CLI_WAIT") != "" then
     end
   end
 
+  fn request_read()
+    if $S.done then return nil end
+    $S.read_again = true
+    if not $S.reading then
+      $S.reading = true
+      task_start("agent.cli.read", "{}")
+    end
+  end
+
+  on agent.cli.read async
+    while $S.read_again and not $S.done
+      $S.read_again = false
+      $final = $S.timed_out
+      catch_up()
+      if $final and not $S.done then
+        print("")
+        eprint("mix agent: no stop within " .. to_string($W.timeout) .. " s; the turn goes on (mix agent read " .. $W.session .. ")")
+        finish(124)
+      end
+    end
+    $S.reading = false
+  end
+
+  on bus.gap
+    if contains(["agent.session.updated", "agent.session.ended", "agent.permission.requested"], $event.headers.topic) then
+      request_read()
+    end
+  end
+
   on agent.session.updated
     $e = if type($event.args) == "map" then $event.args else {} end
     if $e.session == $W.session then show($e) end
@@ -196,10 +223,7 @@ if env("MIX_AGENTD_CLI_WAIT") != "" then
 
   on agent.permission.requested
     $p = if type($event.args) == "map" then $event.args else {} end
-    if $p.session == $W.session and not $S.done then
-      $view = read_on()
-      if not $S.done then waiting_on_human($view) end
-    end
+    if $p.session == $W.session then request_read() end
   end
 
   on agent.session.ended
@@ -210,31 +234,23 @@ if env("MIX_AGENTD_CLI_WAIT") != "" then
     end
   end
 
-  on agent.cli.catch_up async
-    sleep(3)
-  end
-  on agent.cli.catch_up
-    catch_up()
-  end
-
-  on agent.cli.timeout async
-    sleep($W.timeout)
-  end
-  on agent.cli.timeout
-    -- A short --timeout can fire before the catch-up: read back once first.
-    catch_up()
-    if $S.done then return nil end
-    print("")
-    eprint("mix agent: no stop within " .. to_string($W.timeout) .. " s; the turn goes on (mix agent read " .. $W.session .. ")")
-    finish(124)
+  on timer.tick
+    if $event.args.tag == "agent.cli.catch_up" then
+      -- A turn whose only events came before subscription is also in the log.
+      request_read()
+    elif $event.args.tag == "agent.cli.timeout" then
+      -- A short --timeout can fire before the catch-up: read back once first.
+      $S.timed_out = true
+      request_read()
+    end
   end
 
   $r = call("agent.session.prompt", $W.body, 10)
   if $r.rc != 0 then
     must($r)
   end
-  task_start("agent.cli.catch_up", "{}")
-  task_start("agent.cli.timeout", "{}")
+  timer_once(3, "agent.cli.catch_up")
+  timer_once($W.timeout, "agent.cli.timeout")
 else
   -- The plain command line -------------------------------------------------
   $argv = args()

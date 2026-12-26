@@ -1,0 +1,29 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- A terminal row becomes readable independently of its live publication.
+$dir = env("GAP_TEST_DIR")
+$requests = {}
+
+on agent.session.new
+  reply(0, {session: "acp"})
+end
+
+on agent.session.prompt
+  $sid = $event.args.session
+  $requests[$sid] = $event.args.id
+  write_file($dir .. "/" .. $sid .. ".prompt", "")
+  reply(0, {session: $sid, turn: 1})
+end
+
+on agent.session.read
+  $sid = $event.args.session
+  $since = $event.args.since
+  $events = [{session: $sid, seq: 1, kind: "ready"}]
+  $finished = is_file($dir .. "/finish")
+  if $finished then
+    push($events, {session: $sid, seq: 2, kind: "agent_message_chunk",
+      update: {sessionUpdate: "agent_message_chunk", content: {type: "text", text: "recovered " .. $sid}}})
+    push($events, {session: $sid, seq: 3, kind: "stop", stop: "end_turn", request: $requests[$sid]})
+  end
+  $status = if $finished then "ready" else "running" end
+  reply(0, {session: {session: $sid, status: $status}, events: filter($events, fn($e) = $e.seq > $since), more: false})
+end

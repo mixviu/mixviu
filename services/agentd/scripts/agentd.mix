@@ -143,15 +143,15 @@ for each $id in $restart_ended
 end
 $log.expire($DB, time() - $CONF.log_keep_days * 86400)
 
--- One map holds everything; handlers run one at a time, so it is the only
--- copy. sessions[id] = {id, agent, cwd, parent, sender, watch, acp, status,
+-- One map holds live state. Gap reads yield to ordinary handlers while
+-- waiting on another service. sessions[id] = {id, agent, cwd, parent, sender, watch, acp, status,
 -- seq, turn, queued, pending: {rpc -> {kind}}, perms: {key -> {..}},
 -- created_at}. status: starting | ready | running | waiting | ended. Events live in
 -- the log, not here. cmd is the acting command being answered, if any.
 -- terms[tid] = {session, watch, tail: {lines, bytes, truncated}, limit,
 -- exit: nil | {exitCode, signal}, waiters: [rpc ids]}; tid = "t<n>".
 $S = {sessions: {}, rpc: 0, notify: {}, cmd: nil, terms: {}, term_seq: 0,
-  await_deadline: nil, await_clock: nil, await_timer: nil}
+  await_deadline: nil, await_clock: nil, await_timer: nil, gap_topics: {}, reading_gap: false}
 
 subscribe("notify.changed")
 
@@ -1348,9 +1348,45 @@ on notification.closed
   notify_settled(body(), false)
 end
 
+fn notify_gap()
+  for $id in keys($S.notify)
+    $link = $S.notify[$id]
+    if $link == nil then continue end
+    send notify notify.get body=json_encode({id: to_number($id)}) timeout=5
+    if not deep_eq($link, $S.notify[$id]) then continue end
+    if $rc == 0 and $reply.status == "done" and $reply.request_id == $link.session .. "-" .. $link.request then
+      notify_settled($reply, $reply.outcome.kind == "action")
+    elif $reply.error_code == "NOT_FOUND" then
+      -- Forgotten notifications can no longer be answered.
+      notify_settled({id: $id}, false)
+    end
+  end
+end
+
 -- The await handlers share the citizen scope, so they are included, not required.
 -- lint: ignore MIX-W2401
 include "lib/awaits.mix"
+
+on bus.gap async
+  $topic = $event.headers.topic
+  if $topic != "notify.changed" and not ends_with($topic, ".op.done") then return nil end
+  $S.gap_topics[$topic] = true
+  if $S.reading_gap then return nil end
+  $S.reading_gap = true
+  while len($S.gap_topics) > 0
+    $topics = keys($S.gap_topics)
+    $S.gap_topics = {}
+    for $topic in $topics
+      try
+        if $topic == "notify.changed" then notify_gap() else await_gap($topic) end
+      catch $message
+        eprint("agentd: could not recover " .. $topic .. ": " .. $message)
+      end
+    end
+  end
+  $S.reading_gap = false
+end
+
 for each $id in $restart_ended
   publish("agent.session.ended", json_encode({session: $id, error_code: "agentd_restart"}), {command: "agent.session.ended"})
   op_finished($id)

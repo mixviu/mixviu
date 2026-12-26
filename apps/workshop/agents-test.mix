@@ -28,4 +28,35 @@ check($a.request_payload("prompt",{text:"hello"},"same").body.content=="hello","
 check($a.request_payload("answer",{request:12,option:"once"},"same").command=="agent.permission.respond","permission mapping")
 $s.snapshot.nodes=[{name:"example-node",local:true,services:[]}];$s=$a.sync_local($s)
 check($s.agents.local=="example-node" and has_key($s.agents.nodes,"example-node") and not has_key($s.agents.nodes,"local"),"discovered local name rekeys sessions")
+
+-- Hold Jobs admission so the test can inspect the requests and complete
+-- each read deterministically. The first reply predates the lost stop.
+$s.agents.selected={node:"example-node",session:"same"}
+$s.agents.transcript.session="same";$s.agents.transcript.seq=7
+for $i=1 to 15 $s.jobs[to_string($i)]={lane:"fixture"} end
+$marker={topic:"agent.session.updated",gap:"true"}
+$s=$a.gap($s,$marker)
+$first=filter($s.queue,fn($j)=$j.command=="agent.session.read")
+check(len($first)==1 and $first[0].body.since==7,"marker reads from the current sequence")
+$s=$a.gap($a.gap($s,$marker),$marker)
+check(len(filter($s.queue,fn($j)=$j.command=="agent.session.read"))==1,"markers share the in-flight read")
+$task=$first[0];$s.queue=filter($s.queue,fn($j)=$j.ticket!=$task.ticket)
+$row={session:"same",status:"running"}
+$s=$a.received($s,$task,{rc:0,body:{rc:0,body:json_encode({session:$row,events:[]})}})
+$second=filter($s.queue,fn($j)=$j.command=="agent.session.read")
+check(len($second)==1 and $second[0].body.since==7,"markers request exactly one follow-up")
+$task=$second[0];$s.queue=filter($s.queue,fn($j)=$j.ticket!=$task.ticket)
+$row.status="ended"
+$stop={session:"same",seq:8,kind:"stop",stop:"end_turn"}
+$s=$a.received($s,$task,{rc:0,body:{rc:0,body:json_encode({session:$row,events:[$stop]})}})
+check($s.agents.transcript.items[-1].item=="stop" and not $s.agents.transcript.filling,"follow-up recovers the stop and finishes")
+check(len(filter($s.queue,fn($j)=$j.command=="agent.session.read"))==0,"finished recovery leaves no read queued")
+$s=$a.gap($s,$marker)
+$task=filter($s.queue,fn($j)=$j.command=="agent.session.read")[0]
+$s=$a.select_session($s,"peer","same")
+check($s.agents.read_ticket==$task.ticket and len(filter($s.queue,fn($j)=$j.command=="agent.session.read"))==1,"selection waits behind the active read")
+$s.queue=filter($s.queue,fn($j)=$j.ticket!=$task.ticket)
+$s=$a.received($s,$task,{rc:0,body:{rc:0,body:json_encode({session:$row,events:[$stop]})}})
+$next=filter($s.queue,fn($j)=$j.command=="agent.session.read")
+check(len($next)==1 and $next[0].node=="peer" and $next[0].body.since==0 and $s.agents.transcript.seq==0,"selection starts its own transcript after the old read completes")
 print("Workshop agent contracts PASS")

@@ -1,0 +1,169 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$test_bins = require("../../../tests/lib/binaries.mix")
+$pb = require("../../../tests/lib/private_bus.mix")
+$here = dirname(script_path())
+$mix = env("MIX_TEST_MIX_EXE", realpath("/proc/self/exe"))
+$tmp = env("TMPDIR", "/tmp") .. "/agent-gap-" .. uuid()
+$bus = nil
+$pids = []
+
+fn check($ok, $message)
+  if not $ok then raise("FOLLOWERS_GAP", $message) end
+end
+
+fn citizen($path, $name, $overrides = {})
+  $pid = spawn([$mix, "--serve", $path, "--name", $name], {die_with_parent: true,
+    env: merge($env, $overrides), stdout: {file: $tmp .. "/" .. $name .. ".out"}, stderr: {file: $tmp .. "/" .. $name .. ".err"}})
+  push($pids, $pid)
+  return $pid
+end
+
+fn call($service, $command, $args)
+  send $service $command body=json_encode($args) timeout=0.25
+  check($rc == 0, $command .. ": " .. to_string($result))
+  return $reply
+end
+
+fn wait_file($path, $needle = nil)
+  for $i = 1 to 65
+    if is_file($path) and ($needle == nil or contains(read_file($path), $needle)) then return true end
+    sleep(0.02)
+  end
+  return false
+end
+
+fn fill_queue($topic)
+  -- A stopped subscriber's socket fills first, then noded's 256-entry queue.
+  $filler = json_encode({padding: repeat("x", 32768)})
+  for $i = 1 to 384
+    $sent = publish($topic, $filler, {command: "fixture.filler"})
+    check($sent == 0, "queue filler was refused")
+  end
+end
+
+fn agentd_followers()
+  $workspace = $tmp .. "/workspace"
+  mkdir($workspace)
+  $conf = $tmp .. "/agent.conf.mix"
+  write_file($conf, data_encode({max_live: 1, agents: {fixture: {
+    argv: [$mix, $here .. "/fixtures/fake_acp_agent.mix"], roots: [$workspace], policy: "ask"}}}))
+  write_file($tmp .. "/ops.json", "{}")
+  $notify = citizen($here .. "/../../notifyd/scripts/notifyd.mix", "notify", {MIX_NOTIFYD_STATE: $tmp .. "/notify.json"})
+  $ops = citizen($here .. "/fixtures/fake_op.mix", "ops", {FAKE_OPS: $tmp .. "/ops.json"})
+  $agent = citizen($here .. "/../scripts/agentd.mix", "agent-live", {
+    MIX_AGENTD_CONF: $conf, MIX_AGENTD_DB: $tmp .. "/sessions.db", MIX_AGENTD_MCP_EXE: "/bin/true"})
+  $up = false
+  for $i = 1 to 35
+    send agent-live agent.agents timeout=0.1
+    if $rc == 0 then $up = true; break end
+    sleep(0.02)
+  end
+  check($up, "agentd did not start: " .. read_file($tmp .. "/agent-live.err"))
+  $sid = call("agent-live", "agent.session.new", {agent: "fixture", cwd: $workspace}).session
+  for $i = 1 to 35
+    if call("agent-live", "agent.session.read", {session: $sid}).session.status == "ready" then break end
+    sleep(0.02)
+  end
+  $await = call("agent-live", "agent.session.await", {session: $sid, service: "ops", op: "build", suspend: false}).await
+  call("agent-live", "agent.session.prompt", {session: $sid, content: "PERMISSION"})
+  $notification = nil
+  for $i = 1 to 35
+    $notification = call("notify", "notify.list", {})[0]
+    if $notification != nil then break end
+    sleep(0.02)
+  end
+  check($notification.source == "agent." .. $sid, "agentd did not open a permission")
+  check(kill($agent, 19), "could not pause agentd")
+  call("ops", "ops.fill_queue", {})
+  call("notify", "notify.action", {id: $notification.id, action: "allow"})
+  check(kill($agent, 18), "could not resume agentd")
+  $events = []
+  for $i = 1 to 55
+    send agent-live agent.session.read body=json_encode({session: $sid}) timeout=0.1
+    if $rc == 0 then
+      $events = $reply.events
+      if any($events, fn($e) = $e.kind == "stop") then break end
+    end
+    sleep(0.02)
+  end
+  check(any($events, fn($e) = $e.kind == "stop" and $e.stop == "end_turn") and
+    any($events, fn($e) = $e.kind == "permission_answered" and $e.option == "allow"), "agentd did not recover the lost permission answer")
+  print("PASS agentd recovered the permission answer and finished the turn")
+
+  check(kill($agent, 19), "could not pause agentd")
+  call("ops", "ops.fill_queue", {})
+  write_file($tmp .. "/ops.json", json_encode({build: {op: "build", state: "done"}}))
+  call("ops", "ops.emit", {op: "build", state: "done"})
+  check(kill($agent, 18), "could not resume agentd")
+  $state = nil
+  for $i = 1 to 55
+    send agent-live agent.await.list body=json_encode({session: $sid}) timeout=0.1
+    if $rc == 0 then
+      $row = filter($reply.awaits, fn($a) = $a.id == $await)[0]
+      $state = $row.state
+      if $state == "delivered" then break end
+    end
+    sleep(0.02)
+  end
+  check($state == "delivered", "agentd did not deliver the lost operation outcome")
+  print("PASS agentd recovered the await and finished the outcome turn")
+  call("agent-live", "agent.session.close", {session: $sid})
+end
+
+try
+  $bus = $pb.start({dir: $tmp .. "/bus", name: "followers-gap", noded: $test_bins.binary("noded")})
+  $env = merge($pb.client_env_unix($bus), {GAP_TEST_DIR: $tmp, HOME: $tmp .. "/bus/home", MIX_STATS: "off"})
+  $native = citizen($here .. "/fixtures/gap_agent.mix", "agent")
+  $acp = citizen($here .. "/../scripts/acp_worker.mix", "gap-acp", {MIX_AGENTD_ACP_CONNECTION: "gap-proof"})
+  $up = false
+  for $i = 1 to 35
+    send gap-acp HELP timeout=0.1
+    if $rc == 0 then $up = true; break end
+    sleep(0.02)
+  end
+  check($up, "ACP did not start")
+  call("gap-acp", "acp.input", {operation: "new", request: 1, args: {cwd: $tmp}})
+  check(wait_file($tmp .. "/gap-acp.out", '"sessionId":"acp"'), "ACP did not open")
+  call("gap-acp", "acp.input", {operation: "prompt", request: 2, args: {session: "acp", content: "go"}})
+  $workshop_dir = $tmp .. "/workshop"
+  copy_tree($here .. "/../../../apps/workshop", $workshop_dir)
+  copy($workshop_dir .. "/tests/agents_gap.mix", $workshop_dir .. "/gap-listener.mix")
+  $workshop = citizen($workshop_dir .. "/gap-listener.mix", "gap-workshop")
+  $up = false
+  for $i = 1 to 35
+    send gap-workshop fixture.transcript timeout=0.1
+    if $rc == 0 then $up = $reply.last == 1; break end
+    sleep(0.02)
+  end
+  check($up, "Workshop did not open the transcript: " .. read_file($tmp .. "/gap-workshop.err"))
+  $cli = citizen($here .. "/../scripts/agent_cli.mix", "gap-cli", {MIX_AGENTD_CLI_WAIT:
+    json_encode({session: "cli", since: 1, timeout: 20, body: {session: "cli", content: "go"}})})
+  check(wait_file($tmp .. "/cli.prompt"), "CLI did not send its prompt")
+
+  for $pid in [$acp, $cli, $workshop] check(kill($pid, 19), "could not pause follower") end
+  fill_queue("agent.session.updated")
+  write_file($tmp .. "/finish", "")
+  -- The only live terminal notice is lost to the full queues.
+  for $sid in ["cli", "acp", "workshop"]
+    $sent = publish("agent.session.updated", json_encode({session: $sid, seq: 3, kind: "stop", stop: "end_turn"}), {command: "agent.session.updated"})
+    check($sent == 0, "stop publish failed for " .. $sid)
+  end
+  for $pid in [$acp, $cli, $workshop] check(kill($pid, 18), "could not resume follower") end
+  check(wait_file($tmp .. "/gap-cli.out", "recovered cli"), "CLI did not read the lost stop before its catch-up")
+  for $i = 1 to 15
+    if not process_alive($cli) then break end
+    sleep(0.02)
+  end
+  check(not process_alive($cli), "CLI did not finish at the recovered stop")
+  check(wait_file($tmp .. "/gap-acp.out", '"stopReason":"end_turn"'), "ACP did not finish the pending prompt")
+  $t = call("gap-workshop", "fixture.transcript", {})
+  check($t.last == 3 and $t.items[-1].item == "stop" and not $t.filling, "Workshop did not recover the terminal transcript")
+  print("PASS CLI, ACP and Workshop recovered their lost stops")
+  agentd_followers()
+finally
+  for $pid in reverse($pids)
+    if process_alive($pid) then kill($pid, 9) end
+  end
+  if $bus != nil then $pb.stop($bus) end
+  remove_dir($tmp)
+end
