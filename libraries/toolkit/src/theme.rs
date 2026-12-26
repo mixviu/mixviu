@@ -89,6 +89,16 @@ impl Theme {
         Self(self.0.with_ui(ui), self.1, Repaired::default())
     }
 
+    /// Only explicit chrome colours, after the same cached repair as Chrome.
+    /// Adapters with their own untuned colours keep them for absent slots.
+    pub fn tuned_colour(&self, slot: &str) -> Option<egui::Color32> {
+        self.tuned()?
+            .chrome
+            .get(slot)
+            .copied()
+            .map(crate::style::token_colour)
+    }
+
     /// The session's tunes held to the pair floors (`design::tuned`), worked
     /// out once for this theme. `None` when nothing that bears on a floor is
     /// tuned: the design's own colours are then drawn untouched.

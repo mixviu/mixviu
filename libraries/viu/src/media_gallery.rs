@@ -290,10 +290,13 @@ pub(crate) fn draw(
                         x += width + gap;
                         let r =
                             ui.interact(rect, ui.scope_id().with((id, key, index)), Sense::click());
-                        if r.hovered() {
+                        let ink = if r.hovered() {
                             ui.painter()
                                 .rect_filled(rect, Look::radius(look.r_s), look.card_hover);
-                        }
+                            look.on(look.card_hover).text
+                        } else {
+                            look.text
+                        };
                         let selected = choice["value"] == row["value"];
                         elided_text(
                             ui,
@@ -301,7 +304,7 @@ pub(crate) fn draw(
                             egui::Align2::CENTER_CENTER,
                             text(choice, "label"),
                             font.clone(),
-                            look.text,
+                            ink,
                         );
                         if selected {
                             ui.painter().hline(
@@ -585,7 +588,7 @@ pub(crate) fn draw(
                                 toolkit::Icon::Image,
                                 rect.center(),
                                 24.0,
-                                look.icon,
+                                look.on(look.card).icon,
                             );
                         }
                     }
@@ -610,7 +613,7 @@ pub(crate) fn draw(
                             toolkit::Icon::X,
                             close.center(),
                             12.0,
-                            look.text,
+                            look.on(look.button).text,
                         );
                         remove.widget_info(|| {
                             egui::WidgetInfo::labeled(
