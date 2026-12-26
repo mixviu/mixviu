@@ -28,6 +28,28 @@ use crate::token::StringPart;
 use crate::value::Value;
 
 impl Evaluator {
+    // Its own frame: locals here would otherwise grow every nested call's
+    // stack use, and a debug test thread has only 2 MiB.
+    #[inline(never)]
+    fn eval_proc_identity(&self, name: &str, args: &[Value]) -> MixResult<Value> {
+        self.check_capability(name)?;
+        if name == "proc_start_ticks" {
+            return crate::builtins::proc_start_ticks_native(
+                args,
+                Some(&self.globals.borrow().native_events),
+            );
+        }
+        let mut globals = self.globals.borrow_mut();
+        if globals.reload_candidate {
+            return Err(crate::native_events::refusal(
+                "PROC_ADOPT_RELOAD_CANDIDATE",
+                "proc_adopt cannot run during reload preparation; use on lifecycle.commit",
+            ));
+        }
+        crate::builtins::proc_adopt_native(args, &mut globals.native_events)?;
+        Ok(Value::Nil)
+    }
+
     // Keep clipboard I/O out of the recursive evaluator's future layout.
     // A larger inline variant can exhaust the default module-test stack.
     fn clipboard_builtin<'a>(
@@ -14497,24 +14519,8 @@ impl Evaluator {
                         )
                         .map(|v| v.unwrap_or(Value::Nil));
                     }
-                    if name == "proc_adopt" {
-                        self.check_capability(name)?;
-                        let mut globals = self.globals.borrow_mut();
-                        if globals.reload_candidate {
-                            return Err(crate::native_events::refusal(
-                                "PROC_ADOPT_RELOAD_CANDIDATE",
-                                "proc_adopt cannot run during reload preparation; use on lifecycle.commit",
-                            ));
-                        }
-                        crate::builtins::proc_adopt_native(&eval_args, &mut globals.native_events)?;
-                        return Ok(Value::Nil);
-                    }
-                    if name == "proc_start_ticks" {
-                        self.check_capability(name)?;
-                        return crate::builtins::proc_start_ticks_native(
-                            &eval_args,
-                            Some(&self.globals.borrow().native_events),
-                        );
+                    if matches!(name.as_str(), "proc_adopt" | "proc_start_ticks") {
+                        return self.eval_proc_identity(name, &eval_args);
                     }
                     if matches!(name.as_str(), "kill" | "process_alive") && !eval_args.is_empty() {
                         self.check_capability(name)?;
