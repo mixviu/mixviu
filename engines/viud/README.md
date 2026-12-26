@@ -17,6 +17,8 @@ last saved places of closed apps. When an app's last ordinary Wayland window
 closes, viud saves the places of its windows that closed in the same pass.
 Dialog closes and X11 closes skip this save, as do app IDs longer than
 256 bytes, unchanged places and closes within 30 seconds of a snapshot.
+When windows of more than 64 apps close in one pass, the rest keep their
+earlier places.
 Apps on the startup list use these places when the next session starts.
 A saved place never launches an app.
 

@@ -15,11 +15,18 @@ pub const MAX_WINDOWS: usize = 8;
 pub struct ClosedPlaces {
     by_app: BTreeMap<Arc<str>, Vec<(SurfaceId, Value)>>,
     by_window: HashMap<SurfaceId, Arc<str>>,
+    left_out: usize,
 }
 
 impl ClosedPlaces {
     pub fn is_empty(&self) -> bool {
         self.by_app.is_empty()
+    }
+
+    /// Closes that came after [`MAX_APPS`] other apps in the pass. Their apps
+    /// keep the places saved before.
+    pub fn left_out(&self) -> usize {
+        self.left_out
     }
 
     pub fn into_rows(self) -> impl Iterator<Item = Value> {
@@ -47,12 +54,13 @@ impl ClosedPlaces {
         self.discard(id);
         // A client chooses its app IDs, so both counts are bounded before the
         // row is built, whatever the number of windows that close in a pass.
-        let full = self.by_app.get(app.as_str()).map_or_else(
-            || self.by_app.len() >= MAX_APPS,
-            |rows| rows.len() >= MAX_WINDOWS,
-        );
-        if full {
-            return;
+        match self.by_app.get(app.as_str()) {
+            Some(rows) if rows.len() >= MAX_WINDOWS => return,
+            None if self.by_app.len() >= MAX_APPS => {
+                self.left_out += 1;
+                return;
+            }
+            _ => {}
         }
         let Some(row) = row(&app) else {
             return;
@@ -107,7 +115,11 @@ mod tests {
         // An app that is in the pass still has its room, and a window that
         // changes its app ID gives its own room back first.
         places.capture(SurfaceId(101), "app0".into(), |_| Some(json!(101)));
-        places.capture(SurfaceId(1), "new".into(), |_| Some(json!(1)));
-        assert_eq!(places.into_rows().count(), MAX_APPS + 1);
+        assert_eq!(places.left_out(), 1);
+        places.capture(SurfaceId(1), "new".into(), |_| Some(json!("new")));
+        assert_eq!(places.left_out(), 1);
+        let rows: Vec<_> = places.into_rows().collect();
+        assert_eq!(rows.len(), MAX_APPS + 1);
+        assert!(rows.contains(&json!("new")) && !rows.contains(&json!(1)));
     }
 }

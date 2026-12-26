@@ -151,6 +151,12 @@ pub fn closed(lp: &mut Loop) {
     if closed.is_empty() || just_saved(comp.places_saved.map(|at| at.elapsed())) {
         return;
     }
+    if closed.left_out() > 0 {
+        model::info!(
+            "window places at close: {} closes past {MAX_APPS} apps in one pass keep their earlier places",
+            closed.left_out()
+        );
+    }
     let mut rows = closed.into_rows().collect();
     let open = comp
         .registry
