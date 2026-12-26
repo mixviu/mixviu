@@ -110,13 +110,19 @@ fn check_frame(window: &Window) {
 
 #[test]
 fn floating_csd_corners_follow_the_title_bar_choice() {
+    for clip_floating in [true, false] {
+        check_floating_csd_corners(clip_floating);
+    }
+}
+
+fn check_floating_csd_corners(clip_floating: bool) {
     use comp_model::request::WindowOp;
     use serde_json::Value;
 
     let mut theme = ChromeTheme::from_source(ChromeStyle::Win11, None);
     let radius = theme.deco.metrics.corner_radius;
     assert!(radius > 0.0);
-    theme.clip_floating = false;
+    theme.clip_floating = clip_floating;
     decor::window::install(theme);
     decor::window::menu_services(["term".into()].into_iter().collect());
     let mut renderer = PixmanRenderer::new().unwrap();
@@ -137,7 +143,6 @@ fn floating_csd_corners_follow_the_title_bar_choice() {
         std::mem::swap(&mut h.wire.inner.comp, &mut lp.inner.comp);
 
         assert!(!decor::window::content_corners(&w, false).square);
-        assert!(!decor::window::clips_content(&w, false));
         for show in [false, true] {
             let (rc, reply) = policy_host::control::window(
                 &mut lp,
@@ -162,7 +167,11 @@ fn floating_csd_corners_follow_the_title_bar_choice() {
             }
             let corners = decor::window::content_corners(&w, false);
             assert_eq!(corners.square, square, "{app} show={show}");
-            assert_eq!(corners.owns_content, square, "{app} show={show}");
+            assert_eq!(
+                decor::window::clips_content(&w, false),
+                square || clip_floating,
+                "{app} show={show} clip_floating={clip_floating}",
+            );
             assert!(decor::window::extents(&w).is_none(), "CSD keeps its frame");
             let painted = decor::render::elements(
                 &mut renderer,
@@ -175,7 +184,11 @@ fn floating_csd_corners_follow_the_title_bar_choice() {
                 decor::render::Pass::Presented,
                 1.0,
             );
-            assert!(painted.clip.is_none(), "no rounded content clip");
+            assert_eq!(
+                painted.clip.map(|clip| clip.radius),
+                (clip_floating && !square).then_some(radius),
+                "{app} show={show} clip_floating={clip_floating}",
+            );
             assert_eq!(painted.outline_radius, if square { 0.0 } else { radius });
         }
     }
