@@ -1454,7 +1454,11 @@ pub fn context_with_tooltips(
 }
 
 /// Attach the same disabled-row hints to a standalone menu.
-pub fn with_tooltips<T>(ui: &mut Ui, tooltips: &[(&'static str, String)], draw: impl FnOnce(&mut Ui) -> T) -> T {
+pub fn with_tooltips<T>(
+    ui: &mut Ui,
+    tooltips: &[(&'static str, String)],
+    draw: impl FnOnce(&mut Ui) -> T,
+) -> T {
     let ctx = ui.ctx().clone();
     let key = crate::window_id(ctx.viewport_id(), "toolkit.anchored-tooltips");
     ctx.data_mut(|d| d.insert_temp(key, tooltips.to_vec()));

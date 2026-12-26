@@ -619,15 +619,24 @@ impl SceneView {
     /// Resolve the bar on demand, independent of what popup was last painted.
     pub fn menu_list(&self, ctx: &egui::Context) -> Value {
         let tree = &self.frame.as_deref().unwrap_or(self).tree;
-        let menus = tree.nodes.values().find_map(|node| {
-            let def = node.ports.get("definition")?;
-            if def["kind"] != "menubar" {
-                return None;
-            }
-            let widget = Widget::decode(def).ok()?;
-            Some(crate::rich::menu_model(ctx, widget.value(&tree.model)))
-        }).unwrap_or_default();
-        toolkit::drive::menu_list(&menus)
+        tree.nodes
+            .values()
+            .find_map(|node| {
+                let def = node.ports.get("definition")?;
+                if def["kind"] != "menubar" {
+                    return None;
+                }
+                let widget = Widget::decode(def).ok()?;
+                let items = widget.value(&tree.model);
+                let menus = crate::rich::menu_model(ctx, items);
+                let mut result = toolkit::drive::menu_list(&menus);
+                // The native Menu has no enabled field on its title.
+                for (index, item) in items.as_array()?.iter().enumerate() {
+                    result["menus"][index]["enabled"] = item["enabled"].clone();
+                }
+                Some(result)
+            })
+            .unwrap_or_else(|| toolkit::drive::menu_list(&[]))
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui) -> Vec<Event> {
@@ -2819,7 +2828,8 @@ impl SceneView {
                     node.ports.get("window_slot").and_then(Value::as_str),
                     Some("window.header" | "window.header.content")
                 )
-            }) && toolkit::titlebar::hidden(ui.ctx()) {
+            }) && toolkit::titlebar::hidden(ui.ctx())
+            {
                 continue;
             }
             if let Some(rect) = nodes

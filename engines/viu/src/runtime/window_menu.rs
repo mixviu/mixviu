@@ -48,6 +48,7 @@ struct App {
 
 pub(super) struct Popup {
     open_path: Mutex<Option<Vec<String>>>,
+    bar_hint: Option<String>,
     app: Option<App>,
     output: String,
     anchor: egui::Pos2,
@@ -110,7 +111,12 @@ impl Popup {
                         resolved: OnceLock::new(),
                     });
                     entry.enabled = true;
-                    entry.children.push(Entry::Row(Row::command("loading","Loading…",None,false)));
+                    entry.children.push(Entry::Row(Row::command(
+                        "loading",
+                        "Loading…",
+                        None,
+                        false,
+                    )));
                 }
                 entries.push(Entry::Row(entry));
             } else if choice.workspaces {
@@ -136,6 +142,10 @@ impl Popup {
         let anchor = &model["anchor"];
         Ok(Self {
             open_path: Mutex::default(),
+            bar_hint: model["title_bar_hint"]
+                .as_str()
+                .or_else(|| model["title_bar_reason"].as_str())
+                .map(str::to_owned),
             app,
             output: anchor["output"]
                 .as_str()
@@ -163,17 +173,24 @@ impl Popup {
 
     fn rows(&self) -> (&Menu, Option<&'static str>) {
         match &self.app {
-            None if self.citizen.is_none() => (&self.menu, Some("This window has no connected Mix app.")),
-            Some(app) => app.resolved.get().map_or((&self.menu,None), |(menu,hint)| (menu,*hint)),
+            None if self.citizen.is_none() => {
+                (&self.menu, Some("This window has no connected Mix app."))
+            }
+            Some(app) => app
+                .resolved
+                .get()
+                .map_or((&self.menu, None), |(menu, hint)| (menu, *hint)),
             _ => (&self.menu, None),
         }
     }
 
     fn resolve(&self, result: Result<Vec<Entry>, &'static str>) {
-        let Some(app) = &self.app else {return};
+        let Some(app) = &self.app else { return };
         app.resolved.get_or_init(|| {
             let mut menu = self.menu.clone();
-            let Some(Entry::Row(row)) = menu.entries.last_mut() else {unreachable!()};
+            let Some(Entry::Row(row)) = menu.entries.last_mut() else {
+                unreachable!()
+            };
             row.enabled = result.is_ok();
             let hint = result.as_ref().err().copied();
             row.children = result.unwrap_or_default();
@@ -193,7 +210,11 @@ impl Popup {
 
     fn dispatch(&self, comp: &str, pick: &str) -> Option<Outgoing> {
         if let Some(citizen) = &self.citizen {
-            return Some(Outgoing::Fire(citizen.clone(), pick.into(), self.target.clone()));
+            return Some(Outgoing::Fire(
+                citizen.clone(),
+                pick.into(),
+                self.target.clone(),
+            ));
         }
         if let Some(id) = pick.strip_prefix("app:") {
             let app = self.app.as_ref()?;
@@ -201,7 +222,11 @@ impl Popup {
             if !app.viewport.is_empty() {
                 args["window"] = json!(app.viewport);
             }
-            return Some(Outgoing::Fire(app.service.clone(), format!("{}.execute", app.service), args));
+            return Some(Outgoing::Fire(
+                app.service.clone(),
+                format!("{}.execute", app.service),
+                args,
+            ));
         }
         let (command, body) = self.action(pick)?;
         Some(Outgoing::Fire(comp.into(), command, body))
@@ -244,11 +269,17 @@ fn app_entries(menus: &Value) -> Option<Vec<Entry>> {
     }
     let mut budget = 1024;
     let entries = rows(menus, 0, &mut budget)?;
-    entries.iter().filter_map(Entry::row).any(Row::is_submenu).then_some(entries)
+    entries
+        .iter()
+        .filter_map(Entry::row)
+        .any(Row::is_submenu)
+        .then_some(entries)
 }
 
 pub(super) async fn read(state: Shared, client: Arc<bus::SupervisedClient>, current: Weak<Popup>) {
-    let Some(popup) = current.upgrade() else { return };
+    let Some(popup) = current.upgrade() else {
+        return;
+    };
     let Some(app) = &popup.app else { return };
     let Some(budget) = BUDGET.checked_sub(app.started.get().unwrap().elapsed()) else {
         popup.resolve(Err(TIMEOUT));
@@ -260,59 +291,91 @@ pub(super) async fn read(state: Shared, client: Arc<bus::SupervisedClient>, curr
         args["viewport"] = json!(app.viewport);
     }
     let command = format!("{}.ui.menu.list", app.service);
-    let result = match tokio::time::timeout(budget, client.call(&app.service, &command, args)).await {
+    let result = match tokio::time::timeout(budget, client.call(&app.service, &command, args)).await
+    {
         Err(_) => Err(TIMEOUT),
         Ok(Err(_)) => Err("The app is unavailable or does not support menu queries."),
-        Ok(Ok(answer)) => app_entries(&answer["menus"]).ok_or("The app supplied no usable menu bar."),
+        Ok(Ok(answer)) => {
+            app_entries(&answer["menus"]).ok_or("The app supplied no usable menu bar.")
+        }
     };
     // A replacement popup has its own state, even for the same window.
     popup.resolve(result);
     let shared = state.lock().unwrap();
-    if shared.window_menu.as_ref().is_some_and(|p| Arc::ptr_eq(p, &popup)) {
+    if shared
+        .window_menu
+        .as_ref()
+        .is_some_and(|p| Arc::ptr_eq(p, &popup))
+    {
         shared.wake_window_menu();
     }
 }
 
 /// Resolve paths against the visible model, never take a service or action
 /// id from the caller. Mounted scene menus have their own owner.
-pub(super) fn drive(state: &Shared, comp: &str, args: &Value) -> Result<(Value, Option<Outgoing>), &'static str> {
+pub(super) fn drive(
+    state: &Shared,
+    comp: &str,
+    args: &Value,
+) -> Result<(Value, Option<Outgoing>), &'static str> {
     let mut shared = state.lock().unwrap();
-    let popup = shared.window_menu.as_ref().filter(|menu| menu.citizen.is_none()).ok_or("Open comp.window.placement_menu first")?;
+    let popup = shared
+        .window_menu
+        .as_ref()
+        .filter(|menu| menu.citizen.is_none())
+        .ok_or("Open comp.window.placement_menu first")?;
     let (menu, hint) = popup.rows();
     let mut outgoing = None;
     match args["op"].as_str() {
         Some("list") => {
             let mut result = toolkit::drive::menu_list(std::slice::from_ref(menu));
             result["hint"] = json!(hint);
+            result["title_bar_hint"] = json!(popup.bar_hint);
             result["target"] = popup.target.clone();
-            return Ok((result,None));
+            return Ok((result, None));
         }
         Some("open" | "pick") => {
             let mut path = vec![menu.title.clone()];
             let mut entries = menu.entries.as_slice();
             let mut selected = None;
-            for label in args["path"].as_array().ok_or("Expected a path of row labels")? {
-                let row = entries.iter().filter_map(Entry::row).find(|row| label.as_str()==Some(&row.label)).ok_or("Unknown menu row")?;
-                if !row.enabled { return Err("Menu row is disabled"); }
+            for label in args["path"]
+                .as_array()
+                .ok_or("Expected a path of row labels")?
+            {
+                let row = entries
+                    .iter()
+                    .filter_map(Entry::row)
+                    .find(|row| label.as_str() == Some(&row.label))
+                    .ok_or("Unknown menu row")?;
+                if !row.enabled {
+                    return Err("Menu row is disabled");
+                }
                 path.push(row.label.clone());
                 entries = &row.children;
                 selected = Some(row);
             }
             let row = selected.ok_or("Empty path")?;
             if args["op"] == "open" {
-                if !row.is_submenu() {return Err("This row has no submenu");}
+                if !row.is_submenu() {
+                    return Err("This row has no submenu");
+                }
                 *popup.open_path.lock().unwrap() = Some(path);
                 shared.wake_window_menu();
-                return Ok((json!({"open":true}),None));
+                return Ok((json!({"open":true}), None));
             }
-            outgoing = Some(row.id.as_deref().and_then(|id| popup.dispatch(comp,id)).ok_or("Choose an enabled action")?);
+            outgoing = Some(
+                row.id
+                    .as_deref()
+                    .and_then(|id| popup.dispatch(comp, id))
+                    .ok_or("Choose an enabled action")?,
+            );
         }
         Some("close") => {}
         _ => return Err("Expected list, open, pick or close"),
     }
     shared.window_menu = None;
     shared.wake_window_menu();
-    Ok((json!({"open":false}),outgoing))
+    Ok((json!({"open":false}), outgoing))
 }
 
 /// Open the same output menu seat from a mounted scene. Commands return to
@@ -331,6 +394,7 @@ pub(super) fn open_scene(
     }
     state.window_menu = Some(Arc::new(Popup {
         open_path: Mutex::default(),
+        bar_hint: None,
         app: None,
         output,
         anchor,
@@ -370,10 +434,10 @@ pub(super) fn delivery(
         return true;
     };
     let popup = match body["open"].as_bool() {
-            Some(true) => Popup::from_event(&body).map(|popup| Some(Arc::new(popup))),
-            Some(false) => Ok(None),
-            None => Err("event has no open flag".into()),
-        };
+        Some(true) => Popup::from_event(&body).map(|popup| Some(Arc::new(popup))),
+        Some(false) => Ok(None),
+        None => Err("event has no open flag".into()),
+    };
     match popup {
         Ok(popup) => {
             let mut shared = state.lock().unwrap();
@@ -487,17 +551,23 @@ impl LayerProgram for Program {
         let local_anchor = popup.anchor - egui::vec2(0.0, paint.top_inset as f32);
         let anchor = (local_anchor.to_vec2() / ui.ctx().zoom_factor()).to_pos2();
         let (rows, hint) = popup.rows();
-        let picked = if let Some(hint) = hint {
-            menu::with_tooltips(ui, &[(APP_ROW, hint.into())], |ui| menu::context_at(ui, rows, anchor, opening))
-        } else {
+        let mut tips = Vec::new();
+        if let Some(hint) = &popup.bar_hint {
+            tips.push(("0", hint.clone()));
+        }
+        if let Some(hint) = hint {
+            tips.push((APP_ROW, hint.into()));
+        }
+        let picked = menu::with_tooltips(ui, &tips, |ui| {
             menu::context_at(ui, rows, anchor, opening)
-        };
+        });
         if let Some(path) = popup.open_path.lock().unwrap().take() {
             let _ = menu::open_path(ui.ctx(), &path);
         }
         if let Some(app) = &popup.app
             && app.resolved.get().is_none()
-            && menu::current(ui.ctx()).is_some_and(|nav| nav.path.len() > 1 && nav.path[0].as_deref() == Some("App Menu"))
+            && menu::current(ui.ctx())
+                .is_some_and(|nav| nav.path.len() > 1 && nav.path[0].as_deref() == Some("App Menu"))
         {
             if app.started.set(started).is_ok() {
                 let _ = self.send.send(Outgoing::ReadMenu(Arc::downgrade(&popup)));
@@ -523,7 +593,10 @@ impl LayerProgram for Program {
             {
                 shared.window_menu = None;
                 shared.wake_window_menu();
-                if let Some(action) = picked.as_deref().and_then(|id| popup.dispatch(&self.comp, id)) {
+                if let Some(action) = picked
+                    .as_deref()
+                    .and_then(|id| popup.dispatch(&self.comp, id))
+                {
                     let _ = self.send.send(action);
                 }
             }
@@ -615,7 +688,7 @@ mod tests {
 
     #[tokio::test]
     async fn app_menu_reads_once_on_expansion_and_runs_only_enabled_actions() {
-        use super::super::idle_bus::{native,ready,Service};
+        use super::super::idle_bus::{Service, native, ready};
         let broker = test_broker::Broker::start();
         let _settings = Service::start(&broker, "settingsd").await;
         let _comp = Service::start(&broker, "comp").await;
@@ -624,74 +697,140 @@ mod tests {
         let (client, incoming, forward) = native(&broker, "shell").await;
         let (send, recv) = tokio::sync::mpsc::unbounded_channel();
         let state = Arc::new(Mutex::new(State::new()));
-        let worker = tokio::spawn(worker_connected(client,"shell".into(),"comp".into(),state.clone(),recv,incoming));
-        let drive = |args| agent.call("shell","shell.ui.menu",args);
+        let worker = tokio::spawn(worker_connected(
+            client,
+            "shell".into(),
+            "comp".into(),
+            state.clone(),
+            recv,
+            incoming,
+        ));
+        let drive = |args| agent.call("shell", "shell.ui.menu", args);
         let topic = topic("comp");
         let mut event = open_event(&topic, 20);
         let mut model: Value = serde_json::from_str(&event.body).unwrap();
         model["app"] = json!({"service":"example","viewport":"editor"});
         event.body = model.to_string();
-        let open = || assert!(delivery(&state,"comp",&topic,&event));
-        let mut program = Program {state:state.clone(),comp:"comp".into(),send,paint:BTreeMap::new()};
-        let ctx=egui::Context::default();
+        let open = || assert!(delivery(&state, "comp", &topic, &event));
+        let mut program = Program {
+            state: state.clone(),
+            comp: "comp".into(),
+            send,
+            paint: BTreeMap::new(),
+        };
+        let ctx = egui::Context::default();
         program.setup(&ctx);
-        let info=SurfaceInfo{output:Some("test".into()),width:1280,height:720,scale:1.0};
-        let mut paint = |text| painted_rows(&mut program,&ctx,&info,0,[text]);
+        let info = SurfaceInfo {
+            output: Some("test".into()),
+            width: 1280,
+            height: 720,
+            scale: 1.0,
+        };
+        let mut paint = |text| painted_rows(&mut program, &ctx, &info, 0, [text]);
         open();
         paint("App Menu");
         let list = drive(json!({"op":"list"})).await.unwrap();
-        let rows=list["menus"][0]["rows"].as_array().unwrap();
-        assert_eq!(rows.first().unwrap()["label"],"Hide title bar");
-        assert_eq!(rows.last().unwrap()["label"],"App Menu");
+        let rows = list["menus"][0]["rows"].as_array().unwrap();
+        assert_eq!(rows.first().unwrap()["label"], "Hide title bar");
+        assert_eq!(rows.last().unwrap()["label"], "App Menu");
         assert!(requests.try_recv().is_err());
         let expand = json!({"op":"open","path":["App Menu"]});
         drive(expand.clone()).await.unwrap();
         paint("App Menu");
         paint("Loading…");
         paint("Loading…");
-        let req=ready("app menu read",requests.recv()).await.unwrap();
-        assert_eq!(req.command,"example.ui.menu.list");
-        assert_eq!(serde_json::from_str::<Value>(&req.body).unwrap(),json!({"bar":true,"viewport":"editor"}));
-        let answer=json!({"menus":[
+        let req = ready("app menu read", requests.recv()).await.unwrap();
+        assert_eq!(req.command, "example.ui.menu.list");
+        assert_eq!(
+            serde_json::from_str::<Value>(&req.body).unwrap(),
+            json!({"bar":true,"viewport":"editor"})
+        );
+        let answer = json!({"menus":[
             {"title":"File","rows":[{"label":"Open","id":"file.open","enabled":true,"shortcut":"Ctrl+O"},
                 {"label":"Save","id":"file.save","enabled":false}]},
             {"title":"View","rows":[{"label":"Tree","id":"view.tree","enabled":true,"checked":true}]}
         ]});
-        app.respond_parts(req.generation,&req.from,&req.command,req.id.as_deref(),0,&answer.to_string()).await.unwrap();
-        let wait = || ready("menu resolved",async {
-            loop {
-                if state.lock().unwrap().window_menu.as_ref().unwrap().app.as_ref().unwrap().resolved.get().is_some() {break;}
-                tokio::task::yield_now().await;
-            }
-        });
+        app.respond_parts(
+            req.generation,
+            &req.from,
+            &req.command,
+            req.id.as_deref(),
+            0,
+            &answer.to_string(),
+        )
+        .await
+        .unwrap();
+        let wait = || {
+            ready("menu resolved", async {
+                loop {
+                    if state
+                        .lock()
+                        .unwrap()
+                        .window_menu
+                        .as_ref()
+                        .unwrap()
+                        .app
+                        .as_ref()
+                        .unwrap()
+                        .resolved
+                        .get()
+                        .is_some()
+                    {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+        };
         wait().await;
         paint("File");
-        let list=drive(json!({"op":"list"})).await.unwrap();
-        let menus=&list["menus"][0]["rows"].as_array().unwrap().last().unwrap()["submenu"];
-        assert_eq!(menus[0]["submenu"][0]["shortcut"],"Ctrl+O");
-        assert_eq!(menus[1]["submenu"][0]["checked"],true);
-        drive(json!({"op":"open","path":["App Menu","File"]})).await.unwrap();
+        let list = drive(json!({"op":"list"})).await.unwrap();
+        let menus = &list["menus"][0]["rows"].as_array().unwrap().last().unwrap()["submenu"];
+        assert_eq!(menus[0]["submenu"][0]["shortcut"], "Ctrl+O");
+        assert_eq!(menus[1]["submenu"][0]["checked"], true);
+        drive(json!({"op":"open","path":["App Menu","File"]}))
+            .await
+            .unwrap();
         paint("File");
         paint("Open");
-        assert!(drive(json!({"op":"pick","path":["App Menu","File","Save"]})).await.is_err());
-        drive(json!({"op":"pick","path":["App Menu","File","Open"]})).await.unwrap();
-        let req=ready("app action",requests.recv()).await.unwrap();
-        assert_eq!(req.command,"example.execute");
-        assert_eq!(serde_json::from_str::<Value>(&req.body).unwrap(),json!({"id":"file.open","window":"editor"}));
+        assert!(
+            drive(json!({"op":"pick","path":["App Menu","File","Save"]}))
+                .await
+                .is_err()
+        );
+        drive(json!({"op":"pick","path":["App Menu","File","Open"]}))
+            .await
+            .unwrap();
+        let req = ready("app action", requests.recv()).await.unwrap();
+        assert_eq!(req.command, "example.execute");
+        assert_eq!(
+            serde_json::from_str::<Value>(&req.body).unwrap(),
+            json!({"id":"file.open","window":"editor"})
+        );
         assert!(state.lock().unwrap().window_menu.is_none());
         open();
         paint("App Menu");
         assert!(requests.try_recv().is_err());
         drive(expand).await.unwrap();
         paint("App Menu");
-        assert_eq!(ready("new read",requests.recv()).await.unwrap().command,"example.ui.menu.list");
+        assert_eq!(
+            ready("new read", requests.recv()).await.unwrap().command,
+            "example.ui.menu.list"
+        );
         wait().await;
-        let list=drive(json!({"op":"list"})).await.unwrap();
-        assert_eq!(list["hint"],TIMEOUT);
-        assert_eq!(list["menus"][0]["rows"].as_array().unwrap().last().unwrap()["enabled"],false);
-        drive(json!({"op":"pick","path":["Keep above"]})).await.unwrap();
+        let list = drive(json!({"op":"list"})).await.unwrap();
+        assert_eq!(list["hint"], TIMEOUT);
+        assert_eq!(
+            list["menus"][0]["rows"].as_array().unwrap().last().unwrap()["enabled"],
+            false
+        );
+        drive(json!({"op":"pick","path":["Keep above"]}))
+            .await
+            .unwrap();
         assert!(requests.try_recv().is_err());
-        for task in [forward,app_forward,agent_forward] {task.abort();}
+        for task in [forward, app_forward, agent_forward] {
+            task.abort();
+        }
         worker.abort();
     }
 
@@ -718,9 +857,27 @@ mod tests {
             model["title_bar"] = json!(state);
             model["title_bar_app_hidden"] = json!(show);
             let popup = Popup::from_event(&model).unwrap();
-            let (menu,hint) = popup.rows();
-            let names = menu.entries.iter().map(|entry| entry.row().unwrap().label.as_str()).collect::<Vec<_>>();
-            assert_eq!(names,[label,"Keep above","On all workspaces","Move to workspace","Minimise","Restore","Always hide for this app","Lower","Close","App Menu"]);
+            let (menu, hint) = popup.rows();
+            let names = menu
+                .entries
+                .iter()
+                .map(|entry| entry.row().unwrap().label.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                names,
+                [
+                    label,
+                    "Keep above",
+                    "On all workspaces",
+                    "Move to workspace",
+                    "Minimise",
+                    "Restore",
+                    "Always hide for this app",
+                    "Lower",
+                    "Close",
+                    "App Menu"
+                ]
+            );
             assert!(!menu.entries.last().unwrap().row().unwrap().enabled);
             assert!(hint.is_some());
             let toggle = row(&popup, label);
@@ -741,7 +898,11 @@ mod tests {
         model["title_bar_reason"] = json!("This app draws its own title bar");
         model["title_bar_app_reason"] = model["title_bar_reason"].clone();
         let popup = Popup::from_event(&model).unwrap();
-        assert!(!row(&popup, "This app draws its own title bar").enabled);
+        assert!(!row(&popup, "Hide title bar").enabled);
+        assert_eq!(
+            popup.bar_hint.as_deref(),
+            model["title_bar_reason"].as_str()
+        );
         assert!(!row(&popup, "Always hide for this app").enabled);
     }
 
@@ -1163,8 +1324,29 @@ mod tests {
         assert!(delivery(&state, "comp", &topic, &event));
         assert!(!program.presentation(&ctx, &info).visible);
         event.headers.insert("broker_service".into(), owner);
+        let mut model: Value = serde_json::from_str(&event.body).unwrap();
+        model["app"] = json!({"service":"example"});
+        event.body = model.to_string();
         assert!(delivery(&state, "comp", &topic, &event));
         assert!(program.presentation(&ctx, &info).visible);
+        let frame = ctx.run_ui(input(2., vec![]), |ui| program.show(ui, &info));
+        let point = position(&frame, "App Menu");
+        frame.drop_without_applying_deltas();
+        assert!(outgoing.try_recv().is_err());
+        let frame = ctx.run_ui(input(2.016, vec![egui::Event::PointerMoved(point)]), |ui| {
+            program.show(ui, &info)
+        });
+        position(&frame, "Loading…");
+        frame.drop_without_applying_deltas();
+        let Outgoing::ReadMenu(request) = outgoing.try_recv().unwrap() else {
+            panic!("hover must request the app menu");
+        };
+        let popup = request.upgrade().unwrap();
+        popup.resolve(app_entries(&json!([])).ok_or("No menus"));
+        let (menu, hint) = popup.rows();
+        assert_eq!(hint, Some("No menus"));
+        assert!(!menu.entries.last().unwrap().row().unwrap().enabled);
+        assert!(outgoing.try_recv().is_err());
         event.body = json!({"open":false,"id":7,"event_seq":2}).to_string();
         assert!(delivery(&state, "comp", &topic, &event));
         assert!(!program.presentation(&ctx, &info).visible);

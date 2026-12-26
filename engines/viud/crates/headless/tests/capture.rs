@@ -5514,12 +5514,14 @@ fn super_window_actions_and_title_bar_bus_verb() {
         loop {
             let seen =
                 rows().map(|row| (row["title_bar"].clone(), row["title_bar_reason"].clone()));
-            if seen
-                .iter()
-                .all(|(bar, reason)| {
-                    bar == expected && if expected.is_null() { reason.is_null() } else { reason == "person" }
-                })
-            {
+            if seen.iter().all(|(bar, reason)| {
+                bar == expected
+                    && if expected.is_null() {
+                        reason.is_null()
+                    } else {
+                        reason == "person"
+                    }
+            }) {
                 break;
             }
             assert!(Instant::now() < deadline, "title bar rows {seen:?}");
@@ -5544,7 +5546,13 @@ fn super_window_actions_and_title_bar_bus_verb() {
         .collect();
     assert_eq!(
         titles,
-        [&json!("hidden"), &json!("shown"), &json!("hidden"), &json!("shown"), &json!("hidden")]
+        [
+            &json!("hidden"),
+            &json!("shown"),
+            &json!("hidden"),
+            &json!("shown"),
+            &json!("hidden")
+        ]
     );
 
     // A drag under way when the session locks ends with the lock: the window

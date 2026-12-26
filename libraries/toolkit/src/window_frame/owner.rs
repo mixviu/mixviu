@@ -314,8 +314,14 @@ impl WindowOwner {
             ("title_bar" | "content_clipped" | "visible" | "minimized" | "occluded", _) => {
                 if let Some(row) = self.rows.get_mut(id) {
                     match new {
-                        Some(value) if leaf == "title_bar" && (value.is_string() || value.is_null()) => row[leaf] = value.clone(),
-                        Some(value) if leaf != "title_bar" && value.is_boolean() => row[leaf] = value.clone(),
+                        Some(value)
+                            if leaf == "title_bar" && (value.is_string() || value.is_null()) =>
+                        {
+                            row[leaf] = value.clone()
+                        }
+                        Some(value) if leaf != "title_bar" && value.is_boolean() => {
+                            row[leaf] = value.clone()
+                        }
                         _ => self.read_row(id, get).await,
                     }
                 }
@@ -698,7 +704,10 @@ mod tests {
     async fn one_bar_delta_resizes_the_band_without_a_bus_read() {
         let ctx = egui::Context::default();
         crate::install(&ctx, &crate::Theme::embedded());
-        let owner = FollowerOwner { ctx: ctx.clone(), viewport: egui::ViewportId::ROOT };
+        let owner = FollowerOwner {
+            ctx: ctx.clone(),
+            viewport: egui::ViewportId::ROOT,
+        };
         let mut window = subscribed().await;
         let mut props = Props::default();
         let mut client = row();
@@ -713,7 +722,8 @@ mod tests {
                 let top = ui.available_rect_before_wrap().top();
                 crate::titlebar::show(ui, "Test", None, &registry, &(), &strings);
                 height = ui.available_rect_before_wrap().top() - top;
-            }).drop_without_applying_deltas();
+            })
+            .drop_without_applying_deltas();
             height
         };
         let original = measure(window.decision());

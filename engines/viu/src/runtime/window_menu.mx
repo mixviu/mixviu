@@ -1,5 +1,5 @@
 [
-  {label:($model.title_bar == "hidden" ? "Show title bar" : ($model.title_bar_reason ?? "Hide title bar")), command:($model.title_bar_reason == nil ? "comp.window.decorations" : nil), show:$model.title_bar == "hidden"},
+  {label:($model.title_bar == "hidden" ? "Show title bar" : "Hide title bar"), command:($model.title_bar_reason == nil ? "comp.window.decorations" : nil), show:$model.title_bar == "hidden"},
   {label:"Keep above", command:"comp.window.keep_above", checked:$model.keep_above},
   {label:"On all workspaces", command:"comp.window.all_workspaces", checked:$model.all_workspaces},
   {label:"Move to workspace", workspaces:true},

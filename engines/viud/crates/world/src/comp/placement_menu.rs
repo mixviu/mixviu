@@ -287,7 +287,8 @@ fn request_anchored(
     };
     let requested_ms = requested_at.as_secs_f64() * 1000.0;
     let app = decor::title_bar::app(window);
-    let title_bar_reason = decor::title_bar::refusal(window).map(|(reason, _)| reason);
+    let refusal = decor::title_bar::refusal(window);
+    let title_bar_reason = refusal.map(|(reason, _)| reason);
     let app_hidden = app.as_deref().is_some_and(decor::title_bar::app_hidden);
     let title_bar_app_reason = title_bar_reason.or_else(|| {
         decor::title_bar::remember_refusal(app.as_deref(), !app_hidden).map(|(reason, _)| reason)
@@ -295,6 +296,7 @@ fn request_anchored(
     let mut payload = json!({"open":true,"id":id.0,"generation":state.generation,
         "keep_above":state.keep_above,"all_workspaces":state.all_workspaces,
         "title_bar":decor::title_bar::state(window),"title_bar_reason":title_bar_reason,
+        "title_bar_hint":refusal.map(|(_, hint)| hint),
         "title_bar_app_hidden":app_hidden,
         "title_bar_app_reason":title_bar_app_reason,
         "maximized":state.placement.maximized(),"requested_ms":requested_ms,

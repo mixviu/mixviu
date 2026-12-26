@@ -53,8 +53,8 @@ fn mix_frame_preserves_application_content_and_intent_identity() {
     assert!(view.current_revision_drawn());
     let mut with_menu = model.clone();
     with_menu["values"]["gold-menu"] = json!([
-        {"label":"File","children":[{"id":"file.open","label":"Open","enabled":true,"shortcut":"Ctrl+O"}]},
-        {"label":"Edit","children":[{"id":"edit.copy","label":"Copy","enabled":false}]}
+        {"id":"file","label":"File","enabled":true,"children":[{"id":"file.open","label":"Open","enabled":true,"shortcut":"Ctrl+O"}]},
+        {"id":"edit","label":"Edit","enabled":false,"children":[{"id":"edit.copy","label":"Copy","enabled":false}]}
     ]);
     view.apply_model(with_menu).unwrap();
     toolkit::install(&ctx, &toolkit::Theme::embedded());
@@ -64,20 +64,22 @@ fn mix_frame_preserves_application_content_and_intent_identity() {
     for hidden in [true, false] {
         ctx.data_mut(|d| d.insert_temp(bar, hidden));
         ctx.run_ui(egui::RawInput::default(), |ui| {
-                let top = ui.available_rect_before_wrap().top();
-                frame.show_scene_frame(ui, "App", &json!({"window.decorations":"csd"}));
-                assert_eq!(ui.available_rect_before_wrap().top() == top, hidden);
-                assert_eq!(frame.geometry.contains_key("window.captions"), !hidden);
-                view.show(ui);
-                assert_eq!(view.geometry.contains_key("gold-menu"), !hidden);
-                assert_eq!(view.geometry.contains_key("gold-header"), !hidden);
-                let menus = view.menu_list(ui.ctx());
-                let menus = menus["menus"].as_array().unwrap();
-                assert_eq!(menus[0]["title"], "File");
-                assert_eq!(menus[0]["rows"][0]["id"], "file.open");
-                assert!(menus[0]["rows"][0]["shortcut"].is_string());
-                assert_eq!(menus[1]["rows"][0]["enabled"], false);
-            }).drop_without_applying_deltas();
+            let top = ui.available_rect_before_wrap().top();
+            frame.show_scene_frame(ui, "App", &json!({"window.decorations":"csd"}));
+            assert_eq!(ui.available_rect_before_wrap().top() == top, hidden);
+            assert_eq!(frame.geometry.contains_key("window.captions"), !hidden);
+            view.show(ui);
+            assert_eq!(view.geometry.contains_key("gold-menu"), !hidden);
+            assert_eq!(view.geometry.contains_key("gold-header"), !hidden);
+            let menus = view.menu_list(ui.ctx());
+            let menus = menus["menus"].as_array().unwrap();
+            assert_eq!(menus[0]["title"], "File");
+            assert_eq!(menus[0]["rows"][0]["id"], "file.open");
+            assert!(menus[0]["rows"][0]["shortcut"].is_string());
+            assert_eq!(menus[1]["enabled"], false);
+            assert_eq!(menus[1]["rows"][0]["enabled"], false);
+        })
+        .drop_without_applying_deltas();
     }
     view.set_slots(std::collections::BTreeMap::from([(
         "window.header.content".into(),
