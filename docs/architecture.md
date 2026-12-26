@@ -17,6 +17,8 @@ breaking Firefox tab and bookmark drags. `comp.windows.list` and the snapshot
 report `agent_seat: true|false` per window. `comp.input.*` targeting a window
 without it refuses `seat_unavailable` with the seat, window and setting to
 change, including output hit tests. There is no fallback to `seat0`.
+Window rows also expose the current grab and xdg resize flag in the
+[interactive window state contract](docs/spec/bus/window-place.md#interactive-window-state).
 Shell surfaces need no executable opt-in: once a client creates a layer role,
 viud advertises the same agent Seat to it. App windows on that connection still
 follow executable policy. Layer-rooted popups and subsurfaces inherit shell access.
