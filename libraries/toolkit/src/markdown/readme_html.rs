@@ -819,7 +819,9 @@ mod tests {
             ("<p>x<br><b> y</b></p>", "x  \n**y**"),
             ("x<br><code> y</code>", "x  \n`y`"),
             ("<p>x<br><code> y</code></p>", "x  \n`y`"),
-            ("a<b>b</b>  \n<!-- c --> y", "a**b**  \ny"),
+            ("a<b>b</b>  \n<i> y</i>", "a**b**  \n*y*"),
+            // A comment that opens a line is a block, so it ends the paragraph.
+            ("a<b>b</b>  \n<!-- c --> y", "a**b**\n\ny"),
             ("<p><code><!-- c --></code> y</p>", "y"),
             // An image starts the line, even with no words for it.
             ("x<br>![](u) y", "x  \n![](u) y"),
