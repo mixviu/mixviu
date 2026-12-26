@@ -512,41 +512,12 @@ fn inline_events<'a>(
     (open.is_empty() && code.is_none()).then_some(events)
 }
 
-/// As in a browser, a complete comment inside a code span shows nothing; one
-/// that never closes is text, as ever. Where `<!--` may not start a comment, or
-/// the comment may end earlier, all from there on stays as written: showing a
-/// comment does less harm than hiding words.
 fn code_text(raw: &str) -> CowStr<'static> {
-    let run = |text: &str| decoded(&text.replace("\r\n", " ").replace(['\r', '\n'], " "));
-    let mut text = String::with_capacity(raw.len());
-    let mut rest = raw;
-    while let Some(at) = rest.find("<!--") {
-        // One that never closes takes in all that follows, so look no further.
-        let Some((Token::Comment, tail)) = token(&rest[at..]) else {
-            break;
-        };
-        let comment = &rest[at..rest.len() - tail.len()];
-        if may_own_marker(&rest[..at]) || comment.contains("--!>") {
-            break;
-        }
-        // Each piece alone: `&am<!-- x -->p;` is not a reference.
-        text.push_str(&run(&rest[..at]));
-        rest = tail;
-    }
-    text.push_str(&run(rest));
+    let text = decoded(&raw.replace("\r\n", " ").replace(['\r', '\n'], " "));
     if text.starts_with(' ') && text.ends_with(' ') && !text.bytes().all(|c| c == b' ') {
         return text[1..text.len() - 1].to_owned().into();
     }
-    text.into()
-}
-
-/// Whether a `<!--` after `text` may be something else than a comment: part of a
-/// tag or a `<textarea>`, of a Markdown code span, or escaped.
-fn may_own_marker(text: &str) -> bool {
-    text.contains(['`', '\\'])
-        || text.split('<').skip(1).any(|tail| {
-            tail.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'))
-        })
+    text
 }
 
 #[derive(Default)]
@@ -843,7 +814,7 @@ mod tests {
             ("a<b>b</b>  \n<i> y</i>", "a**b**  \n*y*"),
             // A comment that opens a line is a block, so it ends the paragraph.
             ("a<b>b</b>  \n<!-- c --> y", "a**b**\n\ny"),
-            ("<p><code><!-- c --></code> y</p>", "y"),
+            ("<p><code></code> y</p>", "y"),
             // An image starts the line, even with no words for it.
             ("x<br>![](u) y", "x  \n![](u) y"),
             ("x<br><code></code> y", "x  \ny"),
@@ -887,7 +858,7 @@ mod tests {
             ),
             // The same for code with nothing in it, but not for its wrapper.
             (
-                "<h1>A</h1>\n<code><!-- c --></code>\n<h2>B</h2>\n",
+                "<h1>A</h1>\n<code></code>\n<h2>B</h2>\n",
                 &[0, 0, 1][..],
             ),
             (
@@ -1005,51 +976,6 @@ mod tests {
             "<!-- never closes\n\nkeep <b>all</b> of this",
         ] {
             assert_eq!(readme(source), Document::parse(source), "{source}");
-        }
-    }
-
-    #[test]
-    fn comments_inside_code_show_nothing() {
-        for (source, markdown) in [
-            ("<code>a<!-- x -->b</code>", "`ab`"),
-            ("<kbd>a<!-- x -->b</kbd>", "`ab`"),
-            ("<p><code>a<!-- x -->b</code></p>", "`ab`"),
-            ("<code>a<!-- x -->b<!-- y -->c</code>", "`abc`"),
-            ("<code>&am<!-- x -->p;</code>", "`&amp;`"),
-        ] {
-            assert_eq!(readme(source), Document::parse(markdown), "{source}");
-        }
-        // A comment that never closes is text, as ever.
-        for (source, markdown) in [
-            ("<code>a<!-- x b</code>", "`a<!-- x b`"),
-            ("<p><code>a<!-- x b</code></p>", "`a<!-- x b`"),
-        ] {
-            assert_eq!(readme(source), Document::parse(markdown), "{source}");
-        }
-        // Two code spans own these markers, so the words between them stay.
-        let source = "<kbd>`<!--` to open and `-->` to close</kbd>";
-        assert_eq!(
-            readme(source),
-            Document::parse("`` `<!--` to open and `-->` to close ``"),
-        );
-        // After a tag it may not be a comment, so no words are lost.
-        for code in [
-            "<span title=\"<!--\">do not </span><span title=\"-->\">merge</span>",
-            "<img alt=\"<!-- x -->\">",
-            "<textarea><!-- x --></textarea>",
-            "<!<!-- x -->y",
-            "<!-- x --!>do not <!-- y -->merge",
-            "\\<!-- x -->y",
-        ] {
-            let expected = Document::parse(&format!("`{code}`"));
-            let block = format!("<p><code>{code}</code></p>");
-            assert_eq!(readme(&block), expected, "{block}");
-        }
-        for (source, markdown) in [
-            ("<code>a < b<!-- x --></code>", "`a < b`"),
-            ("<code>a<!-- x --><b><!-- y --></code>", "`a<b><!-- y -->`"),
-        ] {
-            assert_eq!(readme(source), Document::parse(markdown), "{source}");
         }
     }
 
