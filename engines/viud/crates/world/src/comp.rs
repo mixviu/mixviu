@@ -60,9 +60,13 @@ use dispatcher::wire::trait_::surface_event::{
 };
 pub use placement::{Placement, TileSlot, TileSplit};
 use policy::workspaces::{DefaultOutput, WorkspaceState};
+use serde_json::{Value, json};
+use smithay::desktop::Window;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, Size};
-use surfaces::{Registry, SurfaceId, SurfaceRole};
+use surfaces::{Registry, StackBand, SurfaceId, SurfaceRecord, SurfaceRole};
+
+use crate::window::interface::record::window::LoopWindow;
 
 /// The workspace a fresh `CompState` is on (the default: workspace 1 of
 /// 4). Live code reads [`CompState::current_workspace`].
@@ -190,6 +194,66 @@ pub fn live_window_space<'a>(
     window_is_live(comp, &owner.state, window).then_some(owner)
 }
 
+/// The name of an ordinary mapped window's app for the close-save policy.
+pub fn ordinary_app(record: &SurfaceRecord<SurfaceHandle>) -> Option<String> {
+    if !record.is_window_row()
+        || record.band() != StackBand::Normal
+        || record.parent().is_some()
+        || record.transient_for().is_some()
+    {
+        return None;
+    }
+    record
+        .app_id()
+        .filter(|id| !id.is_empty())
+        .map(|id| config::app_id::canonical(id))
+}
+
+/// Build a remembered row from the caller's resolved window and size.
+pub fn place_row(
+    comp: &CompState,
+    record: &SurfaceRecord<SurfaceHandle>,
+    window: &Window,
+    space: &protocols::space::state::SpaceState,
+    size: Size<i32, Logical>,
+    app_id: &str,
+) -> Value {
+    let location = space.state.element_location(window).unwrap_or_default();
+    let placement = comp.placement(record.id());
+    let saved = placement
+        .constrained()
+        .then(|| comp.float_snapshot(record.id()))
+        .flatten();
+    let output = placement
+        .output()
+        .map(str::to_owned)
+        .or_else(|| saved.as_ref().map(|g| g.output.clone()))
+        .or_else(|| geometry::window_output(&space.state, window).map(|o| o.name()));
+    let geometry = saved.map_or_else(
+        || json!({"x":location.x,"y":location.y,"w":size.w,"h":size.h}),
+        |g| json!({"x":g.x,"y":g.y,"w":g.w,"h":g.h}),
+    );
+    let (kind, slot) = if window.is_fullscreen() {
+        ("maximized", None)
+    } else {
+        match placement {
+            Placement::Floating => ("floating", None),
+            Placement::Maximized { .. } => ("maximized", None),
+            Placement::Tiled { slot, .. } => ("tiled", Some(slot.name())),
+        }
+    };
+    json!({
+        "keep_above": record.keep_above(),
+        "all_workspaces": record.all_workspaces(),
+        "app_id": app_id,
+        "workspace": record.workspace(),
+        "placement": kind,
+        "slot": slot,
+        "float_geometry": geometry,
+        "output": output,
+    })
+}
+
 /// Renderer surface state is committed protocol state; this imports no pixels.
 /// An X11 map can precede association with a Wayland buffer.
 pub fn initial_map_is_live(
@@ -257,6 +321,8 @@ pub struct CompState {
     pub expected: expected::Pending,
     /// When `comp.windows.snapshot` last saved the window places.
     pub places_saved: Option<std::time::Instant>,
+    /// Rows captured before close events retire their registry records.
+    pub closed_places: Vec<Value>,
     expected_workspaces: HashMap<SurfaceId, u32>,
     /// Scene or committed client input shape changed. Retained through grabs,
     /// output loss and parked frames; drained by the owning seat path.

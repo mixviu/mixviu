@@ -5,7 +5,7 @@ use crate::state::{Orchestrator, StateDRMBinding};
 use crate::window::interface::record::data::{DiscardPlaceholder, WindowData};
 use crate::window::lifecycle::event::WindowLifecycleEvent;
 use dispatcher::state::{Dispatch, PopupWindowBounds};
-use dispatcher::wire::trait_::surface_event::{InteractiveOp, SurfaceEvent};
+use dispatcher::wire::trait_::surface_event::{InteractiveOp, SurfaceEvent, SurfaceHandle};
 use dispatcher::wire::trait_::wire_trait::{ActivationOrigin, WireTrait};
 use protocols::window::find;
 use protocols::window::ident;
@@ -18,6 +18,35 @@ use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::xdg::ToplevelSurface;
 use smithay::xwayland::X11Surface;
 use std::sync::Mutex;
+use surfaces::SurfaceRole;
+
+impl Orchestrator {
+    fn closing_place(&self, handle: &SurfaceHandle) -> Option<serde_json::Value> {
+        let record = self
+            .comp
+            .registry
+            .get(self.comp.registry.id_for_handle(handle)?)?;
+        if record.role() != SurfaceRole::Toplevel {
+            return None;
+        }
+        let app_id = crate::comp::ordinary_app(record)?;
+        for space in self.all_world_spaces() {
+            // The protocol objects may already be dead. The Space still owns the
+            // element, and its last drawn size lives on the Window.
+            if let Some(window) = space
+                .state
+                .elements()
+                .find(|window| SurfaceHandle::of_window(window).as_ref() == Some(handle))
+            {
+                let size = crate::comp::input_geometry::last_drawn_size(window)?;
+                return Some(crate::comp::place_row(
+                    &self.comp, record, window, space, size, &app_id,
+                ));
+            }
+        }
+        None
+    }
+}
 
 impl WireTrait for Orchestrator {
     fn host_space(&self) -> &protocols::space::state::SpaceState {
@@ -383,6 +412,16 @@ impl WireTrait for Orchestrator {
             && self.comp.registry.id_for_handle(handle) == Some(grab.id)
         {
             self.close_interactive_resize(grab);
+        }
+        if let SurfaceEvent::Dormant(handle)
+        | SurfaceEvent::Destroyed(handle)
+        | SurfaceEvent::Buffer {
+            handle,
+            attached: false,
+        } = &event
+            && let Some(row) = self.closing_place(handle)
+        {
+            self.comp.closed_places.push(row);
         }
         self.comp.apply(event);
     }

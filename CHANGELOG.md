@@ -11,6 +11,8 @@ See the [known limits](docs/known-limits.md) before installing.
 
 ### Changed
 
+- An app on the startup list now opens where you closed its last ordinary Wayland window.
+
 - A restart keeps the [last saved window places](engines/viud/README.md#saved-window-places)
   of closed apps. Up to 64 app IDs and their places persist without a time limit
   until replaced, forgotten or evicted oldest closed app first.

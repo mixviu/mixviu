@@ -315,6 +315,7 @@ pub(crate) fn draw(state: &mut Loop, ctx: &mut Context) {
     // then the tail drain queues InitialMap with no redraw left to service it.
     if state.state.protocol_pending {
         state.drain_protocol();
+        policy_host::remember::closed(state);
     }
     let key = world::state::output_key(&ctx.output);
     if !state.state.redraw.needs(&key) {
