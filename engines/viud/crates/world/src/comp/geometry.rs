@@ -708,6 +708,11 @@ pub fn refresh_usable(
         .collect();
     let changed = usable != comp.usable;
     if changed {
+        // Retire a split on an actual removal. A restored connector that
+        // has never appeared in the work-area map may still be discovered.
+        comp.tile_specs.retain(|(output, _), _| {
+            !comp.usable.contains_key(output) || space.outputs().any(|o| o.name() == *output)
+        });
         // Restore geometry retains its size. Map its centre between usable
         // areas, including migration off a removed output, then clamp it.
         for saved in comp.float_geometries.values_mut() {
@@ -777,11 +782,8 @@ pub fn refresh_usable(
             change.windows = true;
         }
     }
-    // Output removal floats its tiles on a surviving display. Retire the
-    // split as well so the removal delta carries the default spec.
-    comp.tile_specs.retain(|(output, index), _| {
-        comp.usable.contains_key(output) && (1..=comp.workspaces.count).contains(index)
-    });
+    comp.tile_specs
+        .retain(|(_, index), _| (1..=comp.workspaces.count).contains(index));
     change
 }
 

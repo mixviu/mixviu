@@ -12,20 +12,24 @@ const SPLITS: &str = "remembered_tile_splits";
 
 /// Whether we wrote the places, and how many apps we kept without a window.
 pub fn snapshot(lp: &Loop) -> Result<(bool, usize), String> {
+    snapshot_with_splits(lp, lp.inner.comp.saved_tile_splits(|_| true))
+}
+
+fn snapshot_with_splits(lp: &Loop, splits: Value) -> Result<(bool, usize), String> {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let (fields, replaced, kept) = snapshot_fields(&lp.inner.comp, capture(lp), read(), stamp);
+    let (fields, replaced, kept) = snapshot_fields(capture(lp), read(), stamp, splits);
     model::environment::preference::base::save_fields(fields)?;
     Ok((replaced, kept))
 }
 
 pub fn snapshot_fields(
-    comp: &world::comp::CompState,
     now: Value,
     saved: Value,
     stamp: u64,
+    splits: Value,
 ) -> (serde_json::Map<String, Value>, bool, usize) {
     let replaced = !wipes(&now, &saved);
     let (places, kept) = if replaced {
@@ -35,10 +39,7 @@ pub fn snapshot_fields(
         (saved, kept)
     };
     (
-        serde_json::Map::from_iter([
-            (WINDOWS.into(), places),
-            (SPLITS.into(), comp.saved_tile_splits()),
-        ]),
+        serde_json::Map::from_iter([(WINDOWS.into(), places), (SPLITS.into(), splits)]),
         replaced,
         kept,
     )
@@ -87,11 +88,25 @@ fn merge(now: Value, saved: Value, stamp: u64) -> (Value, usize) {
 }
 
 /// The apps unit asks for a snapshot before closing its windows. A second
-/// save during shutdown could shorten the list for a partly closed app.
+/// window capture could shorten the list for a partly closed app. The split
+/// specs can still change between that snapshot and compositor shutdown.
 pub fn at_shutdown(lp: &Loop) -> Result<(), String> {
+    let space = &lp.inner.host_space().state;
+    // At session end the mapped outputs are the final inventory. If the
+    // session never lit a display or is already dark, keep the bounded set.
+    let outputs_known = space.outputs().next().is_some();
+    let splits = lp.inner.comp.saved_tile_splits(|name| {
+        !outputs_known || space.outputs().any(|output| output.name() == name)
+    });
     if just_saved(lp.inner.comp.places_saved.map(|at| at.elapsed())) {
+        if model::environment::preference::base::read_field(SPLITS).as_ref() != Some(&splits) {
+            model::environment::preference::base::save_fields(serde_json::Map::from_iter([(
+                SPLITS.into(),
+                splits,
+            )]))?;
+        }
         model::info!("window places: saved as the apps stopped");
-    } else if snapshot(lp)?.0 {
+    } else if snapshot_with_splits(lp, splits)?.0 {
         model::info!("window places: saved at shutdown; the apps did not ask for it first");
     } else {
         model::info!("window places: no window to remember; kept the places saved before");

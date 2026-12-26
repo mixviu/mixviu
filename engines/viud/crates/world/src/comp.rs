@@ -1121,11 +1121,13 @@ impl CompState {
             .unwrap_or_default()
     }
 
-    pub fn saved_tile_splits(&self) -> serde_json::Value {
+    pub fn saved_tile_splits(&self, include_output: impl Fn(&str) -> bool) -> serde_json::Value {
         let splits: Vec<_> = self
             .tile_specs
             .iter()
-            .filter(|((_, workspace), _)| *workspace <= self.workspaces.count)
+            .filter(|((output, workspace), _)| {
+                *workspace <= self.workspaces.count && include_output(output)
+            })
             .take(MAX_SAVED_TILE_SPLITS)
             .map(|((output, workspace), spec)| {
                 serde_json::json!({"output": output, "workspace": workspace, "spec": spec.body()})
@@ -1135,8 +1137,8 @@ impl CompState {
     }
 
     pub fn restore_tile_splits(&mut self, splits: &serde_json::Value) {
-        // Outputs are not mapped yet. Keep bounded candidates until
-        // refresh_usable can prune them against the live output names.
+        // Outputs may be mapped in stages. Keep bounded candidates until
+        // shutdown can compare them with the final mapped inventory.
         for row in splits
             .as_array()
             .into_iter()

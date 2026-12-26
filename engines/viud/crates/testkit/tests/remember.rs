@@ -90,7 +90,12 @@ fn restart_restores_split_and_slots_with_logical_float_geometry_at_a_new_scale()
         vec![&host.space, &host.other_space],
         &[],
     );
-    let (fields, _, _) = policy_host::remember::snapshot_fields(&host.comp, windows, json!({}), 1);
+    let (fields, _, _) = policy_host::remember::snapshot_fields(
+        windows,
+        json!({}),
+        1,
+        host.comp.saved_tile_splits(|_| true),
+    );
     let path = SnapshotFile(std::env::temp_dir().join(format!(
         "viud-restart-layout-test-{}.json",
         std::process::id()
@@ -215,19 +220,20 @@ fn old_window_places_remain_available_without_arming_a_restart_restore() {
         saved,
         &file["remembered_tile_splits"],
     );
-    assert_eq!(h.comp().saved_tile_splits(), json!([]));
+    let splits = h.comp().saved_tile_splits(|_| true);
+    assert_eq!(splits, json!([]));
     let (id, _) = open(&mut h, "example.term");
     assert_eq!(h.comp().placement(id), Placement::Floating);
     assert_ne!(h.comp().registry.get(id).unwrap().workspace(), Some(3));
     let (fields, replaced, kept) =
-        policy_host::remember::snapshot_fields(h.comp(), json!({}), saved.clone(), 1);
+        policy_host::remember::snapshot_fields(json!({}), saved.clone(), 1, splits);
     assert!(!replaced);
     assert_eq!(kept, 1);
     assert_eq!(&fields["remembered_windows"], saved);
 }
 
 #[test]
-fn empty_shutdown_keeps_the_previous_capture_and_a_fresh_apps_snapshot_is_reused() {
+fn shutdown_keeps_window_rows_but_saves_split_changes_after_a_fresh_apps_snapshot() {
     use model::environment::preference::base::read_field;
     use policy_host::remember::{at_shutdown, read, store};
 
@@ -241,7 +247,7 @@ fn empty_shutdown_keeps_the_previous_capture_and_a_fresh_apps_snapshot_is_reused
         }])
     };
     let open = json!({"example.term": [{"workspace": 1, "placement": "tiled", "slot": "left"}]});
-    let (fields, _, _) = policy_host::remember::snapshot_fields(h.comp(), open, json!({}), 42);
+    let (fields, _, _) = policy_host::remember::snapshot_fields(open, json!({}), 42, json!([]));
     let windows = fields["remembered_windows"].clone();
     store(windows.clone()).unwrap();
 
@@ -251,23 +257,45 @@ fn empty_shutdown_keeps_the_previous_capture_and_a_fresh_apps_snapshot_is_reused
     assert_eq!(read_field("remembered_tile_splits"), Some(split(1, 0.7)));
 
     lp.inner.comp.places_saved = Some(Instant::now());
-    lp.inner.comp.restore_tile_splits(&split(2, 0.6));
+    lp.inner.comp.restore_tile_splits(&json!([
+        {"output": "absent", "workspace": 1, "spec": {"fraction": 0.4}}
+    ]));
+    let (comp, space) = lp.inner.comp_space_of_mut(lp.inner.worlds.spawn_target());
+    geometry::tiles_split(
+        comp,
+        space,
+        Some(&output),
+        Some(1),
+        comp_model::tiling::SplitSpec::parse(&json!({"fraction": 0.6})).unwrap(),
+    )
+    .unwrap();
     at_shutdown(&lp).unwrap();
     assert_eq!(read(), windows);
-    assert_eq!(read_field("remembered_tile_splits"), Some(split(1, 0.7)));
+    assert_eq!(read_field("remembered_tile_splits"), Some(split(1, 0.6)));
 }
 
 #[test]
-fn split_restore_limits_rows_and_retires_missing_outputs_after_discovery() {
-    let mut h = Harness::new();
+fn split_restore_is_bounded_and_waits_for_staggered_output_discovery() {
+    let mut h = Harness::two_outputs();
     let host = &mut h.wire.inner;
     let output = host.output.name();
+    let late = host
+        .space
+        .state
+        .outputs()
+        .find(|output| output.name() == "testkit-1")
+        .unwrap()
+        .clone();
+    host.space.state.unmap_output(&late);
+    host.other_space.state.unmap_output(&late);
+    let late_name = late.name();
     let row = |name: &str, spec| json!({"output": name, "workspace": 1, "spec": spec});
     let spec = json!({"fraction": 0.7});
     let long_name = "x".repeat(257);
     let mut rows = vec![
         row(&output, spec.clone()),
         row(&output, json!({"fraction": 0.6})),
+        row(&late_name, json!({"fraction": 0.3})),
         row("bad-spec", json!({"fraction": 0.6, "extra": true})),
         row("bad\nname", spec.clone()),
         row(&long_name, spec.clone()),
@@ -275,18 +303,27 @@ fn split_restore_limits_rows_and_retires_missing_outputs_after_discovery() {
     ];
     rows.extend((0..256).map(|i| row(&format!("missing-{i}"), spec.clone())));
     host.comp.restore_tile_splits(&json!(rows));
-    let saved = host.comp.saved_tile_splits();
+    let saved = host.comp.saved_tile_splits(|_| true);
     let saved = saved.as_array().unwrap();
     assert_eq!(saved.len(), 251);
     assert!(saved.iter().all(|r| {
-        r["output"] == output || r["output"].as_str().unwrap().starts_with("missing-")
+        r["output"] == output
+            || r["output"] == late_name
+            || r["output"].as_str().unwrap().starts_with("missing-")
     }));
     assert_eq!(host.comp.tile_spec(&output, 1).body()["fraction"], 0.7);
     geometry::refresh_usable(&mut host.comp, &mut host.space.state, &[]);
-    assert_eq!(
-        host.comp.saved_tile_splits(),
-        json!([row(&output, host.comp.tile_spec(&output, 1).body())])
-    );
+    assert_eq!(host.comp.observe_tiles(&host.space.state, false).len(), 1);
+
+    host.space.state.map_output(&late, (1920, 0));
+    geometry::refresh_usable(&mut host.comp, &mut host.space.state, &[]);
+    let comp_model::ControlReply::Body(layout) =
+        geometry::tiles_get(&host.comp, &host.space.state, Some(&late_name), Some(1))
+    else {
+        panic!("late output has no layout");
+    };
+    assert_eq!(layout["spec"]["fraction"], 0.3);
+    assert_eq!(host.comp.observe_tiles(&host.space.state, false).len(), 1);
 }
 
 #[test]
