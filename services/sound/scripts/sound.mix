@@ -128,6 +128,15 @@ end
 on settingsd.desktop.keys.default.sound
   if $s.accept($event.headers ?? {},$event.args,$binding,$seen) then start(true) end
 end
+$gap_pending=false
+on bus.gap async
+  if $event.headers.topic=="settingsd.desktop.keys.default.sound" then $gap_pending=true end
+end
+on bus.gap
+  if not $gap_pending then return end
+  $gap_pending=false
+  reconcile()
+end
 on audio.changed
   if len(keys($event.headers ?? {}))!=0 then return end
   $n=$s.notice($event.args,$watch,monotonic()-$watch_from,$retry.delay)

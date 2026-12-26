@@ -242,8 +242,9 @@ fn refuse($e)
   reply(10, json_encode({error: to_string($e)}))
 end
 
-for $p in $PREFIXES
-  subscribe("settingsd.desktop.keys." .. $BINDING.profile .. "." .. $p)
+$topics = map($PREFIXES, fn($prefix) = "settingsd.desktop.keys." .. $BINDING.profile .. "." .. $prefix)
+for $topic in $topics
+  subscribe($topic)
 end
 
 on settingsd.desktop.keys.default.appearance
@@ -265,6 +266,16 @@ end
 on bus.connected
   $S.palette = nil
   reconcile("connected")
+end
+
+$gap_pending = false
+on bus.gap async
+  if contains($topics, $event.headers.topic) then $gap_pending = true end
+end
+on bus.gap
+  if not $gap_pending then return end
+  $gap_pending = false
+  reconcile("gap")
 end
 
 on exportd.cosmic.status desc "the binding, the last export and whether exporting is paused"
