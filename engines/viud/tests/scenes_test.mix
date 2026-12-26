@@ -106,7 +106,7 @@ fn rpc($host, $command, $body)
   end
   if $command == "shell.scene.unload" and type($host_state.dialog) == "map" and $host_state.dialog.scene == $body.scene then $host_state.dialog = nil end
   if $command == "shell.scene.patch" then
-    if $body.value.refuse == true then raise("SCENES_UPSTREAM", "refused model", {rc:10, upstream:{error_code:"DOCUMENT_TOO_LARGE", message:"large"}}) end
+    if type($body.value) == "map" and $body.value.refuse == true then raise("SCENES_UPSTREAM", "refused model", {rc:10, upstream:{error_code:"DOCUMENT_TOO_LARGE", message:"large"}}) end
     return {revision:100 + len(calls("shell.scene.patch"))}
   end
   if $command == "shell.props.get" then return fixture_snapshot() end
@@ -277,6 +277,77 @@ fn refused($s, $command, $args, $code)
   $r = $l.request($s, $command, $args)
   check($r.rc != 0 and $r.response.error_code == $code and type($r.response.message) == "string", $command .. " expected " .. $code .. ": " .. json_encode($r.response))
   return $r
+end
+
+fn model_refused($s, $verb, $args, $code)
+  $bad = refused($s, $verb, $args, $code)
+  $before = $s.scenes.probe
+  $after = $bad.scenes.probe
+  check($before.revision == $after.revision and $before.patch_base == $after.patch_base and
+    json_encode($before.model) == json_encode($after.model), "refusal preserves accepted model and bases")
+  return $bad.response.message
+end
+
+fn model_publications($s)
+  $id = {name:"probe", generation:$s.scenes.probe.generation}
+  $old = {clock:{time:"10:00", format:12}, label:"keep"}
+  $whole = merge($id, {value:$old})
+  $s = $l.request($s, "model", $whole)
+  $base = $s.response.patch_base
+  check($s.rc == 0 and $s.response.accepted and type($base) == "number", "legacy writer receives patch base")
+  $s = $l.request($s, "model", $whole)
+  check($s.response.patch_base == $base and $s.response.revision == $s.scenes.probe.revision, "unchanged whole receipt")
+  $a = merge($id, {base:$base, path:["clock","time"], value:"10:01"})
+  $n = len(calls("shell.scene.patch"))
+  for $extra in [{base:$base}, {path:["clock"]}, {base:$base,path:["clock"]}]
+    check(contains(model_refused($s, "model", merge($whole,$extra), "SCENES_MODEL"), "scenes.model.patch"), "direct partials to patch verb")
+  end
+  $_ = model_refused($s, "model", merge($whole,{extra:true}), "SCENES_MODEL")
+  for $bad in [delete($a,"base"),delete($a,"path"),delete($a,"value"),merge($a,{extra:1}),merge($a,{base:to_string($base)}),merge($a,{value:nil})]
+    $_ = model_refused($s, "model.patch", $bad, "SCENES_MODEL")
+  end
+  $s.scenes.probe.model[""] = 1
+  $s.scenes.probe.model["clock.time"] = 2
+  $s.scenes.probe.model["1"] = 1
+  $s.scenes.probe.model.nullable = nil
+  -- A string can be indexed like a list. Reject its shape before walking
+  -- the model, even if its first character is also a missing key.
+  for $path in ["clock",[]]
+    $hint = model_refused($s, "model.patch", merge($a,{path:$path}), "SCENES_MODEL")
+    check(contains($hint, "nonempty path"), "reject malformed path before lookup")
+  end
+  for $path in [[1],[""],["clock.time"],["missing"],["nullable"],["clock","time","x"]]
+    $_ = model_refused($s, "model.patch", merge($a,{path:$path}), "SCENES_MODEL")
+  end
+  $s.scenes.probe.model = $old
+  $_ = model_refused($s, "model.patch", merge($a,{generation:0}), "SCENES_STALE_GENERATION")
+  $missing = $s
+  $missing.scenes.probe.model = nil
+  check(contains(model_refused($missing, "model.patch", $a, "SCENES_MODEL_BASE"), "scenes.model {"), "missing model hint")
+  -- The replacement alone fits. Only the encoded whole exceeds the limit.
+  $_ = model_refused($s, "model.patch", merge($a,{value:repeat("é",131060)}), "SCENES_LIMIT")
+  check(len(calls("shell.scene.patch")) == $n, "bad requests never reach host")
+  $_ = model_refused($s, "model.patch", merge($a,{value:{refuse:true}}), "SCENES_UPSTREAM")
+  $host_state.nil_command = "shell.scene.patch"
+  $_ = model_refused($s, "model.patch", $a, "SCENES_SNAPSHOT")
+  $host_state.nil_command = nil
+  $s = $l.request($s, "model.patch", $a)
+  $next = $s.response.patch_base
+  $old.clock.time = "10:01"
+  check($s.rc == 0 and type($next) == "number" and $next != $base and json_encode($old) == json_encode($s.scenes.probe.model), "commit reconstructed model")
+  $sent = calls("shell.scene.patch")
+  check(len($sent) == $n + 3 and deep_eq($sent[-1].body, {scene:"probe", generation:$id.generation, path:"model.clock.time", value:"10:01"}), "one dotted patch")
+  check(contains(model_refused($s, "model.patch", $a, "SCENES_MODEL_BASE"), "scenes.model {"), "stale base hint")
+  $a.base = $next
+  $s = $l.request($s, "model.patch", $a)
+  check($s.response.patch_base == $next and $s.response.revision == $s.scenes.probe.revision and len(calls("shell.scene.patch")) == len($sent), "unchanged patch receipt")
+  $s = $l.request($s, "model.patch", merge($a,{path:["clock","format"],value:"12"}))
+  check(type($s.scenes.probe.model.clock.format) == "string", "JSON scalar type changed")
+  $a.base = $s.response.patch_base
+  $s.scenes.probe.digest = "changed"
+  $s = $l.reconcile_one($s, "probe", false)
+  check($s.scenes.probe.patch_base != $a.base, "reload fences old base")
+  $_ = model_refused($s, "model.patch", $a, "SCENES_MODEL_BASE")
 end
 
 -- Scene Editor (plan §4.1) helpers: every case gets its own scene root.
@@ -661,7 +732,7 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   check(not $s.scenes.probe.enabled and len(calls("launch")) == 0, "discovered directories disabled")
   $s = $l.request($s, "list", {})
   check($s.rc == 0 and len($s.response.scenes) == 1, "list")
-  for each $command in ["enable", "disable", "reload", "reset", "remove", "open", "close", "toggle", "ready", "model"]
+  for each $command in ["enable", "disable", "reload", "reset", "remove", "open", "close", "toggle", "ready", "model", "model.patch"]
     $_ = refused($s, $command, {name:"absent"}, "SCENES_NOT_FOUND")
     $_ = refused($s, $command, {name:"../escape"}, "SCENES_NAME")
   end
@@ -721,6 +792,7 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   $n = len(calls("shell.scene.patch"))
   $s = $l.request($s, "model", {name:"probe", generation:$gen, value:{text:"runtime"}})
   check(len(calls("shell.scene.patch")) == $n, "duplicate models suppressed")
+  model_publications($s)
   $s = $l.changed($s)
   $n = len(calls("publish"))
   $s = $l.changed($s)
@@ -2213,6 +2285,13 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   $s = $l.request($s, "reset", {name:"editor"})
   $host_state.load_only_error = nil
   check($s.rc == 10 and deep_eq($s.scenes.editor.model, {sentinel:"last-good"}), "editor reset failure retains pre-finish model snapshot")
+  $s = se_fresh("editor-reset-shipped", $tpl)
+  $s = $l.request($s, "editor.open", {})
+  $s = $l.request($s, "install", {template:"editor"})
+  $s.scenes.editor.model = {sentinel:"running"}
+  $m = log_mark()
+  $s = $l.request($s, "reset", {name:"editor"})
+  check($s.rc == 0 and $s.scenes.editor.copy == "shipped" and $s.scenes.editor.user_dirty and len(loads_of($m, "editor")) == 0 and deep_eq($s.scenes.editor.model, {sentinel:"running"}), "resetting the user copy keeps the running shipped editor model")
 
   -- Saves to both directories survive rollback and either crash boundary.
   for $point in ["normal", "review-saved", "review-restored"]
