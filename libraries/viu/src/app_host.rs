@@ -2104,8 +2104,9 @@ impl Host {
                 use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, End, Home, Tab};
                 let key = chord.logical_key;
                 let arrow = matches!(key, ArrowDown | ArrowLeft | ArrowRight | ArrowUp);
-                let pressed = ctx.input_mut(|input| {
-                    if arrow || matches!(key, Home | End | Tab) {
+                let (taken, run) = ctx.input_mut(|input| {
+                    let run = crate::shortcuts::runs(&binding, input, &chord);
+                    let taken = if arrow || matches!(key, Home | End | Tab) {
                         // Preserve Shift+Tab traversal and Shift+navigation ranges.
                         let before = input.events.len();
                         input.events.retain(|event| {
@@ -2116,14 +2117,17 @@ impl Host {
                         input.events.len() != before
                     } else {
                         input.consume_shortcut(&chord)
-                    }
+                    };
+                    (taken, run)
                 });
-                if pressed {
+                if taken {
                     // Egui recorded a pending focus move before the frame began.
                     if list_focused && (arrow || key == Tab) {
                         ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
                     }
-                    self.dispatch(command.clone(), json!({"id":id}), BTreeMap::new(), None);
+                    if run {
+                        self.dispatch(command.clone(), json!({"id":id}), BTreeMap::new(), None);
+                    }
                 }
             }
         }
@@ -4400,6 +4404,46 @@ end
         )
         .unwrap();
         HostedApp::new(super::Bundle::load(fixture.path(), &[]).unwrap(), fixture)
+    }
+
+    #[test]
+    fn a_held_chord_flips_a_dopus_pane_once_and_still_moves_the_selection() {
+        let mut app = HostedApp::dopus();
+        let places = |app: &HostedApp| {
+            app.host.model["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|action| action["id"] == "view.toggle-places")
+                .unwrap()["checked"]
+                .as_bool()
+                .unwrap()
+        };
+        let hold = |app: &mut HostedApp, key, modifiers| -> usize {
+            [true, true, true, false]
+                .into_iter()
+                .map(|pressed| {
+                    app.frame(vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers,
+                    }])
+                })
+                .sum()
+        };
+        let before = places(&app);
+        assert_eq!(hold(&mut app, egui::Key::B, egui::Modifiers::COMMAND), 1);
+        assert_eq!(places(&app), !before);
+        assert_eq!(hold(&mut app, egui::Key::B, egui::Modifiers::COMMAND), 1);
+        assert_eq!(places(&app), before, "a new press flips it back");
+        app.key(egui::Key::Home, egui::Modifiers::NONE);
+        assert_eq!(
+            hold(&mut app, egui::Key::ArrowDown, egui::Modifiers::NONE),
+            3
+        );
+        app.assert_selection(&["d"]);
     }
 
     #[test]
