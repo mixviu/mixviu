@@ -384,12 +384,10 @@ pub fn draw(
                                     }
                                     Some("checkbox") => {
                                         let mut checked = text == "true";
-                                        changed |= reveal(
-                                            ui.checkbox(
-                                                &mut checked,
-                                                row["label"].as_str().unwrap(),
-                                            ),
-                                        )
+                                        changed |= reveal(ui.checkbox(
+                                            &mut checked,
+                                            row["label"].as_str().unwrap(),
+                                        ))
                                         .changed();
                                         text = checked.to_string();
                                     }

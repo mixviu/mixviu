@@ -441,9 +441,7 @@ fn chooser_mix_mounts_shared_frame_and_keeps_native_save_focus_and_rows() {
         open["request"]["choices"] = (0..count)
             .map(|i| json!({"id":format!("c{i}"),"label":format!("Choice {i}"),"options":options,"default":"yes"}))
             .collect();
-        runtime
-            .event("chooser.open".into(), open.clone())
-            .unwrap();
+        runtime.event("chooser.open".into(), open.clone()).unwrap();
         let model = done(&runtime, &rx).model.unwrap();
         assert_eq!(model["option_rows"], count);
         let mut view = viu::gold_frame::mount(&source, model).unwrap();
