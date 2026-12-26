@@ -660,6 +660,13 @@ fn begin_move(h: &mut Harness, window: &Window) {
 const DROPPED_GRAB_MIN_WIDTH: i32 = 1000;
 
 fn drag_with_larger_minimum(resize: bool) -> (Harness, Window) {
+    let (h, window) = drag_with_minimum(resize, DROPPED_GRAB_MIN_WIDTH);
+    let width = slot::rect(&h.wire.inner.space.state, &window).unwrap().size.w;
+    assert!(width < DROPPED_GRAB_MIN_WIDTH);
+    (h, window)
+}
+
+fn drag_with_minimum(resize: bool, minimum: i32) -> (Harness, Window) {
     let mut h = Harness::new();
     let (surface, _, top) = h.mapped_toplevel(640, 480);
     let (id, window) = window(&h, &surface);
@@ -713,8 +720,7 @@ fn drag_with_larger_minimum(resize: bool) -> (Harness, Window) {
     }
 
     let before = slot::rect(&h.wire.inner.space.state, &window).unwrap();
-    assert!(before.size.w < DROPPED_GRAB_MIN_WIDTH);
-    top.set_min_size(DROPPED_GRAB_MIN_WIDTH, 0);
+    top.set_min_size(minimum, 0);
     h.client.commit(&surface);
     h.roundtrip();
     assert_eq!(
@@ -757,9 +763,18 @@ fn assert_dropped_grab_minimum(h: &mut Harness, lp: &world::state::Loop, window:
         usable.contains_rect(titlebar),
         "{titlebar:?} outside {usable:?}"
     );
+    assert_one_closing_configure(h, area.size.w);
+}
+
+fn assert_one_closing_configure(h: &mut Harness, width: i32) {
     h.roundtrip();
-    let configure = h.client.state.toplevel_configures.last().unwrap();
-    assert_eq!(configure.size.0, area.size.w);
+    let [configure] = h.client.state.toplevel_configures.as_slice() else {
+        panic!(
+            "a dropped grab sends one configure, not {}",
+            h.client.state.toplevel_configures.len()
+        );
+    };
+    assert_eq!(configure.size.0, width);
     assert!(!configure.states.contains(&(State::Resizing as u32)));
 }
 
@@ -788,19 +803,67 @@ fn grab_minimum_grows_a_resize_dropped_by_session_lock() {
     assert_dropped_grab_minimum(&mut h, &lp, &window);
 }
 
-#[test]
-fn grab_minimum_grows_an_abandoned_move() {
+fn abandon(h: &mut Harness, window: &Window) -> world::state::Loop {
     use dispatcher::wire::trait_::surface_event::{InteractiveOp, SurfaceEvent, SurfaceHandle};
     use dispatcher::wire::trait_::wire_trait::WireTrait;
 
-    let (mut h, window) = drag_with_larger_minimum(false);
     let mut lp = h.policy_loop();
     std::mem::swap(&mut lp.inner.comp, &mut h.wire.inner.comp);
     lp.inner.surface_event(SurfaceEvent::Interactive {
-        handle: SurfaceHandle::of_window(&window).unwrap(),
+        handle: SurfaceHandle::of_window(window).unwrap(),
         op: InteractiveOp::Abandon,
     });
+    lp
+}
+
+#[test]
+fn grab_minimum_grows_an_abandoned_move() {
+    let (mut h, window) = drag_with_larger_minimum(false);
+    let lp = abandon(&mut h, &window);
     assert_dropped_grab_minimum(&mut h, &lp, &window);
+}
+
+#[test]
+fn grab_minimum_grows_an_abandoned_resize() {
+    let (mut h, window) = drag_with_larger_minimum(true);
+    let lp = abandon(&mut h, &window);
+    assert_dropped_grab_minimum(&mut h, &lp, &window);
+}
+
+#[test]
+fn abandoned_resize_above_the_minimum_keeps_its_size_and_ends_resizing() {
+    let (mut h, window) = drag_with_minimum(true, 300);
+    let before = slot::rect(&h.wire.inner.space.state, &window).unwrap();
+    let lp = abandon(&mut h, &window);
+    assert!(lp.inner.comp.interactive.is_none());
+    assert_eq!(
+        slot::rect(&lp.inner.space_state().state, &window),
+        Some(before)
+    );
+    assert_one_closing_configure(&mut h, before.size.w);
+}
+
+#[test]
+fn a_move_leaves_a_smaller_window_alone_while_its_minimum_is_unchanged() {
+    let mut h = Harness::new();
+    let (surface, _, top) = h.mapped_toplevel(640, 600);
+    let (_, window) = window(&h, &surface);
+    top.set_min_size(0, 600);
+    h.client.commit(&surface);
+    h.roundtrip();
+    slot::set_expected_size(&window, (640, 400).into());
+
+    let serial = press_at(&mut h, &window, (500.0, 300.0), false);
+    top._move(h.client.seat(PRIMARY), serial);
+    h.roundtrip();
+    assert_eq!(h.comp().interactive.map(|grab| grab.edges), Some(0));
+    motion(&mut h, (520.0, 310.0));
+    apply(&mut h, &window);
+    h.client.commit(&surface);
+    h.roundtrip();
+    let_go(&mut h);
+    apply(&mut h, &window);
+    assert_eq!(slot::decided_size(&window).unwrap().h, 400);
 }
 
 #[test]
