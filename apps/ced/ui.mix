@@ -72,7 +72,7 @@ fn ced_status($s,$t)
   for $tab in $warned
     $words=$s.reattach_told[$tab.document]
     $name=$tab.path ?? "untitled-"..$tab.document
-    if len($warned)>1 and not contains($words,$name) then $words=$name..": "..$words end
+    if not contains($words,$name) then $words=$name..": "..$words end
     push($errors,$words)
   end
   $left=if len($errors)>0 then join($errors," · ") elif $s.chooser_hint!=nil then $s.chooser_hint elif monotonic()<($s.status_until ?? 0) then $s.status else "" end
