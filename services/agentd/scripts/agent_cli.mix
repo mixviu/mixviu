@@ -200,9 +200,15 @@ if env("MIX_AGENTD_CLI_WAIT") != "" then
     while $S.read_again and not $S.done
       $S.read_again = false
       $final = $S.timed_out
-      catch_up()
+      -- A closed stdout raises here. The task must still end, or the timeout
+      -- would never be reached.
+      try
+        catch_up()
+      catch $message
+        eprint("mix agent: " .. $message)
+      end
       if $final and not $S.done then
-        print("")
+        try print("") catch $message end
         eprint("mix agent: no stop within " .. to_string($W.timeout) .. " s; the turn goes on (mix agent read " .. $W.session .. ")")
         finish(124)
       end

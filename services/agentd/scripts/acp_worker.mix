@@ -351,7 +351,14 @@ on bus.gap async
     -- ACP input may also read history. Run it after the current pass.
     $pending = $S.pending_input
     $S.pending_input = []
-    for $input in $pending accept_input($input) end
+    for $input in $pending
+      try
+        accept_input($input)
+      catch $message
+        -- One bad input must not leave the worker reading for good.
+        eprint("agent ACP: " .. $message)
+      end
+    end
   end
   $S.reading_gap = false
 end
