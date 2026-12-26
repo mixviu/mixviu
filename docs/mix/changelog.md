@@ -28,6 +28,10 @@ generated: by tools/changelog_mirror.mix from libraries/mix/CHANGELOG.md; do not
 
 ### Added
 
+- MIX-E1514: `"${$name}"` is a lint error. Interpolation takes the bare name,
+  so the line raised when it ran, or silently gave the default in
+  `"${$name ?? 1}"`. The run-time error now shows the right form too.
+
 - `on bus.gap` takes every marker a broker sends for topic records it had to
   drop, ahead of the handler for the marker's command and `topic.*`. One chain
   runs for each marker. Scripts without it are unchanged.

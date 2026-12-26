@@ -663,6 +663,7 @@ fn analyze_at(
     check_require_calls(stmts, &ctx, &mut a);
     check_extension_collisions(stmts, &ctx, cfg, &mut a);
     check_null_barewords(stmts, &ctx, cfg, &mut a);
+    check_dollar_in_interpolation(stmts, &ctx, &mut a);
     check_bareword_conditions(stmts, &ctx, cfg, &mut a);
     check_value_chains(stmts, &ctx, &mut a);
     check_scope(
@@ -7229,6 +7230,35 @@ fn check_null_barewords(stmts: &[Stmt], ctx: &FileContext, cfg: &AnalyzerConfig,
         }
         a.diagnostics.push(d);
     }
+}
+
+// ── E1514 `$` inside an interpolation ────────────────────────────────
+
+/// MIX-E1514: `"${$name}"`. Interpolation takes the bare name, so this asks
+/// for a variable called `$name`, which nothing can bind. It raises when the
+/// line runs or, with a default (`${$name ?? "x"}`), always gives the default.
+fn check_dollar_in_interpolation(stmts: &[Stmt], ctx: &FileContext, a: &mut Analysis) {
+    walk_all_exprs(stmts, &mut |stmt, expr| {
+        let (Expr::InterpolatedString(parts) | Expr::Heredoc(parts)) = expr else {
+            return;
+        };
+        for part in parts {
+            if let StringPart::Variable(spec) = part
+                && let Some(bare) = crate::evaluator::without_inner_dollar(spec)
+            {
+                a.diagnostics.push(diag(
+                    ctx,
+                    "MIX-E1514",
+                    Severity::Error,
+                    stmt.line,
+                    format!(
+                        "`${{{spec}}}` never reads the variable: interpolation takes the bare name"
+                    ),
+                    Some(format!("write `${{{bare}}}`")),
+                ));
+            }
+        }
+    });
 }
 
 // ── W2317 bareword condition ─────────────────────────────────────────

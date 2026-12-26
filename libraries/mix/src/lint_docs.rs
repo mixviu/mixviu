@@ -190,6 +190,11 @@ pub const LINT_DOCS: &[LintDoc] = &[
         detail: "A literal interval period below 0.1 seconds raises TIMER_PERIOD. Use the compositor frame clock for animation.",
     },
     LintDoc {
+        code: "MIX-E1514",
+        summary: "`$` inside an interpolation",
+        detail: "`\"${$name}\"`, in a double-quoted string or a heredoc. Interpolation takes the bare name, so the spec asks for a variable called `$name`, which nothing can bind: the line raises when it runs and, with a default (`${$name ?? 'x'}`), it always gives the default, even when `$name` is set. Write `${name}`. A `$` further in is an ordinary expression and stays silent (`${m[$key]}`, `${f($x)}`), as do a single-quoted string and an escaped `\\${`.",
+    },
+    LintDoc {
         code: "MIX-W2410",
         summary: "timer handler reads a fixed path",
         detail: "A timer.tick handler calls stat, read_file or exists on a literal path. Deadline checks are legitimate; for change detection prefer fs_watch and on fs.changed. Paths under /proc and /sys are exempt because they have no filesystem notification.",
