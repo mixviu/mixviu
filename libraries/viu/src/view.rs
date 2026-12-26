@@ -3067,6 +3067,11 @@ impl SceneView {
                 remaining.height()
             })
             .max(0.0);
+            // A declared largest share bounds a size or a fraction as it bounds a
+            // drag: a share of `dimension`, the base of every fraction here.
+            let maximum = placement["max_fraction"].as_f64().map_or(maximum, |share| {
+                maximum.min((share as f32 * dimension).max(0.0))
+            });
             let size = requested.clamp(0.0, maximum);
             let mut rect = remaining;
             match edge {
@@ -5225,6 +5230,43 @@ mod round7_tests {
     #[test]
     fn column_without_growing_children_keeps_natural_layout() {
         check_column_heights(["height:25", "height:50", "height:75"], [25., 50., 75.]);
+    }
+
+    #[test]
+    fn dock_strips_keep_to_their_largest_share() {
+        // A share of the whole dock, or of `reference_extent` where the scene
+        // gives one, not of the room the head leaves. With no share set, only
+        // that room bounds the strip.
+        for (foot, tops) in [
+            ("size:300,max_fraction:0.25", [1300., 600., 375.]),
+            ("fraction:0.5,max_fraction:0.25", [1200., 600., 375.]),
+            (
+                "size:300,max_fraction:0.25,reference_extent:400",
+                [1500., 700., 400.],
+            ),
+            ("size:1290", [310., 300., 300.]),
+        ] {
+            let source = r#"---
+scene: 1
+name: dock-share
+citizen: test
+---
+```mix
+{root:{widget:"dock",children:["head","foot","body"],placements:{head:{edge:"top",size:300},foot:{edge:"bottom",FOOT},body:{edge:"fill"}}},
+ head:{widget:"column",children:[]},
+ foot:{widget:"column",children:[]},
+ body:{widget:"column",children:[]}}
+```
+"#
+            .replace("FOOT", foot);
+            let mut view = SceneView::new(&source).unwrap();
+            let ctx = egui::Context::default();
+            for (height, top) in [1600., 800., 500.].into_iter().zip(tops) {
+                show_column_scene(&ctx, &mut view, height);
+                assert_eq!(view.geometry["foot"].top(), top, "{foot} in {height}");
+                assert_eq!(view.geometry["body"].top(), 300.);
+            }
+        }
     }
 
     #[test]
