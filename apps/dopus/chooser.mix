@@ -57,7 +57,15 @@ fn ch_accept($s,$replace)
       if viu_files("stat",{path:$paths[0]}).is_dir then return $nav.ch_go($file_op,$s,$paths[0]) end
     catch $message end
   elif $s.request.mode=="save_files" then $paths=map($s.request.files,fn($n)=viu_files("join",{folder:$s.folder,name:$n}))
-  elif $s.request.directory and len($paths)==0 then $paths=[$s.folder] end
+  elif $s.request.directory and len($paths)==0 then $paths=[$s.folder]
+  elif not $s.request.directory then
+    -- As Enter does: Open on a folder goes into it.
+    $folders=filter($s.rows,fn($r)=$r.dir and contains($paths,$r.key))
+    if len($folders)==1 and len($paths)==1 then return $nav.ch_go($file_op,$s,$paths[0]) end
+    if len($folders)>0 then $s.error="Select files only, not folders";return $s end
+  end
+  $refusal=$model.ch_count_refusal(len($paths))
+  if $refusal!="" then $s.error=$refusal;return $s end
   $s.pending={request:$s.id,paths:$paths,folder:$s.folder,choices:$s.choices,replace:$replace}
   if $s.request.current_filter!=nil then $s.pending.current_filter=$s.request.current_filter end
   return ch_effect($s,"accept",$s.pending)
