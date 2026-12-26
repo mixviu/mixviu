@@ -169,6 +169,19 @@ fn remount_scroll_without_enter_restores_focus() {
 }
 
 #[test]
+fn remount_unknown_button_does_not_claim_the_pointer() {
+    let mut bar = Bar::hovered();
+    bar.hide();
+    bar.send(PointerEventKind::Press {
+        time: 1,
+        button: 0x117, // BTN_TASK
+        serial: 2,
+    });
+    assert!(bar.events.is_empty());
+    assert!(!bar.seat.over(&ObjectId::null()));
+}
+
+#[test]
 fn remount_rejects_unmatched_releases_even_after_enter() {
     let mut bar = Bar::hovered();
     bar.button(true);

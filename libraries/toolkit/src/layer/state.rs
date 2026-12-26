@@ -198,6 +198,14 @@ impl SeatInput {
         if !visible {
             return None;
         }
+        // Egui gets nothing from an unmapped button, so it must not count as
+        // the first sign of focus: the next scroll would have no position.
+        let button = match *kind {
+            PointerEventKind::Press { button, .. } | PointerEventKind::Release { button, .. } => {
+                Some(input::button(button)?)
+            }
+            _ => None,
+        };
         // The compositor can keep focus across unmap. Motion, a press or
         // a scroll on this mapping is then the first sign of that focus.
         if !matches!(
@@ -221,8 +229,8 @@ impl SeatInput {
                 self.pointer_over = None;
                 egui::Event::PointerGone
             }
-            PointerEventKind::Press { button, .. } | PointerEventKind::Release { button, .. } => {
-                let button = input::button(button)?;
+            PointerEventKind::Press { .. } | PointerEventKind::Release { .. } => {
+                let button = button?;
                 let pressed = matches!(kind, PointerEventKind::Press { .. });
                 if pressed {
                     if self.button_target.as_ref() != Some(wl) {
@@ -1992,6 +2000,10 @@ impl<P: LayerProgram + 'static> PointerHandler for State<P> {
                 .input
                 .pointer_event(&wl, visible, &event.kind, pos, zoom)
             else {
+                // A button that means nothing to egui still stops a running scroll.
+                if matches!(event.kind, PointerEventKind::Press { .. }) {
+                    self.cancel_kinetic();
+                }
                 continue;
             };
             if matches!(event.kind, PointerEventKind::Enter { .. })
