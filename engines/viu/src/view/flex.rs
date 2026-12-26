@@ -1257,10 +1257,7 @@ fn floor_extent(tree: &TaffyTree<Meta>, id: NodeId, main: Axis) -> f32 {
             end = end.max(at + size);
             lost += floor_extent(tree, child, main) - size;
         }
-        // Nothing was squeezed, so the box already has the room it needs.
-        if lost <= 0.0 {
-            return allocated;
-        }
+        // The span also counts children that would not shrink and spill out.
         end - start + lost
     } else {
         children
