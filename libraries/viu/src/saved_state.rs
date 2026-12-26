@@ -11,7 +11,6 @@ pub struct Saved {
     native: Option<(String, String)>,
     restoring: bool,
     captured_exit: bool,
-    changed: Arc<tokio::sync::Notify>,
     pending_panels: std::collections::BTreeMap<String, f32>,
 }
 impl Saved {
@@ -32,21 +31,11 @@ impl Saved {
             native: None,
             restoring: false,
             captured_exit: false,
-            changed: Arc::new(tokio::sync::Notify::new()),
             pending_panels: Default::default(),
         }
     }
     pub fn configure(&mut self, app_id: String, comp: String) {
         self.native = Some((app_id, comp));
-    }
-    pub fn notice_topic(&self, topic: &str) {
-        if self
-            .native
-            .as_ref()
-            .is_some_and(|(_, comp)| topic == format!("{comp}.props.changed"))
-        {
-            self.changed.notify_one();
-        }
     }
     pub fn restore(&mut self, client: Option<Arc<bus::SupervisedClient>>) {
         if self.restoring {
@@ -57,7 +46,6 @@ impl Saved {
         };
         self.restoring = true;
         let frame = self.store.window.clone();
-        let changed = self.changed.clone();
         std::thread::spawn(move || {
             let Ok(rt) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -65,25 +53,11 @@ impl Saved {
             else {
                 return;
             };
-            rt.block_on(async {
-                let _ = client
-                    .subscribe_topic(&format!("{comp}.props.changed"))
-                    .await;
-                frame
-                    .restore_with_events(
-                        &app_id,
-                        |command, args| {
-                            let client = client.clone();
-                            let comp = comp.clone();
-                            async move { native_call(client, &comp, command, args).await }
-                        },
-                        || async {
-                            changed.notified().await;
-                            true
-                        },
-                    )
-                    .await;
-            });
+            rt.block_on(frame.restore(&app_id, |command, args| {
+                let client = client.clone();
+                let comp = comp.clone();
+                async move { native_call(client, &comp, command, args).await }
+            }));
         });
     }
     pub fn capture_exit(&mut self, client: Option<Arc<bus::SupervisedClient>>) {

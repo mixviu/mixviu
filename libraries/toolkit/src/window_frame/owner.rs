@@ -116,18 +116,33 @@ struct Decision {
     hidden: bool,
 }
 
+// Identity can change one leaf at a time. Keep just these bits so that
+// another client's identical surface number never prompts a lookup.
+#[derive(Default)]
+struct WindowRow {
+    same_pid: bool,
+    same_surface: bool,
+    clipped: bool,
+    invisible: bool,
+    minimized: bool,
+    occluded: bool,
+}
+
+impl WindowRow {
+    fn ours(&self) -> bool {
+        self.same_pid && self.same_surface
+    }
+}
+
 struct WindowOwner {
     topic: String,
     pid: u64,
     surface: u64,
     server_pid: u64,
     same_display: Option<bool>,
-    instance: Option<String>,
     publisher: Option<String>,
     topic_seq: Option<u64>,
-    /// This surface's rows by viud window id. Only the leaves that `matches`
-    /// and `decision` read are kept current.
-    rows: BTreeMap<String, Value>,
+    rows: BTreeMap<String, WindowRow>,
     /// A read failed, so a change may be missing from `rows`.
     stale: bool,
 }
@@ -140,7 +155,6 @@ impl WindowOwner {
             surface: surface.into(),
             server_pid: server_pid.into(),
             same_display: None,
-            instance: None,
             publisher: None,
             topic_seq: None,
             rows: BTreeMap::new(),
@@ -148,28 +162,32 @@ impl WindowOwner {
         }
     }
 
-    fn matches(&self, row: &Value) -> bool {
-        row["pid"].as_u64() == Some(self.pid)
-            && row["wayland_surface_id"].as_u64() == Some(self.surface)
-    }
-
     fn set_row(&mut self, id: &str, row: &Value) {
-        if self.matches(row) {
-            self.rows.insert(id.into(), row.clone());
-        } else {
+        if !row.is_object() {
             self.rows.remove(id);
+            return;
         }
+        self.rows.insert(
+            id.into(),
+            WindowRow {
+                same_pid: row["pid"].as_u64() == Some(self.pid),
+                same_surface: row["wayland_surface_id"].as_u64() == Some(self.surface),
+                clipped: row["content_clipped"] == true,
+                invisible: row["visible"] == false,
+                minimized: row["minimized"] == true,
+                occluded: row["occluded"] == true,
+            },
+        );
     }
 
     fn decision(&self) -> Decision {
         self.rows
             .values()
+            .filter(|row| row.ours())
             .map(|row| Decision {
-                clipped: row["content_clipped"] == true,
+                clipped: row.clipped,
                 // viud's occlusion record requires complete opaque coverage.
-                hidden: row["visible"] == false
-                    || row["minimized"] == true
-                    || row["occluded"] == true,
+                hidden: row.invisible || row.minimized || row.occluded,
             })
             .reduce(|a, b| Decision {
                 clipped: a.clipped || b.clipped,
@@ -197,7 +215,10 @@ impl WindowOwner {
                 let Some(Value::Object(rows)) = get("windows").await else {
                     return;
                 };
-                self.rows = rows.into_iter().filter(|(_, r)| self.matches(r)).collect();
+                self.rows.clear();
+                for (id, row) in rows {
+                    self.set_row(&id, &row);
+                }
             }
         }
         self.stale = false;
@@ -212,22 +233,20 @@ impl WindowOwner {
 
     /// Reads only this surface's rows again.
     async fn confirm(&mut self, get: &mut impl AsyncFnMut(&str) -> Option<Value>) {
-        let ids: Vec<String> = self.rows.keys().cloned().collect();
+        let ids: Vec<String> = self
+            .rows
+            .iter()
+            .filter(|(_, row)| row.ours())
+            .map(|(id, _)| id.clone())
+            .collect();
         for id in ids {
             self.read_row(&id, get).await;
         }
     }
 
     async fn rebind(&mut self, get: &mut impl AsyncFnMut(&str) -> Option<Value>) {
-        // A new broker connection can still belong to the same Wayland server.
-        let instance = get("info.instance")
-            .await
-            .and_then(|value| value.as_str().map(str::to_owned));
-        if instance.is_none() || self.instance != instance {
-            self.same_display = None;
-            self.instance = instance;
-        }
         // Rows from before the break say nothing about this publisher.
+        self.same_display = None;
         self.rows.clear();
         self.topic_seq = None;
         self.resync(get).await;
@@ -265,7 +284,7 @@ impl WindowOwner {
             .is_some_and(|(last, next)| last.checked_add(1) != Some(next));
         self.topic_seq = sequence;
         let body = &event.args;
-        if missed || body["gap"] == true {
+        if missed || body["gap"] == true || event.header("gap") == Some("true") {
             self.resync(get).await;
             return;
         }
@@ -282,35 +301,32 @@ impl WindowOwner {
         };
         let (id, leaf) = path.split_once('.').unwrap_or((path, ""));
         let new = body.get("new");
-        match (leaf, new) {
-            // An added row can bind an owner whose surface mapped after the read.
-            ("", Some(row)) if row.is_null() || row.is_object() => self.set_row(id, row),
-            ("", _) => self.read_row(id, get).await,
-            ("pid" | "wayland_surface_id", _) => {
-                let ours = if leaf == "pid" {
-                    self.pid
-                } else {
-                    self.surface
-                };
-                match new {
-                    Some(value) if value.is_null() || value.is_u64() => {
-                        if value.as_u64() != Some(ours) {
-                            self.rows.remove(id);
-                        } else if !self.rows.contains_key(id) {
-                            // The other half of the identity may match already.
-                            self.read_row(id, get).await;
-                        }
-                    }
-                    _ => self.read_row(id, get).await,
-                }
+        if leaf.is_empty() {
+            // viud supplies the row on add or replacement, null on removal.
+            if let Some(row) = new.filter(|v| v.is_object() || v.is_null()) {
+                self.set_row(id, row);
+            } else {
+                self.read_row(id, get).await;
             }
-            ("content_clipped" | "visible" | "minimized" | "occluded", _) => {
-                if let Some(row) = self.rows.get_mut(id) {
-                    match new {
-                        Some(value) if value.is_boolean() => row[leaf] = value.clone(),
-                        _ => self.read_row(id, get).await,
-                    }
-                }
+            return;
+        }
+        let Some(row) = self.rows.get_mut(id) else {
+            return;
+        };
+        match (leaf, new) {
+            ("pid", Some(v)) if v.is_u64() || v.is_null() => {
+                row.same_pid = v.as_u64() == Some(self.pid)
+            }
+            ("wayland_surface_id", Some(v)) if v.is_u64() => {
+                row.same_surface = v.as_u64() == Some(self.surface)
+            }
+            ("content_clipped", Some(Value::Bool(v))) => row.clipped = *v,
+            ("visible", Some(Value::Bool(v))) => row.invisible = !*v,
+            ("minimized", Some(Value::Bool(v))) => row.minimized = *v,
+            ("occluded", Some(Value::Bool(v))) => row.occluded = *v,
+            ("pid" | "wayland_surface_id", _) => self.read_row(id, get).await,
+            ("content_clipped" | "visible" | "minimized" | "occluded", _) if row.ours() => {
+                self.read_row(id, get).await;
             }
             _ => {}
         }
@@ -452,7 +468,9 @@ struct Run {
 }
 
 impl Run {
-    const DENSE: u32 = 32;
+    // Only noded's PEER_OUTBOUND_BUFFER can drop a tail silently. The
+    // smaller client lane reports its own loss explicitly.
+    const DENSE: u32 = 256;
     const QUIET: Duration = Duration::from_secs(1);
 
     fn record(&mut self) {
@@ -473,6 +491,39 @@ impl Run {
     }
 }
 
+const REGISTRY: &str = "noded.props.changed";
+
+fn compositor_returned(event: &BoundedIncomingEvent, comp: &str) -> bool {
+    let BoundedIncomingEvent::Command(command) = event else {
+        return false;
+    };
+    let body = &command.args;
+    let present = |names: &Value| {
+        names
+            .as_array()
+            .is_some_and(|names| names.iter().any(|name| name == comp))
+    };
+    command.topic() == Some(REGISTRY)
+        && command.header("broker_service") == Some("noded")
+        && body["path"] == "services.registered"
+        && present(&body["new"])
+        && (!present(&body["old"])
+            || body["cause"]
+                .as_str()
+                .and_then(|c| c.strip_prefix("register:"))
+                == Some(comp))
+}
+
+async fn next_event(incoming: &mut BoundedIncomingReceiver) -> Option<BoundedIncomingEvent> {
+    let event = incoming.recv().await?;
+    if matches!(event, BoundedIncomingEvent::Overflow { .. }) {
+        // The marker precedes retained records. None may overwrite the
+        // replacement baseline with a value from before the lost tail.
+        while incoming.try_recv().is_some() {}
+    }
+    Some(event)
+}
+
 async fn follow(
     client: &SupervisedClient,
     incoming: &mut BoundedIncomingReceiver,
@@ -485,6 +536,7 @@ async fn follow(
     let mut state = client.subscribe_state();
     let mut generation = 0;
     let mut subscribed = false;
+    let mut registry = false;
     let mut watching = false;
     let mut retry = Retry::new();
     let mut run = Run::default();
@@ -522,6 +574,12 @@ async fn follow(
             retry = Retry::new();
         }
         if connected && retry.at.is_none() {
+            if !registry {
+                registry = matches!(
+                    tokio::time::timeout(deadline, client.subscribe_topic(REGISTRY)).await,
+                    Ok(Ok(()))
+                );
+            }
             if !(subscribed && watching) {
                 if !subscribed {
                     subscribed = matches!(
@@ -543,7 +601,7 @@ async fn follow(
                 // Read after the watch, so that no change falls between them.
                 window.stale = true;
             }
-            if fresh {
+            if fresh || window.same_display.is_none() {
                 window.rebind(&mut get).await;
             } else if window.stale {
                 window.resync(&mut get).await;
@@ -554,30 +612,38 @@ async fn follow(
         } else {
             owner.clear();
         }
-        retry.update(connected && (window.stale || !subscribed || !watching));
+        retry.update(connected && (window.stale || !subscribed || !watching || !registry));
         let suspended = owner.suspended();
         tokio::select! {
             biased;
             changed = state.changed() => {
                 if changed.is_err() { return; }
             }
-            event = incoming.recv() => {
+            event = next_event(incoming) => {
                 let Some(event) = event else { return; };
                 if !client.is_connected() || client.connection_generation() != generation {
                     continue;
                 }
-                match &event {
-                    BoundedIncomingEvent::Command(command) if command.generation != generation => continue,
-                    BoundedIncomingEvent::Overflow { .. } => {
-                        // Queued deltas can predate the lost tail. Drop them
-                        // before taking the replacement baseline.
-                        while incoming.try_recv().is_some() {}
+                if let BoundedIncomingEvent::Command(command) = &event {
+                    if command.generation != generation { continue; }
+                    if command.topic() == Some(REGISTRY) {
+                        if compositor_returned(&event, &comp) {
+                            // The new service needs its own watch before the read.
+                            watching = false;
+                            window.publisher = None;
+                            window.same_display = None;
+                            retry = Retry::new();
+                        }
+                        continue;
                     }
-                    _ => {}
                 }
-                run.record();
+                if matches!(event, BoundedIncomingEvent::Overflow { .. }) {
+                    run = Run::default();
+                } else {
+                    run.record();
+                }
                 window.event(event, &mut get).await;
-                retry.update(window.stale || !subscribed || !watching);
+                retry.update(window.stale || !subscribed || !watching || !registry);
             }
             () = retry.due() => {}
             () = run.ended() => {
@@ -635,7 +701,6 @@ mod tests {
     struct Props {
         requests: Vec<String>,
         row: Value,
-        instance: &'static str,
         answers: bool,
     }
 
@@ -644,7 +709,6 @@ mod tests {
             Self {
                 requests: Vec::new(),
                 row: row(),
-                instance: "instance-1",
                 answers: true,
             }
         }
@@ -657,8 +721,8 @@ mod tests {
                 return None;
             }
             match path {
-                "info.instance" => Some(json!(self.instance)),
                 "info.wayland_server_pid" => Some(json!(123)),
+                "windows" if self.row.is_null() => Some(json!({})),
                 "windows" => Some(json!({"s1": self.row})),
                 "windows.s1" | "windows.s2" => Some(self.row.clone()),
                 _ => None,
@@ -679,29 +743,26 @@ mod tests {
             .rebind(&mut async |path: &str| props.get(path).await)
             .await;
         assert!(window.decision().clipped && !window.decision().hidden);
-        assert_eq!(
-            props.requests,
-            ["info.instance", "info.wayland_server_pid", "windows"]
-        );
+        assert_eq!(props.requests, ["info.wayland_server_pid", "windows"]);
         window
     }
 
     #[tokio::test]
-    async fn reconnect_to_same_compositor_keeps_the_pid() {
+    async fn reconnect_checks_the_display_and_replaces_the_old_mask() {
         let mut window = subscribed().await;
         let mut props = Props::default();
+        props.row["content_clipped"] = json!(false);
         window
             .rebind(&mut async |path: &str| props.get(path).await)
             .await;
-        assert_eq!(props.requests, ["info.instance", "windows"]);
-        assert!(window.decision().clipped);
+        assert_eq!(props.requests, ["info.wayland_server_pid", "windows"]);
+        assert!(!window.decision().clipped);
     }
 
     #[tokio::test]
     async fn another_compositor_that_does_not_answer_leaves_the_safe_state() {
         let mut window = subscribed().await;
         let mut props = Props {
-            instance: "instance-2",
             answers: false,
             ..Props::default()
         };
@@ -710,6 +771,93 @@ mod tests {
             .await;
         assert_eq!(window.decision(), Decision::default());
         assert!(window.stale);
+    }
+
+    #[tokio::test]
+    async fn late_mapping_replacement_and_removal_need_no_requests() {
+        let mut window = WindowOwner::new("comp", 42, 9, 123);
+        let mut props = Props {
+            row: Value::Null,
+            ..Props::default()
+        };
+        window
+            .rebind(&mut async |path: &str| props.get(path).await)
+            .await;
+        assert_eq!(props.requests, ["info.wayland_server_pid", "windows"]);
+        props.requests.clear();
+        let mut other = row();
+        other["pid"] = json!(17);
+        for (new, clipped) in [
+            (row(), true),
+            (other, false),
+            (row(), true),
+            (Value::Null, false),
+        ] {
+            let delta = json!({"path":"windows.s2", "new":new});
+            send(&mut window, &mut props, event("comp.props.changed", delta)).await;
+            assert_eq!(window.decision().clipped, clipped);
+        }
+        assert!(props.requests.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fifty_changes_to_another_window_need_no_requests_even_when_hidden() {
+        let mut window = subscribed().await;
+        let mut props = Props::default();
+        let mut run = Run::default();
+        let hide = json!({"path":"windows.s1.occluded","new":true});
+        send(&mut window, &mut props, numbered(1, hide)).await;
+        let mut other = row();
+        other["pid"] = json!(17);
+        let add = json!({"path":"windows.s10","new":other});
+        send(&mut window, &mut props, numbered(2, add)).await;
+        for seq in 3..53 {
+            run.record();
+            let delta = json!({"path":"windows.s10.wayland_surface_id","new":9 + seq % 2});
+            send(&mut window, &mut props, numbered(seq, delta)).await;
+        }
+        assert!(window.decision().hidden && window.decision().clipped);
+        assert!(tokio::time::timeout(RETRY_MAX, run.ended()).await.is_err());
+        assert!(props.requests.is_empty(), "{:?}", props.requests);
+    }
+
+    #[tokio::test]
+    async fn overflow_discards_older_deltas_and_reads_once() {
+        let mut window = subscribed().await;
+        let mut props = Props::default();
+        props.row["content_clipped"] = json!(false);
+        let (tx, mut rx) = bus::native_client::bounded_incoming_injector(32);
+        for seq in 1..=35 {
+            let delta = json!({"path":"windows.s1.content_clipped","new":seq <= 32});
+            let BoundedIncomingEvent::Command(command) = numbered(seq, delta) else {
+                unreachable!()
+            };
+            assert!(tx.try_send(command));
+        }
+        drop(tx);
+        while let Some(event) = next_event(&mut rx).await {
+            send(&mut window, &mut props, event).await;
+        }
+        assert_eq!(rx.overflow_count(), 3);
+        assert_eq!(props.requests, ["windows"]);
+        assert!(!window.decision().clipped);
+    }
+
+    #[test]
+    fn only_the_configured_compositor_return_renews_the_watch() {
+        let arrived = |old: Value, new: Value, cause: &str| {
+            let body = json!({"path":"services.registered","old":old,"new":new,"cause":cause});
+            compositor_returned(&event(REGISTRY, body), "comp-test")
+        };
+        let live = json!(["comp-test"]);
+        assert!(!arrived(live.clone(), json!([]), "disconnect:comp-test"));
+        assert!(!arrived(
+            live.clone(),
+            json!(["comp-test", "comp"]),
+            "register:comp"
+        ));
+        assert!(arrived(json!([]), live.clone(), "register:comp-test"));
+        assert!(arrived(live.clone(), live, "register:comp-test"));
     }
 
     #[tokio::test]
@@ -819,7 +967,7 @@ mod tests {
         assert_eq!(window.decision(), Decision::default());
         let mapped = json!({"path": "windows.s2.wayland_surface_id", "new": 9});
         send(&mut window, &mut props, event("comp.props.changed", mapped)).await;
-        assert_eq!(props.requests, ["windows.s2"]);
+        assert!(props.requests.is_empty());
         assert!(window.decision().clipped);
     }
 
