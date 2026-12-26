@@ -343,6 +343,14 @@ fn gap_pending()
   return $S.reading_gap
 end
 
+fn recover($sid)
+  try
+    read_ended($sid)
+  catch $message
+    session_failed($sid, $message)
+  end
+end
+
 on bus.gap async
   if not contains(["agent.session.updated", "agent.permission.requested", "agent.session.ended", "agent.session.suspended"], $event.headers.topic) then return nil end
   if gap_pending() then return nil end
@@ -353,9 +361,10 @@ on bus.gap async
       $S.gap_again = false
       for $sid in keys($S.sessions)
         try
-          read_ended($sid)
+          recover($sid)
         catch $message
-          session_failed($sid, $message)
+          -- The answer itself could not be written. Read the other sessions.
+          eprint("agent ACP: " .. $message)
         end
       end
     end
@@ -394,12 +403,7 @@ on agent.session.ended
   $sid = body().session
   if $S.sessions[$sid] == nil then return nil end
   $S.exited[$sid] = true
-  if gap_pending() then return nil end
-  try
-    read_ended($sid)
-  catch $message
-    session_failed($sid, $message)
-  end
+  if not gap_pending() then recover($sid) end
 end
 
 on agent.session.suspended
