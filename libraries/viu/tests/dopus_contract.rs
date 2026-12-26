@@ -313,12 +313,8 @@ fn mix_chooser_open_button_explains_an_empty_selection_and_enters_a_folder() {
         };
         refused(&model, "Select a file first");
         let rows = opened["values"]["files"]["rows"].as_array().unwrap();
-        let key = |branch: bool| {
-            rows.iter()
-                .find(|row| row["branch"] == branch)
-                .unwrap()["key"]
-                .clone()
-        };
+        let key =
+            |branch: bool| rows.iter().find(|row| row["branch"] == branch).unwrap()["key"].clone();
         intent("files", "select", json!({"key":key(false)}));
         intent("files", "select", json!({"key":key(true),"ctrl":true}));
         let model = intent("accept", "activate", json!(null));
