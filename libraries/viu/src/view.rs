@@ -3062,6 +3062,10 @@ impl SceneView {
                 remaining.height()
             })
             .max(0.0);
+            // A declared share bounds a fixed size too, as it bounds a drag.
+            let maximum = placement["max_fraction"].as_f64().map_or(maximum, |share| {
+                maximum.min((share as f32 * dimension).max(0.0))
+            });
             let size = requested.clamp(0.0, maximum);
             let mut rect = remaining;
             match edge {
@@ -5217,6 +5221,32 @@ mod round7_tests {
     #[test]
     fn column_without_growing_children_keeps_natural_layout() {
         check_column_heights(["height:25", "height:50", "height:75"], [25., 50., 75.]);
+    }
+
+    #[test]
+    fn dock_strip_with_a_fixed_size_keeps_to_its_largest_share() {
+        let mut view = SceneView::new(
+            r#"---
+scene: 1
+name: column-grow
+citizen: test
+---
+```mix
+{root:{widget:"dock",children:["head","foot","body"],placements:{head:{edge:"top",size:300},foot:{edge:"bottom",size:300,max_fraction:0.25},body:{edge:"fill"}}},
+ head:{widget:"column",children:[]},
+ foot:{widget:"column",children:[]},
+ body:{widget:"column",children:[]}}
+```
+"#,
+        )
+        .unwrap();
+        let ctx = egui::Context::default();
+        // A share of the whole dock, not of the room the head leaves.
+        for (height, foot) in [(1600., 300.), (800., 200.), (500., 125.)] {
+            show_column_scene(&ctx, &mut view, height);
+            assert_eq!(view.geometry["foot"].top(), height - foot);
+            assert_eq!(view.geometry["body"].top(), 300.);
+        }
     }
 
     #[test]
