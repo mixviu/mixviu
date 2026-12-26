@@ -114,7 +114,7 @@ try
   $bus = $pb.start({dir: $tmp .. "/bus", name: "followers-gap", noded: $test_bins.binary("noded")})
   $env = merge($pb.client_env_unix($bus), {GAP_TEST_DIR: $tmp, HOME: $tmp .. "/bus/home", MIX_STATS: "off"})
   $native = citizen($here .. "/fixtures/gap_agent.mix", "agent")
-  $acp = citizen($here .. "/../scripts/acp_worker.mix", "gap-acp", {MIX_AGENTD_ACP_CONNECTION: "gap-proof"})
+  $acp = citizen($here .. "/../scripts/acp_worker.mix", "gap-acp", {MIX_AGENTD_ACP_CONNECTION: "gap-proof", MIX_AGENTD_MCP_DIR: $tmp .. "/mcp"})
   $up = false
   for $i = 1 to 35
     send gap-acp HELP timeout=0.1
@@ -164,6 +164,18 @@ try
   $t = call("gap-workshop", "fixture.transcript", {})
   check($t.last == 3 and $t.items[-1].item == "stop" and not $t.filling, "Workshop did not recover the terminal transcript")
   print("PASS CLI, ACP and Workshop recovered their lost stops")
+  -- A load with other MCP servers closes the agent and resumes it at the ended
+  -- event. The session may read as ready again by then, if another client was faster.
+  $ref = "acp-gap-proof-load.json"
+  mkdir($tmp .. "/mcp", {parents: true})
+  write_file($tmp .. "/mcp/" .. $ref, json_encode([{type: "http", name: "extra", url: "http://127.0.0.1:9/", headers: []}]))
+  chmod($tmp .. "/mcp/" .. $ref, 0o600)
+  call("gap-acp", "acp.input", {operation: "load", request: 4, args: {session: "acp", cwd: $tmp, mcp_ref: $ref}})
+  check(wait_file($tmp .. "/closed"), "ACP did not close the agent to change its MCP servers: " .. read_file($tmp .. "/gap-acp.out"))
+  $sent = publish("agent.session.ended", json_encode({session: "acp"}), {command: "agent.session.ended"})
+  check($sent == 0, "ended publish failed")
+  check(wait_file($tmp .. "/resumed"), "ACP did not resume the agent at its ended event")
+  print("PASS ACP resumes a load at the ended event, whatever the session reads as")
   -- Every print to /dev/full raises, as it does when the reader has gone.
   $full = citizen($here .. "/../scripts/agent_cli.mix", "gap-full", {MIX_AGENTD_CLI_WAIT:
     json_encode({session: "full", since: 1, timeout: 1, body: {session: "full", content: "go"}})}, "/dev/full")

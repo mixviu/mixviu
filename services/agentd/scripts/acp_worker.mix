@@ -319,11 +319,16 @@ on acp.input
   reply(0, "{}")
 end
 
-fn read_ended($sid, $view)
-  if $S.sessions[$sid].reopen != nil and $view.status == "ended" then
-    $ref = $S.sessions[$sid].reopen
+-- $exited: an ended event says that the agent exited. After a gap only the
+-- status can say so, and a session that is still closing is left alone.
+fn read_ended($sid, $exited)
+  $v = catch_up($sid)
+  $ref = $S.sessions[$sid].reopen
+  if $ref != nil and ($exited or $v.status == "ended") then
     $S.sessions[$sid].reopen = nil
     resume($sid, $ref)
+  elif contains(["ended", "waiting"], $v.status) then
+    session_failed($sid, "native agent exited")
   end
 end
 
@@ -342,7 +347,7 @@ on bus.gap async
       $S.gap_again = false
       for $sid in keys($S.sessions)
         try
-          read_ended($sid, catch_up($sid))
+          read_ended($sid, false)
         catch $message
           session_failed($sid, $message)
         end
@@ -383,8 +388,7 @@ on agent.session.ended
   $sid = body().session
   if $S.sessions[$sid] != nil and not gap_pending() then
     try
-      $v = catch_up($sid)
-      read_ended($sid, $v)
+      read_ended($sid, true)
     catch $message
       session_failed($sid, $message)
     end

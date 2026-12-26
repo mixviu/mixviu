@@ -15,6 +15,16 @@ on agent.session.prompt
   reply(0, {session: $sid, turn: 1})
 end
 
+on agent.session.close
+  write_file($dir .. "/closed", "")
+  reply(0, {session: $event.args.session})
+end
+
+on agent.session.resume
+  write_file($dir .. "/resumed", "")
+  reply(0, {session: $event.args.session})
+end
+
 on agent.session.read
   $sid = $event.args.session
   $since = $event.args.since
