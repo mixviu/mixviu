@@ -538,17 +538,6 @@ impl Orchestrator {
         self.set_spawn_target_world(id);
     }
 
-    /// Map `output` into EVERY world's Space, not just the hosted one.
-    ///
-    /// Hotplug is a fact about the machine, but a world only ever learns about it while
-    /// it is HOSTED: the plain `space_state_mut()` route resolves to the spawn target, so
-    /// a monitor plugged in or pulled out while a world was parked never reached that
-    /// world's Space. It came back holding a dead `Output` and missing the live one —
-    /// which is load-bearing, because `active_output` / `current_output` pick from that
-    /// same list and [`Self::refresh_space`] sends `wl_output` enter/leave over it. Swap
-    /// every monitor while a world is parked and its windows come back entered on
-    /// nothing but a monitor that is gone.
-    ///
     /// Apply a live mode and request pointer reconciliation if a layer moved.
     pub fn change_output_mode(
         &mut self,
@@ -561,6 +550,17 @@ impl Orchestrator {
         }
     }
 
+    /// Map `output` into EVERY world's Space, not just the hosted one.
+    ///
+    /// Hotplug is a fact about the machine, but a world only ever learns about it while
+    /// it is HOSTED: the plain `space_state_mut()` route resolves to the spawn target, so
+    /// a monitor plugged in or pulled out while a world was parked never reached that
+    /// world's Space. It came back holding a dead `Output` and missing the live one —
+    /// which is load-bearing, because `active_output` / `current_output` pick from that
+    /// same list and [`Self::refresh_space`] sends `wl_output` enter/leave over it. Swap
+    /// every monitor while a world is parked and its windows come back entered on
+    /// nothing but a monitor that is gone.
+    ///
     /// A world's Space keeps its OWN location for the output (smithay keys that per
     /// space), so this sets the same layout in each. Overlay worlds hold no Space and
     /// are skipped. A world created LATER still starts empty and is seeded on first
