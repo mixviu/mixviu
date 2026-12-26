@@ -58,14 +58,21 @@ refuses with `rules_not_loaded` until settingsd has delivered the setting.
 ## Saved window places
 
 `comp.windows.snapshot` replaces all places for each open app and keeps the
-last saved places of closed apps. Closing a window saves nothing. Only apps
-on the startup list use these places. A saved place never launches an app.
+last saved places of closed apps. When an app's last ordinary Wayland window
+closes, viud saves the places of its windows that closed in the same pass.
+Dialog closes and X11 closes skip this save, as do app IDs longer than
+256 bytes, unchanged places and closes within 30 seconds of a snapshot.
+When windows of more than 64 apps close in one pass, or windows close more
+than 512 times in it, the rest keep their earlier places.
+Apps on the startup list use these places when the next session starts.
+A saved place never launches an app.
 
 viud stores up to eight windows per app for up to 64 app IDs. Each place
 records the workspace, placement, tile slot, floating geometry, output,
 keep-above and all-workspaces flags, and save time (`saved_at` in Unix
-seconds). Titles are omitted. Places never expire by time. Open apps take
-priority. When space runs out, viud drops the oldest closed app first,
+seconds). Titles are omitted. Places never expire by time. At capacity a
+close updates an app already saved, and a new app waits for a free slot.
+A snapshot gives open apps priority and evicts the oldest closed apps first,
 starting with apps saved before timestamps were recorded.
 
 The reply reports `kept`, the number of closed apps retained. If no windows

@@ -614,6 +614,367 @@ fn place_window(process: &process::Process, app: &str) -> pattern::Pattern {
     client
 }
 
+fn window_truth(bus: &Bus) -> Vec<Value> {
+    bus.call(SERVICE, "viud.truth", json!({}))["windows"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+fn move_for_close(bus: &Bus, row: &Value, x: i32) -> Value {
+    let mut place = target(row);
+    place["x"] = json!(x);
+    place["y"] = json!(100);
+    place["output"] = json!("headless-0");
+    bus.call(SERVICE, "comp.window.place", place);
+    let mut live = window_truth(bus)
+        .into_iter()
+        .find(|live| live["id"] == row["id"])
+        .unwrap();
+    assert_eq!(live["x"].as_f64(), Some(f64::from(x)), "{live}");
+    assert_eq!(live["y"].as_f64(), Some(100.0), "{live}");
+    let listed = bus.call(SERVICE, "comp.windows.list", json!({}));
+    live["output"] = listed["windows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|listed| listed["id"] == row["id"])
+        .unwrap()["output"]
+        .clone();
+    live
+}
+
+fn remembered_after_close(bus: &Bus, ids: &[&Value]) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let windows = window_truth(bus);
+        if windows.iter().all(|row| !ids.contains(&&row["id"])) {
+            return bus.call(SERVICE, "comp.windows.remembered", json!({}));
+        }
+        assert!(
+            Instant::now() < deadline,
+            "windows still mapped: {windows:?}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn assert_saved_geometry(rows: &Value, live: &Value, size: (i32, i32)) {
+    let x = live["x"].as_f64().unwrap() as i32;
+    let y = live["y"].as_f64().unwrap() as i32;
+    assert_eq!(live["width"].as_f64(), Some(f64::from(size.0)), "{live}");
+    assert_eq!(live["height"].as_f64(), Some(f64::from(size.1)), "{live}");
+    let geometry = json!({"x":x,"y":y,"w":size.0,"h":size.1});
+    let saved = rows
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["float_geometry"] == geometry))
+        .unwrap_or_else(|| panic!("missing {geometry} in {rows}"));
+    let output = saved["output"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing output in {saved}"));
+    assert_eq!(
+        comp_model::snapshot::output_key(output),
+        live["output"],
+        "{saved}"
+    );
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud and mixd"]
+fn close_places_waits_for_the_last_window_and_uses_the_snapshot_key() {
+    let raw_app = "dev.mixos.close-places-pair";
+    let app = "mix.close-places-pair";
+    let bus = Bus::start(app);
+    let process = process::spawn(1, None, app, Some(&bus.url));
+    bus.ready(SERVICE);
+    let mut a = place_window(&process, raw_app);
+    let live_a = move_for_close(&bus, &window_truth(&bus)[0], 120);
+    let mut b = a.another_window(raw_app);
+    b.wait_callback(0);
+    let row = window_truth(&bus)
+        .into_iter()
+        .find(|row| row["id"] != live_a["id"])
+        .unwrap();
+    assert_eq!(row["app_id"], raw_app);
+    let live_b = move_for_close(&bus, &row, 520);
+
+    // This takes a snapshot without arming the close guard.
+    bus.call(SERVICE, "comp.window.keep_above", target(&live_a));
+    let before = bus.call(SERVICE, "comp.windows.remembered", json!({}));
+    assert_eq!(before["apps"][app].as_array().unwrap().len(), 2, "{before}");
+    assert!(before["apps"].get(raw_app).is_none(), "{before}");
+
+    a.destroy_window();
+    assert_eq!(remembered_after_close(&bus, &[&live_a["id"]]), before);
+    assert!(
+        window_truth(&bus)
+            .iter()
+            .any(|row| row["id"] == live_b["id"])
+    );
+
+    b.destroy_window();
+    let after = remembered_after_close(&bus, &[&live_b["id"]]);
+    assert!(after["apps"].get(raw_app).is_none(), "{after}");
+    let rows = &after["apps"][app];
+    assert_eq!(rows.as_array().unwrap().len(), 1, "{after}");
+    assert_saved_geometry(rows, &live_b, (200, 160));
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud and mixd"]
+fn close_places_disconnect_saves_both_windows_with_last_drawn_sizes() {
+    let app = "close-places-disconnect";
+    let bus = Bus::start(app);
+    let process = process::spawn(1, None, app, Some(&bus.url));
+    bus.ready(SERVICE);
+    let socket = process.root.join("wayland-headless-test");
+    let stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
+    let mut a = pattern::Pattern::named(stream, app, false);
+    a.wait_callback(0);
+    a.inset_geometry();
+    let live_a = move_for_close(&bus, &window_truth(&bus)[0], 120);
+    let mut b = a.another_window(app);
+    b.wait_callback(0);
+    let row = window_truth(&bus)
+        .into_iter()
+        .find(|row| row["id"] != live_a["id"])
+        .unwrap();
+    let live_b = move_for_close(&bus, &row, 520);
+
+    a.disconnect();
+    let saved = remembered_after_close(&bus, &[&live_a["id"], &live_b["id"]]);
+    let rows = &saved["apps"][app];
+    assert_saved_geometry(rows, &live_a, (180, 140));
+    assert_saved_geometry(rows, &live_b, (200, 160));
+    assert_eq!(rows.as_array().unwrap().len(), 2, "{saved}");
+}
+
+fn inset_close_window(
+    app: &str,
+    width: i32,
+    x: i32,
+    two_outputs: bool,
+) -> (Bus, process::Process, pattern::Pattern, Value) {
+    let bus = Bus::start(app);
+    let process = process::spawn_preferences(
+        app,
+        &bus.url,
+        json!({
+            "_test_two_outputs": two_outputs,
+            "remembered_windows": {app: [{"float_geometry": {"x":40,"y":50,"w":180,"h":140}}]}
+        }),
+    );
+    bus.ready(SERVICE);
+    let socket = process.root.join("wayland-headless-test");
+    let stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
+    let mut client = pattern::Pattern::named(stream, app, false);
+    client.wait_callback(0);
+    client.geometry_width(width);
+    let live = move_for_close(&bus, &window_truth(&bus)[0], x);
+    (bus, process, client, live)
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud and mixd"]
+fn close_places_destroyed_toplevel_keeps_its_last_drawn_size() {
+    let app = "close-places-role";
+    let (bus, _process, mut client, live) = inset_close_window(app, 180, 240, false);
+    client.destroy_toplevel();
+    let saved = remembered_after_close(&bus, &[&live["id"]]);
+    assert_saved_geometry(&saved["apps"][app], &live, (180, 140));
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud and mixd"]
+fn close_places_null_buffer_picks_the_screen_that_a_snapshot_picks() {
+    let app = "close-places-shadow";
+    // The window itself is mostly on headless-0. With the shadow to its right,
+    // which a snapshot counts, most of it is on headless-1.
+    let (bus, _process, mut client, live) = inset_close_window(app, 60, 1230, true);
+    assert_eq!(live["output"], "o_headless_1", "{live}");
+    client.unmap();
+    let saved = remembered_after_close(&bus, &[&live["id"]]);
+    assert_saved_geometry(&saved["apps"][app], &live, (60, 140));
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud and mixd"]
+fn close_places_destroyed_toplevel_picks_the_screen_that_a_snapshot_picks() {
+    let app = "close-places-inset";
+    // Most of the drawn window, shadow included, is on headless-0. Without the
+    // 10 of inset, which the client takes with the toplevel, it would not be.
+    let (bus, _process, mut client, live) = inset_close_window(app, 180, 1185, true);
+    assert_eq!(live["output"], "o_headless_0", "{live}");
+    client.destroy_toplevel();
+    let saved = remembered_after_close(&bus, &[&live["id"]]);
+    assert_saved_geometry(&saved["apps"][app], &live, (180, 140));
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud and mixd"]
+fn close_places_null_buffer_saves_once() {
+    let app = "close-places-unmap";
+    // The corner is on headless-0, and most of the window is on headless-1.
+    let (bus, process, mut client, live) = inset_close_window(app, 180, 1230, true);
+    assert_eq!(live["output"], "o_headless_1", "{live}");
+    client.unmap();
+    let saved = remembered_after_close(&bus, &[&live["id"]]);
+    assert_saved_geometry(&saved["apps"][app], &live, (180, 140));
+
+    // Make an erroneous second save observable even if its row would be identical.
+    bus.call(SERVICE, "comp.windows.forget", json!({"app_id": app}));
+    let prefs = process.root.join("preferences.json");
+    let before = fs::read(&prefs).unwrap();
+    client.destroy_toplevel();
+    let saved = remembered_after_close(&bus, &[&live["id"]]);
+    assert!(saved["apps"].get(app).is_none(), "{saved}");
+    assert_eq!(fs::read(&prefs).unwrap(), before);
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud and mixd"]
+fn close_places_limits_app_ids_to_256_bytes() {
+    let label = "close-places-app-id-length";
+    let bus = Bus::start(label);
+    let process = process::spawn(1, None, label, Some(&bus.url));
+    bus.ready(SERVICE);
+    for (characters, fits) in [(128, true), (129, false)] {
+        let app = "é".repeat(characters);
+        let mut client = place_window(&process, &app);
+        let row = window(&bus, SERVICE, &app);
+        client.destroy_window();
+        let saved = remembered_after_close(&bus, &[&row["id"]]);
+        assert_eq!(saved["apps"].get(&app).is_some(), fits, "{saved}");
+        if !fits {
+            let _client = place_window(&process, &app);
+            let row = window(&bus, SERVICE, &app);
+            // A keep-above save uses the snapshot builder without arming the guard.
+            bus.call(SERVICE, "comp.window.keep_above", target(&row));
+            let saved = bus.call(SERVICE, "comp.windows.remembered", json!({}));
+            assert!(saved["apps"].get(&app).is_some(), "{saved}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud and mixd"]
+fn close_places_preserves_a_recent_snapshot() {
+    let app = "close-places-guard";
+    let bus = Bus::start(app);
+    let process = process::spawn(1, None, app, Some(&bus.url));
+    bus.ready(SERVICE);
+    let mut client = place_window(&process, app);
+    let row = window(&bus, SERVICE, app);
+    let snapshot = bus.call(SERVICE, "comp.windows.snapshot", json!({}));
+    assert_eq!(snapshot["persisted"], true, "{snapshot}");
+    let before = bus.call(SERVICE, "comp.windows.remembered", json!({}));
+    let live = move_for_close(&bus, &row, 320);
+    assert_ne!(
+        before["apps"][app][0]["float_geometry"]["x"].as_f64(),
+        live["x"].as_f64()
+    );
+    client.destroy_window();
+    assert_eq!(remembered_after_close(&bus, &[&row["id"]]), before);
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud and mixd"]
+fn close_places_ignores_dialogs() {
+    let app = "close-places-dialog";
+    let bus = Bus::start(app);
+    let process = process::spawn(1, None, app, Some(&bus.url));
+    bus.ready(SERVICE);
+    let mut client = place_window(&process, app);
+    let live = move_for_close(&bus, &window_truth(&bus)[0], 160);
+    let (surface, xdg, top) = client.dialog(app, 0xff336699);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let dialog = loop {
+        let windows = window_truth(&bus);
+        if let Some(dialog) = windows.into_iter().find(|row| row["id"] != live["id"]) {
+            break dialog;
+        }
+        assert!(Instant::now() < deadline, "dialog did not map");
+        thread::sleep(Duration::from_millis(10));
+    };
+
+    client.destroy_toplevel();
+    let saved = remembered_after_close(&bus, &[&live["id"]]);
+    assert_saved_geometry(&saved["apps"][app], &live, (180, 140));
+    assert!(
+        window_truth(&bus)
+            .iter()
+            .any(|row| row["id"] == dialog["id"])
+    );
+    bus.call(SERVICE, "comp.windows.forget", json!({"app_id": app}));
+    top.destroy();
+    xdg.destroy();
+    surface.destroy();
+    client.roundtrip();
+    let saved = remembered_after_close(&bus, &[&dialog["id"]]);
+    assert!(saved["apps"].get(app).is_none(), "{saved}");
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud and mixd"]
+fn close_places_forget_survives_another_apps_save() {
+    let app = "close-places-forget";
+    let bus = Bus::start(app);
+    let process = process::spawn(1, None, app, Some(&bus.url));
+    bus.ready(SERVICE);
+    let mut a = place_window(&process, app);
+    let a_row = window(&bus, SERVICE, app);
+    let other = "close-places-other";
+    let _b = place_window(&process, other);
+    a.destroy_window();
+    let saved = remembered_after_close(&bus, &[&a_row["id"]]);
+    assert!(saved["apps"].get(app).is_some(), "{saved}");
+    bus.call(SERVICE, "comp.windows.forget", json!({"app_id": app}));
+    let b = window(&bus, SERVICE, other);
+    bus.call(SERVICE, "comp.window.keep_above", target(&b));
+    let saved = bus.call(SERVICE, "comp.windows.remembered", json!({}));
+    assert!(saved["apps"].get(app).is_none(), "{saved}");
+    assert_eq!(saved["apps"][other][0]["keep_above"], true, "{saved}");
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud and mixd"]
+fn close_places_keeps_floating_geometry_under_maximized_and_tiled_windows() {
+    let label = "close-places-constrained";
+    let bus = Bus::start(label);
+    let process = process::spawn(1, None, label, Some(&bus.url));
+    bus.ready(SERVICE);
+    for (app, placement, slot) in [
+        ("close-places-max", "maximized", None),
+        ("close-places-tile", "tiled", Some("left")),
+    ] {
+        let mut client = place_window(&process, app);
+        client.allow_resize();
+        let live = move_for_close(&bus, &window_truth(&bus)[0], 120);
+        let mut args = target(&live);
+        args["placement"] = json!(placement);
+        if let Some(slot) = slot {
+            args["slot"] = json!(slot);
+        }
+        bus.call(SERVICE, "comp.window.place_as", args);
+        // This uses the snapshot row builder without arming the shutdown guard.
+        bus.call(SERVICE, "comp.window.keep_above", target(&live));
+        let before = bus.call(SERVICE, "comp.windows.remembered", json!({}));
+        let mut expected = before["apps"][app][0].clone();
+        assert_eq!(expected["placement"], placement, "{expected}");
+        assert_eq!(expected["slot"], json!(slot), "{expected}");
+        assert_saved_geometry(&before["apps"][app], &live, (180, 140));
+        expected.as_object_mut().unwrap().remove("saved_at");
+
+        bus.call(SERVICE, "comp.windows.forget", json!({"app_id": app}));
+        client.destroy_window();
+        let saved = remembered_after_close(&bus, &[&live["id"]]);
+        let mut row = saved["apps"][app][0].clone();
+        assert!(row.is_object(), "{saved}");
+        row.as_object_mut().unwrap().remove("saved_at");
+        assert_eq!(row, expected);
+    }
+}
+
 fn save_then_close_one(label: &str) -> (Bus, process::Process, pattern::Pattern, Value) {
     let bus = Bus::start(label);
     let process = process::spawn(1, None, label, Some(&bus.url));
