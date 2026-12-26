@@ -691,14 +691,17 @@ fn block_events(mut raw: &str) -> Option<Vec<(Event<'static>, usize)>> {
             };
             let (text, tail) = raw.split_once(close)?;
             raw = tail;
-            out.inline();
             let mut text = code_text(text);
             if out.after_break {
                 text = text.trim_start_matches(whitespace).to_owned().into();
             }
-            out.after_break &= text.is_empty();
-            out.events.push(Event::Code(text));
-            out.text_seen = true;
+            // Empty code shows nothing, so the line has not started yet.
+            if !text.is_empty() {
+                out.inline();
+                out.events.push(Event::Code(text));
+                out.text_seen = true;
+                out.after_break = false;
+            }
         } else {
             if !kind.is_transparent() {
                 out.inline();
@@ -816,7 +819,8 @@ mod tests {
             ("<p>x<br><b> y</b></p>", "x  \n**y**"),
             ("x<br><code> y</code>", "x  \n`y`"),
             ("<p>x<br><code> y</code></p>", "x  \n`y`"),
-            ("x  \n<b> y</b>", "x  \n**y**"),
+            ("a<b>b</b>  \n<!-- c --> y", "a**b**  \ny"),
+            ("<p><code><!-- c --></code> y</p>", "y"),
             // An image starts the line, even with no words for it.
             ("x<br>![](u) y", "x  \n![](u) y"),
             ("x<br><code></code> y", "x  \ny"),
