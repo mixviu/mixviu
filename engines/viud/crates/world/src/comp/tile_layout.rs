@@ -83,10 +83,11 @@ fn visible_on_workspace(
 }
 
 fn gap(comp: &CompState, window: &Window) -> i32 {
-    if decor::title_bar::hidden(window) {
-        0
-    } else {
+    // Only a visible server title bar contributes a half-gap at the seam.
+    if matches!(decor::title_bar::resolved(window), Some((true, _))) {
         comp.tile_gap()
+    } else {
+        0
     }
 }
 

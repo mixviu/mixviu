@@ -56,7 +56,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use dispatcher::wire::trait_::surface_event::{
-    InteractiveOp, SurfaceEvent, SurfaceHandle, WindowRequest,
+    InteractiveOp, InteractiveSource, SurfaceEvent, SurfaceHandle, WindowRequest,
 };
 pub use placement::{Placement, TileSlot, TileSplit};
 use policy::workspaces::{DefaultOutput, WorkspaceState};
@@ -225,7 +225,7 @@ pub struct Interactive {
     pub id: SurfaceId,
     /// 0 = move; else the `xdg_toplevel.resize_edge` bits.
     pub edges: u32,
-    pub float_on_resize: bool,
+    pub source: InteractiveSource,
     pub delta: (f64, f64),
     pub start: Option<(Point<i32, Logical>, Size<i32, Logical>)>,
     /// Immutable dispatcher pointer position at grab start, in Space coordinates.
@@ -558,7 +558,7 @@ impl CompState {
                     InteractiveOp::Begin {
                         edges,
                         pointer,
-                        float_on_resize,
+                        source,
                     } => {
                         self.drag = (edges == 0).then(|| {
                             tiling::Drag::new(self.placement(id), self.float_geometry(id))
@@ -567,7 +567,7 @@ impl CompState {
                         self.interactive = Some(Interactive {
                             id,
                             edges,
-                            float_on_resize,
+                            source,
                             delta: (0.0, 0.0),
                             start: None,
                             pointer_start: pointer,
@@ -1218,7 +1218,7 @@ mod panel_return_tests {
             op: InteractiveOp::Begin {
                 edges: 0,
                 pointer: (0.0, 0.0).into(),
-                float_on_resize: false,
+                source: InteractiveSource::Client,
             },
         });
         assert!(comp.interactive.is_some_and(|grab| grab.id == id));

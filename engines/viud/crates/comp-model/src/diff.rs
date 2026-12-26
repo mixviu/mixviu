@@ -683,6 +683,16 @@ fn diff_window_row(
             prop_str(new.placement),
         ),
         (
+            "interactive",
+            PropValue::Interactive(old.interactive),
+            PropValue::Interactive(new.interactive),
+        ),
+        (
+            "resizing",
+            PropValue::Bool(old.resizing),
+            PropValue::Bool(new.resizing),
+        ),
+        (
             "float_geometry",
             PropValue::FloatGeometry(old.float_geometry.clone().map(Box::new)),
             PropValue::FloatGeometry(new.float_geometry.clone().map(Box::new)),
@@ -794,6 +804,11 @@ fn diff_window_row(
             "content_clipped",
             PropValue::Bool(old.content_clipped),
             PropValue::Bool(new.content_clipped),
+        ),
+        (
+            "square_corners",
+            PropValue::Bool(old.square_corners),
+            PropValue::Bool(new.square_corners),
         ),
         ("pid", prop_opt_u64(old.pid), prop_opt_u64(new.pid)),
         (

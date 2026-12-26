@@ -798,8 +798,10 @@
                 url: broker.url.clone(),
                 key: fresh_key().unwrap(),
                 connection: None,
+                lost: LostRequestLog::default(),
                 parent: None,
                 own_lease: None,
+                lease_losses: Arc::default(),
                 renew_due: tokio::time::Instant::now(),
                 children: HashMap::new(),
                 shared: Arc::new(std::sync::Mutex::new(Shared::default())),
@@ -984,6 +986,103 @@
             assert!(actor.grant_at(u64::MAX, Instant::now(), false).await.is_err());
             assert!(actor.own_lease.is_none());
             assert!(actor.faults.fetch, "the grant itself did not start");
+            actor.shutdown().await;
+        });
+    }
+
+    /// Counts full invalidations and the requests that reach the lane.
+    #[derive(Default)]
+    struct FenceProbe {
+        wake: Arc<tokio::sync::Notify>,
+        invalidated: AtomicU64,
+        served: AtomicU64,
+    }
+    impl ControlLane for FenceProbe {
+        fn wake(&self) -> Arc<tokio::sync::Notify> {
+            self.wake.clone()
+        }
+        fn invalidate(&self, target: Option<&RecordRef>) {
+            if target.is_none() {
+                self.invalidated.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+        fn flush_notices<'a>(&'a self, _: &'a VerifiedConnection) -> LaneFuture<'a, ()> {
+            Box::pin(async {})
+        }
+        fn dispatch<'a>(
+            &'a self,
+            _: &'a VerifiedConnection,
+            _: &'a SessionRecord,
+            _: &'a (Hello, Deadline),
+            _: &'a ::bus::native_client::VerifiedCommand,
+        ) -> LaneFuture<'a, ControlReply> {
+            self.served.fetch_add(1, Ordering::AcqRel);
+            Box::pin(async { ControlReply::ok(serde_json::json!({})) })
+        }
+    }
+
+    /// A request already queued holds its own copy of the lease. Losing the
+    /// lease must refuse it all the same, also once a later renewal succeeds.
+    #[test]
+    fn a_refused_renewal_fences_the_request_already_queued() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            let lane = Arc::new(FenceProbe::default());
+            let control: Arc<dyn ControlLane> = lane.clone();
+            actor.shared.lock().unwrap().control = Some(Arc::downgrade(&control));
+            let caller =
+                match NodedClient::connect_unix("", &broker.url, &broker.options(), None).await {
+                    Ok(UnixConnectOutcome::VerifiedUnix(caller)) => caller,
+                    _ => panic!("verified caller required"),
+                };
+            let connection = actor.connection.clone().unwrap();
+            let parent = actor.parent.clone().unwrap();
+            let headers = Default::default();
+            let call =
+                caller
+                    .client()
+                    .call_with_headers_raw(&parent.name, "term.session", &headers, "{}");
+            let arrive = async {
+                loop {
+                    let event = connection.recv_shared().await.expect("a live connection");
+                    if event.command().command == "term.session" {
+                        break event;
+                    }
+                }
+            };
+            let event = tokio::select! {
+                event = arrive => event,
+                _ = call => panic!("nothing answers this request"),
+                () = tokio::time::sleep(3 * RPC_BUDGET) => panic!("the request did not arrive"),
+            };
+            let job = Dispatch {
+                control: control.clone(),
+                connection: connection.clone(),
+                parent,
+                own: actor.own_lease.clone().unwrap(),
+                fence: actor.lease_fence(),
+                event,
+            };
+            // With the lease held it is served.
+            assert_eq!(job.serve().await.rc, 0);
+            assert_eq!(lane.served.load(Ordering::Acquire), 1);
+
+            let invalidated = lane.invalidated.load(Ordering::Acquire);
+            actor.faults.renew_expired = true;
+            assert!(!actor.renew_parent().await);
+            assert_eq!(lane.invalidated.load(Ordering::Acquire), invalidated + 1);
+            let refused = job.serve().await;
+            assert_eq!(refused.rc, 10);
+            assert!(refused.body.contains("FORBIDDEN"), "{}", refused.body);
+
+            // The next renewal earns a new lease; the old request stays refused.
+            assert!(actor.renew_parent().await);
+            assert!(actor.own_lease.is_some());
+            assert_eq!(job.serve().await.rc, 10);
+            assert_eq!(lane.served.load(Ordering::Acquire), 1);
+            caller.client().close().await;
             actor.shutdown().await;
         });
     }

@@ -1,5 +1,7 @@
 # Incremental model publication — v1, provisional
 
+For the shell loader, see [Shell scene model publication](scene-documents.md#shell-scene-model-publication). This document covers `viu-local`.
+
 Workshop previously rebuilt and published its complete scene model on each dirty
 tick. The host then validated and copied that model, including unchanged data.
 Whole-model `scenes.model` publication remains supported for every app.
