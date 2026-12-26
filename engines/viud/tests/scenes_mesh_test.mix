@@ -18,7 +18,7 @@ for each $target in [$local, $remote]
   $r = call($target, "scenes.list", {})
   if $r.rc != 0 or type($r.body.scenes) != "list" then raise("SCENES_MESH_TEST", "list failed", $r) end
 end
-for each $command in ["install", "remove", "enable", "disable", "reload", "reset", "open", "close", "toggle", "ready", "model"]
+for each $command in ["install", "remove", "enable", "disable", "reload", "reset", "open", "close", "toggle", "ready", "model", "model.patch"]
   $body = {name:"../invalid", template:"../invalid", generation:"stale", value:{}}
   $a = call($local, "scenes." .. $command, $body)
   $b = call($remote, "scenes." .. $command, $body)

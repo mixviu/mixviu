@@ -1,4 +1,4 @@
--- Stateless Bus helpers shared by scene behaviours. No loading or popup state.
+-- Bus helpers shared by scene behaviours. No loading or popup state.
 -- Not `context`: $module.context() resolves to the shell`s context command.
 fn scene_context($default_name)
   $name = env("SCENE_NAME", $default_name)
@@ -151,8 +151,68 @@ fn template_capable($ports)
   return $flow and $hidden
 end
 
-fn publish_model($ctx, $model)
-  return call($ctx.loader, "scenes.model", {name: $ctx.name, generation: $ctx.generation, value: $model})
+-- One replacement covers every difference. JSON equality keeps e.g. "1"
+-- distinct from 1, which Mix comparisons (including deep_eq) can coerce.
+fn model_delta($old, $new)
+  if json_encode($old) == json_encode($new) then return nil end
+  $path = []
+  while type($old) == "map" and type($new) == "map" and len($path) < 32
+    if len($old) != len($new) then break end
+    $key = nil
+    for $k, $v in $new
+      if not has_key($old, $k) then return {path:$path, value:$new} end
+      if json_encode($old[$k]) != json_encode($v) then
+        if $key != nil then return {path:$path, value:$new} end
+        $key = $k
+      end
+    end
+    if $key == nil or $key == "" or contains($key, ".") or $old[$key] == nil or $new[$key] == nil then break end
+    push($path, $key)
+    $old = $old[$key]
+    $new = $new[$key]
+  end
+  return {path:$path, value:$new}
+end
+
+fn publish_model($ctx, $model, $request = nil)
+  -- Module bindings are copied per call. Use the behaviour's shared frame.
+  global $_scene_publications
+  $key = json_encode([$ctx.loader, $ctx.name, $ctx.generation])
+  try
+    $last = $_scene_publications[$key]
+  catch $message, $error
+    if $error.code != "NAME_UNDEFINED" then raise($error.code, $message) end
+    $_scene_publications = {}
+    $last = nil
+  end
+  $whole = {name:$ctx.name, generation:$ctx.generation, value:$model}
+  $part = nil
+  if $last != nil and $last.reply != nil then
+    $change = model_delta($last.model, $model)
+    if $change == nil then return $last.reply end
+    if len($change.path) > 0 then
+      $candidate = merge($whole, merge($change, {base:$last.reply.value.patch_base}))
+      if byte_length(json_encode($candidate)) < byte_length(json_encode($whole)) then $part = $candidate end
+    end
+  end
+  -- Reserve the slot before send yields. An overlapping call starts whole.
+  -- Only the newest send may retry or install its receipt. Waiting here
+  -- would block an async sender behind a synchronous handler.
+  $ticket = uuid()
+  $_scene_publications[$key] = {ticket:$ticket}
+  if $part != nil then
+    $out = $request == nil ? call($ctx.loader, "scenes.model.patch", $part) : $request($ctx.loader, "scenes.model.patch", $part)
+    if $_scene_publications[$key].ticket != $ticket then return $out end
+    -- 20 is a transport failure: no second wait here, the next publish is whole.
+    if not $out.ok and $out.rc != 20 then $part = nil end
+  end
+  if $part == nil then
+    $out = $request == nil ? call($ctx.loader, "scenes.model", $whole) : $request($ctx.loader, "scenes.model", $whole)
+  end
+  if $_scene_publications[$key].ticket == $ticket and $out.ok and type($out.value) == "map" and type($out.value.patch_base) == "number" then
+    $_scene_publications[$key] = {ticket:$ticket, model:$model, reply:$out}
+  end
+  return $out
 end
 
 fn scenes_topic($ctx)
