@@ -169,11 +169,48 @@ impl PanelDesk {
         assert_eq!(state.pointer_motions, 0);
     }
 
-    fn recreate_panel(&mut self, output: Option<&WlOutput>, target: &Output) {
+    /// Move the camera, the human cursor and its focus to `output`.
+    fn use_output(&mut self, output: &Output) {
+        let origin = self
+            .h
+            .wire
+            .inner
+            .space
+            .state
+            .output_geometry(output)
+            .unwrap()
+            .loc;
+        self.lp.inner.map_output_everywhere(output, origin);
+        let key = world::state::output_key(output);
+        self.lp.inner.output_views_mut().set_current(&key);
+        self.lp.inner.cursor_output = Some(key);
+        world::camera::pin::pin(&mut self.lp.inner);
+        self.on_loop(|lp| {
+            let pointer = lp.state.seat.seat.get_pointer().unwrap();
+            pointer.motion(
+                &mut lp.state,
+                None,
+                &MotionEvent {
+                    location: (46.0, 51.0).into(),
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: 0,
+                },
+            );
+        });
+        self.clear_events();
+    }
+
+    fn recreate_panel(&mut self, mapped: bool, output: Option<&WlOutput>, target: &Output) {
         // One dispatch contains the null attach, role destruction, successor
         // creation and its initial commit. The root stays alive throughout.
-        self.h.client.attach_null(&self.panel);
-        self.h.client.destroy_layer(&self.layer);
+        // `mapped` destroys the role while the panel still shows its buffer.
+        if mapped {
+            self.h.client.destroy_layer(&self.layer);
+            self.h.client.attach_null(&self.panel);
+        } else {
+            self.h.client.attach_null(&self.panel);
+            self.h.client.destroy_layer(&self.layer);
+        }
         self.layer = self
             .h
             .client
@@ -382,53 +419,36 @@ fn a_grab_keeps_focus_through_panel_visibility_changes_until_release() {
 fn recreating_a_panel_on_the_same_surface_twenty_times_keeps_one_layer() {
     let mut desk = PanelDesk::new();
     let output = desk.h.wire.inner.output.clone();
-    for _ in 0..20 {
-        desk.recreate_panel(None, &output);
+    for round in 0..20 {
+        desk.recreate_panel(round % 2 == 1, None, &output);
     }
 }
 
 #[test]
 fn recreating_a_panel_on_another_output_retires_the_old_layer() {
     let mut desk = PanelDesk::with_harness(Harness::two_outputs());
-    let output = desk
+    let first = desk.h.wire.inner.output.clone();
+    let second = desk
         .h
         .wire
         .inner
         .space
         .state
         .outputs()
-        .find(|output| **output != desk.h.wire.inner.output)
+        .find(|output| **output != first)
         .unwrap()
         .clone();
-    let origin = desk
-        .h
-        .wire
-        .inner
-        .space
-        .state
-        .output_geometry(&output)
-        .unwrap()
-        .loc;
-    desk.lp.inner.map_output_everywhere(&output, origin);
-    let key = world::state::output_key(&output);
-    desk.lp.inner.output_views_mut().set_current(&key);
-    desk.lp.inner.cursor_output = Some(key);
-    world::camera::pin::pin(&mut desk.lp.inner);
-    let client_output = desk.h.client.bind_output(1);
-    desk.on_loop(|lp| {
-        let pointer = lp.state.seat.seat.get_pointer().unwrap();
-        pointer.motion(
-            &mut lp.state,
-            None,
-            &MotionEvent {
-                location: (46.0, 51.0).into(),
-                serial: SERIAL_COUNTER.next_serial(),
-                time: 0,
-            },
-        );
-    });
-    desk.clear_events();
-    desk.recreate_panel(Some(&client_output), &output);
+    let [on_first, on_second] = [0, 1].map(|index| desk.h.client.bind_output(index));
+    // Both ways: the search for the old layer visits the outputs in order.
+    for (mapped, client_output, output) in [
+        (false, &on_second, &second),
+        (false, &on_first, &first),
+        (true, &on_second, &second),
+        (true, &on_first, &first),
+    ] {
+        desk.use_output(output);
+        desk.recreate_panel(mapped, Some(client_output), output);
+    }
 }
 
 #[test]
@@ -518,6 +538,14 @@ fn panel_visibility_changes_keep_the_still_pointer_on_the_session_lock() {
 fn a_mode_change_can_move_a_panel_under_a_still_pointer() {
     let mut desk = PanelDesk::new();
     let output = desk.h.wire.inner.output.clone();
+    let mut wider = output.current_mode().unwrap();
+    wider.size.w += 100;
+    desk.on_loop(|lp| lp.inner.change_output_mode(&output, wider));
+    assert!(
+        !desk.h.comp().input_geometry_dirty(),
+        "a mode change that moves no panel must cost no retarget"
+    );
+
     desk.layer.set_anchor(Anchor::Top);
     desk.layer.set_margin(40, 0, 0, 0);
     desk.panel.commit();

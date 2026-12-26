@@ -136,8 +136,9 @@ pub fn output_scale_changed(output: &Output) {
     for layer in layer_map.layers() {
         protocols::fractional::state::emit_to_surfaces(scale, [layer.wl_surface()]);
     }
-    // The scale path retargets the pointer after reprojection. Keep the
-    // observed shapes current for the next commit as well.
+    // The scale path retargets the pointer after reprojection, and keeps that
+    // pending while the session is locked. Keep the observed shapes current
+    // for the next commit as well.
     arrange_output_layers(&mut layer_map);
 }
 
@@ -204,12 +205,14 @@ pub fn arrange_on_commit(
     (false, false)
 }
 
+/// Take the dead layer of `surface` out of its output's map. A successor role on
+/// the same surface is alive, so it stays, whichever the search meets first.
 pub fn layer_destroyed(space: &protocols::space::state::SpaceState, surface: &WlSurface) -> bool {
     for output in space.state.outputs() {
         let mut layer_map = layer_map_for_output(output);
         let to_unmap = layer_map
             .layers()
-            .find(|l| l.wl_surface() == surface)
+            .find(|l| l.wl_surface() == surface && !l.layer_surface().alive())
             .cloned();
         if let Some(desktop_layer) = to_unmap {
             let was_mapped = desktop_layer
