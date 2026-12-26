@@ -3,6 +3,7 @@
 $binding={instance:"example",profile:"default"}
 $inc="fixture-incarnation";$rev=1;$values={"appearance.density":"comfortable"};$receipt=nil;$applies=[];$gets=[];$conflict=true;$unknown=true
 $key="displays.HDMI-A-1.scale"
+$mode_key="displays.HDMI-A-1.mode"
 fn revision()
   return to_string($rev)
 end
@@ -18,7 +19,7 @@ on settings.status
   reply(0,json_encode({binding:$binding,incarnation:$inc,revision:revision(),role:"authority",stale:false,status:$status,receipt:if $matched then $receipt else nil end}))
 end
 on settings.describe
-  reply(0,json_encode({keys:[]}))
+  reply(0,json_encode({keys:[{path:"displays.<connector>.mode",kind:"string",class:"applied"}]}))
 end
 on settings.get
   push($gets,$event.args)
@@ -55,6 +56,16 @@ on fixture.other
   $patch={};$patch[$key]=$event.args.value
   change($patch)
   reply(0,"{}")
+end
+on fixture.display-gap
+  $values[$mode_key]="1920x1080@60"
+  $topic="settingsd.desktop.keys.default.displays"
+  $other={};$other[$mode_key]=$values[$mode_key]
+  publish($topic,json_encode({binding:$binding,incarnation:$inc,revision:revision(),values:$other}),{retain:true})
+  publish($topic,json_encode({gap:true}))
+  -- The next prefix notice is missed. A scoped read sees the external write.
+  $rev=$rev+1;$values[$mode_key]="2560x1440@60"
+  reply(0,json_encode({revision:revision()}))
 end
 on fixture.log
   reply(0,json_encode({gets:$gets,applies:$applies}))

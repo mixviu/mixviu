@@ -85,7 +85,7 @@ fn refresh_prefs($s,$prefix=nil)
 end
 fn pump_display($s)
   if not $s.connected or not $s.subscribed or $s.busy or $s.displays.want==nil then return $s end
-  $request=$displays.begin_read($s.displays,$s.binding)
+  $request=$displays.begin_read($s.displays,$s.binding,$s.catalog_all ?? $s.catalog)
   $s.displays.want=nil;$s.displays.seen=nil
   viu_timer("prefs-display-read",nil,{})
   return start_prefs($s,$request)
@@ -787,9 +787,10 @@ on viu.job.completed
       if $wallpaper_only then $state.values=merge($state.values,$state.inflight_changes) end
       if any(keys($state.inflight_changes),fn($key)=$displays.is_scale($key)) then
         $request=$pending.request
-        $state.displays=$displays.confirmed($state.displays,$request,$answer.receipt)
-        if $scale_only and $state.revision==$request.expected_revision and $state.incarnation==$answer.receipt.incarnation then
-          $state.revision=$answer.receipt.revision
+        $receipt=if type($answer)=="map" then $answer.receipt else nil end
+        $state.displays=$displays.confirmed($state.displays,$request,$receipt)
+        if $scale_only and type($receipt)=="map" and $state.revision==$request.expected_revision and $state.incarnation==$receipt.incarnation then
+          $state.revision=$receipt.revision
         end
       end
       $state.inflight_changes={};$state.dirty=false;$state.status="Write accepted; reading authoritative values"
@@ -800,7 +801,7 @@ on viu.job.completed
       else $state=refresh_prefs($state) end
     elif $answer.status=="wrong_target" and not $state.retargeted and ($answer.binding ?? {}).profile=="default" then
       $state.binding=$answer.binding;$state.catalog=[];$state.catalog_all=[];$state.catalogue_digest=nil;$state.look.catalog=[];$state.incarnation=nil;$state.retargeted=true;$state=refresh_prefs($state)
-      $state.displays.other={};$state.displays=$displays.request_read($state.displays,"outputs")
+      $state.displays.other={};$state.displays.other_stamp=nil;$state.displays=$displays.request_read($state.displays,"outputs")
     else
       $state.status="Settings failed: "..json_encode($d.body)
       if $pending.op=="read" then
@@ -975,9 +976,10 @@ end
 
 fn complete_display_read($s,$request,$body)
   if not $s.connected or $s.displays.want!=nil then return $s end
-  $s.displays=$displays.finished_read($s.displays,$body)
+  $s.displays=$displays.finished_read($s.displays,$body,($request.other ?? {}).stamp)
   if $s.displays.want!=nil then return $s end
   if $body.read==nil and not ($body.empty ?? false) then
+    -- Retry once. A second failure waits for a notice, reconnect or refresh.
     if $s.displays.retry then
       $s.displays.retry=false
       $scope=if $body.outputs!=nil then "scales" else $request.scope end
@@ -1036,19 +1038,23 @@ end
 -- compositor service selected at launch.
 on prefs.notice
   $topic=$event.args.command
-  $change=$event.args.args ?? {}
+  $change=if type($event.args.args)=="map" then $event.args.args else {} end
   $gap=$event.headers.gap=="true" or $change.gap==true
   if $topic=="settingsd.desktop.delta.default" then
     $state=observe_display_settings($state,$change,$gap)
   elif $topic==$displays.comp..".props.changed" or $topic=="bus.overflow" then
+    if $topic=="bus.overflow" then $state.displays.want_other=true end
     $state=observe_outputs($state,$change,$gap or $topic=="bus.overflow")
   elif $topic=="settingsd.desktop.keys.default.wallpaper" then
     $state.wallpaper_refresh=true
   elif $topic=="settingsd.desktop.keys.default.displays" then
-    -- Other display keys arrive in the retained prefix view. Scale keeps its
-    -- exact-key read and follows the atomic delta stream for its fence.
-    if not $gap and deep_eq($change.binding,$state.binding) and type($change.values)=="map" then
-      $state.displays.other=$displays.other_values($change.values)
+    if $gap then
+      $state.displays.want_other=true
+      $scope=if $state.busy and $state.pending.op=="display-read" and $state.pending.scope=="outputs" then "outputs" else "scales" end
+      $state.displays=$displays.request_read($state.displays,$scope)
+      $state=pump_display($state);publish_prefs($state)
+    elif deep_eq($change.binding,$state.binding) and type($change.values)=="map" and type($change.incarnation)=="string" and $displays.revision_valid($change.revision) then
+      $state.displays=$displays.retained_other($state.displays,$change)
       publish_prefs($state)
     end
   elif starts_with($topic,"settingsd.desktop.keys.default.") or $topic=="settingsd.desktop.look.default" then

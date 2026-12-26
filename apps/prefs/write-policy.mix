@@ -62,11 +62,14 @@ fn display_refusal($s,$request,$answer,$rc)
   return $s
 end
 fn display_recovered($s,$request,$body)
-  $status=$body.status ?? {}
+  $status=$body.status
+  if type($status)!="map" then return $s end
+  $receipt=$status.receipt
+  $read=$body.read
   $scale_only=all(concat(keys($request.changes),$request.reset),fn($key)=$displays.is_scale($key))
-  if ($status.receipt ?? {}).operation_id==$request.operation_id then
+  if type($receipt)=="map" and $receipt.operation_id==$request.operation_id then
     $s.inflight_changes={};$s.displays.recovery=nil
-  elif $status.status=="unknown_operation" and $status.incarnation==$request.expected_incarnation and $status.role=="authority" and ($body.read==nil or $body.read.incarnation==$status.incarnation) then
+  elif $receipt==nil and $status.status=="unknown_operation" and $status.incarnation==$request.expected_incarnation and $status.role=="authority" and ($read==nil or (type($read)=="map" and $read.incarnation==$status.incarnation)) then
     $s=refused($s,$status,true)
     $s.displays.recovery=nil
   end

@@ -64,6 +64,12 @@ end
   check(len($log.applies)==3 and $log.applies[0].expected_revision=="2" and $log.applies[1].expected_revision=="3" and $log.applies[2].expected_revision=="3","conflict and outcome-unknown retry fence sequence")
   check(any($log.gets,fn($body)=$body.view=="values" and deep_eq($body.keys,["displays.HDMI-A-1.scale"])),"exact selector went over the Bus")
   check(any($log.gets,fn($body)=$body.view=="values" and len($body.prefixes ?? [])>1),"multi-prefix selector went over the Bus")
+  $gap=rpc("settingsd","fixture.display-gap",{})
+  check($gap.code==0,"publish a retained display notice, followed by a gap and a missed external change")
+  settle("prefs","prefs.execute",$params,fn($r)=$r.code==0 and $r.body.result.ready and $r.body.result.revision==$gap.body.revision)
+  $repair=rpc("settingsd","fixture.log",{}).body
+  $reads=filter(slice($repair.gets,len($log.gets)),fn($body)=contains($body.keys ?? [],"displays.HDMI-A-1.mode"))
+  check(len($reads)==1 and deep_eq($reads[0],{binding:{instance:"example",profile:"default"},view:"values",keys:["displays.HDMI-A-1.mode","displays.HDMI-A-1.scale"]}),"a missed prefix notice schedules one exact-key repair")
   check(rpc("comp-fixture","fixture.fail",{}).code==0,"arm the transient compositor failure")
   check(rpc("prefs","prefs.refresh",{}).code==0,"refresh accepted")
   $start=monotonic()
@@ -80,7 +86,7 @@ end
   settle("prefs","prefs.execute",$params,fn($r)=$r.code==0 and $r.body.result.ready and $r.body.result.stored==175)
   $reconnected=rpc("settingsd","fixture.log",{}).body
   check(len($reconnected.gets)>len($log.gets),"the app reads again after the broker reconnects")
-  print("PASS native notice routing, absent key, external 260, wire reads, conflict, outcome unknown, failed inventory and broker reconnect")
+  print("PASS native notice routing, absent key, external 260, wire reads, conflict, outcome unknown, prefix gap repair, failed inventory and broker reconnect")
 catch $message,$error
   print($dir)
   for $log in ["prefs.log","settings.log","comp.log"]

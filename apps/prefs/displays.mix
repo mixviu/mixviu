@@ -3,7 +3,7 @@ $comp=env("MIX_COMP_SERVICE","comp")
 $stops=[100,125,150,175,200,225,250,275,300]
 
 fn initial()
-  return {outputs:{},values:{},other:{},incarnation:nil,revision:nil,want:nil,retry:false,seen:nil,recovery:nil}
+  return {outputs:{},values:{},other:{},other_stamp:nil,want_other:false,incarnation:nil,revision:nil,want:nil,retry:false,seen:nil,recovery:nil}
 end
 fn scale_key($output)
   return "displays."..$output..".scale"
@@ -54,7 +54,7 @@ fn inventory($rows)
   $outputs={}
   for $id in keys($rows)
     $row=$rows[$id]
-    if type($row.name)=="string" and is_scale(scale_key($row.name)) and type($row.scale)=="number" then
+    if type($row)=="map" and type($row.name)=="string" and is_scale(scale_key($row.name)) and type($row.scale)=="number" then
       $outputs[$row.name]={id:$id,scale:$row.scale}
     end
   end
@@ -66,6 +66,13 @@ fn other_values($values)
     if starts_with($key,"displays.") and not is_scale($key) then $other[$key]=$values[$key] end
   end
   return $other
+end
+fn retained_other($d,$notice)
+  $stamp=$d.other_stamp
+  if $stamp!=nil and $stamp.incarnation==$notice.incarnation and newer($stamp.revision,$notice.revision) then return $d end
+  $d.other=other_values($notice.values)
+  $d.other_stamp={incarnation:$notice.incarnation,revision:$notice.revision}
+  return $d
 end
 fn output_event($event)
   $parts=split($event.path ?? "",".")
@@ -91,8 +98,27 @@ fn request_read($d,$scope)
   $d.retry=true
   return $d
 end
-fn begin_read($d,$binding)
-  return {op:"display-read",scope:$d.want,binding:$binding,outputs:$d.outputs,recovery:$d.recovery}
+fn begin_read($d,$binding,$catalogue=[])
+  $request={op:"display-read",scope:$d.want,binding:$binding,outputs:$d.outputs,recovery:$d.recovery}
+  if $d.want_other then
+    $request.other={
+      known:keys($d.other),
+      templates:filter(map($catalogue,fn($def)=$def.path),fn($path)=type($path)=="string" and starts_with($path,"displays.<connector>.") and $path!="displays.<connector>.scale"),
+      stamp:$d.other_stamp
+    }
+  end
+  return $request
+end
+fn other_keys($scope,$outputs)
+  $keys=[]
+  for $output in keys($outputs)
+    $prefix="displays."..$output.."."
+    $keys=concat($keys,filter($scope.known,fn($key)=starts_with($key,$prefix)))
+    for $path in $scope.templates
+      push($keys,replace($path,"displays.<connector>.",$prefix))
+    end
+  end
+  return sort(unique($keys))
 end
 fn revision_valid($revision)
   return type($revision)=="string" and re_match($revision,"^(0|[1-9][0-9]*)$")
@@ -111,14 +137,24 @@ fn read_scope($request,$call)
   end
   if $request.recovery!=nil then
     $status=$call("settingsd","settings.status",{binding:$request.binding,operation_id:$request.recovery.operation_id})
-    if $status.rc!=0 then return $out end
-    $out.status=$status.answer
-    if not contains(["current","unknown_operation"],$out.status.status) or ($out.status.recovering ?? false) then return $out end
+    if $status.rc!=0 or type($status.answer)!="map" then return $out end
+    $answer=$status.answer
+    if not contains(["current","unknown_operation"],$answer.status) or ($answer.recovering ?? false) then return $out end
+    if $answer.status=="current" and (type($answer.receipt)!="map" or $answer.receipt.operation_id!=$request.recovery.operation_id) then return $out end
+    if $answer.status=="unknown_operation" and ($answer.receipt!=nil or type($answer.incarnation)!="string" or not contains(["authority","mirror"],$answer.role)) then return $out end
+    $out.status=$answer
   end
-  if len(keys($d.outputs))==0 then $out.empty=true;return $out end
-  $settings_reply=$call("settingsd","settings.get",selector($d,$request.binding))
-  if $settings_reply.rc==0 and type($settings_reply.answer.values)=="map" and revision_valid($settings_reply.answer.revision) and type($settings_reply.answer.incarnation)=="string" then
-    $out.read=$settings_reply.answer
+  $query=selector($d,$request.binding)
+  if $request.other!=nil then
+    $out.other_keys=other_keys($request.other,$d.outputs)
+    $query.keys=sort(concat($query.keys,$out.other_keys))
+  end
+  if len($query.keys)==0 then $out.empty=true;return $out end
+  $settings_reply=$call("settingsd","settings.get",$query)
+  if $settings_reply.rc!=0 or type($settings_reply.answer)!="map" then return $out end
+  $answer=$settings_reply.answer
+  if type($answer.values)=="map" and revision_valid($answer.revision) and type($answer.incarnation)=="string" then
+    $out.read=$answer
   end
   return $out
 end
@@ -151,7 +187,7 @@ fn delta($d,$binding,$event,$gap)
   return $d
 end
 fn confirmed($d,$request,$receipt)
-  if $d.revision==nil or $d.revision!=$request.expected_revision or $d.incarnation!=$receipt.incarnation or $receipt.revision==nil then return $d end
+  if type($receipt)!="map" or $d.revision==nil or $d.revision!=$request.expected_revision or $d.incarnation!=$receipt.incarnation or $receipt.revision==nil then return $d end
   for $key in keys($request.changes)
     if connected_key($d,$key) then $d.values[$key]=$request.changes[$key] end
   end
@@ -159,18 +195,34 @@ fn confirmed($d,$request,$receipt)
   $d.revision=$receipt.revision
   return $d
 end
-fn finished_read($d,$body)
+fn finished_read($d,$body,$started=nil)
   if $body.outputs!=nil then $d.outputs=$body.outputs end
   for $key in keys($d.values)
     if not connected_key($d,$key) then $d.values=delete($d.values,$key) end
   end
-  if $body.empty then return $d end
+  if $body.empty then $d.want_other=false;return $d end
   if $body.read==nil then return $d end
   $read=$body.read
   if $d.seen!=nil and ($read.incarnation!=$d.seen.incarnation or newer($d.seen.revision,$read.revision)) then
     return request_read($d,"scales")
   end
-  $d.values=$read.values;$d.incarnation=$read.incarnation;$d.revision=$read.revision
+  $values={}
+  for $key in keys($read.values)
+    if connected_key($d,$key) then $values[$key]=$read.values[$key] end
+  end
+  $d.values=$values;$d.incarnation=$read.incarnation;$d.revision=$read.revision
+  if $body.other_keys!=nil then
+    $d.want_other=false
+    $stamp=$d.other_stamp
+    $current=if $stamp==nil then true elif $stamp.incarnation==$read.incarnation then not newer($stamp.revision,$read.revision) else deep_eq($stamp,$started) end
+    if $current then
+      for $key in $body.other_keys
+        if has_key($read.values,$key) then $d.other[$key]=$read.values[$key]
+        else $d.other=delete($d.other,$key) end
+      end
+      $d.other_stamp={incarnation:$read.incarnation,revision:$read.revision}
+    end
+  end
   return $d
 end
 fn prune_queue($s,$label)
