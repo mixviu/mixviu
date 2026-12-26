@@ -91,7 +91,9 @@ pub struct Run {
 pub struct Region {
     pub run: Option<Run>,
     next_id: u64,
-    lock_generation: u64,
+    /// The session lock generation `run` began under. Whoever sets `run` sets
+    /// this too, or the run ends as [`Outcome::Locked`] at the next input.
+    pub lock_generation: u64,
     /// Keys and buttons pressed while a run held the seat: their releases are
     /// swallowed, even after it ends.
     keys: HashSet<u32>,
