@@ -358,16 +358,7 @@ pub fn armed(
     };
     let rectangle = match &placement {
         Placement::Tiled { slot, output } => {
-            let workspace = comp
-                .registry
-                .get(id)
-                .and_then(|r| r.workspace())
-                .unwrap_or_else(|| comp.current_workspace());
-            slot.rectangle(
-                area,
-                comp.tile_split_for(output, workspace),
-                comp.tile_gap(),
-            )
+            super::tile_layout::outer_rect(comp, space, id, window, (output, *slot), area, None)
         }
         _ => area,
     };
