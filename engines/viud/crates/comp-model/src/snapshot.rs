@@ -359,6 +359,8 @@ pub struct WindowSnapshot {
     /// `None` (null) while the session lock redacts the row: unknown.
     pub title_bar: Option<&'static str>,
     pub title_bar_reason: Option<&'static str>,
+    pub interactive: Option<InteractiveSnapshot>,
+    pub resizing: bool,
     pub wayland_surface_id: u32,
     pub content_clipped: bool,
     pub square_corners: bool,
@@ -402,6 +404,14 @@ pub struct WindowSnapshot {
     /// Volatile; filled only in read snapshots (never in diffed rows).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub presentation: Option<PresentationLeaves>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct InteractiveSnapshot {
+    pub op: &'static str,
+    pub edges: u32,
+    pub seat: &'static str,
+    pub source: &'static str,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -893,6 +903,7 @@ macro_rules! window_snapshot {
                 match path {
                     [] => serialise_selected(self),
                     $([stringify!($field)] => serialise_selected(&self.$field),)+
+                    ["interactive", tail @ ..] => select_serialised(&self.interactive, tail),
                     ["float_geometry", tail @ ..] => select_serialised(&self.float_geometry, tail),
                     ["clip", tail @ ..] => select_serialised(&self.clip, tail),
                     ["scale", tail @ ..] => select_serialised(&self.scale, tail),
@@ -908,6 +919,7 @@ macro_rules! window_snapshot {
                 match path {
                     [] => Some(SnapshotNodeKind::Object),
                     $([stringify!($field)] => Some(SnapshotNodeKind::Leaf),)+
+                    ["interactive", tail @ ..] => serialised_node_kind(&self.interactive, tail),
                     ["float_geometry", tail @ ..] => serialised_node_kind(&self.float_geometry, tail),
                     ["clip", tail @ ..] => serialised_node_kind(&self.clip, tail),
                     ["scale", tail @ ..] => serialised_node_kind(&self.scale, tail),
@@ -925,6 +937,7 @@ macro_rules! window_snapshot {
 window_snapshot!(
     title_bar,
     title_bar_reason,
+    resizing,
     wayland_surface_id,
     content_clipped,
     square_corners,
@@ -1169,6 +1182,8 @@ pub fn project_window_row(surface: &SurfaceSnapshot) -> WindowSnapshot {
     WindowSnapshot {
         title_bar: surface.title_bar,
         title_bar_reason: surface.title_bar_reason,
+        interactive: None,
+        resizing: false,
         agent_seat: false,
         placement: if surface.maximized {
             "maximized"
@@ -1908,6 +1923,27 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         &[L("windows"), S, L("title_bar_reason")],
         String,
         "Source of a hidden title bar (person, rule or app), a refusal reason, or null"
+    ),
+    descriptor!(
+        &[L("windows"), S, L("interactive")],
+        Object,
+        "Active interactive grab, or null; published as one property"
+    ),
+    descriptor!(&[L("windows"), S, L("interactive"), L("op")], String, "Grab operation",
+        enum = &["move", "resize"]),
+    descriptor!(
+        &[L("windows"), S, L("interactive"), L("edges")],
+        Number,
+        "xdg resize edge bits, or zero for a move"
+    ),
+    descriptor!(&[L("windows"), S, L("interactive"), L("seat")], String, "Seat holding the grab",
+        enum = &["human", "agent"]),
+    descriptor!(&[L("windows"), S, L("interactive"), L("source")], String, "What started the grab",
+        enum = &["client", "shortcut", "chrome"]),
+    descriptor!(
+        &[L("windows"), S, L("resizing")],
+        Bool,
+        "The compositor has configured or staged xdg Resizing"
     ),
     descriptor!(
         &[L("windows"), S, L("x")],

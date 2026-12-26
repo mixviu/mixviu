@@ -80,6 +80,14 @@ pub fn inside_usable(
     let Some(area) = lp.inner.comp.default_usable() else {
         return at;
     };
+    inside_area(area, at, size)
+}
+
+pub(super) fn inside_area(
+    area: Rectangle<i32, Logical>,
+    at: (f64, f64),
+    size: Size<i32, Logical>,
+) -> (f64, f64) {
     let clamp = |value: f64, low: i32, extent: i32, inside: i32| {
         let (low, high) = (f64::from(low), f64::from(low) + f64::from(extent));
         let inside = f64::from(inside);

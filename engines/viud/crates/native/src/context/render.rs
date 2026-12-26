@@ -37,6 +37,7 @@ pub struct OutputPipe {
     /// `None` only transiently inside `display.reconcile` between teardown and rebuild;
     /// every render path treats `None` as "skip this frame".
     pub drm_output: Option<NativeDrmOutput>,
+    pub submission: crate::wire::handover::Submission,
     /// HDR (M5): the display's parsed EDID HDR/colorimetry caps.
     pub hdr_caps: kms::edid::parse::HdrInfo,
     /// HDR output path active this session (`hdr` in the settings + a PQ-capable

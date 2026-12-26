@@ -3,6 +3,8 @@
 //! Client furniture host. No compositor Loop, registry or input hooks.
 #[cfg(test)]
 mod corner_tests;
+#[cfg(test)]
+pub(crate) mod escape_fixture;
 mod mode;
 mod order;
 mod readback;
@@ -249,6 +251,11 @@ struct PanelHold {
     owner: String,
     page: Option<String>,
     anchor: Option<(f64, f64)>,
+    opened_at: u64,
+}
+
+fn is_bar(edge: &str) -> bool {
+    matches!(edge, "top" | "bottom")
 }
 
 impl State {
@@ -260,6 +267,41 @@ impl State {
         let page = hold.page.as_ref()?;
         let (name, content) = self.content(output, edge)?;
         (mount::page_id(&content.tree) == *page).then_some(name)
+    }
+
+    fn escape_edge(&mut self, output: &str, edge: &str, name: &str) -> Option<String> {
+        if window_menu::dismiss_scene(self, output, name) {
+            return None;
+        }
+        let mode = self.panel(output, edge).snapshot().mode;
+        let bar = is_bar(edge);
+        if !bar
+            && let Some(hold) = self.holds.get(&(output.into(), edge.into()))
+            && let Some(scene) = self.held_scene(output, edge, hold)
+        {
+            return Some(scene);
+        }
+        if bar {
+            // Keyboard focus can stay on the bar when a popup opens.
+            let popup = self
+                .holds
+                .iter()
+                .filter(|((target_output, _), _)| target_output == output)
+                .filter_map(|((_, target_edge), hold)| {
+                    self.held_scene(output, target_edge, hold)
+                        .map(|scene| (hold.opened_at, scene))
+                })
+                .max_by_key(|(opened_at, _)| *opened_at);
+            if let Some((_, scene)) = popup {
+                return Some(scene);
+            }
+        }
+        if mode == PanelMode::Hidden {
+            self.input(output, edge, PanelInput::Escape);
+        } else if !bar {
+            self.input(output, edge, PanelInput::SetMode(PanelMode::Hidden));
+        }
+        None
     }
 
     fn output_geometry(&self, output: &str) -> Option<edges::LogicalSize> {
@@ -720,6 +762,17 @@ impl State {
         snap.mapped.then_some(snap)
     }
 
+    fn clear_panel_tip(&mut self, output: &str, edge: &str) {
+        if self
+            .tips
+            .get(output)
+            .is_some_and(|(owner, _)| owner == edge)
+        {
+            self.tips.remove(output);
+            self.wake();
+        }
+    }
+
     fn panel_tip_origin(&self, output: &str, name: &str, size: (f32, f32)) -> egui::Vec2 {
         if let Some((x, y)) = self.panel_anchor(output, name) {
             return egui::vec2(x.round() as f32, y.round() as f32);
@@ -748,6 +801,7 @@ enum Outgoing {
     Checkpoint(tokio::sync::oneshot::Sender<()>),
     Fire(String, String, Value),
     Register(String, String),
+    #[cfg(test)]
     Mode(String, String, String),
     Presented(String, String, u64),
     Frame(String, u32),
@@ -995,6 +1049,32 @@ mod notes_handover_tests {
     }
 
     #[test]
+    fn removed_panel_drops_only_its_own_tip() {
+        let mut panel = right_panel();
+        let info = SurfaceInfo {
+            output: Some("test".into()),
+            width: 380,
+            height: 864,
+            scale: 1.0,
+        };
+        for edge in ["top", "right"] {
+            let tip = view::TipAt {
+                tip: view::Tip::default(),
+                anchor: egui::Rect::ZERO,
+            };
+            panel
+                .state
+                .lock()
+                .unwrap()
+                .tips
+                .insert("test".into(), (edge.into(), tip));
+            panel.removed(&egui::Context::default(), &info);
+            let state = panel.state.lock().unwrap();
+            assert_eq!(state.tips.contains_key("test"), edge == "top");
+        }
+    }
+
+    #[test]
     fn handover_panel_release_prunes_output_state() {
         let mut panel = right_panel();
         {
@@ -1146,14 +1226,11 @@ impl LayerProgram for Program {
         if mode_changed {
             state.bus_wake.notify_one();
         }
-        if (!has_content || !snap.mapped)
-            && state
-                .tips
-                .get(output)
-                .is_some_and(|(edge, _)| edge == &self.edge)
-        {
-            state.tips.remove(output);
-            state.wake();
+        if !has_content || !snap.mapped {
+            state.clear_panel_tip(output, &self.edge);
+            if let Some((_, view, _, _)) = self.views.get_mut(output) {
+                view.update(SceneMessage::ForgetTip);
+            }
         }
         if let Some((size, margin)) = popup {
             self.surface_origins
@@ -1226,7 +1303,6 @@ impl LayerProgram for Program {
             look,
             look_revision,
             fully_visible,
-            held_page,
             opacity,
         ) = {
             let mut state = self.state.lock().unwrap();
@@ -1259,10 +1335,6 @@ impl LayerProgram for Program {
                         let snap = panel.snapshot();
                         snap.mapped && snap.visible_fraction == 1.0
                     }),
-                state
-                    .holds
-                    .get(&(output.clone(), self.edge.clone()))
-                    .and_then(|hold| hold.page.clone()),
                 if self.edge == "right" {
                     state.notes_motion(&output).map_or(1.0, |snap| {
                         (toast::notes_fraction(&state, &output, &snap) * 2.0).min(1.0)
@@ -1308,8 +1380,6 @@ impl LayerProgram for Program {
             0.0,
             egui::Color32::from_rgba_unmultiplied(r, g, b, a),
         );
-        let held = held_page.is_some_and(|page| page == mount::page_id(&content.tree));
-        let mut close = false;
         let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
         content_ui.set_clip_rect(ui.clip_rect().intersect(content_rect));
         let origin = self.surface_origins.get(&output).copied();
@@ -1353,13 +1423,17 @@ impl LayerProgram for Program {
                     .send(Outgoing::Fire(service.into(), command.into(), body));
             }
             if matches!(message, SceneMessage::EscapeEdge) {
-                if held {
-                    close = true;
-                } else {
-                    let _ = self.send.send(Outgoing::Mode(
-                        output.clone(),
-                        self.edge.clone(),
-                        "hidden".into(),
+                let close = self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .escape_edge(&output, &self.edge, &name);
+                if let Some(scene) = close {
+                    let (command, body) = popup_close(&scene);
+                    let _ = self.send.send(Outgoing::Fire(
+                        crate::dev_loop::scenes_service(),
+                        command.into(),
+                        body,
                     ));
                 }
             }
@@ -1379,14 +1453,6 @@ impl LayerProgram for Program {
                 state.wake();
             }
             entry.1.update(message);
-        }
-        if close {
-            let (command, body) = popup_close(&name);
-            let _ = self.send.send(Outgoing::Fire(
-                crate::dev_loop::scenes_service(),
-                command.into(),
-                body,
-            ));
         }
         self.last.insert(output, (name, content.revision));
     }
@@ -1441,6 +1507,7 @@ impl LayerProgram for Program {
         let mut state = self.state.lock().unwrap();
         state.contexts.remove(&key);
         state.layouts.visibility(&key, None);
+        state.clear_panel_tip(output, &self.edge);
         if self.edge == "right" {
             state.closing_notes.remove(output);
             state.notes_reveals.remove(output);
@@ -2569,6 +2636,7 @@ async fn worker_connected(
                     }
                     Outgoing::Fire(to,command,body)=>{let _=client.send(&to,&command,body).await;}
                     Outgoing::Register(output,edge)=>{state.lock().unwrap().panel(&output,&edge);reported.remove(&(output,edge));}
+                    #[cfg(test)]
                     Outgoing::Mode(output,edge,mode)=>{if let Some(mode)=PanelMode::parse(&mode) {state.lock().unwrap().input(&output,&edge,PanelInput::SetMode(mode));}}
                     Outgoing::Presented(name,_output,revision)=>{state.lock().unwrap().store.set_mounted(&name,Some(Mounted {handle:revision,revision}));}
                     Outgoing::Frame(name,time)=>{
@@ -3013,12 +3081,31 @@ fn dispatch_inner(
                 if args.get("anchor").is_some() && (anchor.is_none() || page.is_none()) {
                     return (10, json!({"error_code":"BAD_ARGUMENT"}));
                 }
+                let page = page.and_then(Value::as_str);
+                // An idempotent hold or anchor update keeps its place.
+                let opened_at = shared
+                    .holds
+                    .get(&key)
+                    .filter(|hold| hold.page.as_deref() == page)
+                    .map_or_else(
+                        || {
+                            shared
+                                .holds
+                                .values()
+                                .map(|hold| hold.opened_at)
+                                .max()
+                                .unwrap_or(0)
+                                + 1
+                        },
+                        |hold| hold.opened_at,
+                    );
                 shared.holds.insert(
                     key,
                     PanelHold {
                         owner: owner.into(),
-                        page: page.and_then(Value::as_str).map(str::to_owned),
+                        page: page.map(str::to_owned),
                         anchor,
+                        opened_at,
                     },
                 );
             } else {
@@ -3027,10 +3114,11 @@ fn dispatch_inner(
                     let now = shared.started.elapsed();
                     let panel = shared.panel(&output, edge);
                     // A popup only borrows visibility. Dismiss the panel live,
-                    // even under the pointer, unless it already has a dock.
+                    // even under the pointer. Keep docks and pinned bars.
                     let mode = panel.snapshot().mode;
-                    dismiss = mode != PanelMode::Docked;
-                    if mode == PanelMode::Pinned {
+                    dismiss =
+                        mode == PanelMode::Hidden || (mode == PanelMode::Pinned && !is_bar(edge));
+                    if dismiss && mode == PanelMode::Pinned {
                         let _ = panel.apply(now, PanelInput::SetMode(PanelMode::Hidden));
                     }
                     if dismiss {
