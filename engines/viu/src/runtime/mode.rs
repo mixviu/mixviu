@@ -2,6 +2,10 @@
 //! Optimistic mode changes, fenced against the snapshot already applied here.
 use super::*;
 
+#[cfg(test)]
+#[path = "mode_owner_tests.rs"]
+mod mode_owner_tests;
+
 #[cfg(feature = "test-support")]
 pub(super) fn fixture(state: &Shared) -> bool {
     let Some(root) = std::env::var_os(paths::env::test::TEST_RECORD_FIXTURE) else {
@@ -403,15 +407,27 @@ pub(super) fn start_scene_write(shared: &mut State) -> Option<(String, Value)> {
         return None;
     }
     let owner = shared.scene_mode_owner.clone()?;
-    let index = shared
+    while let Some(index) = shared
         .mode_writes
         .iter()
-        .position(|p| shared.mode_owner(&p.edge) == Owner::Scenes)?;
-    let p = shared.mode_writes.remove(index);
-    let args = json!({"edge":p.edge,"mode":p.mode.as_str(),"output":p.output,"page":p.page,
-        "seat":p.source.seat,"generation":shared.panel_generation,"seq":p.seq});
-    shared.scene_mode_flight = Some(p);
-    Some((owner, args))
+        .position(|p| shared.mode_owner(&p.edge) == Owner::Scenes)
+    {
+        let mut p = shared.mode_writes.remove(index);
+        if p.page.is_empty() {
+            let output = shared.outputs[&p.output]["name"]
+                .as_str()
+                .unwrap_or_default();
+            let Some((_, page)) = shared.edge_page(output, &p.edge) else {
+                continue;
+            };
+            p.page = page;
+        }
+        let args = json!({"edge":p.edge,"mode":p.mode.as_str(),"output":p.output,"page":p.page,
+            "seat":p.source.seat,"generation":shared.panel_generation,"seq":p.seq});
+        shared.scene_mode_flight = Some(p);
+        return Some((owner, args));
+    }
+    None
 }
 
 pub(super) async fn submit_scene(

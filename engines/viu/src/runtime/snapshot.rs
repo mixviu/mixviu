@@ -172,6 +172,22 @@ impl State {
             })
     }
 
+    pub(super) fn edge_page(&self, output: &str, edge: &str) -> Option<(String, String)> {
+        if let Some(page) = self.effective_page(output, edge) {
+            return Some((output.into(), page));
+        }
+        self.outputs
+            .as_object()?
+            .iter()
+            .filter_map(|(id, row)| {
+                let name = row["name"].as_str().filter(|name| *name != output)?;
+                let page = self.effective_page(name, edge)?;
+                Some(((row["default"] != true, id), name, page))
+            })
+            .min_by_key(|(priority, _, _)| *priority)
+            .map(|(_, name, page)| (name.into(), page))
+    }
+
     fn panel_row(&self, id: &str, edge: &str) -> Value {
         let output = self.outputs[id]["name"]
             .as_str()
