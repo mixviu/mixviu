@@ -109,6 +109,92 @@ fn check_frame(window: &Window) {
 }
 
 #[test]
+fn floating_csd_corners_follow_the_title_bar_choice() {
+    for clip_floating in [true, false] {
+        check_floating_csd_corners(clip_floating);
+    }
+}
+
+fn check_floating_csd_corners(clip_floating: bool) {
+    use comp_model::request::WindowOp;
+    use serde_json::Value;
+
+    let mut theme = ChromeTheme::from_source(ChromeStyle::Win11, None);
+    let radius = theme.deco.metrics.corner_radius;
+    assert!(radius > 0.0);
+    theme.clip_floating = clip_floating;
+    decor::window::install(theme);
+    decor::window::menu_services(["term".into()].into_iter().collect());
+    let mut renderer = PixmanRenderer::new().unwrap();
+    for (app, follows) in [("mix.term", true), ("org.example.Other", false)] {
+        let mut h = Harness::new();
+        let (surface, _, top) = h.mapped_toplevel(300, 200);
+        top.set_app_id(app.into());
+        h.roundtrip();
+        let w = window(&h, &surface);
+        configure(&mut h, &surface, &w, Mode::ClientSide);
+        let id = h
+            .comp()
+            .registry
+            .id_for_handle(&h.handle_of(&surface))
+            .unwrap();
+        let generation = h.comp().registry.get(id).unwrap().generation();
+        let mut lp = h.policy_loop();
+        std::mem::swap(&mut h.wire.inner.comp, &mut lp.inner.comp);
+
+        assert!(!decor::window::content_corners(&w, false).square);
+        for show in [false, true] {
+            let (rc, reply) = policy_host::control::window(
+                &mut lp,
+                &WindowOp::Decorations {
+                    id: id.0,
+                    generation,
+                    show,
+                    remember: false,
+                },
+            )
+            .unwrap()
+            .into_wire();
+            let reply: Value = serde_json::from_str(&reply).unwrap();
+            let square = follows && !show;
+            if follows {
+                assert_eq!(rc, 0, "{reply}");
+                assert_eq!(reply["title_bar"], if square { "hidden" } else { "shown" });
+            } else {
+                assert_eq!(rc, 10, "{reply}");
+                assert_eq!(reply["error"], "title_bar_unavailable");
+                assert_eq!(title_bar::state(&w), "client");
+            }
+            let corners = decor::window::content_corners(&w, false);
+            assert_eq!(corners.square, square, "{app} show={show}");
+            assert_eq!(
+                decor::window::clips_content(&w, false),
+                square || clip_floating,
+                "{app} show={show} clip_floating={clip_floating}",
+            );
+            assert!(decor::window::extents(&w).is_none(), "CSD keeps its frame");
+            let painted = decor::render::elements(
+                &mut renderer,
+                &w,
+                false,
+                Rectangle::new((20, 20).into(), (300, 200).into()),
+                (300, 200).into(),
+                1.0,
+                Rectangle::from_size((400, 300).into()),
+                decor::render::Pass::Presented,
+                1.0,
+            );
+            assert_eq!(
+                painted.clip.map(|clip| clip.radius),
+                (clip_floating && !square).then_some(radius),
+                "{app} show={show} clip_floating={clip_floating}",
+            );
+            assert_eq!(painted.outline_radius, if square { 0.0 } else { radius });
+        }
+    }
+}
+
+#[test]
 fn title_bar_eligibility_geometry_and_app_memory() {
     let mut h = Harness::new();
     let original = base::load();
@@ -121,7 +207,18 @@ fn title_bar_eligibility_geometry_and_app_memory() {
     let w = window(&h, &surface);
     assert_eq!(title_bar::validate(&w, false, false), Err(client));
     configure(&mut h, &surface, &w, Mode::ClientSide);
+    assert_eq!(title_bar::state(&w), "client");
     assert_eq!(title_bar::validate(&w, false, false), Err(client));
+    decor::window::menu_services(std::collections::BTreeSet::from(["term".into()]));
+    top.set_app_id("dev.mixos.term".into());
+    h.roundtrip();
+    assert_eq!(title_bar::validate(&w, false, false), Ok(None));
+    title_bar::set_person(&w, false);
+    assert_eq!(title_bar::state(&w), "hidden");
+    assert_eq!(title_bar::reason(&w), Some("person"));
+    assert!(!decor::window::decorated(&w));
+    top.set_app_id(String::new());
+    h.roundtrip();
     configure(&mut h, &surface, &w, Mode::ServerSide);
     assert_eq!(
         title_bar::validate(&w, true, false),
@@ -157,7 +254,7 @@ fn title_bar_eligibility_geometry_and_app_memory() {
     assert_eq!(title_bar::choices(&w).person, Some(true));
     top.set_app_id("dev.mixos.term".into());
     h.roundtrip();
-    configure(&mut h, &surface, &w, Mode::ServerSide);
+    configure(&mut h, &surface, &w, Mode::ClientSide);
     assert_eq!(
         title_bar::validate(&w, true, false),
         Ok(Some("mix.term".into()))
@@ -177,9 +274,13 @@ fn title_bar_eligibility_geometry_and_app_memory() {
     top.set_app_id("mix.term".into());
     h.roundtrip();
     let reopened = window(&h, &surface);
-    configure(&mut h, &surface, &reopened, Mode::ServerSide);
+    configure(&mut h, &surface, &reopened, Mode::ClientSide);
     assert_eq!(title_bar::state(&reopened), "hidden");
+    assert_eq!(title_bar::reason(&reopened), Some("app"));
+    assert!(!decor::window::decorated(&reopened));
     title_bar::remember("mix.term", false).unwrap();
+    assert_eq!(title_bar::state(&reopened), "client");
+    configure(&mut h, &surface, &reopened, Mode::ServerSide);
     assert_eq!(title_bar::state(&reopened), "shown");
     assert!(base::title_bar_hidden_apps().is_empty());
 

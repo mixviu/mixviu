@@ -742,6 +742,32 @@ fn window_command_unknown_fields_are_refused_by_name() {
 }
 
 #[test]
+fn menu_serial_binds_the_extended_action_id_to_a_popup() {
+    let command = "é".repeat(APP_MENU_STRING_BYTES / 2);
+    let args = json!({"id":7,"generation":3,"menu_serial":8,"command":command});
+    assert_eq!(
+        parse_window_command("comp.window.action", &args),
+        Ok(WindowCommand::Op(WindowOp::Action {
+            id: 7,
+            generation: 3,
+            command: command.clone(),
+            menu_serial: Some(8),
+        }))
+    );
+    let mut without_serial = args.clone();
+    without_serial
+        .as_object_mut()
+        .unwrap()
+        .remove("menu_serial");
+    assert!(parse_window_command("comp.window.action", &without_serial).is_err());
+    for invalid in [format!("{command}x"), "file\n.open".into(), String::new()] {
+        let mut args = args.clone();
+        args["command"] = json!(invalid);
+        assert!(parse_window_command("comp.window.action", &args).is_err());
+    }
+}
+
+#[test]
 fn step_eight_window_commands_parse_and_refuse_by_field() {
     assert_eq!(
         parse_window_command(
@@ -751,7 +777,8 @@ fn step_eight_window_commands_parse_and_refuse_by_field() {
         Ok(WindowCommand::Op(WindowOp::Action {
             id: 7,
             generation: 3,
-            command: "file.save".into()
+            command: "file.save".into(),
+            menu_serial: None,
         }))
     );
     for args in [
