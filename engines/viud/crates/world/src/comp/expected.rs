@@ -3,7 +3,7 @@
 use super::{CompState, FloatGeometry, Placement, TileSlot};
 use comp_model::{
     reply::ControlReply,
-    request::{ExpectPlacement, PlacementKind, WindowOp, parse_window_op},
+    request::{ExpectPlacement, PlacementKind, WindowCommand, WindowOp, parse_window_command},
 };
 use protocols::window::{ident, shell};
 use serde_json::{Value, json};
@@ -53,7 +53,8 @@ impl Pending {
                     if !row["float_geometry"].is_null() {
                         args["geometry"] = row["float_geometry"].clone();
                     }
-                    let Ok(WindowOp::Expect(place)) = parse_window_op("comp.window.expect", &args)
+                    let Ok(WindowCommand::Op(WindowOp::Expect(place))) =
+                        parse_window_command("comp.window.expect", &args)
                     else {
                         return None;
                     };
