@@ -4,6 +4,8 @@ use crate::state::Dispatch;
 use smithay::desktop::{PopupKind, Window};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Size};
+use smithay::wayland::compositor::with_states;
+use smithay::wayland::shell::xdg::SurfaceCachedState;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -69,6 +71,21 @@ pub fn reassert_size_if_diverged(window: &Window) -> Option<Size<i32, Logical>> 
     // `shell::configured_size`, not `geometry()`: it documents why they differ for X11.
     let cur = protocols::window::shell::configured_size(window);
     if cur == g.last_seen {
+        return None;
+    }
+    // A new minimum can supersede the startup slot. Leave that configure
+    // to the floating placement check instead of nudging towards a stale size.
+    if window.toplevel().is_some_and(|top| {
+        with_states(top.wl_surface(), |states| {
+            let min = states
+                .cached_state
+                .get::<SurfaceCachedState>()
+                .current()
+                .min_size;
+            min.w > g.decided.w || min.h > g.decided.h
+        })
+    }) {
+        *guard = None;
         return None;
     }
     g.last_seen = cur;

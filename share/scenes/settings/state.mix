@@ -32,3 +32,57 @@ fn changes($read, $node)
   end
   return {}
 end
+
+$scale_stops = [100, 125, 150, 175, 200, 225, 250, 275, 300]
+
+fn scale_key($connector) = "displays." .. $connector .. ".scale"
+
+fn scale_value($read, $output)
+  return $read.values[scale_key($output.name)] ?? round($output.scale * 100)
+end
+
+fn scale_rows($read, $outputs)
+  $rows = []
+  $multiple = len(keys($outputs)) > 1
+  for $id in sort(keys($outputs))
+    $output = $outputs[$id]
+    $value = scale_value($read, $output)
+    push($rows, {id: $output.name, cells: [], label: $multiple ? $output.name : "Scale",
+      text: to_string($value) .. " %", down: $value > $scale_stops[0], up: $value < $scale_stops[-1]})
+  end
+  return $rows
+end
+
+fn scale_change($read, $outputs, $args, $action)
+  $connector = $args.connector ?? $args.item?.id
+  $output = nil
+  for $row in values($outputs)
+    if $row.name == $connector or ($connector == nil and $row.default == true) then
+      $output = $row
+      break
+    end
+  end
+  if $output == nil then
+    return {ok: false, rc: 10, value: {error_code: "settings_output", message: "Display output is unavailable"}}
+  end
+
+  $current = scale_value($read, $output)
+  $value = $args.value
+  if $action == "set" then
+    if type($value) != "number" or not contains($scale_stops, $value) then
+      $near = to_number($value) ?? $current
+      $nearest = $scale_stops[clamp(round(($near - 100) / 25), 0, len($scale_stops) - 1)]
+      return {ok: false, rc: 10, value: {error_code: "settings_scale",
+        message: "Display scale must be one of the nine stops from 100 to 300",
+        hint: "Use " .. to_string($nearest) .. " %"}}
+    end
+  else
+    $up = $action == "up"
+    $stops = $up ? $scale_stops : reverse($scale_stops)
+    $value = filter($stops, fn($stop) = $up ? $stop > $current : $stop < $current)[0]
+    if $value == nil then return {ok: true, changes: {}} end
+  end
+  $changes = {}
+  $changes[scale_key($output.name)] = $value
+  return {ok: true, changes: $changes}
+end

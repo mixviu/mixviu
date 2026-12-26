@@ -116,7 +116,8 @@ impl ChangePlan {
                         || (shell
                             && (k.starts_with("agent_seat.")
                                 || k.starts_with("displays.")
-                                || k.as_str() == "power.screen_off_s"))
+                                || k.as_str() == "power.screen_off_s"
+                                || k.as_str() == "windows.rules"))
                 })
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect()

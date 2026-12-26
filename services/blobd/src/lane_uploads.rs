@@ -231,18 +231,28 @@ pub(super) async fn commit(
     let store = Arc::clone(&lane.store);
     match blocking(move || {
         let _permit = permit;
-        store.upload_commit(&id)
+        let (reference, new) = store.upload_commit(&id)?;
+        // The reference carries no owner; the completed session row does.
+        // It is for the log line only, so a lookup failure is not an error.
+        let owner = store.upload_status(&id).map(|s| s.owner).ok();
+        Ok((reference, new, owner))
     })
     .await
     {
-        Ok((reference, new)) => no_store(reference_response(
+        Ok((reference, new, owner)) => {
+            // A replayed commit writes nothing.
             if new {
-                StatusCode::CREATED
-            } else {
-                StatusCode::OK
-            },
-            &reference,
-        )),
+                lane.log_write(owner.as_deref().unwrap_or("unknown"), reference.size);
+            }
+            no_store(reference_response(
+                if new {
+                    StatusCode::CREATED
+                } else {
+                    StatusCode::OK
+                },
+                &reference,
+            ))
+        }
         Err(e) => error(e),
     }
 }
