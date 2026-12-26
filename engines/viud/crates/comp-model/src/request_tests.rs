@@ -7,6 +7,32 @@
 use super::*;
 
 #[test]
+fn tiles_split_refuses_invalid_specs_with_the_accepted_forms() {
+    for spec in [
+        json!(null),
+        json!({}),
+        json!({"fraction":0.09}),
+        json!({"fraction":0.91}),
+        json!({"fraction":0.5,"slot":"left"}),
+        json!({"fraction":0.5,"layout":"tree"}),
+        json!({"fraction":0.5,"fill":"true"}),
+        json!({"slot":"top_left","px":200}),
+        json!({"slot":"right","px":0}),
+        json!({"slot":"right","px":9.5}),
+        json!({"slot":"right","px":2147483648_u64}),
+        json!({"slot":"right","aspect":0}),
+        json!({"slot":"right","aspect":0.45,"px":200}),
+        json!({"slot":"right","aspect":0.45,"typo":true}),
+    ] {
+        let (_, body) = classify("comp.tiles.split", &json!({"spec":spec}), false)
+            .expect_err("invalid split accepted");
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["error"], "invalid_argument");
+        assert_eq!(body["hint"], crate::tiling::SPLIT_FORMS);
+    }
+}
+
+#[test]
 fn fullscreen_recovery_is_focused_and_accepts_no_client_target() {
     assert!(matches!(
         parse_window_command("comp.window.exit_fullscreen", &json!({})).unwrap(),
@@ -712,6 +738,29 @@ fn window_command_unknown_fields_are_refused_by_name() {
             },
             "{command}"
         );
+    }
+}
+
+#[test]
+fn menu_serial_binds_the_extended_action_id_to_a_popup() {
+    let command = "é".repeat(APP_MENU_STRING_BYTES / 2);
+    let args = json!({"id":7,"generation":3,"menu_serial":8,"command":command});
+    assert_eq!(
+        parse_window_command("comp.window.action", &args),
+        Ok(WindowCommand::Op(WindowOp::Action {
+            id: 7,
+            generation: 3,
+            command: command.clone(),
+            menu_serial: Some(8),
+        }))
+    );
+    let mut without_serial = args.clone();
+    without_serial.as_object_mut().unwrap().remove("menu_serial");
+    assert!(parse_window_command("comp.window.action", &without_serial).is_err());
+    for invalid in [format!("{command}x"), "file\n.open".into(), String::new()] {
+        let mut args = args.clone();
+        args["command"] = json!(invalid);
+        assert!(parse_window_command("comp.window.action", &args).is_err());
     }
 }
 

@@ -483,6 +483,7 @@ struct Placement {
     fullscreen: bool,
     wayland_surface_id: u32,
     content_clipped: bool,
+    square_corners: bool,
     fullscreen_pending: bool,
     maximized: bool,
     foreign_id: Option<String>,
@@ -595,11 +596,13 @@ impl Placements {
         location: Point<i32, Logical>,
         output: Option<String>,
     ) {
+        use world::camera::transform::translate::slot;
+
         let mut geometry = window.geometry();
         // Fullscreen is the applied compositor slot, even while the client
         // has not yet acknowledged its configure or replaced its buffer.
         if window.is_fullscreen()
-            && let Some(size) = world::camera::transform::translate::slot::expected_size(window)
+            && let Some(size) = slot::expected_size(window)
         {
             geometry.loc = (0, 0).into();
             geometry.size = size;
@@ -613,6 +616,19 @@ impl Placements {
             root.as_ref()
                 .and_then(surface_size)
                 .unwrap_or_else(|| window.bbox().size)
+        };
+        let id = lp.inner.comp.registry.id_for_handle(&handle);
+        // A tile's assigned content size is also published in tiles.changed.
+        let window_size = if !window.is_fullscreen()
+            && id.is_some_and(|id| {
+                matches!(
+                    lp.inner.comp.placement(id),
+                    world::comp::Placement::Tiled { .. }
+                )
+            }) {
+            slot::decided_size(window).unwrap_or(geometry.size)
+        } else {
+            geometry.size
         };
         let decoration = match window.toplevel() {
             Some(toplevel) => Some(
@@ -638,6 +654,7 @@ impl Placements {
         let foreign_id = root
             .as_ref()
             .and_then(|surface| lp.state.foreign.identifier_of(surface));
+        let corners = decor::window::content_corners(window, window.is_fullscreen());
         self.by_handle.insert(
             handle,
             Placement {
@@ -647,8 +664,8 @@ impl Placements {
                 window: Some((
                     location.x as f32,
                     location.y as f32,
-                    geometry.size.w as f32,
-                    geometry.size.h as f32,
+                    window_size.w as f32,
+                    window_size.h as f32,
                 )),
                 visible: ident::is_drawn(window),
                 decoration,
@@ -659,11 +676,10 @@ impl Placements {
                     .map_or(0, |layout| layout.action_buttons.len()),
                 fullscreen: window.is_fullscreen(),
                 wayland_surface_id: root.as_ref().map_or(0, |s| s.id().protocol_id()),
-                content_clipped: decor::window::clips_content(window, window.is_fullscreen()),
+                content_clipped: corners.owns_content,
+                square_corners: corners.square,
                 fullscreen_pending: world::window::interface::draw::fullscreen::pending(window),
-                maximized: SurfaceHandle::of_window(window)
-                    .and_then(|handle| lp.inner.comp.registry.id_for_handle(&handle))
-                    .is_some_and(|id| lp.inner.comp.placement(id).maximized()),
+                maximized: id.is_some_and(|id| lp.inner.comp.placement(id).maximized()),
                 foreign_id,
                 layer: None,
                 band: None,
@@ -806,6 +822,7 @@ fn project_surface(
         window: WindowExtras {
             wayland_surface_id: placement.wayland_surface_id,
             content_clipped: placement.content_clipped,
+            square_corners: placement.square_corners,
             fullscreen_pending: placement.fullscreen_pending,
             window_x,
             window_y,

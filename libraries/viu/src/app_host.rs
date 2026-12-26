@@ -1807,9 +1807,6 @@ impl Host {
             }
             match self.bus.notices.try_recv() {
                 Ok(n) => {
-                    if let Some(saved) = &self.saved {
-                        saved.notice_topic(&n.command);
-                    }
                     self.facilities.notice(&n);
                     if self.drive.is_some() && n.command == "bus.connected" {
                         toolkit::drive::set_service(ctx, Some(&self.service));

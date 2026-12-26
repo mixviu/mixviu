@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! viud's applied decision, not a second interpretation of window placement.
-use super::bar_key;
+use super::WindowFrameState;
 use bus::native_client::{
     BoundedIncomingEvent, BoundedIncomingReceiver, ConnState, SupervisedClient,
 };
@@ -61,10 +61,6 @@ pub(super) fn hidden_input(ctx: &egui::Context) {
     }
 }
 
-pub(super) fn key(ctx: &egui::Context) -> egui::Id {
-    egui::Id::unique(("toolkit.viud-content-clip", ctx.viewport_id()))
-}
-
 // Any follower exit restores client masking and painting, including failed
 // setup and unwind.
 struct FollowerOwner {
@@ -74,17 +70,19 @@ struct FollowerOwner {
 
 impl FollowerOwner {
     fn publish(&self, decision: Decision) {
-        let key = egui::Id::unique(("toolkit.viud-content-clip", self.viewport));
+        let key = WindowFrameState::key(self.viewport);
+        let corners = WindowFrameState {
+            clipped: decision.clipped,
+            square: decision.square,
+            bar_hidden: decision.bar_hidden,
+        };
         let follow = egui::Id::unique(("toolkit.follow-occlusion", self.viewport));
         let hidden = compositor_hidden::key(self.viewport);
         let repaint = self.ctx.data_mut(|d| {
             let was_hidden = d.get_temp::<bool>(hidden).unwrap_or(false);
             let hide = decision.hidden && d.get_temp::<bool>(follow) == Some(true);
-            let bar = bar_key(self.viewport);
-            let changed = d.get_temp::<bool>(key).unwrap_or(false) != decision.clipped
-                || d.get_temp::<bool>(bar).unwrap_or(false) != decision.bar_hidden;
-            d.insert_temp(bar, decision.bar_hidden);
-            d.insert_temp(key, decision.clipped);
+            let changed = d.get_temp::<WindowFrameState>(key).unwrap_or_default() != corners;
+            d.insert_temp(key, corners);
             d.insert_temp(hidden, hide);
             !hide && (was_hidden || changed)
         });
@@ -118,7 +116,28 @@ impl Drop for FollowerOwner {
 struct Decision {
     bar_hidden: bool,
     clipped: bool,
+    square: bool,
     hidden: bool,
+}
+
+// Identity can change one leaf at a time. Keep just these bits so that
+// another client's identical surface number never prompts a lookup.
+#[derive(Default)]
+struct WindowRow {
+    same_pid: bool,
+    same_surface: bool,
+    clipped: bool,
+    square: bool,
+    bar_hidden: bool,
+    invisible: bool,
+    minimized: bool,
+    occluded: bool,
+}
+
+impl WindowRow {
+    fn ours(&self) -> bool {
+        self.same_pid && self.same_surface
+    }
 }
 
 struct WindowOwner {
@@ -127,12 +146,9 @@ struct WindowOwner {
     surface: u64,
     server_pid: u64,
     same_display: Option<bool>,
-    instance: Option<String>,
     publisher: Option<String>,
     topic_seq: Option<u64>,
-    /// This surface's rows by viud window id. Only the leaves that `matches`
-    /// and `decision` read are kept current.
-    rows: BTreeMap<String, Value>,
+    rows: BTreeMap<String, WindowRow>,
     /// A read failed, so a change may be missing from `rows`.
     stale: bool,
 }
@@ -145,7 +161,6 @@ impl WindowOwner {
             surface: surface.into(),
             server_pid: server_pid.into(),
             same_display: None,
-            instance: None,
             publisher: None,
             topic_seq: None,
             rows: BTreeMap::new(),
@@ -153,36 +168,47 @@ impl WindowOwner {
         }
     }
 
-    fn matches(&self, row: &Value) -> bool {
-        row["pid"].as_u64() == Some(self.pid)
-            && row["wayland_surface_id"].as_u64() == Some(self.surface)
-    }
-
     fn set_row(&mut self, id: &str, row: &Value) {
-        if self.matches(row) {
-            self.rows.insert(id.into(), row.clone());
-        } else {
+        if !row.is_object() {
             self.rows.remove(id);
+            return;
         }
+        self.rows.insert(
+            id.into(),
+            WindowRow {
+                same_pid: row["pid"].as_u64() == Some(self.pid),
+                same_surface: row["wayland_surface_id"].as_u64() == Some(self.surface),
+                clipped: row["content_clipped"] == true,
+                square: row["square_corners"] == true,
+                bar_hidden: row["title_bar"] == "hidden",
+                invisible: row["visible"] == false,
+                minimized: row["minimized"] == true,
+                occluded: row["occluded"] == true,
+            },
+        );
     }
 
     fn decision(&self) -> Decision {
         self.rows
             .values()
-            // Only duplicate projections of this native surface may share
-            // a decision. Each viewport binds its own surface in bind().
-            .filter(|row| self.matches(row))
+            .filter(|row| row.ours())
             .map(|row| Decision {
-                bar_hidden: row["title_bar"] == "hidden",
-                clipped: row["content_clipped"] == true,
+                clipped: row.clipped,
+                square: row.square,
+                bar_hidden: row.bar_hidden,
                 // viud's occlusion record requires complete opaque coverage.
-                hidden: row["visible"] == false
-                    || row["minimized"] == true
-                    || row["occluded"] == true,
+                hidden: row.invisible || row.minimized || row.occluded,
             })
             .reduce(|a, b| Decision {
                 bar_hidden: a.bar_hidden || b.bar_hidden,
                 clipped: a.clipped || b.clipped,
+                // A row that does not supply the mask cannot override the
+                // shape of a compositor clip, even for the same surface.
+                square: match (a.clipped, b.clipped) {
+                    (true, false) => a.square,
+                    (false, true) => b.square,
+                    _ => a.square || b.square,
+                },
                 hidden: a.hidden && b.hidden,
             })
             .unwrap_or_default()
@@ -207,7 +233,10 @@ impl WindowOwner {
                 let Some(Value::Object(rows)) = get("windows").await else {
                     return;
                 };
-                self.rows = rows.into_iter().filter(|(_, r)| self.matches(r)).collect();
+                self.rows.clear();
+                for (id, row) in rows {
+                    self.set_row(&id, &row);
+                }
             }
         }
         self.stale = false;
@@ -220,24 +249,30 @@ impl WindowOwner {
         }
     }
 
-    /// Reads only this surface's rows again.
+    fn bound(&self) -> bool {
+        self.rows.values().any(WindowRow::ours)
+    }
+
+    /// Reads only this surface's rows again, or the list if none is left: the
+    /// row may have been added or replaced by a record that was lost.
     async fn confirm(&mut self, get: &mut impl AsyncFnMut(&str) -> Option<Value>) {
-        let ids: Vec<String> = self.rows.keys().cloned().collect();
+        let ids: Vec<String> = self
+            .rows
+            .iter()
+            .filter(|(_, row)| row.ours())
+            .map(|(id, _)| id.clone())
+            .collect();
         for id in ids {
             self.read_row(&id, get).await;
+        }
+        if !self.bound() {
+            self.resync(get).await;
         }
     }
 
     async fn rebind(&mut self, get: &mut impl AsyncFnMut(&str) -> Option<Value>) {
-        // A new broker connection can still belong to the same Wayland server.
-        let instance = get("info.instance")
-            .await
-            .and_then(|value| value.as_str().map(str::to_owned));
-        if instance.is_none() || self.instance != instance {
-            self.same_display = None;
-            self.instance = instance;
-        }
         // Rows from before the break say nothing about this publisher.
+        self.same_display = None;
         self.rows.clear();
         self.topic_seq = None;
         self.resync(get).await;
@@ -275,7 +310,7 @@ impl WindowOwner {
             .is_some_and(|(last, next)| last.checked_add(1) != Some(next));
         self.topic_seq = sequence;
         let body = &event.args;
-        if missed || body["gap"] == true {
+        if missed || body["gap"] == true || event.header("gap") == Some("true") {
             self.resync(get).await;
             return;
         }
@@ -292,42 +327,38 @@ impl WindowOwner {
         };
         let (id, leaf) = path.split_once('.').unwrap_or((path, ""));
         let new = body.get("new");
-        match (leaf, new) {
-            // An added row can bind an owner whose surface mapped after the read.
-            ("", Some(row)) if row.is_null() || row.is_object() => self.set_row(id, row),
-            ("", _) => self.read_row(id, get).await,
-            ("pid" | "wayland_surface_id", _) => {
-                let ours = if leaf == "pid" {
-                    self.pid
-                } else {
-                    self.surface
-                };
-                match new {
-                    Some(value) if value.is_null() || value.is_u64() => {
-                        if value.as_u64() != Some(ours) {
-                            self.rows.remove(id);
-                        } else if !self.rows.contains_key(id) {
-                            // The other half of the identity may match already.
-                            self.read_row(id, get).await;
-                        }
-                    }
-                    _ => self.read_row(id, get).await,
-                }
+        if leaf.is_empty() {
+            // viud supplies the row on add or replacement, null on removal.
+            if let Some(row) = new.filter(|v| v.is_object() || v.is_null()) {
+                self.set_row(id, row);
+            } else {
+                self.read_row(id, get).await;
             }
-            ("title_bar" | "content_clipped" | "visible" | "minimized" | "occluded", _) => {
-                if let Some(row) = self.rows.get_mut(id) {
-                    match new {
-                        Some(value)
-                            if leaf == "title_bar" && (value.is_string() || value.is_null()) =>
-                        {
-                            row[leaf] = value.clone()
-                        }
-                        Some(value) if leaf != "title_bar" && value.is_boolean() => {
-                            row[leaf] = value.clone()
-                        }
-                        _ => self.read_row(id, get).await,
-                    }
-                }
+            return;
+        }
+        let Some(row) = self.rows.get_mut(id) else {
+            return;
+        };
+        match (leaf, new) {
+            ("pid", Some(v)) if v.is_u64() || v.is_null() => {
+                row.same_pid = v.as_u64() == Some(self.pid)
+            }
+            ("wayland_surface_id", Some(v)) if v.is_u64() || v.is_null() => {
+                row.same_surface = v.as_u64() == Some(self.surface)
+            }
+            ("content_clipped", Some(Value::Bool(v))) => row.clipped = *v,
+            ("square_corners", Some(Value::Bool(v))) => row.square = *v,
+            ("title_bar", Some(v)) if v.is_string() || v.is_null() => {
+                row.bar_hidden = v == "hidden";
+            }
+            ("visible", Some(Value::Bool(v))) => row.invisible = !*v,
+            ("minimized", Some(Value::Bool(v))) => row.minimized = *v,
+            ("occluded", Some(Value::Bool(v))) => row.occluded = *v,
+            ("pid" | "wayland_surface_id", _) => self.read_row(id, get).await,
+            ("title_bar" | "content_clipped" | "square_corners" | "visible" | "minimized" | "occluded", _)
+                if row.ours() =>
+            {
+                self.read_row(id, get).await;
             }
             _ => {}
         }
@@ -470,7 +501,9 @@ struct Run {
 }
 
 impl Run {
-    const DENSE: u32 = 32;
+    // Only noded's PEER_OUTBOUND_BUFFER can drop a tail silently. The
+    // smaller client lane reports its own loss explicitly.
+    const DENSE: u32 = 256;
     const QUIET: Duration = Duration::from_secs(1);
 
     fn record(&mut self) {
@@ -489,6 +522,16 @@ impl Run {
         }
         *self = Self::default();
     }
+}
+
+async fn next_event(incoming: &mut BoundedIncomingReceiver) -> Option<BoundedIncomingEvent> {
+    let event = incoming.recv().await?;
+    if matches!(event, BoundedIncomingEvent::Overflow { .. }) {
+        // The marker precedes retained records. None may overwrite the
+        // replacement baseline with a value from before the lost tail.
+        while incoming.try_recv().is_some() {}
+    }
+    Some(event)
 }
 
 async fn follow(
@@ -579,28 +622,26 @@ async fn follow(
             changed = state.changed() => {
                 if changed.is_err() { return; }
             }
-            event = incoming.recv() => {
+            event = next_event(incoming) => {
                 let Some(event) = event else { return; };
                 if !client.is_connected() || client.connection_generation() != generation {
                     continue;
                 }
-                match &event {
-                    BoundedIncomingEvent::Command(command) if command.generation != generation => continue,
-                    BoundedIncomingEvent::Overflow { .. } => {
-                        // Queued deltas can predate the lost tail. Drop them
-                        // before taking the replacement baseline.
-                        while incoming.try_recv().is_some() {}
-                    }
-                    _ => {}
+                if let BoundedIncomingEvent::Command(command) = &event
+                    && command.generation != generation
+                {
+                    continue;
                 }
-                run.record();
+                if matches!(event, BoundedIncomingEvent::Overflow { .. }) {
+                    run = Run::default();
+                } else {
+                    run.record();
+                }
                 window.event(event, &mut get).await;
                 retry.update(window.stale || !subscribed || !watching);
             }
             () = retry.due() => {}
-            () = run.ended() => {
-                if suspended { window.confirm(&mut get).await; }
-            }
+            () = run.ended() => window.confirm(&mut get).await,
             // At most one read a second, however much input arrives.
             () = async {
                 tokio::time::sleep_until(input_at).await;
@@ -653,7 +694,6 @@ mod tests {
     struct Props {
         requests: Vec<String>,
         row: Value,
-        instance: &'static str,
         answers: bool,
     }
 
@@ -662,7 +702,6 @@ mod tests {
             Self {
                 requests: Vec::new(),
                 row: row(),
-                instance: "instance-1",
                 answers: true,
             }
         }
@@ -675,8 +714,8 @@ mod tests {
                 return None;
             }
             match path {
-                "info.instance" => Some(json!(self.instance)),
                 "info.wayland_server_pid" => Some(json!(123)),
+                "windows" if self.row.is_null() => Some(json!({})),
                 "windows" => Some(json!({"s1": self.row})),
                 "windows.s1" | "windows.s2" => Some(self.row.clone()),
                 _ => None,
@@ -697,10 +736,7 @@ mod tests {
             .rebind(&mut async |path: &str| props.get(path).await)
             .await;
         assert!(window.decision().clipped && !window.decision().hidden);
-        assert_eq!(
-            props.requests,
-            ["info.instance", "info.wayland_server_pid", "windows"]
-        );
+        assert_eq!(props.requests, ["info.wayland_server_pid", "windows"]);
         window
     }
 
@@ -815,12 +851,7 @@ mod tests {
         };
         let root_task = start(9, root);
         let child_task = start(10, child);
-        let clipped = |viewport| {
-            ctx.data(|d| {
-                d.get_temp::<bool>(egui::Id::unique(("toolkit.viud-content-clip", viewport)))
-            })
-        };
-        let hidden = |viewport| ctx.data(|d| d.get_temp::<bool>(bar_key(viewport)));
+        let frame = |viewport| ctx.data(|d| d.get_temp::<WindowFrameState>(WindowFrameState::key(viewport)).unwrap_or_default());
         async fn wait(check: impl Fn() -> bool) {
             tokio::time::timeout(Duration::from_secs(4), async {
                 while !check() {
@@ -830,10 +861,11 @@ mod tests {
             .await
             .unwrap();
         }
-        wait(|| clipped(root) == Some(true) && clipped(child) == Some(true)).await;
+        wait(|| frame(root).clipped && frame(child).clipped).await;
         let baseline = reads.load(Ordering::Relaxed);
         for (path, new) in [
             ("windows.s1.title_bar", json!("hidden")),
+            ("windows.s1.square_corners", json!(true)),
             ("windows.s1.content_clipped", json!(false)),
             ("windows.s2.content_clipped", json!(false)),
         ] {
@@ -850,13 +882,13 @@ mod tests {
                 .unwrap();
             assert_eq!(rc, 0, "{body}");
             if path == "windows.s1.content_clipped" {
-                wait(|| clipped(root) == Some(false)).await;
-                assert_eq!(clipped(child), Some(true));
+                wait(|| !frame(root).clipped).await;
+                assert!(frame(child).clipped);
             }
         }
-        wait(|| clipped(child) == Some(false)).await;
-        assert_eq!(hidden(root), Some(true));
-        assert_eq!(hidden(child), Some(false));
+        wait(|| !frame(child).clipped).await;
+        assert!(frame(root).bar_hidden && frame(root).square);
+        assert!(!frame(child).bar_hidden && !frame(child).square);
         assert_eq!(reads.load(Ordering::Relaxed), baseline);
         crate::install(&ctx, &crate::Theme::embedded());
         let measure = |viewport_id| {
@@ -889,21 +921,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reconnect_to_same_compositor_keeps_the_pid() {
+    async fn reconnect_checks_the_display_and_replaces_the_old_mask() {
         let mut window = subscribed().await;
         let mut props = Props::default();
+        props.row["content_clipped"] = json!(false);
         window
             .rebind(&mut async |path: &str| props.get(path).await)
             .await;
-        assert_eq!(props.requests, ["info.instance", "windows"]);
-        assert!(window.decision().clipped);
+        assert_eq!(props.requests, ["info.wayland_server_pid", "windows"]);
+        assert!(!window.decision().clipped);
     }
 
     #[tokio::test]
     async fn another_compositor_that_does_not_answer_leaves_the_safe_state() {
         let mut window = subscribed().await;
         let mut props = Props {
-            instance: "instance-2",
             answers: false,
             ..Props::default()
         };
@@ -915,11 +947,120 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn late_mapping_replacement_and_removal_need_no_requests() {
+        let mut window = WindowOwner::new("comp", 42, 9, 123);
+        let mut props = Props {
+            row: Value::Null,
+            ..Props::default()
+        };
+        window
+            .rebind(&mut async |path: &str| props.get(path).await)
+            .await;
+        assert_eq!(props.requests, ["info.wayland_server_pid", "windows"]);
+        props.requests.clear();
+        let mut other = row();
+        other["pid"] = json!(17);
+        for (new, clipped) in [
+            (row(), true),
+            (other, false),
+            (row(), true),
+            (Value::Null, false),
+        ] {
+            let delta = json!({"path":"windows.s2", "new":new});
+            send(&mut window, &mut props, event("comp.props.changed", delta)).await;
+            assert_eq!(window.decision().clipped, clipped);
+        }
+        assert!(props.requests.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fifty_changes_to_another_window_need_no_requests_even_when_hidden() {
+        let mut window = subscribed().await;
+        let mut props = Props::default();
+        let mut run = Run::default();
+        let hide = json!({"path":"windows.s1.occluded","new":true});
+        send(&mut window, &mut props, numbered(1, hide)).await;
+        let mut other = row();
+        other["pid"] = json!(17);
+        let add = json!({"path":"windows.s10","new":other});
+        send(&mut window, &mut props, numbered(2, add)).await;
+        for seq in 3..53 {
+            run.record();
+            let delta = json!({"path":"windows.s10.wayland_surface_id","new":9 + seq % 2});
+            send(&mut window, &mut props, numbered(seq, delta)).await;
+        }
+        assert!(window.decision().hidden && window.decision().clipped);
+        assert!(tokio::time::timeout(RETRY_MAX, run.ended()).await.is_err());
+        assert!(props.requests.is_empty(), "{:?}", props.requests);
+    }
+
+    #[tokio::test]
+    async fn overflow_discards_older_deltas_and_reads_once() {
+        let mut window = subscribed().await;
+        let mut props = Props::default();
+        props.row["content_clipped"] = json!(false);
+        let (tx, mut rx) = bus::native_client::bounded_incoming_injector(32);
+        for seq in 1..=35 {
+            let delta = json!({"path":"windows.s1.content_clipped","new":seq <= 32});
+            let BoundedIncomingEvent::Command(command) = numbered(seq, delta) else {
+                unreachable!()
+            };
+            assert!(tx.try_send(command));
+        }
+        drop(tx);
+        while let Some(event) = next_event(&mut rx).await {
+            send(&mut window, &mut props, event).await;
+        }
+        assert_eq!(rx.overflow_count(), 3);
+        assert_eq!(props.requests, ["windows"]);
+        assert!(!window.decision().clipped);
+    }
+
+    #[tokio::test]
+    async fn a_check_after_a_lost_record_finds_the_row_and_its_mask() {
+        let mut window = WindowOwner::new("comp", 42, 9, 123);
+        let mut props = Props {
+            row: Value::Null,
+            ..Props::default()
+        };
+        window
+            .rebind(&mut async |path: &str| props.get(path).await)
+            .await;
+        assert!(!window.bound());
+        // The record that added the row was lost.
+        props = Props::default();
+        window
+            .confirm(&mut async |path: &str| props.get(path).await)
+            .await;
+        assert_eq!(props.requests, ["windows"]);
+        assert!(window.bound() && window.decision().clipped);
+        // The record that ended the clip was lost; the window is visible.
+        props = Props::default();
+        props.row["content_clipped"] = json!(false);
+        window
+            .confirm(&mut async |path: &str| props.get(path).await)
+            .await;
+        assert_eq!(props.requests, ["windows.s1"]);
+        assert!(!window.decision().clipped);
+        props.requests.clear();
+        let unmapped = json!({"path":"windows.s1.wayland_surface_id","new":null});
+        send(
+            &mut window,
+            &mut props,
+            event("comp.props.changed", unmapped),
+        )
+        .await;
+        assert!(!window.bound());
+        assert!(props.requests.is_empty());
+    }
+
+    #[tokio::test]
     async fn other_window_and_unread_leaves_make_zero_requests() {
         let mut window = subscribed().await;
         let mut props = Props::default();
         for path in [
             "windows.s10.content_clipped",
+            "windows.s10.square_corners",
             "windows.s10.visible",
             "windows.s1.x",
             "surfaces.s1.occluded",
@@ -959,6 +1100,41 @@ mod tests {
         send(&mut window, &mut props, delta).await;
         assert_eq!(props.requests, ["windows.s1"]);
         assert!(window.decision().clipped);
+    }
+
+    #[tokio::test]
+    async fn a_shape_delta_alone_repaints_without_a_read() {
+        let mut window = subscribed().await;
+        let mut props = Props::default();
+        let ctx = egui::Context::default();
+        let owner = FollowerOwner {
+            ctx: ctx.clone(),
+            viewport: egui::ViewportId::ROOT,
+        };
+        owner.publish(window.decision());
+        assert!(!WindowFrameState::of(&ctx).square, "older rows omit the shape");
+        let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = wakes.clone();
+        ctx.set_request_repaint_callback(move |request| {
+            assert_eq!(request.viewport_id, egui::ViewportId::ROOT);
+            observed.fetch_add(1, Ordering::Relaxed);
+        });
+        for square in [true, true, false] {
+            for _ in 0..3 {
+                ctx.run_ui(egui::RawInput::default(), |_| {})
+                    .drop_without_applying_deltas();
+            }
+            let before = WindowFrameState::of(&ctx);
+            wakes.store(0, Ordering::Relaxed);
+            let delta = json!({"path": "windows.s1.square_corners", "new": square});
+            send(&mut window, &mut props, event("comp.props.changed", delta)).await;
+            owner.publish(window.decision());
+            let after = WindowFrameState::of(&ctx);
+            assert!(before.clipped && after.clipped);
+            assert_eq!(after.square, square);
+            assert_eq!(wakes.load(Ordering::Relaxed), usize::from(before != after));
+        }
+        assert!(props.requests.is_empty());
     }
 
     #[tokio::test]
@@ -1021,7 +1197,7 @@ mod tests {
         assert_eq!(window.decision(), Decision::default());
         let mapped = json!({"path": "windows.s2.wayland_surface_id", "new": 9});
         send(&mut window, &mut props, event("comp.props.changed", mapped)).await;
-        assert_eq!(props.requests, ["windows.s2"]);
+        assert!(props.requests.is_empty());
         assert!(window.decision().clipped);
     }
 
@@ -1132,11 +1308,16 @@ mod tests {
     async fn ended_follower_stream_restores_client_mask_for_its_viewport() {
         let ctx = egui::Context::default();
         let viewport = egui::ViewportId::from_hash_of("child");
-        let root_key = key(&ctx);
-        let child_key = egui::Id::unique(("toolkit.viud-content-clip", viewport));
+        let root_key = WindowFrameState::key(egui::ViewportId::ROOT);
+        let child_key = WindowFrameState::key(viewport);
+        let corners = WindowFrameState {
+            clipped: true,
+            square: true,
+            bar_hidden: true,
+        };
         ctx.data_mut(|d| {
-            d.insert_temp(root_key, true);
-            d.insert_temp(child_key, true);
+            d.insert_temp(root_key, corners);
+            d.insert_temp(child_key, corners);
         });
         let (sender, mut incoming) = bus::native_client::bounded_incoming_injector(1);
         let owner = FollowerOwner {
@@ -1149,8 +1330,9 @@ mod tests {
             while let Some(_event) = incoming.recv().await {}
         }
         .await;
-        assert_eq!(ctx.data(|d| d.get_temp::<bool>(child_key)), Some(false));
-        assert_eq!(ctx.data(|d| d.get_temp::<bool>(root_key)), Some(true));
+        let child = ctx.data(|d| d.get_temp::<WindowFrameState>(child_key));
+        assert_eq!(child, Some(WindowFrameState::default()));
+        assert_eq!(WindowFrameState::of(&ctx), corners);
     }
 
     #[test]
@@ -1195,11 +1377,15 @@ mod tests {
     #[test]
     fn every_output_must_hide_the_surface_but_any_can_clip_it() {
         let hidden = json!({"pid":42,"wayland_surface_id":9,"occluded":true});
-        let shown = json!({"pid":42,"wayland_surface_id":9,"visible":true,"content_clipped":true});
+        let shown = json!({
+            "pid":42,"wayland_surface_id":9,"visible":true,
+            "content_clipped":true,"square_corners":true
+        });
         let other = json!({"pid":42,"wayland_surface_id":8,"visible":true});
         let mut window = holding(&[("a", hidden), ("b", shown.clone()), ("other", other)]);
         assert!(!window.decision().hidden);
         assert!(window.decision().clipped);
+        assert!(window.decision().square);
         let mut minimized = shown;
         minimized["minimized"] = true.into();
         window.set_row("b", &minimized);
@@ -1209,6 +1395,16 @@ mod tests {
             &json!({"pid":42,"wayland_surface_id":9,"occluded":false}),
         );
         assert!(!window.decision().hidden);
+    }
+
+    #[test]
+    fn a_non_clipping_row_cannot_square_the_mask() {
+        let mut square = row();
+        square["square_corners"] = json!(true);
+        square["content_clipped"] = json!(false);
+        let window = holding(&[("s1", row()), ("s2", square)]);
+        assert!(window.decision().clipped);
+        assert!(!window.decision().square);
     }
 
     #[test]
@@ -1224,6 +1420,7 @@ mod tests {
         let hide = Decision {
             bar_hidden: false,
             clipped: true,
+            square: false,
             hidden: true,
         };
         owner.publish(hide);

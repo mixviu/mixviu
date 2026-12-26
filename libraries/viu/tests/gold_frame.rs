@@ -60,9 +60,9 @@ fn mix_frame_preserves_application_content_and_intent_identity() {
     toolkit::install(&ctx, &toolkit::Theme::embedded());
     toolkit::drive::install(&ctx, "test");
     let mut frame = viu::window_frame::WindowFrame::default();
-    let bar = egui::Id::unique((ctx.viewport_id(), "toolkit.title-bar"));
+    let frame_key = toolkit::WindowFrameState::key(ctx.viewport_id());
     for hidden in [true, false] {
-        ctx.data_mut(|d| d.insert_temp(bar, hidden));
+        ctx.data_mut(|d| d.insert_temp(frame_key, toolkit::WindowFrameState { bar_hidden: hidden, ..Default::default() }));
         ctx.run_ui(egui::RawInput::default(), |ui| {
             let top = ui.available_rect_before_wrap().top();
             frame.show_scene_frame(ui, "App", &json!({"window.decorations":"csd"}));

@@ -8,7 +8,7 @@ use smithay::{
     desktop::{Window, WindowSurfaceType, layer_map_for_output},
     reexports::calloop::timer::{TimeoutAction, Timer},
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::{Logical, Point, Rectangle, Size},
+    utils::{IsAlive, Logical, Point, Rectangle, Size},
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -47,7 +47,7 @@ pub(super) struct Target {
 /// are ordered with action admission.
 pub fn pick_app(lp: &mut Loop, id: SurfaceId, generation: u64, serial: u64, command: &str) -> bool {
     service(lp);
-    let comp = &mut lp.inner.comp;
+    let comp = &lp.inner.comp;
     let Some(menu) = comp.window_menu.as_ref() else {
         return false;
     };
@@ -57,7 +57,18 @@ pub fn pick_app(lp: &mut Loop, id: SurfaceId, generation: u64, serial: u64, comm
     if menu.id != id
         || menu.state.generation != generation
         || menu.serial != serial
-        || decor::window::app_menu_target(&menu.window) != menu.app
+    {
+        return false;
+    }
+    let Ok(record) = comp.registry.resolve_window_target(id.0, Some(generation)) else {
+        return false;
+    };
+    let Some(window) = super::window_for_handle(comp, lp.inner.all_world_spaces(), record.handle()) else {
+        return false;
+    };
+    if !window.alive() || window != menu.window
+        || state(lp, id, &window).as_ref() != Some(&menu.state)
+        || decor::window::app_menu_target(&window) != menu.app
     {
         return false;
     }
@@ -67,7 +78,7 @@ pub fn pick_app(lp: &mut Loop, id: SurfaceId, generation: u64, serial: u64, comm
         command,
     );
     if queued {
-        dismiss(comp);
+        dismiss(&mut lp.inner.comp);
     }
     queued
 }

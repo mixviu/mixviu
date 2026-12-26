@@ -262,6 +262,7 @@ pub struct SurfaceSnapshot {
 pub struct WindowExtras {
     pub wayland_surface_id: u32,
     pub content_clipped: bool,
+    pub square_corners: bool,
     pub fullscreen_pending: bool,
     pub window_x: f32,
     pub window_y: f32,
@@ -360,6 +361,7 @@ pub struct WindowSnapshot {
     pub title_bar_reason: Option<&'static str>,
     pub wayland_surface_id: u32,
     pub content_clipped: bool,
+    pub square_corners: bool,
     pub fullscreen_pending: bool,
     pub agent_seat: bool,
     pub opacity: f64,
@@ -925,6 +927,7 @@ window_snapshot!(
     title_bar_reason,
     wayland_surface_id,
     content_clipped,
+    square_corners,
     agent_seat,
     opacity,
     z,
@@ -1193,6 +1196,7 @@ pub fn project_window_row(surface: &SurfaceSnapshot) -> WindowSnapshot {
         fullscreen: surface.fullscreen,
         wayland_surface_id: surface.window.wayland_surface_id,
         content_clipped: surface.window.content_clipped,
+        square_corners: surface.window.square_corners,
         fullscreen_pending: surface.window.fullscreen_pending,
         minimized: surface.minimized,
         output: surface.output.clone(),
@@ -2033,7 +2037,12 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
     descriptor!(
         &[L("windows"), S, L("content_clipped")],
         Bool,
-        "viud owns the floating content corner clip; clients may omit their matching mask"
+        "viud owns the content corners, including square ones. Clients should omit their own mask"
+    ),
+    descriptor!(
+        &[L("windows"), S, L("square_corners")],
+        Bool,
+        "Clients must paint square corners when tiled, maximised, fullscreen or when the server title bar is hidden"
     ),
     descriptor!(
         &[L("windows"), S, L("wayland_surface_id")],

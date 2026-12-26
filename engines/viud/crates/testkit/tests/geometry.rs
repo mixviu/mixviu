@@ -912,6 +912,16 @@ fn a_changed_tile_gap_re_places_tiled_windows_on_the_next_refresh() {
     let mut h = Harness::new();
     let (surface, _, _) = h.mapped_toplevel(640, 480);
     let (id, window) = window(&h, &surface);
+    // Only a tile with a server title bar reserves half the gap.
+    dispatcher::wayland::xdg::decoration::mode::configure(
+        window.toplevel().unwrap(),
+        Some(DecorationMode::ServerSide),
+    );
+    h.roundtrip();
+    h.client.commit(&surface);
+    h.roundtrip();
+    decor::title_bar::set_person(&window, true);
+    assert_eq!(decor::title_bar::state(&window), "shown");
     tile(&mut h, id, &window, TileSlot::Left);
     refresh(&mut h, id, &window);
     let flush = h.wire.inner.space.state.element_location(&window).unwrap();
@@ -946,7 +956,15 @@ fn sending_a_tile_keeps_its_slot_and_uses_the_destination_workspace_split() {
     tile(&mut h, id, &window, TileSlot::BottomRight);
     let saved = h.comp().float_geometry(id);
     let placement = h.comp().placement(id);
-    *h.wire.inner.comp.tile_split("testkit-0", 2) = world::comp::TileSplit { x: 0.3, y: 0.7 };
+    let host = &mut h.wire.inner;
+    geometry::tiles_split(
+        &mut host.comp,
+        &host.space.state,
+        Some("testkit-0"),
+        Some(2),
+        comp_model::tiling::SplitSpec::parse(&serde_json::json!({"fraction":0.3})).unwrap(),
+    )
+    .unwrap();
     let comp = &mut h.wire.inner.comp;
     let output = comp.default_output.clone();
     comp.workspaces
@@ -964,9 +982,9 @@ fn sending_a_tile_keeps_its_slot_and_uses_the_destination_workspace_split() {
     assert_eq!(h.comp().float_geometry(id), saved);
     assert_eq!(
         h.wire.inner.space.state.element_location(&window),
-        Some((576, 756).into())
+        Some((576, 540).into())
     );
-    assert_eq!(slot::decided_size(&window), Some((1344, 324).into()));
+    assert_eq!(slot::decided_size(&window), Some((1344, 540).into()));
     let comp = &mut h.wire.inner.comp;
     comp.workspaces
         .switch(
@@ -981,8 +999,8 @@ fn sending_a_tile_keeps_its_slot_and_uses_the_destination_workspace_split() {
     assert!(!h.comp().hidden_id(id));
     assert_eq!(refresh(&mut h, id, &window), GeometryChange::default());
     assert_eq!(
-        h.comp().tile_split_for("testkit-0", 1),
-        world::comp::TileSplit::default()
+        h.comp().tile_spec("testkit-0", 1),
+        comp_model::tiling::SplitSpec::default()
     );
 }
 
@@ -1364,8 +1382,8 @@ fn all_tiles_anchor_oversized_clients_before_and_after_their_min_size_commit() {
             assert_eq!(h.comp().placement(id).name(), tiled.name());
             assert_eq!(h.comp().float_geometry(id), saved);
             assert_eq!(
-                h.comp().tile_split_for("testkit-0", 1),
-                world::comp::TileSplit::default()
+                h.comp().tile_spec("testkit-0", 1),
+                comp_model::tiling::SplitSpec::default()
             );
             let before = count(&h, &top);
             assert!(!refresh(&mut h, id, &window).windows);
@@ -1626,6 +1644,27 @@ fn fullscreen(h: &mut Harness, window: &Window, enabled: bool) {
             false,
         )
     );
+}
+
+#[test]
+fn fullscreen_owns_csd_corners_until_the_exit_commit() {
+    let mut h = Harness::new();
+    let (surface, _, _) = h.mapped_toplevel(640, 480);
+    let (_, window) = window(&h, &surface);
+    let mut theme = decor::ChromeTheme::from_source(decor::ChromeStyle::Win11, None);
+    theme.clip_floating = false;
+    decor::window::install(theme);
+    let owned = || decor::window::clips_content(&window, window.is_fullscreen());
+    assert!(!owned());
+    for enabled in [true, false] {
+        fullscreen(&mut h, &window, enabled);
+        assert_eq!(window.is_fullscreen(), enabled);
+        assert!(owned());
+        h.roundtrip();
+        h.client.commit(&surface);
+        h.roundtrip();
+        assert_eq!(owned(), enabled);
+    }
 }
 
 #[test]

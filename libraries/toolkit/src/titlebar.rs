@@ -14,8 +14,7 @@ pub mod hosting;
 mod window_menu;
 /// The compositor's decision for this viewport, independent of frame ownership.
 pub fn hidden(ctx: &egui::Context) -> bool {
-    let key = crate::window_frame::bar_key(ctx.viewport_id());
-    ctx.data(|d| d.get_temp(key)).unwrap_or(false)
+    crate::WindowFrameState::of(ctx).bar_hidden
 }
 
 /// Whether the CSD window menu currently owns keyboard input.

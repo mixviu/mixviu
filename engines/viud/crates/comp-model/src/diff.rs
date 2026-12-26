@@ -795,6 +795,11 @@ fn diff_window_row(
             PropValue::Bool(old.content_clipped),
             PropValue::Bool(new.content_clipped),
         ),
+        (
+            "square_corners",
+            PropValue::Bool(old.square_corners),
+            PropValue::Bool(new.square_corners),
+        ),
         ("pid", prop_opt_u64(old.pid), prop_opt_u64(new.pid)),
         (
             "workspace",
