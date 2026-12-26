@@ -102,6 +102,9 @@ workspace and minimisation. State lasts for the window role's lifetime and
 can be re-queried after a shell restart. Scale and rotation need a later
 transform contract and are outside this command's current scope.
 
+Window rows also report the active move or resize and the xdg resize state.
+See the [window observation contract](../../docs/docs/spec/bus/window-place.md#interactive-window-state).
+
 Hidden windows can still be raised; the order applies when they are shown.
 Unregistered same-layer drawables are stacking barriers too. `z` requires a
 JSON integer token (`1.0` is refused).
