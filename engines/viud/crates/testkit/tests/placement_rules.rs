@@ -24,6 +24,7 @@ fn remembered(app: &str) -> ExpectPlacement {
         output: None,
         ttl_ms: 15000,
         ordinal: Some(1),
+        title_bar: None,
         geometry: Some(RestoreGeometry {
             x: 120,
             y: 80,

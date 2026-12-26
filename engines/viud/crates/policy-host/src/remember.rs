@@ -207,7 +207,13 @@ pub fn capture_windows(
             world::comp::Placement::Maximized { .. } => ("maximized", None),
             world::comp::Placement::Tiled { slot, .. } => ("tiled", Some(slot.name())),
         };
-        rows.push(json!({"keep_above":record.keep_above(),"all_workspaces":record.all_workspaces(),"app_id":app_id,"workspace":record.workspace(),"placement":kind,"slot":slot,"float_geometry":geometry,"output":output}));
+        let mut row = json!({"keep_above":record.keep_above(),"all_workspaces":record.all_workspaces(),"app_id":app_id,"workspace":record.workspace(),"placement":kind,"slot":slot,"float_geometry":geometry,"output":output});
+        // Only a choice made on this window is saved; the per-app memory and
+        // rules are re-derived at restore, so unchanged windows write nothing.
+        if let Some(show) = decor::title_bar::choices(&window).person {
+            row["title_bar"] = json!(show);
+        }
+        rows.push(row);
     }
     Value::Object(apps)
 }

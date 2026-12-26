@@ -229,6 +229,72 @@ fn restored_tile_float_geometry_is_clamped_to_the_current_output() {
 }
 
 #[test]
+fn restart_restores_each_window_title_bar_choice_and_writes_none_without_one() {
+    for choice in [Some(false), Some(true), None] {
+        let mut before = Harness::new();
+        let output = before.wire.inner.output.name();
+        let (left, left_window) = open(&mut before, "example.term");
+        if let Some(show) = choice {
+            decor::title_bar::set_person(&left_window, show);
+        }
+        let host = &mut before.wire.inner;
+        geometry::set_placement(
+            &mut host.comp,
+            &mut host.space.state,
+            left,
+            &left_window,
+            Placement::Tiled {
+                slot: TileSlot::Left,
+                output: output.clone(),
+            },
+        );
+        let windows = policy_host::remember::capture_windows(
+            &host.comp,
+            vec![&host.space, &host.other_space],
+            &[],
+        );
+        let row = &windows["example.term"][0];
+        assert_eq!(
+            row.get("title_bar").and_then(serde_json::Value::as_bool),
+            choice,
+            "captured row {row}"
+        );
+        let (fields, _, _) = policy_host::remember::snapshot_fields(
+            windows,
+            json!({}),
+            1,
+            host.comp.saved_tile_splits(),
+        );
+        let path = SnapshotFile(std::env::temp_dir().join(format!(
+            "viud-restart-title-bar-test-{}-{:?}.json",
+            std::process::id(),
+            choice
+        )));
+        model::environment::preference::base::save_fields_at(&path.0, fields).unwrap();
+        drop(before);
+
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path.0).unwrap()).unwrap();
+        let mut after = Harness::new();
+        let host = &mut after.wire.inner;
+        policy_host::remember::restore_fields(
+            &mut host.comp,
+            &saved["remembered_windows"],
+            &saved["remembered_tile_splits"],
+        );
+        let (id, window) = open(&mut after, "example.term");
+        assert!(matches!(after.comp().placement(id), Placement::Tiled { .. }));
+        assert_eq!(decor::title_bar::choices(&window).person, choice);
+        let expected = match choice {
+            Some(false) => "hidden",
+            Some(true) => "shown",
+            None => decor::title_bar::state(&window),
+        };
+        assert_eq!(decor::title_bar::state(&window), expected);
+    }
+}
+
+#[test]
 fn late_app_id_cannot_override_pid_hint_or_consume_its_app_rows() {
     let mut h = Harness::new();
     let output = h.wire.inner.output.name();
@@ -246,6 +312,7 @@ fn late_app_id_cannot_override_pid_hint_or_consume_its_app_rows() {
         output: None,
         geometry: None,
         ordinal: None,
+        title_bar: None,
         keep_above: false,
         all_workspaces: false,
         ttl_ms: 15_000,

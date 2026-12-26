@@ -214,6 +214,9 @@ pub struct ExpectPlacement {
     pub ttl_ms: u64,
     pub geometry: Option<RestoreGeometry>,
     pub ordinal: Option<u8>,
+    /// The window's own title-bar choice (shown/hidden) from a saved session row;
+    /// `None` leaves the per-app memory and rules to decide.
+    pub title_bar: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -1030,6 +1033,7 @@ pub fn parse_window_command(
                     "remembered",
                     "keep_above",
                     "all_workspaces",
+                    "title_bar",
                 ],
             )?;
             let bad = |field| invalid_argument(field, "launch placement", "bounded nonempty value");
@@ -1113,6 +1117,14 @@ pub fn parse_window_command(
                             .filter(|n| (1..=8).contains(n))
                             .map(|n| n as u8)
                             .ok_or_else(|| bad("ordinal"))
+                    })
+                    .transpose()?,
+                title_bar: o
+                    .get("title_bar")
+                    .map(|v| {
+                        v.as_bool().ok_or_else(|| {
+                            invalid_argument("title_bar", "launch placement", "true or false")
+                        })
                     })
                     .transpose()?,
             })))
