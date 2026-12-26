@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use comp_model::request::{ExpectPlacement, PlacementKind};
+use dispatcher::wayland::xdg::decoration::mode;
 use dispatcher::wire::trait_::wire_trait::WireTrait;
 use serde_json::json;
 use smithay::desktop::Window;
 use smithay::output::Scale;
+use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode;
 use smithay::reexports::wayland_server::Resource;
 use smithay::wayland::seat::WaylandFocus;
 use std::{path::PathBuf, time::Instant};
 use surfaces::SurfaceId;
 use testkit::Harness;
+use wayland_client::protocol::wl_surface::WlSurface;
 use world::camera::transform::translate::slot;
 use world::comp::{Placement, TileSlot, geometry};
 
@@ -22,6 +25,27 @@ impl Drop for SnapshotFile {
 }
 
 fn open(h: &mut Harness, app: &str) -> (SurfaceId, Window) {
+    let (_, id, window) = open_surface(h, app);
+    (id, window)
+}
+
+/// An open window whose title bar viud draws.
+fn open_framed(h: &mut Harness, app: &str) -> (SurfaceId, Window) {
+    let (surface, id, window) = open_surface(h, app);
+    frame(h, &surface, &window);
+    (id, window)
+}
+
+fn frame(h: &mut Harness, surface: &WlSurface, window: &Window) {
+    mode::configure(window.toplevel().unwrap(), Some(Mode::ServerSide));
+    h.roundtrip();
+    h.client.commit(surface);
+    h.roundtrip();
+    h.tick_frame();
+    assert!(mode::server_side(window.toplevel().unwrap()));
+}
+
+fn open_surface(h: &mut Harness, app: &str) -> (WlSurface, SurfaceId, Window) {
     let surface = h.client.create_surface();
     let (_, top) = h.client.toplevel(&surface);
     top.set_app_id(app.into());
@@ -39,7 +63,7 @@ fn open(h: &mut Harness, app: &str) -> (SurfaceId, Window) {
     let handle = h.handle_of(&surface);
     let window =
         world::comp::window_for_handle(h.comp(), h.wire.inner.all_world_spaces(), &handle).unwrap();
-    (h.record(&handle).unwrap().id(), window)
+    (surface, h.record(&handle).unwrap().id(), window)
 }
 
 #[test]
@@ -229,6 +253,203 @@ fn restored_tile_float_geometry_is_clamped_to_the_current_output() {
 }
 
 #[test]
+fn restart_restores_each_window_title_bar_choice_and_writes_none_without_one() {
+    for choice in [Some(false), Some(true), None] {
+        let mut before = Harness::new();
+        let output = before.wire.inner.output.name();
+        let (left, left_window) = open_framed(&mut before, "example.term");
+        if let Some(show) = choice {
+            decor::title_bar::set_person(&left_window, show);
+        }
+        let host = &mut before.wire.inner;
+        geometry::set_placement(
+            &mut host.comp,
+            &mut host.space.state,
+            left,
+            &left_window,
+            Placement::Tiled {
+                slot: TileSlot::Left,
+                output: output.clone(),
+            },
+        );
+        let windows = policy_host::remember::capture_windows(
+            &host.comp,
+            vec![&host.space, &host.other_space],
+            &[],
+        );
+        let row = &windows["example.term"][0];
+        assert_eq!(
+            row.get("title_bar").and_then(serde_json::Value::as_bool),
+            choice,
+            "captured row {row}"
+        );
+        let (fields, _, _) = policy_host::remember::snapshot_fields(
+            windows,
+            json!({}),
+            1,
+            host.comp.saved_tile_splits(),
+        );
+        let path = SnapshotFile(std::env::temp_dir().join(format!(
+            "viud-restart-title-bar-test-{}-{:?}.json",
+            std::process::id(),
+            choice
+        )));
+        model::environment::preference::base::save_fields_at(&path.0, fields).unwrap();
+        drop(before);
+
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path.0).unwrap()).unwrap();
+        let mut after = Harness::new();
+        let host = &mut after.wire.inner;
+        policy_host::remember::restore_fields(
+            &mut host.comp,
+            &saved["remembered_windows"],
+            &saved["remembered_tile_splits"],
+        );
+        let (id, window) = open_framed(&mut after, "example.term");
+        assert_eq!(
+            after.comp().placement(id),
+            Placement::Tiled {
+                slot: TileSlot::Left,
+                output
+            }
+        );
+        assert_eq!(decor::title_bar::choices(&window).person, choice);
+        let state = if choice == Some(false) {
+            "hidden"
+        } else {
+            "shown"
+        };
+        assert_eq!(decor::title_bar::state(&window), state);
+    }
+}
+
+fn expected_tile(app: Option<&str>, title_bar: Option<bool>) -> ExpectPlacement {
+    ExpectPlacement {
+        remembered: true,
+        pid: None,
+        app_id: app.map(Into::into),
+        workspace: Some(1),
+        placement: Some(PlacementKind::Tiled { slot: "left" }),
+        output: None,
+        geometry: None,
+        ordinal: None,
+        title_bar,
+        keep_above: false,
+        all_workspaces: false,
+        ttl_ms: 15_000,
+    }
+}
+
+#[test]
+fn restored_title_bar_choice_sizes_the_tile_when_the_app_id_is_early_or_late() {
+    decor::window::install(decor::ChromeTheme::from_source(
+        decor::ChromeStyle::Win11,
+        None,
+    ));
+    for late in [false, true] {
+        let tile = |choice: Option<bool>| {
+            let mut h = Harness::new();
+            let mut row = json!({"open_at_shutdown": true, "workspace": 1,
+                "placement": "tiled", "slot": "left"});
+            if let Some(show) = choice {
+                row["title_bar"] = json!(show);
+            }
+            policy_host::remember::restore_fields(
+                &mut h.wire.inner.comp,
+                &json!({"example.term": [row]}),
+                &json!(null),
+            );
+            let (surface, id, window) = if late {
+                let surface = h.client.create_surface();
+                let (_, top) = h.client.toplevel(&surface);
+                h.client.commit(&surface);
+                h.roundtrip();
+                top.set_app_id("example.term".into());
+                h.client.attach(&surface, 220, 130);
+                h.roundtrip();
+                let handle = h.handle_of(&surface);
+                let window = world::comp::window_for_handle(
+                    h.comp(),
+                    h.wire.inner.all_world_spaces(),
+                    &handle,
+                )
+                .unwrap();
+                let host = &mut h.wire.inner;
+                world::comp::expected::prepare_map(&mut host.comp, &host.space.state, &window);
+                h.tick_frame();
+                (surface, h.record(&handle).unwrap().id(), window)
+            } else {
+                open_surface(&mut h, "example.term")
+            };
+            frame(&mut h, &surface, &window);
+            assert!(
+                matches!(h.comp().placement(id), Placement::Tiled { .. }),
+                "late {late}"
+            );
+            // The host makes this pass on every dispatch; the harness has none.
+            let host = &mut h.wire.inner;
+            geometry::refresh_usable(
+                &mut host.comp,
+                &mut host.space.state,
+                &[(id, window.clone())],
+            );
+            h.roundtrip();
+            let host = &h.wire.inner;
+            let area = geometry::placement_area(&host.comp, &host.space.state, id, &window);
+            let size = area.unwrap().size;
+            let told = h.client.state.toplevel_configures.last().unwrap().size;
+            assert_eq!(told, (size.w, size.h), "late {late}, choice {choice:?}");
+            (decor::title_bar::state(&window), size.h)
+        };
+        let (shown, with_bar) = tile(None);
+        let (hidden, without_bar) = tile(Some(false));
+        assert_eq!((shown, hidden), ("shown", "hidden"), "late {late}");
+        assert!(
+            without_bar > with_bar,
+            "late {late}: {without_bar} against {with_bar}"
+        );
+    }
+}
+
+#[test]
+fn a_choice_wins_over_app_memory_and_is_saved_even_where_viud_draws_no_frame() {
+    let app = "example.title-bar-memory";
+    decor::title_bar::remember(app, true).unwrap();
+    for (choice, state) in [(None, "hidden"), (Some(true), "shown")] {
+        let mut h = Harness::new();
+        h.wire
+            .inner
+            .comp
+            .expected
+            .admit(expected_tile(Some(app), choice));
+        let (_, window) = open_framed(&mut h, app);
+        assert_eq!(decor::title_bar::state(&window), state);
+        let host = &h.wire.inner;
+        let saved = policy_host::remember::capture_windows(&host.comp, vec![&host.space], &[]);
+        assert_eq!(
+            saved[app][0].get("title_bar").and_then(|v| v.as_bool()),
+            choice
+        );
+    }
+    decor::title_bar::remember(app, false).unwrap();
+
+    // viud draws no title bar here, as when the preference is off for a while:
+    // the choice does nothing now, and a restart must not lose it.
+    let mut h = Harness::new();
+    h.wire
+        .inner
+        .comp
+        .expected
+        .admit(expected_tile(Some(app), Some(false)));
+    let (_, window) = open(&mut h, app);
+    assert_eq!(decor::title_bar::state(&window), "client");
+    let host = &h.wire.inner;
+    let saved = policy_host::remember::capture_windows(&host.comp, vec![&host.space], &[]);
+    assert_eq!(saved[app][0]["title_bar"], json!(false), "{saved}");
+}
+
+#[test]
 fn late_app_id_cannot_override_pid_hint_or_consume_its_app_rows() {
     let mut h = Harness::new();
     let output = h.wire.inner.output.name();
@@ -246,6 +467,7 @@ fn late_app_id_cannot_override_pid_hint_or_consume_its_app_rows() {
         output: None,
         geometry: None,
         ordinal: None,
+        title_bar: None,
         keep_above: false,
         all_workspaces: false,
         ttl_ms: 15_000,
