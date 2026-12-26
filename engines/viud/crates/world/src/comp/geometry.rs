@@ -886,7 +886,11 @@ fn keep_titlebar_usable(
     usable: Rectangle<i32, Logical>,
 ) -> Point<i32, Logical> {
     let (left, top, right) = decor::window::extents(window).map_or((0, 0, 0), |e| {
-        (e.left.ceil() as i32, e.top.ceil() as i32, e.right.ceil() as i32)
+        (
+            e.left.ceil() as i32,
+            e.top.ceil() as i32,
+            e.right.ceil() as i32,
+        )
     });
     let at = (f64::from(area.loc.x - left), f64::from(area.loc.y - top));
     let titlebar = (area.size.w.saturating_add(left + right), top.max(1)).into();
