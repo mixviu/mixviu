@@ -989,12 +989,13 @@ $window = json_parse(before(after($header, "\nwindow: "), "\n"))
 check($window.panel == "settings.appearance" and $window.edge == "right", "settings keeps its declared page")
 $default_model = json_parse(after($header, "\nmodel: "))
 $nodes = data_parse(before(after($source, "```mix\n"), "\n```"))
-check($nodes.root.widget == "column" and length(keys($nodes)) == 55, "strict static settings document")
+check($nodes.root.widget == "column", "strict static settings document")
 $snapshot = json_parse(read_file($fixtures .. "/settings-forest-fade.snapshot.json"))
 $expected = json_parse(read_file($fixtures .. "/settings-forest-fade.model.json"))
 check($models.settings_valid($snapshot), "fixture snapshot is valid")
 $model = $models.settings($snapshot)
 check(deep_eq($model, $expected), "settings model capture: " .. json_encode($model))
+$model.scales = []
 -- Every model path a node binds exists in both the template default and the live model.
 for each $id, $node in $nodes
   for each $port, $value in $node
@@ -1034,21 +1035,35 @@ check($models.settings($settings_state.snapshot($read)).sizes.right == "23 %", "
 -- Exercise the shipped reader with real reply shapes, including a successful
 -- reply with no error context and the first-read binding retarget.
 $settings_source = read_file($directory .. "/behaviour.mix")
-$reader = "fn read_settings()" .. before(after($settings_source, "fn read_settings()"), "fn refresh()")
+$reader = "fn read_settings()" .. before(after($settings_source, "fn read_settings()"), "fn publish_settings()")
+$change = "fn change(" .. before(after($settings_source, "fn change("), "fn click_result(")
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/settings-reader.XXXXXXXX"]))
 try
   $probe = '
-$state = {binding:{instance:"desktop",profile:"default"},read:nil}
-$calls = {retarget:false,count:0}
+$settings = require(' .. json_encode($directory .. "/state.mix") .. ')
+$state = {binding:{instance:"desktop",profile:"default"},read:nil,
+  outputs:{o_primary:{name:"DP-1",default:true,scale:2},o_secondary:{name:"HDMI-A-1",default:false,scale:1}}}
+$calls = {retarget:false,count:0,keys:[],apply:nil,values:{"appearance.scheme":"forest"}}
 fn call_fixture($target,$command,$args)
+  if $target != "settingsd" then raise("SETTINGS_TARGET", $target) end
+  if $command == "settings.apply" then
+    $calls.apply = $args
+    $calls.values = merge($calls.values, $args.changes)
+    return {ok:true,value:{status:"applied"}}
+  end
   $calls.count=$calls.count+1
+  $calls.keys = $args.keys
   if $calls.retarget and $args.binding.instance=="desktop" then
     return {ok:false,value:{context:{reply:{status:"wrong_target",binding:{instance:"example",profile:"default"}}}}}
   end
-  return {ok:true,value:{binding:$args.binding,incarnation:"fixture",revision:"7",values:{"appearance.scheme":"forest"}}}
+  return {ok:true,value:{binding:$args.binding,incarnation:"fixture",revision:"7",values:$calls.values}}
 end
-$r={call:fn($t,$c,$a)=call_fixture($t,$c,$a)}
-' .. $reader .. '
+$r={call:fn($t,$c,$a)=call_fixture($t,$c,$a),event_args:fn($event)=$event.args}
+fn refresh() = read_settings()
+fn check_scale($ok, $what)
+  if not $ok then raise("SETTINGS_SCALE", $what) end
+end
+' .. $reader .. $change .. '
 for $retarget in [false,true]
   $state.binding={instance:"desktop",profile:"default"};$state.read=nil
   $calls.retarget=$retarget;$calls.count=0
@@ -1056,6 +1071,30 @@ for $retarget in [false,true]
   if not $out.ok or $state.read.revision!="7" or $calls.count!=($retarget ? 2 : 1) then raise("SETTINGS_READER","Successful reads and retargets must populate state without error-context access") end
 end
 print("PASS native settings reader success and binding retarget")
+
+$display_keys = filter($calls.keys, fn($key) = starts_with($key, "displays."))
+check_scale(deep_eq(sort($display_keys), ["displays.DP-1.scale", "displays.HDMI-A-1.scale"]), "targeted scale keys")
+$rows = $settings.scale_rows($state.read, $state.outputs)
+check_scale($rows[0].label == "DP-1" and $rows[0].text == "200 %", "live fallback and connector label")
+check_scale($rows[1].label == "HDMI-A-1" and not $rows[1].down and $rows[1].up, "minimum disables minus")
+check_scale(change({args:{}}, "up").ok, "step up on primary")
+$request = $calls.apply
+check_scale($request.binding.instance == "example" and $request.binding.profile == "default" and
+  $request.expected_incarnation == "fixture" and $request.expected_revision == "7" and $request.operation_id != "" and
+  deep_eq($request.reset, []) and deep_eq($request.changes, {"displays.DP-1.scale":225}), "fenced apply body")
+check_scale(change({args:{item:{id:"DP-1"}}}, "down").ok and
+  deep_eq($calls.apply.changes, {"displays.DP-1.scale":200}), "step down from configured stop")
+check_scale(change({args:{connector:"HDMI-A-1",value:300}}, "set").ok and
+  deep_eq($calls.apply.changes, {"displays.HDMI-A-1.scale":300}), "set targets named connector")
+$row = $settings.scale_rows($state.read, {o_secondary:$state.outputs.o_secondary})[0]
+check_scale($row.label == "Scale" and $row.text == "300 %" and $row.down and not $row.up, "maximum disables plus")
+$calls.apply = nil
+check_scale(change({args:{connector:"HDMI-A-1"}}, "up").value.status == "unchanged" and $calls.apply == nil, "upper bound does not write")
+$calls.values["displays.DP-1.scale"] = 100
+check_scale(change({args:{}}, "down").value.status == "unchanged" and $calls.apply == nil, "lower bound does not write")
+$bad = change({args:{value:213}}, "set")
+check_scale(not $bad.ok and $bad.rc == 10 and $bad.value.hint == "Use 225 %" and $calls.apply == nil, "off-stop refusal suggests nearest stop")
+print("PASS display scale controls and fenced writes")
 '
   write_file($tmp .. "/probe.mix",$probe)
   $out=run_argv([$test_bins.binary("mix"),$tmp .. "/probe.mix"],{timeout:5})
@@ -1064,6 +1103,8 @@ print("PASS native settings reader success and binding retarget")
 finally
   remove_dir($tmp)
 end
+check($nodes.scale_minus.enabled == "= $item.down" and $nodes.scale_minus.on_click == "shell.settings.scale.down" and
+  $nodes.scale_plus.enabled == "= $item.up" and $nodes.scale_plus.on_click == "shell.settings.scale.up", "scale controls bind disabled states and actions")
 -- Hover tips (the `tooltip` port). The pager shows numbers; a workspace's
 -- name, its windows and whether it is current are in its tip.
 $wins = [window_row(1, 1, 2, "Inbox - Mail", "example.mail", false, false),

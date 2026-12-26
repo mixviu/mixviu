@@ -6,11 +6,25 @@ $r = require($LIB .. "/runtime.mix")
 $m = require($LIB .. "/models.mix")
 $settings = require("state.mix")
 $ctx = $r.scene_context("quoin-settings")
-$state = {ready: false, binding: {instance: env("MIX_INSTANCE", "desktop"), profile: "default"}, read: nil}
+$COMP = env("COMP_SERVICE", env("MIX_VIU_COMP_SERVICE", "comp"))
+$NODED = env("MIX_NODED_SERVICE", "noded")
+$state = {ready: false, binding: {instance: env("MIX_INSTANCE", "desktop"), profile: "default"}, read: nil, outputs: {}}
+
+fn read_outputs()
+  $out = $r.call($COMP, "comp.props.get", {path: "outputs"})
+  if not $out.ok then return end
+  $outputs = {}
+  for each $id, $row in $out.value
+    -- settingsd's connector keys accept these names.
+    if re_match($row.name, "^[A-Za-z0-9-]{1,32}$") then $outputs[$id] = $row end
+  end
+  $state.outputs = $outputs
+end
 
 fn read_settings()
   $keys = ["appearance.scheme", "shell.panels.top.thickness", "shell.panels.bottom.thickness",
     "shell.panels.left.width_pct", "shell.panels.right.width_pct"]
+  $keys = concat($keys, map(values($state.outputs), fn($row) = $settings.scale_key($row.name)))
   $out = $r.call("settingsd", "settings.get", {binding: $state.binding, view: "values", keys: $keys})
   $failure_context = $out.value.context ?? {}
   $answer = $failure_context.reply ?? $out.value
@@ -22,20 +36,33 @@ fn read_settings()
   return $out
 end
 
+fn publish_settings()
+  $model = $m.settings($settings.snapshot($state.read))
+  $model.scales = $settings.scale_rows($state.read, $state.outputs)
+  return $r.publish_model($ctx, $model)
+end
+
 fn refresh()
   $state.ready = $r.ensure_ready($ctx, $state.ready)
   if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
   $out = read_settings()
   if not $out.ok then return $out end
-  return $r.publish_model($ctx, $m.settings($settings.snapshot($state.read)))
+  return publish_settings()
 end
 
-fn change($event)
+fn change($event, $scale_action)
   $out = read_settings()
   if not $out.ok then return $out end
   $args = $r.event_args($event)
-  $changes = $settings.changes($state.read, $args.node)
-  if len(keys($changes)) == 0 then return $r.failure("settings_node", "Unknown Theme control") end
+  if $scale_action == nil then
+    $changes = $settings.changes($state.read, $args.node)
+    if len(keys($changes)) == 0 then return $r.failure("settings_node", "Unknown Theme control") end
+  else
+    $plan = $settings.scale_change($state.read, $state.outputs, $args, $scale_action)
+    if not $plan.ok then return $plan end
+    $changes = $plan.changes
+    if len(keys($changes)) == 0 then return {ok: true, rc: 0, value: {status: "unchanged"}} end
+  end
   $request = {binding: $state.binding, expected_incarnation: $state.read.incarnation,
     expected_revision: $state.read.revision, operation_id: uuid(), changes: $changes, reset: []}
   $out = $r.call("settingsd", "settings.apply", $request)
@@ -43,9 +70,9 @@ fn change($event)
   return $out
 end
 
-fn click_result($event)
+fn click_result($event, $scale_action = nil)
   try
-    $out = change($event)
+    $out = change($event, $scale_action)
   catch $reason
     $out = $r.failure("settings_click", to_string($reason))
   end
@@ -61,21 +88,54 @@ end
 on shell.settings.size
   $r.respond(click_result($event))
 end
+on shell.settings.scale.up
+  $r.respond(click_result($event, "up"))
+end
+on shell.settings.scale.down
+  $r.respond(click_result($event, "down"))
+end
+on shell.settings.scale.set
+  $r.respond(click_result($event, "set"))
+end
 on settingsd.desktop.look.default
   refresh()
 end
 on settingsd.desktop.keys.default.shell.panels
   refresh()
 end
+on settingsd.desktop.keys.default.displays
+  refresh()
+end
 on bus.connected
   if len(keys($event.headers)) != 0 then return end
   $state.ready = false
+  read_outputs()
   refresh()
 end
 on props.changed
-  if $r.event_args($event).path == "services.registered" then refresh() end
+  $args = $r.event_args($event)
+  if $event.headers.topic == $NODED .. ".props.changed" then
+    if $r.arrived($args, $COMP) then read_outputs(); refresh()
+    elif $r.arrived($args, "settingsd") then refresh() end
+  elif $event.headers.topic == $COMP .. ".props.changed" then
+    $path = split($args.path ?? "", ".")
+    if $event.headers.gap == "true" or ($path[0] == "outputs" and (len($path) == 2 or $path[2] == "name")) then
+      read_outputs()
+      refresh()
+    elif $path[0] == "outputs" and $state.outputs[$path[1]] != nil then
+      if $path[2] == "default" then $state.outputs[$path[1]].default = $args.new end
+      if $path[2] == "scale" then
+        $state.outputs[$path[1]].scale = $args.new
+        $key = $settings.scale_key($state.outputs[$path[1]].name)
+        if $state.ready and $state.read != nil and $state.read.values[$key] == nil then publish_settings() end
+      end
+    end
+  end
 end
 subscribe("settingsd.desktop.look.default")
 subscribe("settingsd.desktop.keys.default.shell.panels")
-subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
+subscribe("settingsd.desktop.keys.default.displays")
+subscribe($COMP .. ".props.changed")
+subscribe($NODED .. ".props.changed")
+read_outputs()
 refresh()

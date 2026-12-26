@@ -45,6 +45,7 @@ $agent_dwell = {value:nil}
 $context_event = {value:nil}
 $popup_calls = {args:nil, installs:0}
 $restart_control = {armed:false,expected_exit:nil,reads:0}
+$settings_model = {}
 $vars = merge($pb.client_env($bus), {MIX_NODED_URL:env("MIX_NODED_URL"),HOME:$root,XDG_RUNTIME_DIR:$root,XDG_CONFIG_HOME:$root .. "/config",
   XDG_STATE_HOME:$root .. "/state",XDG_DATA_HOME:$root .. "/data",XDG_CACHE_HOME:$root .. "/cache",
   WAYLAND_DISPLAY:"wayland-panel-snapshot",MIX_VIU_COMP_SERVICE:"comp-headless",
@@ -90,6 +91,12 @@ end
 -- This case owns the behaviour's model sink; actions still use the real host
 -- and compositor. There is no fake compositor reply or rewritten behaviour.
 on scenes.model
+  global $settings_model
+  if $config.case == "settings-click" then
+    $args = $event.args
+    rpc("shell", "shell.scene.patch", {scene:$args.name,path:"model",generation:$args.generation,value:$args.value})
+    $settings_model = $args.value
+  end
   reply(0, "{}")
 end
 on scenes.ready
@@ -302,20 +309,7 @@ fn start_child($name, $argv)
   write_file($root .. "/children.json", json_encode($children))
 end
 
-fn settings_click_case()
-  global $vars
-  $vars.MIX_SETTINGS_INSTANCE = "side-percent"
-  start_child("settingsd", [$config.settingsd,"serve","--instance","side-percent","--root",$root .. "/profile"])
-  ready("settingsd", "HELP")
-  start_child("host", [$viu,"--host"])
-  ready("shell", "shell.ping")
-  rpc("shell", "shell.scene.load", {source:read_file($repo .. "/share/scenes/settings/scene.mix")})
-  $vars.SCENES_LIB = $repo .. "/share/scenes/lib"
-  $vars.SCENES_SERVICE = "panel-snapshot-gate"
-  $vars.SCENE_GENERATION = "1"
-  start_child("behaviour", [$mix,"--serve",$repo .. "/share/scenes/settings/behaviour.mix","--name","scene-quoin-settings"])
-  ready("scene-quoin-settings", "HELP")
-  rpc("shell", "shell.panel.hold", {edge:"right",owner:"settings-click",held:true,page:"settings.appearance"})
+fn settings_panel()
   $panel = nil
   $surfaces = {}
   $until = monotonic() + 15
@@ -337,6 +331,23 @@ fn settings_click_case()
       sleep(0.025)
     end
   end
+  return $panel
+end
+
+fn settings_click_case()
+  global $vars
+  start_child("settingsd", [$config.settingsd,"serve","--instance","side-percent","--root",$root .. "/profile"])
+  ready("settingsd", "HELP")
+  start_child("host", [$viu,"--host"])
+  ready("shell", "shell.ping")
+  rpc("shell", "shell.scene.load", {source:read_file($repo .. "/share/scenes/settings/scene.mix"),model_generation:1})
+  $vars.SCENES_LIB = $repo .. "/share/scenes/lib"
+  $vars.SCENES_SERVICE = "panel-snapshot-gate"
+  $vars.SCENE_GENERATION = "1"
+  start_child("behaviour", [$mix,"--serve",$repo .. "/share/scenes/settings/behaviour.mix","--name","scene-quoin-settings"])
+  ready("scene-quoin-settings", "HELP")
+  rpc("shell", "shell.panel.hold", {edge:"right",owner:"settings-click",held:true,page:"settings.appearance"})
+  $panel = settings_panel()
   $binding = {instance:"side-percent",profile:"default"}
   $tiles = [{name:"ocean",col:0,row:0},{name:"crimson",col:0,row:1},{name:"stone",col:0,row:2},
     {name:"forest",col:1,row:0},{name:"sunset",col:1,row:1},{name:"mono",col:1,row:2}]
@@ -349,6 +360,43 @@ fn settings_click_case()
       check(monotonic() < $until, "Pointer tile did not change scheme: " .. $tile.name)
       sleep(0.05)
     end
+  end
+  $output_path = "outputs." .. $panel.output
+  $output = rpc("comp-headless", "comp.props.get", {path:$output_path})
+  $key = "displays." .. $output.name .. ".scale"
+  check(rpc("settingsd", "settings.get", {binding:$binding,view:"values",keys:[$key]}).values[$key] == nil, "scale fixture must start unset")
+  check($output.scale == 1 and $settings_model.scales[0].text == "100 %", "scene must show the unset output's live scale")
+  $layout = rpc("shell", "shell.scene.layout", {scene:"quoin-settings",output:$panel.output,nodes:["scale_plus"]})
+  check(($layout.rows.scales ?? [])[0] != nil, "the scale row must be visible")
+  $plus = $layout.rows.scales[0].nodes.scale_plus
+  check($plus != nil and $plus.width > 0 and $plus.height > 0, "the scale stepper must be visible")
+  rpc("comp-headless", "comp.input.pointer.move", {seat:"agent",output:$panel.output,x:$plus.x + $plus.width / 2,y:$plus.y + $plus.height / 2})
+  sleep(0.1)
+  rpc("comp-headless", "comp.input.pointer.button", {seat:"agent",button:"left",action:"click"})
+  $until = monotonic() + 5
+  while rpc("comp-headless", "comp.props.get", {path:$output_path .. ".scale"}) != 1.25 or $settings_model.scales[0].text != "125 %"
+    check(monotonic() < $until, "viud or Settings did not adopt 125 %")
+    sleep(0.025)
+  end
+  check(rpc("settingsd", "settings.get", {binding:$binding,view:"values",keys:[$key]}).values[$key] == 125, "scene did not store the new scale")
+  $panel = settings_panel()
+  rpc("comp-headless", "comp.input.pointer.move", {seat:"agent",output:$panel.output,x:$panel.x + 80,y:$panel.y + 81})
+  sleep(0.1)
+  rpc("comp-headless", "comp.input.pointer.button", {seat:"agent",button:"left",action:"click"})
+  $until = monotonic() + 5
+  while rpc("settingsd", "settings.get", {binding:$binding,view:"values",keys:["appearance.scheme"]}).values["appearance.scheme"] != "ocean"
+    check(monotonic() < $until, "Settings stopped accepting pointer input after rescaling")
+    sleep(0.025)
+  end
+  print("SETTINGS_SCALE_125_RIGHT_EDGE_POINTER_CONFIRMED")
+  $read = rpc("settingsd", "settings.get", {binding:$binding,view:"values",keys:[$key]})
+  $changes = {}; $changes[$key] = 150
+  rpc("settingsd", "settings.apply", {binding:$binding,expected_incarnation:$read.incarnation,
+    expected_revision:$read.revision,operation_id:uuid(),changes:$changes,reset:[]})
+  $until = monotonic() + 5
+  while $settings_model.scales[0].text != "150 %"
+    check(monotonic() < $until, "scene did not adopt the external settings delta")
+    sleep(0.025)
   end
   check(not contains(read_file($root .. "/behaviour.log"), "Settings click failed:"), "successful clicks must not log failures")
   send scene-quoin-settings shell.settings.scheme body='{"node":"unknown-control"}' timeout=3
@@ -938,6 +986,7 @@ on snapshot.run async
       return
     end
     $size=if $config.case=="side-percent" then "1920x1080" else "1280x720" end
+    if $config.case == "settings-click" then $vars.MIX_SETTINGS_INSTANCE = "side-percent" end
     start_child("compositor", [$viud,"--headless","--size",$size,"--render-node",$node,"--socket","wayland-panel-snapshot","--config-file",$settings])
     ready("comp-headless", "comp.ping")
     if $config.case == "settings-click" then
