@@ -1,24 +1,26 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-//! §2.6 `displays.<connector>.*`, applied by monitord. settingsd stores only
-//! confirmed values: prefs previews through monitord and writes on Keep.
+//! §2.6 `displays.<connector>.*`. viud follows the stored output scale.
 use super::{DefaultValue as D, Domain::*, Grammar, KeyDef as K, Kind, Kind::*};
 
 const fn k(path: &'static str, kind: Kind, default: D) -> K {
     K::new(path, kind, default)
         .on("system/displays", &[System])
-        .applied("monitord")
+}
+
+const fn unapplied(path: &'static str, kind: Kind, default: D) -> K {
+    k(path, kind, default).used_when("Unapplied: configure this output through viud.")
 }
 
 pub(super) const KEYS: &[K] = &[
-    k("displays.<connector>.enabled", Bool, D::Bool(true)).constraints(&["C6"]),
-    k("displays.<connector>.mirror_of", ConnectorOr(&[]), D::Null).constraints(&["C5"]),
-    k(
+    unapplied("displays.<connector>.enabled", Bool, D::Bool(true)).constraints(&["C6"]),
+    unapplied("displays.<connector>.mirror_of", ConnectorOr(&[]), D::Null).constraints(&["C5"]),
+    unapplied(
         "displays.<connector>.mode",
         Str(Grammar::OutputMode, 32),
         D::Null,
     ),
-    k(
+    unapplied(
         "displays.<connector>.vrr",
         Enum(&["always", "auto", "off"]),
         D::Text("auto"),
@@ -33,12 +35,12 @@ pub(super) const KEYS: &[K] = &[
         D::Null,
     )
     .applied("viud"),
-    k(
+    unapplied(
         "displays.<connector>.rotation",
         Enum(&["normal", "90", "180", "270"]),
         D::Text("normal"),
     ),
-    k(
+    unapplied(
         "displays.<connector>.position",
         Str(Grammar::Position, 32),
         D::Null,

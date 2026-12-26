@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
+//! Event-driven follower for an immutable binding and a set of exact keys.
+use crate::consumer::{NEXT_CONSUMER, WorkKind};
+use crate::{ApplyRequest, Binding, Diagnostic, ReadRequest, Revision, View, registry, topics};
+use serde::Deserialize;
+use std::sync::atomic::Ordering;
+
+const BUFFER_LIMIT: usize = 64;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedWork {
+    pub(crate) generation: u64,
+    owner: u64,
+    ticket: u64,
+    kind: WorkKind,
+}
+
+impl ScopedWork {
+    pub fn kind(&self) -> WorkKind {
+        self.kind
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ScopedRead {
+    pub status: String,
+    pub binding: Binding,
+    pub incarnation: String,
+    pub revision: Revision,
+    pub values: registry::Values,
+    #[serde(default)]
+    pub recovering: bool,
+    #[serde(default)]
+    pub stale: bool,
+}
+
+pub struct ScopedFollower {
+    binding: Binding,
+    owner: u64,
+    keys: Vec<String>,
+    generation: Option<u64>,
+    ticket: u64,
+    subscribed: bool,
+    work: Option<ScopedWork>,
+    buffered: Vec<topics::DeltaBody>,
+    gap: bool,
+    current: Option<ScopedRead>,
+}
+
+impl ScopedFollower {
+    pub fn new(binding: Binding, mut keys: Vec<String>) -> Result<Self, Diagnostic> {
+        binding.validate()?;
+        keys.sort();
+        keys.dedup();
+        if keys.is_empty() || keys.len() > registry::MAX_BATCH {
+            return Err(Diagnostic::new("invalid_scope", "keys", "Select 1–64 settings keys"));
+        }
+        for path in &keys {
+            let def = registry::lookup(path)?.def;
+            if def.is_live() {
+                return Err(registry::live_refusal(def, path));
+            }
+        }
+        Ok(Self {
+            binding,
+            owner: NEXT_CONSUMER.fetch_add(1, Ordering::Relaxed),
+            keys,
+            generation: None,
+            ticket: 0,
+            subscribed: false,
+            work: None,
+            buffered: Vec::new(),
+            gap: false,
+            current: None,
+        })
+    }
+
+    pub fn binding(&self) -> &Binding {
+        &self.binding
+    }
+
+    pub fn read_request(&self) -> ReadRequest {
+        ReadRequest {
+            binding: self.binding.clone(),
+            view: View::Values,
+            prefix: None,
+            prefixes: None,
+            keys: Some(self.keys.clone()),
+        }
+    }
+
+    pub fn current(&self) -> Option<&ScopedRead> {
+        self.current.as_ref()
+    }
+
+    fn issue(&mut self, kind: WorkKind) -> Option<ScopedWork> {
+        self.ticket += 1;
+        let work = ScopedWork {
+            generation: self.generation?,
+            owner: self.owner,
+            ticket: self.ticket,
+            kind,
+        };
+        self.work = Some(work.clone());
+        Some(work)
+    }
+
+    pub fn connected(&mut self, generation: u64) -> Option<ScopedWork> {
+        if self.generation == Some(generation) {
+            return None;
+        }
+        self.disconnected();
+        self.generation = Some(generation);
+        self.issue(WorkKind::Subscribe)
+    }
+
+    pub fn disconnected(&mut self) {
+        self.generation = None;
+        self.subscribed = false;
+        self.work = None;
+        self.current = None;
+        self.buffered.clear();
+        self.gap = false;
+    }
+
+    pub fn subscribed(&mut self, work: &ScopedWork, ok: bool) -> Option<ScopedWork> {
+        if self.work.as_ref() != Some(work) || work.kind != WorkKind::Subscribe {
+            return None;
+        }
+        self.work = None;
+        self.subscribed = ok;
+        if ok {
+            self.issue(WorkKind::Read)
+        } else {
+            self.buffered.clear();
+            self.gap = false;
+            None
+        }
+    }
+
+    /// Called for an owner-verified broker drop marker.
+    pub fn lost(&mut self, generation: u64) -> Option<ScopedWork> {
+        if self.generation != Some(generation) {
+            return None;
+        }
+        self.current = None;
+        if self.work.is_some() {
+            self.gap = true;
+            self.buffered.clear();
+            return None;
+        }
+        self.subscribed.then(|| self.issue(WorkKind::Read)).flatten()
+    }
+
+    /// Feed the ordered, owner-verified stream while subscription or read is
+    /// in flight too. An unrelated edit still advances the write fence.
+    pub fn delta(&mut self, generation: u64, delta: topics::DeltaBody) -> Option<ScopedWork> {
+        if self.generation != Some(generation) || delta.binding != self.binding {
+            return None;
+        }
+        if self.work.is_some() {
+            if self.buffered.len() == BUFFER_LIMIT {
+                return self.lost(generation);
+            }
+            self.buffered.push(delta);
+            return None;
+        }
+        // With no current read, only a lifecycle/repair fence wakes a failed
+        // bootstrap. Ordinary edits cannot bootstrap it.
+        if self.current.is_none() && delta.prev != delta.revision {
+            return None;
+        }
+        if self.advance(delta, false) {
+            None
+        } else {
+            self.lost(generation)
+        }
+    }
+
+    fn advance(&mut self, delta: topics::DeltaBody, buffered: bool) -> bool {
+        let Some(current) = &mut self.current else { return false };
+        if delta.schema != 1 || delta.incarnation != current.incarnation {
+            return false;
+        }
+        if delta.prev == delta.revision {
+            return buffered && delta.revision <= current.revision;
+        }
+        if delta.prev.0.checked_add(1) != Some(delta.revision.0) {
+            return false;
+        }
+        if delta.revision <= current.revision {
+            return true;
+        }
+        if delta.prev != current.revision {
+            return false;
+        }
+        current.revision = delta.revision;
+        for (key, value) in delta.changed {
+            if self.keys.binary_search(&key).is_ok() {
+                current.values.insert(key, value);
+            }
+        }
+        true
+    }
+
+    pub fn answered(&mut self, work: &ScopedWork, read: Option<ScopedRead>) -> Option<ScopedWork> {
+        if self.work.as_ref() != Some(work) || work.kind != WorkKind::Read {
+            return None;
+        }
+        self.work = None;
+        self.current = read.filter(|reply| {
+            reply.status == "current"
+                && reply.binding == self.binding
+                && !reply.incarnation.is_empty()
+                && !reply.recovering
+                && !reply.stale
+                && reply.values.keys().eq(&self.keys)
+        });
+        let buffered = std::mem::take(&mut self.buffered);
+        let gap = std::mem::take(&mut self.gap);
+        let repair = if self.current.is_some() {
+            gap || !buffered.into_iter().all(|delta| self.advance(delta, true))
+        } else {
+            gap || buffered.into_iter().any(|delta| delta.prev == delta.revision)
+        };
+        if repair {
+            self.current = None;
+            self.issue(WorkKind::Read)
+        } else {
+            None
+        }
+    }
+
+    pub fn apply(
+        &self,
+        operation_id: String,
+        changes: registry::Values,
+        reset: Vec<String>,
+    ) -> Result<ApplyRequest, Diagnostic> {
+        let current = self.current.as_ref().ok_or_else(|| {
+            Diagnostic::new("settings_not_ready", "binding", "Retry after settingsd confirms this scope")
+        })?;
+        if changes.keys().chain(&reset).any(|key| self.keys.binary_search(key).is_err()) {
+            return Err(Diagnostic::new("outside_scope", "keys", "Read the affected keys before editing them"));
+        }
+        Ok(ApplyRequest {
+            binding: self.binding.clone(),
+            expected_incarnation: current.incarnation.clone(),
+            expected_revision: current.revision,
+            operation_id,
+            changes,
+            reset,
+            request_digest: None,
+        })
+    }
+}

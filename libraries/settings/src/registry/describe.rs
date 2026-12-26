@@ -104,6 +104,7 @@ fn kind_fields(kind: &Kind, out: &mut Map<String, Value>) {
             );
         }
         Kind::AppDomain => put("kind", "domain".into()),
+        Kind::ImportMarker => put("kind", "import_marker".into()),
         Kind::Tunable => {
             put("kind", "tunable".into());
             put("catalogue", "tunables".into());

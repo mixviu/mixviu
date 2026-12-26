@@ -90,6 +90,7 @@ for $f in tracked("apps")
 end
 place($stage, "libraries/design/src/text-pane.json", "share/mixviu/libraries/design/src/text-pane.json")
 for $f in tracked("libraries/viu/mix") place($stage, $f, "share/mixviu/" .. $f) end
+place($stage, "libraries/settings/mix/scoped.mix", "share/mixviu/libraries/settings/mix/scoped.mix")
 -- Launchers: every app that carries a desktop entry (apps/<app>/<id>.desktop,
 -- Exec=/opt/mix/bin/<app>) gets bin/<app> and share/applications/<id>.desktop.
 -- Term brings its own launcher (term.mix); the others are copies of

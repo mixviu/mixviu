@@ -4,6 +4,8 @@ use crate::store::{Accepted, Store, canonical, valid_operation_id};
 use serde_json::{Value, json};
 use settings::*;
 
+mod import;
+
 /// What a settingsd serves from (F1, design §5.4).
 pub enum Role {
     /// The machine's one authority: the profile store, the only writer.
@@ -178,6 +180,9 @@ impl Authority {
         answer["publication_pending"] = (self.published != Some(self.accepted.revision)).into();
         answer["recovering"] = self.recovering().into();
         answer["restored_from_backup"] = self.restored().into();
+        if request.view == View::Values {
+            answer["stale"] = self.stale.into();
+        }
         Ok(answer)
     }
     pub fn status(&self, binding: &Binding, operation: Option<&str>) -> Result<Value, Value> {
@@ -212,6 +217,14 @@ impl Authority {
         if request.changes.len() + request.reset.len() > registry::MAX_BATCH {
             return Err(json!({"status":"validation_failed","message":"Batch limit exceeded"}));
         }
+        if request
+            .changes
+            .keys()
+            .chain(&request.reset)
+            .any(|path| path.starts_with(settings::import::PREFIX))
+        {
+            return Err(json!({"status":"validation_failed","message":"Import markers are written only by settingsd"}));
+        }
         // Retain old values for load/downgrade, but never acknowledge a dead
         // panel edit, including a targeted reset or null-valued change.
         if let Some(path) = request
@@ -240,7 +253,7 @@ impl Authority {
             .collect();
         let mut next = registry::apply(&base, &request.changes, &resets).map_err(diagnostics)?;
         for (path, value) in &self.accepted.values {
-            if registry::retired_panel_key(path) {
+            if registry::retired_panel_key(path) || path.starts_with(settings::import::PREFIX) {
                 next.insert(path.clone(), value.clone());
             }
         }
@@ -307,6 +320,14 @@ impl Authority {
     /// Serialized by the owning worker. Deduplication before revision fencing
     /// makes a lost reply retry retrieve its original receipt after later edits.
     pub fn apply(&mut self, request: ApplyRequest) -> Result<Value, Value> {
+        self.apply_with_groups(request, import::GROUPS)
+    }
+
+    fn apply_with_groups(
+        &mut self,
+        request: ApplyRequest,
+        groups: &[import::Group],
+    ) -> Result<Value, Value> {
         self.target(&request.binding)?;
         self.writable()?;
         if self.recovering() {
@@ -350,7 +371,20 @@ impl Authority {
             );
         }
         self.fence(&request)?;
-        let values = self.patched(&request)?;
+        let mut values = self.patched(&request)?;
+        import::record_claims(&self.accepted.values, &mut values, &request, groups)?;
+        let (receipt, unchanged) =
+            self.commit_values(values, Some((request.operation_id, digest)))?;
+        Ok(
+            json!({"status":if unchanged {Outcome::Unchanged} else {Outcome::Changed},"receipt":receipt,"publication_pending":self.published != Some(self.accepted.revision),"replayed":false}),
+        )
+    }
+
+    fn commit_values(
+        &mut self,
+        values: registry::Values,
+        operation: Option<(String, String)>,
+    ) -> Result<(Option<Receipt>, bool), Value> {
         let unchanged = values == self.accepted.values;
         let mut next = self.accepted.clone();
         if !unchanged {
@@ -382,9 +416,9 @@ impl Authority {
         next.effective_digest = settings::digest(&next_snapshot.effective)
             .map_err(|e| json!({"status":"validation_failed","message":e.to_string()}))?;
         next.effective_map = next_snapshot.effective.clone();
-        let receipt = Receipt {
-            operation_id: request.operation_id,
-            request_digest: digest,
+        let receipt = operation.map(|(operation_id, request_digest)| Receipt {
+            operation_id,
+            request_digest,
             incarnation: next.incarnation.clone(),
             revision: next.revision,
             outcome: if unchanged {
@@ -392,9 +426,11 @@ impl Authority {
             } else {
                 Outcome::Changed
             },
-        };
-        next.receipts.push(receipt.clone());
-        crate::store::trim_receipts(&mut next.receipts);
+        });
+        if let Some(receipt) = &receipt {
+            next.receipts.push(receipt.clone());
+            crate::store::trim_receipts(&mut next.receipts);
+        }
         next.seal()
             .map_err(|e| json!({"status":"storage_failed","message":e.to_string()}))?;
         let Role::Authority(store) = &mut self.role else {
@@ -414,9 +450,7 @@ impl Authority {
         if !unchanged {
             self.stage();
         }
-        Ok(
-            json!({"status":receipt.outcome,"receipt":receipt,"publication_pending":self.published != Some(self.accepted.revision),"replayed":false}),
-        )
+        Ok((receipt, unchanged))
     }
 }
 /// Whether a write changed the design's inputs (§2.2): a changed key whose

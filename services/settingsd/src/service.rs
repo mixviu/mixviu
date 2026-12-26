@@ -27,6 +27,7 @@ pub const COMMANDS: &[&str] = &[
     "settings.get",
     "settings.validate",
     "settings.apply",
+    "settings.import",
     "settings.reset",
     "settings.status",
     "settings.source",
@@ -37,7 +38,7 @@ pub const COMMANDS: &[&str] = &[
 pub const MIRROR_ATTACH: &str = "settings.mirror.attach";
 pub const MIRROR_REVISION: &str = "settings.mirror.revision";
 /// The writes a mirror forwards to its authority.
-const WRITES: [&str; 3] = ["settings.validate", "settings.apply", "settings.reset"];
+const WRITES: [&str; 4] = ["settings.validate", "settings.apply", "settings.import", "settings.reset"];
 // A push carries a full sealed cache plus binding and per-topic revision metadata.
 const MAX_REVISION_PUSH_BYTES: usize = crate::store::MAX_STORE_BYTES as usize + 64 * 1024;
 
@@ -57,7 +58,7 @@ pub fn manifest() -> Vec<bus::CommandDescriptor> {
             } else { format!("Desktop settings contract {}", settings::CONTRACT_VERSION) },
             !matches!(
                 *command_name,
-                "settings.apply" | "settings.reset" | MIRROR_ATTACH | MIRROR_REVISION
+                "settings.apply" | "settings.import" | "settings.reset" | MIRROR_ATTACH | MIRROR_REVISION
             ),
         )
     }))
@@ -138,6 +139,7 @@ pub fn dispatch(authority: &mut Authority, command_name: &str, body: &str) -> Re
         }
         "settings.validate" => authority.validate(&decode(body)?),
         "settings.apply" => authority.apply(decode(body)?),
+        "settings.import" => authority.import(decode(body)?),
         "settings.reset" => {
             let req: ApplyRequest = decode(body)?;
             if !req.changes.is_empty() {
@@ -881,7 +883,7 @@ async fn sleep_until(at: Option<Instant>) {
 /// The authority pushes to every mirror again; a mirror re-attaches.
 async fn connected(authority: &mut Authority, ctx: &mut Ctx) {
     let generation = ctx.client.connection_generation();
-    if generation > 1 && generation != ctx.generation {
+    if generation != ctx.generation {
         authority.fence_delta();
     }
     ctx.generation = generation;
@@ -1386,6 +1388,7 @@ mod tests {
                 "settings.get",
                 "settings.validate",
                 "settings.apply",
+                "settings.import",
                 "settings.reset",
                 "settings.status",
                 "settings.source",

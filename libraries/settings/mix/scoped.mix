@@ -1,0 +1,154 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Follow exact settings keys on the caller's existing Bus connection.
+-- Run subscribe work on the receiving connection. Read work may run in a
+-- job while the caller feeds ordered delta events and the reply ticket here.
+fn binding()
+  $target={instance:env("MIX_SETTINGS_INSTANCE",hostname()),profile:env("MIX_SETTINGS_PROFILE","default")}
+  if not all(values($target),fn($id)=re_match($id,"^[A-Za-z0-9_-]{1,64}$")) then
+    raise("SETTINGS_BINDING","Use 1–64 ASCII letters, digits, dash or underscore")
+  end
+  return $target
+end
+
+fn follower($keys,$target)
+  $keys=sort(unique($keys))
+  if len($keys)==0 or len($keys)>64 or not all($keys,fn($key)=type($key)=="string" and $key!="") then
+    raise("SETTINGS_SCOPE","Select 1–64 exact settings keys")
+  end
+  return {binding:$target,keys:$keys,topic:"settingsd.desktop.delta."..$target.profile,generation:nil,ticket:0,work:nil,subscribed:false,buffer:[],gap:false,current:nil}
+end
+
+fn scoped_work($state,$kind)
+  $state.ticket=$state.ticket+1
+  $state.work={kind:$kind,generation:$state.generation,ticket:$state.ticket,topic:$state.topic,body:{binding:$state.binding,view:"values",keys:$state.keys}}
+  return $state
+end
+
+fn disconnected($state)
+  $state.generation=nil;$state.work=nil;$state.subscribed=false
+  $state.buffer=[];$state.gap=false;$state.current=nil
+  return $state
+end
+
+fn connected($state,$generation)
+  if $state.generation==$generation then return $state end
+  $state=disconnected($state);$state.generation=$generation
+  return scoped_work($state,"subscribe")
+end
+
+fn execute_work($work)
+  if $work.kind=="subscribe" then
+    subscribe($work.topic)
+    return {ok:true}
+  end
+  send "settingsd" "settings.get" timeout=1 body=json_encode($work.body)
+  return {ok:$rc==0,body:$reply}
+end
+
+fn subscribed($state,$work,$ok)
+  if not deep_eq($state.work,$work) or $work.kind!="subscribe" then return $state end
+  $state.work=nil;$state.subscribed=$ok
+  if $ok then return scoped_work($state,"read") end
+  $state.buffer=[];$state.gap=false
+  return $state
+end
+
+fn scoped_lost($state)
+  $state.current=nil
+  if $state.work!=nil then
+    $state.gap=true;$state.buffer=[]
+  elif $state.subscribed then
+    return scoped_work($state,"read")
+  end
+  return $state
+end
+
+-- Keep u64 revision comparisons exact in Mix, which uses f64 numbers.
+fn scoped_older($a,$b)
+  if len($a)!=len($b) then return len($a)<len($b) end
+  for $i=0 to len($a)-1
+    $left=ord(slice($a,$i,$i+1));$right=ord(slice($b,$i,$i+1))
+    if $left!=$right then return $left<$right end
+  end
+  return false
+end
+
+fn scoped_revision($value)
+  return type($value)=="string" and re_match($value,"^(0|[1-9][0-9]{0,19})$") and not scoped_older("18446744073709551615",$value)
+end
+
+fn scoped_next_revision($value)
+  $i=len($value)
+  while $i>0 and slice($value,$i-1,$i)=="9"
+    $i=$i-1
+  end
+  $tail=replace(slice($value,$i),"9","0")
+  if $i==0 then return "1"..$tail end
+  return slice($value,0,$i-1)..chr(ord(slice($value,$i-1,$i))+1)..$tail
+end
+
+fn scoped_advance($state,$delta,$buffered)
+  $at=$state.current
+  if $at==nil or $delta.incarnation!=$at.incarnation then return nil end
+  if $delta.prev==$delta.revision then
+    if $buffered and not scoped_older($at.revision,$delta.revision) then return $at end
+    return nil
+  end
+  if scoped_next_revision($delta.prev)!=$delta.revision then return nil end
+  if not scoped_older($at.revision,$delta.revision) then return $at end
+  if $delta.prev!=$at.revision then return nil end
+  for $key in $state.keys
+    if has_key($delta.changed,$key) then $at.values[$key]=$delta.changed[$key] end
+  end
+  $at.revision=$delta.revision
+  return $at
+end
+
+fn delivery($state,$generation,$event)
+  if $generation!=$state.generation or $event.headers.topic!=$state.topic or $event.headers.broker_service!="settingsd" then return $state end
+  if $event.headers.gap=="true" then return scoped_lost($state) end
+  $delta=$event.args
+  if type($delta)!="map" or $delta.schema!=1 or type($delta.changed)!="map" or not scoped_revision($delta.prev) or not scoped_revision($delta.revision) then
+    return scoped_lost($state)
+  end
+  if not deep_eq($delta.binding,$state.binding) then return $state end
+  if $state.work!=nil then
+    if len($state.buffer)==64 then return scoped_lost($state) end
+    $buffer=$state.buffer;push($buffer,$delta);$state.buffer=$buffer
+    return $state
+  end
+  if $state.current==nil and $delta.prev!=$delta.revision then return $state end
+  $state.current=scoped_advance($state,$delta,false)
+  if $state.current==nil then return scoped_lost($state) end
+  return $state
+end
+
+fn answered($state,$work,$body)
+  if not deep_eq($state.work,$work) or $work.kind!="read" then return $state end
+  $state.work=nil;$state.current=nil
+  if type($body)=="map" and $body.status=="current" and deep_eq($body.binding,$state.binding) and type($body.incarnation)=="string" and $body.incarnation!="" and scoped_revision($body.revision) and type($body.values)=="map" and deep_eq(sort(keys($body.values)),$state.keys) and not ($body.recovering ?? false) and not ($body.stale ?? false) then
+    $state.current=$body
+  end
+  $repair=$state.gap
+  if $state.current==nil then
+    $repair=$repair or any($state.buffer,fn($delta)=$delta.prev==$delta.revision)
+  else
+    for $delta in $state.buffer
+      $state.current=scoped_advance($state,$delta,true)
+      if $state.current==nil then $repair=true;break end
+    end
+  end
+  $state.buffer=[];$state.gap=false
+  if $repair then return scoped_lost($state) end
+  return $state
+end
+
+fn edit_request($state,$id,$changes,$resets=[])
+  if $state.current==nil then
+    return {status:"refused",hint:"Retry after settingsd confirms this scope"}
+  end
+  if not all(concat(keys($changes),$resets),fn($key)=contains($state.keys,$key)) then
+    return {status:"refused",hint:"Read the affected keys before editing them"}
+  end
+  return {status:"ready",body:{binding:$state.binding,expected_incarnation:$state.current.incarnation,expected_revision:$state.current.revision,operation_id:$id,changes:$changes,reset:$resets}}
+end

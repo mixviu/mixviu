@@ -112,6 +112,7 @@ fn sample(kind: &Kind, default: Option<&Value>) -> Value {
         Kind::Chords => json!(["Ctrl+Alt+U"]),
         Kind::Spawn => json!({"command": ["term"], "bindings": ["Super+T"]}),
         Kind::StartupPlacement => json!({"workspace":4,"placement":"maximized"}),
+        Kind::ImportMarker => json!({"state":"pending","claims":["window.gaps"]}),
         Kind::Tunable | Kind::AppDomain | Kind::Catalogue(_) => unreachable!(),
     }
 }

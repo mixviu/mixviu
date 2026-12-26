@@ -3,7 +3,7 @@
 //! Optional native executor over the host's EXISTING supervised connection.
 //! It never connects, takes the incoming receiver, spawns a task or polls.
 use crate::{
-    consumer::{Consumer, Work, WorkKind},
+    consumer::{Consumer, ScopedFollower, ScopedRead, ScopedWork, Work, WorkKind},
     *,
 };
 use Client as SupervisedClient;
@@ -30,6 +30,72 @@ pub fn live_generation(client: &Client) -> Option<u64> {
     let lifecycle = client.subscribe_state();
     let state = lifecycle.borrow();
     (*state == bus::native_client::ConnState::Connected).then(|| client.connection_generation())
+}
+
+/// Execute the scoped work on the host's existing supervised connection.
+/// Pass an owned request from the follower so the host can feed it deltas
+/// while this future runs. Use the same deadline for subscribe and read.
+pub async fn execute_scoped_until(
+    client: &Client,
+    work: &ScopedWork,
+    request: ReadRequest,
+    deadline: tokio::time::Instant,
+) -> Result<Option<ScopedRead>, Diagnostic> {
+    let fault = |message: String| Diagnostic::new("scoped_settings_io", "settingsd", message);
+    let live = || live_generation(client) == Some(work.generation);
+    if !live() {
+        return Err(fault("Settings work belongs to another connection".into()));
+    }
+    let result = tokio::time::timeout_at(deadline, async {
+        match work.kind() {
+            WorkKind::Subscribe => {
+                client
+                    .subscribe_topic(&topics::delta_topic(&request.binding.profile))
+                    .await
+                    .map_err(|error| fault(error.to_string()))?;
+                Ok(None)
+            }
+            WorkKind::Read => {
+                let body = serde_json::to_value(request).map_err(|error| fault(error.to_string()))?;
+                match client
+                    .call_typed("settingsd", "settings.get", body)
+                    .await
+                    .map_err(|error| fault(error.to_string()))?
+                {
+                    bus::PortReply::Ok { value, .. } => serde_json::from_value(value)
+                        .map(Some)
+                        .map_err(|error| fault(error.to_string())),
+                    bus::PortReply::AppError { message, .. } => Err(fault(message)),
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|_| fault("Settings work exceeded its deadline".into()))?;
+    if !live() {
+        return Err(fault("Connection changed during settings work".into()));
+    }
+    result
+}
+
+impl ScopedFollower {
+    /// The host keeps its incoming receiver and multiplexes deliveries with
+    /// scoped work. Filter the broker's owner stamp before decoding.
+    pub fn native_delta(&mut self, command: &IncomingCommand) -> Option<ScopedWork> {
+        let profile = command
+            .topic()
+            .and_then(|topic| topic.strip_prefix(topics::DELTA_TOPIC_PREFIX))?;
+        if profile != self.binding().profile || command.header(BROKER_SERVICE_HEADER) != Some("settingsd") {
+            return None;
+        }
+        if command.header(GAP_HEADER) == Some("true") {
+            return self.lost(command.generation);
+        }
+        match serde_json::from_str(&command.body) {
+            Ok(delta) => self.delta(command.generation, delta),
+            Err(_) => self.lost(command.generation),
+        }
+    }
 }
 
 /// Execute one fenced RECOVERY action, bounded to one second. Hosts multiplex

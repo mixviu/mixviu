@@ -17,4 +17,5 @@ pub(super) const KEYS: &[K] = &[
     // prefs writes it while the mode is auto; the daylight citizen clears
     // it at the next sunrise or sunset.
     .state("prefs"),
+    K::new("state.imported.<name>", ImportMarker, D::Null).state("settingsd"),
 ];

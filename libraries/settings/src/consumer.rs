@@ -10,6 +10,7 @@ use crate::{
     *,
 };
 use serde::Serialize;
+pub use crate::scoped::{ScopedFollower, ScopedRead, ScopedWork};
 use std::{
     collections::VecDeque,
     sync::{
@@ -19,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-static NEXT_CONSUMER: AtomicU64 = AtomicU64::new(1);
+pub(crate) static NEXT_CONSUMER: AtomicU64 = AtomicU64::new(1);
 
 /// Identity of accepted or installed data, without copying the full projection.
 #[derive(Clone, Debug, PartialEq, Serialize)]

@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-//! §2.9 `input.*`: the keyboard is applied by inputd (xkb), pointers and
-//! tablets by viud.
+//! §2.9 `input.*`: stored preferences awaiting wiring to the compositor.
 use super::{DefaultValue as D, Domain::*, KeyDef as K, Kind, Kind::*};
 
 const fn keyboard(path: &'static str, kind: Kind, default: D) -> K {
     K::new(path, kind, default)
         .on("input/keyboard", &[Input])
-        .applied("inputd")
+        .used_when("Unapplied: keyboard configuration is still read by viud at startup.")
 }
 const fn pointer(page: &'static str, path: &'static str, kind: Kind, default: D) -> K {
     K::new(path, kind, default)
         .on(page, &[Input])
-        .applied("viud")
+        .used_when("Unapplied: viud still uses its input configuration.")
 }
 const fn mouse(path: &'static str, kind: Kind, default: D) -> K {
     pointer("input/mouse", path, kind, default)
