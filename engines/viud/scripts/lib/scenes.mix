@@ -3895,7 +3895,8 @@ fn request_inner($s, $command, $args)
       end
       $s.response = {name:$name, recovery:$backup}
       $s = cap_recovery($s, $backup)
-      return adopt_edge_modes($s)
+      if $retirement == nil then $s = adopt_edge_modes($s) end
+      return $s
     elif $command == "reset" then
       -- Restoring a retired template would only have the next start retire it.
       require_current_template($s, $s.desired.origins[$name] ?? "")

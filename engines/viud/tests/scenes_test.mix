@@ -966,6 +966,17 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   check($s.open == nil and not $s.panels.right.held and not $s.panels.right.visible, "close releases hold and hides the edge")
   check(len(since($mark,"shell.panel.hold")) == 2 and len(since($mark,"shell.panel.mode")) == 0 and len(since($mark,"shell.panel.page.set")) == 0 and len(since($mark,"shell.props.get")) == 0 and len(since($mark,"shell.panel.state")) == 0, "cycle uses only two hold commands")
   check(len(since($mark,"write_atomic")) == 0 and state_bytes($s) == $saved and len(keys($s.desired.recovery)) == 0, "popup has no durable state")
+  $s.desired.modes = {right:"pinned"}
+  $s = $l.persist($s)
+  $host_state.panels.right.mode = "pinned"
+  $host_state.panels.right.visible = true
+  $s = $l.panel_snapshot($s)
+  $saved = state_bytes($s)
+  $mark = log_mark()
+  $s = $l.request($s, "open", {name:"example"})
+  $s = $l.request($s, "close", {name:"example"})
+  check($s.panels.right.mode == "pinned" and $s.panels.right.page == "other", "pinned base page returns after popup")
+  check(state_bytes($s) == $saved and len(since($mark,"shell.panel.modes.adopt")) == 0, "popup leaves saved mode and adoption alone")
   $s = $l.request($s, "open", {name:"example"})
   $host_state.generation = "restarted-host"
   $host_state.panels.right.held = false
@@ -2571,6 +2582,9 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   $s = $l.filesystem($s, {overflow:false, changes:[{path:$s.root .. "/panel/settings.conf.mix"}]})
   check(panel_row($s).edge == "bottom", "panel-side edit reaches Preferences")
   check(load_data($s.root .. "/panel/settings.conf.mix").tasks_scope == "current", "other user settings survive")
+  $saved_modes = {top:"hidden", bottom:"pinned"}
+  $s.desired.modes = $saved_modes
+  $s = $l.persist($s)
   $s = $l.request($s, "disable", {name:"panel"})
   $s = $l.request($s, "move", {name:"panel",edge:"top"})
   check($s.rc == 0 and not $s.scenes.panel.mounted and panel_row($s).edge == "top", "disabled panel position is editable and readable")
@@ -2580,6 +2594,7 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   check($s.rc == 0 and load_data($s.root .. "/panel/settings.conf.mix").edge == "top" and load_data($s.root .. "/panel/settings.conf.mix").tasks_scope == "current", "template reset carries panel user state")
   $s = $l.request($s, "enable", {name:"panel"})
   check($s.rc == 0 and $s.scenes.panel.edge == "top", "reset mounts at preserved user position")
+  check(deep_eq(load_data($s.root .. "/state.conf.mix").modes, $saved_modes), "disable, move, reset and re-enable retain edge modes")
   $settings_path=$s.root .. "/panel/settings.conf.mix"
   $settings_before=read_file($settings_path)
   $host_state.refuse_edge="left"
@@ -2659,12 +2674,15 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   $s=$l.request($s,"install",{template:"panel",enable:true})
   check($s.rc==0,"panel upgrade fixture installs with recorded shipped baseline")
   $settings_path=$s.root.."/panel/settings.conf.mix"
+  $s.desired.modes = {top:"hidden", bottom:"pinned"}
+  $s = $l.persist($s)
   $panel_settings="{edge: top,tasks_scope: current}\n"
   write_file($settings_path,$panel_settings)
   write_file($ut.."/panel/scene.mix",replace(read_file($ut.."/panel/scene.mix"),"hello","upgraded"))
   write_file($ut.."/panel/settings.conf.mix","{edge: right,tasks_scope: all}\n")
   $s=$l.request($s,"upgrade",{})
   check($s.rc==0 and $s.upgrades.panel==nil and $s.scenes.panel.edge=="top" and read_file($settings_path)==$panel_settings,"automatic panel upgrade preserves user edge and task scope")
+  check(deep_eq(load_data($s.root .. "/state.conf.mix").modes, {top:"hidden",bottom:"pinned"}), "upgrade retains edge modes")
   check($s.desired.templates.panel.settings_digest==hash_file($ut.."/panel/settings.conf.mix","sha256") and $s.desired.templates.panel.settings_digest!=hash_file($settings_path,"sha256"),"panel user settings never replace the shipped template baseline")
   check($s.scenes.panel.digest==hash_file($s.root.."/panel/scene.mix","sha256"),"panel accepted fingerprint uses raw code, without edge overlay")
   $before_state=state_bytes($s)
