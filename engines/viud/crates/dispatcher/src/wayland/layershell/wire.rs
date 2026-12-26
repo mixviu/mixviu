@@ -101,15 +101,21 @@ fn observe_input_geometry(map: &LayerMap, layer: &SmithayLayerSurface) -> bool {
                 .map(|(kind, rect)| (matches!(kind, RectangleKind::Add), *rect))
         });
         if previous.as_ref().is_some_and(|shape| {
-            shape.rect == rect && shape.layer == band && match (&shape.region, region.clone()) {
-                (None, None) => true,
-                (Some(old), Some(new)) => old.iter().copied().eq(new),
-                _ => false,
-            }
+            shape.rect == rect
+                && shape.layer == band
+                && match (&shape.region, region.clone()) {
+                    (None, None) => true,
+                    (Some(old), Some(new)) => old.iter().copied().eq(new),
+                    _ => false,
+                }
         }) {
             return false;
         }
-        *previous = Some(InputGeometry { rect, layer: band, region: region.map(Iterator::collect) });
+        *previous = Some(InputGeometry {
+            rect,
+            layer: band,
+            region: region.map(Iterator::collect),
+        });
         true
     })
 }
@@ -195,7 +201,9 @@ pub fn layer_destroyed(space: &protocols::space::state::SpaceState, surface: &Wl
             .find(|l| l.wl_surface() == surface)
             .cloned();
         if let Some(desktop_layer) = to_unmap {
-            let was_mapped = desktop_layer.user_data().get::<ObservedInputGeometry>()
+            let was_mapped = desktop_layer
+                .user_data()
+                .get::<ObservedInputGeometry>()
                 .is_some_and(|observed| observed.0.borrow().is_some());
             layer_map.unmap_layer(&desktop_layer);
             return observe_arranged_layers(&layer_map) || was_mapped;

@@ -11,6 +11,7 @@ use smithay::input::pointer::{ButtonEvent, MotionEvent};
 use smithay::utils::SERIAL_COUNTER;
 use testkit::{Harness, client::protocol_id};
 use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
     Anchor, ZwlrLayerSurfaceV1,
 };
@@ -61,32 +62,49 @@ impl PanelDesk {
         world::camera::pin::pin(&mut lp.inner);
         let panel = h.client.create_surface();
         let layer = h.client.layer(&panel, "panel");
-        let mut desk = Self { h, lp, panel, layer, window };
+        let mut desk = Self {
+            h,
+            lp,
+            panel,
+            layer,
+            window,
+        };
         desk.configure_panel();
         desk.h.client.attach(&desk.panel, 100, 30);
-        desk.h.roundtrip();
+        desk.h.dispatch_before_drain();
         // Establish focus with a single motion before testing stationary changes.
         desk.on_loop(|lp| {
+            lp.drain_protocol();
             let pointer = lp.state.seat.seat.get_pointer().unwrap();
-            pointer.motion(&mut lp.state, None, &MotionEvent {
-                location: (46.0, 51.0).into(),
-                serial: SERIAL_COUNTER.next_serial(),
-                time: 0,
-            });
+            pointer.motion(
+                &mut lp.state,
+                None,
+                &MotionEvent {
+                    location: (46.0, 51.0).into(),
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: 0,
+                },
+            );
             assert!(try_retarget_pointer(lp));
             lp.inner.comp.clear_input_geometry_dirty();
         });
-        assert_eq!(desk.h.client.state.pointer_enters, [(protocol_id(&desk.panel), 26.0, 11.0)]);
+        assert_eq!(
+            desk.h.client.state.pointer_enters,
+            [(protocol_id(&desk.panel), 26.0, 11.0)]
+        );
         desk.clear_events();
         desk
     }
 
     fn configure_panel(&mut self) {
+        // Null-buffer unmap resets the layer-shell role state.
+        self.layer.set_layer(Layer::Top);
         self.layer.set_anchor(Anchor::Top | Anchor::Left);
         self.layer.set_margin(40, 0, 0, 20);
         self.layer.set_size(100, 30);
         self.panel.commit();
-        self.h.roundtrip();
+        self.h.dispatch_before_drain();
+        self.on_loop(Loop::drain_protocol);
     }
 
     fn on_loop(&mut self, f: impl FnOnce(&mut Loop)) {
@@ -99,9 +117,10 @@ impl PanelDesk {
     }
 
     fn reconcile(&mut self) -> bool {
-        self.h.roundtrip();
+        self.h.dispatch_before_drain();
         let mut ran = false;
         self.on_loop(|lp| {
+            lp.drain_protocol();
             if lp.inner.comp.input_geometry_dirty() && try_retarget_pointer(lp) {
                 lp.inner.comp.clear_input_geometry_dirty();
                 ran = true;
@@ -113,12 +132,15 @@ impl PanelDesk {
     fn button(&mut self, state: ButtonState) {
         let dispatch = &mut self.h.wire.state;
         let pointer = dispatch.seat.seat.get_pointer().unwrap();
-        pointer.button(dispatch, &ButtonEvent {
-            button: BTN_LEFT,
-            state,
-            serial: SERIAL_COUNTER.next_serial(),
-            time: 0,
-        });
+        pointer.button(
+            dispatch,
+            &ButtonEvent {
+                button: BTN_LEFT,
+                state,
+                serial: SERIAL_COUNTER.next_serial(),
+                time: 0,
+            },
+        );
         pointer.frame(dispatch);
         self.h.roundtrip();
     }
@@ -141,20 +163,37 @@ impl PanelDesk {
 fn a_panel_hidden_and_shown_under_a_still_pointer_crosses_to_the_window_and_back() {
     let mut desk = PanelDesk::new();
     desk.h.client.attach_null(&desk.panel);
-    assert!(desk.reconcile(), "unmapping the panel must request a retarget");
+    assert!(
+        desk.reconcile(),
+        "unmapping the panel must request a retarget"
+    );
     desk.assert_crossing(&desk.panel, &desk.window, 46.0, 51.0);
     desk.clear_events();
 
     desk.configure_panel();
     desk.h.client.attach(&desk.panel, 100, 30);
-    assert!(desk.reconcile(), "mapping the panel must request a retarget");
+    assert!(
+        desk.reconcile(),
+        "mapping the panel must request a retarget"
+    );
     desk.assert_crossing(&desk.window, &desk.panel, 26.0, 11.0);
 
     let before = desk.h.client.state.buttons.len();
     desk.button(ButtonState::Pressed);
     assert_eq!(desk.h.client.state.buttons.len(), before + 1);
-    assert_eq!(desk.h.wire.state.seat.seat.get_pointer().unwrap().current_focus().as_ref().map(SurfaceHandle::wl),
-        Some(desk.h.handle_of(&desk.panel)));
+    assert_eq!(
+        desk.h
+            .wire
+            .state
+            .seat
+            .seat
+            .get_pointer()
+            .unwrap()
+            .current_focus()
+            .as_ref()
+            .map(SurfaceHandle::wl),
+        Some(desk.h.handle_of(&desk.panel))
+    );
     desk.button(ButtonState::Released);
 }
 
@@ -172,7 +211,10 @@ fn destroying_the_panel_surface_enters_the_window() {
     desk.panel.destroy();
     assert!(desk.reconcile());
     let state = &desk.h.client.state;
-    assert_eq!(state.pointer_enters, [(protocol_id(&desk.window), 46.0, 51.0)]);
+    assert_eq!(
+        state.pointer_enters,
+        [(protocol_id(&desk.window), 46.0, 51.0)]
+    );
     assert!(state.pointer_leaves.is_empty());
     assert_eq!(state.pointer_motions, 0);
 }
@@ -239,8 +281,9 @@ fn a_hundred_repaints_with_the_same_input_geometry_are_quiet() {
 fn a_grab_keeps_focus_through_panel_visibility_changes_until_release() {
     let mut desk = PanelDesk::new();
     desk.h.client.attach_null(&desk.panel);
-    desk.h.roundtrip();
+    desk.h.dispatch_before_drain();
     desk.on_loop(|lp| {
+        lp.drain_protocol();
         assert!(try_retarget_pointer(lp));
         lp.inner.comp.clear_input_geometry_dirty();
     });
@@ -254,7 +297,10 @@ fn a_grab_keeps_focus_through_panel_visibility_changes_until_release() {
         desk.h.client.attach(&desk.panel, 100, 30);
         assert!(!desk.reconcile());
         assert!(pointer.is_grabbed());
-        assert_eq!(pointer.current_focus().as_ref().map(SurfaceHandle::wl), Some(desk.h.handle_of(&desk.window)));
+        assert_eq!(
+            pointer.current_focus().as_ref().map(SurfaceHandle::wl),
+            Some(desk.h.handle_of(&desk.window))
+        );
         assert!(desk.h.client.state.pointer_enters.is_empty());
         assert!(desk.h.client.state.pointer_leaves.is_empty());
         desk.h.client.attach_null(&desk.panel);
@@ -267,6 +313,9 @@ fn a_grab_keeps_focus_through_panel_visibility_changes_until_release() {
     desk.button(ButtonState::Released);
     assert!(!pointer.is_grabbed());
     desk.clear_events();
-    assert!(desk.reconcile(), "the change must stay pending until the grab ends");
+    assert!(
+        desk.reconcile(),
+        "the change must stay pending until the grab ends"
+    );
     desk.assert_crossing(&desk.window, &desk.panel, 26.0, 11.0);
 }

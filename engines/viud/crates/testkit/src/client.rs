@@ -1029,7 +1029,9 @@ impl Dispatch<WlPointer, usize> for ClientState {
                 surface_y,
             } => {
                 state.enter_serial = Some(serial);
-                state.pointer_enters.push((protocol_id(&surface), surface_x, surface_y));
+                state
+                    .pointer_enters
+                    .push((protocol_id(&surface), surface_x, surface_y));
             }
             wl_pointer::Event::Leave { surface, .. } => {
                 state.pointer_leaves.push(protocol_id(&surface));

@@ -3016,7 +3016,9 @@ mod handler_impls {
                     if compositor::get_role(surface)
                         == Some(smithay::wayland::shell::wlr_layer::LAYER_SURFACE_ROLE)
                     {
-                        state.deferred.push(Deferred::LayerDestroyed(surface.clone()));
+                        state
+                            .deferred
+                            .push(Deferred::LayerDestroyed(surface.clone()));
                         state.schedule_redraw(RedrawReason::Layer);
                     }
                 },

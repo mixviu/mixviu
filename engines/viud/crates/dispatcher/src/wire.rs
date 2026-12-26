@@ -979,11 +979,12 @@ impl<A: WireTrait + 'static> Wire<A> {
         // changes take effect (and reserved space updates) without a remap.
         let mut layer_relayout = false;
         for (surface, reason) in &committed {
-            let (arranged, input_changed) = crate::wayland::layershell::dispatch::wire::arrange_on_commit(
-                self.inner.host_space(),
-                surface,
-                *reason,
-            );
+            let (arranged, input_changed) =
+                crate::wayland::layershell::dispatch::wire::arrange_on_commit(
+                    self.inner.host_space(),
+                    surface,
+                    *reason,
+                );
             layer_relayout |= arranged;
             if input_changed {
                 self.inner.layer_input_geometry_changed();
