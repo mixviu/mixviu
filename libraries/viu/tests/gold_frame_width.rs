@@ -271,7 +271,8 @@ fn narrow_captions_respond_to_clicks() {
 fn wide_frames_keep_the_main_rectangles() {
     // Recorded at 1286056c2 with the Studio house style and text scale 1. The
     // menu button drew to 74 there too, but its group ended at 72, so the
-    // title began under the button's last two points.
+    // title began under the button's last two points. Beside a menu button it
+    // now starts two points later, or one when it is centred in the gap.
     // Zero and two icons have the same group allocations in these cases.
     let ctx = context(1.0);
     for menu in [false, true] {
@@ -284,8 +285,8 @@ fn wide_frames_keep_the_main_rectangles() {
                 let (title, drawn_title) = match (width, menu, sparse) {
                     (480, _, true) => ([74.0, 206.0], [74.0, 206.0]),
                     (480, _, false) => ([74.0, 168.0], [74.0, 168.0]),
-                    (600, _, true) => ([129.609_38, 268.390_63], [129.625, 268.406_25]),
-                    (600, _, false) => ([110.609_375, 249.390_63], [110.625, 249.406_25]),
+                    (600, _, true) => ([130.609_38, 269.390_63], [130.625, 269.406_25]),
+                    (600, _, false) => ([111.609_375, 250.390_63], [111.625, 250.406_25]),
                     (640, true, true) => ([302.343_75, 366.0], [302.343_75, 366.0]),
                     (640, true, false) => ([302.343_75, 328.0], [302.343_75, 328.0]),
                     (640, false, true) => ([135.609_38, 274.390_63], [135.625, 274.406_25]),
