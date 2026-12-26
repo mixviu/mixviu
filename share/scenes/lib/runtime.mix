@@ -81,6 +81,37 @@ fn read_clock($clock, $again = false)
   return merge($new, {owed: 0, changed: $changed})
 end
 
+-- The calendar and top bar share this part of their behaviour's global
+-- $state. Count starts, since two failed reads can leave identical clocks.
+-- An event settles earlier gaps. A later gap survives the call.
+fn clock_event($read)
+  global $state
+  $state.gap = false
+  $state.event_reads = $state.event_reads + 1
+  $ticket = $state.event_reads
+  $state.reading = $state.reading + 1
+  try
+    $clock = $read($state.clock)
+    if $state.event_reads == $ticket then $state.clock = $clock end
+  finally
+    $state.reading = $state.reading - 1
+  end
+end
+
+-- A burst of gaps costs one minute read. An unanswered read for a new gap is
+-- owed three retries, like any first read; a gap among those restarts nothing.
+fn clock_minute($read)
+  global $state
+  if $state.reading > 0 then return end
+  $again = $state.clock.owed > 0
+  if $state.gap or $again then
+    $state.gap = false
+    $before = $state.event_reads
+    $clock = $read($state.clock, $again)
+    if $state.event_reads == $before then $state.clock = $clock end
+  end
+end
+
 -- Whether a props.changed delivery says that $name has just registered.
 fn arrived($a, $name)
   if $a.path != "services.registered" or type($a.new) != "list" then return false end
