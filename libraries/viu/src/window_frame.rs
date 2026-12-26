@@ -597,9 +597,7 @@ impl WindowFrame {
     /// for the shared layout solver while keeping native controls on top.
     pub fn finish_captions(&mut self, ui: &mut Ui, reserved: Option<Rect>) {
         if let Some(mut area) = self.geometry.get("window.captions").copied() {
-            if self.caption_alignment == design::title_band::Alignment::Center
-                && let Some(rect) = reserved
-            {
+            if let Some(rect) = reserved {
                 area.min.x = rect.min.x;
                 area.max.x = rect.max.x;
             }
