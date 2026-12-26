@@ -180,7 +180,9 @@ fn remount_rejects_unmatched_releases_even_after_enter() {
         serial: 4,
     };
     let wl = ObjectId::null();
-    let ignored = bar.seat.pointer_event(&wl, false, &hidden_press, CLOCK, 1.0);
+    let ignored = bar
+        .seat
+        .pointer_event(&wl, false, &hidden_press, CLOCK, 1.0);
     assert!(ignored.is_none());
     assert!(!bar.seat.over(&wl));
     bar.button(false);

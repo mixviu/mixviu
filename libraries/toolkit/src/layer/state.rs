@@ -260,10 +260,7 @@ impl SeatInput {
                 let (unit, delta) = if horizontal.discrete != 0 || vertical.discrete != 0 {
                     (
                         egui::MouseWheelUnit::Line,
-                        input::wheel(
-                            f64::from(horizontal.discrete),
-                            f64::from(vertical.discrete),
-                        ),
+                        input::wheel(f64::from(horizontal.discrete), f64::from(vertical.discrete)),
                     )
                 } else {
                     (
@@ -1991,7 +1988,10 @@ impl<P: LayerProgram + 'static> PointerHandler for State<P> {
                 event.position.1 as f32 / zoom,
             );
             let was_over = self.input.over(&wl);
-            let Some(input) = self.input.pointer_event(&wl, visible, &event.kind, pos, zoom) else {
+            let Some(input) = self
+                .input
+                .pointer_event(&wl, visible, &event.kind, pos, zoom)
+            else {
                 continue;
             };
             if matches!(event.kind, PointerEventKind::Enter { .. })
