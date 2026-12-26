@@ -815,16 +815,17 @@ fn close_places_limits_app_ids_to_256_bytes() {
         let app = "é".repeat(characters);
         let mut client = place_window(&process, &app);
         let row = window(&bus, SERVICE, &app);
+        client.destroy_window();
+        let saved = remembered_after_close(&bus, &[&row["id"]]);
+        assert_eq!(saved["apps"].get(&app).is_some(), fits, "{saved}");
         if !fits {
+            let _client = place_window(&process, &app);
+            let row = window(&bus, SERVICE, &app);
             // A keep-above save uses the snapshot builder without arming the guard.
             bus.call(SERVICE, "comp.window.keep_above", target(&row));
             let saved = bus.call(SERVICE, "comp.windows.remembered", json!({}));
             assert!(saved["apps"].get(&app).is_some(), "{saved}");
-            bus.call(SERVICE, "comp.windows.forget", json!({"app_id": app}));
         }
-        client.destroy_window();
-        let saved = remembered_after_close(&bus, &[&row["id"]]);
-        assert_eq!(saved["apps"].get(&app).is_some(), fits, "{saved}");
     }
 }
 
