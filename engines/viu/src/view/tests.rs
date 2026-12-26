@@ -1007,7 +1007,11 @@ time: {{widget: "text", bold: true, text: "{time}", {sizing}}}
     )
 }
 
-fn clock_frame(scene: &mut SceneUi, bar: f32) -> Vec<(String, f32, egui::Rect)> {
+fn clock_frame(
+    scene: &mut SceneUi,
+    bar: f32,
+    readback: &mut readback::Readback,
+) -> Vec<(String, f32, egui::Rect)> {
     let ctx = egui::Context::default();
     scene.setup(&ctx);
     let mut output = ctx.run_ui(
@@ -1015,8 +1019,13 @@ fn clock_frame(scene: &mut SceneUi, bar: f32) -> Vec<(String, f32, egui::Rect)> 
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360., bar))),
             ..Default::default()
         },
-        |ui| scene.show(ui, &mut Vec::new()),
+        |ui| {
+            let mut messages = Vec::new();
+            scene.show_with_readback(ui, &mut messages, Some(readback));
+            assert!(messages.iter().all(|m| event_of(m).is_none()));
+        },
     );
+    readback.complete(scene.content());
     output.textures_delta.clear();
     output
         .shapes
@@ -1045,14 +1054,15 @@ fn fitted_clocks_keep_their_text_in_both_bars() {
         (3., Some(18.), 33., 23.),
     ] {
         let mut desktop = settings::Desktop::default();
-        desktop.accessibility.text_scale = scale;
+        desktop.ui.text_scale = scale;
         desktop.appearance.font_size = interface;
         let look =
             Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
         for (bottom, bar, expected_time) in [(true, 52., bottom_size), (false, 36., top_size)] {
             let source = clock_source(bottom, true, "9:59");
             let mut scene = SceneUi::with_look(content(&source, None, false), look.clone());
-            let text = clock_frame(&mut scene, bar);
+            let mut readback = readback::Readback::default();
+            let text = clock_frame(&mut scene, bar, &mut readback);
             let rects = &scene.layout.nodes;
             let time = text.iter().find(|(label, ..)| label == "9:59").unwrap();
             assert_eq!(time.1, expected_time, "bottom={bottom}, scale={scale}, font={interface:?}");
@@ -1060,6 +1070,10 @@ fn fitted_clocks_keep_their_text_in_both_bars() {
             let show_date = bottom && scale <= 1.25;
             assert_eq!(rects.contains_key("date"), show_date);
             assert_eq!(text.iter().any(|(label, ..)| label == "Sun 27 Dec"), show_date);
+            if bottom {
+                let (nodes, _) = readback.reply(egui::emath::TSTransform::IDENTITY, None);
+                assert_eq!(nodes["date"]["hidden"] == json!(true), !show_date);
+            }
             for (label, size, painted) in text {
                 let id = if label == "9:59" { "time" } else { "date" };
                 let rect = rects[id];
@@ -1071,11 +1085,11 @@ fn fitted_clocks_keep_their_text_in_both_bars() {
             if scale == 1. {
                 let original = clock_source(bottom, false, "9:59");
                 let mut original = SceneUi::with_look(content(&original, None, false), look.clone());
-                clock_frame(&mut original, bar);
+                clock_frame(&mut original, bar, &mut readback::Readback::default());
                 assert_eq!(*rects, original.layout.nodes);
                 let changed = clock_source(bottom, true, "10:00");
                 let mut changed = SceneUi::with_look(content(&changed, None, false), look.clone());
-                let changed = clock_frame(&mut changed, bar);
+                let changed = clock_frame(&mut changed, bar, &mut readback::Readback::default());
                 assert!(changed.iter().any(|(label, size, _)| label == "10:00" && *size == expected_time));
             }
         }
@@ -1092,7 +1106,7 @@ fn fitted_clock_uses_the_design_line_height() {
     let source = clock_source(false, true, "9:59");
     let mut scene = SceneUi::with_theme(content(&source, None, false), theme);
     assert_eq!(scene.text_styles().ui.line_height, Some(25.));
-    let text = clock_frame(&mut scene, 36.);
+    let text = clock_frame(&mut scene, 36., &mut readback::Readback::default());
     assert!(text.iter().any(|(label, size, _)| label == "9:59" && *size == 17.));
     assert_eq!(scene.layout.nodes["time"].height(), 25.);
 }
@@ -1111,7 +1125,7 @@ date: {widget: "text", width: 50, shrink: 0, optional: true, size: 11, text: "Su
 ```
 "#;
     let mut scene = SceneUi::new(content(source, None, false));
-    let text = clock_frame(&mut scene, 40.);
+    let text = clock_frame(&mut scene, 40., &mut readback::Readback::default());
     assert_eq!(text.len(), 1);
     assert_eq!(text[0].0, "10:00");
     assert!((10. ..24.).contains(&text[0].1));

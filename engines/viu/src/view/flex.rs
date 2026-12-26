@@ -589,6 +589,7 @@ impl<'a> Builder<'a> {
         node: &Node,
         mut style: Style,
         main: Axis,
+        responsive: bool,
     ) -> Style {
         // Only bounded text needs its ancestors to release min-content width.
         // Ordinary button/icon groups must keep their content minimums.
@@ -630,9 +631,13 @@ impl<'a> Builder<'a> {
         // A fixed height keeps its children's intrinsic height; the
         // vertical padding gives way.
         if let Some(height) = number(node, "height") {
-            let content = children(node)
-                .filter_map(|id| self.intrinsic_height(nodes, id, 0))
-                .fold(0.0_f32, f32::max);
+            let heights = children(node).filter_map(|id| self.intrinsic_height(nodes, id, 0));
+            let content = if responsive && main == Axis::Vertical {
+                let (height, count) = heights.fold((0.0, 0_usize), |(sum, n), h| (sum + h, n + 1));
+                height + count.saturating_sub(1) as f32 * number(node, "row_gap").unwrap_or(gap)
+            } else {
+                heights.fold(0.0_f32, f32::max)
+            };
             let available = (height - content).max(0.0);
             let vertical = top + bottom;
             if vertical > 0.0 {
@@ -724,7 +729,19 @@ impl<'a> Builder<'a> {
                 } else {
                     Axis::Vertical
                 };
-                let mut style = self.container_style(nodes, node, style, main);
+                let inner = Parent { main };
+                let kids: Vec<NodeId> = children(node)
+                    .filter_map(|child| {
+                        self.element(nodes, child, inner, Origin { source, key: &key }, depth + 1)
+                    })
+                    .collect();
+                let optional = kids.iter().copied().find(|&child| {
+                    self.tree.get_node_context(child).is_some_and(|m| {
+                        nodes.get(&m.id).is_some_and(|n| flag(n, "optional"))
+                    })
+                });
+                let responsive = optional.is_some() || kids.iter().any(|child| self.responsive.contains(child));
+                let mut style = self.container_style(nodes, node, style, main, responsive);
                 if node.family == "grid" {
                     style.display = Display::Grid;
                     let auto = port_text(node, "columns") == "auto";
@@ -755,18 +772,6 @@ impl<'a> Builder<'a> {
                     // decide the responsive grid's width.
                     style.min_size.width = lpa(number(node, "min_width").unwrap_or(0.0));
                 }
-                let inner = Parent { main };
-                let kids: Vec<NodeId> = children(node)
-                    .filter_map(|child| {
-                        self.element(nodes, child, inner, Origin { source, key: &key }, depth + 1)
-                    })
-                    .collect();
-                let optional = kids.iter().copied().find(|&child| {
-                    self.tree.get_node_context(child).is_some_and(|m| {
-                        nodes.get(&m.id).is_some_and(|n| flag(n, "optional"))
-                    })
-                });
-                let responsive = optional.is_some() || kids.iter().any(|child| self.responsive.contains(child));
                 if responsive {
                     cap_to_parent(&mut style);
                 }

@@ -592,12 +592,11 @@ pub(crate) fn paint(
                     };
                     let colour = scene_colour(&scene.theme(), role).unwrap_or(ink);
                     let mut text = port_text(&node, "text").to_owned();
-                    let painter = if item.fitted_size.is_some() {
+                    let fitted_painter = item.fitted_size.map(|_| {
                         text.truncate(text.lines().next().map_or(0, str::len));
                         painter.with_clip_rect(rect)
-                    } else {
-                        painter.clone()
-                    };
+                    });
+                    let painter = fitted_painter.as_ref().unwrap_or(&painter);
                     if flag(&node, "wrap") {
                         let lines = super::flex::wrap_text(
                             &text,

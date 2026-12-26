@@ -407,7 +407,6 @@ fn embedded(dialog: bool) -> Arc<Theme> {
     }
 }
 
-/// One scene surface's program.
 struct CachedLayout {
     context: egui::Context,
     pixels_per_point: f32,
@@ -415,6 +414,7 @@ struct CachedLayout {
     layout: SceneLayout,
 }
 
+/// One scene surface's program.
 pub struct SceneUi {
     motion: toolkit::scene_motion::SceneMotion,
     content: Arc<Content>,

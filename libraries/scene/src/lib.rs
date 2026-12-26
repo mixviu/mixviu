@@ -402,11 +402,11 @@ fn fills_main(node: &RawNode, axis: &str) -> bool {
         || node.ports.get(axis).and_then(JsonValue::as_str) == Some("fill")
 }
 
-fn constrained_axis(
-    mut id: &str,
+fn constrained_axis<'a>(
+    mut id: &'a str,
     axis: &str,
     doc: &SceneDocument,
-    parents: &HashMap<&str, &str>,
+    parents: &HashMap<&str, &'a str>,
 ) -> bool {
     let min = format!("min_{axis}");
     let max = format!("max_{axis}");
@@ -419,11 +419,8 @@ fn constrained_axis(
         {
             return true;
         }
-        if ports.get(axis).and_then(JsonValue::as_str) == Some("fill") {
-            return true;
-        }
         let Some(&parent) = parents.get(id) else {
-            return axis == "height" && id == "root" && fills_main(node, axis);
+            return id == "root" && fills_main(node, axis);
         };
         let family = &doc.nodes[parent].widget;
         if !matches!(family.as_str(), "row" | "column" | "grid") {
