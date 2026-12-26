@@ -797,7 +797,7 @@ fn mode_case()
   ready("shell","shell.ping")
   start_child("loader",[$mix,"--serve",$repo.."/engines/viud/scripts/scenes.mix","--name","scenes"])
   ready("scenes","scenes.list")
-  $seat_source = "---\nscene: 1\nname: mode-bottom\ncitizen: panel-snapshot-gate\nwindow: {\"kind\":\"edge\",\"edge\":\"bottom\"}\n---\n```mix\nroot: {widget: text, text: Mode witness}\n```\n"
+  $seat_source = "---\nscene: 1\nname: mode-bottom\ncitizen: panel-snapshot-gate\nwindow: {\"kind\":\"edge\",\"edge\":\"bottom\"}\n---\n```mix\nroot: {widget: text, text: 'Mode witness'}\n```\n"
   if $config.case != "mode-owner" then rpc("shell","shell.scene.load",{source:$seat_source}) end
   if $config.case=="mode-owner" then
     $revision=rpc("settingsd","settings.status",{binding:$binding}).revision
