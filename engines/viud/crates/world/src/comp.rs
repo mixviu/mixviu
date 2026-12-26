@@ -67,6 +67,7 @@ use surfaces::{Registry, SurfaceId, SurfaceRole};
 /// The workspace a fresh `CompState` is on (the default: workspace 1 of
 /// 4). Live code reads [`CompState::current_workspace`].
 pub const CURRENT_WORKSPACE: u32 = 1;
+const MAX_SAVED_TILE_SPLITS: usize = 256;
 
 #[cfg(test)]
 mod placement_marker_tests {
@@ -1118,6 +1119,53 @@ impl CompState {
             .get(&(output.to_owned(), workspace))
             .copied()
             .unwrap_or_default()
+    }
+
+    pub fn saved_tile_splits(&self) -> serde_json::Value {
+        let specs = self
+            .tile_specs
+            .iter()
+            .filter(|((_, workspace), _)| *workspace <= self.workspaces.count);
+        // Keep the live layout first if new splits push the saved set over
+        // the cap. The other rows may belong to displays still to be seen.
+        let splits: Vec<_> = specs
+            .clone()
+            .filter(|((output, _), _)| self.usable.contains_key(output))
+            .chain(specs.filter(|((output, _), _)| !self.usable.contains_key(output)))
+            .take(MAX_SAVED_TILE_SPLITS)
+            .map(|((output, workspace), spec)| {
+                serde_json::json!({"output": output, "workspace": workspace, "spec": spec.body()})
+            })
+            .collect();
+        serde_json::Value::Array(splits)
+    }
+
+    pub fn restore_tile_splits(&mut self, splits: &serde_json::Value) {
+        // Outputs may be mapped in stages or absent for a whole session.
+        // A work-area refresh only retires a split on known removal.
+        for row in splits
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(MAX_SAVED_TILE_SPLITS)
+        {
+            let Some(output) = row["output"].as_str().filter(|name| {
+                name.len() <= 256 && !name.trim().is_empty() && !name.chars().any(char::is_control)
+            }) else {
+                continue;
+            };
+            let Some(workspace) = row["workspace"]
+                .as_u64()
+                .filter(|index| (1..=u64::from(self.workspaces.count)).contains(index))
+            else {
+                continue;
+            };
+            if let Some(spec) = comp_model::tiling::SplitSpec::parse(&row["spec"]) {
+                self.tile_specs
+                    .entry((output.into(), workspace as u32))
+                    .or_insert(spec);
+            }
+        }
     }
 
     pub fn has_tile_layout(&self) -> bool {
