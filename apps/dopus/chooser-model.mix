@@ -40,7 +40,8 @@ fn ch_project($file_op,$s)
     $c=$s.request.choices[$i]
     push($options,{id:"choice:"..to_string($i),type:if len($c.options)==0 then "checkbox" else "select" end,label:$c.label,value:$s.choices[$c.id],options:$c.options})
   end
-  if $s.error!="" then push($options,{id:"error",type:"label",label:"",value:$s.error,read_only:true}) end
+  -- Each refusal comes into view, however far the choices are scrolled.
+  if $s.error!="" then push($options,{id:"error",type:"label",label:"",value:$s.error,read_only:true,reveal:$s.refusals ?? 0}) end
   $selected_places=[]
   for $p in $s.places
     try
