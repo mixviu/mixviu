@@ -231,6 +231,10 @@ impl WindowOwner {
         }
     }
 
+    fn bound(&self) -> bool {
+        self.rows.values().any(WindowRow::ours)
+    }
+
     /// Reads only this surface's rows again.
     async fn confirm(&mut self, get: &mut impl AsyncFnMut(&str) -> Option<Value>) {
         let ids: Vec<String> = self
@@ -257,9 +261,8 @@ impl WindowOwner {
         event: BoundedIncomingEvent,
         get: &mut impl AsyncFnMut(&str) -> Option<Value>,
     ) {
+        // `follow` renews the watch after an overflow.
         let BoundedIncomingEvent::Command(event) = event else {
-            self.topic_seq = None;
-            self.resync(get).await;
             return;
         };
         if event.topic() != Some(self.topic.as_str())
@@ -317,7 +320,7 @@ impl WindowOwner {
             ("pid", Some(v)) if v.is_u64() || v.is_null() => {
                 row.same_pid = v.as_u64() == Some(self.pid)
             }
-            ("wayland_surface_id", Some(v)) if v.is_u64() => {
+            ("wayland_surface_id", Some(v)) if v.is_u64() || v.is_null() => {
                 row.same_surface = v.as_u64() == Some(self.surface)
             }
             ("content_clipped", Some(Value::Bool(v))) => row.clipped = *v,
@@ -493,18 +496,25 @@ impl Run {
 
 const REGISTRY: &str = "noded.props.changed";
 
-fn compositor_returned(event: &BoundedIncomingEvent, comp: &str) -> bool {
+/// Whether the compositor may have come back without its watch. It did if the
+/// registry says so; it may have if a record that could say so was lost.
+fn renews_watch(event: &BoundedIncomingEvent, comp: &str) -> bool {
     let BoundedIncomingEvent::Command(command) = event else {
-        return false;
+        return true;
     };
+    if command.topic() != Some(REGISTRY) {
+        return false;
+    }
     let body = &command.args;
+    if body["gap"] == true || command.header("gap") == Some("true") {
+        return true;
+    }
     let present = |names: &Value| {
         names
             .as_array()
             .is_some_and(|names| names.iter().any(|name| name == comp))
     };
-    command.topic() == Some(REGISTRY)
-        && command.header("broker_service") == Some("noded")
+    command.header("broker_service") == Some("noded")
         && body["path"] == "services.registered"
         && present(&body["new"])
         && (!present(&body["old"])
@@ -624,30 +634,32 @@ async fn follow(
                 if !client.is_connected() || client.connection_generation() != generation {
                     continue;
                 }
-                if let BoundedIncomingEvent::Command(command) = &event {
-                    if command.generation != generation { continue; }
-                    if command.topic() == Some(REGISTRY) {
-                        if compositor_returned(&event, &comp) {
-                            // The new service needs its own watch before the read.
-                            watching = false;
-                            window.publisher = None;
-                            window.same_display = None;
-                            retry = Retry::new();
-                        }
-                        continue;
-                    }
+                if let BoundedIncomingEvent::Command(command) = &event
+                    && command.generation != generation
+                {
+                    continue;
                 }
-                if matches!(event, BoundedIncomingEvent::Overflow { .. }) {
+                if renews_watch(&event, &comp) {
+                    // A new service needs its own watch before the read.
+                    watching = false;
+                    window.publisher = None;
+                    window.same_display = None;
+                    retry = Retry::new();
                     run = Run::default();
-                } else {
-                    run.record();
+                    continue;
                 }
+                run.record();
                 window.event(event, &mut get).await;
                 retry.update(window.stale || !subscribed || !watching || !registry);
             }
             () = retry.due() => {}
             () = run.ended() => {
-                if suspended { window.confirm(&mut get).await; }
+                if suspended {
+                    window.confirm(&mut get).await;
+                } else if !window.bound() {
+                    // The lost record may be the one that added this window.
+                    window.resync(&mut get).await;
+                }
             }
             // At most one read a second, however much input arrives.
             () = async {
@@ -822,10 +834,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn overflow_discards_older_deltas_and_reads_once() {
-        let mut window = subscribed().await;
-        let mut props = Props::default();
-        props.row["content_clipped"] = json!(false);
+    async fn overflow_discards_older_deltas_and_renews_the_watch() {
         let (tx, mut rx) = bus::native_client::bounded_incoming_injector(32);
         for seq in 1..=35 {
             let delta = json!({"path":"windows.s1.content_clipped","new":seq <= 32});
@@ -834,20 +843,19 @@ mod tests {
             };
             assert!(tx.try_send(command));
         }
-        drop(tx);
-        while let Some(event) = next_event(&mut rx).await {
-            send(&mut window, &mut props, event).await;
-        }
+        // The queue also carried the registry, so its return may be lost too.
+        let event = next_event(&mut rx).await.unwrap();
+        assert!(renews_watch(&event, "comp"));
         assert_eq!(rx.overflow_count(), 3);
-        assert_eq!(props.requests, ["windows"]);
-        assert!(!window.decision().clipped);
+        drop(tx);
+        assert!(next_event(&mut rx).await.is_none());
     }
 
     #[test]
     fn only_the_configured_compositor_return_renews_the_watch() {
         let arrived = |old: Value, new: Value, cause: &str| {
             let body = json!({"path":"services.registered","old":old,"new":new,"cause":cause});
-            compositor_returned(&event(REGISTRY, body), "comp-test")
+            renews_watch(&event(REGISTRY, body), "comp-test")
         };
         let live = json!(["comp-test"]);
         assert!(!arrived(live.clone(), json!([]), "disconnect:comp-test"));
@@ -857,7 +865,37 @@ mod tests {
             "register:comp"
         ));
         assert!(arrived(json!([]), live.clone(), "register:comp-test"));
-        assert!(arrived(live.clone(), live, "register:comp-test"));
+        assert!(arrived(live.clone(), live.clone(), "register:comp-test"));
+
+        let back = |path: &str| json!({"path":path,"old":[],"new":live});
+        let renews = |topic: &str, body: Value| renews_watch(&event(topic, body), "comp-test");
+        assert!(!renews(REGISTRY, back("services.other")));
+        assert!(!renews("other.props.changed", back("services.registered")));
+        assert!(renews(REGISTRY, json!({"gap":true,"lost_count":3})));
+        assert!(!renews("comp-test.props.changed", json!({"gap":true})));
+    }
+
+    #[tokio::test]
+    async fn an_unbound_window_finds_its_row_with_one_read() {
+        let mut window = WindowOwner::new("comp", 42, 9, 123);
+        let mut props = Props {
+            row: Value::Null,
+            ..Props::default()
+        };
+        window
+            .rebind(&mut async |path: &str| props.get(path).await)
+            .await;
+        assert!(!window.bound());
+        props = Props::default();
+        window
+            .resync(&mut async |path: &str| props.get(path).await)
+            .await;
+        assert_eq!(props.requests, ["windows"]);
+        assert!(window.bound() && window.decision().clipped);
+        let unmapped = json!({"path":"windows.s1.wayland_surface_id","new":null});
+        send(&mut window, &mut props, event("comp.props.changed", unmapped)).await;
+        assert!(!window.bound());
+        assert_eq!(props.requests, ["windows"]);
     }
 
     #[tokio::test]
