@@ -174,6 +174,15 @@ fn remount_rejects_unmatched_releases_even_after_enter() {
     bar.button(true);
     assert!(bar.draw(0.9).is_pointer_button_down_on());
     bar.hide();
+    let hidden_press = PointerEventKind::Press {
+        time: 1,
+        button: BTN_LEFT,
+        serial: 4,
+    };
+    let wl = ObjectId::null();
+    let ignored = bar.seat.pointer_event(&wl, false, &hidden_press, CLOCK, 1.0);
+    assert!(ignored.is_none());
+    assert!(!bar.seat.over(&wl));
     bar.button(false);
     assert!(bar.events.is_empty());
     assert!(!bar.draw(1.0).clicked());
