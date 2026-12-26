@@ -1800,7 +1800,7 @@ mod tests {
         let mds_root = dir.path().join("mds");
         std::fs::create_dir(&mds_root).unwrap();
         let mds = Arc::new(SqliteCasMds::open(&mds_root).unwrap());
-        let store = Arc::new(SqliteMailStore::new(Arc::clone(&mds)));
+        let store = Arc::new(SqliteMailStore::new(Arc::clone(&mds), "mail.example.org"));
         (dir, mds, store)
     }
 
