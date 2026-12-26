@@ -52,11 +52,20 @@ pub fn minimum_height(ctx: &egui::Context, minimum: f32) -> f32 {
     let grown = toolkit::field::text_height(body, 1) - toolkit::field::text_height(0.0, 1);
     minimum + 5.0 * grown
 }
-/// The height an open window has to grow to, once for each new least height. A
-/// new minimum alone does not resize a window, and a tiled one may not grow.
-fn taller(least: &mut f32, minimum: f32, height: f32) -> Option<f32> {
-    let before = std::mem::replace(least, minimum);
-    (before > 0.0 && minimum > before && height < minimum).then_some(minimum)
+/// [`minimum_height`] for the window of a chooser's `model`.
+fn least_height(ctx: &egui::Context, model: &Value) -> f32 {
+    let minimum = model["viewport"]["minimum"][1].as_f64();
+    minimum_height(ctx, minimum.unwrap_or(240.0) as f32)
+}
+/// The height a window that is too short has to ask for. A new minimum does not
+/// resize an open window, nor does the compositor apply it when it restores one.
+/// It asks once until it has been tall enough, as a tiled window may not grow.
+fn taller(asked: &mut Option<f32>, least: f32, height: f32) -> Option<f32> {
+    if height >= least {
+        *asked = None;
+        return None;
+    }
+    (asked.replace(least) != Some(least)).then_some(least)
 }
 fn is_driven_input(command: &str) -> bool {
     command.starts_with("files.ui.") && !matches!(command, "files.ui.tree" | "files.ui.capture")
@@ -86,8 +95,8 @@ struct Window {
     mapped: bool,
     /// The size the window opened at. A later change would resize it.
     opened: Option<[f32; 2]>,
-    /// The least height at the last pass, or 0 before the first.
-    least: f32,
+    /// The height it asked for since it was last tall enough.
+    asked: Option<f32>,
     applied_focus: Option<Value>,
     fatal: Option<String>,
     frame: crate::window_frame::WindowFrame,
@@ -153,7 +162,7 @@ impl Window {
             created: std::time::Instant::now(),
             mapped: false,
             opened: None,
-            least: 0.0,
+            asked: None,
             applied_focus: None,
             fatal: None,
             frame: crate::window_frame::WindowFrame::undecorated(),
@@ -305,12 +314,9 @@ impl Window {
                 let mut projected = self.model.clone();
                 projected["__viu_window_client"] = json!(crate::window_frame::is_client(&settings));
                 projected["__viu_metrics"] = metrics(&ctx);
-                let minimum = self.model["viewport"]["minimum"][1]
-                    .as_f64()
-                    .unwrap_or(240.0) as f32;
+                let least = least_height(&ctx, &self.model);
                 let size = ctx.content_rect().size();
-                if let Some(height) = taller(&mut self.least, minimum_height(&ctx, minimum), size.y)
-                {
+                if let Some(height) = taller(&mut self.asked, least, size.y) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
                         size.x, height,
                     )));
@@ -382,7 +388,7 @@ impl Window {
                 {
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
                         w as f32,
-                        (h as f32).max(self.least),
+                        (h as f32).max(least_height(&ctx, &self.model)),
                     )));
                     let _ = reply.send((0, json!({"accepted":true})));
                     continue;
@@ -1355,16 +1361,21 @@ mod tests {
     }
 
     #[test]
-    fn an_open_window_grows_once_for_each_new_least_height() {
-        let mut least = 0.0;
-        // The window opens tall enough by itself.
-        assert_eq!(taller(&mut least, 240.0, 200.0), None);
-        assert_eq!(taller(&mut least, 455.0, 240.0), Some(455.0));
-        // A tiled window stays short; it is not asked again.
-        assert_eq!(taller(&mut least, 455.0, 240.0), None);
-        // Smaller text never resizes a window, nor larger text a tall one.
-        assert_eq!(taller(&mut least, 240.0, 455.0), None);
-        assert_eq!(taller(&mut least, 455.0, 600.0), None);
+    fn a_short_window_asks_once_for_its_least_height() {
+        let mut asked = None;
+        assert_eq!(taller(&mut asked, 240.0, 450.0), None);
+        // The text grows while the window is open. A tiled window stays short,
+        // and is not asked again.
+        assert_eq!(taller(&mut asked, 455.0, 450.0), Some(455.0));
+        assert_eq!(taller(&mut asked, 455.0, 450.0), None);
+        assert_eq!(taller(&mut asked, 500.0, 450.0), Some(500.0));
+        // Smaller text never resizes a window.
+        assert_eq!(taller(&mut asked, 240.0, 450.0), None);
+        // The text grows while the window is maximised. Restored, it is short.
+        assert_eq!(taller(&mut asked, 455.0, 1000.0), None);
+        assert_eq!(taller(&mut asked, 455.0, 240.0), Some(455.0));
+        assert_eq!(taller(&mut asked, 455.0, 455.0), None);
+        assert_eq!(taller(&mut asked, 455.0, 240.0), Some(455.0));
     }
 
     #[test]
