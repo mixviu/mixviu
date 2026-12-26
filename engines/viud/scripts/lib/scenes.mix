@@ -2422,8 +2422,9 @@ fn restore_topbar_default($s)
       $top = $snapshot.panels.top
       if type($snapshot.generation) != "string" or type($snapshot.output) != "string" or $top.page != $bar.page or $top.held == true then continue end
       if $s.mode_fallback_outputs[$snapshot.output] == $snapshot.generation then continue end
-      if $top.visible != true then
-        if $top.mode != "hidden" or $top.mode_owner == "settings" then continue end
+      -- A hover reveal can be visible while the bar is still hidden by mode.
+      if $top.mode == "hidden" then
+        if $top.mode_owner == "settings" then continue end
         $args = {edge:"top", output:$snapshot.output}
         if $s.mode_diagnostic.error_code == "SCENES_HOST_TOO_OLD" then
           $reply = $s.io.rpc($s.host, "shell.panel.pin", $args)
@@ -2433,6 +2434,8 @@ fn restore_topbar_default($s)
           $reply = $s.io.rpc($s.host, "shell.panel.mode", merge($args, {mode:$default, intent:"restore"}))
         end
         if $reply == nil or $reply.accepted == false or $reply.applied == false or $reply.error_code != nil then continue end
+      elif not contains(["pinned", "docked"], $top.mode) then
+        continue
       end
       $s.mode_fallback_outputs[$snapshot.output] = $snapshot.generation
     catch $ignored
