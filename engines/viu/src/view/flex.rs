@@ -1263,7 +1263,13 @@ fn floor_extent(tree: &TaffyTree<Meta>, id: NodeId, main: Axis) -> f32 {
         return raised(along(fit.natural(true)));
     }
     let children = tree.children(id).unwrap_or_default();
-    if children.is_empty() || style.display != Display::Flex || style.flex_wrap == FlexWrap::Wrap {
+    // A box that scrolls along `main` is meant to hold more than it shows.
+    let scrolls = !horizontal && style.overflow.y == Overflow::Scroll;
+    if children.is_empty()
+        || scrolls
+        || style.display != Display::Flex
+        || style.flex_wrap == FlexWrap::Wrap
+    {
         return allocated;
     }
     let (padding, border) = (layout.padding, layout.border);
