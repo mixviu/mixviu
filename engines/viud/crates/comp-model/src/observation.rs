@@ -30,9 +30,11 @@ pub const FOCUS_TOPIC_SUFFIX: &str = "focus.changed";
 pub const PLACEMENT_TOPIC_SUFFIX: &str = "window.placement.changed";
 pub const PLACEMENT_REQUESTED_TOPIC_SUFFIX: &str = "window.menu.changed";
 pub const DECORATIONS_TOPIC_SUFFIX: &str = "window.decorations.changed";
+pub const TILES_TOPIC_SUFFIX: &str = "tiles.changed";
 /// Window extensions, after the lab ones: their own list, so a feature that
 /// adds a lab topic and this one never edit the same lines.
-pub const WINDOW_EXTENSION_TOPIC_SUFFIXES: [&str; 1] = [DECORATIONS_TOPIC_SUFFIX];
+pub const WINDOW_EXTENSION_TOPIC_SUFFIXES: [&str; 2] =
+    [DECORATIONS_TOPIC_SUFFIX, TILES_TOPIC_SUFFIX];
 pub const WINDOW_MENU_LAYER: &str = "viu-window-menu";
 pub const OUTPUT_TOPIC_SUFFIX: &str = "output.changed";
 pub const CORNER_ENTERED_TOPIC_SUFFIX: &str = "corner.entered";
@@ -343,6 +345,7 @@ pub struct SurfaceEdgeWindow {
 #[serde(untagged)]
 pub enum PropValue {
     Clip(Option<crate::request::ClipRect>),
+    Interactive(Option<crate::snapshot::InteractiveSnapshot>),
     FloatGeometry(Option<Box<crate::snapshot::FloatGeometrySnapshot>>),
     Null(()),
     Bool(bool),
@@ -430,6 +433,10 @@ impl TopicMessage {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ObservationRecord {
     PlacementRequested {
+        payload: Value,
+        event_seq: u64,
+    },
+    TilesChanged {
         payload: Value,
         event_seq: u64,
     },
@@ -569,7 +576,9 @@ pub enum ObservationRecord {
 impl ObservationRecord {
     pub fn event_seq(&self) -> u64 {
         match self {
-            Self::PlacementRequested { event_seq, .. } => *event_seq,
+            Self::PlacementRequested { event_seq, .. } | Self::TilesChanged { event_seq, .. } => {
+                *event_seq
+            }
             Self::DecorationsChanged { event_seq, .. } => *event_seq,
             Self::AgentStopped { event_seq } => *event_seq,
             Self::RecordState { event_seq, .. }
@@ -597,7 +606,9 @@ impl ObservationRecord {
     /// the outbox numbers each one as it is offered (`offer_next`).
     pub fn with_event_seq(mut self, seq: u64) -> Self {
         match &mut self {
-            Self::PlacementRequested { event_seq, .. } => *event_seq = seq,
+            Self::PlacementRequested { event_seq, .. } | Self::TilesChanged { event_seq, .. } => {
+                *event_seq = seq
+            }
             Self::DecorationsChanged { event_seq, .. } => *event_seq = seq,
             Self::AgentStopped { event_seq } => *event_seq = seq,
             Self::RecordState { event_seq, .. }
@@ -629,6 +640,7 @@ impl ObservationRecord {
             Self::ChromeHover { .. } => "chrome.action.hover",
             Self::CornerInput { .. } => "corner.input",
             Self::PlacementRequested { .. } => PLACEMENT_REQUESTED_TOPIC_SUFFIX,
+            Self::TilesChanged { .. } => TILES_TOPIC_SUFFIX,
             Self::DecorationsChanged { .. } => DECORATIONS_TOPIC_SUFFIX,
             Self::PlacementChanged { .. } => PLACEMENT_TOPIC_SUFFIX,
             Self::SessionChanged { .. } => SESSION_TOPIC_SUFFIX,
@@ -656,7 +668,7 @@ impl ObservationRecord {
         message.set("command", self.topic_suffix());
         message.set("event_seq", &self.event_seq().to_string());
         message.body = match self {
-            Self::PlacementRequested { payload, event_seq } => { let mut body = payload.clone(); body["event_seq"] = json!(event_seq); body.to_string() },
+            Self::PlacementRequested { payload, event_seq } | Self::TilesChanged { payload, event_seq } => { let mut body = payload.clone(); body["event_seq"] = json!(event_seq); body.to_string() },
             Self::DecorationsChanged { id, generation, title_bar, by, event_seq } =>
                 json!({"id":id,"generation":generation,"title_bar":title_bar,"by":by,"event_seq":event_seq}).to_string(),
             Self::AgentStopped { event_seq } => json!({"seat":"agent", "event_seq":event_seq}).to_string(),

@@ -56,7 +56,9 @@ pub trait WireTrait {
     /// Searched across every world (a session is bound to a placeholder, whose world
     /// owns the window). NOT gated on the transient-capture preference: that governs
     /// whether a placeholder may CLAIM a window it did not launch.
-    fn prepare_initial_placement(&mut self, _window: &Window) {}
+    /// Place a toplevel before its initial configure. `dragged`: its client is
+    /// running an `xdg_toplevel_drag_v1`, so this may be a torn-off tab.
+    fn prepare_initial_placement(&mut self, _window: &Window, _dragged: bool) {}
 
     fn session_restore_size(
         &self,

@@ -934,6 +934,8 @@ fn window_extension_topics_follow_the_lab_ones_with_gap_tracking() {
     affected.insert(DECORATIONS_TOPIC_SUFFIX);
     let first = TOPIC_SUFFIXES.len() + EXTENSION_TOPIC_SUFFIXES.len();
     assert_eq!(affected.bits(), 1 << first);
+    affected.insert(TILES_TOPIC_SUFFIX);
+    assert_eq!(affected.bits(), 3 << first);
     assert_eq!(
         affected.iter().collect::<Vec<_>>(),
         WINDOW_EXTENSION_TOPIC_SUFFIXES
@@ -942,6 +944,7 @@ fn window_extension_topics_follow_the_lab_ones_with_gap_tracking() {
         assert!(!WINDOW_EXTENSION_TOPIC_SUFFIXES.contains(&topic));
     }
     affected.remove(DECORATIONS_TOPIC_SUFFIX);
+    affected.remove(TILES_TOPIC_SUFFIX);
     assert!(affected.is_empty());
     assert_eq!(
         ObservationRecord::DecorationsChanged {

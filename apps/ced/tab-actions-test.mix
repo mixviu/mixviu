@@ -39,4 +39,13 @@ $s.active=1
 check(not light_checked($s),"A plain tab shows the window setting")
 $s=$actions.toggle_text_light($s,$s.tabs[$s.active])
 check($s.text_light==true and $s.tab_modes.md=="light" and light_checked($s),"On a plain tab the toggle flips the window setting and leaves the Markdown tab alone")
+fn tab($document,$path=nil)
+  return {document:$document,path:$path,language:"text",dirty:false,phase:"live"}
+end
+$s.tabs=[tab("0")];$s.placeholder="0"
+check($ui.tab_items($s)[0].closable==false,"The only tab has no close cross while it is unused")
+$s.placeholder=nil
+check($ui.tab_items($s)[0].closable==nil,"An ordinary only tab keeps its close cross")
+$s.tabs=[tab("0"),tab("1","/tmp/a.txt")];$s.placeholder="0"
+check(not any($ui.tab_items($s),fn($i)=$i.closable==false),"With a second tab open both keep their close cross")
 print("Ced tab action and session contracts PASS")

@@ -714,6 +714,7 @@
     {name:"comp.props.describe", owner:"viud", version:"0.1.11", status:"accepted", class:"query", schema:"pending"},
     {name:"comp.windows.list", owner:"viud", version:"0.1.11", status:"accepted", class:"query", schema:"pending"},
     {name:"comp.windows.remembered", owner:"viud", version:"0.1.0", status:"draft", class:"intent", schema:"pending"},
+    {name:"comp.rules.list", owner:"viud", version:"0.1.0", status:"draft", class:"query", schema:"pending"},
     {name:"comp.windows.snapshot", owner:"viud", version:"0.1.0", status:"draft", class:"intent", schema:"pending"},
     {name:"comp.windows.forget", owner:"viud", version:"0.1.0", status:"draft", class:"intent", schema:"pending"},
     {name:"comp.window.maximize", owner:"viud", version:"0.2.0", status:"accepted", class:"intent", schema:"pending"},
@@ -738,6 +739,7 @@
     {name:"comp.window.place_as", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.tile_key", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.tiles.get", owner:"viud", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
+    {name:"comp.tiles.split", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.wait", owner:"viud", version:"0.1.11", status:"accepted", class:"query", schema:"pending"},
     {name:"comp.window.stats", owner:"viud", version:"0.1.11", status:"accepted", class:"query", schema:"pending"},
     {name:"comp.window.stats.reset", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
@@ -766,6 +768,7 @@
     {name:"scenes.install", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
     {name:"scenes.list", owner:"viud", version:"0.2.5", status:"accepted", class:"query", schema:"none"},
     {name:"scenes.model", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
+    {name:"scenes.model.patch", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
     {name:"scenes.move", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
     {name:"scenes.open", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
     {name:"scenes.promote", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
@@ -1361,8 +1364,19 @@
       "generation": "positive integer",
       "value": "object (complete model; <=262144 encoded bytes)"
     },
-    "reply": "{name:string,accepted:true,revision:number}",
-    "source": "engines/viud/scripts/lib/scenes.mix:2083"
+    "reply": "{name:string,accepted:true,revision:number,patch_base:number}",
+    "source": "engines/viud/scripts/lib/scenes.mix:publish_scene_model"
+  },
+  "scenes.model.patch": {
+    "params": {
+      "name": "string",
+      "generation": "positive integer",
+      "base": "patch_base from the last successful publication",
+      "path": "list of 1 to 32 existing nonempty map keys without dots",
+      "value": "non-null replacement (complete result <=262144 encoded bytes)"
+    },
+    "reply": "{name:string,accepted:true,revision:number,patch_base:number}",
+    "source": "engines/viud/scripts/lib/scenes.mix:publish_scene_model"
   },
   "scenes.fork": {
     "params": {

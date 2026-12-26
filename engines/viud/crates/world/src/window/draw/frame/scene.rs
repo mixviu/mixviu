@@ -271,29 +271,6 @@ where
     }))
 }
 
-/// Shared clip decision for undecorated/CSD content; SSD supplies its outer
-/// frame through the same `decor::clip::Clipped` element below.
-fn content_clip(
-    rect: Rectangle<i32, Physical>,
-    radius: f32,
-    enabled: bool,
-    constrained: bool,
-) -> Option<decor::clip::Clip> {
-    decor::window::content_rounds(radius, enabled, constrained)
-        .then_some(decor::clip::Clip { rect, radius })
-}
-
-#[test]
-fn floating_csd_content_rounds_but_constrained_and_square_do_not() {
-    let rect = Rectangle::new((20, 30).into(), (640, 480).into());
-    let clip = content_clip(rect, 16.0, true, false).unwrap();
-    assert_eq!(clip.rect, rect);
-    assert_eq!(clip.radius, 16.0);
-    assert!(content_clip(rect, 16.0, true, true).is_none());
-    assert!(content_clip(rect, 0.0, true, false).is_none());
-    assert!(content_clip(rect, 16.0, false, false).is_none());
-}
-
 pub fn scene<R>(
     state: &mut Loop,
     renderer: &mut R,
@@ -336,6 +313,7 @@ where
         on_pane: true,
         visible: true,
         on_pane_awake: true,
+        culled_reach: None,
         opaque: Vec::new(),
     };
     if !force_capture && !visual_of(window).transformed() {
@@ -402,6 +380,7 @@ where
                             on_pane: true,
                             visible: false,
                             on_pane_awake: true,
+                            culled_reach: Some(reach),
                             opaque: Vec::new(),
                         },
                     );
@@ -729,13 +708,12 @@ where
     // Decoration borders.
     elements.extend(decoration.into_iter().map(Element::SolidBox));
 
-    // Server-side chrome (decor) around the slot as drawn: the titlebar
-    // band and border strips in front of the content (they never overlap it),
-    // the shadow behind everything of this window (pushed last, below). Empty
-    // for a window without server-side decorations.
+    // Decor owns the clip for SSD and CSD alike. Pass the full projected
+    // slot so crossing a pane boundary cannot create a new rounded corner.
     let chrome = decor::render::elements(
         renderer,
         window,
+        window.is_fullscreen(),
         project_rect(
             ctx,
             elem_loc.x as f64,
@@ -760,24 +738,7 @@ where
         opacity,
         Kind::Unspecified,
     );
-    // The existing texture clip also covers CSD clients (including foreign
-    // clients). Use the full projected slot, before the pane crop, so crossing
-    // a pane boundary cannot create a new rounded corner inside the window.
-    let clip = chrome.clip.or_else(|| {
-        let theme = decor::window::installed()?;
-        content_clip(
-            project_rect(
-                ctx,
-                elem_loc.x as f64,
-                elem_loc.y as f64,
-                slot_size.w as f64,
-                slot_size.h as f64,
-            ),
-            theme.deco.metrics.corner_radius * zoom as f32 * ctx.scale as f32,
-            theme.clip_floating,
-            decor::window::constrained(window) || window.is_fullscreen(),
-        )
-    });
+    let clip = chrome.clip;
     let clip_program = clip.and_then(|_| decor::clip::program(renderer));
     for inner in native {
         if let Some(e) = fit_wrap(

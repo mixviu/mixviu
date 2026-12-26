@@ -80,7 +80,13 @@ async fn native_saturation_counts_every_request_without_blocking_replies() {
         !gap.load(Ordering::Acquire),
         "lost requests must not invalidate old consumers"
     );
-    assert_eq!(lost.load(Ordering::Relaxed), 96);
+    assert_eq!(
+        lost.snapshot(),
+        crate::native_client::LostRequests {
+            over_cap: 0,
+            queue_full: 96
+        }
+    );
     let mut ids = BTreeSet::new();
     for _ in 0..2 {
         let command = commands.recv().await.unwrap();
@@ -155,7 +161,7 @@ async fn native_saturation_counts_every_request_without_blocking_replies() {
     assert_eq!(commands.len(), 1);
     assert_eq!(refusals.len(), 0);
     assert!(!gap.load(Ordering::Acquire));
-    assert_eq!(lost.load(Ordering::Relaxed), 0);
+    assert_eq!(lost.snapshot(), Default::default());
     connection.close().await;
     probe.client().close().await;
 }
@@ -266,7 +272,7 @@ async fn connection_commands_progress_with_controls_replenished_on_every_poll() 
         let (tx, commands) = mpsc::channel(4);
         let (rtx, rx) = mpsc::channel(2);
         let gap = Arc::new(AtomicBool::new(false));
-        let lost = Arc::new(AtomicU64::new(0));
+        let lost = Arc::<crate::native_client::unix::LostState>::default();
         let mut lane = ConnectionIncoming::Unix(
             VerifiedIncoming::Bounded {
                 commands,
@@ -287,7 +293,7 @@ async fn connection_commands_progress_with_controls_replenished_on_every_poll() 
                 gap.store(true, Ordering::Release);
             }
             if losses {
-                lost.fetch_add(1, Ordering::Relaxed);
+                lost.record(crate::native_client::unix::LostCause::QueueFull);
             }
             if refusals {
                 while rtx.capacity() > 0 {
@@ -363,7 +369,7 @@ async fn refused_event_keeps_its_marker_and_caller() {
             commands,
             refusals,
             gap: Arc::new(AtomicBool::new(false)),
-            lost: Arc::new(AtomicU64::new(0)),
+            lost: Arc::default(),
         },
         false,
     );
@@ -556,4 +562,134 @@ async fn invalid_combinations_and_bounded_tcp_fallback_fail_connect() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn direct_connection_sees_each_lost_cause_and_keeps_accepted_commands() {
+    use crate::native_client::{Delivery, LostRequests};
+    let wait = std::time::Duration::from_secs(10);
+    let broker = test_broker::Broker::start();
+    let mut direct = options(&broker);
+    direct.incoming_capacity = Some(2);
+    let UnixConnectOutcome::VerifiedUnix(target) =
+        NodedClient::connect_unix("target", &broker.url, &direct, None)
+            .await
+            .unwrap()
+    else {
+        panic!("verified target")
+    };
+    let probe = caller(&broker).await;
+    let request = |id: usize, command: &str, body: &str| {
+        BusMessage::new()
+            .with_header("to", "target")
+            .with_header("command", command)
+            .with_header("id", &id.to_string())
+            .with_body(body)
+    };
+
+    // An over-cap drop queues nothing, so only the counts can tell the owner.
+    let mut receiving = std::pin::pin!(target.recv_shared());
+    let mut changing = std::pin::pin!(target.lost_changed(LostRequests::default()));
+    tokio::select! {
+        biased;
+        _ = &mut receiving => panic!("nothing was sent"),
+        _ = &mut changing => panic!("nothing was lost"),
+        () = std::future::ready(()) => {}
+    }
+    let over_cap = request(0, &"c".repeat(129), &"x".repeat(65_536));
+    probe.client().send_raw(&over_cap).await.unwrap();
+    let counts = tokio::time::timeout(wait, async {
+        tokio::select! {
+            biased;
+            _ = &mut receiving => panic!("a lost request is not a delivery"),
+            counts = &mut changing => counts,
+        }
+    })
+    .await
+    .expect("the drop wakes its owner");
+    assert_eq!(
+        counts,
+        LostRequests {
+            over_cap: 1,
+            queue_full: 0
+        }
+    );
+
+    // Two commands and two refusals fit; the other three have nowhere to go.
+    for id in 1..8 {
+        probe
+            .client()
+            .send_raw(&request(id, "probe", &format!("body-{id}")))
+            .await
+            .unwrap();
+    }
+    // Wire-order barriers, as above.
+    for client in [probe.client(), target.client()] {
+        client
+            .call("noded", "noded.ping", serde_json::Value::Null)
+            .await
+            .unwrap();
+    }
+    let expected = LostRequests {
+        over_cap: 1,
+        queue_full: 3,
+    };
+    assert_eq!(
+        tokio::time::timeout(wait, target.lost_changed(counts))
+            .await
+            .unwrap(),
+        expected
+    );
+
+    // The receive already waiting takes the first delivery; none is a gap.
+    let mut deliveries = vec![receiving.await.unwrap()];
+    for _ in 0..3 {
+        deliveries.push(target.recv_shared().await.unwrap());
+    }
+    let accepted: Vec<_> = deliveries
+        .iter()
+        .filter(|delivery| delivery.delivery() == Delivery::Command)
+        .map(|delivery| {
+            assert!(delivery.trusted_context().is_some());
+            let command = delivery.command();
+            (command.command.as_str(), command.body.trim_end())
+        })
+        .collect();
+    assert_eq!(accepted, [("probe", "body-1"), ("probe", "body-2")]);
+    assert_eq!(
+        deliveries
+            .iter()
+            .filter(|delivery| delivery.delivery() == Delivery::Refuse)
+            .count(),
+        2
+    );
+    assert_eq!(
+        target.lost_requests(),
+        expected,
+        "reading does not reset the counts"
+    );
+    target.client().close().await;
+    probe.client().close().await;
+}
+
+#[test]
+fn a_lost_request_log_reports_each_change_once_per_window() {
+    use crate::native_client::{LostRequestLog, LostRequests};
+    let counts = |over_cap, queue_full| LostRequests {
+        over_cap,
+        queue_full,
+    };
+    let start = std::time::Instant::now();
+    let later = start + LostRequestLog::WINDOW;
+    let mut log = LostRequestLog::default();
+    assert_eq!(log.due(counts(0, 0), start), None);
+    assert_eq!(log.due(counts(1, 0), start), Some(counts(1, 0)));
+    assert_eq!(log.due(counts(1, 5), start), None, "inside the window");
+    assert_eq!(log.seen(), counts(1, 5), "a held change is still seen");
+    assert_eq!(log.due(counts(1, 5), later), Some(counts(1, 5)));
+    assert_eq!(log.due(counts(1, 5), later + LostRequestLog::WINDOW), None);
+    assert_eq!(log.due(counts(2, 5), later), None);
+    assert_eq!(log.flush(counts(2, 5)), Some(counts(2, 5)));
+    assert_eq!(log.flush(counts(2, 5)), None);
+    assert_eq!(counts(2, 5).to_string(), "over_cap=2 queue_full=5");
 }

@@ -780,6 +780,17 @@ impl State {
         snap.mapped.then_some(snap)
     }
 
+    fn clear_panel_tip(&mut self, output: &str, edge: &str) {
+        if self
+            .tips
+            .get(output)
+            .is_some_and(|(owner, _)| owner == edge)
+        {
+            self.tips.remove(output);
+            self.wake();
+        }
+    }
+
     fn panel_tip_origin(&self, output: &str, name: &str, size: (f32, f32)) -> egui::Vec2 {
         if let Some((x, y)) = self.panel_anchor(output, name) {
             return egui::vec2(x.round() as f32, y.round() as f32);
@@ -1054,6 +1065,32 @@ mod notes_handover_tests {
     }
 
     #[test]
+    fn removed_panel_drops_only_its_own_tip() {
+        let mut panel = right_panel();
+        let info = SurfaceInfo {
+            output: Some("test".into()),
+            width: 380,
+            height: 864,
+            scale: 1.0,
+        };
+        for edge in ["top", "right"] {
+            let tip = view::TipAt {
+                tip: view::Tip::default(),
+                anchor: egui::Rect::ZERO,
+            };
+            panel
+                .state
+                .lock()
+                .unwrap()
+                .tips
+                .insert("test".into(), (edge.into(), tip));
+            panel.removed(&egui::Context::default(), &info);
+            let state = panel.state.lock().unwrap();
+            assert_eq!(state.tips.contains_key("test"), edge == "top");
+        }
+    }
+
+    #[test]
     fn handover_panel_release_prunes_output_state() {
         let mut panel = right_panel();
         {
@@ -1205,14 +1242,11 @@ impl LayerProgram for Program {
         if mode_changed {
             state.bus_wake.notify_one();
         }
-        if (!has_content || !snap.mapped)
-            && state
-                .tips
-                .get(output)
-                .is_some_and(|(edge, _)| edge == &self.edge)
-        {
-            state.tips.remove(output);
-            state.wake();
+        if !has_content || !snap.mapped {
+            state.clear_panel_tip(output, &self.edge);
+            if let Some((_, view, _, _)) = self.views.get_mut(output) {
+                view.update(SceneMessage::ForgetTip);
+            }
         }
         if let Some((size, margin)) = popup {
             self.surface_origins
@@ -1489,6 +1523,7 @@ impl LayerProgram for Program {
         let mut state = self.state.lock().unwrap();
         state.contexts.remove(&key);
         state.layouts.visibility(&key, None);
+        state.clear_panel_tip(output, &self.edge);
         if self.edge == "right" {
             state.closing_notes.remove(output);
             state.notes_reveals.remove(output);
