@@ -156,7 +156,11 @@ impl ScopedFollower {
             self.registration_pending = true;
             return None;
         }
-        let kind = if self.subscribed { WorkKind::Read } else { WorkKind::Subscribe };
+        let kind = if self.subscribed {
+            WorkKind::Read
+        } else {
+            WorkKind::Subscribe
+        };
         self.issue(kind)
     }
 
@@ -172,7 +176,9 @@ impl ScopedFollower {
         if ok {
             self.issue(WorkKind::Read)
         } else {
-            registered.then(|| self.issue(WorkKind::Subscribe)).flatten()
+            registered
+                .then(|| self.issue(WorkKind::Subscribe))
+                .flatten()
         }
     }
 
@@ -261,9 +267,10 @@ impl ScopedFollower {
         let repair = if self.current.is_some() {
             gap || !buffered.into_iter().all(|delta| self.advance(delta))
         } else {
-            gap || registered || buffered
-                .into_iter()
-                .any(|delta| delta.prev == delta.revision)
+            gap || registered
+                || buffered
+                    .into_iter()
+                    .any(|delta| delta.prev == delta.revision)
         };
         if repair {
             self.current = None;
@@ -426,11 +433,21 @@ mod tests {
             assert_eq!(subscribe.delta_topic(), "settingsd.desktop.delta.other");
             let read_work = follower.subscribed(&subscribe, true).unwrap();
             assert_eq!(read_work.request().binding, binding("other"));
-            assert!(follower.delta(1, delta("other", "inc", revision, revision)).is_none());
-            let repair = follower.answered(&read_work, Some(read("other", "inc", 9, 8))).unwrap();
+            assert!(
+                follower
+                    .delta(1, delta("other", "inc", revision, revision))
+                    .is_none()
+            );
+            let repair = follower
+                .answered(&read_work, Some(read("other", "inc", 9, 8)))
+                .unwrap();
             assert_eq!(repair.request(), read_work.request());
             assert!(follower.current().is_none());
-            assert!(follower.answered(&repair, Some(read("other", "inc", revision, 12))).is_none());
+            assert!(
+                follower
+                    .answered(&repair, Some(read("other", "inc", revision, 12)))
+                    .is_none()
+            );
             assert_eq!(follower.current().unwrap().values["window.gaps"], 12);
         }
     }
@@ -450,7 +467,11 @@ mod tests {
         assert!(follower.delta(1, delta("other", "inc", 7, 8)).is_none());
         let retry = follower.registered(1).unwrap();
         assert_eq!(retry.kind(), WorkKind::Read);
-        assert!(follower.answered(&retry, Some(read("other", "inc", 8, 12))).is_none());
+        assert!(
+            follower
+                .answered(&retry, Some(read("other", "inc", 8, 12)))
+                .is_none()
+        );
         assert!(follower.registered(1).is_none());
         assert_eq!(follower.connected(2).unwrap().kind(), WorkKind::Subscribe);
     }

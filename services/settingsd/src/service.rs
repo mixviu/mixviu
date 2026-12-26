@@ -452,7 +452,12 @@ impl Ctx {
                     .ok()
                     .filter(Value::is_object)
                     .unwrap_or_else(|| json!({"status":"authority_unreachable"}));
-                answer = if error.get("hint").is_some() { error } else { import_hint(error) }.to_string();
+                answer = if error.get("hint").is_some() {
+                    error
+                } else {
+                    import_hint(error)
+                }
+                .to_string();
             }
             if let Err(error) = client
                 .respond_parts(generation, &from, &name, id.as_deref(), rc, &answer)
@@ -1211,11 +1216,17 @@ mod tests {
         authority.accepted.binding.profile = "other".into();
         authority.accepted.incarnation = "01890a2e-9af9-7abc-8abc-123456789012".into();
         authority.accepted.revision = Revision(9_007_199_254_740_999);
-        authority.accepted.values.insert("window.gaps".into(), json!(8));
+        authority
+            .accepted
+            .values
+            .insert("window.gaps".into(), json!(8));
         let request = json!({"binding":authority.accepted.binding,"keys":["window.gaps"]});
         let mut reply = dispatch(&mut authority, "settings.get", &request.to_string()).unwrap();
         reply.as_object_mut().unwrap().retain(|key, _| {
-            matches!(key.as_str(), "binding" | "incarnation" | "revision" | "status" | "values")
+            matches!(
+                key.as_str(),
+                "binding" | "incarnation" | "revision" | "status" | "values"
+            )
         });
         assert_eq!(
             serde_json::to_string(&reply).unwrap(),
@@ -1227,7 +1238,8 @@ mod tests {
     fn import_dispatch_adds_hints_to_a_bad_body_and_an_unknown_group() {
         let dir = tempfile::tempdir().unwrap();
         let mut authority = fixture_authority(dir.path());
-        let request = json!({"binding":authority.accepted.binding,"group":"unknown","source":"unknown"});
+        let request =
+            json!({"binding":authority.accepted.binding,"group":"unknown","source":"unknown"});
         for body in ["{", &request.to_string()] {
             let error = dispatch(&mut authority, "settings.import", body).unwrap_err();
             assert!(error["hint"].as_str().is_some_and(|hint| !hint.is_empty()));
@@ -1360,8 +1372,12 @@ mod tests {
             .await
             .unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let binding = Binding { instance: "fixture".into(), profile: "other".into() };
-        let (store, accepted) = Store::create(dir.path(), binding.clone(), Default::default()).unwrap();
+        let binding = Binding {
+            instance: "fixture".into(),
+            profile: "other".into(),
+        };
+        let (store, accepted) =
+            Store::create(dir.path(), binding.clone(), Default::default()).unwrap();
         let mut authority = Authority::new(store, accepted).unwrap();
         let mut ctx = fixture_ctx(client, dir.path());
         connected(&mut authority, &mut ctx).await;

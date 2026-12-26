@@ -93,7 +93,9 @@ impl ScopedFollower {
         }
         let body: serde_json::Value = serde_json::from_str(&command.body).ok()?;
         let includes_settingsd = |field: &str| {
-            body[field].as_array().is_some_and(|names| names.iter().any(|name| name == "settingsd"))
+            body[field]
+                .as_array()
+                .is_some_and(|names| names.iter().any(|name| name == "settingsd"))
         };
         if command.header(GAP_HEADER) == Some("true")
             || (body["path"] == "services.registered"

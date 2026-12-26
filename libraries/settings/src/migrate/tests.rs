@@ -971,10 +971,13 @@ fn reverse_round_trip_omits_import_bookkeeping() {
     desktop.appearance.mode = "light".into();
     let original = migrated(&desktop).values;
     let mut marked = original.clone();
-    marked.insert("state.imported.fixture".into(), json!({
-        "state":"completed", "source":"fixture", "imported":["appearance.mode"],
-        "kept":[], "refused":{}, "skipped":false
-    }));
+    marked.insert(
+        "state.imported.fixture".into(),
+        json!({
+            "state":"completed", "source":"fixture", "imported":["appearance.mode"],
+            "kept":[], "refused":{}, "skipped":false
+        }),
+    );
     registry::validate(&marked).unwrap();
     let back = reverse(&marked);
     assert!(back.blocking.is_empty(), "{:?}", back.blocking);

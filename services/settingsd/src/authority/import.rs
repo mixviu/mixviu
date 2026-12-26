@@ -28,7 +28,10 @@ fn marker(value: &Value) -> Result<Marker, Value> {
 }
 
 fn refusal(code: &str, hint: impl Into<String>) -> ImportRefusal {
-    ImportRefusal { code: code.into(), hint: hint.into() }
+    ImportRefusal {
+        code: code.into(),
+        hint: hint.into(),
+    }
 }
 
 fn covers(selector: &str, path: &str) -> bool {
@@ -103,7 +106,8 @@ pub(super) fn record_claims(
 
 impl Authority {
     pub fn import(&mut self, request: ImportRequest) -> Result<Value, Value> {
-        self.import_with_groups(request, GROUPS).map_err(import_hint)
+        self.import_with_groups(request, GROUPS)
+            .map_err(import_hint)
     }
 
     fn import_answer(&self, marker: &Value) -> Value {
@@ -162,7 +166,13 @@ impl Authority {
         let mut refused = BTreeMap::new();
         for (path, value) in request.changes {
             if !group.owns(&path) {
-                refused.insert(path, refusal("outside_group", "Use a destination registered for this group"));
+                refused.insert(
+                    path,
+                    refusal(
+                        "outside_group",
+                        "Use a destination registered for this group",
+                    ),
+                );
             } else if self.accepted.values.contains_key(&path)
                 || claims.iter().any(|claim| covers(claim, &path))
             {
@@ -175,7 +185,13 @@ impl Authority {
             {
                 refused.insert(path, refusal("ambiguous_requires_opt_in", "Add this key to seed_ambiguous only after confirming that it should be seeded"));
             } else if value.is_null() {
-                refused.insert(path, refusal("no_seed_value", "Supply a value or omit this key from the import"));
+                refused.insert(
+                    path,
+                    refusal(
+                        "no_seed_value",
+                        "Supply a value or omit this key from the import",
+                    ),
+                );
             } else {
                 match registry::check_value(&path, &value) {
                     Ok(value) => {
@@ -338,7 +354,9 @@ mod tests {
                 .iter()
                 .any(|receipt| receipt.operation_id == "reset")
         );
-        let replay = authority.import_with_groups(request(binding), TEST_GROUPS).unwrap();
+        let replay = authority
+            .import_with_groups(request(binding), TEST_GROUPS)
+            .unwrap();
         assert_eq!(first["marker"], replay["marker"]);
         assert_eq!(replay["revision"], json!(authority.accepted.revision));
         assert!(!authority.accepted.values.contains_key("window.gaps"));
