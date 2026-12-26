@@ -893,7 +893,12 @@ mod tests {
         assert_eq!(props.requests, ["windows"]);
         assert!(window.bound() && window.decision().clipped);
         let unmapped = json!({"path":"windows.s1.wayland_surface_id","new":null});
-        send(&mut window, &mut props, event("comp.props.changed", unmapped)).await;
+        send(
+            &mut window,
+            &mut props,
+            event("comp.props.changed", unmapped),
+        )
+        .await;
         assert!(!window.bound());
         assert_eq!(props.requests, ["windows"]);
     }
