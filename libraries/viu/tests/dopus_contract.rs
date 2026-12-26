@@ -251,8 +251,9 @@ fn mix_chooser_preserves_raw_save_name_until_the_field_is_edited() {
 }
 
 #[test]
-fn mix_chooser_asks_for_a_file_when_open_is_pressed_with_none_selected() {
+fn mix_chooser_open_button_explains_an_empty_selection_and_enters_a_folder() {
     let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("folder")).unwrap();
     std::fs::write(dir.path().join("note.txt"), "text").unwrap();
     let wake: viu::runtime::Wake = Arc::new(|| {});
     let app_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/dopus");
@@ -265,7 +266,7 @@ fn mix_chooser_asks_for_a_file_when_open_is_pressed_with_none_selected() {
         .unwrap();
         let opened = service.command(
             "choose",
-            &json!({"mode":"open","directory":directory,"current_folder":dir.path()}),
+            &json!({"mode":"open","directory":directory,"multiple":true,"current_folder":dir.path()}),
             "test",
         );
         assert_eq!(opened["rc"], 0, "{opened}");
@@ -289,25 +290,44 @@ fn mix_chooser_asks_for_a_file_when_open_is_pressed_with_none_selected() {
                 json!({"id":id,"request":request,"home":dir.path()}),
             )
             .unwrap();
-        wait(&worker, &mut jobs, seq).0.model.unwrap();
-        let seq = worker
-            .event(
-                "chooser.call".into(),
-                json!({"command":"intent","id":"accept","action":"activate","value":null}),
-            )
-            .unwrap();
-        let model = wait(&worker, &mut jobs, seq).0.model.unwrap();
+        let opened = wait(&worker, &mut jobs, seq).0.model.unwrap();
+        let mut intent = |id: &str, action: &str, value: serde_json::Value| {
+            let seq = worker
+                .event(
+                    "chooser.call".into(),
+                    json!({"command":"intent","id":id,"action":action,"value":value}),
+                )
+                .unwrap();
+            wait(&worker, &mut jobs, seq).0.model.unwrap()
+        };
+        let model = intent("accept", "activate", json!(null));
         if directory {
             // A folder request with no row selected means the folder in view.
             let accepted = service.command("accept", &model["effect"]["body"], "test");
             assert_eq!(accepted["rc"], 0, "{accepted}");
-        } else {
-            assert!(model["effect"].is_null(), "{}", model["effect"]);
-            assert_eq!(
-                model["values"]["options"][0]["value"],
-                "Select a file first"
-            );
+            continue;
         }
+        let refused = |model: &serde_json::Value, words: &str| {
+            assert!(model["effect"].is_null(), "{}", model["effect"]);
+            assert_eq!(model["values"]["options"][0]["value"], words);
+        };
+        refused(&model, "Select a file first");
+        let rows = opened["values"]["files"]["rows"].as_array().unwrap();
+        let key = |branch: bool| {
+            rows.iter()
+                .find(|row| row["branch"] == branch)
+                .unwrap()["key"]
+                .clone()
+        };
+        intent("files", "select", json!({"key":key(false)}));
+        intent("files", "select", json!({"key":key(true),"ctrl":true}));
+        let model = intent("accept", "activate", json!(null));
+        refused(&model, "Select files only, not folders");
+        intent("files", "select", json!({"key":key(true)}));
+        let model = intent("accept", "activate", json!(null));
+        assert!(model["effect"].is_null(), "{}", model["effect"]);
+        assert_eq!(model["folder"], key(true));
+        assert_eq!(model["values"]["options"], json!([]));
     }
 }
 
