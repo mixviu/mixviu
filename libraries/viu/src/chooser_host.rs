@@ -52,21 +52,6 @@ pub fn minimum_height(ctx: &egui::Context, minimum: f32) -> f32 {
     let grown = toolkit::field::text_height(body, 1) - toolkit::field::text_height(0.0, 1);
     minimum + 5.0 * grown
 }
-/// [`minimum_height`] for the window of a chooser's `model`.
-fn least_height(ctx: &egui::Context, model: &Value) -> f32 {
-    let minimum = model["viewport"]["minimum"][1].as_f64();
-    minimum_height(ctx, minimum.unwrap_or(240.0) as f32)
-}
-/// The height a window that is too short has to ask for. A new minimum does not
-/// resize an open window, nor does the compositor apply it when it restores one.
-/// It asks once until it has been tall enough, as a tiled window may not grow.
-fn taller(asked: &mut Option<f32>, least: f32, height: f32) -> Option<f32> {
-    if height >= least {
-        *asked = None;
-        return None;
-    }
-    (asked.replace(least) != Some(least)).then_some(least)
-}
 fn is_driven_input(command: &str) -> bool {
     command.starts_with("files.ui.") && !matches!(command, "files.ui.tree" | "files.ui.capture")
 }
@@ -95,8 +80,6 @@ struct Window {
     mapped: bool,
     /// The size the window opened at. A later change would resize it.
     opened: Option<[f32; 2]>,
-    /// The height it asked for since it was last tall enough.
-    asked: Option<f32>,
     applied_focus: Option<Value>,
     fatal: Option<String>,
     frame: crate::window_frame::WindowFrame,
@@ -162,7 +145,6 @@ impl Window {
             created: std::time::Instant::now(),
             mapped: false,
             opened: None,
-            asked: None,
             applied_focus: None,
             fatal: None,
             frame: crate::window_frame::WindowFrame::undecorated(),
@@ -314,13 +296,6 @@ impl Window {
                 let mut projected = self.model.clone();
                 projected["__viu_window_client"] = json!(crate::window_frame::is_client(&settings));
                 projected["__viu_metrics"] = metrics(&ctx);
-                let least = least_height(&ctx, &self.model);
-                let size = ctx.content_rect().size();
-                if let Some(height) = taller(&mut self.asked, least, size.y) {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
-                        size.x, height,
-                    )));
-                }
                 if let Err(error) = view.apply_model(projected) {
                     self.error = error;
                 }
@@ -387,8 +362,7 @@ impl Window {
                     && (240.0..=8000.0).contains(&h)
                 {
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
-                        w as f32,
-                        (h as f32).max(least_height(&ctx, &self.model)),
+                        w as f32, h as f32,
                     )));
                     let _ = reply.send((0, json!({"accepted":true})));
                     continue;
@@ -1358,24 +1332,6 @@ mod tests {
             last_ui: Default::default(),
             app: "dopus".into(),
         }
-    }
-
-    #[test]
-    fn a_short_window_asks_once_for_its_least_height() {
-        let mut asked = None;
-        assert_eq!(taller(&mut asked, 240.0, 450.0), None);
-        // The text grows while the window is open. A tiled window stays short,
-        // and is not asked again.
-        assert_eq!(taller(&mut asked, 455.0, 450.0), Some(455.0));
-        assert_eq!(taller(&mut asked, 455.0, 450.0), None);
-        assert_eq!(taller(&mut asked, 500.0, 450.0), Some(500.0));
-        // Smaller text never resizes a window.
-        assert_eq!(taller(&mut asked, 240.0, 450.0), None);
-        // The text grows while the window is maximised. Restored, it is short.
-        assert_eq!(taller(&mut asked, 455.0, 1000.0), None);
-        assert_eq!(taller(&mut asked, 455.0, 240.0), Some(455.0));
-        assert_eq!(taller(&mut asked, 455.0, 455.0), None);
-        assert_eq!(taller(&mut asked, 455.0, 240.0), Some(455.0));
     }
 
     #[test]
