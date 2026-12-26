@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 use super::*;
-use settings::import::{ImportRequest, Marker, PREFIX};
+use settings::import::{ImportRefusal, ImportRequest, Marker, PREFIX};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Each migration slice registers its sole source and the registry patterns
 /// it owns. Its importer maps the old keys to these paths before calling.
+/// Register the group one release before its importer so explicit defaults
+/// and resets can be captured ahead of the cutover.
 pub(super) struct Group {
     name: &'static str,
     source: &'static str,
@@ -23,6 +25,10 @@ fn marker_key(group: &Group) -> String {
 fn marker(value: &Value) -> Result<Marker, Value> {
     serde_json::from_value(value.clone())
         .map_err(|e| json!({"status":"storage_failed","message":e.to_string()}))
+}
+
+fn refusal(code: &str, hint: impl Into<String>) -> ImportRefusal {
+    ImportRefusal { code: code.into(), hint: hint.into() }
 }
 
 fn covers(selector: &str, path: &str) -> bool {
@@ -97,7 +103,12 @@ pub(super) fn record_claims(
 
 impl Authority {
     pub fn import(&mut self, request: ImportRequest) -> Result<Value, Value> {
-        self.import_with_groups(request, GROUPS)
+        self.import_with_groups(request, GROUPS).map_err(import_hint)
+    }
+
+    fn import_answer(&self, marker: &Value) -> Value {
+        json!({"status":"completed","marker":marker,"revision":self.accepted.revision,
+            "publication_pending":self.published != Some(self.accepted.revision) || !self.board.is_current()})
     }
 
     fn import_with_groups(
@@ -131,7 +142,7 @@ impl Authority {
         let key = marker_key(group);
         let claims = match self.accepted.values.get(&key).map(marker).transpose()? {
             Some(Marker::Completed { .. }) => {
-                return Ok(json!({"status":"completed","marker":self.accepted.values[&key]}));
+                return Ok(self.import_answer(&self.accepted.values[&key]));
             }
             Some(Marker::Pending { claims }) => claims,
             None => BTreeSet::new(),
@@ -151,7 +162,7 @@ impl Authority {
         let mut refused = BTreeMap::new();
         for (path, value) in request.changes {
             if !group.owns(&path) {
-                refused.insert(path, "outside_group".into());
+                refused.insert(path, refusal("outside_group", "Use a destination registered for this group"));
             } else if self.accepted.values.contains_key(&path)
                 || claims.iter().any(|claim| covers(claim, &path))
             {
@@ -162,16 +173,16 @@ impl Authority {
                 .any(|selector| covers(selector, &path))
                 && !request.seed_ambiguous.contains(&path)
             {
-                refused.insert(path, "ambiguous_requires_opt_in".into());
+                refused.insert(path, refusal("ambiguous_requires_opt_in", "Add this key to seed_ambiguous only after confirming that it should be seeded"));
             } else if value.is_null() {
-                refused.insert(path, "no_seed_value".into());
+                refused.insert(path, refusal("no_seed_value", "Supply a value or omit this key from the import"));
             } else {
                 match registry::check_value(&path, &value) {
                     Ok(value) => {
                         changes.insert(path, value);
                     }
                     Err(error) => {
-                        refused.insert(path, error.message);
+                        refused.insert(path, refusal(&error.code, error.message));
                     }
                 }
             }
@@ -189,7 +200,7 @@ impl Authority {
         });
         values.insert(key, completed.clone());
         self.commit_values(canonical(values), None)?;
-        Ok(json!({"status":"completed","marker":completed}))
+        Ok(self.import_answer(&completed))
     }
 }
 
@@ -327,12 +338,9 @@ mod tests {
                 .iter()
                 .any(|receipt| receipt.operation_id == "reset")
         );
-        assert_eq!(
-            first,
-            authority
-                .import_with_groups(request(binding), TEST_GROUPS)
-                .unwrap()
-        );
+        let replay = authority.import_with_groups(request(binding), TEST_GROUPS).unwrap();
+        assert_eq!(first["marker"], replay["marker"]);
+        assert_eq!(replay["revision"], json!(authority.accepted.revision));
         assert!(!authority.accepted.values.contains_key("window.gaps"));
         assert!(
             apply(
@@ -346,7 +354,7 @@ mod tests {
     }
 
     #[test]
-    fn two_importers_see_the_same_outcome() {
+    fn serialising_two_imports_keeps_the_first_outcome() {
         let dir = tempfile::tempdir().unwrap();
         let binding = binding("default");
         let authority = Arc::new(Mutex::new(create(dir.path(), binding.clone())));
@@ -416,9 +424,10 @@ mod tests {
             ])
         );
         assert_eq!(
-            answer["marker"]["refused"]["input.mouse.natural_scroll"],
+            answer["marker"]["refused"]["input.mouse.natural_scroll"]["code"],
             "ambiguous_requires_opt_in"
         );
+        assert!(answer["marker"]["refused"]["input.mouse.natural_scroll"]["hint"].is_string());
         assert_eq!(authority.accepted.values["window.gaps"], json!(12));
     }
 

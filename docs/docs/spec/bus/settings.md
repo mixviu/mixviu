@@ -52,8 +52,11 @@ Use `settings::consumer::ScopedFollower` in Rust or
 `libraries/settings/mix/scoped.mix` in Mix to follow 1–64 exact keys. The
 caller runs the returned subscribe work on its receiving connection, then the
 targeted read. Feed deltas while the read is in flight and return its reply
-with the work ticket. The helper requests one repair read for a gap or fence
-and subscribes again on reconnect. It refuses edits with a retry hint until
+with the work ticket. A fence buffered during a read triggers one repair read
+even if the reply has the same incarnation and revision. Feed verified local
+`noded.props.changed` deliveries through the registration handler and pass
+connection changes to the follower. A failed subscription or read waits
+for a settingsd registration or a reconnect. It refuses edits with a retry hint until
 the scope is confirmed, then builds an ordinary `settings.apply` request with
 the current fence. It never polls.
 
@@ -74,4 +77,6 @@ The authority stores its `imported`, `kept` and `refused` results in
 resulting batch violates a coupled constraint, the whole request is refused
 and can be corrected. To recover a missing reply, repeat the import or read
 that exact marker key with `settings.get`. A completed marker returns the
-original outcome through restarts and receipt eviction.
+original outcome through restarts and receipt eviction. Per-key refusals have
+a `code` and a `hint` and remain in the completed outcome. A completed reply
+also reports the authority's current revision and whether publication is pending.

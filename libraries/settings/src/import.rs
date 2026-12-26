@@ -9,6 +9,13 @@ pub const PREFIX: &str = "state.imported.";
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ImportRefusal {
+    pub code: String,
+    pub hint: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ImportRequest {
     pub binding: Binding,
     pub group: String,
@@ -34,7 +41,7 @@ pub enum Marker {
         source: String,
         imported: Vec<String>,
         kept: Vec<String>,
-        refused: BTreeMap<String, String>,
+        refused: BTreeMap<String, ImportRefusal>,
         skipped: bool,
     },
 }

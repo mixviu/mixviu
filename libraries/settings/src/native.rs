@@ -3,7 +3,7 @@
 //! Optional native executor over the host's EXISTING supervised connection.
 //! It never connects, takes the incoming receiver, spawns a task or polls.
 use crate::{
-    consumer::{Consumer, ScopedFollower, ScopedRead, ScopedWork, Work, WorkKind},
+    consumer::{Consumer, LIFECYCLE_TOPIC, ScopedFollower, ScopedRead, ScopedWork, Work, WorkKind},
     *,
 };
 use Client as SupervisedClient;
@@ -49,7 +49,11 @@ pub async fn execute_scoped_until(
         match work.kind() {
             WorkKind::Subscribe => {
                 client
-                    .subscribe_topic(&topics::delta_topic(&work.request().binding.profile))
+                    .subscribe_topic(LIFECYCLE_TOPIC)
+                    .await
+                    .map_err(|error| fault(error.to_string()))?;
+                client
+                    .subscribe_topic(&work.delta_topic())
                     .await
                     .map_err(|error| fault(error.to_string()))?;
                 Ok(None)
@@ -79,6 +83,28 @@ pub async fn execute_scoped_until(
 }
 
 impl ScopedFollower {
+    /// Feed broker lifecycle deliveries as well as scoped deltas.
+    pub fn native_registration(&mut self, command: &IncomingCommand) -> Option<ScopedWork> {
+        if command.topic() != Some(LIFECYCLE_TOPIC)
+            || command.header(BROKER_SERVICE_HEADER) != Some("noded")
+            || command.header("broker_origin") != Some("local")
+        {
+            return None;
+        }
+        let body: serde_json::Value = serde_json::from_str(&command.body).ok()?;
+        let includes_settingsd = |field: &str| {
+            body[field].as_array().is_some_and(|names| names.iter().any(|name| name == "settingsd"))
+        };
+        if command.header(GAP_HEADER) == Some("true")
+            || (body["path"] == "services.registered"
+                && includes_settingsd("new")
+                && !includes_settingsd("old"))
+        {
+            return self.registered(command.generation);
+        }
+        None
+    }
+
     /// The host keeps its incoming receiver and multiplexes deliveries with
     /// scoped work. Filter the broker's owner stamp before decoding.
     pub fn native_delta(&mut self, command: &IncomingCommand) -> Option<ScopedWork> {

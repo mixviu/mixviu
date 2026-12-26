@@ -4,6 +4,9 @@ Registry 10 → 11 introduces `state.imported.<group>`. Existing profiles have
 no migration markers to rewrite. The format-4 reverse omits this
 authority bookkeeping. Imported preference values still follow the ordinary
 reverse checks.
+An older settingsd supporting registry 10 refuses a registry 11 profile
+before attempting backup recovery. The migration keeps the original registry
+10 record for rollback.
 
 Registry 7 → 8 makes absent `window.gaps` and the bottom, left and right
 `shell.panels.<panel>.gap` keys Auto. Stored values equal to the previous

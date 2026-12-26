@@ -488,6 +488,18 @@ fn hex(colour: &design::SrgbColour) -> String {
 fn diagnostics(errors: Vec<Diagnostic>) -> Value {
     json!({"status":"validation_failed","diagnostics":errors})
 }
+
+pub(crate) fn import_hint(mut error: Value) -> Value {
+    let hint = match error["status"].as_str() {
+        Some("wrong_target") => "Use the settings authority for the selected session binding",
+        Some("authority_unreachable") => "Retry once the authority is reachable, or query the marker",
+        Some("outcome_unknown" | "storage_failed") => "Check settingsd recovery and query the marker before retrying",
+        Some("revision_exhausted") => "Ask the settingsd operator to check this profile",
+        _ => error["message"].as_str().unwrap_or("Correct the request using the import diagnostics"),
+    };
+    error["hint"] = json!(hint);
+    error
+}
 #[derive(Debug)]
 struct SnapshotTooLarge {
     bytes: usize,

@@ -3,7 +3,7 @@
 //! Shared bounded consumer engine. Hosts execute returned work on their existing
 //! worker, feed deliveries/lifecycle/loss, and acknowledge stages on their UI
 //! event loop. This engine owns neither a connection nor a renderer runtime.
-pub use crate::scoped::{ScopedFollower, ScopedRead, ScopedWork};
+pub use crate::scoped::{LIFECYCLE_TOPIC, ScopedFollower, ScopedRead, ScopedWork};
 use crate::{
     domains::ChangePlan,
     fallback::{Prepared, PresentationKind, Request},

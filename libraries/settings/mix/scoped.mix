@@ -3,6 +3,8 @@
 -- Run subscribe work on the receiving connection. Read work may run in a
 -- job while the caller feeds ordered delta events and the reply ticket here.
 -- Start each new work ticket once. Feed refused reads as nil.
+-- Feed noded.props.changed through registration and bus.connected through
+-- connected, even while there is no outstanding work.
 fn binding()
   $target={instance:env("MIX_SETTINGS_INSTANCE",hostname()),profile:env("MIX_SETTINGS_PROFILE","default")}
   if not all(values($target),fn($id)=re_match($id,"^[A-Za-z0-9_-]{1,64}$")) then
@@ -17,7 +19,7 @@ fn follower($keys,$target=nil)
   if len($keys)==0 or len($keys)>64 or not all($keys,fn($key)=type($key)=="string" and $key!="") then
     raise("SETTINGS_SCOPE","Select 1–64 exact settings keys")
   end
-  return {binding:$target,keys:$keys,topic:"settingsd.desktop.delta."..$target.profile,generation:nil,ticket:0,work:nil,subscribed:false,buffer:[],gap:false,current:nil}
+  return {binding:$target,keys:$keys,topic:"settingsd.desktop.delta."..$target.profile,generation:nil,ticket:0,work:nil,subscribed:false,buffer:[],gap:false,registration_pending:false,current:nil}
 end
 
 fn scoped_work($state,$kind)
@@ -28,7 +30,7 @@ end
 
 fn disconnected($state)
   $state.generation=nil;$state.work=nil;$state.subscribed=false
-  $state.buffer=[];$state.gap=false;$state.current=nil
+  $state.buffer=[];$state.gap=false;$state.registration_pending=false;$state.current=nil
   return $state
 end
 
@@ -40,8 +42,13 @@ end
 
 fn execute_work($work)
   if $work.kind=="subscribe" then
-    subscribe($work.topic)
-    return {ok:true}
+    try
+      subscribe("noded.props.changed")
+      subscribe($work.topic)
+      return {ok:true}
+    catch $message
+      return {ok:false,message:$message}
+    end
   end
   send "settingsd" "settings.get" timeout=1 body=json_encode($work.body)
   return {ok:$rc==0,body:$reply}
@@ -49,9 +56,25 @@ end
 
 fn subscribed($state,$work,$ok)
   if not deep_eq($state.work,$work) or $work.kind!="subscribe" then return $state end
+  $registered=$state.registration_pending
   $state.work=nil;$state.subscribed=$ok
+  $state.buffer=[];$state.gap=false;$state.registration_pending=false
   if $ok then return scoped_work($state,"read") end
-  $state.buffer=[];$state.gap=false
+  if $registered then return scoped_work($state,"subscribe") end
+  return $state
+end
+
+fn registration($state,$generation,$event)
+  if $state.generation!=$generation or $state.current!=nil then return $state end
+  if $event.headers.topic!="noded.props.changed" or $event.headers.broker_service!="noded" or $event.headers.broker_origin!="local" then return $state end
+  $body=$event.args
+  if $event.headers.gap!="true" then
+    if $body.path!="services.registered" or not contains($body.new ?? [],"settingsd") or contains($body.old ?? [],"settingsd") then return $state end
+  end
+  if $state.work==nil then
+    return scoped_work($state,if $state.subscribed then "read" else "subscribe" end)
+  end
+  $state.registration_pending=true
   return $state
 end
 
@@ -79,14 +102,10 @@ fn scoped_revision($value)
   return type($value)=="string" and re_match($value,"^(0|[1-9][0-9]{0,19})$") and not scoped_older("18446744073709551615",$value)
 end
 
-fn scoped_advance($state,$delta,$buffered)
+fn scoped_advance($state,$delta)
   $at=$state.current
   if $at==nil or $delta.incarnation!=$at.incarnation then return nil end
-  if $delta.prev==$delta.revision then
-    if $buffered and not scoped_older($at.revision,$delta.revision) then return $at end
-    return nil
-  end
-  if scoped_older($delta.revision,$delta.prev) then return nil end
+  if not scoped_older($delta.prev,$delta.revision) then return nil end
   if not scoped_older($at.revision,$delta.revision) then return $at end
   if $delta.prev!=$at.revision then return nil end
   for $key in $state.keys
@@ -110,7 +129,7 @@ fn delivery($state,$generation,$event)
     return $state
   end
   if $state.current==nil and $delta.prev!=$delta.revision then return $state end
-  $state.current=scoped_advance($state,$delta,false)
+  $state.current=scoped_advance($state,$delta)
   if $state.current==nil then return scoped_lost($state) end
   return $state
 end
@@ -123,14 +142,14 @@ fn answered($state,$work,$body)
   end
   $repair=$state.gap
   if $state.current==nil then
-    $repair=$repair or any($state.buffer,fn($delta)=$delta.prev==$delta.revision)
+    $repair=$repair or $state.registration_pending or any($state.buffer,fn($delta)=$delta.prev==$delta.revision)
   else
     for $delta in $state.buffer
-      $state.current=scoped_advance($state,$delta,true)
+      $state.current=scoped_advance($state,$delta)
       if $state.current==nil then $repair=true;break end
     end
   end
-  $state.buffer=[];$state.gap=false
+  $state.buffer=[];$state.gap=false;$state.registration_pending=false
   if $repair then return scoped_lost($state) end
   return $state
 end

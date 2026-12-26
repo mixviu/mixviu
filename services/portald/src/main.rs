@@ -23,8 +23,8 @@ enum Command {
         instance: String,
         /// The settings profile followed. Defaults to the desktop profile
         /// every settings client follows.
-        #[arg(long, default_value = settings::follow::PROFILE)]
-        profile: String,
+        #[arg(long)]
+        profile: Option<String>,
         /// Holds the validated appearance cache. Defaults to $STATE_DIRECTORY;
         /// without either the portal runs cache-less.
         #[arg(long)]
@@ -103,6 +103,9 @@ fn main() -> anyhow::Result<()> {
     } else {
         None
     };
+    let profile = profile
+        .map_or_else(settings::session::profile, Ok)
+        .map_err(|diagnostic| anyhow::anyhow!(diagnostic.message))?;
     let binding = Binding { instance, profile };
     binding
         .validate()
@@ -138,7 +141,7 @@ mod tests {
             .unwrap()
             .command;
         assert_eq!(screencast_max_framerate, None);
-        assert_eq!(profile, settings::follow::PROFILE);
+        assert_eq!(profile, None);
         assert_eq!(
             "30".parse::<portald::screencast::MaxFramerate>()
                 .unwrap()

@@ -964,6 +964,25 @@ fn an_on_step_record_reverses_exactly() {
 }
 
 #[test]
+fn reverse_round_trip_omits_import_bookkeeping() {
+    let mut desktop = Desktop::default();
+    desktop.appearance.scheme = registry::theming::scheme(&desktop.appearance.scheme).into();
+    desktop.appearance.style = Some("adwaita".into());
+    desktop.appearance.mode = "light".into();
+    let original = migrated(&desktop).values;
+    let mut marked = original.clone();
+    marked.insert("state.imported.fixture".into(), json!({
+        "state":"completed", "source":"fixture", "imported":["appearance.mode"],
+        "kept":[], "refused":{}, "skipped":false
+    }));
+    registry::validate(&marked).unwrap();
+    let back = reverse(&marked);
+    assert!(back.blocking.is_empty(), "{:?}", back.blocking);
+    assert_eq!(back.desktop, desktop);
+    assert_eq!(migrated(&back.desktop).values, original);
+}
+
+#[test]
 fn a_whole_float_font_weight_reverses() {
     let mut values = with(|d| d.appearance.font_weight = Some(300)).values;
     values.insert("appearance.font_weight".into(), json!(300.0));

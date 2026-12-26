@@ -7,6 +7,7 @@ use serde::Deserialize;
 use std::sync::atomic::Ordering;
 
 const BUFFER_LIMIT: usize = 64;
+pub const LIFECYCLE_TOPIC: &str = "noded.props.changed";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedWork {
@@ -24,6 +25,10 @@ impl ScopedWork {
 
     pub fn request(&self) -> &ReadRequest {
         &self.request
+    }
+
+    pub fn delta_topic(&self) -> String {
+        topics::delta_topic(&self.request.binding.profile)
     }
 }
 
@@ -50,6 +55,7 @@ pub struct ScopedFollower {
     work: Option<ScopedWork>,
     buffered: Vec<topics::DeltaBody>,
     gap: bool,
+    registration_pending: bool,
     current: Option<ScopedRead>,
 }
 
@@ -85,6 +91,7 @@ impl ScopedFollower {
             work: None,
             buffered: Vec::new(),
             gap: false,
+            registration_pending: false,
             current: None,
         })
     }
@@ -136,6 +143,21 @@ impl ScopedFollower {
         self.current = None;
         self.buffered.clear();
         self.gap = false;
+        self.registration_pending = false;
+    }
+
+    /// Feed a settingsd registration on this connection. An unconfirmed
+    /// follower retries once on that event, even if its last subscribe failed.
+    pub fn registered(&mut self, generation: u64) -> Option<ScopedWork> {
+        if self.generation != Some(generation) || self.current.is_some() {
+            return None;
+        }
+        if self.work.is_some() {
+            self.registration_pending = true;
+            return None;
+        }
+        let kind = if self.subscribed { WorkKind::Read } else { WorkKind::Subscribe };
+        self.issue(kind)
     }
 
     pub fn subscribed(&mut self, work: &ScopedWork, ok: bool) -> Option<ScopedWork> {
@@ -144,12 +166,13 @@ impl ScopedFollower {
         }
         self.work = None;
         self.subscribed = ok;
+        self.gap = false;
+        self.buffered.clear();
+        let registered = std::mem::take(&mut self.registration_pending);
         if ok {
             self.issue(WorkKind::Read)
         } else {
-            self.buffered.clear();
-            self.gap = false;
-            None
+            registered.then(|| self.issue(WorkKind::Subscribe)).flatten()
         }
     }
 
@@ -187,24 +210,21 @@ impl ScopedFollower {
         if self.current.is_none() && delta.prev != delta.revision {
             return None;
         }
-        if self.advance(delta, false) {
+        if self.advance(delta) {
             None
         } else {
             self.lost(generation)
         }
     }
 
-    fn advance(&mut self, delta: topics::DeltaBody, buffered: bool) -> bool {
+    fn advance(&mut self, delta: topics::DeltaBody) -> bool {
         let Some(current) = &mut self.current else {
             return false;
         };
         if delta.schema != 1 || delta.incarnation != current.incarnation {
             return false;
         }
-        if delta.prev == delta.revision {
-            return buffered && delta.revision <= current.revision;
-        }
-        if delta.prev > delta.revision {
+        if delta.prev >= delta.revision {
             return false;
         }
         if delta.revision <= current.revision {
@@ -237,10 +257,11 @@ impl ScopedFollower {
         });
         let buffered = std::mem::take(&mut self.buffered);
         let gap = std::mem::take(&mut self.gap);
+        let registered = std::mem::take(&mut self.registration_pending);
         let repair = if self.current.is_some() {
-            gap || !buffered.into_iter().all(|delta| self.advance(delta, true))
+            gap || !buffered.into_iter().all(|delta| self.advance(delta))
         } else {
-            gap || buffered
+            gap || registered || buffered
                 .into_iter()
                 .any(|delta| delta.prev == delta.revision)
         };
@@ -394,5 +415,43 @@ mod tests {
                 .is_none()
         );
         assert_eq!(follower.current().unwrap().incarnation, "new");
+    }
+
+    #[test]
+    fn a_fence_during_a_read_requires_one_more_read_even_when_the_reply_covers_it() {
+        for revision in [8, 9] {
+            let mut follower =
+                ScopedFollower::new(binding("other"), vec!["window.gaps".into()]).unwrap();
+            let subscribe = follower.connected(1).unwrap();
+            assert_eq!(subscribe.delta_topic(), "settingsd.desktop.delta.other");
+            let read_work = follower.subscribed(&subscribe, true).unwrap();
+            assert_eq!(read_work.request().binding, binding("other"));
+            assert!(follower.delta(1, delta("other", "inc", revision, revision)).is_none());
+            let repair = follower.answered(&read_work, Some(read("other", "inc", 9, 8))).unwrap();
+            assert_eq!(repair.request(), read_work.request());
+            assert!(follower.current().is_none());
+            assert!(follower.answered(&repair, Some(read("other", "inc", revision, 12))).is_none());
+            assert_eq!(follower.current().unwrap().values["window.gaps"], 12);
+        }
+    }
+
+    #[test]
+    fn failed_work_waits_for_registration_or_reconnect() {
+        let mut follower =
+            ScopedFollower::new(binding("other"), vec!["window.gaps".into()]).unwrap();
+        let subscribe = follower.connected(1).unwrap();
+        assert!(follower.subscribed(&subscribe, false).is_none());
+        assert!(follower.registered(0).is_none());
+        let retry = follower.registered(1).unwrap();
+        assert_eq!(retry.kind(), WorkKind::Subscribe);
+        assert!(follower.lost(1).is_none());
+        let read_work = follower.subscribed(&retry, true).unwrap();
+        assert!(follower.answered(&read_work, None).is_none());
+        assert!(follower.delta(1, delta("other", "inc", 7, 8)).is_none());
+        let retry = follower.registered(1).unwrap();
+        assert_eq!(retry.kind(), WorkKind::Read);
+        assert!(follower.answered(&retry, Some(read("other", "inc", 8, 12))).is_none());
+        assert!(follower.registered(1).is_none());
+        assert_eq!(follower.connected(2).unwrap().kind(), WorkKind::Subscribe);
     }
 }
