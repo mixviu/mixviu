@@ -16,8 +16,12 @@ pub fn snapshot(lp: &Loop) -> Result<(bool, usize), String> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let (fields, replaced, kept) =
-        snapshot_fields(capture(lp), read(), stamp, lp.inner.comp.saved_tile_splits());
+    let (fields, replaced, kept) = snapshot_fields(
+        capture(lp),
+        read(),
+        stamp,
+        lp.inner.comp.saved_tile_splits(),
+    );
     model::environment::preference::base::save_fields(fields)?;
     Ok((replaced, kept))
 }

@@ -333,7 +333,13 @@ fn split_restore_waits_for_staggered_discovery_and_retires_known_removals() {
     host.space.state.unmap_output(&late);
     geometry::refresh_usable(&mut host.comp, &mut host.space.state, &[]);
     let saved = host.comp.saved_tile_splits();
-    assert!(saved.as_array().unwrap().iter().all(|row| row["output"] != late_name));
+    assert!(
+        saved
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["output"] != late_name)
+    );
     assert_eq!(host.comp.tile_spec(&late_name, 1), SplitSpec::default());
     let events = host.comp.observe_tiles(&host.space.state, false);
     let [ObservationRecord::TilesChanged { payload, .. }] = events.as_slice() else {
@@ -352,8 +358,10 @@ fn split_snapshot_prefers_usable_outputs_at_the_row_limit() {
     let host = &mut h.wire.inner;
     let output = host.output.name();
     let rows: Vec<_> = (0..256)
-        .map(|i| json!({"output": format!("pending-{i:03}"), "workspace": 1,
-                        "spec": {"fraction": 0.4}}))
+        .map(|i| {
+            json!({"output": format!("pending-{i:03}"), "workspace": 1,
+                        "spec": {"fraction": 0.4}})
+        })
         .collect();
     host.comp.restore_tile_splits(&json!(rows));
     geometry::refresh_usable(&mut host.comp, &mut host.space.state, &[]);
