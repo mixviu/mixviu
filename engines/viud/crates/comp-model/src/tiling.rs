@@ -30,13 +30,23 @@ impl SplitSide {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(tag = "aspect", rename_all = "lowercase")]
 pub enum SplitRule {
-    Client { slot: SplitSide },
+    Client {
+        slot: SplitSide,
+    },
     #[serde(untagged)]
-    Fraction { fraction: f64 },
+    Fraction {
+        fraction: f64,
+    },
     #[serde(untagged)]
-    Aspect { slot: SplitSide, aspect: f64 },
+    Aspect {
+        slot: SplitSide,
+        aspect: f64,
+    },
     #[serde(untagged)]
-    Pixels { slot: SplitSide, px: i32 },
+    Pixels {
+        slot: SplitSide,
+        px: i32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

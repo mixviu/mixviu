@@ -280,6 +280,7 @@ pub struct CompState {
     float_geometries: HashMap<SurfaceId, FloatGeometry>,
     tile_specs: BTreeMap<(String, u32), comp_model::tiling::SplitSpec>,
     tile_clients: BTreeMap<(String, u32), tile_layout::ClientFit>,
+    tile_client_revision: (u64, u32),
     tile_views: BTreeMap<(String, u32), serde_json::Value>,
     /// `window.gaps`: pixels between adjacent tiles (none at the screen edge).
     tile_gap: u32,

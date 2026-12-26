@@ -131,7 +131,10 @@ fn client_window<'a>(
                 .then_some((id, window))
         })
         .min_by_key(|(id, _)| {
-            let visible = comp.registry.get(*id).is_some_and(|r| r.mapped() && !r.minimized());
+            let visible = comp
+                .registry
+                .get(*id)
+                .is_some_and(|r| r.mapped() && !r.minimized());
             (!visible, id.0)
         })
 }
@@ -144,14 +147,21 @@ fn client_fit(
     previous: Option<ClientFit>,
 ) -> Option<ClientFit> {
     let previous = previous.filter(|fit| fit.id == id);
-    if window.fullscreen().is_some() {
+    if geometry::fullscreen_owns(window) {
         return previous;
     }
     let seq = comp.commits(id);
+    if seq == 0 && window.toplevel().is_some() {
+        return None;
+    }
     let available = decor::window::content_area(window, area).size;
     let gap = gap(comp, window).min(axes(side, area.size).0.max(0));
     let inset = axes(side, area.size).0 - axes(side, available).0
-        + if side.trailing() { gap - gap / 2 } else { gap / 2 };
+        + if side.trailing() {
+            gap - gap / 2
+        } else {
+            gap / 2
+        };
     let same_area = previous.filter(|fit| fit.available == available && fit.inset == inset);
     if let Some(fit) = same_area.filter(|fit| fit.seq == seq) {
         return Some(fit);
@@ -195,15 +205,29 @@ fn resolved(rule: SplitRule, fit: Option<ClientFit>) -> SplitRule {
 }
 
 pub(super) fn refresh_clients(comp: &mut CompState) {
+    // The dispatch loop refreshes usable areas even on animation frames.
+    // Placement, mapping, workspace and output edits bump content. Buffer
+    // commits have a separate counter, so only sample the affected client.
+    let revision = (comp.content, comp.tile_gap);
+    let changed = comp.tile_client_revision != revision;
+    comp.tile_client_revision = revision;
     for (key, spec) in &comp.tile_specs {
         let SplitRule::Client { slot } = spec.rule else {
             continue;
         };
         let old = comp.tile_clients.get(key).copied();
-        let next = comp.usable.get(&key.0).and_then(|area| {
-            let source = client_window(comp, &key.0, key.1, slot)?;
-            client_fit(comp, slot, *area, source, old)
-        });
+        let source = if changed {
+            client_window(comp, &key.0, key.1, slot)
+        } else {
+            let Some(fit) = old.filter(|fit| fit.seq != comp.commits(fit.id)) else {
+                continue;
+            };
+            comp.placements.get(&fit.id).map(|(_, w)| (fit.id, w))
+        };
+        let next = comp
+            .usable
+            .get(&key.0)
+            .and_then(|area| client_fit(comp, slot, *area, source?, old));
         if next != old {
             if let Some(fit) = next {
                 comp.tile_clients.insert(key.clone(), fit);
@@ -222,7 +246,10 @@ pub(super) fn seam(
     size: Size<i32, Logical>,
 ) -> (i32, i32) {
     let rule = if matches!(rule, SplitRule::Client { .. }) {
-        resolved(rule, comp.tile_clients.get(&(output.to_owned(), index)).copied())
+        resolved(
+            rule,
+            comp.tile_clients.get(&(output.to_owned(), index)).copied(),
+        )
     } else {
         rule
     };
@@ -304,7 +331,8 @@ pub(super) fn outer_rect(
     let mut rect = tile.rectangle_at(area, boundary, gap(comp, window));
     if let SplitRule::Client { slot } = spec.rule
         && let Some(fit) = comp.tile_clients.get(&(output.to_owned(), index))
-        && fit.id == id && fit.exact
+        && fit.id == id
+        && fit.exact
     {
         // Keep the leading cross-axis origin. The frame and hit target end
         // with the content, leaving any spare height below the window.
@@ -319,9 +347,9 @@ pub(super) fn outer_rect(
 }
 
 pub(super) fn accepted(comp: &CompState, id: SurfaceId, size: Size<i32, Logical>) -> bool {
-    comp.tile_clients.values().any(|fit| {
-        fit.id == id && fit.exact && fit.committed == size
-    })
+    comp.tile_clients
+        .values()
+        .any(|fit| fit.id == id && fit.exact && fit.committed == size)
 }
 
 pub(super) fn set_spec(
@@ -351,14 +379,14 @@ pub(super) fn set_spec(
     };
     // A retry leaves the stored rule and its geometry unchanged. Reflow
     // already fits that rule to the current area and client size hints.
-    if comp.tile_spec(&output, index) == spec {
+    let current = comp.tile_spec(&output, index);
+    if current == spec {
         return Ok(());
     }
     let key = (output.clone(), index);
     let fit = source.and_then(|(slot, window)| {
-        let old = (comp.tile_spec(&output, index).rule == spec.rule)
-            .then(|| comp.tile_clients.get(&key).copied())
-            .flatten();
+        let old = comp.tile_clients.get(&key).copied();
+        let old = old.filter(|_| current.rule == spec.rule);
         client_fit(comp, slot, area, window, old)
     });
     let rule = resolved(spec.rule, fit);

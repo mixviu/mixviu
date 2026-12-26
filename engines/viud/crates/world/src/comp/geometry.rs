@@ -768,7 +768,8 @@ pub fn refresh_usable(
             || slot::decided_size(window) != Some(area.size)
             || maximized != placement.maximized()
         {
-            if !maximized && matches!(placement, Placement::Tiled { .. })
+            if !maximized
+                && matches!(placement, Placement::Tiled { .. })
                 && tile_layout::accepted(comp, *id, area.size)
             {
                 // Configuring the client's rounded answer back to it can
@@ -786,6 +787,8 @@ pub fn refresh_usable(
     comp.tile_specs.retain(|(output, index), _| {
         comp.usable.contains_key(output) && (1..=comp.workspaces.count).contains(index)
     });
+    comp.tile_clients
+        .retain(|key, _| comp.tile_specs.contains_key(key));
     change
 }
 
@@ -823,7 +826,7 @@ fn remap_float(
         .into()
 }
 
-fn fullscreen_owns(window: &Window) -> bool {
+pub(super) fn fullscreen_owns(window: &Window) -> bool {
     window.is_fullscreen()
         || protocols::window::ident::states(window).fullscreen
         || window.toplevel().is_some_and(|toplevel| {
