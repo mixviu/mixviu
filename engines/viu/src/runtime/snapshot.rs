@@ -458,6 +458,49 @@ mod tests {
     }
 
     #[test]
+    fn pinned_base_returns_after_popup_and_corner_hide_has_a_hint() {
+        let mut shared = state();
+        for (index, name) in ["base", "popup"].into_iter().enumerate() {
+            let source = format!(
+                "---\nscene: 1\nname: {name}\ncitizen: scene-{name}\nwindow: {{\"kind\":\"edge\",\"edge\":\"left\"}}\n---\n```mix\nroot: {{widget: text, text: {name}}}\n```\n"
+            );
+            shared.store.request_mounted(SceneCommand::Load, "", &json!({"source":source}),
+                Some(&SceneMount {output:"z",owner:"scenes",accepted_at:index as u64 + 1})).unwrap();
+        }
+        let call = |shared: &mut State, name: &str, args: Value| {
+            let command = bus::IncomingCommand {
+                generation:0, from:"scenes".into(), command:format!("shell.{name}"), id:None,
+                args:args.clone(), body:args.to_string(), headers:BTreeMap::new(),
+            };
+            dispatch_inner(shared, "shell", &command, &args)
+        };
+        let (rc, _) = call(&mut shared, "panel.mode", json!({
+            "edge":"left","mode":"pinned","intent":"restore"
+        }));
+        assert_eq!(rc, 0);
+        let (rc, shown) = call(&mut shared, "panel.hold", json!({
+            "edge":"left","owner":"scenes","held":true,"page":"scene-popup"
+        }));
+        assert_eq!(rc, 0);
+        assert_eq!(shown["page"], "scene-popup");
+        let (rc, held) = call(&mut shared, "corner.pin", json!({"corner":"tl"}));
+        assert_eq!(rc, 10);
+        assert_eq!(held["error_code"], "PANEL_HELD");
+        assert_eq!(held["hint"], r#"scenes.close {name: "popup"}"#);
+        let (rc, closed) = call(&mut shared, "panel.hold", json!({
+            "edge":"left","owner":"scenes","held":false
+        }));
+        assert_eq!(rc, 0);
+        assert_eq!(closed["page"], "scene-base");
+        assert_eq!(closed["mode"], "pinned");
+        let (rc, hidden) = call(&mut shared, "corner.hide", json!({"corner":"tl"}));
+        assert_eq!(rc, 0);
+        assert_eq!(hidden["mode"], "pinned");
+        assert!(hidden["hint"].as_str().unwrap().contains("shell.panel.mode"));
+        assert!(shared.mode_writes.is_empty());
+    }
+
+    #[test]
     fn held_page_escape_dismisses_without_saving() {
         let source = include_str!("../../../../share/scenes/settings/scene.mix");
         for initial in [PanelMode::Hidden, PanelMode::Pinned, PanelMode::Docked] {

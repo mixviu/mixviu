@@ -3192,10 +3192,13 @@ fn dispatch_inner(
             } else { None };
             let owner = shared.mode_owner(edge);
             let page = shared.effective_page(&output, edge);
-            let own_scene = explicit && !restore && shared.store.scenes().any(|(_, entry)| {
-                entry.document.citizen == command.from
-                    && shared.page_order(&output, edge).contains(&mount::page_id(entry.tree()))
-            });
+            let own_scene = explicit && !restore && {
+                let pages = shared.page_order(&output, edge);
+                shared.store.scenes().any(|(_, entry)| {
+                    entry.document.citizen == command.from
+                        && pages.contains(&mount::page_id(entry.tree()))
+                })
+            };
             let mut receipt = json!({"edge":edge,"output":resolved,"mode_owner":owner.as_str(),"persisted":false});
             if own_scene && shared.scene_mode_owner.is_some() {
                 receipt["mode"] = json!(shared.panel(&output, edge).snapshot().mode.as_str());
@@ -3213,10 +3216,19 @@ fn dispatch_inner(
                 receipt["hint"] = json!(format!("scenes.move {{name, edge:{}}} puts a panel here", json!(edge)));
             } else if restore || own_scene {
                 receipt["reason"] = json!("LIVE_ONLY");
-            } else if explicit && (owner != mode::Owner::Settings || shared.mode_flight.is_some()) {
-                receipt["pending"] = json!(shared.mode_writes.iter().any(|p| p.edge == edge));
+                receipt["hint"] = json!("Use a panel control to make a stored choice");
             } else if explicit {
-                receipt["persisted"] = json!(true);
+                let queued = shared.mode_writes.iter().any(|p| p.edge == edge);
+                if queued && (owner != mode::Owner::Settings || shared.mode_flight.is_some()
+                    || shared.scene_mode_flight.is_some() || shared.mode_refresh) {
+                    receipt["pending"] = json!(true);
+                    receipt["hint"] = json!("The panel owner will confirm the queued mode");
+                } else if queued || shared.stored_mode(edge) == Some(live) {
+                    receipt["persisted"] = json!(true);
+                } else {
+                    receipt["reason"] = json!("UNCHANGED");
+                    receipt["hint"] = json!("The panel is already in this mode");
+                }
             } else if input == PanelInput::Hide && live != PanelMode::Hidden {
                 receipt["hint"] = json!(format!("shell.panel.mode {{edge:{}, mode:\"hidden\"}} keeps it hidden", json!(edge)));
             }
