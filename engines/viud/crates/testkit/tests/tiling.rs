@@ -281,6 +281,115 @@ fn an_unchanged_tile_is_quiet_across_lock_and_unlock() {
 }
 
 #[test]
+fn client_split_hugs_the_reply_without_requesting_another_resize() {
+    use testkit::client::protocol_id;
+
+    let (mut h, right, generation, phone, surface, top) = fixture();
+    let (left, left_generation, term, _) = second_window(&mut h);
+    let windows = [(left, term.clone()), (right, phone.clone())];
+    h.client.attach(&surface, 180, 400);
+    h.roundtrip();
+    tile_left(&mut h, left, left_generation, &term);
+    command(
+        &mut h,
+        &phone,
+        "comp.window.place_as",
+        json!({"id":right.0,"generation":generation,"placement":"tiled","slot":"right"}),
+    );
+    let split = json!({"spec":{"slot":"right","aspect":"client","fill":true}});
+    let reply = command(&mut h, &phone, "comp.tiles.split", split.clone());
+    assert_eq!(reply["spec"]["aspect"], "client");
+    refresh_tiles(&mut h, &windows);
+    h.roundtrip();
+    assert_eq!(slot::decided_size(&phone), Some((486, 1080).into()));
+    assert_eq!(slot::decided_size(&term), Some((1434, 1080).into()));
+    assert_eq!(tile_events(&mut h).len(), 1);
+    let configures = |h: &Harness| {
+        h.client.state.toplevel_configures.iter()
+            .filter(|event| event.toplevel == protocol_id(&top))
+            .count()
+    };
+    let count = configures(&h);
+    for expected in [1, 0] {
+        h.client.attach(&surface, 484, 1078);
+        h.roundtrip();
+        refresh_tiles(&mut h, &windows);
+        h.roundtrip();
+        assert_eq!(tile_events(&mut h).len(), expected);
+        assert_eq!(configures(&h), count);
+        assert_eq!(slot::decided_size(&phone), Some((484, 1078).into()));
+        assert_eq!(slot::decided_size(&term), Some((1436, 1080).into()));
+        assert_eq!(h.wire.inner.space.state.element_location(&phone), Some((1436, 0).into()));
+        let view = command(&mut h, &phone, "comp.tiles.get", json!({}));
+        assert_eq!(view["split"]["x"], 1436.0 / 1920.0);
+        assert_eq!(view["spec"], reply["spec"]);
+    }
+    command(&mut h, &phone, "comp.tiles.split", split);
+    refresh_tiles(&mut h, &windows);
+    assert!(tile_events(&mut h).is_empty());
+    h.wire.inner.comp.reserved.insert(
+        "testkit-0".into(),
+        world::comp::usable::Reserved { top: 541, ..Default::default() },
+    );
+    refresh_tiles(&mut h, &windows);
+    assert_eq!(slot::decided_size(&phone), Some((242, 539).into()));
+    assert_eq!(tile_events(&mut h).len(), 1);
+}
+
+#[test]
+fn client_split_waits_for_an_expected_tiles_first_buffer() {
+    use comp_model::request::{ExpectPlacement, PlacementKind};
+
+    let (mut h, left, generation, term, _, _) = fixture();
+    tile_left(&mut h, left, generation, &term);
+    let split = json!({"spec":{"slot":"right","aspect":"client","fill":true}});
+    let refused = command(&mut h, &term, "comp.tiles.split", split.clone());
+    assert_eq!(refused["error"], "empty_slot");
+    assert!(refused["hint"].as_str().unwrap().contains("comp.window.place_as"));
+    h.wire.inner.comp.expected.admit(ExpectPlacement {
+        remembered: false,
+        keep_above: false,
+        all_workspaces: false,
+        geometry: None,
+        ordinal: None,
+        pid: None,
+        app_id: Some("phone".into()),
+        workspace: Some(1),
+        placement: Some(PlacementKind::Tiled { slot: "right" }),
+        output: None,
+        ttl_ms: 15000,
+    });
+    let surface = h.client.create_surface();
+    let (_, top) = h.client.toplevel(&surface);
+    top.set_app_id("phone".into());
+    h.client.commit(&surface);
+    h.roundtrip();
+    let right = h.record(&h.handle_of(&surface)).unwrap().id();
+    let reply = command(&mut h, &term, "comp.tiles.split", split);
+    assert_eq!(reply["split"]["x"], 0.5);
+    refresh_tiles(&mut h, &[(left, term.clone())]);
+    assert_eq!(slot::decided_size(&term), Some((1920, 1080).into()));
+    assert_eq!(tile_events(&mut h).len(), 1);
+
+    h.client.attach(&surface, 180, 400);
+    h.roundtrip();
+    h.tick_frame();
+    let phone = h.wire.inner.space.state.elements().find(|w| **w != term).unwrap().clone();
+    refresh_tiles(&mut h, &[(left, term.clone()), (right, phone.clone())]);
+    assert_eq!(slot::decided_size(&term), Some((1434, 1080).into()));
+    assert_eq!(slot::decided_size(&phone), Some((486, 1080).into()));
+    assert_eq!(tile_events(&mut h).len(), 1);
+}
+
+#[test]
+fn split_query_reports_the_rounded_fraction() {
+    let (mut h, _, _, window, _, _) = fixture();
+    let reply = command(&mut h, &window, "comp.tiles.split", json!({"spec":{"fraction":0.333}}));
+    assert_eq!(reply["spec"]["fraction"], 0.333);
+    assert_eq!(reply["split"]["x"], 640.0 / 1920.0);
+}
+
+#[test]
 fn aspect_split_reflows_and_emits_only_changed_tiles() {
     let (mut h, left, left_generation, left_window, left_surface, left_top) = fixture();
     let (right, right_generation, right_window, _) = second_window(&mut h);

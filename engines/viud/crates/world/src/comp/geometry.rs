@@ -175,21 +175,15 @@ pub fn tiles_get(
     workspace: Option<u32>,
 ) -> comp_model::reply::ControlReply {
     use comp_model::reply::ControlReply;
-    use comp_model::tiling::SplitRule;
     use serde_json::json;
     let (output, workspace, area) = match tiles_target(comp, space, output, workspace) {
         Ok(target) => target,
         Err(reply) => return reply,
     };
     let spec = comp.tile_spec(&output, workspace);
-    let (x, y) = tile_layout::boundaries(spec.rule, area.size);
-    let (x, y) = match spec.rule {
-        SplitRule::Fraction { fraction } => (fraction, 0.5),
-        SplitRule::Aspect { slot, .. } | SplitRule::Pixels { slot, .. } if slot.horizontal() => {
-            (f64::from(x) / f64::from(area.size.w.max(1)), 0.5)
-        }
-        _ => (0.5, f64::from(y) / f64::from(area.size.h.max(1))),
-    };
+    let (x, y) = tile_layout::seam(comp, &output, workspace, spec.rule, area.size);
+    let x = f64::from(x) / f64::from(area.size.w.max(1));
+    let y = f64::from(y) / f64::from(area.size.h.max(1));
     let slots: serde_json::Map<_, _> = super::TileSlot::ALL
         .into_iter()
         .map(|slot| {
@@ -730,6 +724,7 @@ pub fn refresh_usable(
         usable: changed,
         windows: false,
     };
+    tile_layout::refresh_clients(comp);
     let occupancy = tile_layout::FillOccupancy::of(comp, space);
     for (id, window) in windows {
         let placement = comp.placement(*id);
@@ -773,7 +768,16 @@ pub fn refresh_usable(
             || slot::decided_size(window) != Some(area.size)
             || maximized != placement.maximized()
         {
-            apply(space, window, area, placement.maximized());
+            if !maximized && matches!(placement, Placement::Tiled { .. })
+                && tile_layout::accepted(comp, *id, area.size)
+            {
+                // Configuring the client's rounded answer back to it can
+                // make it round down again on every commit.
+                slot::set_expected_size(window, area.size);
+                space.map_element(window.clone(), area.loc, false);
+            } else {
+                apply(space, window, area, placement.maximized());
+            }
             change.windows = true;
         }
     }

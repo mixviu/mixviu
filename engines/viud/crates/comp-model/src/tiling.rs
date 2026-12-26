@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::observation::{PropValue, SetValidationError, invalid_value};
 
-pub const SPLIT_FORMS: &str = "Use {fraction: 0.1..0.9}, {slot: left|right|top|bottom, aspect: positive width/height}, or {slot: left|right|top|bottom, px: positive integer logical pixels}. Optional: fill (boolean), layout (\"split\"). Leave room for both sides.";
+pub const SPLIT_FORMS: &str = "Use {fraction: 0.1..0.9}, {slot: left|right|top|bottom, aspect: positive width/height or \"client\" for an occupied slot}, or {slot: left|right|top|bottom, px: positive integer logical pixels}. Optional: fill (boolean), layout (\"split\"). Leave room for both sides.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -28,10 +28,14 @@ impl SplitSide {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-#[serde(untagged)]
+#[serde(tag = "aspect", rename_all = "lowercase")]
 pub enum SplitRule {
+    Client { slot: SplitSide },
+    #[serde(untagged)]
     Fraction { fraction: f64 },
+    #[serde(untagged)]
     Aspect { slot: SplitSide, aspect: f64 },
+    #[serde(untagged)]
     Pixels { slot: SplitSide, px: i32 },
 }
 
@@ -79,6 +83,9 @@ impl SplitSpec {
             (Some(value), None, None, None) => SplitRule::Fraction {
                 fraction: value.as_f64().filter(|v| (0.1..=0.9).contains(v))?,
             },
+            (None, Some(slot), Some(value), None) if value == "client" => {
+                SplitRule::Client { slot: side(slot)? }
+            }
             (None, Some(slot), Some(value), None) => SplitRule::Aspect {
                 slot: side(slot)?,
                 aspect: value.as_f64().filter(|v| v.is_finite() && *v > 0.0)?,
