@@ -21,6 +21,9 @@ use egui::KeyboardShortcut;
 use std::collections::HashMap;
 use std::fmt;
 
+/// The salt to rewind before drawing a fresh shortcut dialog.
+pub const SHORTCUT_GRID_SCROLL_SALT: &str = "shortcut-grid-scroll";
+
 /// The message `key` from the app's catalogue, else from the toolkit's own
 /// (the labels of toolkit-made commands, such as the Theme menu's), else
 /// the key itself.
@@ -411,6 +414,7 @@ impl<S> Registry<S> {
     pub fn shortcut_grid(&self, ui: &mut egui::Ui, strings: &Strings) {
         let ctx = ui.ctx().clone();
         egui::ScrollArea::vertical()
+            .id_salt(SHORTCUT_GRID_SCROLL_SALT)
             .max_height(360.0)
             .show(ui, |ui| {
                 egui::Grid::new("shortcut-grid").show(ui, |ui| {
