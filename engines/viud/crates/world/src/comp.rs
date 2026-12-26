@@ -210,7 +210,8 @@ pub fn ordinary_app(record: &SurfaceRecord<SurfaceHandle>) -> Option<String> {
 }
 
 /// Build a remembered row from the caller's resolved window and size.
-/// At close, the last drawn bounds can stand in for output selection.
+/// At close, the last drawn bounds choose the output: the live ones are empty
+/// after a null buffer, and lose the window inset once the toplevel is gone.
 pub fn place_row(
     comp: &CompState,
     record: &SurfaceRecord<SurfaceHandle>,
@@ -218,7 +219,7 @@ pub fn place_row(
     space: &protocols::space::state::SpaceState,
     size: Size<i32, Logical>,
     app_id: &str,
-    bbox_if_empty: Option<Rectangle<i32, Logical>>,
+    drawn_bounds: Option<Rectangle<i32, Logical>>,
 ) -> Value {
     let location = space.state.element_location(window).unwrap_or_default();
     let placement = comp.placement(record.id());
@@ -231,8 +232,7 @@ pub fn place_row(
         .map(str::to_owned)
         .or_else(|| saved.as_ref().map(|g| g.output.clone()))
         .or_else(|| {
-            let bbox = space.state.element_bbox(window)?;
-            let bbox = bbox_if_empty.filter(|_| bbox.is_empty()).unwrap_or(bbox);
+            let bbox = drawn_bounds.or_else(|| space.state.element_bbox(window))?;
             geometry::stable_output(&space.state, bbox).map(|o| o.name())
         });
     let geometry = saved.map_or_else(

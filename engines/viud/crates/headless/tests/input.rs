@@ -799,6 +799,19 @@ fn close_places_null_buffer_picks_the_screen_that_a_snapshot_picks() {
 
 #[test]
 #[ignore = "needs a GPU render node and built viud and mixd"]
+fn close_places_destroyed_toplevel_picks_the_screen_that_a_snapshot_picks() {
+    let app = "close-places-inset";
+    // Most of the drawn window, shadow included, is on headless-0. Without the
+    // 10 of inset, which the client takes with the toplevel, it would not be.
+    let (bus, _process, mut client, live) = inset_close_window(app, 180, 1185, true);
+    assert_eq!(live["output"], "o_headless_0", "{live}");
+    client.destroy_toplevel();
+    let saved = remembered_after_close(&bus, &[&live["id"]]);
+    assert_saved_geometry(&saved["apps"][app], &live, (180, 140));
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud and mixd"]
 fn close_places_null_buffer_saves_once() {
     let app = "close-places-unmap";
     // The corner is on headless-0, and most of the window is on headless-1.

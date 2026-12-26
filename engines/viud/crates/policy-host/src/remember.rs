@@ -148,7 +148,7 @@ fn close_update(saved: Value, closed: Vec<Value>, stamp: u64) -> CloseUpdate {
 pub fn closed(lp: &mut Loop) {
     let comp = &mut lp.inner.comp;
     let closed = std::mem::take(&mut comp.closed_places);
-    if closed.is_empty() || just_saved(comp.places_saved.map(|at| at.elapsed())) {
+    if just_saved(comp.places_saved.map(|at| at.elapsed())) {
         return;
     }
     if closed.left_out() > 0 {
@@ -156,6 +156,9 @@ pub fn closed(lp: &mut Loop) {
             "window places at close: {} closes past the limits of one pass were not saved",
             closed.left_out()
         );
+    }
+    if closed.is_empty() {
+        return;
     }
     let mut rows = closed.into_rows().collect();
     // A row is never built for a longer ID, so a longer one matches no row.
