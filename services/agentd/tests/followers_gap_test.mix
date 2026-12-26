@@ -127,7 +127,7 @@ try
   call("gap-acp", "acp.input", {operation: "prompt", request: 2, args: {session: "acp", content: "go"}})
   $workshop_dir = $tmp .. "/workshop"
   copy_tree($here .. "/../../../apps/workshop", $workshop_dir)
-  copy($workshop_dir .. "/tests/agents_gap.mix", $workshop_dir .. "/gap-listener.mix")
+  copy($workshop_dir .. "/tests/fixtures/agents_gap.mix", $workshop_dir .. "/gap-listener.mix")
   $workshop = citizen($workshop_dir .. "/gap-listener.mix", "gap-workshop")
   $up = false
   for $i = 1 to 35
