@@ -9,6 +9,7 @@ use crate::panels::PanelCommand;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SceneCommand {
     Stats,
+    WindowMenu,
     Load,
     Validate,
     Patch,
@@ -76,6 +77,8 @@ impl SceneCommand {
                 &name,
                 if kind == Self::Stats {
                     &["output", "viewport"]
+                } else if kind == Self::WindowMenu {
+                    &["op", "path"]
                 } else {
                     &[]
                 },
@@ -96,6 +99,7 @@ impl SceneCommand {
         let kind = under(command, "shell").or_else(|| under(command, service))?;
         Some(match kind {
             "ui.stats" => Self::Stats,
+            "ui.menu" => Self::WindowMenu,
             "scene.load" => Self::Load,
             "scene.validate" => Self::Validate,
             "scene.patch" => Self::Patch,
@@ -189,6 +193,7 @@ impl SceneCommand {
                 | Self::PanelOrder
                 | Self::PanelResize
                 | Self::MenuOpen
+                | Self::WindowMenu
                 | Self::MenuChoose
                 | Self::MenuClose
                 | Self::Panel { .. }
@@ -199,6 +204,7 @@ impl SceneCommand {
     pub fn names(service: &str) -> Vec<String> {
         [
             "ui.stats",
+            "ui.menu",
             "scene.load",
             "scene.validate",
             "scene.patch",

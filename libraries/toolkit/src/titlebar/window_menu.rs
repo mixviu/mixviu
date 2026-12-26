@@ -32,9 +32,6 @@ impl Plugin for WindowMenu {
     fn debug_name(&self) -> &'static str {
         "CSD window menu"
     }
-    fn input_hook(&mut self, ctx: &Context, input: &mut egui::RawInput) {
-        crate::menu::app::input(ctx, input);
-    }
     fn on_begin_pass(&mut self, ui: &mut Ui) {
         keyboard(ui.ctx());
         crate::menu::context_keyboard(ui.ctx());

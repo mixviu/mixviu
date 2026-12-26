@@ -635,6 +635,19 @@ impl Host {
                 return;
             }
         }
+        if !self.no_window && r.args["bar"] == true && r.command == format!("{}.ui.menu.list", self.app) {
+            let menus = match r.args.get("viewport") {
+                None => Some(self.view.menu_list(ctx)),
+                Some(Value::String(key)) if self.view.model()["__viu_root_key"] == *key => Some(self.view.menu_list(ctx)),
+                Some(Value::String(key)) => self.windows.menu_list(key, ctx),
+                _ => None,
+            };
+            let _ = r.reply.send(match menus {
+                Some(menus) => (0, menus),
+                None => (10, json!({"error_code":"NOT_FOUND","message":"viewport is not open"})),
+            });
+            return;
+        }
         let success_body = if self.native_drive {
             crate::window_frame::root_close_reply(ctx, &self.app, &r.command, &r.args)
         } else {

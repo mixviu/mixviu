@@ -60,6 +60,13 @@ fn mix_app_name(app: &str) -> Option<&str> {
         .or_else(|| app.strip_prefix("dev.mixos."))
 }
 
+/// Resolve the actual viewport before preference canonicalisation.
+pub fn app_menu_target(window: &Window) -> Option<(String, String)> {
+    let app = app_id(window)?;
+    let (service, viewport) = titlebar_target(&app)?;
+    Some((service.into(), viewport.into()))
+}
+
 fn titlebar_target(app: &str) -> Option<(&str, &str)> {
     // The generic viu host and shipped bundles use these app-id namespaces.
     let name = mix_app_name(app)

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! viud's applied decision, not a second interpretation of window placement.
-use super::{TitleBar, bar_key};
+use super::bar_key;
 use bus::native_client::{
     BoundedIncomingEvent, BoundedIncomingReceiver, ConnState, SupervisedClient,
 };
@@ -82,8 +82,8 @@ impl FollowerOwner {
             let hide = decision.hidden && d.get_temp::<bool>(follow) == Some(true);
             let bar = bar_key(self.viewport);
             let changed = d.get_temp::<bool>(key).unwrap_or(false) != decision.clipped
-                || d.get_temp::<TitleBar>(bar).unwrap_or_default() != decision.bar;
-            d.insert_temp(bar, decision.bar);
+                || d.get_temp::<bool>(bar).unwrap_or(false) != decision.bar_hidden;
+            d.insert_temp(bar, decision.bar_hidden);
             d.insert_temp(key, decision.clipped);
             d.insert_temp(hidden, hide);
             !hide && (was_hidden || changed)
@@ -116,7 +116,7 @@ impl Drop for FollowerOwner {
 /// The default is the safe state: the client masks its corners and paints.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Decision {
-    bar: TitleBar,
+    bar_hidden: bool,
     clipped: bool,
     hidden: bool,
 }
@@ -170,12 +170,7 @@ impl WindowOwner {
         self.rows
             .values()
             .map(|row| Decision {
-                bar: TitleBar {
-                    hidden: row["title_bar"] == "hidden",
-                    target: row["title_bar"].as_str().and_then(|_| {
-                        Some((row["id"].as_u64()?, row["generation"].as_u64()?))
-                    }),
-                },
+                bar_hidden: row["title_bar"] == "hidden",
                 clipped: row["content_clipped"] == true,
                 // viud's occlusion record requires complete opaque coverage.
                 hidden: row["visible"] == false
@@ -183,7 +178,7 @@ impl WindowOwner {
                     || row["occluded"] == true,
             })
             .reduce(|a, b| Decision {
-                bar: if a.bar.hidden { a.bar } else { b.bar },
+                bar_hidden: a.bar_hidden || b.bar_hidden,
                 clipped: a.clipped || b.clipped,
                 hidden: a.hidden && b.hidden,
             })
@@ -316,14 +311,11 @@ impl WindowOwner {
                     _ => self.read_row(id, get).await,
                 }
             }
-            ("title_bar" | "generation" | "content_clipped" | "visible" | "minimized" | "occluded", _) => {
+            ("title_bar" | "content_clipped" | "visible" | "minimized" | "occluded", _) => {
                 if let Some(row) = self.rows.get_mut(id) {
                     match new {
-                        Some(value) if match leaf {
-                            "title_bar" => value.is_string() || value.is_null(),
-                            "generation" => value.is_u64(),
-                            _ => value.is_boolean(),
-                        } => row[leaf] = value.clone(),
+                        Some(value) if leaf == "title_bar" && (value.is_string() || value.is_null()) => row[leaf] = value.clone(),
+                        Some(value) if leaf != "title_bar" && value.is_boolean() => row[leaf] = value.clone(),
                         _ => self.read_row(id, get).await,
                     }
                 }
@@ -489,17 +481,6 @@ impl Run {
     }
 }
 
-type BarSender = tokio::sync::mpsc::Sender<TitleBar>;
-
-pub(super) fn toggle_bar(ctx: &egui::Context, bar: TitleBar) {
-    let key = bar_key(ctx.viewport_id()).with("request");
-    if let Some(sender) = ctx.data(|d| d.get_temp::<BarSender>(key))
-        && let Err(error) = sender.try_send(bar)
-    {
-        logging::info!(%error, "title bar request unavailable");
-    }
-}
-
 async fn follow(
     client: &SupervisedClient,
     incoming: &mut BoundedIncomingReceiver,
@@ -516,8 +497,6 @@ async fn follow(
     let mut retry = Retry::new();
     let mut run = Run::default();
     let input = Arc::new(Notify::new());
-    let (sender, mut changes) = tokio::sync::mpsc::channel::<TitleBar>(1);
-    owner.ctx.data_mut(|d| d.insert_temp(bar_key(owner.viewport).with("request"), sender));
     let mut input_at = Instant::now();
     owner
         .ctx
@@ -589,16 +568,6 @@ async fn follow(
             biased;
             changed = state.changed() => {
                 if changed.is_err() { return; }
-            }
-            Some(bar) = changes.recv() => {
-                if connected && bar == window.decision().bar
-                    && let Some((id, generation)) = bar.target
-                {
-                    let args = json!({"id": id, "generation": generation, "show": bar.hidden});
-                    if !matches!(tokio::time::timeout(deadline, client.call(&comp, "comp.window.decorations", args)).await, Ok(Ok(_))) {
-                        logging::info!("title bar request failed");
-                    }
-                }
             }
             event = incoming.recv() => {
                 let Some(event) = event else { return; };
@@ -723,6 +692,38 @@ mod tests {
             ["info.instance", "info.wayland_server_pid", "windows"]
         );
         window
+    }
+
+    #[tokio::test]
+    async fn one_bar_delta_resizes_the_band_without_a_bus_read() {
+        let ctx = egui::Context::default();
+        crate::install(&ctx, &crate::Theme::embedded());
+        let owner = FollowerOwner { ctx: ctx.clone(), viewport: egui::ViewportId::ROOT };
+        let mut window = subscribed().await;
+        let mut props = Props::default();
+        let mut client = row();
+        client["title_bar"] = json!("client");
+        window.set_row("s1", &client);
+        let registry = crate::Registry::<()>::new();
+        let strings = crate::Strings::new("");
+        let measure = |decision: Decision| {
+            owner.publish(decision);
+            let mut height = 0.0;
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                let top = ui.available_rect_before_wrap().top();
+                crate::titlebar::show(ui, "Test", None, &registry, &(), &strings);
+                height = ui.available_rect_before_wrap().top() - top;
+            }).drop_without_applying_deltas();
+            height
+        };
+        let original = measure(window.decision());
+        assert!(original > 0.0);
+        for (seq, state, height) in [(1, "hidden", 0.0), (2, "shown", original)] {
+            let change = json!({"path":"windows.s1.title_bar","new":state});
+            send(&mut window, &mut props, numbered(seq, change)).await;
+            assert_eq!(measure(window.decision()), height);
+            assert!(props.requests.is_empty());
+        }
     }
 
     #[tokio::test]
@@ -1059,7 +1060,7 @@ mod tests {
             viewport,
         };
         let hide = Decision {
-            bar: TitleBar::default(),
+            bar_hidden: false,
             clipped: true,
             hidden: true,
         };

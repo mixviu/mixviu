@@ -742,6 +742,7 @@ impl State {
     }
 }
 enum Outgoing {
+    ReadMenu(std::sync::Weak<window_menu::Popup>),
     #[cfg(test)]
     Checkpoint(tokio::sync::oneshot::Sender<()>),
     Fire(String, String, Value),
@@ -2554,6 +2555,7 @@ async fn worker_connected(
                 match action {
                     #[cfg(test)]
                     Outgoing::Checkpoint(checkpoint)=>{outgoing_checkpoints.push(checkpoint);}
+                    Outgoing::ReadMenu(popup)=>{tokio::spawn(window_menu::read(state.clone(),client.clone(),popup));}
                     Outgoing::Fire(to,command,body)=>{let _=client.send(&to,&command,body).await;}
                     Outgoing::Register(output,edge)=>{state.lock().unwrap().panel(&output,&edge);reported.remove(&(output,edge));}
                     Outgoing::Mode(output,edge,mode)=>{if let Some(mode)=PanelMode::parse(&mode) {state.lock().unwrap().input(&output,&edge,PanelInput::SetMode(mode));}}
@@ -2633,7 +2635,18 @@ async fn worker_connected(
                     }
                     continue;
                 }
-                let (mut rc,mut body)=if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::PanelOrder) {
+                let (mut rc,mut body)=if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::WindowMenu)
+                    && command.header("broker_origin") != Some("mesh") {
+                    match window_menu::drive(&state,&comp,&args) {
+                        Ok((body, action)) => {
+                            if let Some(Outgoing::Fire(to,command,args)) = action {
+                                let _=client.send(&to,&command,args).await;
+                            }
+                            (0,body)
+                        }
+                        Err(message) => (10,json!({"error_code":"MENU_REFUSED","message":message})),
+                    }
+                } else if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::PanelOrder) {
                     order::apply(&state, &client, &command, &args).await
                 } else { dispatch(&state,&service,&command,&args) };
                 if let Some(failure) = mode::flush(&state, &client).await { (rc,body) = failure; }

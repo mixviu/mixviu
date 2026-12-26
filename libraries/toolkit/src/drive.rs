@@ -168,7 +168,7 @@ pub fn describe(app: &str) -> Vec<Value> {
         ),
         (
             "ui.menu.list",
-            Value::Null,
+            json!({"bar":"true for the application's menu bar even when hidden"}),
             "Every menu: titles, then rows with command id, label, shortcut, enabled, tick and submenu rows",
             true,
         ),
@@ -186,7 +186,7 @@ pub fn describe(app: &str) -> Vec<Value> {
         ),
         (
             "ui.menu.popup",
-            json!({"side":"optional left or right","x":"optional horizontal position in content points","app":"true requests the app menu on the next frame"}),
+            json!({"side":"optional left or right","x":"optional horizontal position in content points"}),
             "Open the vertical menu at the top of the window content in any menu form",
             false,
         ),
@@ -1061,8 +1061,7 @@ impl Drive {
             "ui.tree" => return Some(self.tree_answer(id, args)),
             "ui.menu" => return Some(ok(id, json!({"menu":menu_state(ctx)}))),
             "ui.menu.list" => {
-                let menus: Vec<Value> = menu::model(ctx).iter().map(menu_json).collect();
-                return Some(ok(id, json!({"menus":menus})));
+                return Some(ok(id, menu_list(&menu::model(ctx))));
             }
             "ui.menu.open" => {
                 let path: Vec<String> = match (args.get("path"), args.get("menu")) {
@@ -1096,13 +1095,6 @@ impl Drive {
             "ui.menu.close" => return Some(ok(id, json!({"closed":menu::close(ctx)}))),
             "ui.menu.form" => return Some(ok(id, menu::form(ctx))),
             "ui.titlebar.form" => return Some(ok(id, crate::titlebar::hosting::form(ctx))),
-            "ui.menu.popup" if args["app"] == true => {
-                return Some(if menu::app::request(ctx) {
-                    ok(id, json!({"requested":true}))
-                } else {
-                    refusal(id, "UNAVAILABLE", "This viewport has no app menu")
-                });
-            }
             "ui.menu.popup" => {
                 let side = match args.get("side") {
                     None => None,
@@ -2000,6 +1992,11 @@ fn label(node: &Node) -> Option<&str> {
             None
         }
     })
+}
+
+/// Shared wire format for both rendered menus and a detached scene header.
+pub fn menu_list(menus: &[menu::Menu]) -> Value {
+    json!({"menus": menus.iter().map(menu_json).collect::<Vec<_>>()})
 }
 
 /// One menu as `ui.menu.list` reports it.

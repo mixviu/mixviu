@@ -292,7 +292,7 @@ fn request_anchored(
     let title_bar_app_reason = title_bar_reason.or_else(|| {
         decor::title_bar::remember_refusal(app.as_deref(), !app_hidden).map(|(reason, _)| reason)
     });
-    let payload = json!({"open":true,"id":id.0,"generation":state.generation,
+    let mut payload = json!({"open":true,"id":id.0,"generation":state.generation,
         "keep_above":state.keep_above,"all_workspaces":state.all_workspaces,
         "title_bar":decor::title_bar::state(window),"title_bar_reason":title_bar_reason,
         "title_bar_app_hidden":app_hidden,
@@ -315,6 +315,10 @@ fn request_anchored(
         return refused(id, "could not schedule popup map deadline");
     }
     lp.inner.comp.window_menu_escape = false;
+    // Resolve locally. Only expanding App Menu in the popup asks the app.
+    if let Some((service, viewport)) = decor::window::app_menu_target(window) {
+        payload["app"] = json!({"service": service, "viewport": viewport});
+    }
     lp.inner.comp.window_menu = Some(Target {
         id,
         window: window.clone(),

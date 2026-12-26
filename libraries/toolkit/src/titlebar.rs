@@ -14,7 +14,8 @@ pub mod hosting;
 mod window_menu;
 /// The compositor's decision for this viewport, independent of frame ownership.
 pub fn hidden(ctx: &egui::Context) -> bool {
-    crate::window_frame::title_bar(ctx).hidden
+    let key = crate::window_frame::bar_key(ctx.viewport_id());
+    ctx.data(|d| d.get_temp(key)).unwrap_or(false)
 }
 
 /// Whether the CSD window menu currently owns keyboard input.
@@ -100,7 +101,11 @@ fn seamless_of(ctx: &egui::Context) -> bool {
 /// The title bar's height: 32 pt in Pro, 38 in Studio and Classic, one
 /// control plus an item gap above and below in the hue schemes.
 pub fn height(ui: &Ui) -> f32 {
-    Chrome::of(ui.ctx()).metrics.title_bar_height
+    if hidden(ui.ctx()) {
+        0.0
+    } else {
+        Chrome::of(ui.ctx()).metrics.title_bar_height
+    }
 }
 
 /// What a caption button does.
@@ -280,11 +285,6 @@ pub fn show_with<S>(
     let (p, m) = (chrome.palette, chrome.metrics);
     let server = chrome.decorations == Decorations::Server;
     request_decorations(ui.ctx(), server);
-    if let Some(std::borrow::Cow::Borrowed(command)) =
-        crate::menu::app::show(ui, |ctx| registry.model(ctx, state, strings))
-    {
-        fired.push((command, Origin::Menu));
-    }
     if hidden(ui.ctx()) {
         hosting::band(ui.ctx(), 0.0);
         return fired;

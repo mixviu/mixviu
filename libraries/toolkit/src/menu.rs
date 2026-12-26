@@ -37,8 +37,6 @@ use std::{borrow::Cow, sync::Arc};
 /// Text equivalent of the painted submenu arrow.
 pub const SUBMENU_ARROW: &str = "⏵";
 
-pub mod app;
-
 /// The command-menu frame. egui's default radius is shared with other popups.
 pub fn frame(ui: &Ui) -> Frame {
     Frame::menu(ui.style()).corner_radius(Chrome::of(ui.ctx()).style.menu_radius)
@@ -1276,7 +1274,6 @@ pub fn open_path(ctx: &Context, path: &[String]) -> Result<Current, String> {
 
 /// Close every open menu. Answers whether one was open.
 pub fn close(ctx: &Context) -> bool {
-    app::cancel(ctx);
     let state_key = state_id(ctx);
     let mut st: State = ctx.data(|d| d.get_temp(state_key)).unwrap_or_default();
     let was = st.nav.open.is_some();
@@ -1453,11 +1450,15 @@ pub fn context_with_tooltips(
     entries: &[Entry],
     tooltips: &[(&'static str, String)],
 ) -> Option<Cow<'static, str>> {
+    with_tooltips(ui, tooltips, |ui| context(ui, response, entries))
+}
+
+/// Attach the same disabled-row hints to a standalone menu.
+pub fn with_tooltips<T>(ui: &mut Ui, tooltips: &[(&'static str, String)], draw: impl FnOnce(&mut Ui) -> T) -> T {
     let ctx = ui.ctx().clone();
-    // The rows read the same place as an anchored menu's.
     let key = crate::window_id(ctx.viewport_id(), "toolkit.anchored-tooltips");
     ctx.data_mut(|d| d.insert_temp(key, tooltips.to_vec()));
-    let picked = context(ui, response, entries);
+    let picked = draw(ui);
     ctx.data_mut(|d| d.remove::<Vec<(&'static str, String)>>(key));
     picked
 }
@@ -1483,7 +1484,7 @@ pub fn context_over(
         point
     };
     let menu = Menu {
-        title: if id == app::id(ctx.viewport_id()) { "App menu".into() } else { String::new() },
+        title: String::new(),
         entries: entries.to_vec(),
     };
     let picked = context_at(ui, &menu, anchor, opening.is_some());

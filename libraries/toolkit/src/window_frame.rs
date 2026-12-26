@@ -5,26 +5,8 @@ use egui::{Context, Id, Plugin, Ui, ViewportCommand};
 #[cfg(target_os = "linux")]
 mod owner;
 
-#[derive(Clone, Copy, Default, PartialEq)]
-pub(crate) struct TitleBar {
-    pub hidden: bool,
-    pub target: Option<(u64, u64)>,
-}
-
-fn bar_key(viewport: egui::ViewportId) -> Id {
+pub(crate) fn bar_key(viewport: egui::ViewportId) -> Id {
     crate::window_id(viewport, "toolkit.title-bar")
-}
-
-pub(crate) fn title_bar(ctx: &Context) -> TitleBar {
-    let key = bar_key(ctx.viewport_id());
-    ctx.data(|d| d.get_temp(key)).unwrap_or_default()
-}
-
-pub(crate) fn toggle_bar(ctx: &Context, bar: TitleBar) {
-    #[cfg(target_os = "linux")]
-    owner::toggle_bar(ctx, bar);
-    #[cfg(not(target_os = "linux"))]
-    let _ = (ctx, bar);
 }
 
 fn compositor_owns(ctx: &Context) -> bool {
