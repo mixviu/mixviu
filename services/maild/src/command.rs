@@ -2698,11 +2698,12 @@ mod alias_version_tests {
 
     #[test]
     fn escapes_characters_that_reorder_or_hide_text() {
-        // An override and its end, an isolate, a right-to-left mark, a zero-width space.
-        let reply = "a\u{202E}b\u{202C}\u{2066}c\u{2069}\u{200F}\u{200B}é עברית";
+        // An override and its end, an isolate, a right-to-left mark, a zero-width space,
+        // an invisible operator, a tag character.
+        let reply = "a\u{202E}b\u{202C}\u{2066}c\u{2069}\u{200F}\u{200B}\u{2061}\u{E0041}é עברית";
         assert_eq!(
             alias_version(20, reply).unwrap_err().to_string(),
-            r"alias lookup failed (rc=20): a\u{202e}b\u{202c}\u{2066}c\u{2069}\u{200f}\u{200b}é עברית"
+            r"alias lookup failed (rc=20): a\u{202e}b\u{202c}\u{2066}c\u{2069}\u{200f}\u{200b}\u{2061}\u{e0041}é עברית"
         );
     }
 
