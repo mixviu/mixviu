@@ -156,7 +156,7 @@ end
 fn model_delta($old, $new)
   if json_encode($old) == json_encode($new) then return nil end
   $path = []
-  while type($old) == "map" and type($new) == "map"
+  while type($old) == "map" and type($new) == "map" and len($path) < 32
     if len($old) != len($new) then break end
     $key = nil
     for $k, $v in $new
@@ -203,6 +203,7 @@ fn publish_model($ctx, $model, $request = nil)
   if $part != nil then
     $out = $request == nil ? call($ctx.loader, "scenes.model.patch", $part) : $request($ctx.loader, "scenes.model.patch", $part)
     if $_scene_publications[$key].ticket != $ticket then return $out end
+    -- 20 is a transport failure: no second wait here, the next publish is whole.
     if not $out.ok and $out.rc != 20 then $part = nil end
   end
   if $part == nil then

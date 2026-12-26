@@ -185,7 +185,7 @@ fn with_model($source, $model)
 end
 
 fn entry($name)
-  return {name:$name, installed:true, enabled:false, mounted:false, revision:0, patch_base:0,
+  return {name:$name, installed:true, enabled:false, mounted:false, revision:0, patch_base:0, model_unsure:false,
     source:nil, model:nil, digest:"", attempted:"", behaviour_digest:"", meta_digest:"",
     generation:0, pid:nil, retiring:nil, status:"disabled", ready:false, converged:false, crashes:0, started:0, restart_at:nil,
     diagnostic:nil, load_diagnostic:nil, diagnostics:[], exit:nil, page:nil, edge:nil, kind:nil, pending:false, legacy_page:false,
@@ -3617,6 +3617,7 @@ end
 fn with_receipt($e, $revision)
   $e.revision = $revision
   $e.patch_base = ($e.patch_base ?? 0) + 1
+  $e.model_unsure = false
   return $e
 end
 
@@ -3638,10 +3639,10 @@ fn publish_scene_model($s, $e, $args, $partial)
   $model = $args.value
   $path = "model"
   if $partial then
-    if len($args) != 5 or type($args.base) != "number" or type($args.path) != "list" or len($args.path) == 0 or $args.value == nil then
-      fail("SCENES_MODEL", "expected scenes.model.patch {name,generation,base,path,value} with nonempty path and non-null value", {})
+    if len($args) != 5 or type($args.base) != "number" or type($args.path) != "list" or len($args.path) == 0 or len($args.path) > 32 or $args.value == nil then
+      fail("SCENES_MODEL", "expected scenes.model.patch {name,generation,base,path,value} with nonempty path of at most 32 keys and non-null value", {})
     end
-    if $e.model == nil or $args.base != $e.patch_base then
+    if $e.model == nil or $e.model_unsure or $args.base != $e.patch_base then
       fail("SCENES_MODEL_BASE", "publish the complete model with scenes.model {name,generation,value}", {name:$name})
     end
     $model = replace_model_path($e.model, $args.path, 0, $args.value)
@@ -3654,7 +3655,7 @@ fn publish_scene_model($s, $e, $args, $partial)
   if type($model) != "map" then fail("SCENES_MODEL", "value must be the complete model map", {}) end
   $encoded = json_encode($model)
   if byte_length($encoded) > 262144 then fail("SCENES_LIMIT", "model exceeds limit", {}) end
-  if $encoded != json_encode($e.model) then
+  if $e.model_unsure or $encoded != json_encode($e.model) then
     $r = $s.io.rpc($s.host, "shell.scene.patch", {scene:$name, path:$path, value:$args.value, generation:$e.generation})
     if type($r) != "map" or type($r.revision) != "number" then fail("SCENES_SNAPSHOT", "missing model receipt", {name:$name}) end
     $e = with_receipt($e, $r.revision)
@@ -3899,6 +3900,12 @@ fn request_inner($s, $command, $args)
     $s.response = {error_code:$error.code, message:$message, context:$error.details}
     if type($args) == "map" and type($args.name) == "string" and has_key($s.scenes, $args.name) and contains(["SCENES_UPSTREAM", "SCENES_TRANSPORT"], $error.code) then
       $s.scenes[$args.name].diagnostic = $s.response
+    end
+    -- The host may have applied a publish whose receipt was lost. Until it
+    -- confirms a whole model, this copy is no base for a partial and no
+    -- reason to skip an equal one.
+    if contains(["model", "model.patch"], $command) and contains(["SCENES_UPSTREAM", "SCENES_TRANSPORT", "SCENES_SNAPSHOT"], $error.code) then
+      $s.scenes[$args.name].model_unsure = true
     end
     -- Failed persistence must not leave an uncommitted desire in memory.
     -- A full-durability write can fail after rename; reread the real file.

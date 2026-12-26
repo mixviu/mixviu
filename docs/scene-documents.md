@@ -483,6 +483,9 @@ the 262,144-byte limit on the full JSON result. A change sends one
 `shell.scene.patch` with path `model` or, for example, `model.clock.time`.
 Only the host receipt commits the new map and advances the base. Reloads
 and remounts also advance it, even if a restarted host reuses a revision.
+If a publish ends without a receipt, the host may still have applied it, so
+the loader takes no partial, and skips no equal model, until the host
+confirms a whole one. A path has at most 32 keys.
 A missing model or stale base returns `SCENES_MODEL_BASE`. On a refused
 partial the runtime retries once with the complete map. Errors clear the
 cached base. A newer overlapping publish sends a complete map and supersedes
