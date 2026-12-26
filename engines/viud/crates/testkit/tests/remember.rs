@@ -126,7 +126,7 @@ fn restart_restores_split_and_slots_with_logical_float_geometry_at_a_new_scale()
         host.space.state.element_location(&window),
         Some((320, 90).into())
     );
-    assert_eq!(slot::size_of(&window), Some((280, 170).into()));
+    assert_eq!(window.geometry().size, (280, 170).into());
     let (second, _) = open(&mut after, "example.term");
     assert_eq!(after.comp().placement(second), Placement::Floating);
 }
