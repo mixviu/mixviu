@@ -16,7 +16,8 @@ try
   for $case in [
     {tabs:[$tab("1","/x/a.txt")],told:{"1":"Failed: Permission denied"},want:"/x/a.txt: Failed: Permission denied"},
     {tabs:[$tab("1",nil)],told:{"1":"Failed: Permission denied"},want:"untitled-1: Failed: Permission denied"},
-    {tabs:[$tab("1","/x/a.txt")],told:{"1":"Failed: a.txt is gone"},want:"Failed: a.txt is gone"},
+    {tabs:[$tab("1","/x/file")],told:{"1":"Failed: No such file or directory"},want:"/x/file: Failed: No such file or directory"},
+    {tabs:[$tab("1","/x/a.txt")],told:{"1":"Failed: /x/a.txt is gone"},want:"Failed: /x/a.txt is gone"},
     {tabs:[$tab("1","/x/a.txt"),$tab("2","/y/a.txt")],told:{"1":"Failed: a.txt is gone","2":"Failed: /y/a.txt is gone"},want:"/x/a.txt: Failed: a.txt is gone · Failed: /y/a.txt is gone"}
   ]
     $left=$ui.ced_status({tabs:$case.tabs,edit:{},status:"",reattach_told:$case.told},{overwrite:false,language:"Text",rev:1,phase:"live",pending:0,selection:{head:{line:1,col:1}}}).left
