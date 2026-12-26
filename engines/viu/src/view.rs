@@ -386,6 +386,22 @@ pub fn field_id(id: &str) -> egui::Id {
     egui::Id::unique(("scene-field", id))
 }
 
+/// A text size that comes from the design already has its final size, so layout
+/// does not scale it again (`TextStyle::node_size`). The person's text size
+/// still applies to it, and the line and box it was designed for grow with it.
+fn grow_design_text(node: &mut Node, text_scale: f64) {
+    if text_scale == 1.0 || node.ports.get("__design_size") != Some(&Value::Bool(true)) {
+        return;
+    }
+    for port in ["size", "line_height", "height"] {
+        if let Some(value) = node.ports.get_mut(port)
+            && let Some(number) = value.as_f64()
+        {
+            *value = json!(number * text_scale);
+        }
+    }
+}
+
 /// The embedded design a scene draws with before the session look arrives:
 /// an edge page in dark mode (Quoin's panel token), a dialog as the design
 /// selects.
@@ -528,12 +544,17 @@ impl SceneUi {
             .as_ref()
             .map_or_else(|| self.theme().style(), |look| look.length_style);
         let lengths = viu::lengths::Lengths::new(&style);
+        let text_scale = f64::from(self.text_scale());
         let mut content = (*self.authored).clone();
         let result = lengths.scene(&mut content.tree).and_then(|()| {
+            for node in content.tree.nodes.values_mut() {
+                grow_design_text(node, text_scale);
+            }
             for list in content.lists.values_mut() {
                 for nodes in list.instances.values_mut() {
                     for (id, node) in nodes {
                         lengths.node(id, node)?;
+                        grow_design_text(node, text_scale);
                     }
                 }
             }
