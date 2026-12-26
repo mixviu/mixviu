@@ -173,7 +173,8 @@ fn client_fit(
         return None;
     }
     let available = decor::window::content_area(window, area).size;
-    let inset = axes(side, area.size).0
+    let inset = axes(side, area.size)
+        .0
         .saturating_sub(axes(side, available).0)
         .saturating_add(gap_share(gap(comp, window), area.size, side.trailing()));
     let same_area = previous.filter(|fit| fit.available == available && fit.inset == inset);
@@ -187,7 +188,9 @@ fn client_fit(
         if fit.committed == committed {
             fit.exact
         } else {
-            fit.extent.is_some_and(|px| along <= px.saturating_sub(inset)) && across <= cross
+            fit.extent
+                .is_some_and(|px| along <= px.saturating_sub(inset))
+                && across <= cross
         }
     });
     let extent = if cross <= 0 || axes(side, area.size).1 <= 0 {
@@ -252,7 +255,8 @@ pub(super) fn refresh_clients(comp: &mut CompState, space: &Space<Window>, usabl
         let SplitRule::Client { slot } = spec.rule else {
             continue;
         };
-        let (Some(&old), Some(&area)) = (comp.tile_clients.get(key), comp.usable.get(&key.0)) else {
+        let (Some(&old), Some(&area)) = (comp.tile_clients.get(key), comp.usable.get(&key.0))
+        else {
             continue;
         };
         let source = client_window(comp, &key.0, key.1, slot);
@@ -307,7 +311,9 @@ pub(super) fn split(
     layout: Option<ClientLayout>,
     size: Size<i32, Logical>,
 ) -> (f64, f64) {
-    let size = layout.filter(|state| state.held).map_or(size, |state| state.size);
+    let size = layout
+        .filter(|state| state.held)
+        .map_or(size, |state| state.size);
     let (x, y) = boundaries(resolved(rule, layout.and_then(|state| state.fit)), size);
     (
         f64::from(x) / f64::from(size.w.max(1)),
@@ -506,7 +512,9 @@ fn bounded_extent(
         };
         let trailing = match (side.horizontal(), slot) {
             (true, Left | TopLeft | BottomLeft) | (false, Top | TopLeft | TopRight) => false,
-            (true, Right | TopRight | BottomRight) | (false, Bottom | BottomLeft | BottomRight) => true,
+            (true, Right | TopRight | BottomRight) | (false, Bottom | BottomLeft | BottomRight) => {
+                true
+            }
             // A full-span slot's size is independent of this seam.
             _ => continue,
         };
@@ -518,8 +526,10 @@ fn bounded_extent(
             continue;
         }
         let content = decor::window::content_area(window, area).size;
-        let room = axes(side, content).0
-            .saturating_sub(gap_share(gap(comp, window), area.size, trailing));
+        let room =
+            axes(side, content)
+                .0
+                .saturating_sub(gap_share(gap(comp, window), area.size, trailing));
         let minimum = axes(side, geometry::size_hints(window).0.into()).0.max(1);
         let spare = room.saturating_sub(minimum);
         if trailing == side.trailing() {
