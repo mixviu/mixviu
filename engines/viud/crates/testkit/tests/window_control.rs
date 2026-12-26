@@ -707,7 +707,7 @@ fn taking_a_new_role_clears_placement_float_geometry_and_chrome_projection() {
 /// in interactive.rs; this fixture pins event folding independently.
 #[test]
 fn interactive_grab_events_fold_into_one_record() {
-    use dispatcher::wire::trait_::surface_event::{InteractiveOp, SurfaceEvent};
+    use dispatcher::wire::trait_::surface_event::{InteractiveOp, InteractiveSource, SurfaceEvent};
     let mut h = harness();
     let (surface, xdg, toplevel) = h.mapped_toplevel(64, 48);
     let handle = h.handle_of(&surface);
@@ -718,7 +718,7 @@ fn interactive_grab_events_fold_into_one_record() {
         op: InteractiveOp::Begin {
             edges: 10,
             pointer: (1.0, 1.0).into(),
-            float_on_resize: false,
+            source: InteractiveSource::Client,
         },
     });
     for (dx, dy) in [(5.0, 1.0), (12.0, -3.0)] {
