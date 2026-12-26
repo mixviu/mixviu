@@ -166,6 +166,10 @@ pub struct Held {
 pub struct Tuned {
     /// Every tuned chrome role, as authored unless a floor moved it.
     pub chrome: BTreeMap<String, StyleColour>,
+    /// The slots that ended at the compiled colour instead of the tune, given
+    /// up or walked all the way there. Nothing of the tune is left in them, so
+    /// a page with a design colour of its own uses that.
+    pub gave_way: BTreeSet<&'static str>,
     pub alphas: Alphas,
     pub held: Vec<Held>,
 }
@@ -234,8 +238,18 @@ pub fn repair(
                 })
         })
         .collect();
+    let gave_way = authored
+        .keys()
+        .filter_map(|name| slot(name))
+        .filter(|(slot, _, role)| {
+            served_chrome[*slot] != chrome[*slot]
+                && served_chrome[*slot].0 == page.compiled(role).to_srgba8()
+        })
+        .map(|(slot, _, _)| *slot)
+        .collect();
     Tuned {
         chrome: served_chrome,
+        gave_way,
         alphas: served_alphas,
         held,
     }
