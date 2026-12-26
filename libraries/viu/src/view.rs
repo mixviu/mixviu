@@ -616,6 +616,38 @@ impl SceneView {
         Some((self.tree.name.clone(), self.revision, geometry))
     }
 
+    /// Resolve the bar on demand, independent of what popup was last painted.
+    pub fn menu_list(&self, ctx: &egui::Context) -> Value {
+        let tree = &self.frame.as_deref().unwrap_or(self).tree;
+        let mut menus = tree.nodes.values().filter_map(|node| {
+            let def = node.ports.get("definition")?;
+            (def["kind"] == "menubar" && node.ports.get("hidden") != Some(&Value::Bool(true)))
+                .then_some(def)
+        });
+        // Gold frames have an authored menu node. In other scenes a single
+        // visible menubar can be read without guessing among multiple bars.
+        let definition = if self.frame.is_some() {
+            tree.nodes
+                .get("gold-menu")
+                .and_then(|node| node.ports.get("definition"))
+        } else {
+            menus.next().filter(|_| menus.next().is_none())
+        };
+        definition
+            .and_then(|def| {
+                let widget = Widget::decode(def).ok()?;
+                let items = widget.value(&tree.model);
+                let model = crate::rich::menu_model(ctx, items);
+                let mut result = toolkit::drive::menu_list(&model);
+                // The native Menu has no enabled field on its title.
+                for (index, item) in items.as_array()?.iter().enumerate() {
+                    result["menus"][index]["enabled"] = item["enabled"].clone();
+                }
+                Some(result)
+            })
+            .unwrap_or_else(|| toolkit::drive::menu_list(&[]))
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui) -> Vec<Event> {
         crate::input::key_focus(ui.ctx(), self.app_key_focus());
         if let Err(error) = self.bind_fonts(ui.ctx()) {
@@ -2795,6 +2827,17 @@ impl SceneView {
             if nodes
                 .get(child)
                 .is_some_and(|n| n.ports.get("hidden") == Some(&Value::Bool(true)))
+            {
+                continue;
+            }
+            // A missing slot normally falls back to the authored dock size.
+            // A bare window must also drop that fallback, including child windows.
+            if nodes.get(child).is_some_and(|node| {
+                matches!(
+                    node.ports.get("window_slot").and_then(Value::as_str),
+                    Some("window.header" | "window.header.content")
+                )
+            }) && toolkit::titlebar::hidden(ui.ctx())
             {
                 continue;
             }

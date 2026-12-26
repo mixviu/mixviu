@@ -536,6 +536,18 @@ fn native_entries(ctx: &egui::Context, value: &Value) -> Vec<toolkit::menu::Entr
         .collect()
 }
 
+pub(crate) fn menu_model(ctx: &egui::Context, value: &Value) -> Vec<toolkit::menu::Menu> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|item| toolkit::menu::Menu {
+            title: text(item, "label").into(),
+            entries: native_entries(ctx, &item["children"]),
+        })
+        .collect()
+}
+
 fn native_menu(
     ui: &mut Ui,
     value: &Value,
@@ -543,15 +555,7 @@ fn native_menu(
     mark: Option<&str>,
     events: &mut Vec<Intent>,
 ) -> egui::Response {
-    let menus: Vec<_> = value
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|item| toolkit::menu::Menu {
-            title: text(item, "label").into(),
-            entries: native_entries(ui.ctx(), &item["children"]),
-        })
-        .collect();
+    let menus = menu_model(ui.ctx(), value);
     let search = menus
         .iter()
         .position(|m| m.title == "Help")

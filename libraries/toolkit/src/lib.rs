@@ -64,6 +64,7 @@ pub mod file_chooser;
 mod shadow;
 mod window_frame;
 pub use choose::choose;
+pub use window_frame::WindowFrameState;
 pub mod fonts;
 pub mod graph;
 pub mod header_form;

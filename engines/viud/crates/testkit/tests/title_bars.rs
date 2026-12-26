@@ -121,7 +121,18 @@ fn title_bar_eligibility_geometry_and_app_memory() {
     let w = window(&h, &surface);
     assert_eq!(title_bar::validate(&w, false, false), Err(client));
     configure(&mut h, &surface, &w, Mode::ClientSide);
+    assert_eq!(title_bar::state(&w), "client");
     assert_eq!(title_bar::validate(&w, false, false), Err(client));
+    decor::window::menu_services(std::collections::BTreeSet::from(["term".into()]));
+    top.set_app_id("dev.mixos.term".into());
+    h.roundtrip();
+    assert_eq!(title_bar::validate(&w, false, false), Ok(None));
+    title_bar::set_person(&w, false);
+    assert_eq!(title_bar::state(&w), "hidden");
+    assert_eq!(title_bar::reason(&w), Some("person"));
+    assert!(!decor::window::decorated(&w));
+    top.set_app_id(String::new());
+    h.roundtrip();
     configure(&mut h, &surface, &w, Mode::ServerSide);
     assert_eq!(
         title_bar::validate(&w, true, false),
@@ -157,7 +168,7 @@ fn title_bar_eligibility_geometry_and_app_memory() {
     assert_eq!(title_bar::choices(&w).person, Some(true));
     top.set_app_id("dev.mixos.term".into());
     h.roundtrip();
-    configure(&mut h, &surface, &w, Mode::ServerSide);
+    configure(&mut h, &surface, &w, Mode::ClientSide);
     assert_eq!(
         title_bar::validate(&w, true, false),
         Ok(Some("mix.term".into()))
@@ -177,9 +188,13 @@ fn title_bar_eligibility_geometry_and_app_memory() {
     top.set_app_id("mix.term".into());
     h.roundtrip();
     let reopened = window(&h, &surface);
-    configure(&mut h, &surface, &reopened, Mode::ServerSide);
+    configure(&mut h, &surface, &reopened, Mode::ClientSide);
     assert_eq!(title_bar::state(&reopened), "hidden");
+    assert_eq!(title_bar::reason(&reopened), Some("app"));
+    assert!(!decor::window::decorated(&reopened));
     title_bar::remember("mix.term", false).unwrap();
+    assert_eq!(title_bar::state(&reopened), "client");
+    configure(&mut h, &surface, &reopened, Mode::ServerSide);
     assert_eq!(title_bar::state(&reopened), "shown");
     assert!(base::title_bar_hidden_apps().is_empty());
 
