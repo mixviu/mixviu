@@ -1,14 +1,25 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+use comp_model::request::{ExpectPlacement, PlacementKind};
 use dispatcher::wire::trait_::wire_trait::WireTrait;
 use serde_json::json;
 use smithay::desktop::Window;
 use smithay::output::Scale;
 use smithay::reexports::wayland_server::Resource;
 use smithay::wayland::seat::WaylandFocus;
+use std::{path::PathBuf, time::Instant};
 use surfaces::SurfaceId;
 use testkit::Harness;
 use world::camera::transform::translate::slot;
 use world::comp::{Placement, TileSlot, geometry};
+
+struct SnapshotFile(PathBuf);
+
+impl Drop for SnapshotFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(self.0.with_extension("json.lock"));
+    }
+}
 
 fn open(h: &mut Harness, app: &str) -> (SurfaceId, Window) {
     let surface = h.client.create_surface();
@@ -80,16 +91,14 @@ fn restart_restores_split_and_slots_with_logical_float_geometry_at_a_new_scale()
         &[],
     );
     let (fields, _, _) = policy_host::remember::snapshot_fields(&host.comp, windows, json!({}), 1);
-    let path = std::env::temp_dir().join(format!(
+    let path = SnapshotFile(std::env::temp_dir().join(format!(
         "viud-restart-layout-test-{}.json",
         std::process::id()
-    ));
-    model::environment::preference::base::save_fields_at(&path, fields).unwrap();
+    )));
+    model::environment::preference::base::save_fields_at(&path.0, fields).unwrap();
     drop(before);
 
-    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    std::fs::remove_file(&path).unwrap();
-    std::fs::remove_file(path.with_extension("json.lock")).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path.0).unwrap()).unwrap();
     let mut after = Harness::new();
     let host = &mut after.wire.inner;
     host.output
@@ -129,6 +138,152 @@ fn restart_restores_split_and_slots_with_logical_float_geometry_at_a_new_scale()
     assert_eq!(window.geometry().size, (280, 170).into());
     let (second, _) = open(&mut after, "example.term");
     assert_eq!(after.comp().placement(second), Placement::Floating);
+}
+
+#[test]
+fn late_app_id_cannot_override_pid_hint_or_consume_its_app_rows() {
+    let mut h = Harness::new();
+    let output = h.wire.inner.output.name();
+    let saved = json!({"example.term": [
+        {"open_at_shutdown": true, "workspace": 1, "placement": "tiled", "slot": "left", "output": "removed"},
+        {"open_at_shutdown": true, "workspace": 1, "placement": "tiled", "slot": "right"}
+    ]});
+    policy_host::remember::restore_fields(&mut h.wire.inner.comp, &saved, &json!(null));
+    h.wire.inner.comp.expected.admit(ExpectPlacement {
+        remembered: false,
+        pid: Some(std::process::id()),
+        app_id: None,
+        workspace: Some(2),
+        placement: Some(PlacementKind::Maximized),
+        output: None,
+        geometry: None,
+        ordinal: None,
+        keep_above: false,
+        all_workspaces: false,
+        ttl_ms: 15_000,
+    });
+    let surface = h.client.create_surface();
+    let (_, top) = h.client.toplevel(&surface);
+    h.client.commit(&surface);
+    h.roundtrip();
+    let handle = h.handle_of(&surface);
+    let record = h.record(&handle).unwrap();
+    let id = record.id();
+    assert!(record.app_id().is_none());
+    assert_eq!(record.workspace(), Some(2));
+    let configure = h.client.state.toplevel_configures.last().unwrap();
+    assert!(configure.states.contains(&1)); // xdg Maximized
+    let size = configure.size;
+
+    top.set_app_id("example.term".into());
+    h.client.attach(&surface, size.0, size.1);
+    h.roundtrip();
+    let window =
+        world::comp::window_for_handle(h.comp(), h.wire.inner.all_world_spaces(), &handle).unwrap();
+    let host = &mut h.wire.inner;
+    world::comp::expected::prepare_map(&mut host.comp, &host.space.state, &window);
+    h.tick_frame();
+    assert_eq!(h.record(&handle).unwrap().workspace(), Some(2));
+    assert_eq!(
+        h.comp().placement(id),
+        Placement::Maximized {
+            output: output.clone()
+        }
+    );
+    for slot in [TileSlot::Left, TileSlot::Right] {
+        let (id, _) = open(&mut h, "example.term");
+        assert_eq!(
+            h.comp().placement(id),
+            Placement::Tiled {
+                slot,
+                output: output.clone()
+            }
+        );
+    }
+}
+
+#[test]
+fn old_window_places_remain_available_without_arming_a_restart_restore() {
+    let mut h = Harness::new();
+    let file = json!({"remembered_windows": {"example.term": [
+        {"workspace": 3, "placement": "tiled", "slot": "right"}
+    ]}});
+    let saved = &file["remembered_windows"];
+    policy_host::remember::restore_fields(
+        &mut h.wire.inner.comp,
+        saved,
+        &file["remembered_tile_splits"],
+    );
+    assert_eq!(h.comp().saved_tile_splits(), json!([]));
+    let (id, _) = open(&mut h, "example.term");
+    assert_eq!(h.comp().placement(id), Placement::Floating);
+    assert_ne!(h.comp().registry.get(id).unwrap().workspace(), Some(3));
+    let (fields, replaced, kept) =
+        policy_host::remember::snapshot_fields(h.comp(), json!({}), saved.clone(), 1);
+    assert!(!replaced);
+    assert_eq!(kept, 1);
+    assert_eq!(&fields["remembered_windows"], saved);
+}
+
+#[test]
+fn empty_shutdown_keeps_the_previous_capture_and_a_fresh_apps_snapshot_is_reused() {
+    use model::environment::preference::base::read_field;
+    use policy_host::remember::{at_shutdown, read, store};
+
+    let h = Harness::new();
+    let mut lp = h.policy_loop();
+    let output = h.wire.inner.output.name();
+    let split = |workspace, fraction| json!([{
+        "output": output, "workspace": workspace,
+        "spec": {"layout": "split", "fraction": fraction, "fill": false}
+    }]);
+    let open = json!({"example.term": [{"workspace": 1, "placement": "tiled", "slot": "left"}]});
+    let (fields, _, _) = policy_host::remember::snapshot_fields(h.comp(), open, json!({}), 42);
+    let windows = fields["remembered_windows"].clone();
+    store(windows.clone()).unwrap();
+
+    lp.inner.comp.restore_tile_splits(&split(1, 0.7));
+    at_shutdown(&lp).unwrap();
+    assert_eq!(read(), windows);
+    assert_eq!(read_field("remembered_tile_splits"), Some(split(1, 0.7)));
+
+    lp.inner.comp.places_saved = Some(Instant::now());
+    lp.inner.comp.restore_tile_splits(&split(2, 0.6));
+    at_shutdown(&lp).unwrap();
+    assert_eq!(read(), windows);
+    assert_eq!(read_field("remembered_tile_splits"), Some(split(1, 0.7)));
+}
+
+#[test]
+fn split_restore_limits_rows_and_retires_missing_outputs_after_discovery() {
+    let mut h = Harness::new();
+    let host = &mut h.wire.inner;
+    let output = host.output.name();
+    let row = |name: &str, spec| json!({"output": name, "workspace": 1, "spec": spec});
+    let spec = json!({"fraction": 0.7});
+    let long_name = "x".repeat(257);
+    let mut rows = vec![
+        row(&output, spec.clone()),
+        row(&output, json!({"fraction": 0.6})),
+        row("bad-spec", json!({"fraction": 0.6, "extra": true})),
+        row("bad\nname", spec.clone()),
+        row(&long_name, spec.clone()),
+        row(" ", spec.clone()),
+    ];
+    rows.extend((0..256).map(|i| row(&format!("missing-{i}"), spec.clone())));
+    host.comp.restore_tile_splits(&json!(rows));
+    let saved = host.comp.saved_tile_splits();
+    let saved = saved.as_array().unwrap();
+    assert_eq!(saved.len(), 251);
+    assert!(saved.iter().all(|r| {
+        r["output"] == output || r["output"].as_str().unwrap().starts_with("missing-")
+    }));
+    assert_eq!(host.comp.tile_spec(&output, 1).body()["fraction"], 0.7);
+    geometry::refresh_usable(&mut host.comp, &mut host.space.state, &[]);
+    assert_eq!(
+        host.comp.saved_tile_splits(),
+        json!([row(&output, host.comp.tile_spec(&output, 1).body())])
+    );
 }
 
 #[test]

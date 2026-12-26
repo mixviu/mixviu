@@ -67,6 +67,7 @@ use surfaces::{Registry, SurfaceId, SurfaceRole};
 /// The workspace a fresh `CompState` is on (the default: workspace 1 of
 /// 4). Live code reads [`CompState::current_workspace`].
 pub const CURRENT_WORKSPACE: u32 = 1;
+const MAX_SAVED_TILE_SPLITS: usize = 256;
 
 #[cfg(test)]
 mod placement_marker_tests {
@@ -1125,6 +1126,7 @@ impl CompState {
             .tile_specs
             .iter()
             .filter(|((_, workspace), _)| *workspace <= self.workspaces.count)
+            .take(MAX_SAVED_TILE_SPLITS)
             .map(|((output, workspace), spec)| {
                 serde_json::json!({"output": output, "workspace": workspace, "spec": spec.body()})
             })
@@ -1133,8 +1135,17 @@ impl CompState {
     }
 
     pub fn restore_tile_splits(&mut self, splits: &serde_json::Value) {
-        for row in splits.as_array().into_iter().flatten() {
-            let Some(output) = row["output"].as_str().filter(|name| !name.is_empty()) else {
+        // Outputs are not mapped yet. Keep bounded candidates until
+        // refresh_usable can prune them against the live output names.
+        for row in splits
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(MAX_SAVED_TILE_SPLITS)
+        {
+            let Some(output) = row["output"].as_str().filter(|name| {
+                name.len() <= 256 && !name.trim().is_empty() && !name.chars().any(char::is_control)
+            }) else {
                 continue;
             };
             let Some(workspace) = row["workspace"]
@@ -1145,7 +1156,8 @@ impl CompState {
             };
             if let Some(spec) = comp_model::tiling::SplitSpec::parse(&row["spec"]) {
                 self.tile_specs
-                    .insert((output.into(), workspace as u32), spec);
+                    .entry((output.into(), workspace as u32))
+                    .or_insert(spec);
             }
         }
     }

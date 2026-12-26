@@ -73,7 +73,8 @@ starting with apps saved before timestamps were recorded.
 
 The reply reports `kept`, the number of closed apps retained. If no windows
 are open and places exist, `persisted: false` means no window places were
-replaced. The split specs and shutdown markers are still updated. Use
+replaced. The last window rows and their shutdown markers are retained,
+and the current split specs are saved. Use
 `comp.windows.remembered` to inspect places and
 `comp.windows.forget` to clear one app (pass `app_id`) or all apps (omit it).
 Prefs also offers **Forget saved window positions**. An open app gets a

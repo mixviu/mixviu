@@ -134,7 +134,14 @@ fn take_session(
     space: &Space<Window>,
     window: &Window,
     app: Option<&str>,
+    hint: Option<&ExpectPlacement>,
 ) -> Option<ExpectPlacement> {
+    // A PID hint can win before a Wayland client supplies its app ID.
+    // Keep that decision through first map and leave the session row queued.
+    if hint.is_some_and(|hint| hint.pid.is_some() && !hint.remembered) {
+        window.user_data().insert_if_missing(|| SessionOffered);
+        return None;
+    }
     let app = app?;
     if space.outputs().next().is_none()
         || shell::has_parent(window)
@@ -166,11 +173,13 @@ pub fn prepare(
     if dragged {
         window.user_data().insert_if_missing(|| SessionOffered);
     }
-    let session = take_session(comp, space, window, app);
-    let rule = (new && !dragged)
-        .then(|| rule_for(comp, space, window, app))
-        .flatten();
-    if let Some(spec) = choose_session(session, hint, rule) {
+    let spec = take_session(comp, space, window, app, hint.as_ref()).or_else(|| {
+        let rule = (new && !dragged)
+            .then(|| rule_for(comp, space, window, app))
+            .flatten();
+        initial_placement(hint, rule)
+    });
+    if let Some(spec) = spec {
         apply(comp, space, id, window, &spec);
     }
 }
@@ -193,31 +202,18 @@ pub fn prepare_map(comp: &mut CompState, space: &Space<Window>, window: &Window)
     let pid = row.pid().and_then(|pid| pid.try_into().ok());
     let names = ident::names(window);
     let app = names.app_id.as_deref();
-    let session = take_session(comp, space, window, app);
     if !window.is_x11() {
-        if let Some(spec) = session {
+        if let Some(spec) = take_session(comp, space, window, app, None) {
             apply(comp, space, id, window, &spec);
         }
         return;
     }
     let hint = comp.expected.take(pid, app);
-    if let Some(spec) = choose_session(session, hint, rule_for(comp, space, window, app)) {
+    let spec = take_session(comp, space, window, app, hint.as_ref())
+        .or_else(|| initial_placement(hint, rule_for(comp, space, window, app)));
+    if let Some(spec) = spec {
         apply(comp, space, id, window, &spec);
     }
-}
-
-fn choose_session(
-    session: Option<ExpectPlacement>,
-    hint: Option<ExpectPlacement>,
-    rule: Option<ExpectPlacement>,
-) -> Option<ExpectPlacement> {
-    if hint
-        .as_ref()
-        .is_some_and(|hint| hint.pid.is_some() && !hint.remembered)
-    {
-        return hint;
-    }
-    session.or_else(|| initial_placement(hint, rule))
 }
 
 /// The rule for an application's own new window. A dialog (xdg parent, X11

@@ -28,7 +28,12 @@ pub fn snapshot_fields(
     stamp: u64,
 ) -> (serde_json::Map<String, Value>, bool, usize) {
     let replaced = !wipes(&now, &saved);
-    let (places, kept) = merge(now, saved, stamp);
+    let (places, kept) = if replaced {
+        merge(now, saved, stamp)
+    } else {
+        let kept = saved.as_object().unwrap().len();
+        (saved, kept)
+    };
     (
         serde_json::Map::from_iter([
             (WINDOWS.into(), places),

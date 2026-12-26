@@ -291,7 +291,7 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             Ok((false, kept)) => {
                 lp.inner.comp.places_saved = Some(std::time::Instant::now());
                 ControlReply::Body(
-                    serde_json::json!({"persisted":false,"kept":kept,"reason":"no window to remember; kept the places saved before"}),
+                    serde_json::json!({"persisted":false,"kept":kept,"reason":"no open windows; kept previous window places and saved the current splits"}),
                 )
             }
             Err(error) => {
