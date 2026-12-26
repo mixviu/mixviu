@@ -561,7 +561,11 @@ fn chooser_mix_mounts_shared_frame_and_keeps_native_save_focus_and_rows() {
             ..Default::default()
         };
         let output = ctx.run_ui(input, |ui| {
-            sent.extend(view.show(ui).into_iter().map(|event| event.body.to_string()));
+            sent.extend(
+                view.show(ui)
+                    .into_iter()
+                    .map(|event| event.body.to_string()),
+            );
         });
         let shown = output.shapes.iter().any(|shape| {
             matches!(&shape.shape, egui::Shape::Text(drawn)
@@ -579,8 +583,11 @@ fn chooser_mix_mounts_shared_frame_and_keeps_native_save_focus_and_rows() {
 
     let refuse = json!({"command":"result","rc":20,"body":{"message":"Choose a file"}});
     for turn in 1..=2 {
-        runtime.event("chooser.call".into(), refuse.clone()).unwrap();
-        view.apply_model(done(&runtime, &rx).model.unwrap()).unwrap();
+        runtime
+            .event("chooser.call".into(), refuse.clone())
+            .unwrap();
+        view.apply_model(done(&runtime, &rx).model.unwrap())
+            .unwrap();
         let shown = (0..3).any(|_| draw(&mut view, Vec::new(), "Choose a file").1);
         assert!(shown, "refusal {turn}");
         // Back to the first choice, as with the wheel.
