@@ -588,10 +588,18 @@ title: "Locally edited bar"
     $case.mode_fallback_outputs = {}
     if $saved == "none" then $case.desired.modes = {} else $case.desired.modes.top = $saved end
     $host_state.panels.top.mode = "hidden"
+    $host_state.extra_panels.o_test_2.top.mode = "hidden"
     $mark = log_mark()
     $case = $l.restore_topbar_default($l.restore_topbar_default($case))
-    check($host_state.panels.top.mode == $shown and len(since($mark,"shell.panel.mode")) == ($saved == "none" ? 1 : 0) and len(keys($case.mode_fallback_outputs)) == 2, "failed adoption with a saved mode of " .. $saved)
+    check($host_state.panels.top.mode == $shown and $host_state.extra_panels.o_test_2.top.mode == $shown and len(since($mark,"shell.panel.mode")) == ($saved == "none" ? 2 : 0) and len(keys($case.mode_fallback_outputs)) == 2, "failed adoption with a saved mode of " .. $saved)
   end
+  -- Hidden by a choice whose write is still on the way, on a host that has
+  -- adopted the table before: a failed adoption must not undo it.
+  $host_state.panels.top.mode = "hidden"
+  $host_state.extra_panels.o_test_2.top.mode = "hidden"
+  $mark = log_mark()
+  $case = $l.restore_topbar_default(merge($m, {mode_fallback_outputs:{}, mode_generation:to_string($host_state.generation)}))
+  check(len($m.desired.modes) > 0 and $host_state.panels.top.mode == "hidden" and len(since($mark,"shell.panel.mode")) == 0, "a choice on its way survives a failed adoption")
   check(not $l.panel_pending(merge($m,{sync_needed:false})), "failed adopt does not arm panel recovery timer")
   $host_state.fail_mode_adopt = false
   $m = $l.retry_edge_modes($m)
