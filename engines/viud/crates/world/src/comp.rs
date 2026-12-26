@@ -279,6 +279,9 @@ pub struct CompState {
     placements: HashMap<SurfaceId, (Placement, smithay::desktop::Window)>,
     float_geometries: HashMap<SurfaceId, FloatGeometry>,
     tile_specs: BTreeMap<(String, u32), comp_model::tiling::SplitSpec>,
+    tile_clients: BTreeMap<(String, u32), tile_layout::ClientLayout>,
+    tile_client_revision: Option<(u64, u32)>,
+    tile_inputs: HashMap<SurfaceId, tile_layout::TileInput>,
     tile_views: BTreeMap<(String, u32), serde_json::Value>,
     /// `window.gaps`: pixels between adjacent tiles (none at the screen edge).
     tile_gap: u32,
@@ -436,6 +439,7 @@ impl CompState {
                     };
                     let window = self.window_of(id);
                     self.presentation.published(id, window, seq);
+                    tile_layout::on_buffer(self, id);
                 }
                 let Some(role) = self.registry.get(id).map(|record| record.role()) else {
                     return;

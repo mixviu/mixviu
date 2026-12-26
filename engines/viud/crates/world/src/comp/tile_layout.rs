@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use comp_model::observation::ObservationRecord;
 use comp_model::reply::ControlReply;
 use comp_model::snapshot::output_key;
-use comp_model::tiling::{SPLIT_FORMS, SplitRule, SplitSpec};
+use comp_model::tiling::{SPLIT_FORMS, SplitRule, SplitSide, SplitSpec};
 use serde_json::{Value, json};
 use smithay::desktop::{Space, Window};
 use smithay::utils::{Logical, Rectangle, Size};
@@ -19,6 +19,12 @@ use crate::window::interface::record::window::LoopWindow;
 fn demand(rule: SplitRule, size: Size<i32, Logical>) -> (bool, bool, f64) {
     match rule {
         SplitRule::Fraction { fraction } => (true, false, f64::from(size.w) * fraction),
+        // An occupied slot can still be waiting for its first buffer.
+        SplitRule::Client { slot } => (
+            slot.horizontal(),
+            slot.trailing(),
+            f64::from(axes(slot, size).0) / 2.0,
+        ),
         SplitRule::Pixels { slot, px } => (slot.horizontal(), slot.trailing(), f64::from(px)),
         SplitRule::Aspect { slot, aspect } => {
             let extent = if slot.horizontal() {
@@ -85,6 +91,237 @@ fn gap(comp: &CompState, window: &Window) -> i32 {
     }
 }
 
+// Match TileSlot::rectangle_at, including the trailing half of odd gaps.
+fn gap_share(gap: i32, size: Size<i32, Logical>, trailing: bool) -> i32 {
+    let gap = gap.clamp(0, size.w.max(size.h).max(0));
+    if trailing { gap - gap / 2 } else { gap / 2 }
+}
+
+/// The last admitted split, including the half split before a first buffer.
+/// While held, the windows keep their existing positions and decided sizes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ClientLayout {
+    fit: Option<ClientFit>,
+    size: Size<i32, Logical>,
+    held: bool,
+}
+
+/// The first buffer supplies a ratio. Once the client answers the resulting
+/// configure, keep its exact content size until the work area changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ClientFit {
+    id: SurfaceId,
+    available: Size<i32, Logical>,
+    inset: i32,
+    committed: Size<i32, Logical>,
+    // None keeps the ordinary half split while the client cannot fit.
+    extent: Option<i32>,
+    exact: bool,
+}
+
+fn axes(side: SplitSide, size: Size<i32, Logical>) -> (i32, i32) {
+    if side.horizontal() {
+        (size.w, size.h)
+    } else {
+        (size.h, size.w)
+    }
+}
+
+fn client_window<'a>(
+    comp: &'a CompState,
+    output: &str,
+    index: u32,
+    side: SplitSide,
+) -> Option<(SurfaceId, &'a Window)> {
+    let tile = match side {
+        SplitSide::Left => TileSlot::Left,
+        SplitSide::Right => TileSlot::Right,
+        SplitSide::Top => TileSlot::Top,
+        SplitSide::Bottom => TileSlot::Bottom,
+    };
+    // Expected placement precedes the first buffer. Prefer a mapped,
+    // unminimised occupant and break stacked ties independently of focus.
+    comp.placements
+        .iter()
+        .filter_map(|(&id, (placement, window))| {
+            let Placement::Tiled { slot, output: name } = placement else {
+                return None;
+            };
+            (*slot == tile && name == output && workspace(comp, id) == index)
+                .then_some((id, window))
+        })
+        .min_by_key(|(id, _)| {
+            let visible = comp
+                .registry
+                .get(*id)
+                .is_some_and(|r| r.mapped() && !r.minimized());
+            (!visible, id.0)
+        })
+}
+
+fn client_fit(
+    comp: &CompState,
+    side: SplitSide,
+    area: Rectangle<i32, Logical>,
+    (id, window): (SurfaceId, &Window),
+    previous: Option<ClientFit>,
+) -> Option<ClientFit> {
+    let previous = previous.filter(|fit| fit.id == id);
+    if geometry::fullscreen_owns(window) {
+        return previous;
+    }
+    if comp.commits(id) == 0 && window.toplevel().is_some() {
+        return None;
+    }
+    let available = decor::window::content_area(window, area).size;
+    let inset = axes(side, area.size)
+        .0
+        .saturating_sub(axes(side, available).0)
+        .saturating_add(gap_share(gap(comp, window), area.size, side.trailing()));
+    let same_area = previous.filter(|fit| fit.available == available && fit.inset == inset);
+    let committed = window.geometry().size;
+    if committed.w <= 0 || committed.h <= 0 {
+        return None;
+    }
+    let (along, across) = axes(side, committed);
+    let cross = axes(side, available).1;
+    let exact = same_area.is_some_and(|fit| {
+        if fit.committed == committed {
+            fit.exact
+        } else {
+            fit.extent
+                .is_some_and(|px| along <= px.saturating_sub(inset))
+                && across <= cross
+        }
+    });
+    let extent = if cross <= 0 || axes(side, area.size).1 <= 0 {
+        None
+    } else if exact {
+        Some(along.saturating_add(inset))
+    } else {
+        // Integer ceiling avoids adding a pixel to an already exact ratio.
+        let scaled = i64::from(along) * i64::from(cross) + i64::from(across - 1);
+        let content = i32::try_from(scaled / i64::from(across)).unwrap_or(i32::MAX);
+        Some(content.saturating_add(inset))
+    };
+    Some(ClientFit {
+        id,
+        available,
+        inset,
+        committed,
+        extent,
+        exact,
+    })
+}
+
+fn resolved(rule: SplitRule, fit: Option<ClientFit>) -> SplitRule {
+    match (rule, fit.and_then(|fit| fit.extent)) {
+        (SplitRule::Client { slot }, Some(px)) => SplitRule::Pixels { slot, px },
+        _ => rule,
+    }
+}
+
+/// Every participant can change its minimum. Only the named side's
+/// committed size drives the seam, even if the fill client rounds too.
+pub(super) struct TileInput {
+    minimum: (i32, i32),
+    source_size: Option<Size<i32, Logical>>,
+}
+
+/// Buffer events follow Window::on_commit. A repaint of the same size
+/// leaves the layout cache untouched, including its revision.
+pub(super) fn on_buffer(comp: &mut CompState, id: SurfaceId) {
+    if !comp.tile_inputs.is_empty()
+        && comp.tile_client_revision.is_some()
+        && let Some(input) = comp.tile_inputs.get(&id)
+        && let Some((_, window)) = comp.placements.get(&id)
+        && (input.minimum != geometry::size_hints(window).0
+            || input
+                .source_size
+                .is_some_and(|size| size != window.geometry().size))
+    {
+        comp.tile_client_revision = None;
+    }
+}
+
+pub(super) fn refresh_clients(comp: &mut CompState, space: &Space<Window>, usable_changed: bool) {
+    // Usable geometry is independent of registry edits and buffer commits.
+    let revision = Some((comp.content, comp.tile_gap));
+    if !usable_changed && comp.tile_client_revision == revision {
+        return;
+    }
+    comp.tile_client_revision = revision;
+    comp.tile_inputs.clear();
+    for (key, spec) in &comp.tile_specs {
+        let SplitRule::Client { slot } = spec.rule else {
+            continue;
+        };
+        let (Some(&old), Some(&area)) = (comp.tile_clients.get(key), comp.usable.get(&key.0))
+        else {
+            continue;
+        };
+        let source = client_window(comp, &key.0, key.1, slot);
+        let mut fit = source.and_then(|source| client_fit(comp, slot, area, source, old.fit));
+        if let Some(candidate) = &mut fit {
+            let requested = candidate.extent;
+            candidate.extent = bounded_extent(comp, space, key, area, *spec, slot, requested);
+            candidate.exact &= candidate.extent.is_some() && candidate.extent == requested;
+        }
+        // A missing extent resolves to the half split. It must pass the
+        // same checks before replacing any previously accepted geometry.
+        let rule = resolved(spec.rule, fit);
+        let next = if validate_split(comp, space, key, area, spec.fill, rule).is_ok() {
+            if fit.is_some_and(|fit| fit.extent.is_none())
+                && old.fit.is_some_and(|fit| fit.extent.is_some())
+            {
+                warn!("client tile cannot fit on {key:?}, using the fill split");
+            }
+            ClientLayout {
+                fit,
+                size: area.size,
+                held: false,
+            }
+        } else {
+            if !old.held {
+                warn!("tile minimums cannot fit on {key:?}, keeping the last valid layout");
+            }
+            ClientLayout { held: true, ..old }
+        };
+        let owner = source.map(|(id, _)| id);
+        for (&id, (placement, window)) in &comp.placements {
+            if matches!(placement, Placement::Tiled { output, .. } if output == &key.0)
+                && workspace(comp, id) == key.1
+            {
+                comp.tile_inputs.insert(
+                    id,
+                    TileInput {
+                        minimum: geometry::size_hints(window).0,
+                        source_size: (owner == Some(id)).then(|| window.geometry().size),
+                    },
+                );
+            }
+        }
+        if next != old {
+            comp.tile_clients.insert(key.clone(), next);
+        }
+    }
+}
+
+pub(super) fn split(
+    rule: SplitRule,
+    layout: Option<ClientLayout>,
+    size: Size<i32, Logical>,
+) -> (f64, f64) {
+    let size = layout
+        .filter(|state| state.held)
+        .map_or(size, |state| state.size);
+    let (x, y) = boundaries(resolved(rule, layout.and_then(|state| state.fit)), size);
+    (
+        f64::from(x) / f64::from(size.w.max(1)),
+        f64::from(y) / f64::from(size.h.max(1)),
+    )
+}
+
 #[derive(Default)]
 pub(super) struct FillOccupancy(HashMap<String, HashMap<u32, Option<SurfaceId>>>);
 
@@ -147,16 +384,49 @@ pub(super) fn outer_rect(
     space: &Space<Window>,
     id: SurfaceId,
     window: &Window,
-    (output, tile): (&str, TileSlot),
+    (output, tile): (String, TileSlot),
     area: Rectangle<i32, Logical>,
     occupancy: Option<&FillOccupancy>,
-) -> Rectangle<i32, Logical> {
+) -> Option<Rectangle<i32, Logical>> {
     let index = workspace(comp, id);
-    let spec = comp.tile_spec(output, index);
-    if spec.fill && can_fill(comp, space, id, output, index, occupancy) {
-        return area;
+    let key = (output, index);
+    let spec = comp.tile_specs.get(&key).copied().unwrap_or_default();
+    let layout = comp.tile_clients.get(&key);
+    if layout.is_some_and(|state| state.held) {
+        // Leave the actual rectangles alone, before clamp_size could
+        // enlarge one side independently of the shared seam.
+        return None;
     }
-    tile.rectangle_at(area, boundaries(spec.rule, area.size), gap(comp, window))
+    if spec.fill && can_fill(comp, space, id, &key.0, index, occupancy) {
+        return Some(area);
+    }
+    let fit = layout.and_then(|state| state.fit);
+    let boundary = boundaries(resolved(spec.rule, fit), area.size);
+    let mut rect = tile.rectangle_at(area, boundary, gap(comp, window));
+    if let SplitRule::Client { slot } = spec.rule
+        && let Some(fit) = fit
+        && fit.id == id
+        && fit.exact
+    {
+        // Keep the leading cross-axis origin. The frame and hit target end
+        // with the content, leaving any spare height below the window.
+        let content = decor::window::content_area(window, rect);
+        if slot.horizontal() {
+            rect.size.h -= (content.size.h - fit.committed.h).max(0);
+        } else {
+            rect.size.w -= (content.size.w - fit.committed.w).max(0);
+        }
+    }
+    Some(rect)
+}
+
+/// Compare content with content. The seam inset was removed by rectangle_at
+/// and placement_area_with_occupancy has already removed the frame.
+pub(super) fn accepted(comp: &CompState, id: SurfaceId, content: Size<i32, Logical>) -> bool {
+    comp.tile_clients
+        .values()
+        .filter_map(|layout| layout.fit)
+        .any(|fit| fit.id == id && fit.exact && fit.committed == content)
 }
 
 pub(super) fn set_spec(
@@ -169,15 +439,118 @@ pub(super) fn set_spec(
 ) -> Result<(), ControlReply> {
     // Restoring the stock layout keeps the legacy size-hint behaviour.
     if spec == SplitSpec::default() {
+        comp.tile_client_revision = None;
+        comp.tile_clients.remove(&(output.clone(), index));
         comp.tile_specs.remove(&(output, index));
         return Ok(());
     }
+    // Even a retry needs an occupant. Reflow picks up a replacement at the
+    // next refresh, which the split command runs before returning tiles.get.
+    let source = if let SplitRule::Client { slot } = spec.rule {
+        let Some(source) = client_window(comp, &output, index, slot) else {
+            return Err(ControlReply::refused(
+                "empty_slot",
+                json!({"slot":slot, "hint":"Tile a window in this slot with comp.window.place_as before using aspect: client."}),
+            ));
+        };
+        Some((slot, source))
+    } else {
+        None
+    };
     // A retry leaves the stored rule and its geometry unchanged. Reflow
     // already fits that rule to the current area and client size hints.
-    if comp.tile_spec(&output, index) == spec {
+    let current = comp.tile_spec(&output, index);
+    if current == spec {
         return Ok(());
     }
-    let (horizontal, _, extent) = demand(spec.rule, area.size);
+    let key = (output.clone(), index);
+    let fit = source.and_then(|(slot, window)| {
+        let old = comp.tile_clients.get(&key).and_then(|layout| layout.fit);
+        let old = old.filter(|_| current.rule == spec.rule);
+        client_fit(comp, slot, area, window, old)
+    });
+    validate_split(comp, space, &key, area, spec.fill, resolved(spec.rule, fit))?;
+    comp.tile_client_revision = None;
+    if matches!(spec.rule, SplitRule::Client { .. }) {
+        if fit.is_some_and(|fit| fit.extent.is_none()) {
+            warn!("client tile cannot fit on {key:?}, using the fill split");
+        }
+        comp.tile_clients.insert(
+            key.clone(),
+            ClientLayout {
+                fit,
+                size: area.size,
+                held: false,
+            },
+        );
+    } else {
+        comp.tile_clients.remove(&key);
+    }
+    comp.tile_specs.insert(key, spec);
+    Ok(())
+}
+
+/// Reserve the minimum content, frame and gap of every participant on
+/// the split axis. A quarter constrains the same seam as its whole side.
+fn bounded_extent(
+    comp: &CompState,
+    space: &Space<Window>,
+    key: &(String, u32),
+    area: Rectangle<i32, Logical>,
+    spec: SplitSpec,
+    side: SplitSide,
+    requested: Option<i32>,
+) -> Option<i32> {
+    use TileSlot::*;
+
+    let px = requested?;
+    let whole = axes(side, area.size).0;
+    let mut lower = 1;
+    let mut upper = whole.saturating_sub(1);
+    for (&id, (placement, window)) in &comp.placements {
+        let Placement::Tiled { slot, output } = placement else {
+            continue;
+        };
+        let trailing = match (side.horizontal(), slot) {
+            (true, Left | TopLeft | BottomLeft) | (false, Top | TopLeft | TopRight) => false,
+            (true, Right | TopRight | BottomRight) | (false, Bottom | BottomLeft | BottomRight) => {
+                true
+            }
+            // A full-span slot's size is independent of this seam.
+            _ => continue,
+        };
+        if output != &key.0
+            || workspace(comp, id) != key.1
+            || !comp.registry.get(id).is_some_and(|r| r.mapped())
+            || (spec.fill && can_fill(comp, space, id, output, key.1, None))
+        {
+            continue;
+        }
+        let content = decor::window::content_area(window, area).size;
+        let room =
+            axes(side, content)
+                .0
+                .saturating_sub(gap_share(gap(comp, window), area.size, trailing));
+        let minimum = axes(side, geometry::size_hints(window).0.into()).0.max(1);
+        let spare = room.saturating_sub(minimum);
+        if trailing == side.trailing() {
+            lower = lower.max(whole.saturating_sub(spare));
+        } else {
+            upper = upper.min(spare);
+        }
+    }
+    (lower <= upper).then(|| px.clamp(lower, upper))
+}
+
+fn validate_split(
+    comp: &CompState,
+    space: &Space<Window>,
+    (output, index): &(String, u32),
+    area: Rectangle<i32, Logical>,
+    fill: bool,
+    rule: SplitRule,
+) -> Result<(), ControlReply> {
+    let (horizontal, _, extent) = demand(rule, area.size);
     let whole = if horizontal { area.size.w } else { area.size.h };
     if extent.ceil() < 1.0 || extent.ceil() >= f64::from(whole) {
         return Err(ControlReply::refused(
@@ -185,18 +558,18 @@ pub(super) fn set_spec(
             json!({"hint": SPLIT_FORMS}),
         ));
     }
-    let seam = boundaries(spec.rule, area.size);
+    let seam = boundaries(rule, area.size);
     for (&id, (placement, window)) in &comp.placements {
         let Placement::Tiled { slot, output: name } = placement else {
             continue;
         };
-        if name != &output
-            || workspace(comp, id) != index
+        if name != output
+            || workspace(comp, id) != *index
             || !comp.registry.get(id).is_some_and(|r| r.mapped())
         {
             continue;
         }
-        let outer = if spec.fill && can_fill(comp, space, id, &output, index, None) {
+        let outer = if fill && can_fill(comp, space, id, output, *index, None) {
             area
         } else {
             slot.rectangle_at(area, seam, gap(comp, window))
@@ -216,7 +589,6 @@ pub(super) fn set_spec(
             ));
         }
     }
-    comp.tile_specs.insert((output, index), spec);
     Ok(())
 }
 
@@ -302,6 +674,19 @@ fn view(output: &str, workspace: u32, spec: SplitSpec, windows: Vec<Value>) -> V
 mod tests {
     use super::*;
     use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
+
+    #[test]
+    fn pending_client_gets_the_odd_pixel_on_its_own_axis() {
+        for (slot, expected) in [
+            (SplitSide::Left, (51, 40)),
+            (SplitSide::Right, (50, 40)),
+            (SplitSide::Top, (51, 40)),
+            (SplitSide::Bottom, (51, 39)),
+        ] {
+            let rule = SplitRule::Client { slot };
+            assert_eq!(boundaries(rule, (101, 79).into()), expected);
+        }
+    }
 
     #[test]
     fn split_forms_share_one_seam_at_all_nine_output_scales() {

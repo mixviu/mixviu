@@ -176,21 +176,16 @@ pub fn tiles_get(
     workspace: Option<u32>,
 ) -> comp_model::reply::ControlReply {
     use comp_model::reply::ControlReply;
-    use comp_model::tiling::SplitRule;
     use serde_json::json;
     let (output, workspace, area) = match tiles_target(comp, space, output, workspace) {
         Ok(target) => target,
         Err(reply) => return reply,
     };
-    let spec = comp.tile_spec(&output, workspace);
-    let (x, y) = tile_layout::boundaries(spec.rule, area.size);
-    let (x, y) = match spec.rule {
-        SplitRule::Fraction { fraction } => (fraction, 0.5),
-        SplitRule::Aspect { slot, .. } | SplitRule::Pixels { slot, .. } if slot.horizontal() => {
-            (f64::from(x) / f64::from(area.size.w.max(1)), 0.5)
-        }
-        _ => (0.5, f64::from(y) / f64::from(area.size.h.max(1))),
-    };
+    let key = (output, workspace);
+    let spec = comp.tile_specs.get(&key).copied().unwrap_or_default();
+    let layout = comp.tile_clients.get(&key).copied();
+    let (x, y) = tile_layout::split(spec.rule, layout, area.size);
+    let (output, workspace) = key;
     let slots: serde_json::Map<_, _> = super::TileSlot::ALL
         .into_iter()
         .map(|slot| {
@@ -645,7 +640,7 @@ fn placement_area_with_occupancy(
         Placement::Tiled { slot: tile, output } => {
             let area = decor::window::content_area(
                 window,
-                tile_layout::outer_rect(comp, space, id, window, (&output, tile), outer, occupancy),
+                tile_layout::outer_rect(comp, space, id, window, (output, tile), outer, occupancy)?,
             );
             let (w, h) = clamp_size((area.size.w, area.size.h), size_hints(window));
             let usable = decor::window::content_area(window, outer);
@@ -741,6 +736,7 @@ pub fn refresh_usable(
         usable: changed,
         windows: false,
     };
+    tile_layout::refresh_clients(comp, space, changed);
     let occupancy = tile_layout::FillOccupancy::of(comp, space);
     for (id, window) in windows {
         let placement = comp.placement(*id);
@@ -768,7 +764,8 @@ pub fn refresh_usable(
             change.windows = true;
             continue;
         }
-        let Some(area) = placement_area_with_occupancy(comp, space, *id, window, Some(&occupancy))
+        let Some(content) =
+            placement_area_with_occupancy(comp, space, *id, window, Some(&occupancy))
         else {
             continue;
         };
@@ -780,11 +777,21 @@ pub fn refresh_usable(
                 })
             },
         );
-        if space.element_location(window) != Some(area.loc)
-            || slot::decided_size(window) != Some(area.size)
+        if space.element_location(window) != Some(content.loc)
+            || slot::decided_size(window) != Some(content.size)
             || maximized != placement.maximized()
         {
-            apply(space, window, area, placement.maximized());
+            if !maximized
+                && matches!(placement, Placement::Tiled { .. })
+                && tile_layout::accepted(comp, *id, content.size)
+            {
+                // Configuring the client's rounded answer back to it can
+                // make it round down again on every commit.
+                slot::set_expected_size(window, content.size);
+                space.map_element(window.clone(), content.loc, false);
+            } else {
+                apply(space, window, content, placement.maximized());
+            }
             change.windows = true;
         }
     }
@@ -793,6 +800,8 @@ pub fn refresh_usable(
     comp.tile_specs.retain(|(output, index), _| {
         comp.usable.contains_key(output) && (1..=comp.workspaces.count).contains(index)
     });
+    comp.tile_clients
+        .retain(|key, _| comp.tile_specs.contains_key(key));
     change
 }
 
@@ -830,7 +839,7 @@ fn remap_float(
         .into()
 }
 
-fn fullscreen_owns(window: &Window) -> bool {
+pub(super) fn fullscreen_owns(window: &Window) -> bool {
     window.is_fullscreen()
         || protocols::window::ident::states(window).fullscreen
         || window.toplevel().is_some_and(|toplevel| {
