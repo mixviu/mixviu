@@ -166,11 +166,15 @@ impl TestHost {
                     if let Some(handle) = SurfaceHandle::of_window(&window) {
                         self.surface_event(SurfaceEvent::Placed(handle));
                     }
-                    world::comp::geometry::apply_floating_minimum(
-                        &self.comp,
-                        &mut self.space.state,
-                        &window,
-                    );
+                    if protocols::window::shell::has_parent(&window) {
+                        world::camera::transform::translate::slot::set_expected_auto(&window);
+                    } else {
+                        world::comp::geometry::apply_floating_minimum(
+                            &self.comp,
+                            &mut self.space.state,
+                            &window,
+                        );
+                    }
                     self.serviced_lifecycle
                         .push((window.uuid().unwrap(), "placed"));
                     self.draw_orders[self.active_world].insert_top(

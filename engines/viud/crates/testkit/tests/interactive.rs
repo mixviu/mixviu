@@ -1639,6 +1639,41 @@ fn chrome_drag_restores_maximised_size_and_keeps_pointer_on_titlebar() {
 }
 
 #[test]
+fn drag_out_of_maximised_grows_the_slot_and_keeps_the_titlebar_usable() {
+    let mut h = Harness::new();
+    let (surface, _, top) = h.mapped_toplevel(640, 480);
+    let (id, window) = window(&h, &surface);
+    decor::window::install(decor::ChromeTheme::from_source(
+        decor::ChromeStyle::Win11,
+        None,
+    ));
+    let toplevel = window.toplevel().unwrap();
+    toplevel.with_pending_state(|state| state.decoration_mode = Some(DecorationMode::ServerSide));
+    toplevel.send_configure();
+    h.roundtrip();
+    h.client.commit(&surface);
+    h.roundtrip();
+    let host = &mut h.wire.inner;
+    geometry::set_maximized(&mut host.comp, &mut host.space.state, id, &window, true);
+    h.roundtrip();
+    top.set_min_size(1400, 0);
+    h.client.commit(&surface);
+    h.roundtrip();
+
+    let serial = press_at(&mut h, &window, (1600.0, 100.0), false);
+    top._move(h.client.seat(PRIMARY), serial);
+    h.roundtrip();
+    motion(&mut h, (1880.0, 200.0));
+    assert!(apply(&mut h, &window));
+    assert_eq!(h.comp().placement(id), Placement::Floating);
+    let area = slot::rect(&h.wire.inner.space.state, &window).unwrap();
+    assert_eq!(area.size, (1400, 480).into());
+    let extents = decor::window::extents(&window).unwrap();
+    assert!(f64::from(area.loc.x + area.size.w) + f64::from(extents.right) <= 1920.0);
+    assert!(f64::from(area.loc.y) >= f64::from(extents.top));
+}
+
+#[test]
 fn fullscreen_refuses_client_and_chrome_moves() {
     let mut h = Harness::new();
     let (surface, _, top) = h.mapped_toplevel(640, 480);

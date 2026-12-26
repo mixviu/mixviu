@@ -793,14 +793,20 @@ pub fn size_hints(window: &Window) -> ((i32, i32), (i32, i32)) {
     window
         .toplevel()
         .map(|toplevel| {
+            // Even sixteen 8K displays side by side fit within this logical
+            // size. Leave signed coordinate sums and scaling ample headroom.
+            const MAX_HINT: i32 = 131_072;
+            let bound = |size: Size<i32, Logical>| {
+                (size.w.clamp(0, MAX_HINT), size.h.clamp(0, MAX_HINT))
+            };
             smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
                 let mut cached = states
                     .cached_state
                     .get::<smithay::wayland::shell::xdg::SurfaceCachedState>();
                 let current = cached.current();
                 (
-                    (current.min_size.w, current.min_size.h),
-                    (current.max_size.w, current.max_size.h),
+                    bound(current.min_size),
+                    bound(current.max_size),
                 )
             })
         })
@@ -839,7 +845,7 @@ pub(crate) fn restore_floating_area(
 }
 
 #[derive(Default)]
-struct CommittedMinimum(std::cell::Cell<(i32, i32)>);
+struct CommittedMinimum(std::cell::Cell<Option<(i32, i32)>>);
 
 /// Check the latest committed minimum after a commit, map or grab release.
 /// Leave it unread while another path owns the slot.
@@ -859,7 +865,13 @@ pub fn apply_floating_minimum(
     else {
         return false;
     };
-    if !comp.registry.get(id).is_some_and(|record| record.mapped())
+    if !comp.registry.get(id).is_some_and(|record| record.mapped()) {
+        if let Some(minimum) = window.user_data().get::<CommittedMinimum>() {
+            minimum.0.set(None);
+        }
+        return false;
+    }
+    if slot::is_auto(window)
         || comp.placement(id).constrained()
         || fullscreen_owns(window)
         || comp.interactive.as_ref().is_some_and(|grab| grab.id == id)
@@ -874,9 +886,19 @@ pub fn apply_floating_minimum(
         .user_data()
         .get_or_insert(CommittedMinimum::default)
         .0
-        .replace(hints.0);
+        .replace(Some(hints.0));
     let (min_w, min_h) = hints.0;
-    if !(min_w > previous.0 && min_w > area.size.w || min_h > previous.1 && min_h > area.size.h) {
+    let mut current_size = area.size;
+    if previous.is_none() {
+        // A remap can retain its old slot but commit a smaller buffer.
+        let content = window.geometry().size;
+        current_size.w = current_size.w.min(content.w);
+        current_size.h = current_size.h.min(content.h);
+    }
+    let previous = previous.unwrap_or_default();
+    if !(min_w > previous.0 && min_w > current_size.w
+        || min_h > previous.1 && min_h > current_size.h)
+    {
         return false;
     }
     let previous_size = area.size;
