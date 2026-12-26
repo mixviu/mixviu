@@ -852,6 +852,7 @@ fn mode_case()
   end
   $dock=rpc("shell","shell.panel.mode",{edge:"right",mode:"docked"})
   print("Right-edge dock receipt " .. json_encode($dock))
+  print("Right-edge panel at dock " .. json_encode(rpc("shell","shell.props.get").panels.right))
   $until=monotonic()+10
   while rpc("settingsd","settings.get",{binding:$binding,view:"values",prefix:"shell.panels"}).values["shell.panels.right.mode"]!="dock"
     check(monotonic()<$until,"Bus dock not stored: " .. json_encode($dock))
