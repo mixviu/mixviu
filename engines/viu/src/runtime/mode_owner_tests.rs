@@ -212,6 +212,28 @@ fn an_owner_that_takes_over_in_flight_applies_its_own_mode() {
 }
 
 #[test]
+fn a_refused_scene_write_leaves_the_other_display_alone() {
+    let mut state = scene_state();
+    mount_page(&mut state, "left");
+    state.scene_modes.insert("left".into(), PanelMode::Docked);
+    state.panel("first", "left");
+    state.panel("second", "left");
+    state.apply_stored_mode("left");
+    state.input_at("second", "left", PanelInput::Pin, Some(Source::human()));
+    start_scene_write(&mut state).expect("queued scene write");
+    // A restored popup page changes the first display live, without a write.
+    state.input_at("first", "left", PanelInput::Pin, None);
+    assert!(!finish_scene_write(
+        &mut state,
+        10,
+        &json!({"error_code":"SCENES_WRITE"})
+    ));
+    for (output, mode) in [("first", PanelMode::Pinned), ("second", PanelMode::Docked)] {
+        assert_eq!(state.panel(output, "left").snapshot().mode, mode, "{output}");
+    }
+}
+
+#[test]
 fn scene_bus_mode_on_edge_empty_everywhere_is_live_only() {
     let mut state = scene_state();
     let (rc, receipt) = pin_on_second(&mut state, "left", "operator");

@@ -487,9 +487,11 @@ pub(super) fn finish_scene_write(shared: &mut State, rc: u8, reply: &Value) -> b
             .errors
             .insert(format!("panel.mode.{}", p.edge), reply.to_string());
     }
-    // The write held back any mode that arrived meanwhile, on every display.
-    // Settings may even own the edge by now: the current owner decides.
-    shared.apply_stored_mode(&p.edge);
+    // If settings took the edge over meanwhile, the write held its mode back on
+    // every display. A refusal by scenes concerns the clicked display alone.
+    if stored || shared.mode_owner(&p.edge) == Owner::Settings {
+        shared.apply_stored_mode(&p.edge);
+    }
     shared.observe_panels();
     shared.wake();
     stored
