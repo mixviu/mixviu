@@ -231,6 +231,78 @@ impl Desk {
 }
 
 #[test]
+fn offscreen_trickle_candidates() {
+    use frames::draw::present::callbacks::trickle_targets;
+    use world::window::draw::{occlude, thumbnail};
+
+    let mut desk = Desk::new(100, Transform::Normal);
+    let right = output("right", 100, Transform::Normal);
+    desk.lp.inner.map_output_everywhere(&right, (3840, 0).into());
+    let mut waiting = |x| {
+        let (surface, _, _) = desk.h.mapped_toplevel(100, 100);
+        let window = desk.harness_window(&desk.h.handle_of(&surface));
+        desk.lp
+            .inner
+            .host_space_mut()
+            .state
+            .map_element(window.clone(), (x, 10), false);
+        desk.h.client.request_frame(&surface);
+        desk.h.pump();
+        window
+    };
+    let visible = waiting(0);
+    let covered = waiting(100);
+    let hidden = waiting(200);
+    let both = waiting(300);
+    let edge = waiting(7679);
+    let off = waiting(7680);
+    let preview = waiting(-500);
+    let _idle = desk.window((8000, 0), (100, 100));
+    std::mem::swap(
+        &mut desk.lp.inner.comp.registry,
+        &mut desk.h.wire.inner.comp.registry,
+    );
+    let registry = &mut desk.lp.inner.comp.registry;
+    for window in [&hidden, &both] {
+        let handle = SurfaceHandle::of_window(window).unwrap();
+        let id = registry.id_for_handle(&handle).unwrap();
+        registry.set_minimized(id, true).unwrap();
+    }
+    // A stale covered vote and a policy hide must still produce one target.
+    occlude::record::record(
+        "left",
+        None,
+        &occlude::Visible {
+            drawn: vec![visible.clone()],
+            on_pane: vec![visible, covered.clone(), both.clone()],
+            ..Default::default()
+        },
+        desk.lp
+            .inner
+            .host_space()
+            .state
+            .elements()
+            .filter_map(Window::uuid),
+    );
+    thumbnail::captured(&preview);
+    let targets = trickle_targets(&desk.lp);
+    for window in [covered, hidden, both, off] {
+        assert_eq!(targets.iter().filter(|(w, _)| w == &window).count(), 1);
+    }
+    assert_eq!(targets.len(), 4);
+    assert!(!targets.iter().any(|(w, _)| w == &edge));
+
+    let _lock = desk.h.client.lock_session();
+    desk.h.pump();
+    std::mem::swap(
+        &mut desk.lp.state.session_lock,
+        &mut desk.h.wire.state.session_lock,
+    );
+    assert!(world::comp::session_lock::active(&desk.lp));
+    assert!(trickle_targets(&desk.lp).is_empty());
+}
+
+#[test]
 fn offscreen_window_answers_frames_and_close_after_unplug() {
     use comp_model::{reply::ControlReply, request::WindowOp};
     use frames::draw::present::callbacks;
@@ -252,6 +324,17 @@ fn offscreen_window_answers_frames_and_close_after_unplug() {
         .host_space_mut()
         .state
         .map_element(window.clone(), (4000, 100), false);
+    use world::window::draw::occlude;
+    occlude::record::record(
+        "right",
+        None,
+        &occlude::Visible {
+            drawn: vec![window.clone()],
+            on_pane: vec![window.clone()],
+            ..Default::default()
+        },
+        [window.uuid().unwrap()],
+    );
     desk.lp.inner.unmap_output_everywhere(&right);
     assert_eq!(desk.at(&window), (4000, 100));
     assert_eq!(desk.geometry(&desk.output).size.w, 3840);
@@ -262,17 +345,13 @@ fn offscreen_window_answers_frames_and_close_after_unplug() {
         let start = Instant::now();
         desk.h.client.request_frame(&surface);
         desk.h.pump();
+        std::mem::swap(
+            &mut desk.lp.inner.comp.registry,
+            &mut desk.h.wire.inner.comp.registry,
+        );
         callbacks::trickle(&desk.lp);
         if frame == 2 {
-            std::mem::swap(
-                &mut desk.lp.inner.comp.registry,
-                &mut desk.h.wire.inner.comp.registry,
-            );
             let reply = policy_host::control::window(&mut desk.lp, &close);
-            std::mem::swap(
-                &mut desk.lp.inner.comp.registry,
-                &mut desk.h.wire.inner.comp.registry,
-            );
             assert!(matches!(reply, Some(ControlReply::Body(_))));
         }
         let until = deadline.min(start + Duration::from_millis(1750));
@@ -282,8 +361,12 @@ fn offscreen_window_answers_frames_and_close_after_unplug() {
             desk._event_loop
                 .dispatch(Some(until - now), &mut desk.lp)
                 .unwrap();
-            desk.h.pump();
+            desk.h.client.read();
         }
+        std::mem::swap(
+            &mut desk.lp.inner.comp.registry,
+            &mut desk.h.wire.inner.comp.registry,
+        );
         assert!(start.elapsed() >= Duration::from_secs(1));
         assert_eq!(desk.h.client.state.frame_callbacks, frame);
     }
