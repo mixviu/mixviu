@@ -513,7 +513,9 @@ fn inline_events<'a>(
 }
 
 /// As in a browser, a complete comment inside a code span shows nothing; one
-/// that never closes is text, as ever.
+/// that never closes is text, as ever. After a tag, `<!--` can also be part of
+/// a quoted attribute or a `<textarea>`, so all from there on stays as written:
+/// showing a comment does less harm than hiding words.
 fn code_text(raw: &str) -> CowStr<'static> {
     let run = |text: &str| decoded(&text.replace("\r\n", " ").replace(['\r', '\n'], " "));
     let mut text = String::with_capacity(raw.len());
@@ -523,6 +525,9 @@ fn code_text(raw: &str) -> CowStr<'static> {
         let Some((Token::Comment, tail)) = token(&rest[at..]) else {
             break;
         };
+        if opens_markup(&rest[..at]) {
+            break;
+        }
         // Each piece alone: `&am<!-- x -->p;` is not a reference.
         text.push_str(&run(&rest[..at]));
         rest = tail;
@@ -532,6 +537,13 @@ fn code_text(raw: &str) -> CowStr<'static> {
         return text[1..text.len() - 1].to_owned().into();
     }
     text.into()
+}
+
+/// Whether a `<` in `text` starts a tag, a declaration or the like, complete or not.
+fn opens_markup(text: &str) -> bool {
+    text.split('<').skip(1).any(|tail| {
+        tail.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'))
+    })
 }
 
 #[derive(Default)]
@@ -1008,6 +1020,23 @@ mod tests {
         for (source, markdown) in [
             ("<code>a<!-- x b</code>", "`a<!-- x b`"),
             ("<p><code>a<!-- x b</code></p>", "`a<!-- x b`"),
+        ] {
+            assert_eq!(readme(source), Document::parse(markdown), "{source}");
+        }
+        // After a tag it may not be a comment, so no words are lost.
+        for code in [
+            "<span title=\"<!--\">do not </span><span title=\"-->\">merge</span>",
+            "<img alt=\"<!-- x -->\">",
+            "<textarea><!-- x --></textarea>",
+            "<!<!-- x -->y",
+        ] {
+            let expected = Document::parse(&format!("`{code}`"));
+            let block = format!("<p><code>{code}</code></p>");
+            assert_eq!(readme(&block), expected, "{block}");
+        }
+        for (source, markdown) in [
+            ("<code>a < b<!-- x --></code>", "`a < b`"),
+            ("<code>a<!-- x --><b><!-- y --></code>", "`a<b><!-- y -->`"),
         ] {
             assert_eq!(readme(source), Document::parse(markdown), "{source}");
         }
