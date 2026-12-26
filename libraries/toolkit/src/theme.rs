@@ -90,9 +90,11 @@ impl Theme {
     }
 
     /// Only explicit chrome colours, after the same cached repair as Chrome.
-    /// Adapters with their own untuned colours keep them for absent slots.
+    /// Adapters with their own untuned colours keep them for absent slots, and
+    /// for a tune that gave way: its served value is the desktop's, not theirs.
     pub fn tuned_colour(&self, slot: &str) -> Option<egui::Color32> {
-        self.tuned()?
+        self.tuned()
+            .filter(|tuned| !tuned.gave_way.contains(slot))?
             .chrome
             .get(slot)
             .copied()

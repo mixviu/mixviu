@@ -155,6 +155,21 @@ impl Look {
         page
     }
 
+    // A see-through window is checked over the root it is painted on, and gives
+    // way to that root, not to an untuned window nobody painted.
+    fn over_root(mut self, root: Color32) -> Self {
+        let Some(ink) = self.ink.as_mut().filter(|_| self.window.a() < 255) else {
+            return self;
+        };
+        ink.background = root;
+        let composite = root.blend(self.window);
+        let (fill, mut page) = self.layer(composite);
+        if fill != composite {
+            page.window = fill;
+        }
+        page
+    }
+
     // Start from the served tunes on each surface, so a local fallback
     // never discards a readable tune on the next card or control.
     fn on(mut self, fill: Color32) -> Self {
@@ -616,18 +631,8 @@ pub(crate) fn draw(
     });
     crate::media_gallery::begin(ui, id);
     let theme = crate::appearance::session_theme(ui.ctx());
-    let look = Look::of(&theme, &value["settings"]);
-    let look = if look.window.a() < 255 && look.ink.is_some() {
-        let root = crate::appearance::root_surface(ui.ctx(), ui.visuals());
-        let composite = root.blend(look.window);
-        let (fill, mut page) = look.layer(composite);
-        if fill != composite {
-            page.window = fill;
-        }
-        page
-    } else {
-        look
-    };
+    let root = crate::appearance::root_surface(ui.ctx(), ui.visuals());
+    let look = Look::of(&theme, &value["settings"]).over_root(root);
     // Paint from the installed session theme, as the title band does. A
     // model revision can arrive independently of an effective auto-mode or
     // window theme change; it cannot be a palette invalidation key.
@@ -4061,6 +4066,34 @@ mod look_tests {
             .map(|c| c.to_array().map(|b| format!("{b:02x}")).concat());
             assert_eq!(drawn, expected, "{mode:?}");
         }
+    }
+
+    #[test]
+    fn unreadable_see_through_window_gives_way_to_the_root() {
+        let theme = tuned(Mode::Dark, &[("card", Color32::WHITE)]);
+        let mut look = Look::of(&theme, &Value::Null);
+        // Over black this is a mid-grey that no ink can be read on.
+        look.window = Color32::from_rgba_unmultiplied(160, 160, 160, 200);
+        let page = look.over_root(Color32::BLACK);
+        assert_eq!(page.window, Color32::BLACK);
+        check_inks(page, Color32::BLACK);
+        // Over white it is light enough, so the tune stays.
+        let page = look.over_root(Color32::WHITE);
+        assert_eq!(page.window, look.window);
+        check_inks(page, Color32::WHITE.blend(look.window));
+    }
+
+    /// A white card in dark mode cannot carry the weak text, so it gives way.
+    /// The cards then keep their own colour and do not melt into the window.
+    #[test]
+    fn a_card_tune_that_gives_way_leaves_the_page_its_own_cards() {
+        let theme = tuned(Mode::Dark, &[("card", Color32::WHITE)]);
+        assert_eq!(theme.tuned_colour("card"), None);
+        let plain = Look::untuned(&theme, &Value::Null);
+        let look = Look::of(&theme, &Value::Null);
+        assert_eq!(look.card, plain.card);
+        assert_ne!(look.card, look.window);
+        assert_eq!(look.layer(look.card).0, plain.card);
     }
 
     #[test]
