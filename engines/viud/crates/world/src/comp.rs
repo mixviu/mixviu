@@ -27,6 +27,7 @@ pub mod bindings;
 pub mod blank;
 pub mod causes;
 pub mod clock;
+pub mod closed_places;
 pub mod corners;
 pub mod expected;
 pub mod fullscreen;
@@ -327,7 +328,7 @@ pub struct CompState {
     /// When `comp.windows.snapshot` last saved the window places.
     pub places_saved: Option<std::time::Instant>,
     /// Rows captured before close events retire their registry records.
-    pub closed_places: Vec<Value>,
+    pub closed_places: closed_places::ClosedPlaces,
     expected_workspaces: HashMap<SurfaceId, u32>,
     /// Scene or committed client input shape changed. Retained through grabs,
     /// output loss and parked frames; drained by the owning seat path.

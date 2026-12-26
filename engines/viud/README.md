@@ -15,9 +15,10 @@ variables are `VIUD_*` (and `MIX_VIUD_CONFIG`). The Bus service is still
 `comp.windows.snapshot` replaces all places for each open app and keeps the
 last saved places of closed apps. When an app's last ordinary Wayland window
 closes, viud saves the places of its windows that closed in the same pass.
-Dialog closes and X11 closes skip this save, as do unchanged places and
-closes within 30 seconds of a snapshot. Apps on the startup list use these
-places when the next session starts. A saved place never launches an app.
+Dialog closes and X11 closes skip this save, as do app IDs longer than
+256 bytes, unchanged places and closes within 30 seconds of a snapshot.
+Apps on the startup list use these places when the next session starts.
+A saved place never launches an app.
 
 viud stores up to eight windows per app for up to 64 app IDs. Each place
 records the workspace, placement, tile slot, floating geometry, output,

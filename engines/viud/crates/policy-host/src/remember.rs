@@ -4,10 +4,10 @@ use dispatcher::wire::trait_::wire_trait::WireTrait;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
+use world::comp::closed_places::MAX_WINDOWS;
 use world::state::Loop;
 
 const MAX_APPS: usize = 64;
-const MAX_WINDOWS: usize = 8;
 
 /// Whether we wrote the places, and how many apps we kept without a window.
 pub fn snapshot(lp: &Loop) -> Result<(bool, usize), String> {
@@ -76,7 +76,28 @@ fn remove_open_apps(rows: &mut Vec<Value>, open: &HashSet<String>) {
 
 struct CloseUpdate {
     places: Option<Value>,
-    skipped: Vec<String>,
+    skipped: SkippedApps,
+}
+
+#[derive(Default)]
+struct SkippedApps {
+    first: Option<String>,
+    count: usize,
+}
+
+impl SkippedApps {
+    fn record(&mut self, app: &str) {
+        self.first.get_or_insert_with(|| app.to_owned());
+        self.count += 1;
+    }
+
+    fn message(&self) -> Option<String> {
+        let app = self.first.as_deref()?;
+        let more = self.count - 1;
+        Some(format!(
+            "window places at close: skipped {app:?} and {more} more at capacity; comp.windows.forget makes room"
+        ))
+    }
 }
 
 fn close_update(saved: Value, closed: Vec<Value>, stamp: u64) -> CloseUpdate {
@@ -96,11 +117,11 @@ fn close_update(saved: Value, closed: Vec<Value>, stamp: u64) -> CloseUpdate {
         }
     }
     let mut room = MAX_APPS.saturating_sub(saved.len());
-    let mut skipped = Vec::new();
+    let mut skipped = SkippedApps::default();
     apps.retain(|id, rows| {
         let Some(prior) = saved.get(id) else {
             if room == 0 {
-                skipped.push(id.clone());
+                skipped.record(id);
                 return false;
             }
             room -= 1;
@@ -128,10 +149,11 @@ fn close_update(saved: Value, closed: Vec<Value>, stamp: u64) -> CloseUpdate {
 
 pub fn closed(lp: &mut Loop) {
     let comp = &mut lp.inner.comp;
-    let mut rows = std::mem::take(&mut comp.closed_places);
-    if rows.is_empty() || just_saved(comp.places_saved.map(|at| at.elapsed())) {
+    let closed = std::mem::take(&mut comp.closed_places);
+    if closed.is_empty() || just_saved(comp.places_saved.map(|at| at.elapsed())) {
         return;
     }
+    let mut rows = closed.into_rows().collect();
     let open = comp
         .registry
         .windows()
@@ -146,10 +168,8 @@ pub fn closed(lp: &mut Loop) {
         .unwrap_or_default()
         .as_secs();
     let update = close_update(read(), rows, stamp);
-    for app in update.skipped {
-        model::info!(
-            "window places at close: skipped {app} at capacity; comp.windows.forget makes room"
-        );
+    if let Some(message) = update.skipped.message() {
+        model::info!("{message}");
     }
     if let Some(places) = update.places
         && let Err(error) = store(places)
@@ -335,7 +355,8 @@ mod tests {
             vec![term_at(1), json!({"app_id": "viewer", "workspace": 2})],
             64,
         );
-        assert_eq!(step.skipped, ["viewer"]);
+        assert_eq!(step.skipped.first.as_deref(), Some("viewer"));
+        assert_eq!(step.skipped.count, 1);
         let mut full = step.places.unwrap();
         assert_eq!(full.as_object().unwrap().len(), 64);
         assert_eq!(full["term"][0]["saved_at"], 64);
@@ -347,15 +368,37 @@ mod tests {
                 step.places.is_none(),
                 "{id} must leave the full store alone"
             );
-            assert_eq!(step.skipped, [id]);
+            assert_eq!(step.skipped.first.as_deref(), Some(id.as_str()));
+            assert_eq!(step.skipped.count, 1);
         }
         let step = close_update(full.clone(), vec![term_at(3)], 130);
-        assert!(step.skipped.is_empty());
+        assert!(step.skipped.first.is_none());
         full["term"] = json!([{"app_id": "term", "workspace": 3, "saved_at": 130}]);
         let mut updated = step.places.unwrap();
         assert_eq!(updated, full);
         updated.as_object_mut().unwrap().remove("term");
         assert_eq!(updated, saved);
+    }
+
+    #[test]
+    fn skipped_apps_share_one_log_line_with_a_quoted_id() {
+        let saved = Value::Object(
+            (0..64)
+                .map(|index| (format!("saved{index}"), json!([{}])))
+                .collect(),
+        );
+        let update = close_update(
+            saved,
+            ["bad\n\x1b[2J", "next", "third"]
+                .map(|app| json!({"app_id": app}))
+                .into(),
+            1,
+        );
+        assert!(update.places.is_none());
+        assert_eq!(
+            update.skipped.message().as_deref(),
+            Some(r#"window places at close: skipped "bad\n\u{1b}[2J" and 2 more at capacity; comp.windows.forget makes room"#)
+        );
     }
 
     #[test]

@@ -21,37 +21,50 @@ use std::sync::Mutex;
 use surfaces::SurfaceRole;
 
 impl Orchestrator {
-    fn closing_place(&self, handle: &SurfaceHandle) -> Option<serde_json::Value> {
-        let record = self
+    fn capture_closing_place(&mut self, handle: &SurfaceHandle) {
+        let Some(record) = self
             .comp
             .registry
-            .get(self.comp.registry.id_for_handle(handle)?)?;
-        if record.role() != SurfaceRole::Toplevel {
-            return None;
+            .id_for_handle(handle)
+            .and_then(|id| self.comp.registry.get(id))
+        else {
+            return;
+        };
+        if record.role() != SurfaceRole::Toplevel || !record.mapped() {
+            return;
         }
-        let app_id = crate::comp::ordinary_app(record)?;
-        for space in self.all_world_spaces() {
+        let Some(app_id) = record
+            .app_id()
+            .filter(|id| id.len() <= 256)
+            .and_then(|_| crate::comp::ordinary_app(record))
+        else {
+            self.comp.closed_places.discard(record.id());
+            return;
+        };
+        let mut closed = std::mem::take(&mut self.comp.closed_places);
+        closed.capture(record.id(), app_id, |app_id| {
             // The protocol objects may already be dead. The Space still owns the
             // element, and its last drawn size lives on the Window.
-            if let Some(window) = space
-                .state
-                .elements()
-                .find(|window| SurfaceHandle::of_window(window).as_ref() == Some(handle))
-            {
-                let size = crate::comp::input_geometry::last_drawn_size(window)?;
-                let location = space.state.element_location(window)?;
-                return Some(crate::comp::place_row(
-                    &self.comp,
-                    record,
-                    window,
-                    space,
-                    size,
-                    &app_id,
-                    Some(Rectangle::new(location, size)),
-                ));
-            }
-        }
-        None
+            let (space, window) = self.all_world_spaces().into_iter().find_map(|space| {
+                let window = space
+                    .state
+                    .elements()
+                    .find(|window| SurfaceHandle::of_window(window).as_ref() == Some(handle))?;
+                Some((space, window))
+            })?;
+            let size = crate::comp::input_geometry::last_drawn_size(window)?;
+            let location = space.state.element_location(window)?;
+            Some(crate::comp::place_row(
+                &self.comp,
+                record,
+                window,
+                space,
+                size,
+                app_id,
+                Some(Rectangle::new(location, size)),
+            ))
+        });
+        self.comp.closed_places = closed;
     }
 }
 
@@ -417,9 +430,8 @@ impl WireTrait for Orchestrator {
             handle,
             attached: false,
         } = &event
-            && let Some(row) = self.closing_place(handle)
         {
-            self.comp.closed_places.push(row);
+            self.capture_closing_place(handle);
         }
         self.comp.apply(event);
     }
