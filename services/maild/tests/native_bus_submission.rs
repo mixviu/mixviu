@@ -17,6 +17,10 @@ use maild::mailstore::{ListOpts, MailStore, MailboxRole};
 use maild::runtime::{RuntimeOpts, build_runtime};
 use serde_json::json;
 
+#[path = "../../../tests/lib/ports.rs"]
+mod ports;
+use ports::Start as _;
+
 struct Broker(Child);
 impl Drop for Broker {
     fn drop(&mut self) {
@@ -45,15 +49,14 @@ fn native_bus_submission_replays_across_actors_without_duplicate_mail() -> Resul
         .tempdir_in("/tmp")?;
     std::fs::set_permissions(socket_dir.path(), std::fs::Permissions::from_mode(0o755))?;
     let socket = socket_dir.path().join("broker.sock");
-    let account = Command::new("id").arg("-un").output()?;
+    let account = Command::new("id").arg("-un").start_for_output()?;
     ensure!(
         account.status.success(),
         "could not resolve the fixture broker account"
     );
     let account = std::str::from_utf8(&account.stdout)?.trim();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let port = listener.local_addr()?.port();
-    drop(listener);
+    let reservation = ports::reserve("127.0.0.1");
+    let port = reservation.local_addr()?.port();
     let node_config = root.join("node.conf.mix");
     std::fs::write(
         &node_config,
@@ -62,14 +65,14 @@ fn native_bus_submission_replays_across_actors_without_duplicate_mail() -> Resul
         .to_string(),
     )?;
     let broker_log = File::create(root.join("noded.log"))?;
-    let _broker = Broker(
-        Command::new(binary)
-            .args(["serve", "--no-monitor", "--no-log"])
-            .env("MIX_NODE_CONFIG", &node_config)
-            .stdout(Stdio::from(broker_log.try_clone()?))
-            .stderr(Stdio::from(broker_log))
-            .spawn()?,
-    );
+    let mut command = Command::new(binary);
+    command
+        .args(["serve", "--no-monitor", "--no-log"])
+        .env("MIX_NODE_CONFIG", &node_config)
+        .stdout(Stdio::from(broker_log.try_clone()?))
+        .stderr(Stdio::from(broker_log));
+    ports::release(reservation);
+    let _broker = Broker(command.start()?);
     let output = Command::new(std::env::current_exe()?)
         .args([
             "--exact",
@@ -87,7 +90,7 @@ fn native_bus_submission_replays_across_actors_without_duplicate_mail() -> Resul
             "MIX_TEST_NATIVE_MAIL_URL",
             format!("ws://127.0.0.1:{port}/ws"),
         )
-        .output()?;
+        .start_for_output()?;
     std::fs::write(root.join("maild-test.stdout"), &output.stdout)?;
     std::fs::write(root.join("maild-test.stderr"), &output.stderr)?;
     println!("NATIVE_MAIL_ARTIFACTS {}", root.display());
@@ -130,7 +133,7 @@ async fn cli(args: &[&str]) -> Result<String> {
         let output = Command::new(env!("CARGO_BIN_EXE_maild"))
             .args(args)
             .env_remove("MIX_SESSION_FD")
-            .output()?;
+            .start_for_output()?;
         ensure!(
             output.status.success(),
             "maild CLI failed: {}",
