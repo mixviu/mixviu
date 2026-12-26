@@ -16,7 +16,13 @@ fn open(h: &mut Harness, app: &str) -> (SurfaceId, Window) {
     top.set_app_id(app.into());
     h.client.commit(&surface);
     h.roundtrip();
-    h.client.attach(&surface, 280, 170);
+    let requested = h.client.state.toplevel_configures.last().unwrap().size;
+    let (width, height) = if requested == (0, 0) {
+        (220, 130)
+    } else {
+        requested
+    };
+    h.client.attach(&surface, width, height);
     h.roundtrip();
     h.tick_frame();
     let handle = h.handle_of(&surface);
