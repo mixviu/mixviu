@@ -435,19 +435,35 @@ fn chooser_mix_mounts_shared_frame_and_keeps_native_save_focus_and_rows() {
     assert!(!preference.exists());
 
     // The list keeps its room, and the buttons stay in view, with every number
-    // of extra choices.
-    for (count, height) in [(16, 450.0), (16, 240.0), (2, 450.0), (0, 450.0)] {
+    // of extra choices and with large text.
+    for (mode, count, height, text_scale) in [
+        ("open", 16, 450.0, 1.0),
+        ("open", 16, 240.0, 1.0),
+        ("save", 16, 450.0, 3.0),
+        ("save", 1, 450.0, 3.0),
+        ("open", 2, 450.0, 1.0),
+        ("open", 0, 450.0, 1.0),
+    ] {
+        let case = format!("{mode}, {count} choices at {height}, text {text_scale}");
         let options = json!([{"id":"yes","label":"Yes"},{"id":"no","label":"No"}]);
+        open["request"]["mode"] = json!(mode);
         open["request"]["choices"] = (0..count)
             .map(|i| json!({"id":format!("c{i}"),"label":format!("Choice {i}"),"options":options,"default":"yes"}))
             .collect();
         runtime.event("chooser.open".into(), open.clone()).unwrap();
         let model = done(&runtime, &rx).model.unwrap();
-        assert_eq!(model["option_rows"], count);
+        assert_eq!(model["option_rows"], count, "{case}");
         let mut view = viu::gold_frame::mount(&source, model).unwrap();
         let ctx = egui::Context::default();
-        viu::appearance::install(&ctx);
+        // Without motion, so that a scroll ends in the frame after it starts.
+        let theme = toolkit::Theme::embedded().with_ui(settings::model::CommonUi {
+            text_scale,
+            reduced_motion: true,
+            ..Default::default()
+        });
+        viu::appearance::install_theme(&ctx, &theme).unwrap();
         let mut time = 0.0;
+        // Whether the last choice is in view, whole, in this frame.
         let mut frame = |view: &mut viu::view::SceneView, tab: bool| {
             time += 0.1;
             let events = [true, false]
@@ -486,21 +502,33 @@ fn chooser_mix_mounts_shared_frame_and_keeps_native_save_focus_and_rows() {
         for _ in 0..3 {
             frame(&mut view, false);
         }
-        let at = |id: &str| view.geometry[id];
-        let case = format!("{count} choices at {height}");
-        assert!(at("gold-header").bottom() <= at("location").top(), "{case}");
-        assert!(at("location").bottom() <= at("files").top(), "{case}");
-        assert!(at("files").bottom() <= at("accept").top(), "{case}");
-        assert!(at("accept").bottom() <= height, "{case}");
-        let room = at("accept").top() - at("location").bottom();
-        assert!(at("files").height() >= room / 2.0, "{case}: {room}");
+        let placed = |view: &viu::view::SceneView| {
+            ["location", "files", "cancel", "accept"].map(|id| view.geometry[id])
+        };
+        let before = placed(&view);
+        let [location, files, cancel, accept] = before;
+        let header = view.geometry["gold-header"];
+        assert!(header.bottom() <= location.top(), "{case}");
+        assert!(location.bottom() <= files.top(), "{case}");
+        assert!(files.bottom() <= accept.top(), "{case}");
+        assert!(files.bottom() <= cancel.top(), "{case}");
+        assert!(accept.bottom() <= height, "{case}");
+        let room = height - location.bottom();
+        let share = files.height() / room;
+        assert!(share >= 0.4, "{case}: the list has {share} of {room}");
         if count == 16 {
             assert!(!frame(&mut view, false), "{case}");
-            // Tab reaches the last choice, which comes into view.
-            assert!((0..60).any(|_| frame(&mut view, true)), "{case}");
-        } else if count == 2 {
+            // Tab reaches the last choice, which comes into view and stays.
+            let reached = (0..60).any(|_| {
+                frame(&mut view, true);
+                frame(&mut view, false);
+                frame(&mut view, false)
+            });
+            assert!(reached, "{case}");
+        } else if count > 0 {
             assert!(frame(&mut view, false), "{case}");
         }
+        assert_eq!(placed(&view), before, "{case}");
     }
 }
 

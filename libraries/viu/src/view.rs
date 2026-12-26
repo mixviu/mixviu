@@ -2946,6 +2946,7 @@ impl SceneView {
                 let mut panel_ui = ui.new_child(egui::UiBuilder::new().max_rect(remaining));
                 let panel = egui::Panel::bottom(egui::Id::unique((key, child, "intrinsic")))
                     .frame(egui::Frame::new())
+                    .show_separator_line(placement["separator"] != false)
                     .exact_size(height)
                     .show(&mut panel_ui, |ui| {
                         self.node(ui, child, nodes, route, depth + 1, events);
@@ -3062,10 +3063,7 @@ impl SceneView {
                 remaining.height()
             })
             .max(0.0);
-            let limit = placement["max_fraction"]
-                .as_f64()
-                .map_or(maximum, |share| maximum.min(share as f32 * dimension));
-            let size = requested.clamp(0.0, limit.max(0.0));
+            let size = requested.clamp(0.0, maximum);
             let mut rect = remaining;
             match edge {
                 "left" => {
@@ -3430,6 +3428,9 @@ fn validate_controls(
                     }
                     if p.get("resizable").is_some_and(|v| !v.is_boolean()) {
                         return Err("dock resizable must be bool".into());
+                    }
+                    if p.get("separator").is_some_and(|v| !v.is_boolean()) {
+                        return Err("dock separator must be bool".into());
                     }
                 }
                 if fill != 1 {
