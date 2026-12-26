@@ -33,7 +33,9 @@ The scene loader can adopt a starting table with `shell.panel.modes.adopt`.
 For a seated edge it owns, viu sends explicit choices to the loader with
 `scenes.edge.mode`, including the output, page, seat, host generation and
 sequence. Each saved edge mode is shared across outputs. Without the adopt
-exchange the choice remains live and pending. An empty edge applies live and
+exchange the choice remains live and pending.
+The loader's registered Bus name must match viu's `SCENES_SERVICE` (normally
+`scenes`). An empty edge applies live and
 reports `EDGE_EMPTY`. `shell.panel.hide` conceals a transient reveal.
 `shell.panel.mode {edge, mode:"hidden"}` keeps the edge in auto-hide mode.
 

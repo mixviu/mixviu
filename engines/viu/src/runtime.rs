@@ -584,7 +584,11 @@ impl State {
             self.panel_seats
                 .insert((output.into(), edge.into()), "human".into());
         }
-        if before != after
+        if (before != after
+            || (matches!(input, PanelInput::SetMode(_) | PanelInput::Pin | PanelInput::Dock)
+                && self.stored_mode(edge) != Some(after)
+                && !self.protected_mode(edge)
+                && self.mode_flight.is_none()))
             && mode::explicit(input)
             && let Some(source) = source
             && let Some(page) = self.effective_page(output, edge)
@@ -2253,7 +2257,7 @@ async fn worker_connected(
     mut outgoing: tokio::sync::mpsc::UnboundedReceiver<Outgoing>,
     mut incoming: tokio::sync::mpsc::UnboundedReceiver<bus::IncomingCommand>,
 ) -> Result<(), String> {
-    let scenes = std::env::var("SCENES_SERVICE").unwrap_or_else(|_| "scenes".into());
+    let scenes = mode::loader_service();
     let scenes_topic = if scenes == "scenes" {
         "scenes.changed".to_owned()
     } else {
@@ -2554,8 +2558,13 @@ async fn worker_connected(
                     receipt["persisted"] = json!(stored && waiting == seq);
                     let (rc, body) = if waiting != seq {
                         receipt["reason"] = json!("SUPERSEDED");
+                        receipt["hint"] = json!("Read shell.panel.state for the newer mode");
                         (0, receipt)
-                    } else if stored { (0, receipt) } else { (10, reply) };
+                    } else if stored {
+                        (0, receipt)
+                    } else if rc == 0 && reply["hint"].is_null() {
+                        (10, mode::scene_mode_reply_error())
+                    } else { (10, reply) };
                     let _=client.respond_parts(command.generation,&command.from,&command.command,command.id.as_deref(),rc,&body.to_string()).await;
                 }
             }
@@ -2677,7 +2686,21 @@ async fn worker_connected(
                 let (mut rc,mut body)=if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::PanelOrder) {
                     order::apply(&state, &client, &command, &args).await
                 } else { dispatch(&state,&service,&command,&args) };
-                if let Some(failure) = mode::flush(&state, &client).await { (rc,body) = failure; }
+                let settings_seq = {
+                    let shared=state.lock().unwrap();
+                    (rc == 0 && body["pending"] == true && body["mode_owner"] == "settings")
+                        .then(|| shared.mode_writes.iter().find(|p| p.seq > previous_seq && body["edge"] == p.edge).map(|p| p.seq))
+                        .flatten()
+                };
+                if let Some(seq) = settings_seq {
+                    if let Some(failure) = mode::flush(&state, &client).await {
+                        (rc, body) = failure;
+                    } else if !state.lock().unwrap().mode_writes.iter().any(|p| p.seq == seq) {
+                        body.as_object_mut().unwrap().remove("pending");
+                        body.as_object_mut().unwrap().remove("hint");
+                        body["persisted"] = json!(true);
+                    }
+                }
                 let publications=std::mem::take(&mut state.lock().unwrap().publish);
                 for wire in publications {
                     let mut headers=std::collections::BTreeMap::new();
@@ -2685,17 +2708,25 @@ async fn worker_connected(
                     headers.insert("retain".into(),"false".into());
                     let _=client.call_with_headers_raw("noded","topic.publish",&headers,&wire).await;
                 }
-                let scene_seq = {
-                    let shared = state.lock().unwrap();
-                    (rc == 0 && command.id.is_some() && shared.mode_seq != previous_seq
+                let scene_write = {
+                    let mut shared = state.lock().unwrap();
+                    if rc == 0 && command.id.is_some()
                         && body["pending"] == true && body["mode_owner"] == "scenes"
-                        && shared.scene_mode_owner.is_some() && scene_mode_reply.is_none()
-                        && shared.scene_mode_flight.is_none() && shared.mode_flight.is_none()
-                        && !shared.mode_refresh && shared.mode_writes.len() == 1)
-                        .then_some(shared.mode_seq)
+                        && scene_mode_reply.is_none() && scene_mode_write.is_none()
+                        && shared.mode_writes.len() == 1
+                        && shared.mode_writes[0].seq > previous_seq
+                        && body["edge"] == shared.mode_writes[0].edge
+                    {
+                        mode::start_scene_write(&mut shared)
+                    } else { None }
                 };
-                if let Some(seq) = scene_seq {
+                if let Some((owner, args)) = scene_write {
+                    let seq = args["seq"].as_u64().unwrap();
                     scene_mode_reply = Some((seq, command, body));
+                    let client = client.clone();
+                    scene_mode_write = Some(tokio::spawn(async move {
+                        (seq, mode::submit_scene(&client, owner, args).await)
+                    }));
                     continue;
                 }
                 if command.id.is_some() {let _=client.respond_parts(command.generation,&command.from,&command.command,command.id.as_deref(),rc,&body.to_string()).await;}
@@ -3151,7 +3182,7 @@ fn dispatch_inner(
             let input = match kind {
                 SceneCommand::PanelMode => match args["mode"].as_str().and_then(PanelMode::parse) {
                     Some(mode) => PanelInput::SetMode(mode),
-                    None => return (10, json!({"error_code":"INVALID_ARGS","field":"mode"})),
+                    None => return (10, json!({"error_code":"INVALID_ARGS","field":"mode","hint":"Use hidden, pinned or docked"})),
                 },
                 SceneCommand::Panel { kind, .. } => match kind {
                     crate::panels::PanelCommand::Show => PanelInput::Reveal,
@@ -3165,8 +3196,14 @@ fn dispatch_inner(
             };
             let restore = kind == SceneCommand::PanelMode && args["intent"] == "restore";
             if kind == SceneCommand::PanelMode && args.get("intent").is_some() && !restore {
-                return (10, json!({"error_code":"INVALID_ARGS","field":"intent"}));
+                return (10, json!({"error_code":"INVALID_ARGS","field":"intent","hint":"Omit intent for a user choice or use restore for a live-only change"}));
             }
+            let legacy_restore = kind == SceneCommand::PanelMode
+                && shared.scene_mode_owner.is_none()
+                && args.get("intent").is_none()
+                && args.get("expected_revision").is_none()
+                && command.header("broker_origin") == Some("local")
+                && command.from == mode::loader_service();
             let explicit = mode::explicit(input);
             if explicit && let Some(hold) = shared.holds.get(&(output.clone(), edge.into())) {
                 let hint = if let Some(scene) = shared.held_scene(&output, edge, hold) {
@@ -3199,8 +3236,8 @@ fn dispatch_inner(
                 };
                 match serde_json::from_value(value.clone()) {
                     Ok(revision) if revision == snapshot.revision => Some(revision),
-                    Ok(_) => return (10, json!({"error_code":"conflict"})),
-                    Err(_) => return (10, json!({"error_code":"INVALID_ARGUMENT"})),
+                    Ok(_) => return (10, json!({"error_code":"conflict","hint":"Read shell.panel.state and retry with its settings_revision"})),
+                    Err(_) => return (10, json!({"error_code":"INVALID_ARGS","field":"expected_revision","hint":"Use settings_revision from shell.panel.state"})),
                 }
             } else {
                 None
@@ -3227,7 +3264,7 @@ fn dispatch_inner(
                 );
                 return (0, receipt);
             }
-            let source = (!restore && !own_scene).then_some(mode::Source {
+            let source = (!restore && !legacy_restore && !own_scene).then_some(mode::Source {
                 seat: "bus",
                 revision,
             });
@@ -3240,20 +3277,15 @@ fn dispatch_inner(
                     "scenes.move {{name, edge:{}}} puts a panel here",
                     json!(edge)
                 ));
-            } else if restore || own_scene {
+            } else if restore || legacy_restore || own_scene {
                 receipt["reason"] = json!("LIVE_ONLY");
                 receipt["hint"] = json!("Use a panel control to make a stored choice");
             } else if explicit {
                 let queued = shared.mode_writes.iter().any(|p| p.edge == edge);
-                if queued
-                    && (owner != mode::Owner::Settings
-                        || shared.mode_flight.is_some()
-                        || shared.scene_mode_flight.is_some()
-                        || shared.mode_refresh)
-                {
+                if queued {
                     receipt["pending"] = json!(true);
                     receipt["hint"] = json!("The panel owner will confirm the queued mode");
-                } else if queued || shared.stored_mode(edge) == Some(live) {
+                } else if shared.stored_mode(edge) == Some(live) {
                     receipt["persisted"] = json!(true);
                 } else {
                     receipt["reason"] = json!("UNCHANGED");

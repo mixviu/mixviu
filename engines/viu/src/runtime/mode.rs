@@ -75,7 +75,7 @@ impl State {
         }
     }
 
-    fn protected_mode(&self, edge: &str) -> bool {
+    pub(super) fn protected_mode(&self, edge: &str) -> bool {
         self.mode_writes.iter().any(|p| p.edge == edge)
             || self
                 .scene_mode_flight
@@ -84,15 +84,19 @@ impl State {
     }
 
     pub(super) fn apply_stored_mode(&mut self, edge: &str) {
+        if let Some(mode) = self.stored_mode(edge) {
+            self.apply_edge_mode(edge, mode);
+        }
+    }
+
+    fn apply_edge_mode(&mut self, edge: &str, mode: PanelMode) {
         if self.protected_mode(edge) {
             return;
         }
-        if let Some(mode) = self.stored_mode(edge) {
-            let now = self.started.elapsed();
-            for ((_, candidate), panel) in &mut self.panels {
-                if candidate == edge {
-                    let _ = panel.apply(now, PanelInput::SetMode(mode));
-                }
+        let now = self.started.elapsed();
+        for ((_, candidate), panel) in &mut self.panels {
+            if candidate == edge {
+                let _ = panel.apply(now, PanelInput::SetMode(mode));
             }
         }
     }
@@ -100,16 +104,20 @@ impl State {
 
 pub(super) const EDGES: [&str; 4] = ["left", "right", "top", "bottom"];
 
+pub(super) fn loader_service() -> String {
+    std::env::var("SCENES_SERVICE").unwrap_or_else(|_| "scenes".into())
+}
+
 pub(super) fn adopt_table(
     shared: &mut State,
     command: &bus::IncomingCommand,
     args: &Value,
 ) -> (u8, Value) {
-    let loader = std::env::var("SCENES_SERVICE").unwrap_or_else(|_| "scenes".into());
+    let loader = loader_service();
     if command.from != loader || command.header("broker_origin") != Some("local") {
         return (
             10,
-            json!({"error_code":"FORBIDDEN","hint":"The local scene loader owns edge modes"}),
+            json!({"error_code":"FORBIDDEN","hint":"Match the local loader's Bus name to viu's SCENES_SERVICE"}),
         );
     }
     let Some(modes) = args["modes"].as_object().and_then(|modes| {
@@ -123,7 +131,7 @@ pub(super) fn adopt_table(
     }) else {
         return (
             10,
-            json!({"error_code":"INVALID_ARGUMENT","hint":"Use a modes map keyed by edge"}),
+            json!({"error_code":"INVALID_ARGS","hint":"Use a modes map keyed by edge"}),
         );
     };
     let previous = std::mem::replace(&mut shared.scene_modes, modes);
@@ -132,11 +140,12 @@ pub(super) fn adopt_table(
     for edge in EDGES {
         if shared.mode_owner(edge) != Owner::Settings
             && shared.writable_mode_record(edge).is_none()
-            && shared.scene_modes.contains_key(edge)
-            && (first || shared.scene_modes.get(edge) != previous.get(edge))
+            && (shared.scene_modes.get(edge) != previous.get(edge)
+                || (first && shared.scene_modes.contains_key(edge)))
             && !shared.protected_mode(edge)
         {
-            shared.apply_stored_mode(edge);
+            let mode = shared.scene_modes.get(edge).copied().unwrap_or(PanelMode::Hidden);
+            shared.apply_edge_mode(edge, mode);
             applied.push(edge);
         }
     }
@@ -283,7 +292,7 @@ pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) -> Opt
                         .revision
                         .is_some_and(|r| r != snapshot.revision)
                 {
-                    return Err(json!({"error_code":"conflict"}));
+                    return Err(json!({"error_code":"conflict","hint":"Read shell.panel.state and retry with its settings_revision"}));
                 }
                 let mode_key = format!("shell.panels.{}.mode", owner.id);
                 let mode = match pending.mode {
@@ -331,7 +340,7 @@ pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) -> Opt
         (writes, request)
     };
     let mut failure = None;
-    let (rc, reply) = match request {
+    let (rc, mut reply) = match request {
         Ok(Some(request)) => order::submit(client, &request).await,
         Ok(None) => unreachable!("empty writes do not start a flight"),
         Err(error) => (10, error),
@@ -343,6 +352,9 @@ pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) -> Opt
             Some(serde_json::from_value(reply["revision"].clone()).expect("validated receipt"));
         flight.deadline = Instant::now() + Duration::from_secs(2);
         return None;
+    }
+    if reply["hint"].is_null() {
+        reply["hint"] = json!("Read shell.panel.state before retrying the mode change");
     }
     let mut shared = state.lock().unwrap();
     shared.mode_flight = None;
@@ -411,16 +423,26 @@ pub(super) async fn submit_scene(
         )
         .await
     {
-        Ok((rc, body, _)) => (
-            rc,
-            serde_json::from_str(&body)
-                .unwrap_or_else(|_| json!({"error_code":"SCENES_MODE_REPLY"})),
-        ),
+        Ok((rc, body, _)) => {
+            let mut reply = serde_json::from_str::<Value>(&body).ok().filter(Value::is_object);
+            if let Some(reply) = reply.as_mut() {
+                if rc != 0 && reply["hint"].is_null() {
+                    reply["hint"] = json!("Check the scene loader supports scenes.edge.mode, then retry");
+                }
+                (rc, std::mem::take(reply))
+            } else {
+                (10, scene_mode_reply_error())
+            }
+        }
         Err(error) => (
             10,
-            json!({"error_code":"SCENES_MODE_UNAVAILABLE","message":error.to_string()}),
+            json!({"error_code":"SCENES_MODE_UNAVAILABLE","message":error.to_string(),"hint":"Check the scene loader is running, then retry the mode change"}),
         ),
     }
+}
+
+pub(super) fn scene_mode_reply_error() -> Value {
+    json!({"error_code":"SCENES_MODE_REPLY","hint":"Check shell.panel.state and the scene loader before retrying"})
 }
 
 pub(super) fn finish_scene_write(shared: &mut State, rc: u8, reply: &Value) -> bool {
@@ -429,7 +451,7 @@ pub(super) fn finish_scene_write(shared: &mut State, rc: u8, reply: &Value) -> b
         .take()
         .expect("scene mode in flight");
     let stored = rc == 0
-        && reply["stored"] == true
+        && (reply["stored"] == true || reply["ignored"] == true)
         && reply["edge"] == p.edge
         && reply["mode"] == p.mode.as_str();
     if stored {
@@ -713,7 +735,7 @@ fn loader_adopt_uses_record_ownership_and_preserves_pending_intent() {
     assert!(finish_scene_write(
         &mut state,
         0,
-        &json!({"edge":"left","mode":"docked","stored":true})
+        &json!({"edge":"left","mode":"docked","stored":false,"ignored":true})
     ));
     assert_eq!(
         state.panel("first", "left").snapshot().mode,
@@ -726,5 +748,19 @@ fn loader_adopt_uses_record_ownership_and_preserves_pending_intent() {
         &json!({"modes":{"left":"docked","top":"hidden","right":"pinned"}}),
     );
     assert_eq!(replay["applied"], json!([]));
+    let (_, vacated) = adopt_table(
+        &mut state,
+        &command,
+        &json!({"modes":{"left":"docked"}}),
+    );
+    assert_eq!(vacated["applied"], json!(["right"]));
+    assert_eq!(
+        state.panel("later", "right").snapshot().mode,
+        PanelMode::Hidden
+    );
+    assert_eq!(
+        state.panel("later", "top").snapshot().mode,
+        PanelMode::Docked
+    );
     assert!(start_scene_write(&mut state).is_none());
 }

@@ -461,6 +461,12 @@ mod tests {
     #[test]
     fn pinned_base_returns_after_popup_and_corner_hide_has_a_hint() {
         let mut shared = state();
+        shared.settings_snapshot = Some(idle_bus::snapshot(1, "first"));
+        shared.preferences = Preferences::prepare(&crate::preferences::panels_of(&[(
+            "shell.panels.left.enabled",
+            json!(true),
+        )]))
+        .unwrap();
         for (index, name) in ["base", "popup"].into_iter().enumerate() {
             let source = format!(
                 "---\nscene: 1\nname: {name}\ncitizen: scene-{name}\nwindow: {{\"kind\":\"edge\",\"edge\":\"left\"}}\n---\n```mix\nroot: {{widget: text, text: {name}}}\n```\n"
@@ -479,17 +485,20 @@ mod tests {
                 )
                 .unwrap();
         }
-        let call = |shared: &mut State, name: &str, args: Value| {
+        let dispatch_as = |shared: &mut State, from: &str, name: &str, args: Value| {
             let command = bus::IncomingCommand {
                 generation: 0,
-                from: "scenes".into(),
+                from: from.into(),
                 command: format!("shell.{name}"),
                 id: None,
                 args: args.clone(),
                 body: args.to_string(),
-                headers: BTreeMap::new(),
+                headers: BTreeMap::from([("broker_origin".into(), "local".into())]),
             };
             dispatch_inner(shared, "shell", &command, &args)
+        };
+        let call = |shared: &mut State, name: &str, args: Value| {
+            dispatch_as(shared, &mode::loader_service(), name, args)
         };
         let (rc, _) = call(
             &mut shared,
@@ -509,6 +518,14 @@ mod tests {
         assert_eq!(rc, 0);
         assert_eq!(shown["page"], "scene-popup");
         let (rc, held) = call(&mut shared, "corner.pin", json!({"corner":"tl"}));
+        assert_eq!(rc, 10);
+        assert_eq!(held["error_code"], "PANEL_HELD");
+        assert_eq!(held["hint"], r#"scenes.close {name: "popup"}"#);
+        let (rc, held) = call(
+            &mut shared,
+            "panel.mode",
+            json!({"edge":"left","mode":"hidden","intent":"restore"}),
+        );
         assert_eq!(rc, 10);
         assert_eq!(held["error_code"], "PANEL_HELD");
         assert_eq!(held["hint"], r#"scenes.close {name: "popup"}"#);
@@ -532,6 +549,25 @@ mod tests {
                 .contains("shell.panel.mode")
         );
         assert!(shared.mode_writes.is_empty());
+        let (rc, legacy) = call(
+            &mut shared,
+            "panel.mode",
+            json!({"edge":"left","mode":"hidden"}),
+        );
+        assert_eq!(rc, 0);
+        assert_eq!(legacy["mode"], "hidden");
+        assert_eq!(legacy["reason"], "LIVE_ONLY");
+        assert!(shared.mode_writes.is_empty());
+        let (rc, chosen) = dispatch_as(
+            &mut shared,
+            "caller",
+            "panel.mode",
+            json!({"edge":"left","mode":"hidden"}),
+        );
+        assert_eq!(rc, 0);
+        assert_eq!(chosen["pending"], true);
+        assert_eq!(chosen["persisted"], false);
+        assert_eq!(shared.mode_writes.len(), 1);
     }
 
     #[test]
