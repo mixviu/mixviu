@@ -4083,6 +4083,19 @@ mod look_tests {
         check_inks(page, Color32::WHITE.blend(look.window));
     }
 
+    /// A white card in dark mode cannot carry the weak text, so it gives way.
+    /// The cards then keep their own colour and do not melt into the window.
+    #[test]
+    fn a_card_tune_that_gives_way_leaves_the_page_its_own_cards() {
+        let theme = tuned(Mode::Dark, &[("card", Color32::WHITE)]);
+        assert_eq!(theme.tuned_colour("card"), None);
+        let plain = Look::untuned(&theme, &Value::Null);
+        let look = Look::of(&theme, &Value::Null);
+        assert_eq!(look.card, plain.card);
+        assert_ne!(look.card, look.window);
+        assert_eq!(look.layer(look.card).0, plain.card);
+    }
+
     #[test]
     fn close_button_takes_an_icon_tune_and_is_unchanged_without_one() {
         let green = Color32::from_rgb(120, 255, 160);

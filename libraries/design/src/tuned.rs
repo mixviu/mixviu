@@ -166,6 +166,9 @@ pub struct Held {
 pub struct Tuned {
     /// Every tuned chrome role, as authored unless a floor moved it.
     pub chrome: BTreeMap<String, StyleColour>,
+    /// The slots no move could save. `chrome` holds the compiled colour for
+    /// them, so a page with its own design colour can tell and use that.
+    pub gave_way: BTreeSet<&'static str>,
     pub alphas: Alphas,
     pub held: Vec<Held>,
 }
@@ -234,8 +237,14 @@ pub fn repair(
                 })
         })
         .collect();
+    let gave_way = authored
+        .keys()
+        .filter(|name| !live.contains(*name))
+        .filter_map(|name| slot(name).map(|(slot, _, _)| *slot))
+        .collect();
     Tuned {
         chrome: served_chrome,
+        gave_way,
         alphas: served_alphas,
         held,
     }
