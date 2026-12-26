@@ -155,7 +155,7 @@ impl SurfaceLayout {
             .collect();
         let mut fonts = BTreeMap::new();
         let mut ink = BTreeMap::new();
-        for role in ["app line", "summary", "body"] {
+        for role in ["app line", "summary", "body", "action 1"] {
             let Some(rect) = local.get(role) else {
                 continue;
             };
@@ -243,6 +243,10 @@ impl PairFixture {
     }
 
     fn show_notification(&mut self, note: &Notification) {
+        self.show_with_labels(note, LABELS);
+    }
+
+    fn show_with_labels(&mut self, note: &Notification, labels: [&str; 4]) {
         let shown = std::array::from_fn::<_, 4, _>(|index| index < note.actions);
         let mut state = self.program.state.lock().unwrap();
         load(
@@ -251,7 +255,7 @@ impl PairFixture {
                 NOTES,
                 json!({"count": 1, "empty": false, "rows": [{
                     "id": "1", "cells": [note.app, note.summary, note.body],
-                    "shown": shown, "labels": LABELS
+                    "shown": shown, "labels": labels
                 }]}),
             ),
         );
@@ -260,7 +264,7 @@ impl PairFixture {
             &with_model(
                 TOAST,
                 json!({"id": 1, "app": note.app, "summary": note.summary, "body": note.body,
-                    "more": "", "shown": shown, "labels": LABELS}),
+                    "more": "", "shown": shown, "labels": labels}),
             ),
         );
         state
@@ -456,6 +460,24 @@ fn painted_text(text_scale: f64) -> [SurfaceLayout; 2] {
     // The first pass registers the fonts, and the second is measured with them.
     fixture.paired_layout(380, 1.0);
     fixture.paired_layout(380, 1.0).into()
+}
+
+#[test]
+fn shell_button_ok_follows_text_size_on_both_cards() {
+    for scale in [0.5, 1., 1.25, 1.5, 2., 2.5, 3.] {
+        let mut fixture = PairFixture::new(scale);
+        fixture.show_with_labels(&Notification { actions: 1, ..SHORT }, ["OK", "", "", ""]);
+        fixture.paired_layout(380, 1.);
+        let (toast, notes) = fixture.paired_layout(380, 1.);
+        for surface in [toast, notes] {
+            let ink = surface.ink["action 1"];
+            assert_eq!(surface.fonts["action 1"], 12.5 * scale as f32);
+            for role in ["action 1", "card"] {
+                let rect = surface.rects[role];
+                assert!(rect.contains_rect(ink), "{scale}: {ink:?} leaves {role} {rect:?}");
+            }
+        }
+    }
 }
 
 #[test]

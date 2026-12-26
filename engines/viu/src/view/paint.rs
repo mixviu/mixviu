@@ -22,6 +22,9 @@ use super::{
 };
 use crate::templates::text as port_text;
 
+#[cfg(test)]
+mod buttons;
+
 pub(super) fn roles(theme: &toolkit::Theme, strength: f64) -> Result<design::roles::Roles, String> {
     let accent = design::roles::from_bytes(scheme_accent(theme).to_array());
     let override_accent = theme
