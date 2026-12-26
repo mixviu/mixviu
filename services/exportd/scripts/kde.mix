@@ -155,10 +155,25 @@ fn on_topic($status, $cache, $body)
   return run_once($status, $cache)
 end
 
-subscribe("settingsd.desktop.keys.default.appearance")
-subscribe("settingsd.desktop.keys.default.window")
-subscribe("settingsd.desktop.keys.default.accessibility")
-subscribe("settingsd.desktop.keys.default.shell.panels")
+$topics = ["settingsd.desktop.keys.default.appearance", "settingsd.desktop.keys.default.window",
+  "settingsd.desktop.keys.default.accessibility", "settingsd.desktop.keys.default.shell.panels"]
+for $topic in $topics
+  subscribe($topic)
+end
+
+$gap_pending = false
+on bus.gap async
+  if contains($topics, $event.headers.topic) then $gap_pending = true end
+end
+on bus.gap
+  if not $gap_pending then return end
+  $gap_pending = false
+  if not $status.paused then
+    $o = run_once($status, $palette_cache)
+    $status = $o.status
+    $palette_cache = $o.cache
+  end
+end
 
 -- The reconcile at start; the retained deliveries that follow are then
 -- revisions already done.
