@@ -607,7 +607,10 @@ impl State {
         input: PanelInput,
         source: Option<mode::Source>,
     ) {
-        if mode::explicit(input) && self.holds.contains_key(&(output.into(), edge.into())) {
+        let explicit = mode::explicit(input);
+        let page = explicit.then(|| self.edge_page(output, edge)).flatten();
+        let page_output = page.as_ref().map_or(output, |(name, _)| name.as_str());
+        if explicit && self.holds.contains_key(&(page_output.into(), edge.into())) {
             return;
         }
         let before = self.panel(output, edge).snapshot();
@@ -633,11 +636,12 @@ impl State {
             ) && self.stored_mode(edge) != Some(after)
                 && !self.protected_mode(edge)
                 && self.mode_flight.is_none()))
-            && mode::explicit(input)
+            && explicit
             && let Some(source) = source
-            && let Some(page) = self.effective_page(output, edge)
+            && (self.mode_owner(edge) != mode::Owner::Scenes || page.is_some())
             && let Some(id) = self.resolve_output(Some(output))
         {
+            let page = page.map_or_else(String::new, |(_, page)| page);
             mode::queue(self, edge, id, page, before, after, source);
         }
         self.observe_panels();
@@ -2934,7 +2938,10 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value, gap: bool) {
             Some("right") => PanelInput::DockToggle,
             _ => return,
         };
-        if shared.holds.contains_key(&(output.clone(), edge.into())) {
+        let page_output = shared
+            .edge_page(&output, edge)
+            .map_or_else(|| output.clone(), |(name, _)| name);
+        if shared.holds.contains_key(&(page_output, edge.into())) {
             return;
         }
         let seat = if body["seat"] == "agent" {
@@ -3306,8 +3313,10 @@ fn dispatch_inner(
                 && command.header("broker_origin") == Some("local")
                 && command.from == mode::loader_service();
             let explicit = mode::explicit(input);
-            if explicit && let Some(hold) = shared.holds.get(&(output.clone(), edge.into())) {
-                let hint = if let Some(scene) = shared.held_scene(&output, edge, hold) {
+            let page = explicit.then(|| shared.edge_page(&output, edge)).flatten();
+            let page_output = page.as_ref().map_or(output.as_str(), |(name, _)| name);
+            if explicit && let Some(hold) = shared.holds.get(&(page_output.into(), edge.into())) {
+                let hint = if let Some(scene) = shared.held_scene(page_output, edge, hold) {
                     let (command, _) = popup_close(&scene);
                     if scene == "editor" {
                         format!("{command} {{}}")
@@ -3318,7 +3327,7 @@ fn dispatch_inner(
                     format!(
                         "shell.panel.hold {{edge: {}, output: {}, owner: {}, held: false}}",
                         json!(edge),
-                        json!(resolved),
+                        json!(shared.resolve_output(Some(page_output))),
                         json!(hold.owner)
                     )
                 };
@@ -3357,9 +3366,15 @@ fn dispatch_inner(
                 return (10, shared.output_refusal(args["output"].as_str()));
             }
             let owner = shared.mode_owner(edge);
-            let page = shared.effective_page(&output, edge);
             let own_scene = explicit && !restore && {
-                let pages = shared.page_order(&output, edge);
+                let pages: BTreeSet<_> = shared
+                    .outputs
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|rows| rows.values())
+                    .filter_map(|row| row["name"].as_str())
+                    .flat_map(|name| shared.page_order(name, edge))
+                    .collect();
                 shared.store.scenes().any(|(_, entry)| {
                     entry.document.citizen == command.from
                         && pages.contains(&mount::page_id(entry.tree()))
@@ -3382,7 +3397,7 @@ fn dispatch_inner(
             shared.input_at(&output, edge, input, source);
             let live = shared.panel(&output, edge).snapshot().mode;
             receipt["mode"] = json!(live.as_str());
-            if explicit && page.is_none() {
+            if explicit && owner == mode::Owner::Scenes && page.is_none() {
                 receipt["reason"] = json!("EDGE_EMPTY");
                 receipt["hint"] = json!(format!(
                     "scenes.move {{name, edge:{}}} puts a panel here",

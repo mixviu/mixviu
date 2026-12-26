@@ -7,10 +7,9 @@ fn two_outputs(state: &mut State) {
         "o_first": {"name":"first","default":true},
         "o_second": {"name":"second","default":false}
     });
-    state.contexts.insert(
-        ("second".into(), "bottom".into()),
-        egui::Context::default(),
-    );
+    state
+        .contexts
+        .insert(("second".into(), "bottom".into()), egui::Context::default());
 }
 
 fn mount_page(state: &mut State, edge: &str) {
@@ -119,7 +118,10 @@ async fn settings_corner(with_page: bool) {
         shared.settings_snapshot = Some(echo);
         shared.apply_stored_mode("bottom");
         for output in ["first", "second"] {
-            assert_eq!(shared.panel(output, "bottom").snapshot().mode, PanelMode::Pinned);
+            assert_eq!(
+                shared.panel(output, "bottom").snapshot().mode,
+                PanelMode::Pinned
+            );
         }
     }
     assert!(requests.try_recv().is_err());
@@ -168,7 +170,10 @@ fn scene_corner_borrows_first_display_page_and_keeps_click_attribution() {
     assert_eq!(args["page"], "scene-witness");
     assert_eq!(args["mode"], "pinned");
     assert_eq!(args["seat"], "agent");
-    assert_eq!(shared.panel_seats[&("second".into(), "left".into())], "agent");
+    assert_eq!(
+        shared.panel_seats[&("second".into(), "left".into())],
+        "agent"
+    );
 }
 
 #[test]
@@ -228,7 +233,10 @@ fn early_page_less_intent_without_lender_is_dropped_live() {
     assert!(start_scene_write(&mut state).is_none());
     assert!(state.mode_writes.is_empty());
     assert!(state.scene_mode_flight.is_none());
-    assert_eq!(state.panel("second", "left").snapshot().mode, PanelMode::Pinned);
+    assert_eq!(
+        state.panel("second", "left").snapshot().mode,
+        PanelMode::Pinned
+    );
 }
 
 fn held_lender() -> State {
@@ -247,20 +255,30 @@ fn held_lender() -> State {
 }
 
 #[test]
-fn held_lender_blocks_corner_and_keeps_seat() {
+fn held_lender_blocks_corner_without_changing_seat() {
     let state = Arc::new(Mutex::new(held_lender()));
     click(&state, "tl");
     let mut shared = state.lock().unwrap();
-    assert_eq!(shared.panel("second", "left").snapshot().mode, PanelMode::Hidden);
+    assert_eq!(
+        shared.panel("second", "left").snapshot().mode,
+        PanelMode::Hidden
+    );
     assert!(shared.mode_writes.is_empty());
-    assert!(!shared.panel_seats.contains_key(&("second".into(), "left".into())));
+    assert!(
+        !shared
+            .panel_seats
+            .contains_key(&("second".into(), "left".into()))
+    );
 }
 
 #[test]
 fn held_lender_blocks_direct_input() {
     let mut state = held_lender();
     state.input("second", "left", PanelInput::Pin);
-    assert_eq!(state.panel("second", "left").snapshot().mode, PanelMode::Hidden);
+    assert_eq!(
+        state.panel("second", "left").snapshot().mode,
+        PanelMode::Hidden
+    );
     assert!(state.mode_writes.is_empty());
 }
 
@@ -281,6 +299,9 @@ fn scene_citizen_cannot_pin_its_edge_from_another_display() {
     assert_eq!(rc, 0);
     assert_eq!(receipt["reason"], "SCENE_SELF_MODE");
     assert_eq!(receipt["applied"], false);
-    assert_eq!(state.panel("second", "left").snapshot().mode, PanelMode::Hidden);
+    assert_eq!(
+        state.panel("second", "left").snapshot().mode,
+        PanelMode::Hidden
+    );
     assert!(state.mode_writes.is_empty());
 }
