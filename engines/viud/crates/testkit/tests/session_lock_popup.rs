@@ -54,10 +54,12 @@ use std::time::{Duration, Instant};
 
 use comp_model::reply::ControlReply;
 use comp_model::request::InputOp;
+use comp_model::snapshot::{PortSnapshot, ReadScopes, dispatch_read};
 use dispatcher::state::Dispatch as Engine;
 use dispatcher::wayland::grab::interactive::InteractiveGrab;
 use dispatcher::wayland::sessionlock::Phase;
 use dispatcher::wire::trait_::surface_event::WindowRequest;
+use serde_json::{Value, json};
 use smithay::input::Seat;
 use smithay::input::keyboard::{FilterResult, KeyboardHandle};
 use smithay::input::pointer::{ButtonEvent, MotionEvent};
@@ -379,12 +381,16 @@ fn seat(h: &Harness, which: usize) -> Seat<Engine> {
 
 /// Both seats' keyboards and pointers are on the window.
 fn desk() -> Desk {
+    desk_with_size(64, 48)
+}
+
+fn desk_with_size(width: i32, height: i32) -> Desk {
     let mut h = Harness::new();
     h.client.bind_keyboards();
     h.client.bind_data_devices();
     h.roundtrip();
     assert_eq!(h.client.seat_count(), 2, "the primary and the agent seat");
-    let (window, xdg, toplevel) = h.mapped_toplevel(64, 48);
+    let (window, xdg, toplevel) = h.mapped_toplevel(width, height);
     h.focus_keyboard(&window);
     h.focus_agent_keyboard(&window);
     let serial = h
@@ -2062,6 +2068,264 @@ fn assert_resize_finished(d: &Desk) {
     assert_eq!(configures.len(), 1, "exactly one closing configure");
     assert!(!configures[0].states.contains(&(State::Resizing as u32)));
     assert!(d.h.comp().interactive.is_none(), "no host grab");
+}
+
+fn window_identity() -> policy_host::Identity {
+    policy_host::Identity {
+        service: "comp".into(),
+        version: "0".into(),
+        backend: "nested",
+        engine: "test",
+        instance: "test".into(),
+        binding_profile: "nested",
+        port: PortSnapshot {
+            level: "ok",
+            event_seq: 0,
+            lost_count: 0,
+            queue_depth: 0,
+            reply_timeouts: 0,
+            publish_timeouts: 0,
+            slug_collisions: 0,
+            broker: "test",
+        },
+    }
+}
+
+fn window_rows(d: &mut Desk) -> Value {
+    let mut rows = Value::Null;
+    on_loop(d, |lp| {
+        let snapshot = policy_host::project::project(lp, window_identity(), &ReadScopes::All);
+        let (rc, body) = dispatch_read(&snapshot, "comp.windows.list", &json!({}));
+        assert_eq!(rc, 0, "{body}");
+        rows = serde_json::from_str::<Value>(&body).unwrap()["windows"].take();
+    });
+    rows
+}
+
+fn assert_window_operation(d: &mut Desk, interactive: Value, resizing: bool) {
+    let rows = window_rows(d);
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get("interactive"), Some(&interactive));
+    assert_eq!(rows[0]["resizing"], resizing);
+}
+
+#[test]
+fn an_agent_seat_xdg_move_leaves_the_window_row_idle() {
+    let mut d = desk();
+    d.h.agent_press(&d.window, BTN_LEFT);
+    let &(serial, button_code, pressed, which) = d.h.client.state.buttons.last().unwrap();
+    assert_eq!((button_code, pressed, which), (BTN_LEFT, true, AGENT));
+    let agent = d.h.client.seat(AGENT).clone();
+    d.toplevel._move(&agent, serial);
+    d.h.roundtrip();
+    assert_window_operation(&mut d, Value::Null, false);
+
+    // A serial accepted by the primary pointer still cannot authorise a
+    // request naming the agent seat.
+    let surface = d.server_window.clone();
+    let primary_serial = u32::from(button(&mut d, &surface, true));
+    d.toplevel._move(&agent, primary_serial);
+    d.h.roundtrip();
+    assert_window_operation(&mut d, Value::Null, false);
+}
+
+#[test]
+fn a_title_bar_press_and_drag_reports_the_chrome_source() {
+    use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode;
+
+    let mut d = desk_with_size(640, 480);
+    decor::window::install(decor::ChromeTheme::from_source(
+        decor::ChromeStyle::Win11,
+        None,
+    ));
+    let space = &mut d.h.wire.inner.space.state;
+    let window = space.elements().next().unwrap().clone();
+    // The test host maps the buffer without the production placement step that
+    // sets the content slot used by the native chrome hit test.
+    world::camera::transform::translate::slot::set_expected_size(&window, window.geometry().size);
+    space.map_element(window.clone(), (400, 300), false);
+    space.refresh();
+    let toplevel = window.toplevel().unwrap();
+    dispatcher::wayland::xdg::decoration::mode::configure(toplevel, Some(Mode::ServerSide));
+    d.h.roundtrip();
+    d.h.client.commit(&d.window);
+    d.h.roundtrip();
+
+    let extents = decor::window::extents(&window).unwrap();
+    let title_bar_y = -f64::from(extents.top) / 2.0;
+    let hit = decor::window::hit(&window, (320.0, title_bar_y), window.geometry().size).unwrap();
+    assert_eq!(hit.part, decor::ChromePart::TitlebarDrag);
+    assert_window_operation(&mut d, Value::Null, false);
+    let mut at = (0.0, 0.0);
+    on_loop(&mut d, |lp| {
+        use dispatcher::wire::trait_::wire_trait::WireTrait;
+        use world::surface::interface::hit::{SurfaceHit, surface_under_filtered};
+
+        let space = &lp.inner.host_space_mut().state;
+        let origin = space.element_location(&window).unwrap();
+        at = (
+            f64::from(origin.x) + 320.0,
+            f64::from(origin.y) + title_bar_y,
+        );
+        let under = surface_under_filtered(lp, at.into(), &|_| true);
+        assert!(
+            matches!(
+                under,
+                Some(SurfaceHit::WindowChrome { chrome: Some(chrome), .. })
+                    if chrome.part == decor::ChromePart::TitlebarDrag
+            ),
+            "the policy hit test reaches the title bar at {at:?}"
+        );
+        let pointer = lp.state.seat.seat.get_pointer().unwrap();
+        pointer.motion(
+            &mut lp.state,
+            None,
+            &MotionEvent {
+                location: at.into(),
+                serial: SERIAL_COUNTER.next_serial(),
+                time: 0,
+            },
+        );
+        pointer.frame(&mut lp.state);
+        ::seat::inject::button(lp, BTN_LEFT, true, 0);
+    });
+    assert!(
+        interactive_grab(&d),
+        "the native title-bar press starts a grab"
+    );
+    let before = apply_interactive(&mut d, &window);
+    let active = json!({"op":"move","edges":0,"seat":"human","source":"chrome"});
+    assert_window_operation(&mut d, active.clone(), false);
+    interactive_motion(&mut d, (at.0 + 60.0, at.1 + 20.0));
+    let after = apply_interactive(&mut d, &window);
+    assert_ne!(after.1.unwrap(), before.1.unwrap());
+    assert_window_operation(&mut d, active, false);
+    on_loop(&mut d, |lp| ::seat::inject::button(lp, BTN_LEFT, false, 0));
+    apply_interactive(&mut d, &window);
+    assert_window_operation(&mut d, Value::Null, false);
+}
+
+#[test]
+fn window_rows_show_super_left_move_and_super_middle_resize() {
+    const KEY_LEFTMETA: u32 = 125;
+    const BTN_MIDDLE: u32 = 0x112;
+    for (button, op, edges) in [(BTN_LEFT, "move", 0), (BTN_MIDDLE, "resize", 5)] {
+        let mut d = desk();
+        let space = &d.h.wire.inner.space.state;
+        let window = space.elements().next().unwrap().clone();
+        assert_window_operation(&mut d, Value::Null, false);
+        on_loop(&mut d, |lp| {
+            ::seat::inject::key_on(
+                lp,
+                surfaces::SeatKind::Human,
+                smithay::input::keyboard::Keycode::new(KEY_LEFTMETA + 8),
+                true,
+                0,
+            );
+            ::seat::inject::button(lp, button, true, 0);
+        });
+        apply_interactive(&mut d, &window);
+        let active = json!({"op":op,"edges":edges,"seat":"human","source":"shortcut"});
+        assert_window_operation(&mut d, active.clone(), false);
+        interactive_motion(&mut d, (80.0, 70.0));
+        apply_interactive(&mut d, &window);
+        assert_window_operation(&mut d, active, edges != 0);
+        on_loop(&mut d, |lp| ::seat::inject::button(lp, button, false, 0));
+        apply_interactive(&mut d, &window);
+        assert_window_operation(&mut d, Value::Null, false);
+    }
+}
+
+#[test]
+fn window_rows_show_client_move_and_resize() {
+    use comp_model::observation::{ObservationRecord, PropValue};
+    for resize in [false, true] {
+        let mut d = desk();
+        let space = &d.h.wire.inner.space.state;
+        let window = space.elements().next().unwrap().clone();
+        let mut edges = policy_host::Edges::new();
+        on_loop(&mut d, |lp| {
+            edges.watch(lp, window_identity(), true);
+        });
+        let mut resize_changes = Vec::new();
+        let mut observe = |d: &mut Desk| {
+            on_loop(d, |lp| {
+                for event in edges.pass(lp, window_identity) {
+                    if let ObservationRecord::PropsChanged { path, old, new, .. } = event
+                        && path.starts_with("windows.")
+                        && path.ends_with(".resizing")
+                    {
+                        resize_changes.push((old, new));
+                    }
+                }
+            });
+        };
+        let surface = d.server_window.clone();
+        let press = u32::from(button(&mut d, &surface, true));
+        let seat = d.h.client.seat(PRIMARY);
+        let active = if resize {
+            d.toplevel.resize(seat, press, ResizeEdge::BottomRight);
+            json!({"op":"resize","edges":10,"seat":"human","source":"client"})
+        } else {
+            d.toplevel._move(seat, press);
+            json!({"op":"move","edges":0,"seat":"human","source":"client"})
+        };
+        apply_interactive(&mut d, &window);
+        assert_window_operation(&mut d, active.clone(), false);
+        observe(&mut d);
+        interactive_motion(&mut d, (80.0, 70.0));
+        apply_interactive(&mut d, &window);
+        assert_window_operation(&mut d, active, resize);
+        observe(&mut d);
+        button(&mut d, &surface, false);
+        apply_interactive(&mut d, &window);
+        assert_window_operation(&mut d, Value::Null, false);
+        observe(&mut d);
+        if resize {
+            assert_eq!(
+                resize_changes,
+                [
+                    (PropValue::Bool(false), PropValue::Bool(true)),
+                    (PropValue::Bool(true), PropValue::Bool(false)),
+                ]
+            );
+        } else {
+            assert!(resize_changes.is_empty());
+        }
+    }
+}
+
+#[test]
+fn window_rows_show_staged_xdg_resizing() {
+    use protocols::window::shell;
+    let mut d = desk();
+    let space = &d.h.wire.inner.space.state;
+    let window = space.elements().next().unwrap().clone();
+    assert_window_operation(&mut d, Value::Null, false);
+    shell::stage(&window, window.geometry().size, true);
+    assert_window_operation(&mut d, Value::Null, true);
+    shell::unstage_resizing(&window);
+    assert_window_operation(&mut d, Value::Null, false);
+}
+
+#[test]
+fn window_rows_clear_a_held_resize_across_session_lock() {
+    let mut d = desk();
+    let mut locker = Peer::connect(&mut d);
+    let window = resizing_window(&mut d);
+    assert_window_operation(
+        &mut d,
+        json!({"op":"resize","edges":10,"seat":"human","source":"client"}),
+        true,
+    );
+    lock(&mut d, &mut locker, true);
+    assert_resize_finished(&d);
+    assert_eq!(window_rows(&mut d), json!([]));
+    locker.unlock(&mut d.h);
+    pass(&mut d);
+    apply_interactive(&mut d, &window);
+    assert_window_operation(&mut d, Value::Null, false);
 }
 
 #[test]
