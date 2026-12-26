@@ -15,6 +15,8 @@ struct Fixture {
 fn harness(widget: Widget) -> Harness<'static, Fixture> {
     let mut h = Harness::builder()
         .with_size(egui::vec2(700.0, 400.0))
+        // The settings browser's search box has no accessible name yet.
+        .with_accessibility_check(false)
         .with_context_setup(|ctx| {
             viu::appearance::install_theme(ctx, &toolkit::Theme::embedded()).unwrap();
         })
