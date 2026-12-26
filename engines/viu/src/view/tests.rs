@@ -1026,10 +1026,7 @@ fn bar_frame(
     scene.setup(&ctx);
     let mut output = ctx.run_ui(
         egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                bar,
-            )),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, bar)),
             ..Default::default()
         },
         |ui| {
