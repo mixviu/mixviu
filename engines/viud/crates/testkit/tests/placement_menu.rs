@@ -24,11 +24,21 @@ fn app_pick_revalidates_the_live_window_and_popup() {
     let captured = actions.clone();
     decor::window::menu_services(["term".into(), "calc".into()].into_iter().collect());
     decor::window::action_emitter(move |service, viewport, command| {
-        captured.borrow_mut().push(json!([service, viewport, command]));
+        captured
+            .borrow_mut()
+            .push(json!([service, viewport, command]));
         true
     });
 
-    for case in ["current", "serial", "generation", "live generation", "app", "closed", "replaced"] {
+    for case in [
+        "current",
+        "serial",
+        "generation",
+        "live generation",
+        "app",
+        "closed",
+        "replaced",
+    ] {
         actions.borrow_mut().clear();
         let mut h = Harness::new();
         let (surface, xdg, top) = h.mapped_toplevel(300, 180);
@@ -36,7 +46,9 @@ fn app_pick_revalidates_the_live_window_and_popup() {
         h.roundtrip();
         let handle = h.handle_of(&surface);
         let id = h.comp().registry.id_for_handle(&handle).unwrap();
-        let window = world::comp::window_for_handle(h.comp(), h.wire.inner.all_world_spaces(), &handle).unwrap();
+        let window =
+            world::comp::window_for_handle(h.comp(), h.wire.inner.all_world_spaces(), &handle)
+                .unwrap();
         let mut lp = h.policy_loop();
         std::mem::swap(&mut h.wire.inner.comp, &mut lp.inner.comp);
         lp.inner.comp.registry.set_workspace(id, 1).unwrap();
@@ -48,7 +60,9 @@ fn app_pick_revalidates_the_live_window_and_popup() {
             "generation" => generation += 1,
             "live generation" => {
                 let registry = &mut lp.inner.comp.registry;
-                let (current_id, current_generation) = registry.take_role(handle, SurfaceRole::Toplevel, None).unwrap();
+                let (current_id, current_generation) = registry
+                    .take_role(handle, SurfaceRole::Toplevel, None)
+                    .unwrap();
                 assert_eq!(current_id, id);
                 assert_ne!(current_generation, generation);
                 registry.set_mapped(id, true).unwrap();
@@ -58,7 +72,10 @@ fn app_pick_revalidates_the_live_window_and_popup() {
                 top.set_app_id("mix.calc.other".into());
                 h.roundtrip();
                 std::mem::swap(&mut h.wire.inner.comp, &mut lp.inner.comp);
-                assert_eq!(decor::window::app_menu_target(&window), Some(("calc".into(), "other".into())));
+                assert_eq!(
+                    decor::window::app_menu_target(&window),
+                    Some(("calc".into(), "other".into()))
+                );
             }
             "closed" => {
                 top.destroy();
@@ -77,11 +94,15 @@ fn app_pick_revalidates_the_live_window_and_popup() {
             }
             _ => {}
         }
-        let args = json!({"id":id.0,"generation":generation,"menu_serial":serial,"command":"file.open"});
-        let WindowCommand::Op(op) = parse_window_command("comp.window.action", &args).unwrap() else {
+        let args =
+            json!({"id":id.0,"generation":generation,"menu_serial":serial,"command":"file.open"});
+        let WindowCommand::Op(op) = parse_window_command("comp.window.action", &args).unwrap()
+        else {
             panic!("window action must parse");
         };
-        let (rc, body) = policy_host::control::window(&mut lp, &op).unwrap().into_wire();
+        let (rc, body) = policy_host::control::window(&mut lp, &op)
+            .unwrap()
+            .into_wire();
         let body: Value = serde_json::from_str(&body).unwrap();
         if case == "current" {
             assert_eq!(rc, 0, "{body}");
@@ -90,7 +111,10 @@ fn app_pick_revalidates_the_live_window_and_popup() {
         } else {
             assert_eq!(rc, 10, "{case}: {body}");
             assert_eq!(body["error"], "menu_unavailable", "{case}");
-            assert!(body["hint"].as_str().is_some_and(|hint| !hint.is_empty()), "{case}");
+            assert!(
+                body["hint"].as_str().is_some_and(|hint| !hint.is_empty()),
+                "{case}"
+            );
             assert!(actions.borrow().is_empty(), "{case} must queue no action");
         }
     }

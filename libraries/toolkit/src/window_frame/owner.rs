@@ -355,9 +355,11 @@ impl WindowOwner {
             ("minimized", Some(Value::Bool(v))) => row.minimized = *v,
             ("occluded", Some(Value::Bool(v))) => row.occluded = *v,
             ("pid" | "wayland_surface_id", _) => self.read_row(id, get).await,
-            ("title_bar" | "content_clipped" | "square_corners" | "visible" | "minimized" | "occluded", _)
-                if row.ours() =>
-            {
+            (
+                "title_bar" | "content_clipped" | "square_corners" | "visible" | "minimized"
+                | "occluded",
+                _,
+            ) if row.ours() => {
                 self.read_row(id, get).await;
             }
             _ => {}
@@ -851,7 +853,12 @@ mod tests {
         };
         let root_task = start(9, root);
         let child_task = start(10, child);
-        let frame = |viewport| ctx.data(|d| d.get_temp::<WindowFrameState>(WindowFrameState::key(viewport)).unwrap_or_default());
+        let frame = |viewport| {
+            ctx.data(|d| {
+                d.get_temp::<WindowFrameState>(WindowFrameState::key(viewport))
+                    .unwrap_or_default()
+            })
+        };
         async fn wait(check: impl Fn() -> bool) {
             tokio::time::timeout(Duration::from_secs(4), async {
                 while !check() {
@@ -869,15 +876,15 @@ mod tests {
             ("windows.s1.content_clipped", json!(false)),
             ("windows.s2.content_clipped", json!(false)),
         ] {
-            let mut frame = bus::BusMessage::new();
-            frame.set("command", "props.changed");
-            frame.body = json!({"path":path,"new":new}).to_string();
+            let mut message = bus::BusMessage::new();
+            message.set("command", "props.changed");
+            message.body = json!({"path":path,"new":new}).to_string();
             let headers = BTreeMap::from([
                 ("name".into(), "comp.props.changed".into()),
                 ("retain".into(), "false".into()),
             ]);
             let (rc, body, _) = comp
-                .call_with_headers_raw("noded", "topic.publish", &headers, &frame.to_wire())
+                .call_with_headers_raw("noded", "topic.publish", &headers, &message.to_wire())
                 .await
                 .unwrap();
             assert_eq!(rc, 0, "{body}");
@@ -1112,7 +1119,10 @@ mod tests {
             viewport: egui::ViewportId::ROOT,
         };
         owner.publish(window.decision());
-        assert!(!WindowFrameState::of(&ctx).square, "older rows omit the shape");
+        assert!(
+            !WindowFrameState::of(&ctx).square,
+            "older rows omit the shape"
+        );
         let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let observed = wakes.clone();
         ctx.set_request_repaint_callback(move |request| {

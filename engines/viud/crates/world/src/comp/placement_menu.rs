@@ -54,19 +54,18 @@ pub fn pick_app(lp: &mut Loop, id: SurfaceId, generation: u64, serial: u64, comm
     let Some((service, viewport)) = &menu.app else {
         return false;
     };
-    if menu.id != id
-        || menu.state.generation != generation
-        || menu.serial != serial
-    {
+    if menu.id != id || menu.state.generation != generation || menu.serial != serial {
         return false;
     }
     let Ok(record) = comp.registry.resolve_window_target(id.0, Some(generation)) else {
         return false;
     };
-    let Some(window) = super::window_for_handle(comp, lp.inner.all_world_spaces(), record.handle()) else {
+    let Some(window) = super::window_for_handle(comp, lp.inner.all_world_spaces(), record.handle())
+    else {
         return false;
     };
-    if !window.alive() || window != menu.window
+    if !window.alive()
+        || window != menu.window
         || state(lp, id, &window).as_ref() != Some(&menu.state)
         || decor::window::app_menu_target(&window) != menu.app
     {

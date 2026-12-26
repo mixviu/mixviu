@@ -63,8 +63,8 @@ pub mod file_chooser;
 #[cfg(all(target_os = "linux", feature = "shadow"))]
 mod shadow;
 mod window_frame;
-pub use window_frame::WindowFrameState;
 pub use choose::choose;
+pub use window_frame::WindowFrameState;
 pub mod fonts;
 pub mod graph;
 pub mod header_form;

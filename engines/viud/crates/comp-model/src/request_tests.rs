@@ -755,7 +755,10 @@ fn menu_serial_binds_the_extended_action_id_to_a_popup() {
         }))
     );
     let mut without_serial = args.clone();
-    without_serial.as_object_mut().unwrap().remove("menu_serial");
+    without_serial
+        .as_object_mut()
+        .unwrap()
+        .remove("menu_serial");
     assert!(parse_window_command("comp.window.action", &without_serial).is_err());
     for invalid in [format!("{command}x"), "file\n.open".into(), String::new()] {
         let mut args = args.clone();

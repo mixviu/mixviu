@@ -19,17 +19,11 @@ impl WindowFrameState {
         Id::unique(("toolkit.viud-frame", viewport))
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn of(ctx: &Context) -> Self {
         // Resolve the viewport before holding Context's data read lock. A
         // pending Bus repaint writer makes a nested Context read deadlock.
         let key = Self::key(ctx.viewport_id());
         ctx.data(|d| d.get_temp::<Self>(key)).unwrap_or_default()
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    pub(crate) fn of(_: &Context) -> Self {
-        Self::default()
     }
 
     fn rounded(self, ctx: &Context) -> bool {
@@ -61,7 +55,8 @@ pub(crate) fn hidden_input(ctx: &Context) {
 #[cfg(any(test, all(target_os = "linux", feature = "shadow")))]
 pub(crate) fn radius(ctx: &Context, frame: design::frame::Frame) -> f32 {
     let key = Id::unique(("egui-wgpu.transparent", ctx.viewport_id()));
-    if WindowFrameState::of(ctx).rounded(ctx) && ctx.data(|d| d.get_temp::<bool>(key)) == Some(true) {
+    if WindowFrameState::of(ctx).rounded(ctx) && ctx.data(|d| d.get_temp::<bool>(key)) == Some(true)
+    {
         frame.radius
     } else {
         0.0
@@ -239,7 +234,11 @@ mod tests {
             ctx.data_mut(|d| {
                 d.insert_temp(
                     WindowFrameState::key(root),
-                    WindowFrameState { clipped, square, ..Default::default() },
+                    WindowFrameState {
+                        clipped,
+                        square,
+                        ..Default::default()
+                    },
                 )
             });
             ctx.run_ui(egui::RawInput::default(), |_| {})
