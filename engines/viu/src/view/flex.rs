@@ -42,7 +42,7 @@
 //!   size). The panel's recovered glyphs are the one exception (see
 //!   `crate::images::panel_fallback`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use design::family::button as button_tokens;
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
@@ -115,6 +115,8 @@ pub(crate) struct Placed {
     pub id: String,
     pub source: Source,
     pub rect: Rect,
+    /// The font size chosen for fitted text, shared with the painter.
+    pub fitted_size: Option<f32>,
     /// Set for the cell wrapping one list row (the row's click target).
     pub cell: bool,
     /// Scroll containers enclosing this node, outermost first.
@@ -178,6 +180,9 @@ pub(crate) struct SceneLayout {
     pub lists: BTreeMap<String, ListBox>,
     /// The dialog frame's close button, when framed.
     pub close: Option<Rect>,
+    /// Layout-hidden subtrees, keyed by instance path.
+    pub omitted: Vec<String>,
+    pub responsive: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -204,6 +209,7 @@ enum Leaf {
         max_lines: usize,
         line_height: Option<f32>,
     },
+    Fit(FittedText),
     Button {
         label: String,
         geometry: button_tokens::ButtonGeometry,
@@ -220,12 +226,100 @@ enum Leaf {
 }
 
 #[derive(Clone, Debug)]
+struct FittedText {
+    text: String,
+    min: f32,
+    max: f32,
+    mono: bool,
+    bold: bool,
+    style: TextStyle,
+    line_height: Option<f32>,
+    measured: Vec2,
+    resolved: Option<(f32, Size<f32>)>,
+}
+
+impl FittedText {
+    fn line(&self, size: f32) -> f32 {
+        self.line_height.unwrap_or_else(|| self.style.line(size))
+    }
+
+    fn natural(&self, floor: bool) -> Size<f32> {
+        let size = if floor { self.min } else { self.max };
+        Size {
+            width: (self.measured.x * (size / self.max)).ceil(),
+            height: self.line(size),
+        }
+    }
+
+    fn resolve(&mut self, bounds: Size<f32>, measure: Measurer<'_>) {
+        // Allow subpixel arithmetic noise when a box is exactly one line.
+        const EPSILON: f32 = 0.0001;
+        let limit = |room: f32, extent: f32| {
+            if extent <= room + EPSILON {
+                self.max
+            } else {
+                self.max * (room / extent)
+            }
+        };
+        let fixed_line = self.line_height.or(self.style.line_height);
+        let height_limit = match fixed_line {
+            Some(line) if line > bounds.height + EPSILON => 0.0,
+            Some(_) => limit(bounds.height, self.measured.y),
+            // Font row metrics include their own leading. The scene's
+            // proportional line already supplies that space.
+            None => limit(bounds.height, self.line(self.max)),
+        };
+        let width_limit = limit(bounds.width, self.measured.x).max(self.min);
+        let mut size = (height_limit.min(width_limit) + EPSILON).floor();
+        // The scaled floor may be fractional, so rounding down can pass it.
+        // Only the height may take the text below it.
+        if size < self.min && height_limit >= self.min {
+            size = self.min;
+        }
+        if size < 1.0 {
+            self.resolved = Some((0.0, Size::ZERO));
+            return;
+        }
+        let mut actual = if size == self.max {
+            self.measured
+        } else {
+            measure(&self.text, size, self.mono, self.bold)
+        };
+        // Glyph metrics can round at the new size. Correct the estimate from
+        // the confirmation, retaining the width floor and the hard height cap.
+        let mut corrected = size;
+        if actual.x > bounds.width + EPSILON && size > self.min {
+            corrected = corrected.min((size * bounds.width / actual.x).floor().max(self.min));
+        }
+        if fixed_line.is_some() && actual.y > bounds.height + EPSILON {
+            corrected = corrected.min((size * bounds.height / actual.y).floor());
+        }
+        actual *= corrected / size;
+        self.resolved = Some((
+            corrected,
+            Size {
+                width: actual.x.ceil().min(bounds.width),
+                height: if corrected > 0.0 {
+                    self.line(corrected)
+                } else {
+                    0.0
+                },
+            },
+        ));
+    }
+}
+
+#[derive(Clone, Debug)]
 struct Meta {
     key: String,
     id: String,
     source: Source,
     cell: bool,
     leaf: Option<Leaf>,
+    /// Room between children along a flex container's own direction.
+    gap: f32,
+    /// The author's `max_width` and `max_height`.
+    max: Size<Option<f32>>,
 }
 
 struct Origin<'a> {
@@ -239,6 +333,40 @@ struct Builder<'a> {
     images: &'a crate::images::Prepared,
     scroll_gutter: f32,
     tree: TaffyTree<Meta>,
+    measure: Measurer<'a>,
+    fitted: Vec<NodeId>,
+    optional: Vec<(NodeId, NodeId, Axis, f32)>,
+    responsive: HashSet<NodeId>,
+}
+
+fn fit_range(node: &Node, style: TextStyle) -> Option<(f32, f32)> {
+    let (min, max) = scene::text_fit_range(node.ports.get("fit")?)?;
+    let scaled = (min * style.scale, max * style.scale);
+    (scaled.0 > 0.0 && scaled.1.is_finite()).then_some(scaled)
+}
+
+fn cap_to_parent(style: &mut Style) {
+    for (size, min, max) in [
+        (
+            style.size.width,
+            &mut style.min_size.width,
+            &mut style.max_size.width,
+        ),
+        (
+            style.size.height,
+            &mut style.min_size.height,
+            &mut style.max_size.height,
+        ),
+    ] {
+        if size == Dimension::auto() {
+            if *min == LengthPercentageAuto::auto() {
+                *min = lpa(0.0);
+            }
+            if *max == LengthPercentageAuto::auto() {
+                *max = LengthPercentageAuto::percent(1.0);
+            }
+        }
+    }
 }
 
 fn len(v: f32) -> Dimension {
@@ -316,9 +444,11 @@ impl<'a> Builder<'a> {
         Some(match node.family.as_str() {
             "text" => {
                 let style = self.text_style(flag(node, "mono"));
+                let size =
+                    fit_range(node, style).map_or_else(|| style.node_size(node), |(_, max)| max);
                 number(node, "line_height")
                     .map(|v| v.clamp(0.1, 4096.))
-                    .unwrap_or_else(|| style.line(style.node_size(node)))
+                    .unwrap_or_else(|| style.line(size))
             }
             "image" => number(node, "h").unwrap_or(16.0),
             "row" => {
@@ -474,6 +604,7 @@ impl<'a> Builder<'a> {
         node: &Node,
         mut style: Style,
         main: Axis,
+        responsive: bool,
     ) -> Style {
         // Only bounded text needs its ancestors to release min-content width.
         // Ordinary button/icon groups must keep their content minimums.
@@ -515,9 +646,13 @@ impl<'a> Builder<'a> {
         // A fixed height keeps its children's intrinsic height; the
         // vertical padding gives way.
         if let Some(height) = number(node, "height") {
-            let content = children(node)
-                .filter_map(|id| self.intrinsic_height(nodes, id, 0))
-                .fold(0.0_f32, f32::max);
+            let heights = children(node).filter_map(|id| self.intrinsic_height(nodes, id, 0));
+            let content = if responsive && main == Axis::Vertical {
+                let (height, count) = heights.fold((0.0, 0_usize), |(sum, n), h| (sum + h, n + 1));
+                height + count.saturating_sub(1) as f32 * number(node, "row_gap").unwrap_or(gap)
+            } else {
+                heights.fold(0.0_f32, f32::max)
+            };
             let available = (height - content).max(0.0);
             let vertical = top + bottom;
             if vertical > 0.0 {
@@ -601,6 +736,11 @@ impl<'a> Builder<'a> {
             source: source.clone(),
             cell: false,
             leaf,
+            gap: 0.0,
+            max: Size {
+                width: number(node, "max_width"),
+                height: number(node, "max_height"),
+            },
         };
         let created = match node.family.as_str() {
             "column" | "row" | "grid" => {
@@ -609,7 +749,20 @@ impl<'a> Builder<'a> {
                 } else {
                     Axis::Vertical
                 };
-                let mut style = self.container_style(nodes, node, style, main);
+                let inner = Parent { main };
+                let kids: Vec<NodeId> = children(node)
+                    .filter_map(|child| {
+                        self.element(nodes, child, inner, Origin { source, key: &key }, depth + 1)
+                    })
+                    .collect();
+                let optional = kids.iter().copied().find(|&child| {
+                    self.tree
+                        .get_node_context(child)
+                        .is_some_and(|m| nodes.get(&m.id).is_some_and(|n| flag(n, "optional")))
+                });
+                let responsive =
+                    optional.is_some() || kids.iter().any(|child| self.responsive.contains(child));
+                let mut style = self.container_style(nodes, node, style, main, responsive);
                 if node.family == "grid" {
                     style.display = Display::Grid;
                     let auto = port_text(node, "columns") == "auto";
@@ -640,29 +793,67 @@ impl<'a> Builder<'a> {
                     // decide the responsive grid's width.
                     style.min_size.width = lpa(number(node, "min_width").unwrap_or(0.0));
                 }
-                let inner = Parent { main };
-                let kids: Vec<NodeId> = children(node)
-                    .filter_map(|child| {
-                        self.element(nodes, child, inner, Origin { source, key: &key }, depth + 1)
-                    })
-                    .collect();
+                if responsive {
+                    cap_to_parent(&mut style);
+                }
                 let created = self.tree.new_with_children(style, &kids).ok()?;
-                self.tree.set_node_context(created, Some(meta(None))).ok()?;
+                if responsive {
+                    self.responsive.insert(created);
+                }
+                let gap = if main == Axis::Horizontal {
+                    "column_gap"
+                } else {
+                    "row_gap"
+                };
+                let gap = number(node, gap)
+                    .or_else(|| number(node, "gap"))
+                    .unwrap_or_default();
+                if let Some(child) = optional.filter(|_| node.family != "grid") {
+                    self.optional.push((created, child, main, gap));
+                }
+                let context = Meta { gap, ..meta(None) };
+                self.tree.set_node_context(created, Some(context)).ok()?;
                 created
             }
             "list" => return self.list(id, node, style, &key, depth),
             "text" => {
                 let mono = flag(node, "mono");
-                let size = self.text_style(mono).node_size(node);
+                let bold = flag(node, "bold");
+                let text_style = self.text_style(mono);
+                let line_height = number(node, "line_height").map(|v| v.clamp(0.1, 4096.));
+                let text = port_text(node, "text");
+                if let Some((min, max)) = fit_range(node, text_style) {
+                    let mut style = style;
+                    cap_to_parent(&mut style);
+                    let line = text.lines().next().unwrap_or_default();
+                    let fit = FittedText {
+                        text: line.to_owned(),
+                        min,
+                        max,
+                        mono,
+                        bold,
+                        style: text_style,
+                        line_height,
+                        measured: (self.measure)(line, max, mono, bold),
+                        resolved: None,
+                    };
+                    let id = self
+                        .tree
+                        .new_leaf_with_context(style, meta(Some(Leaf::Fit(fit))))
+                        .ok()?;
+                    self.fitted.push(id);
+                    self.responsive.insert(id);
+                    return Some(id);
+                }
                 let leaf = Leaf::Text {
-                    text: port_text(node, "text").to_owned(),
-                    size,
+                    text: text.to_owned(),
+                    size: text_style.node_size(node),
                     mono,
-                    bold: flag(node, "bold"),
+                    bold,
                     elide: flag(node, "elide"),
                     wrap: flag(node, "wrap"),
                     max_lines: number(node, "max_lines").unwrap_or(3.0) as usize,
-                    line_height: number(node, "line_height").map(|v| v.clamp(0.1, 4096.)),
+                    line_height,
                 };
                 self.tree
                     .new_leaf_with_context(style, meta(Some(leaf)))
@@ -815,6 +1006,11 @@ impl<'a> Builder<'a> {
                         source,
                         cell: true,
                         leaf: None,
+                        gap: 0.0,
+                        max: Size {
+                            width: None,
+                            height: None,
+                        },
                     }),
                 )
                 .ok()?;
@@ -884,6 +1080,11 @@ impl<'a> Builder<'a> {
                     source: Source::Tree,
                     cell: false,
                     leaf: None,
+                    gap,
+                    max: Size {
+                        width: number(node, "max_width"),
+                        height: number(node, "max_height"),
+                    },
                 }),
             )
             .ok()?;
@@ -898,9 +1099,13 @@ fn leaf_size(
     available: Size<AvailableSpace>,
     styles: TextStyles,
     measure: Measurer<'_>,
+    floor: bool,
 ) -> Size<f32> {
     let line = |mono: bool, size: f32| styles.line(mono, size);
     let measured = match leaf {
+        Leaf::Fit(fit) => fit
+            .resolved
+            .map_or_else(|| fit.natural(floor), |(_, size)| size),
         Leaf::Text {
             text,
             size,
@@ -997,6 +1202,117 @@ fn leaf_size(
         width: known.width.unwrap_or(measured.width),
         height: known.height.unwrap_or(measured.height),
     }
+}
+
+fn compute(
+    tree: &mut TaffyTree<Meta>,
+    page: NodeId,
+    available: Size<AvailableSpace>,
+    styles: TextStyles,
+    measure: Measurer<'_>,
+    floor: bool,
+) {
+    let _ = tree.compute_layout_with_measure(
+        page,
+        available,
+        |inputs: LayoutInput, _id, context: Option<&mut Meta>, style: &Style| -> LayoutOutput {
+            let leaf = context.and_then(|meta| meta.leaf.as_ref());
+            taffy::compute_leaf_layout(
+                inputs,
+                style,
+                |_, _| 0.0,
+                |known, available| match leaf {
+                    Some(leaf) => leaf_size(leaf, known, available, styles, measure, floor),
+                    None => Size::ZERO,
+                },
+            )
+        },
+    );
+}
+
+/// The room the layout gives `id` along `main`, raised to what it needs with
+/// fitted text at its floor. Taffy may have shrunk a box below its children, so
+/// their needs are added up, to at most the box's own maximum. A box with a
+/// size of its own keeps it, and its text elides inside.
+fn floor_extent(tree: &TaffyTree<Meta>, id: NodeId, main: Axis) -> f32 {
+    let horizontal = main == Axis::Horizontal;
+    let along = |size: Size<f32>| if horizontal { size.width } else { size.height };
+    let layout = tree.unrounded_layout(id);
+    let allocated = along(layout.size);
+    let Ok(style) = tree.style(id) else {
+        return allocated;
+    };
+    let size = if horizontal {
+        style.size.width
+    } else {
+        style.size.height
+    };
+    if size != Dimension::auto() {
+        return allocated;
+    }
+    let context = tree.get_node_context(id);
+    let max = context.and_then(|meta| {
+        if horizontal {
+            meta.max.width
+        } else {
+            meta.max.height
+        }
+    });
+    let raised = |need: f32| allocated.max(need.min(max.unwrap_or(f32::INFINITY)));
+    if let Some(Leaf::Fit(fit)) = context.and_then(|meta| meta.leaf.as_ref()) {
+        return raised(along(fit.natural(true)));
+    }
+    let children = tree.children(id).unwrap_or_default();
+    if children.is_empty() || style.display != Display::Flex || style.flex_wrap == FlexWrap::Wrap {
+        return allocated;
+    }
+    let (padding, border) = (layout.padding, layout.border);
+    let edges = if horizontal {
+        padding.left + padding.right + border.left + border.right
+    } else {
+        padding.top + padding.bottom + border.top + border.bottom
+    };
+    let floors = children
+        .iter()
+        .map(|&child| floor_extent(tree, child, main));
+    let content = if (style.flex_direction == FlexDirection::Row) == horizontal {
+        // Not the span of the children: `justify` can spread them out.
+        let gap = context.map_or(0.0, |meta| meta.gap);
+        floors.sum::<f32>() + children.len().saturating_sub(1) as f32 * gap
+    } else {
+        floors.fold(0.0, f32::max)
+    };
+    raised(content + edges)
+}
+
+fn optional_overflows(tree: &TaffyTree<Meta>, parent: NodeId, main: Axis, gap: f32) -> bool {
+    const EPSILON: f32 = 0.0001;
+    let layout = tree.unrounded_layout(parent);
+    let horizontal = main == Axis::Horizontal;
+    let along = |size: Size<f32>| if horizontal { size.width } else { size.height };
+    let (padding, border) = (layout.padding, layout.border);
+    let (start, end) = if horizontal {
+        (padding.left + border.left, padding.right + border.right)
+    } else {
+        (padding.top + border.top, padding.bottom + border.bottom)
+    };
+    let room = (along(layout.size) - start - end).max(0.0);
+    let Ok(children) = tree.children(parent) else {
+        return false;
+    };
+    let Ok(style) = tree.style(parent) else {
+        return false;
+    };
+    let extent = |child| floor_extent(tree, child, main);
+    if style.flex_wrap == FlexWrap::Wrap {
+        return children.iter().any(|&child| {
+            let x = tree.unrounded_layout(child).location.x;
+            x < start - EPSILON || x + extent(child) > start + room + EPSILON
+        });
+    }
+    let used = children.iter().map(|&child| extent(child)).sum::<f32>()
+        + children.len().saturating_sub(1) as f32 * gap;
+    used > room + EPSILON
 }
 
 /// Pixel-measured wrapping shared by layout and paint. Break words when a
@@ -1107,6 +1423,10 @@ pub(crate) fn layout(
         images,
         scroll_gutter,
         tree: TaffyTree::new(),
+        measure,
+        fitted: Vec::new(),
+        optional: Vec::new(),
+        responsive: HashSet::new(),
     };
     let tree = &content.tree;
     let root_id = tree
@@ -1154,28 +1474,54 @@ pub(crate) fn layout(
             ..SceneLayout::default()
         };
     };
-    let Builder { mut tree, .. } = builder;
-    let _ = tree.compute_layout_with_measure(
-        page,
-        Size {
-            width: AvailableSpace::Definite(body.width()),
-            height: height.map_or(AvailableSpace::MaxContent, AvailableSpace::Definite),
-        },
-        |inputs: LayoutInput, _id, context: Option<&mut Meta>, style: &Style| -> LayoutOutput {
-            let leaf = context.and_then(|meta| meta.leaf.clone());
-            taffy::compute_leaf_layout(
-                inputs,
-                style,
-                |_, _| 0.0,
-                |known, available| match &leaf {
-                    Some(leaf) => leaf_size(leaf, known, available, styles, measure),
-                    None => Size::ZERO,
-                },
-            )
-        },
-    );
+    let Builder {
+        mut tree,
+        fitted,
+        optional,
+        ..
+    } = builder;
+    let available = Size {
+        width: AvailableSpace::Definite(body.width()),
+        height: height.map_or(AvailableSpace::MaxContent, AvailableSpace::Definite),
+    };
+    let mut omitted = Vec::new();
+    let responsive = !optional.is_empty() || !fitted.is_empty();
+    if !optional.is_empty() {
+        compute(&mut tree, page, available, styles, measure, true);
+        // The builder records descendants first. Their final sizes can
+        // determine whether an ancestor still needs to omit its own child.
+        for (parent, child, main, gap) in optional {
+            if optional_overflows(&tree, parent, main, gap)
+                && let Ok(mut kids) = tree.children(parent)
+            {
+                kids.retain(|&id| id != child);
+                let _ = tree.set_children(parent, &kids);
+                if let Some(meta) = tree.get_node_context(child) {
+                    omitted.push(meta.key.clone());
+                }
+                compute(&mut tree, page, available, styles, measure, true);
+            }
+        }
+        for &id in &fitted {
+            let _ = tree.mark_dirty(id);
+        }
+    }
+    compute(&mut tree, page, available, styles, measure, false);
+    for &id in &fitted {
+        let bounds = tree.unrounded_layout(id).size;
+        if let Some(Leaf::Fit(fit)) = tree.get_node_context_mut(id).and_then(|m| m.leaf.as_mut()) {
+            fit.resolve(bounds, measure);
+            let _ = tree.mark_dirty(id);
+        }
+    }
+    if !fitted.is_empty() {
+        // The free axis follows the newly measured line.
+        compute(&mut tree, page, available, styles, measure, false);
+    }
     let mut out = SceneLayout {
         close,
+        omitted,
+        responsive,
         ..SceneLayout::default()
     };
     collect(&tree, page, body.min, None, &[], &mut out);
@@ -1216,6 +1562,10 @@ fn collect(
             id: meta.id.clone(),
             source: meta.source.clone(),
             rect,
+            fitted_size: match &meta.leaf {
+                Some(Leaf::Fit(fit)) => fit.resolved.map(|(size, _)| size),
+                _ => None,
+            },
             cell: meta.cell,
             scroll_ancestors: ancestors.to_vec(),
         });

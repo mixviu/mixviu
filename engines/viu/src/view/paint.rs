@@ -579,7 +579,10 @@ pub(crate) fn paint(
                 "text" => {
                     let mono = flag(&node, "mono");
                     let style = if mono { styles.mono } else { styles.ui };
-                    let size = style.node_size(&node);
+                    let size = item.fitted_size.unwrap_or_else(|| style.node_size(&node));
+                    if item.fitted_size == Some(0.0) {
+                        return;
+                    }
                     let font = font(size, mono, flag(&node, "bold"));
                     let role = port_text(&node, "color");
                     let role = if role == "panel.muted" && hover_surfaces.contains(&item.key) {
@@ -589,6 +592,11 @@ pub(crate) fn paint(
                     };
                     let colour = scene_colour(&scene.theme(), role).unwrap_or(ink);
                     let mut text = port_text(&node, "text").to_owned();
+                    let fitted_painter = item.fitted_size.map(|_| {
+                        text.truncate(text.lines().next().map_or(0, str::len));
+                        painter.with_clip_rect(rect)
+                    });
+                    let painter = fitted_painter.as_ref().unwrap_or(&painter);
                     if flag(&node, "wrap") {
                         let lines = super::flex::wrap_text(
                             &text,
@@ -981,6 +989,16 @@ pub(crate) fn paint(
             (hot, active),
         );
     }
+    if !scene.layout.omitted.is_empty() {
+        motion.keep_unseen(|key| {
+            scene.layout.omitted.iter().any(|root| {
+                key == root
+                    || key
+                        .strip_prefix(root)
+                        .is_some_and(|tail| tail.starts_with('/'))
+            })
+        });
+    }
     if let Some(readback) = readback {
         let transform = ui
             .ctx()
@@ -1232,6 +1250,7 @@ mod image_size_tests {
         ctx.set_pixels_per_point(2.5);
         scene.setup(&ctx);
         let mut placed = Placed {
+            fitted_size: None,
             parent: None,
             key: "root".into(),
             id: "root".into(),

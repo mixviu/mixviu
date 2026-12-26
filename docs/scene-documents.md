@@ -291,7 +291,7 @@ widgets today. The ordinary app renderer has a separate implementation.
 | content | children:l!, settings:o={}, scroll:b=true, surface:s=panel (panel/editor), keyboard_scroll:o? | `libraries/scene/src/schema.rs:131` |
 | panes | children:l!, left_fraction:n=0.18, right_fraction:n=0.42, right_visible:b=true, clip:b=true, focus:s=center (left/center/right), on_change:s?, compact_below:n?, narrow_below:n?, narrow_left_range:l?, narrow_right_range:l?, keyboard:b=false, focus_targets:o?, pane_labels:o? | `libraries/scene/src/schema.rs:138` |
 | sides | children:l!, wrap:b=false | `libraries/scene/src/schema.rs:154` |
-| text | line_height:n? (0.1..4096), letter_spacing:n? (-100..4096), spans:l?, number:o?, text:s!, size:n=13, bold:b=false, mono:b=false, font:s?, mono_font:s?, weight:n?, color:s?, elide:b=false, wrap:b=false, max_lines:n=3 (integer 1..1024), width:n?, fill:b=false, hidden:b=false, align:s=left (left/center/right) | `libraries/scene/src/schema.rs:183` |
+| text | line_height:n? (0.1..4096), letter_spacing:n? (-100..4096), spans:l?, number:o?, text:s!, size:n=13 when fit is absent, fit:o? ({min, max}), bold:b=false, mono:b=false, font:s?, mono_font:s?, weight:n?, color:s?, elide:b=false, wrap:b=false, max_lines:n=3 (integer 1..1024), width:n?, fill:b=false, hidden:b=false, align:s=left (left/center/right) | `libraries/scene/src/schema.rs` |
 | field | value:s!, placeholder:s?, width:n?, fill:b=false, password:b=false, on_change:s?, on_submit:s? | `libraries/scene/src/schema.rs:198` |
 | button | label:s!, tone:s=normal (normal/danger/primary), button_size:s=md (sm/md/lg), button_style:s=standard (standard/panel), enabled:b?, icon:s?, icon_with_label:b?, icon_size:n?, width:n?, on_click:s?, on_context:s? | `libraries/scene/src/schema.rs:207` |
 | toggle | value:b!, label:s!, on_change:s? | `libraries/scene/src/schema.rs:225` |
@@ -335,10 +335,44 @@ Additional ports (no defaults unless shown):
 
 | Applies to | Ports | Evidence |
 |---|---|---|
-| Every non-window | window_slot:s, slot_only:s, hidden:b (text already defaults false), clip:b, enabled:b, clip_below:n, align_self:s (auto/start/center/end/stretch), grow:n, shrink:n, basis:n, min_width:n, max_width:n, min_height:n, max_height:n, reserve_height:n | `libraries/scene/src/schema.rs:393` |
+| Every non-window | window_slot:s, slot_only:s, hidden:b (text already defaults false), optional:b? (one child per row or column), clip:b, enabled:b, clip_below:n, align_self:s (auto/start/center/end/stretch), grow:n, shrink:n, basis:n, min_width:n, max_width:n, min_height:n, max_height:n, reserve_height:n | `libraries/scene/src/schema.rs` |
 | row | cross_align:s (start/center/end; cross-axis only, optional in both painters), packing:s (normal/toolbar), end:s, fit:l, flex:s | `libraries/scene/src/schema.rs:352`, `libraries/scene/src/schema.rs:367` |
 | row/column/button | tooltip:o; intended shape title, optional subtitle/lines | `libraries/scene/src/schema.rs:433` |
 | row/column | background_inset:l? (four finite lengths in top/right/bottom/left order; background only), scroll:b, justify:s (start/center/end/between/around/evenly), bar:s, padding_x:length, padding_y:length, native_spacing:b, native_frame:b, group_frame:b, group_title:s, group_key:s, scroll_key:s, scroll_ready:b, reserve_panel_after:b, row_gap:n, column_gap:n, padding_top:n, padding_right:n, padding_bottom:n, padding_left:n | `libraries/scene/src/schema.rs:436` |
+
+In shell furniture, `text.fit` takes the place of `size` for a single line.
+Give the text at least one definite axis, such as a fixed width or space
+allocated by its parent. The free axis follows the fitted line. The host
+scales both bounds with the text style and chooses the largest whole pixel
+size that fits. Width stops shrinking the font at the scaled minimum, where
+`elide` can shorten the line. Height can reduce the size below that minimum.
+The design's line height applies.
+
+A row or column with a definite main axis can mark one child `optional: true`.
+The child goes when the children cannot fit that axis with fitted text at its
+scaled minimum. A box with its own width (or height, in a column) counts at
+that size, and a box with a maximum counts at no more than that, even if its
+children spill out of it. An optional child cannot use `fill` or `grow`. The
+omitted child reads as hidden in `shell.scene.layout`.
+
+Marking a child `optional` does not change how the room is shared: the layout
+runs as usual, and the child goes if that leaves it less room than its children
+need. An optional box that may shrink below its children can therefore go while
+a neighbour with a `basis` still has room to spare. `min_width: 0` allows that,
+and so does `fit` text inside the box. Without either, a neighbour that can
+shrink gives way first.
+
+This clock uses the pill's 40 px height to fit the time, with any remaining
+height available to the date. The tooltip still shows the date if the line
+is omitted.
+
+```mix
+root: {widget: "row", height: 52, align: "center", children: ["clock"]}
+clock: {widget: "row", height: 40, padding: 8, align: "center", children: ["clock_lines"], tooltip: {title: "Sunday 27 December"}}
+clock_lines: {widget: "column", align: "center", children: ["time", "date"]}
+time: {widget: "text", text: "9:59", bold: true, fit: {min: 15, max: 19}}
+date: {widget: "text", text: "Sun 27 Dec", size: 11, optional: true}
+```
 
 SceneView rows with visible descendants outside the measurable families (text,
 image, drawing, spacer, field, button, control, row, column and grid) use native
