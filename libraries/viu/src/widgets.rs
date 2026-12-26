@@ -2144,7 +2144,7 @@ impl Widgets {
                         )
                     } else if widget.properties["style"] == "selectable" {
                         let response = toolkit::selectable(ui, checked, widget.text("text"));
-                        if response.clicked() {
+                        if toolkit::toggle::flipped(&response) {
                             checked = !checked;
                         }
                         response
@@ -2155,7 +2155,7 @@ impl Widgets {
                         ))
                     }
                 };
-                if r.changed() || r.clicked() {
+                if checked != value.as_bool().unwrap_or(false) {
                     changed = Some(json!(checked));
                 }
                 r
@@ -2404,7 +2404,7 @@ impl Widgets {
                             metrics,
                             column == 0,
                         );
-                        if header.clicked() {
+                        if toolkit::toggle::flipped(&header) {
                             events.push(Intent {
                                 id: id.clone(),
                                 action: "sort".into(),
@@ -2451,7 +2451,7 @@ impl Widgets {
                         collection::focus(ui, rect, design::collection::ROW_RADIUS);
                     }
                     self.remember(ui, &format!("{id}.expand"), &header);
-                    if header.clicked() {
+                    if toolkit::toggle::flipped(&header) {
                         events.push(Intent {
                             id: id.clone(),
                             action: "expand".into(),
@@ -2590,7 +2590,7 @@ impl Widgets {
                 if open {
                     ui.small(widget.text("body"));
                 }
-                if r.clicked() {
+                if toolkit::toggle::flipped(&r) {
                     open = !open;
                     changed = Some(json!(open));
                 }
