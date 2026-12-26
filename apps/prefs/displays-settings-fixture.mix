@@ -1,0 +1,72 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+$binding={instance:"example",profile:"default"}
+$inc="fixture-incarnation";$rev=1;$values={"appearance.density":"comfortable"};$receipt=nil;$applies=[];$gets=[];$conflict=true;$unknown=true
+$key="displays.HDMI-A-1.scale"
+$mode_key="displays.HDMI-A-1.mode"
+fn revision()
+  return to_string($rev)
+end
+fn change($patch)
+  global $rev,$values
+  $before=revision()
+  $rev=$rev+1;$values=merge($values,$patch)
+  publish("settingsd.desktop.delta.default",json_encode({binding:$binding,incarnation:$inc,prev:$before,revision:revision(),changed:$patch}))
+end
+on settings.status
+  $matched=($receipt ?? {}).operation_id==$event.args.operation_id and $receipt!=nil
+  $status=if $event.args.operation_id==nil or $matched then "current" else "unknown_operation" end
+  reply(0,json_encode({binding:$binding,incarnation:$inc,revision:revision(),role:"authority",stale:false,status:$status,receipt:if $matched then $receipt else nil end}))
+end
+on settings.describe
+  reply(0,json_encode({keys:[{path:"displays.<connector>.mode",kind:"string",class:"applied"}]}))
+end
+on settings.get
+  push($gets,$event.args)
+  $selected={}
+  if $event.args.keys!=nil then
+    for $path in $event.args.keys
+      if has_key($values,$path) then $selected[$path]=$values[$path] end
+    end
+  else $selected=$values end
+  reply(0,json_encode({binding:$binding,incarnation:$inc,revision:revision(),values:$selected}))
+end
+on settings.apply
+  $request=$event.args;push($applies,$request)
+  if $conflict then
+    $conflict=false
+    change({})
+    reply(10,json_encode({status:"conflict",incarnation:$inc,revision:revision()}))
+  elif $request.expected_revision!=revision() or $request.expected_incarnation!=$inc then
+    reply(10,json_encode({status:"conflict",incarnation:$inc,revision:revision()}))
+  else
+    $patch=$request.changes
+    for $path in $request.reset $patch[$path]=nil end
+    if $unknown then
+      $unknown=false
+      reply(10,json_encode({status:"outcome_unknown"}))
+    else
+      change($patch)
+      $receipt={operation_id:$request.operation_id,incarnation:$inc,revision:revision()}
+      reply(0,json_encode({receipt:$receipt}))
+    end
+  end
+end
+on fixture.other
+  $patch={};$patch[$key]=$event.args.value
+  change($patch)
+  reply(0,"{}")
+end
+on fixture.display-gap
+  $values[$mode_key]="1920x1080@60"
+  $topic="settingsd.desktop.keys.default.displays"
+  $other={};$other[$mode_key]=$values[$mode_key]
+  publish($topic,json_encode({binding:$binding,incarnation:$inc,revision:revision(),values:$other}),{retain:true})
+  publish($topic,json_encode({gap:true}))
+  -- The next prefix notice is missed. A scoped read sees the external write.
+  $rev=$rev+1;$values[$mode_key]="2560x1440@60"
+  reply(0,json_encode({revision:revision()}))
+end
+on fixture.log
+  reply(0,json_encode({gets:$gets,applies:$applies}))
+end
