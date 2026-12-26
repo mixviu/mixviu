@@ -9,7 +9,7 @@ fn scale_key($output)
   return "displays."..$output..".scale"
 end
 fn is_scale($key)
-  return type($key)=="string" and re_match($key,"^displays[.][A-Za-z0-9-]{1,32}[.]scale$")
+  return type($key)=="string" and starts_with($key,"displays.") and re_match($key,"^displays[.][A-Za-z0-9-]{1,32}[.]scale$")
 end
 fn output_for($key)
   return split($key,".")[1]
