@@ -253,7 +253,7 @@ try
 $real = require(' .. json_encode($root .. "/share/scenes/lib/runtime.mix") .. ')
 $seen = []
 $answers = {clock: true, ready: true}
-$fresh = {ready: true, marker_size: 38, offset: 0, gap: false, event_reads: 0, reading: 0, clock: {owed: 0, day: "monday", changed: false}}
+$fresh = {ready: true, marker_size: 38, marker_ask: 0, marker_done: 0, offset: 0, gap: false, event_reads: 0, reading: 0, clock: {owed: 0, day: "monday", changed: false}}
 $state = $fresh
 $during = nil
 -- As runtime.mix does: an unanswered read is owed three more, or one fewer when asked
@@ -274,9 +274,12 @@ fn ask()
   return {ok: $answers.ready}
 end
 fn panel($verb, $args)
-  global $seen
+  global $seen, $during
   if $verb != "shell.panel.state" or $args.edge != "right" then raise("TEST", $verb) end
   push($seen, "marker")
+  $other = $during
+  $during = nil
+  if $other != nil then $other() end
   return {ok:true, value:{width_px:300}}
 end
 fn draw($model)
@@ -344,8 +347,9 @@ expect("the minute after that arrival", ["draw"], $sunday)
 $answers.clock = false
 gap()
 minute()
-minute()
-expect("a gap nobody answers for", ["read", "draw", "draw"], $sunday)
+expect("a gap nobody answers for", ["read", "draw"], {owed: 3, day: "sunday"})
+for $i in [1,2,3,4] minute() end
+expect("its three retries, then quiet", ["read", "draw", "read", "draw", "read", "draw", "draw"], $sunday)
 arrives()
 gap()
 minute()
@@ -422,6 +426,12 @@ expect("first ready minute", ["ask","marker","draw"])
 if $state.model.marker_size != 28 then raise("TEST","300 px panel needs a 28 px marker") end
 minute()
 expect("no panel polling", ["draw"])
+-- The panel grows to 400 px while the answer for 300 px is out.
+$state = merge($fresh, {ready:false})
+$during = fn() = sync_marker({panels:{right:{width_px:400}}})
+minute()
+expect("a resize during the first read", ["ask","marker","draw"])
+if $state.marker_size != 38 then raise("TEST","an old width replaced a newer one") end
 print("PASS calendar event gap")
 ')
   $result_cal = run_argv([$test_bins.binary("mix"), $cal_probe], {timeout: 4})

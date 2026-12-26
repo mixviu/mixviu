@@ -448,19 +448,24 @@ on topbar.update async
   if len(keys($event.headers)) != 0 then return end
   try
     while $state.setting_due or $state.inventory_due or $state.draw_due
-      if $state.setting_due then
-        read_setting()
-        if $state.clock.changed then $state.draw_due = true end
-      end
-      if $state.inventory_due then
-        $state.inventory_due = false
-        $before = $OPEN
-        sync_popup_inventory()
-        if not deep_eq($before, $OPEN) then $state.draw_due = true end
-      end
-      if $state.draw_due then
-        $state.draw_due = false
-        push_model()
+      -- Each step clears its flag first, so a raise costs that step alone.
+      try
+        if $state.setting_due then
+          read_setting()
+          if $state.clock.changed then $state.draw_due = true end
+        end
+        if $state.inventory_due then
+          $state.inventory_due = false
+          $before = $OPEN
+          sync_popup_inventory()
+          if not deep_eq($before, $OPEN) then $state.draw_due = true end
+        end
+        if $state.draw_due then
+          $state.draw_due = false
+          push_model()
+        end
+      catch $message
+        eprint("topbar update: " .. to_string($message))
       end
     end
   finally

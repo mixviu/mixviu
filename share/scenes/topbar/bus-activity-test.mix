@@ -138,6 +138,10 @@ fn answer_clock($clock,$again)
 end
 fn snapshot()
   $state.syncs = $state.syncs + 1
+  if $state.broken then
+    $state.setting_due = true
+    raise("BUS","disconnected")
+  end
   if $state.close then scenes({headers:{},args:{delta:true,scenes:[{name:"calendar",open:false}]}}) end
   return {scenes:[{name:"calendar",open:true},{name:"launcher",open:true}]}
 end
@@ -213,6 +217,23 @@ $state.fail = false
 $state.interrupt = true
 minute()
 if $state.clock.h24 or $state.clock.owed != 0 then raise("TEST","newer success must also win") end
+-- Nobody answers for a new gap: the format is still owed three retries.
+$state.fail = true
+delivered({headers:{topic:"noded.props.changed",gap:"true"},args:{}})
+drain()
+minute()
+if $state.clock.owed != 3 then raise("TEST","a failed gap read keeps its retries") end
+$state.fail = false
+minute()
+if $state.clock.owed != 0 then raise("TEST","a retry settles the gap") end
+-- One failed call does not strand the other work, or the minute reads.
+$state.broken = true
+$state.inventory_due = true
+$pushes = $state.pushes
+schedule_update()
+drain()
+if $state.setting_due or $state.inventory_due or $state.draw_due or $state.updating or $state.pushes != $pushes + 1 then raise("TEST","a raise stranded an update") end
+$state.broken = false
 -- A late snapshot must respect a newer close while still updating its sibling.
 $state.close = true
 $OPEN = {}
