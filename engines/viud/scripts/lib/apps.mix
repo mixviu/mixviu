@@ -154,12 +154,13 @@ fn live_table_read($path)
   $good = []
   $seen = {}
   for $r in $rows
-    if not live_row_valid($r) or has_key($seen, "h:" .. $r.handle) or has_key($seen, "p:" .. $r.pid) then
+    -- The same PID with another start time is another process, not a repeat.
+    if not live_row_valid($r) or has_key($seen, "h:" .. $r.handle) or has_key($seen, "p:" .. $r.pid .. ":" .. $r.start_ticks) then
       eprint("apps: skipping a damaged or repeated live table row")
       continue
     end
     $seen["h:" .. $r.handle] = true
-    $seen["p:" .. $r.pid] = true
+    $seen["p:" .. $r.pid .. ":" .. $r.start_ticks] = true
     push($good, $r)
   end
   return $good

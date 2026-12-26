@@ -287,7 +287,13 @@ fn start_app($request, $activation_token = nil)
     catch $why, $error
       -- Keep the in-memory row for the native exit event, even when the
       -- monitor reaped the child before we could record its identity.
-      if $error.code != "PROC_GONE" then eprint("apps.start " .. $handle .. ": " .. $why) end
+      -- A row with no real start time: a RELOAD before that event still
+      -- reports the app as lost, and nothing can be adopted by it.
+      if $error.code == "PROC_GONE" then
+        $ticks = 0
+      else
+        eprint("apps.start " .. $handle .. ": " .. $why)
+      end
     end
   end
   $started = time()
@@ -441,11 +447,12 @@ fn adopt_live()
     try
       proc_adopt($row.pid, {tag: $row.handle, start_ticks: $row.start_ticks})
     catch $why, $error
-      if $error.code == "PROC_GONE" then
+      if $error.code != "PROC_OWNED" then
+        -- Gone, or impossible to watch: account for it and carry on.
+        if $error.code != "PROC_GONE" then eprint("apps: cannot adopt " .. $row.handle .. ": " .. $why) end
         push($lost, $row)
         continue
       end
-      if $error.code != "PROC_OWNED" then raise($error.code, $why) end
       eprint("apps: duplicate adoption of " .. $row.handle .. ": " .. $why)
       if $live[$row.handle] != nil then continue end
     end

@@ -23,12 +23,13 @@ end
 
 fn sweep($dir, $grace)
   if len(members($dir)) == 0 then return end
+  -- The watch only ends the grace early. Without it the apps must still go.
   $watch = nil
   try
     $watch = fs_watch($dir .. "/cgroup.events", {events: ["modified", "deleted"]})
   catch $why
     if not is_dir($dir) then return end
-    raise("APPS_SWEEP", $why)
+    eprint("apps_sweep: no watch, checking by time: " .. $why)
   end
   try
     -- Arm before TERM so a quick exit cannot be missed.
@@ -38,12 +39,12 @@ fn sweep($dir, $grace)
     while len($remaining) > 0
       $left = $deadline - monotonic()
       if $left <= 0 then break end
-      fs_wait($watch, {timeout: $left})
+      if $watch == nil then sleep(min($left, 0.1)) else fs_wait($watch, {timeout: $left}) end
       $remaining = members($dir)
     end
     signal_members($remaining, 9)
   finally
-    fs_unwatch($watch)
+    if $watch != nil then fs_unwatch($watch) end
   end
 end
 

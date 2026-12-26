@@ -168,10 +168,14 @@ fn await_exit($handle)
   raise("APPS_BUS_TEST", "no apps.exited for " .. $handle)
 end
 
-fn sweep_test()
+fn sweep_test($watched)
+  global $fixture_signals
   $source = read_file($scripts .. "/apps_sweep.mix")
   $dir = $tmp .. "/apps-cgroup"
+  $fixture_signals = {}
   fixture("apps-cgroup/cgroup.events", "populated 1\n")
+  -- Without the file the sweep has nothing to watch and must go by time.
+  if not $watched then remove($dir .. "/cgroup.events") end
   -- Run the production sweep against an isolated cgroup file fixture.
   fixture("sweep.mix", before($source, '$instance =') .. "sweep(" .. json_encode($dir) .. ", 0.15)\n")
   $term = nil
@@ -888,17 +892,19 @@ end
     check(not process_alive($svc_pid), "registry survived SIGKILL")
     $dead_row = merge($saved[0], {handle: "dead", pid: $old_app.pid, start_ticks: $ticks})
     $reused_row = merge($saved[0], {handle: "reused", pid: $stranger, start_ticks: $stranger_ticks + 1})
+    -- An older app had the PID that the survivor has now.
+    $older_row = merge($saved[0], {handle: "older", start_ticks: $saved[0].start_ticks - 1})
     -- Damaged rows are skipped: they neither stop the registry nor let it
     -- touch a process that it cannot identify.
     $damaged = ["text", merge($saved[0], {handle: "no-ticks", pid: $stranger, start_ticks: nil}),
       merge($saved[0], {handle: "no-date", pid: $stranger, start_ticks: $stranger_ticks, started_utc: "soon"}),
       merge($saved[0], {handle: "same-pid"})]
-    write_atomic($table, json_encode(concat($saved, [$dead_row, $reused_row], $damaged)), {mode: 0o600})
+    write_atomic($table, json_encode(concat([$older_row], $saved, [$dead_row, $reused_row], $damaged)), {mode: 0o600})
     start_registry()
     $rows = call("apps", "apps.running", "{}").result
     check(len($rows) == 1 and $rows[0].handle == $survivor.handle and $rows[0].pid == $survivor.pid, "crash recovery lost the surviving handle")
     check(deep_eq(json_parse(read_file($table)), $saved), "crash recovery retained stale rows")
-    for $handle in ["dead", "reused"]
+    for $handle in ["older", "dead", "reused"]
       $exit = await_exit($handle)
       check($exit.reason == "lost" and $exit.exit_code == nil and $exit.signal == nil and $exit.ran_ms == nil, "lost exit has wrong status")
       check(call("apps", "apps.stop", json_encode({handle: $handle, mode: "force"})).rc == 14, "stale handle still accepts stop")
@@ -913,8 +919,8 @@ end
     check(not process_alive($helper), "apps.stop did not signal the adopted process group")
     check(process_alive($stranger) and proc_start_ticks($stranger) == $stranger_ticks, "wrong birth time let registry stop a stranger")
     $lost = filter(call("apps", "apps.history", "{}").result.rows, fn($row) = $row.kind == "lost" and $row.data.handle != $brief.handle)
-    check(deep_eq(sort(map($lost, fn($row) = $row.data.handle)), ["dead", "reused"]), "lost rows missing from history")
-    for $handle in ["dead", "reused", $old, $brief.handle, $survivor.handle]
+    check(deep_eq(sort(map($lost, fn($row) = $row.data.handle)), ["dead", "older", "reused"]), "lost rows missing from history")
+    for $handle in ["older", "dead", "reused", $old, $brief.handle, $survivor.handle]
       check(len(filter($exits, fn($row) = $row.handle == $handle)) == 1, "duplicate exit for " .. $handle)
     end
     for $handle in [$old, $survivor.handle]
@@ -938,7 +944,8 @@ end
     stop_pid($helper)
     stop_pid($stranger)
   end
-  sweep_test()
+  sweep_test(true)
+  sweep_test(false)
 
   print("PASS apps Bus surface: launch, stop, RELOAD, crash adoption, stale identities, private live table and compositor sweep")
 finally
