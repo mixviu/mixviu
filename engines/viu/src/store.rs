@@ -742,6 +742,7 @@ impl SceneStore {
             | SceneCommand::PropsGet
             | SceneCommand::PanelState
             | SceneCommand::PanelMode
+            | SceneCommand::PanelModesAdopt
             | SceneCommand::PanelPageSet
             | SceneCommand::PanelHold
             | SceneCommand::PanelOrder
