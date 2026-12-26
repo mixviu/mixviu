@@ -150,6 +150,11 @@ fn snapshot()
   elif $other == "newer answers first" then
     sync_popup_inventory()
     return {scenes:[{name:"calendar",open:false},{name:"launcher",open:false}]}
+  elif $other == "newer fails" then
+    $state.mute = true
+    sync_popup_inventory()
+    $state.mute = false
+    return {scenes:[{name:"calendar",open:false},{name:"launcher",open:false}]}
   end
   if $state.close then scenes({headers:{},args:{delta:true,scenes:[{name:"calendar",open:false}]}}) end
   return {scenes:[{name:"calendar",open:true},{name:"launcher",open:true}]}
@@ -257,6 +262,12 @@ for $order in ["older answers first","newer answers first"]
   drain()
   if not deep_eq($OPEN,{calendar:true,launcher:true}) then raise("TEST","the newest inventory wins: " .. $order) end
 end
+$state.overlap = "newer fails"
+scenes({headers:{gap:"true"},args:{}})
+drain()
+minute()
+drain()
+if not deep_eq($OPEN,{calendar:true,launcher:true}) then raise("TEST","a failed newer inventory is still owed") end
 -- An unanswered inventory is asked for again at the next three minutes.
 $state.mute = true
 $state.syncs = 0
