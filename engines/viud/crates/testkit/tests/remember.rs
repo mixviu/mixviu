@@ -152,7 +152,9 @@ fn restored_tile_float_geometry_is_clamped_to_the_current_output() {
     let output = before.wire.inner.output.name();
     let (left, left_window) = open(&mut before, "example.term");
     let host = &mut before.wire.inner;
-    host.space.state.map_element(left_window.clone(), (400, 300), false);
+    host.space
+        .state
+        .map_element(left_window.clone(), (400, 300), false);
     slot::set_expected_size(&left_window, (600, 400).into());
     geometry::set_placement(
         &mut host.comp,
