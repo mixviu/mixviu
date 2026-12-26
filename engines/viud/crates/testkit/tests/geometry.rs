@@ -1491,12 +1491,11 @@ fn check_floating_restore_hints(state: xdg_toplevel::State) {
     let mut h = Harness::new();
     let (surface, _, top) = h.mapped_toplevel(640, 480);
     let (id, window) = window(&h, &surface);
-    let origin = (1280, 90).into();
     h.wire
         .inner
         .space
         .state
-        .map_element(window.clone(), origin, false);
+        .map_element(window.clone(), (1280, 90), false);
     match state {
         xdg_toplevel::State::Maximized => {
             maximize(&mut h, id, &window, true);
