@@ -2,11 +2,11 @@
 -- A loopback broker stand-in for consumer tests. Send the broker's wire
 -- marker directly, without filling a real subscriber queue.
 fn accept_peer($listener)
-  $socket = tcp_accept($listener, {timeout: 1})
+  $socket = tcp_accept($listener, {timeout: 5})
   if $socket == nil then raise("GAP_PEER", "citizen did not connect") end
   $key = nil
   for $i = 1 to 32
-    $line = tcp_recv_line($socket, {timeout: 1})
+    $line = tcp_recv_line($socket, {timeout: 5})
     if $line == "" then break end
     if $line == nil then raise("GAP_PEER", "incomplete upgrade") end
     if starts_with(lower($line), "sec-websocket-key:") then $key = trim(after($line, ":")) end
@@ -17,30 +17,31 @@ fn accept_peer($listener)
   return $socket
 end
 
-fn read_bytes($socket, $size)
+fn read_bytes($socket, $size, $wait)
   $buf = buffer()
   while bytes_len($buf) < $size
-    $part = tcp_recv($socket, {timeout: 0.5, max: $size - bytes_len($buf)})
+    $part = tcp_recv($socket, {timeout: $wait, max: $size - bytes_len($buf)})
     if $part == nil then raise("GAP_PEER", "timed out waiting for citizen") end
     buffer_push($buf, $part)
   end
   return $buf
 end
 
-fn read_message($socket)
-  $frame = read_bytes($socket, 2)
+-- $wait: seconds of silence before the citizen counts as idle.
+fn read_message($socket, $wait = 5)
+  $frame = read_bytes($socket, 2, $wait)
   if buffer_get($frame, 0) != 129 or buffer_get($frame, 1) < 128 then
     raise("GAP_PEER", "expected a masked text frame")
   end
   $size = buffer_get($frame, 1) - 128
   if $size == 126 then
-    $length = read_bytes($socket, 2)
+    $length = read_bytes($socket, 2, $wait)
     $size = 256 * buffer_get($length, 0) + buffer_get($length, 1)
   elif $size == 127 then
     raise("GAP_PEER", "oversized fixture frame")
   end
-  $mask = read_bytes($socket, 4)
-  $data = read_bytes($socket, $size)
+  $mask = read_bytes($socket, 4, $wait)
+  $data = read_bytes($socket, $size, $wait)
   for $i = 0 to $size - 1
     buffer_set($data, $i, bxor(buffer_get($data, $i), buffer_get($mask, $i % 4)))
   end

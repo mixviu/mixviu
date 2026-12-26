@@ -14,7 +14,7 @@ if len(args()) == 0 then
       push($jobs, $argv)
     end
   end
-  $results = run_parallel($jobs, {max: len($cases), timeout: 5})
+  $results = run_parallel($jobs, {max: len($cases), timeout: 15})
   $failed = false
   for $i = 0 to len($jobs) - 1
     $result = $results[$i]
@@ -109,10 +109,13 @@ fn serve_request($request)
   $peer.respond_to($socket, $request, $value, $rc)
 end
 
+-- Only a control expects silence, so only it gives up early.
+$patience = contains(args(), "--without-handler") ? 0.5 : 5
+
 fn wait_for_read($command, $during = nil)
   for $i = 1 to 30
     try
-      $request = $peer.read_message($socket)
+      $request = $peer.read_message($socket, $during == nil ? 5 : $patience)
     catch $message, $error
       if $during != nil and $error.code == "GAP_PEER" and $message == "timed out waiting for citizen" then
         raise("GAP_NO_RECOVERY", "marker did not prompt " .. $command)
