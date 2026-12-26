@@ -970,6 +970,155 @@ fn interface_font_reaches_authored_panel_text_layout_and_scene_frame_titles() {
     }
 }
 
+fn clock_source(bottom: bool, fit: bool, time: &str) -> String {
+    let (bar, pill, padding, min, max) = if bottom {
+        (52, 40, 8, 15, 19)
+    } else {
+        (36, 28, 6, 13, 17)
+    };
+    let sizing = if fit {
+        format!("fit: {{min: {min}, max: {max}}}")
+    } else {
+        format!("size: {max}")
+    };
+    let child = if bottom { "clock_col" } else { "time" };
+    let optional = if fit { ", optional: true" } else { "" };
+    let details = if bottom {
+        format!(r#"
+clock_col: {{widget: "column", align: "center", children: ["time", "date"]}}
+date: {{widget: "text", size: 11, text: "Sun 27 Dec"{optional}}}
+"#)
+    } else {
+        String::new()
+    };
+    format!(
+        r#"---
+scene: 1
+name: clock-fit
+citizen: test
+---
+```mix
+root: {{widget: "row", height: {bar}, align: "center", padding: 4, children: ["clock"]}}
+clock: {{widget: "row", height: {pill}, align: "center", justify: "center", padding: {padding}, children: ["{child}"]}}
+time: {{widget: "text", bold: true, text: "{time}", {sizing}}}
+{details}
+```
+"#
+    )
+}
+
+fn clock_frame(scene: &mut SceneUi, bar: f32) -> Vec<(String, f32, egui::Rect)> {
+    let ctx = egui::Context::default();
+    scene.setup(&ctx);
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360., bar))),
+            ..Default::default()
+        },
+        |ui| scene.show(ui, &mut Vec::new()),
+    );
+    output.textures_delta.clear();
+    output
+        .shapes
+        .into_iter()
+        .filter_map(|shape| {
+            let egui::Shape::Text(text) = shape.shape else {
+                return None;
+            };
+            Some((
+                text.galley.job.text.clone(),
+                text.galley.job.sections.first()?.format.font_id.size,
+                egui::Rect::from_min_size(text.pos, text.galley.size()),
+            ))
+        })
+        .collect()
+}
+
+#[test]
+fn fitted_clocks_keep_their_text_in_both_bars() {
+    for (scale, interface, bottom_size, top_size) in [
+        (1., None, 19., 17.),
+        (1.25, None, 19., 21.),
+        (1.5, None, 28., 23.),
+        (2., None, 33., 23.),
+        (3., None, 33., 23.),
+        (3., Some(18.), 33., 23.),
+    ] {
+        let mut desktop = settings::Desktop::default();
+        desktop.accessibility.text_scale = scale;
+        desktop.appearance.font_size = interface;
+        let look =
+            Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
+        for (bottom, bar, expected_time) in [(true, 52., bottom_size), (false, 36., top_size)] {
+            let source = clock_source(bottom, true, "9:59");
+            let mut scene = SceneUi::with_look(content(&source, None, false), look.clone());
+            let text = clock_frame(&mut scene, bar);
+            let rects = &scene.layout.nodes;
+            let time = text.iter().find(|(label, ..)| label == "9:59").unwrap();
+            assert_eq!(time.1, expected_time, "bottom={bottom}, scale={scale}, font={interface:?}");
+            assert!(rects["root"].contains_rect(rects["clock"]));
+            let show_date = bottom && scale <= 1.25;
+            assert_eq!(rects.contains_key("date"), show_date);
+            assert_eq!(text.iter().any(|(label, ..)| label == "Sun 27 Dec"), show_date);
+            for (label, size, painted) in text {
+                let id = if label == "9:59" { "time" } else { "date" };
+                let rect = rects[id];
+                assert!(rects["clock"].contains_rect(rect), "{id}: {rect:?}");
+                // Taffy snaps rectangle edges while egui can place a galley
+                // at a fractional origin.
+                assert!(rect.expand(0.5).contains_rect(painted), "{label} {size}: {painted:?} outside {rect:?}");
+            }
+            if scale == 1. {
+                let original = clock_source(bottom, false, "9:59");
+                let mut original = SceneUi::with_look(content(&original, None, false), look.clone());
+                clock_frame(&mut original, bar);
+                assert_eq!(*rects, original.layout.nodes);
+                let changed = clock_source(bottom, true, "10:00");
+                let mut changed = SceneUi::with_look(content(&changed, None, false), look.clone());
+                let changed = clock_frame(&mut changed, bar);
+                assert!(changed.iter().any(|(label, size, _)| label == "10:00" && *size == expected_time));
+            }
+        }
+    }
+}
+
+#[test]
+fn fitted_clock_uses_the_design_line_height() {
+    let design = design::EMBEDDED_DEFAULT_SOURCE.replace(
+        "logical_px: 14.667, weight: 400",
+        "logical_px: 14.667, weight: 400, line_height: 25",
+    );
+    let theme = Arc::new(Theme::from_source("clock-fit-test", &design).unwrap());
+    let source = clock_source(false, true, "9:59");
+    let mut scene = SceneUi::with_theme(content(&source, None, false), theme);
+    assert_eq!(scene.text_styles().ui.line_height, Some(25.));
+    let text = clock_frame(&mut scene, 36.);
+    assert!(text.iter().any(|(label, size, _)| label == "9:59" && *size == 17.));
+    assert_eq!(scene.layout.nodes["time"].height(), 25.);
+}
+
+#[test]
+fn a_fixed_width_can_fit_a_line_and_a_row_can_omit_its_optional_child() {
+    let source = r#"---
+scene: 1
+name: fit-width
+citizen: test
+---
+```mix
+root: {widget: "row", width: 100, gap: 10, children: ["time", "date"]}
+time: {widget: "text", width: 50, shrink: 0, fit: {min: 10, max: 24}, text: "10:00"}
+date: {widget: "text", width: 50, shrink: 0, optional: true, size: 11, text: "Sun 27 Dec"}
+```
+"#;
+    let mut scene = SceneUi::new(content(source, None, false));
+    let text = clock_frame(&mut scene, 40.);
+    assert_eq!(text.len(), 1);
+    assert_eq!(text[0].0, "10:00");
+    assert!((10. ..24.).contains(&text[0].1));
+    assert_eq!(scene.layout.nodes["time"].width(), 50.);
+    assert!(!scene.layout.nodes.contains_key("date"));
+}
+
 fn rect_of(rt: &UiRuntime<SceneUi>, id: &str) -> egui::Rect {
     *rt.program
         .layout()
