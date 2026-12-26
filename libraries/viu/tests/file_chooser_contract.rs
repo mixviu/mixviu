@@ -75,7 +75,10 @@ fn wait_for<S>(h: &mut Harness<'_, S>, ready: impl Fn(&Harness<'_, S>) -> bool) 
 fn check_footer(size: Vec2) {
     let dir = tempfile::tempdir().unwrap();
     for (label, outcome) in [
-        ("Open", Outcome::Picked(vec![dir.path().to_owned()])),
+        (
+            "Open",
+            Outcome::Picked(vec![dir.path().canonicalize().unwrap()]),
+        ),
         ("Cancel", Outcome::Cancelled),
     ] {
         let mut h = chooser(size, 16, &dir);
@@ -86,6 +89,13 @@ fn check_footer(size: Vec2) {
                 "{size:?}: {button} {rect:?}"
             );
         }
+        let row = h.get_by_label("Reports").rect();
+        let footer = h.get_by_label("Open").rect();
+        assert!(
+            h.query_all_by_role(Role::ScrollBar)
+                .any(|bar| bar.rect().top() >= row.bottom() && bar.rect().bottom() <= footer.top()),
+            "{size:?}: expected a choices scrollbar between the file list and the footer"
+        );
         let at = h.get_by_label(label).rect().center();
         h.hover_at(at);
         h.drag_at(at);
@@ -119,17 +129,33 @@ fn many_choices_keep_both_buttons_clickable_at_the_minimum_window_size() {
 #[test]
 fn choices_that_fit_keep_their_geometry() {
     let dir = tempfile::tempdir().unwrap();
+    let bounds = |rect: Rect| {
+        [rect.left(), rect.top(), rect.right(), rect.bottom()].map(|point| {
+            // The main-branch readback reports tenths of a point.
+            (point * 10.0).round() / 10.0
+        })
+    };
     for choices in [0, 2] {
         let h = chooser(egui::vec2(900.0, 700.0), choices, &dir);
-        let mut actual: Vec<Rect> = ["Reports", "Open", "Cancel"]
-            .iter()
-            .map(|label| h.get_by_label(*label).rect())
+        let mut actual: Vec<_> = ["Reports", "Open", "Cancel"]
+            .into_iter()
+            .map(|label| bounds(h.get_by_label(label).rect()))
             .collect();
         actual.extend((0..choices).map(|i| {
-            h.get_by_role_and_label(Role::ComboBox, &format!("Choice {i}"))
-                .rect()
+            bounds(
+                h.get_by_role_and_label(Role::ComboBox, &format!("Choice {i}"))
+                    .rect(),
+            )
         }));
-        eprintln!("{choices} choices: {actual:?}");
+        let mut expected = vec![
+            [135.0, 165.0, 765.0, 189.0],
+            [681.0, 605.0, 765.0, 635.0],
+            [591.0, 605.0, 675.0, 635.0],
+        ];
+        if choices == 2 {
+            expected.extend([[193.8, 525.0, 313.8, 549.0], [191.1, 553.0, 311.1, 577.0]]);
+        }
+        assert_eq!(actual, expected, "{choices} choices");
     }
 }
 
@@ -139,6 +165,8 @@ fn tab_reveals_the_last_choice() {
     let mut h = chooser(egui::vec2(1280.0, 480.0), 16, &dir);
     let list = h.get_by_label("Reports").rect();
     let footer = h.get_by_label("Open").rect();
+    let last_before = h.get_by_role_and_label(Role::ComboBox, "Choice 15").rect();
+    assert!(last_before.bottom() > footer.top());
     for i in 0..16 {
         let label = format!("Choice {i}");
         for _ in 0..12 {

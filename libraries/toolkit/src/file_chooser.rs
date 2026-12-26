@@ -150,7 +150,7 @@ pub struct FileChooser {
     pending: Option<Receiver<Result<Answer, String>>>,
     started: bool,
     scroll_to_cursor: bool,
-    options_height: Option<f32>,
+    options_content_height: Option<f32>,
 }
 
 impl FileChooser {
@@ -227,7 +227,7 @@ impl FileChooser {
             pending: None,
             started: false,
             scroll_to_cursor: false,
-            options_height: None,
+            options_content_height: None,
         }
     }
 
@@ -574,6 +574,8 @@ impl FileChooser {
         let mut clicked = None;
         let mut double = None;
         self.row_ids.clear();
+        let metrics = crate::collection::metrics(ui);
+        let row_height = crate::collection::height(ui, metrics);
         let field_height = field::height_of(ui.ctx());
         let option_rows = self
             .contract
@@ -584,15 +586,19 @@ impl FileChooser {
         // Keep egui's existing 64-point list minimum when the options fit.
         let list_height = (available - reserved).max(field_height).max(64.0);
         let (list_height, options_height) = if option_rows > 0 {
-            let wanted = self.options_height.unwrap_or(reserved);
-            let room = available - ui.spacing().item_spacing.y;
+            let gap = ui.spacing().item_spacing.y;
+            let wanted = self
+                .options_content_height
+                .unwrap_or((reserved - gap).max(0.0));
+            let room = available - gap;
             if list_height + wanted > room {
                 // Within the body's budget (the dialog has reserved its footer),
                 // give the list at least half and let the options scroll.
                 // A very short compact dialog can scroll its body to these panes.
-                let room = room.max(2.0 * field_height);
+                let room = room.max(row_height + field_height);
                 let options = wanted.min(room / 2.0);
-                (room - options, options)
+                let list = (room - options).max(row_height);
+                (list, room - list)
             } else {
                 (list_height, room - list_height)
             }
@@ -606,12 +612,11 @@ impl FileChooser {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 use crate::collection;
-                let metrics = collection::metrics(ui);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for (at, entry) in self.entries.iter().enumerate() {
                     ui.push_id(&entry.path, |ui| {
                         let (rect, response) = ui.allocate_exact_size(
-                            egui::vec2(ui.available_width(), collection::height(ui, metrics)),
+                            egui::vec2(ui.available_width(), row_height),
                             egui::Sense::click(),
                         );
                         let selected =
@@ -698,7 +703,7 @@ impl FileChooser {
                 }
                 if self.entries.is_empty() && self.error.is_none() {
                     let (rect, _) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), crate::collection::height(ui, metrics)),
+                        egui::vec2(ui.available_width(), row_height),
                         egui::Sense::hover(),
                     );
                     crate::collection::empty(ui, rect, &own("file-chooser-empty"), metrics);
@@ -752,7 +757,7 @@ impl FileChooser {
                 ui.scroll_to_rect(shown.inner_rect, None);
             }
             let height = shown.content_size.y;
-            if self.options_height.replace(height) != Some(height) {
+            if self.options_content_height.replace(height) != Some(height) {
                 ui.request_repaint();
             }
         }
