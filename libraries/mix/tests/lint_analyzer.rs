@@ -1954,6 +1954,45 @@ fn send_status_bare_function_call_statement_applies_its_summary() {
     assert!(got.contains(&Some(4)), "got: {got:?}");
 }
 
+// ── MIX-E1514 `$` inside an interpolation ───────────────────────────
+
+#[test]
+fn a_dollar_inside_an_interpolation_is_an_error() {
+    let found = |src: &str| -> Vec<Option<usize>> {
+        lint(src)
+            .into_iter()
+            .filter(|(code, _)| code == "MIX-E1514")
+            .map(|(_, line)| line)
+            .collect()
+    };
+    for src in [
+        "$n = 1\nprint(\"${$n}\")\n",
+        "$n = 1\nprint(\"${ $n }\")\n",
+        "$n = 1\nprint(\"${$n ?? 'x'}\")\n",
+        "$n = {a: 1}\nprint(\"${$n.a}\")\n",
+        "$n = 1\n$t = <<EOF\nis ${$n}\nEOF\nprint($t)\n",
+        "$n = 1\nfn f() = \"${$n}\"\nprint(f())\n",
+    ] {
+        assert_eq!(found(src), [Some(2)], "{src}");
+    }
+    for src in [
+        "$n = 1\nprint(\"${n}\")\n",
+        "$n = 0\n$m = [1]\nprint(\"${m[$n]}\")\n",
+        "$n = 1\nprint('${$n}')\n",
+        "$n = 1\nprint(\"\\${$n}\")\n",
+    ] {
+        assert!(found(src).is_empty(), "{src}");
+    }
+}
+
+#[test]
+fn the_interpolation_hint_shows_the_whole_corrected_form() {
+    let src = "$n = 1\nprint(\"${$n ?? 'x'}\")\n";
+    let d = source_diags(src);
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0].hint.as_deref(), Some("write `${n ?? 'x'}`"));
+}
+
 // ── MIX-W2312 bareword null ─────────────────────────────────────────
 
 fn source_diags(src: &str) -> Vec<mix::analyzer::Diagnostic> {
