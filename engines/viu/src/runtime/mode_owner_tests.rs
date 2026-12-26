@@ -178,32 +178,37 @@ fn scene_corner_borrows_first_display_page_and_keeps_click_attribution() {
 
 #[test]
 fn an_owner_that_takes_over_in_flight_applies_its_own_mode() {
-    let mut state = scene_state();
-    // The default settings own the bottom edge, so start without their records.
-    state.preferences = crate::preferences::Preferences::default();
-    assert_eq!(state.mode_owner("bottom").as_str(), Some("scenes"));
-    mount_page(&mut state, "bottom");
-    state.input_at("first", "bottom", PanelInput::Pin, Some(Source::human()));
-    start_scene_write(&mut state).expect("queued scene write");
-    let snapshot = state.settings_snapshot.clone().unwrap();
-    state.preferences =
-        crate::preferences::Preferences::prepare(&settings::view::Panels::of(&snapshot.values))
-            .unwrap();
-    assert_eq!(state.mode_owner("bottom").as_str(), Some("settings"));
-    state.apply_stored_mode("bottom");
-    assert_eq!(
-        state.panel("first", "bottom").snapshot().mode,
-        PanelMode::Pinned
-    );
-    assert!(finish_scene_write(
-        &mut state,
-        0,
-        &json!({"edge":"bottom","mode":"pinned","stored":true})
-    ));
-    assert_eq!(
-        state.panel("first", "bottom").snapshot().mode,
-        PanelMode::Docked
-    );
+    for (rc, reply) in [
+        (0, json!({"edge":"bottom","mode":"pinned","stored":true})),
+        (10, json!({"error_code":"SCENES_WRITE"})),
+    ] {
+        let mut state = scene_state();
+        // The default settings own the bottom edge, so start without their records.
+        state.preferences = crate::preferences::Preferences::default();
+        assert_eq!(state.mode_owner("bottom").as_str(), Some("scenes"));
+        mount_page(&mut state, "bottom");
+        state.panel("second", "bottom");
+        state.input_at("first", "bottom", PanelInput::Pin, Some(Source::human()));
+        start_scene_write(&mut state).expect("queued scene write");
+        let snapshot = state.settings_snapshot.clone().unwrap();
+        state.preferences =
+            crate::preferences::Preferences::prepare(&settings::view::Panels::of(&snapshot.values))
+                .unwrap();
+        assert_eq!(state.mode_owner("bottom").as_str(), Some("settings"));
+        state.apply_stored_mode("bottom");
+        assert_eq!(
+            state.panel("first", "bottom").snapshot().mode,
+            PanelMode::Pinned
+        );
+        assert_eq!(finish_scene_write(&mut state, rc, &reply), rc == 0);
+        for output in ["first", "second"] {
+            assert_eq!(
+                state.panel(output, "bottom").snapshot().mode,
+                PanelMode::Docked,
+                "{output} after rc {rc}"
+            );
+        }
+    }
 }
 
 #[test]

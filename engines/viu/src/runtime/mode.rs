@@ -481,14 +481,15 @@ pub(super) fn finish_scene_write(shared: &mut State, rc: u8, reply: &Value) -> b
         && reply["mode"] == p.mode.as_str();
     if stored {
         shared.scene_modes.insert(p.edge.clone(), p.mode);
-        // Settings may have taken the edge over since: its mode then applies.
-        shared.apply_stored_mode(&p.edge);
     } else {
         rollback(shared, &p);
         shared
             .errors
             .insert(format!("panel.mode.{}", p.edge), reply.to_string());
     }
+    // The write held back any mode that arrived meanwhile, on every display.
+    // Settings may even own the edge by now: the current owner decides.
+    shared.apply_stored_mode(&p.edge);
     shared.observe_panels();
     shared.wake();
     stored
