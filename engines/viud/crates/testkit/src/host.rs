@@ -515,4 +515,18 @@ impl WireTrait for TestHost {
     fn surface_event(&mut self, event: SurfaceEvent) {
         self.comp.apply(event);
     }
+
+    fn committed_input_geometry(&mut self, surface: &WlSurface) {
+        for space in [&mut self.space, &mut self.other_space] {
+            if let Some(window) = protocols::window::find::in_space(&space.state, surface) {
+                world::comp::geometry::apply_floating_minimum(
+                    &self.comp,
+                    &mut space.state,
+                    &window,
+                    surface,
+                );
+                break;
+            }
+        }
+    }
 }

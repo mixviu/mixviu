@@ -1487,6 +1487,131 @@ fn maximized_clients_with_size_limits_anchor_to_the_usable_top_left() {
     }
 }
 
+fn check_floating_restore_hints(state: xdg_toplevel::State) {
+    let mut h = Harness::new();
+    let (surface, _, top) = h.mapped_toplevel(640, 480);
+    let (id, window) = window(&h, &surface);
+    let origin = (110, 90).into();
+    h.wire
+        .inner
+        .space
+        .state
+        .map_element(window.clone(), origin, false);
+    match state {
+        xdg_toplevel::State::Maximized => {
+            maximize(&mut h, id, &window, true);
+        }
+        xdg_toplevel::State::TiledLeft => {
+            tile(&mut h, id, &window, world::comp::TileSlot::Left);
+        }
+        xdg_toplevel::State::Fullscreen => fullscreen(&mut h, &window, true),
+        _ => unreachable!(),
+    }
+    h.roundtrip();
+    let saved = h.comp().float_geometry(id);
+    top.set_min_size(0, 600);
+    top.set_max_size(620, 0);
+    h.client.commit(&surface);
+    h.roundtrip();
+    let before = count(&h, &top);
+    if state == xdg_toplevel::State::Fullscreen {
+        fullscreen(&mut h, &window, false);
+    } else {
+        maximize(&mut h, id, &window, false);
+    }
+    h.roundtrip();
+    assert_eq!(count(&h, &top), before + 1);
+    configured(&h, &top, (620, 600), false);
+    assert_eq!(
+        slot::rect(&h.wire.inner.space.state, &window),
+        Some(Rectangle::new(origin, (620, 600).into())),
+    );
+    assert_eq!(h.comp().float_geometry(id), saved);
+}
+
+#[test]
+fn floating_restore_hints_from_maximised() {
+    check_floating_restore_hints(xdg_toplevel::State::Maximized);
+}
+
+#[test]
+fn floating_restore_hints_from_tiled() {
+    check_floating_restore_hints(xdg_toplevel::State::TiledLeft);
+}
+
+#[test]
+fn floating_restore_hints_from_fullscreen() {
+    check_floating_restore_hints(xdg_toplevel::State::Fullscreen);
+}
+
+#[test]
+fn floating_minimum_growth_configures_once_even_if_the_client_ignores_it() {
+    let mut h = Harness::new();
+    let (surface, _, top) = h.mapped_toplevel(640, 480);
+    let (_, window) = window(&h, &surface);
+    let origin = (110, 700).into();
+    h.wire
+        .inner
+        .space
+        .state
+        .map_element(window.clone(), origin, false);
+    slot::set_expected_size(&window, (640, 480).into());
+    dispatcher::wayland::compositor::place::arm_size_propagation(&window, (640, 480).into());
+
+    let before = count(&h, &top);
+    top.set_min_size(0, 600);
+    // The changed buffer would otherwise trigger a startup nudge.
+    h.client.attach(&surface, 650, 480);
+    h.roundtrip();
+    assert_eq!(count(&h, &top), before + 1);
+    configured(&h, &top, (640, 600), false);
+    assert_eq!(
+        slot::rect(&h.wire.inner.space.state, &window),
+        Some(Rectangle::new(origin, (640, 600).into())),
+    );
+    for _ in 0..10 {
+        h.client.commit(&surface);
+        h.roundtrip();
+    }
+    assert_eq!(count(&h, &top), before + 1);
+
+    top.set_min_size(0, 500);
+    h.client.commit(&surface);
+    h.roundtrip();
+    assert_eq!(count(&h, &top), before + 1);
+    assert_eq!(slot::decided_size(&window), Some((640, 600).into()));
+}
+
+#[test]
+fn floating_minimum_below_the_slot_sends_no_configure() {
+    let mut h = Harness::new();
+    let (surface, _, top) = h.mapped_toplevel(640, 480);
+    let before = count(&h, &top);
+    top.set_min_size(600, 460);
+    h.client.commit(&surface);
+    h.roundtrip();
+    assert_eq!(count(&h, &top), before);
+}
+
+#[test]
+fn floating_minimum_raised_during_resize_leaves_the_grab_in_charge() {
+    let mut h = Harness::new();
+    let (surface, _, top) = h.mapped_toplevel(640, 480);
+    let serial = h.press(&surface, 0x110);
+    top.resize(
+        h.client.seat(0),
+        serial,
+        xdg_toplevel::ResizeEdge::BottomRight,
+    );
+    h.roundtrip();
+    assert_eq!(h.comp().interactive.map(|grab| grab.edges), Some(10));
+    let before = count(&h, &top);
+    top.set_min_size(0, 600);
+    h.client.commit(&surface);
+    h.roundtrip();
+    assert_eq!(count(&h, &top), before);
+}
+
 #[test]
 fn fullscreen_roundtrip_keeps_tiled_and_maximised_placement_and_recomputes_its_area() {
     use world::comp::{Placement, TileSlot};

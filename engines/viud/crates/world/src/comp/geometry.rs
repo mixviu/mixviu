@@ -10,10 +10,12 @@ use crate::camera::transform::translate::slot;
 use crate::comp::{CompState, FloatGeometry, Interactive, Placement, usable::Reserved};
 use crate::window::interface::record::window::LoopWindow;
 use dispatcher::state::PopupWindowBounds;
+use dispatcher::wire::trait_::surface_event::SurfaceHandle;
 use protocols::window::shell;
 use smithay::desktop::{Space, Window};
 use smithay::output::Output;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, Size};
 use surfaces::SurfaceId;
 
@@ -492,7 +494,7 @@ fn transition(
         // Floating changes where that exit must land, without moving it now.
         if restoring_float
             && let Some(mut restore) = window.fullscreen()
-            && let Some(area) = floating_area(comp, space, id, window)
+            && let Some(area) = saved_floating_area(comp, space, id, window)
         {
             restore.restore_loc = area.loc;
             restore.restore_size = area.size;
@@ -535,6 +537,17 @@ fn transition(
 }
 
 fn floating_area(
+    comp: &CompState,
+    space: &Space<Window>,
+    id: SurfaceId,
+    window: &Window,
+) -> Option<Rectangle<i32, Logical>> {
+    let mut area = saved_floating_area(comp, space, id, window)?;
+    area.size = clamp_floating_size(window, area.size);
+    Some(area)
+}
+
+fn saved_floating_area(
     comp: &CompState,
     space: &Space<Window>,
     id: SurfaceId,
@@ -809,6 +822,77 @@ pub fn clamp_size(size: (i32, i32), (min, max): ((i32, i32), (i32, i32))) -> (i3
     (axis(size.0, min.0, max.0), axis(size.1, min.1, max.1))
 }
 
+pub(crate) fn clamp_floating_size(window: &Window, size: Size<i32, Logical>) -> Size<i32, Logical> {
+    if window.toplevel().is_none() {
+        return size;
+    }
+    clamp_size((size.w, size.h), size_hints(window)).into()
+}
+
+#[derive(Default)]
+struct CommittedMinimum(std::cell::Cell<(i32, i32)>);
+
+/// The commit drain has applied the root's state and buffer geometry.
+/// Remember the minimum even when placement or a grab owns the slot.
+pub fn apply_floating_minimum(
+    comp: &CompState,
+    space: &mut Space<Window>,
+    window: &Window,
+    surface: &WlSurface,
+) -> bool {
+    if !window
+        .toplevel()
+        .is_some_and(|top| top.wl_surface() == surface)
+    {
+        return false;
+    }
+    let hints = size_hints(window);
+    let previous = window
+        .user_data()
+        .get_or_insert(CommittedMinimum::default)
+        .0
+        .replace(hints.0);
+    let (min_w, min_h) = hints.0;
+    if min_w <= previous.0 && min_h <= previous.1 {
+        return false;
+    }
+    let Some(id) = comp.registry.id_for_handle(&SurfaceHandle::wl(surface)) else {
+        return false;
+    };
+    if !comp.registry.get(id).is_some_and(|record| record.mapped())
+        || comp.placement(id).constrained()
+        || fullscreen_owns(window)
+        || comp.interactive.as_ref().is_some_and(|grab| grab.id == id)
+    {
+        return false;
+    }
+    let Some(mut area) = slot::rect(space, window) else {
+        return false;
+    };
+    if !(min_w > previous.0 && min_w > area.size.w || min_h > previous.1 && min_h > area.size.h) {
+        return false;
+    }
+    area.size = clamp_size((area.size.w, area.size.h), hints).into();
+    if let Some((_, usable)) = target(comp, space, id, window) {
+        area.loc = keep_titlebar_usable(window, area, usable);
+    }
+    apply(space, window, area, false);
+    true
+}
+
+fn keep_titlebar_usable(
+    window: &Window,
+    area: Rectangle<i32, Logical>,
+    usable: Rectangle<i32, Logical>,
+) -> Point<i32, Logical> {
+    let (left, top, right) =
+        decor::window::extents(window).map_or((0, 0, 0), |e| (e.left, e.top, e.right));
+    let at = (f64::from(area.loc.x - left), f64::from(area.loc.y - top));
+    let titlebar = (area.size.w.saturating_add(left + right), top.max(1)).into();
+    let (x, y) = super::usable::inside_area(usable, at, titlebar);
+    (x as i32 + left, y as i32 + top).into()
+}
+
 /// End a grab for an explicit policy operation, without committing a drag zone.
 /// The caller applies the ended grab and redraws to hide any preview.
 pub fn finish_interactive(comp: &mut CompState, id: SurfaceId) -> bool {
@@ -990,6 +1074,7 @@ fn move_window(
                         false,
                     )
                 };
+            let restored = clamp_floating_size(window, restored);
             let (w, h) = (restored.w.max(1), restored.h.max(1));
             let restored = Size::from((w, h));
             let pointer = grab.pointer_start + Point::from(grab.delta);

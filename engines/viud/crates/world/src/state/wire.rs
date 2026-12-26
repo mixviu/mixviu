@@ -383,10 +383,16 @@ impl WireTrait for Orchestrator {
         while let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
             root = parent;
         }
-        if let Some(window) = find::in_space(&self.owning_space(&root).state, &root)
-            && crate::comp::input_geometry::observe(&window)
-        {
-            self.comp.mark_input_geometry_dirty();
+        let world = self
+            .surface_world(&root)
+            .unwrap_or_else(|| self.worlds.spawn_target());
+        let (comp, space) = self.comp_space_of_mut(world);
+        if let Some(window) = find::in_space(space, &root) {
+            let resized =
+                crate::comp::geometry::apply_floating_minimum(comp, space, &window, surface);
+            if crate::comp::input_geometry::observe(&window) || resized {
+                comp.mark_input_geometry_dirty();
+            }
         }
     }
 

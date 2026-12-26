@@ -134,9 +134,15 @@ pub fn fullscreen_set_in_space(
             .and_then(|handle| comp.registry.id_for_handle(&handle));
         let placement =
             id.and_then(|id| crate::comp::geometry::placement_area(comp, space, id, window));
-        let (loc, size) = placement.map_or((restore.restore_loc, restore.restore_size), |area| {
-            (area.loc, area.size)
-        });
+        let (loc, size) = placement.map_or_else(
+            || {
+                (
+                    restore.restore_loc,
+                    crate::comp::geometry::clamp_floating_size(window, restore.restore_size),
+                )
+            },
+            |area| (area.loc, area.size),
+        );
 
         space.map_element(window.clone(), loc, false);
 
