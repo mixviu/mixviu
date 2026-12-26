@@ -23,8 +23,7 @@ fn harness(widget: Widget) -> Harness<'static, Fixture> {
         .build_ui_state(
             |ui, s: &mut Fixture| {
                 s.widgets.begin_frame();
-                s.events
-                    .extend(s.widgets.widget(ui, &s.widget, &json!({})));
+                s.events.extend(s.widgets.widget(ui, &s.widget, &json!({})));
                 s.widgets.finish_frame().unwrap();
             },
             Fixture {

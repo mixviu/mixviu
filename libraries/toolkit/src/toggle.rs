@@ -20,6 +20,7 @@
 
 use crate::chrome::{self, Chrome};
 use design::family::style::{Switch as SwitchStyle, Toggle as ToggleStyle};
+use egui::accesskit::Action;
 use egui::emath::GuiRounding;
 use egui::{
     Color32, Event, Key, PointerButton, Rect, Response, Role, Sense, Stroke, StrokeKind, TextStyle,
@@ -36,6 +37,9 @@ pub fn flipped(response: &Response) -> bool {
     response.clicked()
         && (response.clicked_by(PointerButton::Primary)
             || response.ctx.input(|i| {
+                if i.has_accesskit_action_request(response.id, Action::Click) {
+                    return true;
+                }
                 let mut held = false;
                 for event in &i.events {
                     if let Event::Key {

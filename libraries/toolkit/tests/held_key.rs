@@ -81,6 +81,46 @@ fn a_pointer_and_an_accessibility_click_each_flip() {
 }
 
 #[test]
+fn an_accessibility_click_counts_while_a_key_is_held() {
+    let ctx = egui::Context::default();
+    toolkit::install(&ctx, &toolkit::Theme::embedded());
+    let mut checked = false;
+    let mut id = None;
+    let mut frame = |events: Vec<Event>| {
+        let mut flips = 0;
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            let response = ui.add(Checkbox::new(&mut checked, "Grid"));
+            response.request_focus();
+            id = Some(response.id);
+            flips += usize::from(response.changed());
+        })
+        .drop_without_applying_deltas();
+        (flips, id.unwrap())
+    };
+    let press = Event::Key {
+        key: Key::Space,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    let (_, id) = frame(vec![]);
+    assert_eq!(frame(vec![press.clone()]).0, 1);
+    assert_eq!(frame(vec![press.clone()]).0, 0, "a repeat alone");
+    let click = Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+        action: egui::accesskit::Action::Click,
+        target_tree: egui::accesskit::TreeId::ROOT,
+        target_node: id.accesskit_id(),
+        data: None,
+    });
+    assert_eq!(frame(vec![press, click]).0, 1, "a repeat and a click");
+}
+
+#[test]
 fn a_held_key_still_repeats_on_a_plain_button() {
     let mut h = harness();
     h.get_by_label("Step").focus();
