@@ -651,7 +651,7 @@ impl Host {
                 Some(menus) => (0, menus),
                 None => (
                     10,
-                    json!({"error_code":"NOT_FOUND","message":"viewport is not open"}),
+                    json!({"error_code":"NOT_FOUND","message":"viewport is not open","hint":"Omit viewport for the app window or supply an open child viewport."}),
                 ),
             });
             return;

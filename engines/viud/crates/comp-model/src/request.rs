@@ -145,6 +145,7 @@ pub enum WindowOp {
         id: u64,
         generation: u64,
         command: String,
+        menu_serial: Option<u64>,
     },
     /// The polite close (xdg `close` / X11 `WM_DELETE_WINDOW`).
     Close {
@@ -191,6 +192,17 @@ pub enum WindowOp {
         name: String,
         persist: bool,
     },
+}
+
+pub const APP_MENU_STRING_BYTES: usize = 256;
+
+/// Disallow control characters, including directional overrides and isolates.
+pub fn app_menu_control(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{206f}')
+}
+
+pub fn app_menu_action_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= APP_MENU_STRING_BYTES && !id.chars().any(app_menu_control)
 }
 
 /// One-shot launch hint, consumed by a new toplevel before its first configure.
@@ -1279,19 +1291,22 @@ pub fn parse_window_command(
             }))
         }
         "comp.window.action" => {
-            let object = args_object(args, &empty, &["id", "generation", "command"])?;
+            let object = args_object(args, &empty, &["id", "generation", "command", "menu_serial"])?;
             let (id, generation) = required_target(object)?;
+            let menu_serial = window_arg(object, "menu_serial")?;
             let command = object
                 .get("command")
                 .and_then(Value::as_str)
                 .filter(|id| {
-                    !id.is_empty()
-                        && id.len() <= 128
-                        && id.bytes().all(|b| {
+                    !id.is_empty() && if menu_serial.is_some() {
+                        app_menu_action_id(id)
+                    } else {
+                        id.len() <= 128 && id.bytes().all(|b| {
                             b.is_ascii_lowercase()
                                 || b.is_ascii_digit()
                                 || matches!(b, b'.' | b'-' | b'_')
                         })
+                    }
                 })
                 .ok_or_else(|| {
                     invalid_argument(
@@ -1305,6 +1320,7 @@ pub fn parse_window_command(
                 id,
                 generation,
                 command,
+                menu_serial,
             }))
         }
         "comp.window.close" => {

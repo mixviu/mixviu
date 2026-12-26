@@ -1029,12 +1029,17 @@
   },
   "comp.window.decorations": {
     "params": {"id":"integer", "generation":"integer", "show":"boolean", "remember?":"boolean"},
-    "reply": "Set the person's choice for this window. With remember, also set the default for its app. The window row reports title_bar hidden with title_bar_reason person, rule or app. A viu client hides its entire header and restores it on show. A refusal includes a hint.",
+    "reply": "Set the person's choice for this window. With remember, also set the default for its app. The window row reports title_bar hidden with title_bar_reason person, rule or app. A viu client hides its entire header and restores it on show. A client drawing its own bar without following viud is refused with a hint.",
     "source": "engines/viud/crates/decor/src/title_bar.rs"
   },
+  "comp.window.action": {
+    "params": {"id":"integer", "generation":"integer", "command":"string", "menu_serial?":"integer"},
+    "reply": "Queue an enabled title-bar action. With menu_serial, queue an App Menu action only while that popup, window generation and app target still match. A stale popup action is refused with a hint.",
+    "source": "engines/viud/crates/policy-host/src/control.rs"
+  },
   "shell.ui.menu": {
-    "params": {"op":"list | open | pick | close", "path?":"string[]"},
-    "reply": "Drive the local window menu opened by comp.window.placement_menu. List returns target, menus and a nullable hint. Open a submenu or pick an enabled action by its path of row labels. Open and close return the open flag. A refused path returns MENU_REFUSED.",
+    "params": {"op":"list | open | pick | close", "serial?":"integer", "path?":"string[]"},
+    "reply": "List returns the window target, popup serial, menus and a nullable hint. Pass that serial with open, pick or close. Open a submenu or pick an enabled action by its path of row labels. Refusals return rc10 MENU_REFUSED with a hint. Mesh callers get rc10 FORBIDDEN and a hint to call from the local broker.",
     "source": "engines/viu/src/runtime/window_menu.rs"
   },
   "shell.ui.stats": {

@@ -146,9 +146,14 @@ pub fn execute_action(window: &Window, command: &str) -> bool {
         return false;
     }
     let app = app_id(window).unwrap_or_default();
+    emit_action(&service, menu_viewport(&app), command)
+}
+
+/// Queue an action after the placement menu has checked the target.
+pub fn emit_action(service: &str, viewport: Option<&str>, command: &str) -> bool {
     ACTION_EMIT.with_borrow(|emit| {
         emit.as_ref()
-            .is_some_and(|emit| emit(&service, menu_viewport(&app), command))
+            .is_some_and(|emit| emit(service, viewport, command))
     })
 }
 

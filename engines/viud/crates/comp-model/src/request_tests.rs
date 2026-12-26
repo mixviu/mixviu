@@ -725,7 +725,8 @@ fn step_eight_window_commands_parse_and_refuse_by_field() {
         Ok(WindowCommand::Op(WindowOp::Action {
             id: 7,
             generation: 3,
-            command: "file.save".into()
+            command: "file.save".into(),
+            menu_serial: None,
         }))
     );
     for args in [

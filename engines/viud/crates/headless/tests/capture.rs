@@ -5437,16 +5437,11 @@ fn super_window_actions_and_title_bar_bus_verb() {
     let mut csd_app = Pattern::sized(connect(&mut process), "super-csd", (180, 120), false);
     csd_app.wait_callback(0);
     let csd = bus.window_for("super-csd", &mut [&mut csd_app]);
-    for show in [false, false, true] {
-        let reply = bus.call("comp.window.decorations", set(&csd, show, true));
-        let state = if show { "shown" } else { "hidden" };
-        assert_eq!(reply["title_bar"], state);
-        let row = bus.window_for("super-csd", &mut [&mut csd_app]);
-        assert_eq!(row["title_bar"], state);
-        if !show {
-            assert_eq!(row["title_bar_reason"], "person");
-        }
-    }
+    let refusal = bus.call_rc("comp.window.decorations", set(&csd, false, true), 10);
+    assert_eq!(refusal["reason"], "This app draws its own title bar");
+    assert!(refusal["hint"].is_string());
+    let row = bus.window_for("super-csd", &mut [&mut csd_app]);
+    assert_eq!(row["title_bar"], "client");
 
     // A drag whose window unmaps ends there, even when the window maps again
     // before the release: the next press reaches the app, the window is not
@@ -5546,13 +5541,7 @@ fn super_window_actions_and_title_bar_bus_verb() {
         .collect();
     assert_eq!(
         titles,
-        [
-            &json!("hidden"),
-            &json!("shown"),
-            &json!("hidden"),
-            &json!("shown"),
-            &json!("hidden")
-        ]
+        [&json!("hidden"), &json!("shown"), &json!("hidden")]
     );
 
     // A drag under way when the session locks ends with the lock: the window

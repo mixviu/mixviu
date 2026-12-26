@@ -11,6 +11,7 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Size},
 };
 use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
 use surfaces::SurfaceId;
 
 const MAP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -30,6 +31,8 @@ struct WindowState {
 
 #[derive(Debug)]
 pub(super) struct Target {
+    serial: u64,
+    app: Option<(String, String)>,
     id: SurfaceId,
     window: Window,
     state: WindowState,
@@ -38,6 +41,25 @@ pub(super) struct Target {
     workspace: u32,
     armed: bool,
     map_deadline: Instant,
+}
+
+/// Revalidate on the compositor thread, where window and popup replacement
+/// are ordered with action admission.
+pub fn pick_app(lp: &mut Loop, id: SurfaceId, generation: u64, serial: u64, command: &str) -> bool {
+    service(lp);
+    let comp = &mut lp.inner.comp;
+    let Some(menu) = comp.window_menu.as_ref() else { return false };
+    let Some((service, viewport)) = &menu.app else { return false };
+    if menu.id != id || menu.state.generation != generation || menu.serial != serial
+        || decor::window::app_menu_target(&menu.window) != menu.app
+    {
+        return false;
+    }
+    let queued = decor::window::emit_action(service, (!viewport.is_empty()).then_some(viewport.as_str()), command);
+    if queued {
+        dismiss(comp);
+    }
+    queued
 }
 
 fn state(lp: &Loop, id: SurfaceId, window: &Window) -> Option<WindowState> {
@@ -93,7 +115,7 @@ fn mapped(lp: &Loop, output: &str) -> bool {
 fn dismiss(comp: &mut CompState) {
     comp.window_menu_escape = false;
     if let Some(menu) = comp.window_menu.take() {
-        comp.queue_placement_menu(json!({"open":false,"id":menu.id.0}));
+        comp.queue_placement_menu(json!({"open":false,"id":menu.id.0,"serial":menu.serial}));
     }
 }
 
@@ -293,7 +315,9 @@ fn request_anchored(
     let title_bar_app_reason = title_bar_reason.or_else(|| {
         decor::title_bar::remember_refusal(app.as_deref(), !app_hidden).map(|(reason, _)| reason)
     });
-    let mut payload = json!({"open":true,"id":id.0,"generation":state.generation,
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    let serial = SERIAL.fetch_add(1, Ordering::Relaxed) + 1;
+    let mut payload = json!({"open":true,"id":id.0,"generation":state.generation,"serial":serial,
         "keep_above":state.keep_above,"all_workspaces":state.all_workspaces,
         "title_bar":decor::title_bar::state(window),"title_bar_reason":title_bar_reason,
         "title_bar_hint":refusal.map(|(_, hint)| hint),
@@ -318,10 +342,13 @@ fn request_anchored(
     }
     lp.inner.comp.window_menu_escape = false;
     // Resolve locally. Only expanding App Menu in the popup asks the app.
-    if let Some((service, viewport)) = decor::window::app_menu_target(window) {
+    let app = decor::window::app_menu_target(window);
+    if let Some((service, viewport)) = &app {
         payload["app"] = json!({"service": service, "viewport": viewport});
     }
     lp.inner.comp.window_menu = Some(Target {
+        serial,
+        app,
         id,
         window: window.clone(),
         state,

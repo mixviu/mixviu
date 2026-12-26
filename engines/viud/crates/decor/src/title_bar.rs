@@ -155,7 +155,9 @@ pub fn refusal(window: &Window) -> Option<(&'static str, &'static str)> {
             "Title bars are off for all windows",
             "the decorations_ssd preference is off (decoration.enabled in the comp snapshot); turn it on and reopen the window, it applies to windows opened afterwards",
         ))
-    } else if window.toplevel().is_none() && !super::window::owns_frame(window) {
+    } else if !super::window::owns_frame(window)
+        && (window.toplevel().is_none() || super::window::app_menu_target(window).is_none())
+    {
         Some((
             "This app draws its own title bar",
             "viud draws no title bar here, so it cannot hide or show one; if the app has a 'use system title bar' setting, turn it on and reopen the window. Super+drag still moves it.",

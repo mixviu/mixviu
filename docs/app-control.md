@@ -2,10 +2,11 @@
 
 ## App menu
 
-Super+right-click opens the window menu. Its first row hides or shows the
-title bar for this window, including viu's menus and captions. Use **Always
-hide for this app** to remember the choice. Plain right-click keeps the
-app's context menu.
+Super+right-click opens viud's window menu. Its first row hides or shows
+viud and viu title bars for the selected window, including viu's menus and
+captions. Use **Always hide for this app** to remember the choice. A window
+that manages its own bar without following viud shows a disabled toggle
+with a hint.
 
 Open **App Menu** at the bottom to read the app's menu bar, even when hidden.
 The shell asks `<app>.ui.menu.list` with `{"bar":true}` once on first expansion,
@@ -13,10 +14,10 @@ including the viewport for a child window. A missing menu or a reply taking
 longer than 150 ms disables that row with a hint. Reopen the window menu to retry.
 
 Agents open `comp.window.placement_menu` with `{"id":7}` and use `shell.ui.menu`
-with `{"op":"list"}` to inspect it. Send `{"op":"open","path":["App Menu"]}`,
-then list again after **Loading…** clears. For example,
-`{"op":"pick","path":["App Menu","File","Open"]}` runs the app's own
-`<app>.execute`. Use `{"op":"close"}` to dismiss without choosing.
+with `{"op":"list"}` to inspect it. Include the returned `serial` with
+`open`, `pick` or `close`. Open the path `["App Menu"]`, then list again
+after **Loading…** clears. Picking `["App Menu","File","Open"]` runs the
+app's own `<app>.execute` once viud verifies the menu and window target.
 
 ## App host
 

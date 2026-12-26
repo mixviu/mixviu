@@ -169,6 +169,9 @@ impl WindowOwner {
     fn decision(&self) -> Decision {
         self.rows
             .values()
+            // Only duplicate projections of this native surface may share
+            // a decision. Each viewport binds its own surface in bind().
+            .filter(|row| self.matches(row))
             .map(|row| Decision {
                 bar_hidden: row["title_bar"] == "hidden",
                 clipped: row["content_clipped"] == true,
@@ -392,6 +395,7 @@ fn bind(
                 return;
             };
             runtime.block_on(async move {
+                let comp = std::env::var("MIX_VIU_COMP_SERVICE").unwrap_or_else(|_| "comp".into());
                 let client = SupervisedClient::connect_options(
                     &format!("csd-{}-{sequence}", std::process::id()),
                     &bus::client_helpers::resolve_noded_url(),
@@ -406,7 +410,7 @@ fn bind(
                 tokio::select! {
                     biased;
                     _ = closed => {}
-                    _ = follow(&client, &mut incoming, &owner, surface, server_pid) => {}
+                    _ = follow(&client, &mut incoming, &owner, &comp, surface, server_pid) => {}
                 }
                 // Release once, before close can await while a replacement
                 // follower starts for the same viewport.
@@ -491,11 +495,11 @@ async fn follow(
     client: &SupervisedClient,
     incoming: &mut BoundedIncomingReceiver,
     owner: &FollowerOwner,
+    comp: &str,
     surface: u32,
     server_pid: u32,
 ) {
-    let comp = std::env::var("MIX_VIU_COMP_SERVICE").unwrap_or_else(|_| "comp".into());
-    let mut window = WindowOwner::new(&comp, std::process::id(), surface, server_pid);
+    let mut window = WindowOwner::new(comp, std::process::id(), surface, server_pid);
     let mut state = client.subscribe_state();
     let mut generation = 0;
     let mut subscribed = false;
@@ -513,7 +517,7 @@ async fn follow(
     let mut get = async |path: &str| {
         tokio::time::timeout(
             deadline,
-            client.call(&comp, "comp.props.get", json!({"path": path})),
+            client.call(comp, "comp.props.get", json!({"path": path})),
         )
         .await
         .ok()
@@ -546,7 +550,7 @@ async fn follow(
                 watching = matches!(
                     tokio::time::timeout(
                         deadline,
-                        client.call(&comp, "comp.props.watch", json!({}))
+                        client.call(comp, "comp.props.watch", json!({}))
                     )
                     .await,
                     Ok(Ok(_))
@@ -734,6 +738,84 @@ mod tests {
             assert_eq!(measure(window.decision()), height);
             assert!(props.requests.is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn live_followers_publish_each_surface_to_its_own_viewport() {
+        let broker = test_broker::Broker::start();
+        let comp = Arc::new(SupervisedClient::connect_options("comp", &broker.url)
+            .connect().await.unwrap());
+        let mut requests = comp.incoming().unwrap();
+        let server = comp.clone();
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = reads.clone();
+        let responder = tokio::spawn(async move {
+            while let Some(request) = requests.recv().await {
+                let body = if request.command == "comp.props.get" {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    let pid = std::process::id();
+                    match request.args["path"].as_str() {
+                        Some("info.instance") => json!("test"),
+                        Some("info.wayland_server_pid") => json!(123),
+                        Some("windows") => json!({
+                            "s1":{"pid":pid,"wayland_surface_id":9,"content_clipped":true,"title_bar":"client"},
+                            "s2":{"pid":pid,"wayland_surface_id":10,"content_clipped":true,"title_bar":"client"}
+                        }),
+                        _ => Value::Null,
+                    }
+                } else {
+                    json!({})
+                };
+                server.respond_parts(request.generation, &request.from, &request.command, request.id.as_deref(), 0, &body.to_string()).await.unwrap();
+            }
+        });
+        let ctx = egui::Context::default();
+        let root = egui::ViewportId::ROOT;
+        let child = egui::ViewportId::from_hash_of("child");
+        let start = |surface, viewport| {
+            let url = broker.url.clone();
+            let ctx = ctx.clone();
+            tokio::spawn(async move {
+                let name = format!("follower-{surface}");
+                let client = SupervisedClient::connect_options(&name, &url).bounded_incoming(32).start();
+                let mut incoming = client.incoming_bounded().unwrap();
+                follow(&client, &mut incoming, &FollowerOwner { ctx, viewport }, "comp", surface, 123).await;
+            })
+        };
+        let root_task = start(9, root);
+        let child_task = start(10, child);
+        let clipped = |viewport| ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(("toolkit.viud-content-clip", viewport))));
+        let hidden = |viewport| ctx.data(|d| d.get_temp::<bool>(bar_key(viewport)));
+        async fn wait(check: impl Fn() -> bool) {
+            tokio::time::timeout(Duration::from_secs(4), async {
+                while !check() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }).await.unwrap();
+        }
+        wait(|| clipped(root) == Some(true) && clipped(child) == Some(true)).await;
+        let baseline = reads.load(Ordering::Relaxed);
+        for (path, new) in [
+            ("windows.s1.title_bar", json!("hidden")),
+            ("windows.s1.content_clipped", json!(false)),
+            ("windows.s2.content_clipped", json!(false)),
+        ] {
+            let mut frame = bus::BusMessage::new();
+            frame.set("command", "props.changed");
+            frame.body = json!({"path":path,"new":new}).to_string();
+            let headers = BTreeMap::from([("name".into(),"comp.props.changed".into()),("retain".into(),"false".into())]);
+            let (rc, body, _) = comp.call_with_headers_raw("noded", "topic.publish", &headers, &frame.to_wire()).await.unwrap();
+            assert_eq!(rc, 0, "{body}");
+            if path == "windows.s1.content_clipped" {
+                wait(|| clipped(root) == Some(false)).await;
+                assert_eq!(clipped(child), Some(true));
+            }
+        }
+        wait(|| clipped(child) == Some(false)).await;
+        assert_eq!(hidden(root), Some(true));
+        assert_eq!(hidden(child), Some(false));
+        assert_eq!(reads.load(Ordering::Relaxed), baseline);
+        for task in [root_task, child_task, responder] { task.abort(); }
     }
 
     #[tokio::test]

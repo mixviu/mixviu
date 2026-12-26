@@ -743,6 +743,7 @@ impl State {
 }
 enum Outgoing {
     ReadMenu(std::sync::Weak<window_menu::Popup>),
+    PickApp(std::sync::Weak<window_menu::Popup>, Value),
     #[cfg(test)]
     Checkpoint(tokio::sync::oneshot::Sender<()>),
     Fire(String, String, Value),
@@ -2556,6 +2557,16 @@ async fn worker_connected(
                     #[cfg(test)]
                     Outgoing::Checkpoint(checkpoint)=>{outgoing_checkpoints.push(checkpoint);}
                     Outgoing::ReadMenu(popup)=>{tokio::spawn(window_menu::read(state.clone(),client.clone(),popup));}
+                    Outgoing::PickApp(popup,args)=>{
+                        let state=state.clone();
+                        let client=client.clone();
+                        let comp=comp.clone();
+                        tokio::spawn(async move {
+                            if let Err((message,hint))=window_menu::pick_app(&state,&client,&comp,popup,args).await {
+                                eprintln!("INFO window menu refused: {message}. {hint}");
+                            }
+                        });
+                    }
                     Outgoing::Fire(to,command,body)=>{let _=client.send(&to,&command,body).await;}
                     Outgoing::Register(output,edge)=>{state.lock().unwrap().panel(&output,&edge);reported.remove(&(output,edge));}
                     Outgoing::Mode(output,edge,mode)=>{if let Some(mode)=PanelMode::parse(&mode) {state.lock().unwrap().input(&output,&edge,PanelInput::SetMode(mode));}}
@@ -2639,12 +2650,21 @@ async fn worker_connected(
                     && command.header("broker_origin") != Some("mesh") {
                     match window_menu::drive(&state,&comp,&args) {
                         Ok((body, action)) => {
-                            if let Some(Outgoing::Fire(to,command,args)) = action {
-                                let _=client.send(&to,&command,args).await;
+                            match action {
+                                Some(Outgoing::Fire(to,command,args)) => {
+                                    let _=client.send(&to,&command,args).await;
+                                    (0,body)
+                                }
+                                Some(Outgoing::PickApp(popup,args)) => {
+                                    match window_menu::pick_app(&state,&client,&comp,popup,args).await {
+                                        Ok(()) => (0,body),
+                                        Err((message,hint)) => (10,json!({"error_code":"MENU_REFUSED","message":message,"hint":hint})),
+                                    }
+                                }
+                                _ => (0,body),
                             }
-                            (0,body)
                         }
-                        Err(message) => (10,json!({"error_code":"MENU_REFUSED","message":message})),
+                        Err((message,hint)) => (10,json!({"error_code":"MENU_REFUSED","message":message,"hint":hint})),
                     }
                 } else if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::PanelOrder) {
                     order::apply(&state, &client, &command, &args).await
@@ -2810,7 +2830,7 @@ fn dispatch(
     if command.header("broker_origin") == Some("mesh") {
         return (
             10,
-            json!({"error_code":"FORBIDDEN","message":"Furniture authority requires a local broker caller"}),
+            json!({"error_code":"FORBIDDEN","message":"Furniture authority requires a local broker caller","hint":"Call from the local broker."}),
         );
     }
     if SceneCommand::parse(service, &command.command) == Some(SceneCommand::Stats) {

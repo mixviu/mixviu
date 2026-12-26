@@ -78,7 +78,7 @@ impl SceneCommand {
                 if kind == Self::Stats {
                     &["output", "viewport"]
                 } else if kind == Self::WindowMenu {
-                    &["op", "path"]
+                    &["op", "path", "serial"]
                 } else {
                     &[]
                 },
