@@ -71,7 +71,7 @@ on timer.tick
   $state.panel_retry_reads = ($state.panel_retry_reads ?? 0) + 1
   try
     if $state.sync_needed then
-      $state = refresh_services($state, true)
+      $state = refresh_services($state, true, false)
     else
       $state = $loader.panel_snapshot($state)
     end
@@ -143,10 +143,10 @@ fn schedule_handover($s)
   return $s
 end
 
-fn refresh_services($s, $reconnect)
+fn refresh_services($s, $reconnect, $mode_event = true)
   $r = $s.io.rpc("noded", "noded.props.get", {})
   $returning = contains((($r ?? {}).services ?? {}).registered ?? [], $s.host) and (not $s.host_live or $reconnect)
-  $s = schedule_handover($loader.services($s, (($r ?? {}).services ?? {}).registered, $reconnect))
+  $s = schedule_handover($loader.services($s, (($r ?? {}).services ?? {}).registered, $reconnect, $mode_event))
   if $returning then
     $s = wake_upgrade($s)
   end
@@ -427,7 +427,13 @@ on "shell.panel.changed"
       if $event.headers.gap == "true" then
         $state = refresh_services($state, true)
       else
+        -- The first notice can arrive before the first snapshot.
+        $settings_revision = ($state.panels.top ?? {}).settings_revision
         $state = schedule_handover($loader.panel_changed($state, $event.args))
+        $current_revision = ($state.panels.top ?? {}).settings_revision
+        if $current_revision != nil and $current_revision != $settings_revision then
+          $state = $loader.retry_edge_modes($state)
+        end
       end
     catch $message, $error
       $state.panel_retry_needed = $loader.panel_transient($error)
@@ -435,6 +441,11 @@ on "shell.panel.changed"
     end
     $state = panel_progress($state)
   end
+end
+
+on scenes.edge.mode desc "Store an explicit mode choice from the scene host"
+  $state = $loader.edge_mode_intent($state, $event.headers, $event.args ?? {})
+  reply($state.rc, json_encode($state.response))
 end
 
 on "shell.scene.changed"
@@ -451,6 +462,9 @@ on "shell.scene.changed"
     $state.scenes[$notice.scene].diagnostics = $notice.diagnostics ?? []
   end
   $state = $loader.scene_notice($state, $notice)
+  if $event.headers.gap != "true" and type($notice.ops) == "list" and contains($notice.ops, "unloaded") then
+    $state = $loader.retry_edge_modes($state)
+  end
   $state = panel_progress($state)
 end
 
@@ -663,6 +677,7 @@ end
 on scenes.ready desc "Behaviour ready {name,generation}; reply requests complete model publication"
   $state = $loader.request($state, "ready", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
+  if $state.rc == 0 then $state = $loader.retry_edge_modes($state) end
   $state = panel_progress($state)
 end
 
