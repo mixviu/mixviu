@@ -4054,7 +4054,7 @@ mod look_tests {
     #[test]
     fn close_button_takes_an_icon_tune_and_is_unchanged_without_one() {
         let green = Color32::from_rgb(120, 255, 160);
-        let plain = Look::of(&Theme::default(), &Value::Null);
+        let plain = Look::of(&tuned(Mode::Dark, &[]), &Value::Null);
         assert_eq!(plain.thumbnail_button(), (plain.button, plain.text));
         let theme = tuned(Mode::Dark, &[("icon", green)]);
         let look = Look::of(&theme, &Value::Null);
