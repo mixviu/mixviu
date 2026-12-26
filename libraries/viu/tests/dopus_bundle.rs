@@ -595,6 +595,7 @@ fn chooser_mix_mounts_shared_frame_and_keeps_native_save_focus_and_rows() {
         let wheel = vec![
             egui::Event::PointerMoved(at),
             egui::Event::MouseWheel {
+                source: egui::MouseWheelSource::Unknown,
                 unit: egui::MouseWheelUnit::Point,
                 delta: egui::vec2(0.0, 5000.0),
                 phase: egui::TouchPhase::Move,
