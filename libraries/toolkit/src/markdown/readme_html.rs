@@ -412,8 +412,11 @@ fn inline_events<'a>(
                 if after_break {
                     text = text.trim_start_matches(whitespace).to_owned().into();
                 }
-                after_break &= text.is_empty();
-                events.push(Event::Code(text));
+                // Empty code shows nothing, so the line has not started yet.
+                if !text.is_empty() {
+                    events.push(Event::Code(text));
+                    after_break = false;
+                }
                 code = None;
             } else {
                 match event {
