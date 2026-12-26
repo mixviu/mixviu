@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+use super::{ObjectId, PointerEventKind, SeatInput};
 use crate::tooltip::TooltipResponse;
 use egui::{Context, Event, PointerButton, Pos2, Rect, Response, pos2, vec2};
 
@@ -6,6 +7,7 @@ const CLOCK: Pos2 = pos2(20.0, 9.0);
 
 #[derive(Default)]
 struct Bar {
+    seat: SeatInput,
     ctx: Context,
     events: Vec<Event>,
     tip: bool,
@@ -14,6 +16,10 @@ struct Bar {
 impl Bar {
     fn enter(&mut self) {
         // Wayland Enter delivers PointerMoved to the layer.
+        let wl = ObjectId::null();
+        let enter = PointerEventKind::Enter { serial: 1 };
+        assert!(self.seat.accepts_pointer(&wl, &enter));
+        self.seat.pointer_over = Some((wl, 1));
         self.events.push(Event::PointerMoved(CLOCK));
     }
 
@@ -27,6 +33,7 @@ impl Bar {
     }
 
     fn hide(&mut self) {
+        self.seat.forget_pointer(&ObjectId::null());
         super::hide_input(
             &self.ctx,
             &mut Default::default(),
@@ -98,6 +105,8 @@ fn remount_accepts_enter_even_before_first_draw() {
     let mut bar = Bar::hovered();
     bar.hide();
     assert!(!bar.draw(1.0).hovered());
+    let motion = PointerEventKind::Motion { time: 1 };
+    assert!(!bar.seat.accepts_pointer(&ObjectId::null(), &motion));
     bar.enter();
     assert!(bar.draw(1.1).hovered());
     bar.hide();

@@ -49,9 +49,9 @@ use smithay_client_toolkit::{
 use super::gpu::{Gpu, Skipped, Target};
 use super::{LayerOptions, LayerProgram, Outputs, SurfaceInfo, input, kinetic, scale, timing};
 
-mod visibility;
 #[cfg(test)]
 mod remount;
+mod visibility;
 use visibility::{Manager, Watcher};
 
 /// A repaint asked for: which surface, and in how long.
@@ -178,6 +178,30 @@ struct SeatInput {
     /// The surface the held buttons were pressed on: their releases go
     /// there, even after the pointer left it.
     button_target: Option<ObjectId>,
+}
+
+impl SeatInput {
+    fn over(&self, wl: &ObjectId) -> bool {
+        self.pointer_over.as_ref().is_some_and(|(id, _)| id == wl)
+    }
+
+    // After unmap, only a fresh enter can restore pointer focus, even
+    // when the wl_surface is reused and an old release arrives late.
+    fn accepts_pointer(&self, wl: &ObjectId, kind: &PointerEventKind) -> bool {
+        matches!(kind, PointerEventKind::Enter { .. })
+            || self.over(wl)
+            || self.button_target.as_ref() == Some(wl)
+    }
+
+    fn forget_pointer(&mut self, wl: &ObjectId) {
+        if self.over(wl) {
+            self.pointer_over = None;
+        }
+        if self.button_target.as_ref() == Some(wl) {
+            self.button_target = None;
+            self.buttons.clear();
+        }
+    }
 }
 
 impl Default for SeatInput {
@@ -351,6 +375,11 @@ impl<P: LayerProgram + 'static> State<P> {
                     surface.frame_pending = false;
                     surface.pending_since = None;
                     surface.frame_gen = surface.frame_gen.wrapping_add(1);
+                    let wl = surface.layer.wl_surface().id();
+                    self.input.forget_pointer(&wl);
+                    for (_, input) in &mut self.parked_inputs {
+                        input.forget_pointer(&wl);
+                    }
                     hide_input(
                         &surface.ctx,
                         &mut surface.kinetic,
@@ -527,22 +556,8 @@ impl<P: LayerProgram + 'static> State<P> {
                 self.input.held.clear();
                 self.stop_repeat();
             }
-            if self
-                .input
-                .pointer_over
-                .as_ref()
-                .is_some_and(|(o, _)| removed.contains(o))
-            {
-                self.input.pointer_over = None;
-            }
-            if self
-                .input
-                .button_target
-                .as_ref()
-                .is_some_and(|t| removed.contains(t))
-            {
-                self.input.button_target = None;
-                self.input.buttons.clear();
+            for wl in &removed {
+                self.input.forget_pointer(wl);
             }
         }
         let handle = self.handle.clone();
@@ -811,12 +826,7 @@ impl<P: LayerProgram + 'static> State<P> {
                 }
             }
         }
-        let over = self
-            .input
-            .pointer_over
-            .as_ref()
-            .is_some_and(|(over, _)| *over == wl.id());
-        if over && cursor != self.input.cursor {
+        if self.input.over(&wl.id()) && cursor != self.input.cursor {
             self.input.cursor = cursor;
             self.set_cursor();
         }
@@ -946,12 +956,16 @@ fn cancel_fling(
 }
 
 fn hide_input(
-    _ctx: &egui::Context,
+    ctx: &egui::Context,
     kinetic: &mut kinetic::Kinetic,
     events: &mut Vec<egui::Event>,
     repaint_at: &mut Option<Instant>,
     dirty: &mut bool,
 ) {
+    // The context survives unmap. A leave may never arrive, PointerGone
+    // keeps buttons down, and synthesising a release could click the widget.
+    ctx.input_mut(|input| input.pointer = Default::default());
+    ctx.stop_dragging();
     cancel_fling(kinetic, events, false, dirty);
     // Preserve the one Cancel for egui to consume on reshow, clearing other
     // pending input. Later interrupts leave this queue and dirty bit untouched.
@@ -1873,8 +1887,14 @@ impl<P: LayerProgram + 'static> PointerHandler for State<P> {
         }
         for event in events {
             let wl = event.surface.id();
+            if !self.input.accepts_pointer(&wl, &event.kind) {
+                continue;
+            }
             // Logical pixels to egui points, at that surface's zoom.
-            let zoom = self.by_wl(&wl).map_or(1.0, |s| s.ctx.zoom_factor());
+            let Some(surface) = self.by_wl(&wl).filter(|s| s.visible) else {
+                continue;
+            };
+            let zoom = surface.ctx.zoom_factor();
             let pos = egui::pos2(
                 event.position.0 as f32 / zoom,
                 event.position.1 as f32 / zoom,
@@ -1889,12 +1909,7 @@ impl<P: LayerProgram + 'static> PointerHandler for State<P> {
                 }
                 PointerEventKind::Leave { .. } => {
                     self.cancel_kinetic();
-                    if self
-                        .input
-                        .pointer_over
-                        .as_ref()
-                        .is_some_and(|(o, _)| *o == wl)
-                    {
+                    if self.input.over(&wl) {
                         self.input.pointer_over = None;
                     }
                     self.push_to(&wl, egui::Event::PointerGone);
