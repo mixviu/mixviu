@@ -164,6 +164,22 @@ fn a_tune_that_meets_its_floors_is_byte_identical() {
 }
 
 #[test]
+fn a_readable_text_colour_is_drawn_and_weak_text_follows_it() {
+    let base = Theme::for_context(DesignContext {
+        scheme: Scheme::Mono,
+        mode: Mode::Dark,
+        ..Default::default()
+    });
+    let yellow = Color32::from_rgb(0xff, 0xd7, 0x5f);
+    let theme = tuned(&base, &[("text", yellow)], &[]);
+    let chrome = Chrome::for_theme(&theme);
+    let served = theme.tuned().unwrap().alphas.weak;
+    assert_eq!(chrome.palette.text, yellow);
+    assert_eq!(chrome.style.weak_alpha, served);
+    assert!(served > Chrome::for_theme(&base).style.weak_alpha);
+}
+
+#[test]
 fn without_a_tune_nothing_is_repaired() {
     let before = REPAIRS.get();
     for context in contexts() {
