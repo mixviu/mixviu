@@ -3,6 +3,7 @@
 
 use comp_model::reply::ControlReply;
 use comp_model::request::{Request, WindowOp, classify};
+use dispatcher::wayland::sessionlock::Phase;
 use policy::bindings::BindingAction;
 use policy_host::geometry;
 use serde_json::{Value, json};
@@ -21,7 +22,19 @@ fn fixture() -> (
     wayland_client::protocol::wl_surface::WlSurface,
     wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel,
 ) {
-    let mut h = Harness::new();
+    fixture_on(Harness::new())
+}
+
+fn fixture_on(
+    mut h: Harness,
+) -> (
+    Harness,
+    SurfaceId,
+    u64,
+    Window,
+    wayland_client::protocol::wl_surface::WlSurface,
+    wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel,
+) {
     let (surface, _, top) = h.mapped_toplevel(640, 480);
     let id = h
         .comp()
@@ -93,6 +106,24 @@ fn operation(h: &mut Harness, window: &Window, op: WindowOp) -> Value {
         WindowOp::TilesGet { output, workspace } => {
             geometry::tiles_get(&host.comp, &host.space.state, output.as_deref(), workspace)
         }
+        WindowOp::TilesSplit {
+            output,
+            workspace,
+            spec,
+        } => {
+            match geometry::tiles_split(
+                &mut host.comp,
+                &host.space.state,
+                output.as_deref(),
+                workspace,
+                spec,
+            ) {
+                Ok(()) => {
+                    geometry::tiles_get(&host.comp, &host.space.state, output.as_deref(), workspace)
+                }
+                Err(reply) => reply,
+            }
+        }
         WindowOp::Minimize { id, generation } => {
             let (reply, effects) =
                 policy::window::set_minimized(&mut host.comp.registry, id, generation, true)
@@ -127,6 +158,907 @@ fn operation(h: &mut Harness, window: &Window, op: WindowOp) -> Value {
 fn restore_focused(h: &mut Harness, id: SurfaceId, generation: u64, window: &Window) {
     if let Some(op) = geometry::restore_focused_op(h.comp(), id, generation, window) {
         operation(h, window, op);
+    }
+}
+
+fn second_window(
+    h: &mut Harness,
+) -> (
+    SurfaceId,
+    u64,
+    Window,
+    wayland_client::protocol::wl_surface::WlSurface,
+) {
+    use dispatcher::wire::trait_::surface_event::SurfaceHandle;
+    let (surface, _, _) = h.mapped_toplevel(640, 480);
+    let handle = h.handle_of(&surface);
+    let id = h.comp().registry.id_for_handle(&handle).unwrap();
+    let generation = h.comp().registry.get(id).unwrap().generation();
+    let window = h
+        .wire
+        .inner
+        .space
+        .state
+        .elements()
+        .find(|window| SurfaceHandle::of_window(window).as_ref() == Some(&handle))
+        .unwrap()
+        .clone();
+    (id, generation, window, surface)
+}
+
+fn tile_events(h: &mut Harness) -> Vec<Value> {
+    use comp_model::observation::ObservationRecord;
+    let locked = h.wire.state.session_lock.phase().active();
+    let host = &mut h.wire.inner;
+    host.comp
+        .observe_tiles(&host.space.state, locked)
+        .into_iter()
+        .filter_map(|record| match record {
+            ObservationRecord::TilesChanged { payload, .. } => Some(payload),
+            _ => None,
+        })
+        .collect()
+}
+
+fn refresh_tiles(h: &mut Harness, windows: &[(SurfaceId, Window)]) {
+    let host = &mut h.wire.inner;
+    geometry::refresh_usable(&mut host.comp, &mut host.space.state, windows);
+}
+
+fn tile_left(h: &mut Harness, id: SurfaceId, generation: u64, window: &Window) {
+    assert_eq!(
+        command(
+            h,
+            window,
+            "comp.window.place_as",
+            json!({"id":id.0,"generation":generation,"placement":"tiled","slot":"left"})
+        )["placement"],
+        "left"
+    );
+}
+
+#[test]
+fn a_tile_closed_under_lock_is_reported_once_after_unlock() {
+    let (mut h, id, generation, window, _, top) = fixture();
+    tile_left(&mut h, id, generation, &window);
+    refresh_tiles(&mut h, &[(id, window)]);
+    let published = tile_events(&mut h);
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0]["windows"][0]["id"], id.0);
+
+    let lock = h.client.lock_session();
+    h.roundtrip();
+    assert_eq!(h.wire.state.session_lock.phase(), Phase::Locking);
+    top.destroy();
+    h.roundtrip();
+    h.service_lifecycle();
+    assert_eq!(h.comp().placement(id), Placement::Floating);
+    refresh_tiles(&mut h, &[]);
+    assert!(
+        tile_events(&mut h).is_empty(),
+        "tiles changed under an accepted lock"
+    );
+
+    let session = &mut h.wire.state.session_lock;
+    session.mark_built("testkit-0");
+    session.mark_presented("testkit-0");
+    assert!(session.confirm_if_presented(["testkit-0"]));
+    h.roundtrip();
+    lock.unlock_and_destroy();
+    h.roundtrip();
+    assert_eq!(h.wire.state.session_lock.phase(), Phase::Unlocked);
+    refresh_tiles(&mut h, &[]);
+    let mut expected = published[0].clone();
+    expected["windows"] = json!([]);
+    assert_eq!(tile_events(&mut h), [expected]);
+    refresh_tiles(&mut h, &[]);
+    assert!(tile_events(&mut h).is_empty());
+}
+
+#[test]
+fn an_unchanged_tile_is_quiet_across_lock_and_unlock() {
+    let (mut h, id, generation, window, _, _) = fixture();
+    tile_left(&mut h, id, generation, &window);
+    let windows = [(id, window)];
+    refresh_tiles(&mut h, &windows);
+    assert_eq!(tile_events(&mut h).len(), 1);
+
+    let lock = h.client.lock_session();
+    h.roundtrip();
+    let session = &mut h.wire.state.session_lock;
+    session.mark_built("testkit-0");
+    session.mark_presented("testkit-0");
+    assert!(session.confirm_if_presented(["testkit-0"]));
+    h.roundtrip();
+    refresh_tiles(&mut h, &windows);
+    assert!(tile_events(&mut h).is_empty());
+
+    lock.unlock_and_destroy();
+    h.roundtrip();
+    assert_eq!(h.wire.state.session_lock.phase(), Phase::Unlocked);
+    refresh_tiles(&mut h, &windows);
+    assert!(tile_events(&mut h).is_empty());
+}
+
+#[test]
+fn aspect_split_reflows_and_emits_only_changed_tiles() {
+    let (mut h, left, left_generation, left_window, left_surface, left_top) = fixture();
+    let (right, right_generation, right_window, _) = second_window(&mut h);
+    let windows = [(left, left_window.clone()), (right, right_window.clone())];
+    let split = |fill| {
+        json!({"output":"testkit-0", "workspace":1,
+        "spec":{"slot":"right","aspect":0.45,"fill":fill}})
+    };
+    for (id, generation, window, slot) in [
+        (left, left_generation, &left_window, "left"),
+        (right, right_generation, &right_window, "right"),
+    ] {
+        assert_eq!(
+            command(
+                &mut h,
+                window,
+                "comp.window.place_as",
+                json!({
+                    "id":id.0, "generation":generation, "placement":"tiled", "slot":slot
+                })
+            )["placement"],
+            slot
+        );
+    }
+    let spec = command(&mut h, &right_window, "comp.tiles.split", split(true))["spec"].clone();
+    assert_eq!(
+        spec,
+        json!({"slot":"right","aspect":0.45,"fill":true,"layout":"split"})
+    );
+    refresh_tiles(&mut h, &windows);
+    let events = tile_events(&mut h);
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0],
+        json!({
+            "output":"o_testkit_0", "workspace":1, "spec":spec,
+            "windows":[
+                {"id":left.0,"slot":"left","rect":{"x":0,"y":0,"width":1434,"height":1080}},
+                {"id":right.0,"slot":"right","rect":{"x":1434,"y":0,"width":486,"height":1080}}
+            ]
+        })
+    );
+    command(&mut h, &right_window, "comp.tiles.split", split(true));
+    refresh_tiles(&mut h, &windows);
+    assert!(
+        tile_events(&mut h).is_empty(),
+        "repeating a split must not emit a delta"
+    );
+    let target = json!({"id":left.0,"generation":left_generation});
+    for fill in [true, false] {
+        command(&mut h, &right_window, "comp.tiles.split", split(fill));
+        refresh_tiles(&mut h, &windows);
+        assert_eq!(tile_events(&mut h).len(), usize::from(!fill));
+        command(&mut h, &left_window, "comp.window.minimize", target.clone());
+        refresh_tiles(&mut h, &windows);
+        let events = tile_events(&mut h);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["windows"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            events[0]["windows"][0]["rect"]["width"],
+            if fill { 1920 } else { 486 }
+        );
+        command(&mut h, &left_window, "comp.window.restore", target.clone());
+        refresh_tiles(&mut h, &windows);
+        let events = tile_events(&mut h);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["windows"][1]["rect"]["width"], 486);
+    }
+    left_top.set_min_size(600, 0);
+    h.client.commit(&left_surface);
+    h.roundtrip();
+    let too_narrow = command(
+        &mut h,
+        &right_window,
+        "comp.tiles.split",
+        json!({
+            "spec":{"slot":"right","px":1500}
+        }),
+    );
+    assert_eq!(too_narrow["error"], "split_too_narrow");
+    assert!(too_narrow["hint"].as_str().unwrap().contains("fraction"));
+
+    h.wire.inner.comp.reserved.insert(
+        "testkit-0".into(),
+        world::comp::usable::Reserved {
+            bottom: 77,
+            ..Default::default()
+        },
+    );
+    refresh_tiles(&mut h, &windows);
+    let events = tile_events(&mut h);
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0]["windows"][1]["rect"],
+        json!({"x":1468,"y":0,"width":452,"height":1003})
+    );
+    refresh_tiles(&mut h, &windows);
+    assert!(tile_events(&mut h).is_empty());
+}
+
+#[test]
+fn hidden_title_bars_remove_the_tile_gap() {
+    use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode;
+    let (mut h, left, _, left_window, left_surface, _) = fixture();
+    let (right, _, right_window, right_surface) = second_window(&mut h);
+    let windows = [(left, left_window.clone()), (right, right_window.clone())];
+    // An SSD mode supplies a title bar. Keep chrome metrics out of this test
+    // so the content rectangles measure the tile gap directly.
+    for (window, surface) in [
+        (&left_window, &left_surface),
+        (&right_window, &right_surface),
+    ] {
+        let top = window.toplevel().unwrap();
+        top.with_pending_state(|state| {
+            state.decoration_mode = Some(Mode::ServerSide);
+        });
+        top.send_configure();
+        h.roundtrip();
+        h.client.commit(surface);
+        h.roundtrip();
+    }
+    h.wire.inner.comp.set_tile_gap(9);
+    for (id, window, tile) in [
+        (left, &left_window, world::comp::TileSlot::Left),
+        (right, &right_window, world::comp::TileSlot::Right),
+    ] {
+        let host = &mut h.wire.inner;
+        geometry::set_placement(
+            &mut host.comp,
+            &mut host.space.state,
+            id,
+            window,
+            Placement::Tiled {
+                slot: tile,
+                output: "testkit-0".into(),
+            },
+        );
+    }
+    for (show, gap) in [
+        ([true, true], 9),
+        ([true, false], 4),
+        ([false, true], 5),
+        ([false, false], 0),
+    ] {
+        for ((_, window), show) in windows.iter().zip(show) {
+            decor::title_bar::set_person(window, show);
+            assert_eq!(decor::title_bar::hidden(window), !show);
+        }
+        refresh_tiles(&mut h, &windows);
+        let space = &h.wire.inner.space.state;
+        let left_end = space.element_location(&left_window).unwrap().x
+            + slot::decided_size(&left_window).unwrap().w;
+        let right_start = space.element_location(&right_window).unwrap().x;
+        assert_eq!(right_start - left_end, gap);
+        assert_eq!(space.element_location(&left_window).unwrap().x, 0);
+        assert_eq!(
+            right_start + slot::decided_size(&right_window).unwrap().w,
+            1920
+        );
+    }
+}
+
+#[test]
+fn fill_tracks_workspace_output_fullscreen_maximise_and_close() {
+    use dispatcher::wire::trait_::wire_trait::WireTrait;
+
+    let (mut h, right, right_generation, right_window, _, right_top) =
+        fixture_on(Harness::two_outputs());
+    let (left, left_generation, left_window, _) = second_window(&mut h);
+    let windows = [(left, left_window.clone()), (right, right_window.clone())];
+    let place_right = |h: &mut Harness, placement, output| {
+        let mut args = json!({"id":right.0,"generation":right_generation,
+            "placement":placement,"output":output});
+        if placement == "tiled" {
+            args["slot"] = json!("right");
+        }
+        command(h, &right_window, "comp.window.place_as", args)
+    };
+    let assert_width = |h: &mut Harness, width| {
+        refresh_tiles(h, &windows);
+        let events = tile_events(h);
+        let event = events
+            .iter()
+            .find(|event| event["output"] == "o_testkit_0" && event["workspace"] == 1)
+            .expect("primary tiles changed");
+        let rows = event["windows"].as_array().unwrap();
+        assert_eq!(rows.len(), if width == 1920 { 1 } else { 2 });
+        let row = rows.iter().find(|row| row["id"] == left.0).unwrap();
+        assert_eq!(row["rect"]["width"], width);
+    };
+    assert_eq!(
+        command(
+            &mut h,
+            &left_window,
+            "comp.window.place_as",
+            json!({
+                "id":left.0,"generation":left_generation,"placement":"tiled","slot":"left",
+                "output":"testkit-0"
+            })
+        )["placement"],
+        "left"
+    );
+    assert_eq!(
+        place_right(&mut h, "tiled", "testkit-0")["placement"],
+        "right"
+    );
+    assert_eq!(
+        command(
+            &mut h,
+            &left_window,
+            "comp.tiles.split",
+            json!({
+                "output":"testkit-0","spec":{"fraction":0.5,"fill":true}
+            })
+        )["spec"]["fill"],
+        true
+    );
+    assert_width(&mut h, 960);
+
+    h.wire.inner.comp.registry.set_workspace(right, 2).unwrap();
+    assert_width(&mut h, 1920);
+    h.wire.inner.comp.registry.set_workspace(right, 1).unwrap();
+    assert_width(&mut h, 960);
+
+    assert_eq!(
+        place_right(&mut h, "tiled", "testkit-1")["output"],
+        "o_testkit_1"
+    );
+    assert_width(&mut h, 1920);
+    assert_eq!(
+        place_right(&mut h, "tiled", "testkit-0")["output"],
+        "o_testkit_0"
+    );
+    assert_width(&mut h, 960);
+
+    for enabled in [true, false] {
+        h.wire
+            .inner
+            .fullscreen_request(right_window.clone(), enabled);
+        h.service_lifecycle();
+        h.roundtrip();
+        assert_eq!(right_window.is_fullscreen(), enabled);
+        assert_width(&mut h, if enabled { 1920 } else { 960 });
+    }
+
+    assert_eq!(
+        place_right(&mut h, "maximized", "testkit-0")["placement"],
+        "maximized"
+    );
+    assert_width(&mut h, 1920);
+    assert_eq!(
+        place_right(&mut h, "tiled", "testkit-0")["placement"],
+        "right"
+    );
+    assert_width(&mut h, 960);
+
+    right_top.destroy();
+    h.roundtrip();
+    h.service_lifecycle();
+    assert_eq!(h.comp().placement(right), Placement::Floating);
+    assert_width(&mut h, 1920);
+}
+
+#[test]
+fn a_floating_dialog_leaves_fill_alone_but_a_second_tile_in_the_same_slot_blocks_it() {
+    let (mut h, left, generation, window, _, top) = fixture();
+    let (dialog, _, dialog_top) = h.mapped_toplevel(320, 240);
+    dialog_top.set_parent(Some(&top));
+    h.client.commit(&dialog);
+    h.roundtrip();
+    let dialog_id = h
+        .comp()
+        .registry
+        .id_for_handle(&h.handle_of(&dialog))
+        .unwrap();
+    let dialog_window = h
+        .wire
+        .inner
+        .space
+        .state
+        .elements()
+        .find(|w| **w != window)
+        .unwrap()
+        .clone();
+    h.wire
+        .inner
+        .space
+        .state
+        .map_element(dialog_window.clone(), (1200, 120), false);
+    let windows = [(left, window.clone()), (dialog_id, dialog_window.clone())];
+    command(
+        &mut h,
+        &window,
+        "comp.window.place_as",
+        json!({
+            "id":left.0,"generation":generation,"placement":"tiled","slot":"left"
+        }),
+    );
+    assert_eq!(
+        command(
+            &mut h,
+            &window,
+            "comp.tiles.split",
+            json!({
+                "spec":{"fraction":0.5,"fill":true}
+            })
+        )["spec"]["fill"],
+        true
+    );
+    refresh_tiles(&mut h, &windows);
+    assert_eq!(h.comp().placement(dialog_id), Placement::Floating);
+    assert_eq!(slot::decided_size(&window).unwrap().w, 1920);
+    assert_eq!(
+        h.wire
+            .inner
+            .space
+            .state
+            .element_location(&dialog_window)
+            .unwrap()
+            .x,
+        1200
+    );
+
+    let generation = h.comp().registry.get(dialog_id).unwrap().generation();
+    assert_eq!(
+        command(
+            &mut h,
+            &dialog_window,
+            "comp.window.place_as",
+            json!({
+                "id":dialog_id.0,"generation":generation,"placement":"tiled","slot":"left"
+            })
+        )["placement"],
+        "left"
+    );
+    refresh_tiles(&mut h, &windows);
+    assert_eq!(slot::decided_size(&window).unwrap().w, 960);
+    assert_eq!(slot::decided_size(&dialog_window).unwrap().w, 960);
+}
+
+#[test]
+fn output_removal_retires_even_a_split_without_visible_tiles() {
+    use comp_model::tiling::SplitSpec;
+
+    let (mut h, id, generation, window, _, _) = fixture_on(Harness::two_outputs());
+    let windows = [(id, window.clone())];
+    let output = h
+        .wire
+        .inner
+        .space
+        .state
+        .outputs()
+        .find(|output| output.name() == "testkit-1")
+        .unwrap()
+        .clone();
+    let args = |workspace| json!({"output":"testkit-1","workspace":workspace});
+    for workspace in [1, 2] {
+        let mut split = args(workspace);
+        split["spec"] = json!({"fraction":0.3});
+        assert_eq!(
+            command(&mut h, &window, "comp.tiles.split", split)["spec"]["fraction"],
+            0.3
+        );
+    }
+    command(
+        &mut h,
+        &window,
+        "comp.window.place_as",
+        json!({
+            "id":id.0,"generation":generation,"placement":"tiled","slot":"right","output":"testkit-1"
+        }),
+    );
+    refresh_tiles(&mut h, &windows);
+    let events = tile_events(&mut h);
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["windows"][0]["id"], id.0);
+    assert_eq!(events[1]["windows"], json!([]));
+
+    h.wire.inner.space.state.unmap_output(&output);
+    refresh_tiles(&mut h, &windows);
+    assert_eq!(h.comp().placement(id), Placement::Floating);
+    let events = tile_events(&mut h);
+    assert_eq!(events.len(), 2);
+    for (event, workspace) in events.iter().zip([1, 2]) {
+        assert_eq!(
+            *event,
+            json!({"output":"o_testkit_1","workspace":workspace,
+            "spec":SplitSpec::default().body(),"windows":[]})
+        );
+    }
+
+    h.wire.inner.space.state.map_output(&output, (1920, 0));
+    refresh_tiles(&mut h, &windows);
+    assert!(tile_events(&mut h).is_empty());
+    for workspace in [1, 2] {
+        let query = command(&mut h, &window, "comp.tiles.get", args(workspace));
+        assert_eq!(query["spec"], SplitSpec::default().body());
+        assert_eq!(query["slots"]["right"], json!([]));
+    }
+}
+
+#[test]
+fn split_checks_the_minimum_of_a_mapped_tile_outside_the_current_space() {
+    let (mut h, id, generation, window, surface, top) = fixture();
+    top.set_min_size(600, 0);
+    h.client.commit(&surface);
+    h.roundtrip();
+    assert_eq!(
+        command(
+            &mut h,
+            &window,
+            "comp.window.place_as",
+            json!({
+                "id":id.0,"generation":generation,"placement":"tiled","slot":"left"
+            })
+        )["placement"],
+        "left"
+    );
+    let host = &mut h.wire.inner;
+    host.comp.registry.set_workspace(id, 2).unwrap();
+    host.space.state.unmap_elem(&window);
+    assert!(host.comp.registry.get(id).unwrap().mapped());
+    let before = command(&mut h, &window, "comp.tiles.get", json!({"workspace":2}));
+    let reply = command(
+        &mut h,
+        &window,
+        "comp.tiles.split",
+        json!({
+            "workspace":2,"spec":{"slot":"right","px":1500}
+        }),
+    );
+    assert_eq!(reply["error"], "split_too_narrow");
+    assert_eq!(reply["id"], id.0);
+    assert_eq!(
+        command(&mut h, &window, "comp.tiles.get", json!({"workspace":2})),
+        before
+    );
+}
+
+#[test]
+fn default_split_can_be_restored_with_a_wide_tile() {
+    let (mut h, id, generation, window, surface, top) = fixture();
+    assert_eq!(
+        command(
+            &mut h,
+            &window,
+            "comp.tiles.split",
+            json!({"spec":{"fraction":0.7}}),
+        )["spec"]["fraction"],
+        0.7
+    );
+    top.set_min_size(1000, 0);
+    h.client.commit(&surface);
+    h.roundtrip();
+    tile_left(&mut h, id, generation, &window);
+
+    let reply = command(
+        &mut h,
+        &window,
+        "comp.tiles.split",
+        json!({"spec":{"fraction":0.5}}),
+    );
+    assert_eq!(
+        reply["spec"],
+        comp_model::tiling::SplitSpec::default().body()
+    );
+    assert_eq!(reply["slots"]["left"][0]["id"], id.0);
+}
+
+#[test]
+fn fill_split_checks_the_usable_width_of_a_lone_tile() {
+    let (mut h, id, generation, window, surface, top) = fixture();
+    top.set_min_size(1000, 0);
+    h.client.commit(&surface);
+    h.roundtrip();
+    tile_left(&mut h, id, generation, &window);
+
+    let reply = command(
+        &mut h,
+        &window,
+        "comp.tiles.split",
+        json!({"spec":{"fraction":0.5,"fill":true}}),
+    );
+    assert_eq!(reply["spec"]["fill"], true);
+    refresh_tiles(&mut h, &[(id, window)]);
+    let events = tile_events(&mut h);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["windows"][0]["rect"]["width"], 1920);
+}
+
+fn fill_workspace_two(h: &mut Harness, id: SurfaceId, generation: u64, window: &Window) {
+    h.wire.inner.comp.registry.set_workspace(id, 2).unwrap();
+    tile_left(h, id, generation, window);
+    assert_eq!(
+        command(
+            h,
+            window,
+            "comp.tiles.split",
+            json!({"workspace":2,"spec":{"fraction":0.5,"fill":true}}),
+        )["spec"]["fill"],
+        true
+    );
+}
+
+fn right_tile_on_workspace_two(h: &mut Harness) -> (SurfaceId, u64, Window) {
+    let (id, generation, window, _) = second_window(h);
+    h.wire.inner.comp.registry.set_workspace(id, 2).unwrap();
+    assert_eq!(
+        command(
+            h,
+            &window,
+            "comp.window.place_as",
+            json!({"id":id.0,"generation":generation,"placement":"tiled","slot":"right"}),
+        )["placement"],
+        "right"
+    );
+    (id, generation, window)
+}
+
+fn switch_workspace(h: &mut Harness, to: u32) {
+    use policy::workspaces::{DefaultOutput, WorkspaceTarget};
+
+    let comp = &mut h.wire.inner.comp;
+    let output = comp.default_output.get_or_insert_with(|| DefaultOutput {
+        key: "o_testkit_0".into(),
+        name: "testkit-0".into(),
+    });
+    comp.workspaces
+        .switch(
+            &comp.registry,
+            Some(output),
+            None,
+            WorkspaceTarget::Index(to),
+            false,
+            None,
+        )
+        .unwrap();
+    comp.workspaces_changed();
+    assert_eq!(comp.current_workspace(), to);
+}
+
+#[test]
+fn workspace_fill_keeps_both_client_sizes_on_switch() {
+    let (mut h, left, generation, left_window, _, _) = fixture();
+    fill_workspace_two(&mut h, left, generation, &left_window);
+    let (right, _, right_window) = right_tile_on_workspace_two(&mut h);
+    let windows = [(left, left_window), (right, right_window)];
+
+    switch_workspace(&mut h, 2);
+    refresh_tiles(&mut h, &windows);
+    h.roundtrip();
+    let sizes = || {
+        windows
+            .each_ref()
+            .map(|(_, window)| slot::decided_size(window))
+    };
+    let split_sizes = [Some((960, 1080).into()); 2];
+    assert_eq!(sizes(), split_sizes);
+    let shown = tile_events(&mut h);
+    assert_eq!(shown[0]["windows"].as_array().unwrap().len(), 2);
+    let mut configure_count = h.client.state.toplevel_configures.len();
+
+    for workspace in [1, 2] {
+        switch_workspace(&mut h, workspace);
+        refresh_tiles(&mut h, &windows);
+        h.roundtrip();
+        let configures = &h.client.state.toplevel_configures;
+        for configure in &configures[configure_count..] {
+            assert_eq!(configure.size, (960, 1080));
+        }
+        configure_count = configures.len();
+        assert_eq!(sizes(), split_sizes);
+        let events = tile_events(&mut h);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["workspace"], 2);
+        assert_eq!(
+            events[0]["windows"].as_array().unwrap().len(),
+            if workspace == 2 { 2 } else { 0 }
+        );
+    }
+}
+
+#[test]
+fn workspace_fill_refuses_a_split_below_the_background_tiles_minimum() {
+    let (mut h, left, generation, window, surface, top) = fixture();
+    top.set_min_size(600, 0);
+    h.client.commit(&surface);
+    h.roundtrip();
+    fill_workspace_two(&mut h, left, generation, &window);
+    let (right, _, _) = right_tile_on_workspace_two(&mut h);
+    assert_eq!(h.comp().current_workspace(), 1);
+    assert!(h.comp().hidden_id(left) && h.comp().hidden_id(right));
+
+    let reply = command(
+        &mut h,
+        &window,
+        "comp.tiles.split",
+        json!({"workspace":2,"spec":{"slot":"left","px":400,"fill":true}}),
+    );
+    assert_eq!(reply["error"], "split_too_narrow");
+    assert_eq!(reply["id"], left.0);
+}
+
+#[test]
+fn workspace_fill_keeps_a_lone_tile_full_on_switch() {
+    let (mut h, id, generation, window, _, _) = fixture();
+    fill_workspace_two(&mut h, id, generation, &window);
+    let windows = [(id, window)];
+
+    for workspace in [2, 1, 2] {
+        switch_workspace(&mut h, workspace);
+        refresh_tiles(&mut h, &windows);
+        assert_eq!(slot::decided_size(&windows[0].1), Some((1920, 1080).into()));
+    }
+}
+
+#[test]
+fn workspace_fill_expands_when_its_background_neighbour_is_minimised() {
+    let (mut h, left, generation, left_window, _, _) = fixture();
+    fill_workspace_two(&mut h, left, generation, &left_window);
+    let (right, right_generation, right_window) = right_tile_on_workspace_two(&mut h);
+    let windows = [(left, left_window), (right, right_window)];
+    switch_workspace(&mut h, 2);
+    refresh_tiles(&mut h, &windows);
+    assert_eq!(slot::decided_size(&windows[0].1), Some((960, 1080).into()));
+
+    switch_workspace(&mut h, 1);
+    refresh_tiles(&mut h, &windows);
+    assert_eq!(
+        command(
+            &mut h,
+            &windows[1].1,
+            "comp.window.minimize",
+            json!({"id":right.0,"generation":right_generation}),
+        )["changed"],
+        true
+    );
+    refresh_tiles(&mut h, &windows);
+    assert_eq!(slot::decided_size(&windows[0].1), Some((1920, 1080).into()));
+    switch_workspace(&mut h, 2);
+    refresh_tiles(&mut h, &windows);
+    assert_eq!(slot::decided_size(&windows[0].1), Some((1920, 1080).into()));
+}
+
+#[test]
+fn tile_event_and_window_list_report_the_content_rect_with_a_title_bar() {
+    use comp_model::snapshot::{PortSnapshot, ReadScopes, dispatch_read};
+    use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode;
+    use smithay::utils::Rectangle;
+
+    let (mut h, id, generation, window, surface, _) = fixture();
+    decor::window::install(decor::ChromeTheme::from_source(
+        decor::ChromeStyle::Win11,
+        None,
+    ));
+    let top = window.toplevel().unwrap();
+    top.with_pending_state(|state| state.decoration_mode = Some(Mode::ServerSide));
+    top.send_configure();
+    h.roundtrip();
+    h.client.commit(&surface);
+    h.roundtrip();
+    decor::title_bar::set_person(&window, true);
+    assert!(!decor::title_bar::hidden(&window));
+    h.wire.inner.comp.set_tile_gap(0);
+    tile_left(&mut h, id, generation, &window);
+    refresh_tiles(&mut h, &[(id, window.clone())]);
+    let events = tile_events(&mut h);
+    assert_eq!(events.len(), 1);
+    let event_rect = &events[0]["windows"][0]["rect"];
+    let outer = Rectangle::new((0, 0).into(), (960, 1080).into());
+    let content = decor::window::content_area(&window, outer);
+    assert!(content.loc.y > outer.loc.y);
+    assert!(content.size.h < outer.size.h);
+    assert_eq!(
+        *event_rect,
+        json!({"x":content.loc.x,"y":content.loc.y,
+            "width":content.size.w,"height":content.size.h})
+    );
+
+    let mut lp = h.policy_loop();
+    std::mem::swap(&mut h.wire.inner.comp, &mut lp.inner.comp);
+    let identity = policy_host::Identity {
+        service: "comp-testkit".into(),
+        version: "test".into(),
+        backend: "nested",
+        engine: "testkit",
+        instance: "test".into(),
+        binding_profile: "nested",
+        port: PortSnapshot {
+            level: "ready",
+            event_seq: 0,
+            lost_count: 0,
+            queue_depth: 0,
+            reply_timeouts: 0,
+            publish_timeouts: 0,
+            slug_collisions: 0,
+            broker: "testkit",
+        },
+    };
+    let snapshot = policy_host::project(&lp, identity, &ReadScopes::All);
+    let (rc, body) = dispatch_read(&snapshot, "comp.windows.list", &json!({}));
+    assert_eq!(rc, 0);
+    let list: Value = serde_json::from_str(&body).unwrap();
+    let row = &list["windows"][0];
+    assert_eq!(row["id"], id.0);
+    for (field, window_field) in [
+        ("y", "window_y"),
+        ("height", "window_height"),
+        ("x", "window_x"),
+        ("width", "window_width"),
+    ] {
+        assert_eq!(row[window_field].as_f64(), event_rect[field].as_f64());
+    }
+}
+
+#[test]
+fn tile_configures_stay_positive_with_tiny_areas_and_large_gaps() {
+    use testkit::client::protocol_id;
+    use world::comp::usable::Reserved;
+
+    for explicit in [false, true] {
+        let (mut h, id, generation, window, _, top) = fixture();
+        h.wire.inner.comp.set_tile_gap(9);
+        let split = json!({"spec":{"slot":"right","px":1500}});
+        if explicit {
+            assert_eq!(
+                command(&mut h, &window, "comp.tiles.split", split.clone())["spec"]["px"],
+                1500
+            );
+        }
+        assert_eq!(
+            command(
+                &mut h,
+                &window,
+                "comp.window.place_as",
+                json!({
+                    "id":id.0,"generation":generation,"placement":"tiled","slot":"bottom_right"
+                })
+            )["placement"],
+            "bottom_right"
+        );
+        for remaining in [2, 1, 0] {
+            h.wire.inner.comp.reserved.insert(
+                "testkit-0".into(),
+                Reserved {
+                    right: 1920 - remaining,
+                    bottom: 1080 - remaining,
+                    ..Default::default()
+                },
+            );
+            refresh_tiles(&mut h, &[(id, window.clone())]);
+            h.roundtrip();
+            assert_eq!(slot::decided_size(&window), Some((1, 1).into()));
+            let configure = h
+                .client
+                .state
+                .toplevel_configures
+                .iter()
+                .rev()
+                .find(|event| event.toplevel == protocol_id(&top))
+                .unwrap();
+            assert_eq!(configure.size, (1, 1));
+        }
+        if explicit {
+            tile_events(&mut h);
+            assert_eq!(
+                command(&mut h, &window, "comp.tiles.split", split.clone())["spec"]["px"],
+                1500
+            );
+            refresh_tiles(&mut h, &[(id, window.clone())]);
+            assert!(tile_events(&mut h).is_empty());
+            let mut fresh = split;
+            fresh["workspace"] = json!(2);
+            assert_eq!(
+                command(&mut h, &window, "comp.tiles.split", fresh)["error"],
+                "split_out_of_range"
+            );
+        }
     }
 }
 
