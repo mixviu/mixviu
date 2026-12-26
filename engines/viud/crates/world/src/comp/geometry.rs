@@ -844,7 +844,11 @@ struct CommittedMinimum(std::cell::Cell<(i32, i32)>);
 
 /// Check the latest committed minimum after a commit, map or grab release.
 /// Leave it unread while another path owns the slot.
-pub fn apply_floating_minimum(comp: &CompState, space: &mut Space<Window>, window: &Window) -> bool {
+pub fn apply_floating_minimum(
+    comp: &CompState,
+    space: &mut Space<Window>,
+    window: &Window,
+) -> bool {
     let Some(top) = window.toplevel() else {
         return false;
     };
