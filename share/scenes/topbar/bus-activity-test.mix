@@ -108,18 +108,83 @@ print(json_encode($pairs))
   end
   -- A ready bar may already have cached a miss before apps registers.
   $handler = before(after($source, "on props.changed\n"), "\non bus.connected")
+  $update = "fn read_setting()" .. before(after($source, "fn read_setting()"), "on apps.changed")
+  $update = replace_must($update, "on topbar.update async", 'fn update($event)')
+  $update = replace_must($update, 'task_start("topbar.update", "{}")', "$state.tasks = $state.tasks + 1")
+  $minute = "fn minute()" .. before(after($source, "sleep($p.seconds_to_next_minute(time()))"), "    end\n  finally") .. "end\n"
+  $change = "fn changed()" .. before(after($source, 'on "settingsd.desktop.keys.default.time"'), "on restart async")
+  $scenes = 'fn scenes($event)' .. before(after($source, "on scenes.changed"), 'on "shell.panel.changed"')
+  $arrival = "fn apps_here()" .. before(after($source, "fn apps_here()"), "fn retry_clicks()")
+  $inventory = "$OPEN = {}" .. before(after($source, "$OPEN = {}"), "fn popup_selection(")
   write_file($probe, '
 $NODED = "noded"
 $APPS = "apps"
-$state = {ready:true, themed:{miss:true}, pushes:0, clock:{changed:false}}
+$ctx = {}
+$POPUPS = {launcher:"launcher",calendar:"calendar"}
 $real = require($1 .. "/../lib/runtime.mix")
-$r = {event_args:fn($e) = $e.args, arrived:$real.arrived, read_clock:fn($c) = {changed:true, reads:($c.reads ?? 0) + 1}}
-fn apps_here() $state.themed = {} end
+$state = {ready:true, themed:{miss:true}, pushes:0, clock:$real.CLOCK, tasks:0, reads:0, syncs:0,
+  gap:false, reading:0, event_reads:0, icon_owed:0, inventory_owed:0, updating:false, setting_due:false, draw_due:false, inventory_due:false}
+$r = {event_args:$real.event_args, arrived:$real.arrived, clock_event:$real.clock_event, clock_minute:$real.clock_minute,
+  read_clock:fn($c,$again=false) = answer_clock($c,$again), popup_open:$real.popup_open, popup_inventory:fn($c,$names) = snapshot()}
+fn answer_clock($clock,$again)
+  $state.reads = $state.reads + 1
+  if $again and $state.interrupt then
+    $state.interrupt = false
+    changed()
+    return merge($clock,{h24:true, owed:0, changed:true})
+  end
+  if $state.newer_event then
+    $state.newer_event = false
+    $state.fail = true
+    changed()
+    $state.fail = false
+    return merge($clock,{h24:true, owed:0, changed:true})
+  end
+  if $state.fail then return merge($clock,{owed:$again ? $clock.owed - 1 : 3, changed:false}) end
+  return merge($clock,{changed:true, owed:0})
+end
+fn snapshot()
+  $state.syncs = $state.syncs + 1
+  if $state.broken then
+    $state.setting_due = true
+    raise("BUS","disconnected")
+  end
+  if $state.mute then return nil end
+  $other = $state.overlap
+  $state.overlap = nil
+  if $other == "older answers first" then
+    apply_popup_inventory({scenes:[{name:"calendar",open:false}]}, $popup_versions)
+  elif $other == "newer answers first" then
+    sync_popup_inventory()
+    return {scenes:[{name:"calendar",open:false},{name:"launcher",open:false}]}
+  elif $other == "gap during the read" then
+    scenes({headers:{gap:"true"},args:{}})
+    $state.mute = true
+    return {scenes:[{name:"calendar",open:false},{name:"launcher",open:false}]}
+  elif $other == "newer fails" then
+    $state.mute = true
+    sync_popup_inventory()
+    $state.mute = false
+    return {scenes:[{name:"calendar",open:false},{name:"launcher",open:false}]}
+  end
+  if $state.close then scenes({headers:{},args:{delta:true,scenes:[{name:"calendar",open:false}]}}) end
+  return {scenes:[{name:"calendar",open:true},{name:"launcher",open:true}]}
+end
+fn renew_icons() $state.themed = {} end
 fn retry_clicks() $state.retries = ($state.retries ?? 0) + 1 end
-fn sync_popup_inventory() $state.syncs = ($state.syncs ?? 0) + 1 end
 fn push_model() $state.pushes = $state.pushes + 1 end
-fn registration($event)
+' .. $arrival .. $inventory .. $update .. $minute .. $change .. $scenes .. '
+fn delivered($event)
 ' .. $handler .. '
+fn drain()
+  if $state.updating then update({headers:{}}) end
+end
+fn registration($event)
+  $before = [$state.reads,$state.syncs,$state.pushes]
+  delivered($event)
+  if not deep_eq($before,[$state.reads,$state.syncs,$state.pushes]) then raise("TEST","registration called the Bus") end
+  drain()
+end
 for $pair in [[[],["apps"]],[["apps"],["apps","other"]]]
   registration({headers:{topic:"noded.props.changed"},args:{path:"services.registered",old:$pair[0],new:$pair[1]}})
 end
@@ -131,7 +196,7 @@ if not $state.clock.changed or $state.pushes != 2 then raise("TEST","settingsd a
 $state.themed = {miss:true}
 registration({headers:{topic:"noded.props.changed"},args:{path:"services.registered",old:["apps"],new:[]}})
 registration({headers:{topic:"noded.props.changed"},args:{path:"services.registered",old:[],new:["apps"]}})
-if $state.themed.miss != nil or $state.pushes != 3 or $state.syncs != nil then raise("TEST","apps restart refreshes icons only") end
+if $state.themed.miss != nil or $state.pushes != 3 or $state.syncs != 0 then raise("TEST","apps restart refreshes icons only") end
 $retries = $state.retries
 registration({headers:{topic:"noded.props.changed"},args:{path:"services.registered",old:["apps"],new:["apps"]}})
 if $state.retries != $retries + 1 or $state.pushes != 3 then raise("TEST","a list change with apps in both retries clicks and draws nothing") end
@@ -141,23 +206,115 @@ if $state.themed.miss != nil or $state.pushes != 4 then raise("TEST","a restart 
 $state.ready = false
 for $header in [true,false]
   $before = $state.pushes
+  $tasks = $state.tasks
+  $retries = $state.retries
   $state.syncs = 0
   $state.themed = {miss:true}
-  $reads = $state.clock.reads
-  registration({headers:{topic:"noded.props.changed",gap:$header ? "true" : "false"},args:{path:"bus.activity",new:{level:"busy"},gap:not $header}})
+  $reads = $state.reads
+  for $i in [1,2,3]
+    delivered({headers:{topic:"noded.props.changed",gap:$header ? "true" : "false"},args:{path:"bus.activity",new:{level:"busy"},gap:not $header}})
+  end
+  if $state.syncs != 0 or $state.pushes != $before or $state.reads != $reads then raise("TEST","gap called the Bus inside props.changed") end
+  if $state.tasks != $tasks + 1 then raise("TEST","one update task per burst") end
+  if $state.retries == $retries then raise("TEST","a waiting click must retry before the minute") end
+  drain()
   if $state.syncs != 1 or $state.pushes != $before + 1 or $state.themed.miss != nil or $state.bus_activity.level != "busy" then raise("TEST","activity gap must refresh popups and draw once") end
-  if $state.clock.reads != $reads + 1 then raise("TEST","a gap can hide settingsd arriving: read the clock once") end
+  if $state.reads != $reads then raise("TEST","gap clock read waits for the minute") end
+  minute()
+  if $state.reads != $reads + 1 then raise("TEST","three gaps need one clock read") end
+  minute()
+  if $state.reads != $reads + 1 then raise("TEST","the next minute is quiet") end
 end
-$reads = $state.clock.reads
+$state.ready = true
+$reads = $state.reads
 registration({headers:{topic:"noded.props.changed"},args:{path:"bus.activity",new:{level:"low"}}})
-if $state.clock.reads != $reads then raise("TEST","an activity update is no reason to read the clock") end
+if $state.reads != $reads then raise("TEST","an activity update is no reason to read the clock") end
+-- The newer failure leaves exactly the same value as before the minute read.
+$state.fail = true
+changed()
+$was = $state.clock
+$state.interrupt = true
+minute()
+if $state.reads != $reads + 3 or $was.owed != 3 or not deep_eq($state.clock,$was) then raise("TEST","older success replaced the newer failed read") end
+minute()
+if $state.clock.owed != 2 then raise("TEST","an unanswered retry is counted") end
+$state.fail = false
+$state.interrupt = true
+minute()
+if $state.clock.h24 or $state.clock.owed != 0 then raise("TEST","newer success must also win") end
+-- Nobody answers for a new gap: the format is still owed three retries.
+$state.fail = true
+delivered({headers:{topic:"noded.props.changed",gap:"true"},args:{}})
+drain()
+minute()
+if $state.clock.owed != 3 then raise("TEST","a failed gap read keeps its retries") end
+$state.fail = false
+minute()
+if $state.clock.owed != 0 then raise("TEST","a retry settles the gap") end
+-- One failed call does not strand the other work, or the minute reads.
+$state.broken = true
+$state.inventory_due = true
+$pushes = $state.pushes
+schedule_update()
+drain()
+if $state.setting_due or $state.inventory_due or $state.draw_due or $state.updating or $state.pushes != $pushes + 1 then raise("TEST","a raise stranded an update") end
+$state.broken = false
+-- Of two event reads, the older answer loses even to a newer failure.
+$state.newer_event = true
+changed()
+if $state.clock.h24 or $state.clock.owed != 3 then raise("TEST","an older event answer replaced a newer one") end
+minute()
+-- A late snapshot must respect a newer close while still updating its sibling.
+$state.close = true
+$OPEN = {}
+scenes({headers:{gap:"true"},args:{}})
+drain()
+if not deep_eq($OPEN,{launcher:true}) then raise("TEST","late inventory undid a popup delta") end
+$state.close = false
+for $order in ["older answers first","newer answers first"]
+  $OPEN = {}
+  $state.overlap = $order
+  scenes({headers:{gap:"true"},args:{}})
+  drain()
+  if not deep_eq($OPEN,{calendar:true,launcher:true}) then raise("TEST","the newest inventory wins: " .. $order) end
+end
+$state.overlap = "newer fails"
+scenes({headers:{gap:"true"},args:{}})
+drain()
+minute()
+drain()
+if not deep_eq($OPEN,{calendar:true,launcher:true}) then raise("TEST","a failed newer inventory is still owed") end
+$state.overlap = "gap during the read"
+scenes({headers:{gap:"true"},args:{}})
+drain()
+$state.mute = false
+minute()
+drain()
+if not deep_eq($OPEN,{calendar:true,launcher:true}) then raise("TEST","a gap during a read is still owed") end
+-- An unanswered inventory is asked for again at the next three minutes.
+$state.mute = true
+$state.syncs = 0
+scenes({headers:{gap:"true"},args:{}})
+drain()
+for $i in [1,2,3,4,5]
+  minute()
+  drain()
+end
+if $state.syncs != 4 then raise("TEST","an unanswered inventory is owed three reads: " .. to_string($state.syncs)) end
+$state.mute = false
+scenes({headers:{gap:"true"},args:{}})
+drain()
+minute()
+drain()
+if $state.syncs != 5 then raise("TEST","an answered inventory is not asked again") end
 ')
-  run_argv_must([env("MIX_TEST_MIX_EXE", "mix"), $probe, $dir], {timeout:4})
+  $out = run_argv([env("MIX_TEST_MIX_EXE", "mix"), $probe, $dir], {timeout:4})
+  if not $out.ok then raise("TEST", $out.stderr) end
   -- The shipped launch and icon code, with apps absent, back, slow and refusing.
   $icons = "fn apps_icon(" .. before(after($source, "fn apps_icon("), "fn button(")
   $launch = "fn launch(" .. before(after($source, "fn launch("), "fn read_bus_activity()")
   $launch = replace_must($launch, 'task_start("launch.waiting", json_encode({key: $key}))', '$state.tasks = $state.tasks + 1')
-  $waiting = "fn waiting_one($event)\n" .. before(after($source, "on launch.waiting async\n"), "\non apps.changed")
+  $waiting = "fn waiting_one($event)\n" .. before(after($source, "on launch.waiting async\n"), "\nfn read_setting()")
   write_file($probe, '
 $APPS = "apps"
 $ICON_THEME = ""
@@ -330,22 +487,6 @@ fn power_model($a,$b,$c) = {}
 fn popup_selection($m) = $m
 ' .. $build .. '
 if build_model().clock.time != "24" then raise("TEST","the clock is older than the icon answer") end
-')
-  run_argv_must([env("MIX_TEST_MIX_EXE", "mix"), $probe], {timeout:4})
-  -- A slow minute retry of the clock setting does not undo a newer read.
-  $minute = "if $state.clock.owed > 0 then\n" .. before(after($source, "if $state.clock.owed > 0 then\n"), "        if $state.icon_owed")
-  write_file($probe, '$state = {clock:{h24:false, owed:1}}
-fn slow($c)
-  $state.clock = {h24:true, owed:0}
-  return merge($c, {owed:0})
-end
-$r = {read_clock:fn($c,$again) = slow($c)}
-' .. $minute .. '
-if not $state.clock.h24 then raise("TEST","the newer read stays") end
-$r = {read_clock:fn($c,$again) = merge($c, {owed:$c.owed - 1})}
-$state.clock = {h24:true, owed:2}
-' .. $minute .. '
-if $state.clock.owed != 1 then raise("TEST","an unanswered retry is counted") end
 ')
   run_argv_must([env("MIX_TEST_MIX_EXE", "mix"), $probe], {timeout:4})
   -- The loader and the launcher take a gap from the header and from the body.
