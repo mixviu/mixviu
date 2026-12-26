@@ -993,6 +993,32 @@ mod notes_handover_tests {
     }
 
     #[test]
+    fn removed_panel_drops_only_its_own_tip() {
+        let mut panel = right_panel();
+        let info = SurfaceInfo {
+            output: Some("test".into()),
+            width: 380,
+            height: 864,
+            scale: 1.0,
+        };
+        for edge in ["top", "right"] {
+            let tip = view::TipAt {
+                tip: view::Tip::default(),
+                anchor: egui::Rect::ZERO,
+            };
+            panel
+                .state
+                .lock()
+                .unwrap()
+                .tips
+                .insert("test".into(), (edge.into(), tip));
+            panel.removed(&egui::Context::default(), &info);
+            let state = panel.state.lock().unwrap();
+            assert_eq!(state.tips.contains_key("test"), edge == "top");
+        }
+    }
+
+    #[test]
     fn handover_panel_release_prunes_output_state() {
         let mut panel = right_panel();
         {

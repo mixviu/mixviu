@@ -50,6 +50,8 @@ use super::gpu::{Gpu, Skipped, Target};
 use super::{LayerOptions, LayerProgram, Outputs, SurfaceInfo, input, kinetic, scale, timing};
 
 mod visibility;
+#[cfg(test)]
+mod remount;
 use visibility::{Manager, Watcher};
 
 /// A repaint asked for: which surface, and in how long.
@@ -349,7 +351,8 @@ impl<P: LayerProgram + 'static> State<P> {
                     surface.frame_pending = false;
                     surface.pending_since = None;
                     surface.frame_gen = surface.frame_gen.wrapping_add(1);
-                    hide_fling(
+                    hide_input(
+                        &surface.ctx,
                         &mut surface.kinetic,
                         &mut surface.events,
                         &mut surface.repaint_at,
@@ -942,7 +945,8 @@ fn cancel_fling(
     }
 }
 
-fn hide_fling(
+fn hide_input(
+    _ctx: &egui::Context,
     kinetic: &mut kinetic::Kinetic,
     events: &mut Vec<egui::Event>,
     repaint_at: &mut Option<Instant>,
@@ -1099,7 +1103,13 @@ mod tests {
             |fired| *fired += 1
         ));
         assert!(timer.is_armed());
-        hide_fling(&mut k, &mut events, &mut repaint_at, &mut dirty);
+        hide_input(
+            &egui::Context::default(),
+            &mut k,
+            &mut events,
+            &mut repaint_at,
+            &mut dirty,
+        );
         assert!(timer.arm(
             &handle,
             kinetic::deadline(repaint_at, k.deadline()),
