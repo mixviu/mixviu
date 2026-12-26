@@ -387,10 +387,17 @@ fn restored_title_bar_choice_sizes_the_tile_when_the_app_id_is_early_or_late() {
                 matches!(h.comp().placement(id), Placement::Tiled { .. }),
                 "late {late}"
             );
+            // The host makes this pass on every dispatch; the harness has none.
+            let host = &mut h.wire.inner;
+            geometry::refresh_usable(
+                &mut host.comp,
+                &mut host.space.state,
+                &[(id, window.clone())],
+            );
+            h.roundtrip();
             let host = &h.wire.inner;
             let area = geometry::placement_area(&host.comp, &host.space.state, id, &window);
             let size = area.unwrap().size;
-            // What the client was last told, not only what viud would answer now.
             let told = h.client.state.toplevel_configures.last().unwrap().size;
             assert_eq!(told, (size.w, size.h), "late {late}, choice {choice:?}");
             (decor::title_bar::state(&window), size.h)
