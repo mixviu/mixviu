@@ -380,7 +380,19 @@ pub fn draw(
                                 row["read_only"] != true || row["type"] == "label",
                                 |ui| match row["type"].as_str() {
                                     Some("label") => {
-                                        ui.label(&text);
+                                        let shown = ui.label(&text);
+                                        // Each new `reveal` value scrolls the row into view once.
+                                        let seen = ui.scope_id().with("reveal");
+                                        if !row["reveal"].is_null()
+                                            && !ui.is_sizing_pass()
+                                            && ui.ctx().data(|d| d.get_temp::<Value>(seen)).as_ref()
+                                                != Some(&row["reveal"])
+                                        {
+                                            shown.scroll_to_me(None);
+                                            ui.ctx().data_mut(|d| {
+                                                d.insert_temp(seen, row["reveal"].clone())
+                                            });
+                                        }
                                     }
                                     Some("checkbox") => {
                                         let mut checked = text == "true";

@@ -1200,6 +1200,15 @@ impl Widgets {
         self.focus_selection = selection;
         Ok(())
     }
+    /// Take the pending focus, so that a pass that only measures leaves it for
+    /// the pass that shows the widget.
+    pub fn hold_focus(&mut self) -> (Option<String>, Option<[usize; 2]>) {
+        (self.focus.take(), self.focus_selection.take())
+    }
+    /// Give back what [`hold_focus`](Self::hold_focus) took.
+    pub fn restore_focus(&mut self, held: (Option<String>, Option<[usize; 2]>)) {
+        (self.focus, self.focus_selection) = held;
+    }
     pub fn image_states(&self) -> Value {
         self.images.states()
     }

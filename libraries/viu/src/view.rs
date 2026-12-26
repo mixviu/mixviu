@@ -2934,6 +2934,7 @@ impl SceneView {
                         .invisible()
                         .sizing_pass(),
                 );
+                let focus = self.widgets.hold_focus();
                 self.node(
                     &mut measure,
                     child,
@@ -2942,7 +2943,10 @@ impl SceneView {
                     depth + 1,
                     &mut Vec::new(),
                 );
+                self.widgets.restore_focus(focus);
                 let height = measure.min_rect().height().ceil().min(limit);
+                // Content that does not fit moves the panel's own top down.
+                let top = remaining.max.y - height;
                 let mut panel_ui = ui.new_child(egui::UiBuilder::new().max_rect(remaining));
                 let panel = egui::Panel::bottom(egui::Id::unique((key, child, "intrinsic")))
                     .frame(egui::Frame::new())
@@ -2955,7 +2959,7 @@ impl SceneView {
                     d.remove::<f32>(marker);
                 });
                 remaining = panel_ui.available_rect_before_wrap();
-                remaining.max.y = remaining.max.y.min(panel.response.rect.top());
+                remaining.max.y = remaining.max.y.min(panel.response.rect.top()).min(top);
                 continue;
             }
             if edge == "bottom" && placement["size"] == "content" {

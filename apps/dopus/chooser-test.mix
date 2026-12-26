@@ -63,10 +63,10 @@ chooser_check(not $model.values.places.rows[0].selected and $model.values.places
 chooser_check(not $model.up.properties.enabled and deep_eq($nav.ch_up($file_op,$state),$state),"Up is disabled and leaves the chooser unchanged at root")
 
 chooser_check(not has_key($scene,"buttons-pane"),"the separate button pane is gone")
-chooser_check(deep_eq($scene["controls-pane"].children,["name-row","error","controls-scroll"]) and deep_eq($scene["controls-scroll"].children,["options"]),"only the options scroll, below the name row, its buttons and the error")
-$refused=$fresh;$refused.error="Choose a file"
+chooser_check(deep_eq($scene["controls-pane"].children,["name-row","controls-scroll"]) and deep_eq($scene["controls-scroll"].children,["options"]),"only the options scroll, below the name row and its buttons")
+$refused=$fresh;$refused.error="Choose a file";$refused.refusals=2
 $model=$chooser.ch_project($file_op,$refused)
-chooser_check(not $model.error_hidden and $model.values.error[0].value=="Choose a file" and $model.option_rows==0,"a refusal shows in its own row, outside the options")
+chooser_check($model.option_rows==1 and $model.values.options[0].value=="Choose a file" and $model.values.options[0].reveal==2,"a refusal is a row that asks to come into view")
 chooser_check($scene["name-row"].hidden==nil and deep_eq($scene["name-row"].children,["name-cell","filter","footer"]),"both modes put file type between the name cell and footer")
 chooser_check($scene["name-label"]==nil and $scene["name-cell"].hidden==nil and $scene.name.definition.properties.accessible_name=="File name" and $scene.name.hidden=='= $model.save_hidden',"no visible File name label; the field keeps its accessible name and hides in Open")
 chooser_check(deep_eq($scene.footer.children,["cancel","accept"]),"the footer contains both button controls")

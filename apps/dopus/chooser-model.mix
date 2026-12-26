@@ -40,8 +40,8 @@ fn ch_project($file_op,$s)
     $c=$s.request.choices[$i]
     push($options,{id:"choice:"..to_string($i),type:if len($c.options)==0 then "checkbox" else "select" end,label:$c.label,value:$s.choices[$c.id],options:$c.options})
   end
-  -- Beside the buttons, so that it shows however far the choices are scrolled.
-  $error=if $s.error=="" then [] else [{id:"error",type:"label",label:"",value:$s.error,read_only:true}] end
+  -- Each refusal comes into view, however far the choices are scrolled.
+  if $s.error!="" then push($options,{id:"error",type:"label",label:"",value:$s.error,read_only:true,reveal:$s.refusals ?? 0}) end
   $selected_places=[]
   for $p in $s.places
     try
@@ -54,10 +54,10 @@ fn ch_project($file_op,$s)
   $places_open=$s.places_open ?? false
   $pane_toggles=$contract.pane_toggles ?? {}
   $toggle=$pane_toggles["places-toggle"] ?? filter($contract.toolbar,fn($item)=$item.id=="view.toggle-places")[0]
-  $values={form:$s.form,places:$place_value,location:$s.location,name:$s.name,options:$options,error:$error}
+  $values={form:$s.form,places:$place_value,location:$s.location,name:$s.name,options:$options}
   if $filter!=nil then $values.filter=$current end
   $values.files={key:$s.folder,revision:$s.revision,sort:$s.sort,ascending:$s.ascending,columns:$contract.columns,rows:$rows,active:true,context:[],background_context:[]}
-  $model={values:$values,footer:$footer,filter:$filter,focus:$s.focus,save_hidden:$s.request.mode!="save",places_hidden:not $places_open,option_rows:len($options),error_hidden:len($error)==0,effect:$s.effect,ready:true,request:$s.id,folder:$s.folder,selected:$s.selected,choices:$s.choices,current_filter:$s.request.current_filter,name:$s.name,serial:$s.serial,viewport:{size:[615,450],minimum:[360,240],app_id:"mix.dopus.choose."..$s.id}}
+  $model={values:$values,footer:$footer,filter:$filter,focus:$s.focus,save_hidden:$s.request.mode!="save",places_hidden:not $places_open,option_rows:len($options),effect:$s.effect,ready:true,request:$s.id,folder:$s.folder,selected:$s.selected,choices:$s.choices,current_filter:$s.request.current_filter,name:$s.name,serial:$s.serial,viewport:{size:[615,450],minimum:[360,240],app_id:"mix.dopus.choose."..$s.id}}
   $model.places_toggle={id:"places-toggle",kind:"button",label:$toggle.label,initial:"",properties:{style:"icon",icon:$toggle.icon,selected:$places_open}}
   $model.up={id:"up",kind:"button",label:"Up to parent folder",initial:"",properties:{style:"icon",icon:"arrow-up",enabled:$nav.ch_parent($file_op,$s.folder)!=nil}}
   $model.places_control=$places.places_control

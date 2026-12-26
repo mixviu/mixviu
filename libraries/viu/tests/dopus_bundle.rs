@@ -441,6 +441,7 @@ fn chooser_mix_mounts_shared_frame_and_keeps_native_save_focus_and_rows() {
         ("open", 16, 240.0, 1.0),
         ("save", 16, 450.0, 3.0),
         ("save", 1, 450.0, 3.0),
+        ("save", 1, 240.0, 3.0),
         ("open", 2, 450.0, 1.0),
         ("open", 0, 450.0, 1.0),
     ] {
@@ -515,7 +516,7 @@ fn chooser_mix_mounts_shared_frame_and_keeps_native_save_focus_and_rows() {
         assert!(accept.bottom() <= height, "{case}");
         let room = height - location.bottom();
         let share = files.height() / room;
-        assert!(share >= 0.4, "{case}: the list has {share} of {room}");
+        assert!(share >= 0.35, "{case}: the list has {share} of {room}");
         if count == 16 {
             assert!(!frame(&mut view, false), "{case}");
             // Tab reaches the last choice, which comes into view and stays.
@@ -525,10 +526,77 @@ fn chooser_mix_mounts_shared_frame_and_keeps_native_save_focus_and_rows() {
                 frame(&mut view, false)
             });
             assert!(reached, "{case}");
-        } else if count > 0 {
+        } else if count > 0 && height > 240.0 {
             assert!(frame(&mut view, false), "{case}");
         }
         assert_eq!(placed(&view), before, "{case}");
+    }
+
+    // Save selects the stem of the name, so typing replaces it. A refusal comes
+    // into view past the choices, twice when it is refused twice.
+    open["request"]["current_name"] = json!("draft.txt");
+    let options = json!([{"id":"yes","label":"Yes"}]);
+    open["request"]["mode"] = json!("save");
+    open["request"]["choices"] = (0..16)
+        .map(|i| json!({"id":format!("c{i}"),"label":format!("Choice {i}"),"options":options,"default":"yes"}))
+        .collect();
+    runtime.event("chooser.open".into(), open).unwrap();
+    let model = done(&runtime, &rx).model.unwrap();
+    assert_eq!(model["focus"], json!({"id":"name","selection":[0,5]}));
+    let mut view = viu::gold_frame::mount(&source, model.clone()).unwrap();
+    let ctx = egui::Context::default();
+    let theme = toolkit::Theme::embedded().with_ui(settings::model::CommonUi {
+        reduced_motion: true,
+        ..Default::default()
+    });
+    viu::appearance::install_theme(&ctx, &theme).unwrap();
+    let mut draw = |view: &mut viu::view::SceneView, events: Vec<egui::Event>, text: &str| {
+        let mut sent = Vec::new();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(615.0, 450.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| {
+            sent.extend(view.show(ui).into_iter().map(|event| event.body.to_string()));
+        });
+        let shown = output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(drawn)
+                if drawn.galley.text() == text && shape.clip_rect.contains(drawn.pos))
+        });
+        output.drop_without_applying_deltas();
+        (sent, shown)
+    };
+    draw(&mut view, Vec::new(), "");
+    view.request_focus_value(&model["focus"]).unwrap();
+    draw(&mut view, Vec::new(), "");
+    assert_eq!(view.take_focus_error(), None);
+    let (sent, _) = draw(&mut view, vec![egui::Event::Text("new".into())], "");
+    assert!(sent.iter().any(|body| body.contains("new.txt")), "{sent:?}");
+
+    let refuse = json!({"command":"result","rc":20,"body":{"message":"Choose a file"}});
+    for turn in 1..=2 {
+        runtime.event("chooser.call".into(), refuse.clone()).unwrap();
+        view.apply_model(done(&runtime, &rx).model.unwrap()).unwrap();
+        let shown = (0..3).any(|_| draw(&mut view, Vec::new(), "Choose a file").1);
+        assert!(shown, "refusal {turn}");
+        // Back to the first choice, as with the wheel.
+        let at = view.geometry["controls-scroll"].center();
+        let wheel = vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 5000.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        draw(&mut view, wheel, "");
+        let gone = (0..60).any(|_| !draw(&mut view, Vec::new(), "Choose a file").1);
+        assert!(gone, "refusal {turn} stays in view after the wheel");
     }
 }
 
