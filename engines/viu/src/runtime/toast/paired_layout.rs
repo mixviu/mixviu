@@ -466,7 +466,11 @@ fn painted_text(text_scale: f64) -> [SurfaceLayout; 2] {
 fn shell_button_ok_follows_text_size_on_both_cards() {
     for scale in [0.5, 1., 1.25, 1.5, 2., 2.5, 3.] {
         let mut fixture = PairFixture::new(scale);
-        fixture.show_with_labels(&Notification { actions: 1, ..SHORT }, ["OK", "", "", ""]);
+        let note = Notification {
+            actions: 1,
+            ..SHORT
+        };
+        fixture.show_with_labels(&note, ["OK", "", "", ""]);
         fixture.paired_layout(380, 1.);
         let (toast, notes) = fixture.paired_layout(380, 1.);
         for surface in [toast, notes] {
@@ -474,8 +478,25 @@ fn shell_button_ok_follows_text_size_on_both_cards() {
             assert_eq!(surface.fonts["action 1"], 12.5 * scale as f32);
             for role in ["action 1", "card"] {
                 let rect = surface.rects[role];
-                assert!(rect.contains_rect(ink), "{scale}: {ink:?} leaves {role} {rect:?}");
+                assert!(
+                    rect.contains_rect(ink),
+                    "{scale}: {ink:?} leaves {role} {rect:?}"
+                );
             }
+        }
+        if scale == 3. {
+            // At the cap, even giving up all the body space cannot fit four
+            // long actions. The last one must still be reachable by scrolling.
+            fixture.show_notification(&Notification {
+                actions: 4,
+                ..SHORT
+            });
+            fixture.paired_layout(380, 1.);
+            let layout = fixture.program.views["test"].1.layout();
+            let last = layout.nodes["b3"];
+            let scroll = layout.lists.get("card").map_or(0., |area| area.max_scroll());
+            let end = last.translate(vec2(0., -scroll));
+            assert!(layout.nodes["root"].contains_rect(end), "{last:?} {scroll}");
         }
     }
 }
