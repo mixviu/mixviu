@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
--- Isolated Viu/Bus check. Run with mix displays-bus-check.mix [VIU MIX NODED].
+-- Isolated Viu/Bus check. Run with mix apps/prefs/tests/displays-bus-check.mix [VIU MIX NODED].
 $app=dirname(script_path())
-$pb=require("../../tests/lib/private_bus.mix")
+$pb=require("../../../tests/lib/private_bus.mix")
 $bin=env("MIX_PREFIX","/opt/mix").."/bin"
 $viu=args()[0] ?? $bin.."/viu"
 $mix=args()[1] ?? $bin.."/mix"
