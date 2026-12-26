@@ -54,12 +54,12 @@ $SHELL_STUB = join([
   "  reply(0, json_encode([{path: 'flow', enum: ['vertical', 'horizontal']}, {path: 'hidden', type: 'bool'}]))",
   "end",
   "on ui.forward",
-  "  $to = $event.args.to",
-  "  $command = $event.args.command",
-  "  $body = json_encode($event.args.event)",
-  "  send $to $command body=$body timeout=8",
-  "  $code = $rc < 0 ? 20 : $rc",
-  "  reply($code, json_encode($result))",
+  '  $to = $event.args.to',
+  '  $command = $event.args.command',
+  '  $body = json_encode($event.args.event)',
+  '  send $to $command body=$body timeout=8',
+  '  $code = $rc < 0 ? 20 : $rc',
+  '  reply($code, json_encode($result))',
   "end",
   ""
 ], "\n")
@@ -73,12 +73,12 @@ $SCENES_STUB = join([
   "  reply(0, '{}')",
   "end",
   "on scenes.list",
-  "  append_file(env('STUB_OUT') .. '/out/open-reads.jsonl', json_encode($event.args) .. chr(10))",
+  '  append_file(env("STUB_OUT") .. "/out/open-reads.jsonl", json_encode($event.args) .. chr(10))',
   "  reply(0, json_encode({scenes:[{name:'volume',open:true}]}))",
   "end",
   "on scenes.model",
-  "  append_file(env('STUB_OUT') .. '/out/models.jsonl', json_encode($event.args.value) .. chr(10))",
-  "  reply(0, '{}')",
+  '  append_file(env("STUB_OUT") .. "/out/models.jsonl", json_encode($event.args.value) .. chr(10))',
+  "  reply(0, json_encode({name:'volume',accepted:true,revision:1}))",
   "end",
   ""
 ], "\n")
@@ -86,7 +86,7 @@ $SCENES_STUB = join([
 -- The Bus client: one send, one JSON line. The broker stamps its name, not a host's.
 $CLI = join([
   "send $1 $2 timeout=12 body=$3",
-  "print(json_encode({rc: $rc, result: $result}))",
+  'print(json_encode({rc: $rc, result: $result}))',
   ""
 ], "\n")
 
