@@ -165,7 +165,16 @@ pub enum DmarcOutcome {
 }
 
 impl DmarcOutcome {
-    /// The three DMARC values exposed to filters, rules and the Bus.
+    /// Authentication-Results, the Bus and inbound filters distinguish errors.
+    pub fn result_word(&self) -> &'static str {
+        match self {
+            Self::TempError => "temperror",
+            Self::PermError => "permerror",
+            _ => self.verdict(),
+        }
+    }
+
+    /// The three DMARC values supported by the rule matcher.
     pub fn verdict(&self) -> &'static str {
         match self {
             Self::Pass => "pass",

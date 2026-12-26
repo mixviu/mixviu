@@ -1,5 +1,5 @@
 -- The test-blobd-bus stage of ci.mix, run for real in fixture trees with a
--- fake Cargo: it skips without the broker test and runs it when present.
+-- fake Cargo: it is red without the broker test and runs it when present.
 $blobd = require("blobd_bus.mix")
 $mix = realpath("/proc/self/exe")
 $ci = path_join(dirname(dirname(realpath(script_path()))), "ci.mix")
@@ -42,13 +42,12 @@ try
   end
 
   $r = stage("absent", $pass)
-  expect($r.ok, "a tree without the test must pass: " .. $r.stdout)
-  expect(len(filter(lines($r.stdout), fn($l) = contains($l, "Skipping test-blobd-bus"))) == 1, "the skip says so once: " .. $r.stdout)
-  expect(len(recorded()) == 0, "a skip runs no Cargo")
+  expect(not $r.ok, "a tree without the test must fail: " .. $r.stdout)
+  expect(contains($r.stdout, "this tree has no " .. $blobd.test_file), "the failure names the missing file: " .. $r.stdout)
+  expect(len(recorded()) == 0, "a missing test runs no Cargo")
 
   $r = stage("present", $pass)
   expect($r.ok, "a passing test must pass the stage: " .. $r.stdout)
-  expect(not contains($r.stdout, "Skipping"), "a present test is not skipped")
   $ran = recorded()
   expect(len($ran) == 2 and deep_eq($ran[0].argv, ["build", "--locked", "-p", "blobd", "-p", "noded"]), "blobd and noded are built first: " .. json_encode($ran))
   expect(deep_eq($ran[1].argv, ["test", "--locked", "--color", "never", "-p", "blobd", "--lib", "--", "--ignored", "bus_v2_tests"]), "the ignored broker test runs: " .. json_encode($ran))

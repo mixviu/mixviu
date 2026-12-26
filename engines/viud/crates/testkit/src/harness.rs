@@ -533,6 +533,33 @@ impl Harness {
         )
     }
 
+    /// Send a release directly to the primary grab, which owns pointer focus.
+    pub fn release_grab(&mut self, button: u32) {
+        use smithay::backend::input::ButtonState;
+        use smithay::input::pointer::ButtonEvent;
+        use smithay::utils::SERIAL_COUNTER;
+
+        let pointer = self
+            .wire
+            .state
+            .seat
+            .seat
+            .get_pointer()
+            .expect("the primary seat has a pointer");
+        let dispatch = &mut self.wire.state;
+        pointer.button(
+            dispatch,
+            &ButtonEvent {
+                serial: SERIAL_COUNTER.next_serial(),
+                time: 0,
+                button,
+                state: ButtonState::Released,
+            },
+        );
+        pointer.frame(dispatch);
+        self.roundtrip();
+    }
+
     fn pointer_button(
         &mut self,
         surface: &WlSurface,

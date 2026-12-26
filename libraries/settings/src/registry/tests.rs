@@ -114,6 +114,7 @@ fn sample(kind: &Kind, default: Option<&Value>) -> Value {
         Kind::Spawn => json!({"command": ["term"], "bindings": ["Super+T"]}),
         Kind::StartupPlacement => json!({"workspace":4,"placement":"maximized"}),
         Kind::ImportMarker => json!({"state":"pending","claims":["window.gaps"]}),
+        Kind::WindowRule => json!({"app_id":"mixviu.term","workspace":"last"}),
         Kind::Tunable | Kind::AppDomain | Kind::Catalogue(_) => unreachable!(),
     }
 }
@@ -344,6 +345,7 @@ fn the_counts_match_the_design() {
         ("tune", (2, 0)),
         ("wallpaper", (15, 0)),
         ("window", (25, 0)),
+        ("windows", (1, 0)),
         ("workspaces", (4, 0)),
     ]);
     assert_eq!(counts, expected);

@@ -50,8 +50,7 @@ impl Placement {
     }
 }
 
-/// One shared boundary on each axis prevents gaps on odd-sized outputs.
-/// Stored per (output, workspace); stage 1a always uses the default halves.
+/// Fractional boundaries for callers that supply their own fixed split.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TileSplit {
     pub x: f64,
@@ -119,17 +118,30 @@ impl TileSlot {
         let h = area.size.h.max(0);
         let x = (f64::from(w) * split.x.clamp(0.0, 1.0)).round() as i32;
         let y = (f64::from(h) * split.y.clamp(0.0, 1.0)).round() as i32;
+        self.rectangle_at(area, (x, y), gap)
+    }
+
+    pub(super) fn rectangle_at(
+        self,
+        area: Rectangle<i32, Logical>,
+        (x, y): (i32, i32),
+        gap: i32,
+    ) -> Rectangle<i32, Logical> {
+        let w = area.size.w.max(0);
+        let h = area.size.h.max(0);
         // No wider than the area, so the split arithmetic cannot overflow.
         let gap = gap.clamp(0, w.max(h));
         let (lead, trail) = (gap / 2, gap - gap / 2);
         let (left, right) = match self {
             Self::Left | Self::TopLeft | Self::BottomLeft => (0, (x - lead).max(0)),
-            Self::Right | Self::TopRight | Self::BottomRight => ((x + trail).min(w), w),
+            Self::Right | Self::TopRight | Self::BottomRight => (x.saturating_add(trail).min(w), w),
             Self::Top | Self::Bottom => (0, w),
         };
         let (top, bottom) = match self {
             Self::Top | Self::TopLeft | Self::TopRight => (0, (y - lead).max(0)),
-            Self::Bottom | Self::BottomLeft | Self::BottomRight => ((y + trail).min(h), h),
+            Self::Bottom | Self::BottomLeft | Self::BottomRight => {
+                (y.saturating_add(trail).min(h), h)
+            }
             Self::Left | Self::Right => (0, h),
         };
         Rectangle::new(

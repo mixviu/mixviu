@@ -32,6 +32,7 @@ pub mod observation;
 pub mod prop_path;
 pub mod reply;
 pub mod request;
+pub mod rules;
 pub mod snapshot;
 pub mod tiling;
 

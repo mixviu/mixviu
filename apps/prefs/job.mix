@@ -3,6 +3,7 @@
 -- version: 0.1.0
 $app=require("../../libraries/viu/mix/app-call.mix")
 $settings=require("settings-read.mix")
+$displays=require("displays.mix")
 on job.run
   $a=$event.args
   try
@@ -15,6 +16,9 @@ on job.run
     $seconds=if contains(["releases.list","releases.notes","releases.status"],$a.command) then 30 elif $a.command=="releases.check" then 600 else 14400 end
     $r=$app.viu_app_raw_within("releases",$a.command,$a.body,$seconds)
     reply($r.rc,json_encode({op:"release",command:$a.command,peer_rc:$r.rc,answer:$r.body,message:$r.message,absent:$app.viu_app_absent($r,"releases"),uncertain:$r.rc!=0 and type($r.body)=="map" and $r.body.error_code=="OUTCOME_UNKNOWN"}))
+  elif $a.op=="display-read" then
+    $r=$displays.read_scope($a,fn($service,$command,$body)=$displays.rpc($service,$command,$body))
+    reply(0,json_encode($r))
   elif $a.op=="write" then
     send "settingsd" "settings.apply" body=$a.request timeout=8
     reply(if $rc==0 then 0 elif $rc<0 then 20 else 10 end,json_encode({op:"write",peer_rc:$rc,answer:$reply ?? {message:to_string($result)}}))

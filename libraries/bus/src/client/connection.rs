@@ -71,7 +71,7 @@ impl ConnectionIncoming {
                                 None,
                             ));
                         }
-                        let dropped = lost.swap(0, Ordering::Relaxed);
+                        let dropped = lost.take_total();
                         if dropped != 0 {
                             *command_due = true;
                             return Some((

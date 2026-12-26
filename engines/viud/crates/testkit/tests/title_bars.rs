@@ -31,6 +31,7 @@ fn configure(h: &mut Harness, surface: &WlSurface, window: &Window, requested: M
 }
 
 fn check_frame(window: &Window) {
+    use smithay::backend::renderer::element::Element;
     use smithay::utils::{Logical, Physical};
 
     let mut renderer = PixmanRenderer::new().unwrap();
@@ -39,6 +40,7 @@ fn check_frame(window: &Window) {
         decor::render::elements(
             &mut renderer,
             window,
+            false,
             content,
             size,
             scale,
@@ -54,14 +56,25 @@ fn check_frame(window: &Window) {
             (pixels(640 - size.w), pixels(480 - size.h)).into(),
             (pixels(size.w), pixels(size.h)).into(),
         );
-        let clip = Rectangle::from_size((pixels(640), pixels(480)).into());
+        let clip = Rectangle::from_size((pixels(660), pixels(500)).into());
         title_bar::set_person(window, false);
         assert_eq!(title_bar::state(window), "hidden");
         assert!(decor::window::decorated(window));
         let hidden = decor::window::extents(window).unwrap();
         let hidden_paint = painted(scale, content, clip);
         assert!(!hidden_paint.front.is_empty(), "the outline remains");
-        let hidden_clip = hidden_paint.clip.unwrap().rect;
+        assert!(!hidden_paint.back.is_empty(), "the shadow remains");
+        assert!(hidden_paint.clip.is_none(), "square content needs no clip");
+        assert_eq!(hidden_paint.outline_radius, 0.0);
+        assert_eq!(hidden_paint.shadow_radius, 0.0);
+        assert!(decor::window::clips_content(window, false));
+        // With no rounded clip, measure the frame by its outline.
+        let hidden_frame = hidden_paint
+            .front
+            .iter()
+            .map(|piece| piece.geometry(1.0.into()))
+            .reduce(Rectangle::merge)
+            .unwrap();
         let hit = decor::window::hit(window, (150.0, -f64::from(hidden.top) - 1.0), size)
             .expect("invisible top resize band");
         assert_eq!(hit.part, ChromePart::Resize(ResizeEdge::Top));
@@ -70,18 +83,28 @@ fn check_frame(window: &Window) {
         let shown = decor::window::extents(window).unwrap();
         let shown_paint = painted(scale, content, clip);
         assert!(shown_paint.front.len() > hidden_paint.front.len());
-        let shown_clip = shown_paint.clip.unwrap().rect;
+        let rounded = shown_paint.clip.unwrap();
+        let radius = decor::window::installed()
+            .unwrap()
+            .deco
+            .metrics
+            .corner_radius;
+        assert!(radius > 0.0);
+        assert_eq!(rounded.radius, radius * scale as f32);
+        assert_eq!(shown_paint.outline_radius, rounded.radius);
+        assert_eq!(shown_paint.shadow_radius, rounded.radius);
+        let shown_clip = rounded.rect;
         let band = (f64::from(shown.top) * scale).round() as i32
             - (f64::from(hidden.top) * scale).round() as i32;
         assert!(band > 0);
-        assert_eq!(shown_clip.loc.y + band, hidden_clip.loc.y, "scale {scale}");
+        assert_eq!(shown_clip.loc.y + band, hidden_frame.loc.y, "scale {scale}");
         assert_eq!(
             shown_clip.size.h,
-            hidden_clip.size.h + band,
+            hidden_frame.size.h + band,
             "scale {scale}"
         );
-        assert_eq!(shown_clip.loc.x, hidden_clip.loc.x);
-        assert_eq!(shown_clip.size.w, hidden_clip.size.w);
+        assert_eq!(shown_clip.loc.x, hidden_frame.loc.x);
+        assert_eq!(shown_clip.size.w, hidden_frame.size.w);
     }
 }
 

@@ -1602,6 +1602,10 @@ async fn placement_intents_and_tiles_query_route_through_control_order() {
             json!({"id":7,"generation":3,"direction":"up"}),
         ),
         ("comp.tiles.get", json!({"output":"o_test","workspace":2})),
+        (
+            "comp.tiles.split",
+            json!({"output":"o_test","workspace":2,"spec":{"slot":"right","aspect":0.45,"fill":true}}),
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -1626,7 +1630,7 @@ async fn placement_intents_and_tiles_query_route_through_control_order() {
         previous = Some(request.order);
         assert!(matches!(
             request.op,
-            WindowOp::PlaceAs { .. } | WindowOp::TileKey { .. } | WindowOp::TilesGet { .. }
+            WindowOp::PlaceAs { .. } | WindowOp::TileKey { .. } | WindowOp::TilesGet { .. } | WindowOp::TilesSplit { .. }
         ));
     }
     responders.abort_all();

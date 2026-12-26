@@ -19,7 +19,7 @@ use std::io::Error;
 use std::mem::MaybeUninit;
 use std::ops::Deref;
 use std::os::fd::OwnedFd;
-use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -44,6 +44,7 @@ extern "C" {
         winsize: *const Winsize,
     ) -> libc::pid_t;
 
+    #[cfg(not(target_os = "linux"))]
     fn openpty(
         main: *mut libc::c_int,
         child: *mut libc::c_int,
@@ -294,6 +295,53 @@ pub fn terminfo_exists(terminfo: &str) -> bool {
     false
 }
 
+/// Opens a PTY pair that no other child process can inherit.
+///
+/// `openpty` leaves close-on-exec off, so each shell started later would keep
+/// the older terminals open, and could read and write them. Setting the flag
+/// afterwards would leave a gap for a spawn on another thread.
+#[cfg(target_os = "linux")]
+fn open_pair(term: &libc::termios, winsize: &Winsize) -> Result<(RawFd, RawFd), Error> {
+    fn check(result: libc::c_int) -> Result<libc::c_int, Error> {
+        if result < 0 {
+            Err(Error::last_os_error())
+        } else {
+            Ok(result)
+        }
+    }
+    let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
+    // SAFETY: each descriptor is opened here and owned at once; both pointers
+    // are to live values of the type that the call reads.
+    unsafe {
+        let main = OwnedFd::from_raw_fd(check(libc::posix_openpt(flags))?);
+        check(libc::grantpt(main.as_raw_fd()))?;
+        check(libc::unlockpt(main.as_raw_fd()))?;
+        let child = OwnedFd::from_raw_fd(check(libc::ioctl(
+            main.as_raw_fd(),
+            libc::TIOCGPTPEER,
+            flags,
+        ))?);
+        check(libc::tcsetattr(child.as_raw_fd(), libc::TCSANOW, term))?;
+        check(libc::ioctl(
+            child.as_raw_fd(),
+            TIOCSWINSZ,
+            winsize as *const Winsize,
+        ))?;
+        Ok((main.into_raw_fd(), child.into_raw_fd()))
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn open_pair(term: &libc::termios, winsize: &Winsize) -> Result<(RawFd, RawFd), Error> {
+    let (mut main, mut child) = (0, 0);
+    // SAFETY: every pointer is to a live local or argument, or null.
+    let result = unsafe { openpty(&mut main, &mut child, ptr::null_mut(), term, winsize) };
+    if result < 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok((main, child))
+}
+
 pub fn create_termp(utf8: bool) -> libc::termios {
     // musl libc does not provide c_ispeed and c_ospeed fields in struct termios.
     #[cfg(target_os = "linux")]
@@ -533,8 +581,6 @@ pub fn create_pty_with_spawn_fd(
     #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     let is_controling_terminal = true;
 
-    let mut main: libc::c_int = 0;
-    let mut child: libc::c_int = 0;
     let winsize = Winsize {
         ws_row: rows as libc::c_ushort,
         ws_col: columns as libc::c_ushort,
@@ -543,34 +589,19 @@ pub fn create_pty_with_spawn_fd(
     };
     let term = create_termp(true);
 
-    let mut open = || unsafe {
-        openpty(
-            &mut main as *mut _,
-            &mut child as *mut _,
-            ptr::null_mut(),
-            &term as *const libc::termios,
-            &winsize as *const _,
-        )
-    };
-
     // openpty fails transiently when many PTYs open concurrently (seen
     // on macOS under parallel spawns, with garbage errno); a brief retry
     // absorbs it instead of surfacing a dead surface to the embedder.
-    let mut res = open();
+    let mut pair = open_pair(&term, &winsize);
     for _ in 0..3 {
-        if res >= 0 {
+        if pair.is_ok() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
-        res = open();
+        pair = open_pair(&term, &winsize);
     }
-
-    if res < 0 {
-        return Err(Error::other(format!(
-            "openpty failed: {}",
-            Error::last_os_error()
-        )));
-    }
+    let (main, child) =
+        pair.map_err(|error| Error::other(format!("openpty failed: {error}")))?;
 
     let user = match ShellUser::from_env() {
         Ok(data) => data,

@@ -459,11 +459,37 @@ the complete patch. (`libraries/scene/src/bindings.rs:244`,
 The host accepts `shell.scene.patch {scene,path,value,generation?}`. A managed
 model requires the current nonzero generation. Literal node.port patches
 change the authored document and undergo acceptance again. Accepted changes
-advance revision and digest; mount moves via model patch fail. Behaviours
-currently publish a **whole model**, not fine-grained patches:
-`publish_model` -> `scenes.model` -> `shell.scene.patch {path:"model"}`.
-Equal models are suppressed. (`engines/viu/src/store.rs:574`,
-`share/scenes/lib/runtime.mix:92`, `engines/viud/scripts/lib/scenes.mix:2179`.)
+advance revision and digest. Model patches cannot move a mount.
+
+### Shell scene model publication
+
+Behaviours call `publish_model` with a complete map. The first request for a
+scene and generation is `scenes.model {name,generation,value}`. That verb
+rejects `base` and `path`. Both publication verbs return
+`{name,accepted:true,revision,patch_base}` on success, even for an unchanged
+model. Only a numeric `patch_base` enables partial requests. Older loaders
+returning just a render revision continue to receive complete maps.
+
+For a change, `scenes.model.patch {name,generation,base,path,value}` carries
+the last accepted `patch_base` and one nonempty list of existing map keys.
+The runtime chooses the deepest common path covering all changes. Lists
+travel whole. Added or removed keys, nulls, empty keys and keys containing
+dots require replacing their parent. Changes across top-level keys and
+partials no smaller than a complete request use `scenes.model`. The runtime
+suppresses equal models when it has an acknowledged base.
+
+The loader checks the generation and base, reconstructs the map and checks
+the 262,144-byte limit on the full JSON result. A change sends one
+`shell.scene.patch` with path `model` or, for example, `model.clock.time`.
+Only the host receipt commits the new map and advances the base. Reloads
+and remounts also advance it, even if a restarted host reuses a revision.
+If a publish ends without a receipt, the host may still have applied it, so
+the loader takes no partial, and skips no equal model, until the host
+confirms a whole one. A path has at most 32 keys.
+A missing model or stale base returns `SCENES_MODEL_BASE`. On a refused
+partial the runtime retries once with the complete map. Errors clear the
+cached base. A newer overlapping publish sends a complete map and supersedes
+the earlier call so its late reply cannot restore stale state.
 
 Lists instantiate row templates with `$item`; legacy cells substitution runs
 after binding evaluation and never reinterprets bound results as substitution

@@ -340,7 +340,7 @@ mod tests {
                 .unwrap()
                 .with_gc_quiescence(Duration::ZERO),
         );
-        let store = Arc::new(SqliteMailStore::new(Arc::clone(&mds)));
+        let store = Arc::new(SqliteMailStore::new(Arc::clone(&mds), "mail.example.org"));
         store.ensure_account_set(ACCT).unwrap();
 
         // Retention config runtime.

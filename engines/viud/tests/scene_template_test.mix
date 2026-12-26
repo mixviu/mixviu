@@ -45,7 +45,8 @@ $NODED="noded"
 $APPS="apps"
 $r=require("' .. $root .. '/share/scenes/lib/runtime.mix")
 $r.call=fn($t,$c,$a)=rpc($t,$c,$a)
-fn push_model()
+fn schedule_update($draw)
+  check($draw)
   $state.activity_updates=($state.activity_updates ?? 0)+1
 end
 $rpc=fn($t,$c,$a)=rpc($t,$c,$a)
@@ -241,19 +242,23 @@ check(deep_eq($models.calendar($nine_pm, 0, false, "someday"), $models.calendar(
 $cal_source = read_file($root .. "/share/scenes/calendar/behaviour.mix")
 $cal_handler = "fn delivered($event)" .. before(after($cal_source, "on props.changed"), "subscribe(")
 $cal_read = "fn read_setting()" .. before(after($cal_source, "fn read_setting()"), "fn start_clock()")
+$cal_refresh = "fn marker_size(" .. before(after($cal_source, "fn marker_size("), "fn read_setting()")
+$cal_connect = 'fn connected($event)' .. before(after($cal_source, "on bus.connected"), 'on "settingsd.desktop.keys.default.time"')
+$cal_change = "fn changed()" .. before(after($cal_source, 'on "settingsd.desktop.keys.default.time"'), "on props.changed")
+$cal_start = after($cal_source, "subscribe($r.CLOCK_TOPIC)")
 $cal_minute = "fn minute()" .. before(after($cal_source, "sleep($p.seconds_to_next_minute(time()))"), "    end\n  finally") .. "end\n"
 $cal_probe = trim(run_argv_must(["mktemp", "/tmp/calendar-gap.XXXXXXXX.mix"]))
 try
   write_file($cal_probe, '$ctx = {}
 $real = require(' .. json_encode($root .. "/share/scenes/lib/runtime.mix") .. ')
 $seen = []
-$answers = {clock: true, ready: true}
-$fresh = {ready: true, gap: false, event_reads: 0, reading: 0, clock: {owed: 0, day: "monday", changed: false}}
+$answers = {clock: true, ready: true, panel: true}
+$fresh = {ready: true, marker_size: 38, marker_ask: 1, marker_done: 1, marker_due: false, offset: 0, gap: false, event_reads: 0, reading: 0, clock: {owed: 0, day: "monday", changed: false}}
 $state = $fresh
 $during = nil
 -- As runtime.mix does: an unanswered read is owed three more, or one fewer when asked
 -- again. $during runs while the call is out, as another handler can.
-fn read_clock($clock, $again = false)
+fn answer_clock($clock, $again = false)
   global $seen, $during
   push($seen, "read")
   $ok = $answers.clock
@@ -268,16 +273,27 @@ fn ask()
   push($seen, "ask")
   return {ok: $answers.ready}
 end
-fn sync_marker()
-  global $seen
+fn panel($verb, $args)
+  global $seen, $during
+  if $verb != "shell.panel.state" or $args.edge != "right" then raise("TEST", $verb) end
   push($seen, "marker")
+  $other = $during
+  $during = nil
+  if $other != nil then $other() end
+  return $answers.panel ? {ok:true, value:{width_px:300}} : {ok:false}
 end
-fn refresh()
+fn draw($model)
   global $seen
+  if $model.marker_size != $state.marker_size then raise("TEST","published diameter") end
   push($seen, "draw")
+  return {ok:true}
 end
-$r = {event_args: $real.event_args, arrived: $real.arrived, read_clock: fn($c, $again = false) = read_clock($c, $again), ready: fn($c) = ask()}
-' .. $cal_read .. $cal_handler .. $cal_minute .. '
+fn start_clock() end
+$m = {calendar: fn($now,$off,$h,$day) = {}}
+$r = {event_args: $real.event_args, arrived: $real.arrived, read_clock: fn($c, $again = false) = answer_clock($c, $again), ready: fn($c) = ask(),
+  clock_event: $real.clock_event, clock_minute: $real.clock_minute,
+  ensure_ready: fn($c,$ready) = $ready or ask().ok, call: fn($t,$v,$a) = panel($v,$a), publish_model: fn($c,$model) = draw($model)}
+' .. $cal_refresh .. $cal_read .. $cal_handler .. $cal_minute .. $cal_connect .. $cal_change .. '
 fn expect($what, $calls, $clock = nil)
   global $seen
   $got = {calls: $seen, clock: {owed: $state.clock.owed, day: $state.clock.day}}
@@ -303,8 +319,23 @@ expect("the minute after them", ["read", "draw"], $sunday)
 minute()
 expect("the minute after that", ["draw"], $sunday)
 body_gap()
+expect("a body gap makes no call", [], $sunday)
 minute()
 expect("a gap in the body", ["read", "draw"], $sunday)
+for $reconnect in [true,false]
+  $state = $fresh
+  gap()
+  if $reconnect then
+    connected({headers:{}})
+    expect("reconnect", ["read","ask","marker","draw"], $sunday)
+  else
+    changed()
+    expect("setting change", ["read","draw"], $sunday)
+  end
+  if $state.event_reads != 1 then raise("TEST","event must count its read") end
+  minute()
+  expect("event settled the gap", ["draw"], $sunday)
+end
 $state = $fresh
 arrives()
 expect("settingsd arrives", ["read", "draw"], $sunday)
@@ -316,8 +347,9 @@ expect("the minute after that arrival", ["draw"], $sunday)
 $answers.clock = false
 gap()
 minute()
-minute()
-expect("a gap nobody answers for", ["read", "draw", "draw"], $sunday)
+expect("a gap nobody answers for", ["read", "draw"], {owed: 3, day: "sunday"})
+for $i in [1,2,3,4] minute() end
+expect("its three retries, then quiet", ["read", "draw", "read", "draw", "read", "draw", "draw"], $sunday)
 arrives()
 gap()
 minute()
@@ -384,9 +416,58 @@ gap()
 expect("gap before the handshake", [])
 delivered({headers: {}, args: {path: "services.registered", old: [], new: ["scenes"]}})
 expect("registration before the handshake", ["ask", "marker", "draw"])
+$state = merge($fresh, {ready:false})
+$answers.ready = false
+' .. $cal_start .. '
+expect("failed first handshake", ["read","ask"])
+$answers.ready = true
+minute()
+expect("first ready minute", ["ask","marker","draw"])
+if $state.model.marker_size != 28 then raise("TEST","300 px panel needs a 28 px marker") end
+minute()
+expect("no panel polling", ["draw"])
+-- Nobody answers for the width at first: each minute asks until it is known.
+$state = merge($fresh, {ready:false, marker_ask:0, marker_done:0})
+$answers.panel = false
+minute()
+minute()
+$answers.panel = true
+minute()
+minute()
+expect("an unanswered width", ["ask","marker","draw","marker","draw","marker","draw","draw"])
+if $state.marker_size != 28 then raise("TEST","the width counts once it is answered") end
+-- The same for a later change of width.
+$state = $fresh
+$answers.panel = false
+sync_marker({panels:{right:{width_px:300}}})
+$answers.panel = true
+minute()
+minute()
+expect("an unanswered change of width", ["marker","marker","draw","draw"])
+if $state.marker_size != 28 then raise("TEST","the changed width counts once it is answered") end
+-- An older answer does not settle a newer read that failed.
+$state = $fresh
+fn failed_width()
+  $answers.panel = false
+  sync_marker()
+  $answers.panel = true
+end
+$during = fn() = failed_width()
+sync_marker()
+minute()
+minute()
+expect("a newer unanswered width", ["marker","marker","marker","draw","draw"])
+-- The panel grows to 400 px while the answer for 300 px is out.
+$state = merge($fresh, {ready:false})
+$during = fn() = sync_marker({panels:{right:{width_px:400}}})
+minute()
+expect("a resize during the first read", ["ask","marker","draw"])
+if $state.marker_size != 38 then raise("TEST","an old width replaced a newer one") end
 print("PASS calendar event gap")
 ')
-  print(run_argv_must([$test_bins.binary("mix"), $cal_probe], {timeout: 4}))
+  $result_cal = run_argv([$test_bins.binary("mix"), $cal_probe], {timeout: 4})
+  check($result_cal.ok, $result_cal.stderr)
+  print($result_cal.stdout)
 finally
   run_argv_must(["rm", "--", $cal_probe])
 end
@@ -989,7 +1070,7 @@ $window = json_parse(before(after($header, "\nwindow: "), "\n"))
 check($window.panel == "settings.appearance" and $window.edge == "right", "settings keeps its declared page")
 $default_model = json_parse(after($header, "\nmodel: "))
 $nodes = data_parse(before(after($source, "```mix\n"), "\n```"))
-check($nodes.root.widget == "column" and length(keys($nodes)) == 55, "strict static settings document")
+check($nodes.root.widget == "column" and len(keys($nodes)) == 62, "strict static settings document")
 $snapshot = json_parse(read_file($fixtures .. "/settings-forest-fade.snapshot.json"))
 $expected = json_parse(read_file($fixtures .. "/settings-forest-fade.model.json"))
 check($models.settings_valid($snapshot), "fixture snapshot is valid")
@@ -1003,7 +1084,10 @@ for each $id, $node in $nodes
       $live = $model
       $fallback = $default_model
       for each $key in $path
-        check(type($live) == "map" and has_key($live, $key), "live model binds " .. $id .. "." .. $port)
+        -- The probe below verifies scales against publish_settings().
+        if $key != "scales" then
+          check(type($live) == "map" and has_key($live, $key), "live model binds " .. $id .. "." .. $port)
+        end
         check(type($fallback) == "map" and has_key($fallback, $key), "default model binds " .. $id .. "." .. $port)
         $live = $live[$key]
         $fallback = $fallback[$key]
@@ -1034,21 +1118,51 @@ check($models.settings($settings_state.snapshot($read)).sizes.right == "23 %", "
 -- Exercise the shipped reader with real reply shapes, including a successful
 -- reply with no error context and the first-read binding retarget.
 $settings_source = read_file($directory .. "/behaviour.mix")
-$reader = "fn read_settings()" .. before(after($settings_source, "fn read_settings()"), "fn refresh()")
+$reader = "fn read_settings()" .. before(after($settings_source, "fn read_settings()"), "fn publish_settings()")
+$publisher = "fn publish_settings()" .. before(after($settings_source, "fn publish_settings()"), "fn refresh()")
+$change = "fn change(" .. before(after($settings_source, "fn change("), "fn click_result(")
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/settings-reader.XXXXXXXX"]))
 try
   $probe = '
-$state = {binding:{instance:"desktop",profile:"default"},read:nil}
-$calls = {retarget:false,count:0}
+$settings = require(' .. json_encode($directory .. "/state.mix") .. ')
+$m = require(' .. json_encode($root .. "/share/scenes/lib/models.mix") .. ')
+$ctx = {}
+$state = {binding:{instance:"desktop",profile:"default"},read:nil,
+  outputs:{o_primary:{name:"DP-1",default:true,scale:2},o_secondary:{name:"HDMI-A-1",default:false,scale:1}}}
+$calls = {retarget:false,count:0,keys:[],apply:nil,revision:7,race:false,model:nil,values:' .. json_encode($read.values) .. '}
 fn call_fixture($target,$command,$args)
+  if $target != "settingsd" then raise("SETTINGS_TARGET", $target) end
+  if $command == "settings.apply" then
+    $calls.apply = $args
+    if $calls.race then
+      $calls.revision = $calls.revision + 1
+      $calls.values["displays.DP-1.scale"] = 250
+    end
+    if $args.expected_incarnation != "fixture" or $args.expected_revision != to_string($calls.revision) then
+      return {ok:false,rc:21,value:{context:{reply:{status:"conflict",incarnation:"fixture",revision:to_string($calls.revision)}}}}
+    end
+    $calls.values = merge($calls.values, $args.changes)
+    $calls.revision = $calls.revision + 1
+    return {ok:true,value:{status:"applied"}}
+  end
   $calls.count=$calls.count+1
+  $calls.keys = $args.keys
   if $calls.retarget and $args.binding.instance=="desktop" then
     return {ok:false,value:{context:{reply:{status:"wrong_target",binding:{instance:"example",profile:"default"}}}}}
   end
-  return {ok:true,value:{binding:$args.binding,incarnation:"fixture",revision:"7",values:{"appearance.scheme":"forest"}}}
+  return {ok:true,value:{binding:$args.binding,incarnation:"fixture",revision:to_string($calls.revision),values:$calls.values}}
 end
-$r={call:fn($t,$c,$a)=call_fixture($t,$c,$a)}
-' .. $reader .. '
+fn capture_model($model)
+  $calls.model = $model
+end
+$r={call:fn($t,$c,$a)=call_fixture($t,$c,$a),event_args:fn($event)=$event.args,publish_model:fn($context,$model)=capture_model($model)}
+-- Simulate a deferred model refresh between clicks so stale caches cannot
+-- happen to carry the current fence.
+fn refresh() = publish_settings()
+fn check_scale($ok, $what)
+  if not $ok then raise("SETTINGS_SCALE", $what) end
+end
+' .. $reader .. $publisher .. $change .. '
 for $retarget in [false,true]
   $state.binding={instance:"desktop",profile:"default"};$state.read=nil
   $calls.retarget=$retarget;$calls.count=0
@@ -1056,6 +1170,36 @@ for $retarget in [false,true]
   if not $out.ok or $state.read.revision!="7" or $calls.count!=($retarget ? 2 : 1) then raise("SETTINGS_READER","Successful reads and retargets must populate state without error-context access") end
 end
 print("PASS native settings reader success and binding retarget")
+
+$display_keys = filter($calls.keys, fn($key) = starts_with($key, "displays."))
+check_scale(deep_eq(sort($display_keys), ["displays.DP-1.scale", "displays.HDMI-A-1.scale"]), "targeted scale keys")
+publish_settings()
+$rows = $calls.model.scales
+check_scale($rows[0].label == "DP-1" and $rows[0].text == "200 %", "live fallback and connector label")
+check_scale($rows[1].label == "HDMI-A-1" and not $rows[1].down and $rows[1].up, "minimum disables minus")
+check_scale(change({args:{}}, "up").ok, "step up on primary")
+$request = $calls.apply
+check_scale($request.binding.instance == "example" and $request.binding.profile == "default" and
+  $request.expected_incarnation == "fixture" and $request.expected_revision == "7" and $request.operation_id != "" and
+  deep_eq($request.reset, []) and deep_eq($request.changes, {"displays.DP-1.scale":225}), "fenced apply body")
+check_scale(change({args:{item:{id:"DP-1"}}}, "down").ok and $calls.apply.expected_revision == "8" and
+  deep_eq($calls.apply.changes, {"displays.DP-1.scale":200}), "step down uses the new revision and stored stop")
+check_scale(change({args:{connector:"HDMI-A-1",value:300}}, "set").ok and
+  $calls.apply.expected_revision == "9" and deep_eq($calls.apply.changes, {"displays.HDMI-A-1.scale":300}), "set uses a fresh revision and targets named connector")
+read_settings()
+$row = $settings.scale_rows($state.read, {o_secondary:$state.outputs.o_secondary})[0]
+check_scale($row.label == "Scale" and $row.text == "300 %" and $row.down and not $row.up, "maximum disables plus")
+$calls.apply = nil
+check_scale(change({args:{connector:"HDMI-A-1"}}, "up").value.status == "unchanged" and $calls.apply == nil, "upper bound does not write")
+$calls.values["displays.DP-1.scale"] = 100
+check_scale(change({args:{}}, "down").value.status == "unchanged" and $calls.apply == nil, "lower bound does not write")
+$bad = change({args:{value:213}}, "set")
+check_scale(not $bad.ok and $bad.rc == 10 and $bad.value.hint == "Use 225 %" and $calls.apply == nil, "off-stop refusal suggests nearest stop")
+$calls.race = true
+$stale = change({args:{}}, "up")
+check_scale(not $stale.ok and $stale.value.context.reply.status == "conflict" and $calls.apply.expected_revision == "10" and
+  $calls.revision == 11 and $calls.values["displays.DP-1.scale"] == 250, "a racing writer is preserved and the conflict is returned")
+print("PASS display scale controls and fenced writes")
 '
   write_file($tmp .. "/probe.mix",$probe)
   $out=run_argv([$test_bins.binary("mix"),$tmp .. "/probe.mix"],{timeout:5})
@@ -1064,6 +1208,9 @@ print("PASS native settings reader success and binding retarget")
 finally
   remove_dir($tmp)
 end
+check($nodes.scale_minus.enabled == "= $item.down" and $nodes.scale_minus.on_click == "shell.settings.scale.down" and
+  $nodes.scale_plus.enabled == "= $item.up" and $nodes.scale_plus.on_click == "shell.settings.scale.up", "scale controls bind disabled states and actions")
+check($nodes.scales.rows == "= $model.scales", "scale list binds the published rows")
 -- Hover tips (the `tooltip` port). The pager shows numbers; a workspace's
 -- name, its windows and whether it is current are in its tip.
 $wins = [window_row(1, 1, 2, "Inbox - Mail", "example.mail", false, false),

@@ -132,6 +132,14 @@ pub fn decided_size(window: &Window) -> Option<Size<i32, Logical>> {
     }
 }
 
+/// Whether this window's slot follows the client's committed geometry.
+pub fn is_auto(window: &Window) -> bool {
+    window
+        .user_data()
+        .get::<ExpectedSize>()
+        .is_some_and(|expected| matches!(*expected.0.lock().unwrap(), Some(Slot::Auto)))
+}
+
 /// Put `window` in `Auto`: the slot follows the client's committed `geometry()` until the
 /// compositor makes its first explicit sizing decision (`set_expected_size`). Used at initial
 /// map — accept the client's size while it settles, without freezing the stale first frame.

@@ -296,6 +296,9 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
     // The shared deferral check retains off-world candidates. Camera, usable
     // area and draw-order policy below require this owner to be current.
     debug_assert_eq!(owner_world, state.inner.worlds.spawn_target());
+    let (comp, space) = state.inner.comp_space_of_mut(owner_world);
+    // X11 only: a Wayland window was placed before its first configure.
+    world::comp::expected::prepare_map(comp, space, &window);
     // Clients ask for tearing through wp_tearing_control_v1; nothing is
     // inferred from the window's process.
     // A toplevel that maps while an `xdg_toplevel_drag_v1` is ALREADY carrying it
@@ -446,9 +449,12 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
         slot::set_expected_auto(&window);
     } else {
         slot::set_expected_size(&window, geometry.size);
-        shell::stage(&window, geometry.size, false);
-        shell::send_initial_placement(&window);
-        dispatcher::wayland::compositor::place::arm_size_propagation(&window, geometry.size);
+        let (comp, space) = state.inner.comp_space_of_mut(owner_world);
+        if !world::comp::geometry::apply_floating_minimum(comp, space, &window) {
+            shell::stage(&window, geometry.size, false);
+            shell::send_initial_placement(&window);
+            dispatcher::wayland::compositor::place::arm_size_propagation(&window, geometry.size);
+        }
     }
 
     // Register the window in the spatial world's draw-order authority

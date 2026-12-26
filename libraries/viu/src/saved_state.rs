@@ -11,7 +11,6 @@ pub struct Saved {
     native: Option<(String, String)>,
     restoring: bool,
     captured_exit: bool,
-    changed: Arc<tokio::sync::Notify>,
     pending_panels: std::collections::BTreeMap<String, f32>,
 }
 impl Saved {
@@ -32,21 +31,11 @@ impl Saved {
             native: None,
             restoring: false,
             captured_exit: false,
-            changed: Arc::new(tokio::sync::Notify::new()),
             pending_panels: Default::default(),
         }
     }
     pub fn configure(&mut self, app_id: String, comp: String) {
         self.native = Some((app_id, comp));
-    }
-    pub fn notice_topic(&self, topic: &str) {
-        if self
-            .native
-            .as_ref()
-            .is_some_and(|(_, comp)| topic == format!("{comp}.props.changed"))
-        {
-            self.changed.notify_one();
-        }
     }
     pub fn restore(&mut self, client: Option<Arc<bus::SupervisedClient>>) {
         if self.restoring {
@@ -57,7 +46,6 @@ impl Saved {
         };
         self.restoring = true;
         let frame = self.store.window.clone();
-        let changed = self.changed.clone();
         std::thread::spawn(move || {
             let Ok(rt) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -65,25 +53,11 @@ impl Saved {
             else {
                 return;
             };
-            rt.block_on(async {
-                let _ = client
-                    .subscribe_topic(&format!("{comp}.props.changed"))
-                    .await;
-                frame
-                    .restore_with_events(
-                        &app_id,
-                        |command, args| {
-                            let client = client.clone();
-                            let comp = comp.clone();
-                            async move { native_call(client, &comp, command, args).await }
-                        },
-                        || async {
-                            changed.notified().await;
-                            true
-                        },
-                    )
-                    .await;
-            });
+            rt.block_on(frame.restore(&app_id, |command, args| {
+                let client = client.clone();
+                let comp = comp.clone();
+                async move { native_call(client, &comp, command, args).await }
+            }));
         });
     }
     pub fn capture_exit(&mut self, client: Option<Arc<bus::SupervisedClient>>) {
@@ -202,6 +176,67 @@ async fn native_call(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn saved_placement_restores_by_pid_without_a_props_subscription() {
+        let broker = test_broker::Broker::start();
+        let connect = async |name: &str| {
+            bus::SupervisedClient::connect(name, &broker.url)
+                .await
+                .unwrap()
+        };
+        let comp = connect("comp-test").await;
+        let mut requests = comp.incoming().unwrap();
+        let app = Arc::new(connect("restore-test").await);
+        let mut saved = Saved::load("restore-test", 1, true);
+        saved.configure("example.app".into(), "comp-test".into());
+        saved.store.window.placement = Some(toolkit::saved::frame::Placement {
+            output: "display".into(),
+            workspace: 2,
+            x: 10.0,
+            y: 20.0,
+            width: 640,
+            height: 480,
+        });
+        saved.restore(Some(app.clone()));
+        let pid = std::process::id();
+        for command in [
+            "comp.windows.list",
+            "comp.window.wait",
+            "comp.windows.list",
+            "comp.window.send_to_workspace",
+            "comp.window.place",
+        ] {
+            let request = tokio::time::timeout(Duration::from_secs(5), requests.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(request.command, command);
+            let reply = match command {
+                "comp.windows.list" => json!({"windows":[{
+                    "app_id":"example.app", "pid":pid, "id":7, "generation":3
+                }]}),
+                "comp.window.wait" => {
+                    assert_eq!(request.args["match"]["pid"], pid);
+                    json!({})
+                }
+                "comp.window.place" => {
+                    assert_eq!(request.args["id"], 7);
+                    assert_eq!(request.args["width"], 640);
+                    json!({})
+                }
+                _ => json!({}),
+            };
+            comp.respond(&request, 0, &reply.to_string()).await.unwrap();
+        }
+        let topics = comp.call("noded", "topic.list", json!({})).await.unwrap();
+        assert!(topics.as_array().unwrap().iter().all(|topic| {
+            topic["name"] != "comp-test.props.changed" || topic["subscribers"] == 0
+        }));
+        app.close().await;
+        comp.close().await;
+    }
+
     #[test]
     fn mode_is_never_captured_in_saved_window_theme() {
         let mut saved = Saved::load("mode-test", 1, true);

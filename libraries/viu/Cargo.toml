@@ -84,6 +84,7 @@ editd = { path = "../../services/editd" }
 model.workspace = true
 media-vfl = { path = "../media/vfl" }
 motion = { path = "../motion" }
+viu = { package = "lib-viu", path = ".", features = ["test-support"] }
 wayland-protocols-misc = { version = "=0.3.12", features = ["client"] }
 test-broker = { path = "../test-broker" }
 egui_kittest.workspace = true

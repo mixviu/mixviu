@@ -326,7 +326,14 @@ pub struct Recording {
 
 impl Recording {
     #[cfg(feature = "test-support")]
-    pub fn delay_finaliser_for_test(&mut self, delay: std::time::Duration) {
+    /// Replaces the finaliser with one that takes `delay`. The returned cell
+    /// holds the moment its reply became available.
+    pub fn delay_finaliser_for_test(
+        &mut self,
+        delay: std::time::Duration,
+    ) -> std::sync::Arc<std::sync::OnceLock<std::time::Instant>> {
+        let finished = std::sync::Arc::new(std::sync::OnceLock::new());
+        let mark = finished.clone();
         assert!(self.encoder.is_none());
         if let Some(join) = self.finaliser.take() {
             join.join().unwrap();
@@ -339,9 +346,11 @@ impl Recording {
         self.finaliser = Some(std::thread::spawn(move || {
             std::thread::sleep(delay);
             let reply = (Ok(()), None);
+            let _ = mark.set(std::time::Instant::now());
             outcome.complete(reply.clone());
             let _ = tx.send(reply);
         }));
+        finished
     }
     pub fn new(
         session: String,

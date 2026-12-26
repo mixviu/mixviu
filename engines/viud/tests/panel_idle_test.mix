@@ -70,7 +70,7 @@ end
 -- Restart the quiescence window on every call or state transition. A call
 -- count alone does not mean its response/rebuild/retry has finished.
 fn recorded_calls()
-  return filter(split(read_file($tmp .. "/calls"),"\n"),fn($line) = $line!="" and json_parse($line).command!="scenes.model")
+  return filter(split(read_file($tmp .. "/calls"),"\n"),fn($line) = $line!="" and not contains(["scenes.model","scenes.model.patch"],json_parse($line).command))
 end
 fn quiet()
   $last = nil
@@ -141,7 +141,23 @@ on scenes.model
   if is_file(env("FIXTURE_DIR") .. "/legacy-feedback") and $old!=json_encode($event.args.value) then
     $_=publish("scenes.changed",json_encode({scenes:[]}),{command:"scenes.changed"})
   end
-  reply(0,"{}")
+  if env("PATCH_CLOCK") == "clock" then
+    reply(0,json_encode({accepted:true,revision:5,patch_base:3}))
+  else
+    reply(0,json_encode({accepted:true,revision:5}))
+  end
+end
+on scenes.model.patch
+  $a = $event.args
+  if $a.base != 3 or not deep_eq($a.path,["clock","time"]) then
+    reply(10,"unexpected patch")
+    return
+  end
+  $m = json_parse(read_file(env("FIXTURE_DIR") .. "/model"))
+  $m.clock.time = $a.value
+  write_file(env("FIXTURE_DIR") .. "/model",json_encode($m))
+  append_file(env("FIXTURE_DIR") .. "/models", "patch\n")
+  reply(0,json_encode({accepted:true,revision:6,patch_base:4}))
 end
 on scenes.list
   reply(0, json_encode({scenes:[]}))
@@ -189,7 +205,7 @@ end
   $bus = $pb.start({dir:$tmp .. "/bus",name:"panel-idle-test",noded:$noded})
   $stub = $case == "legacy-clock" ? "scenes" : "panel-stub"
   $vars = merge($pb.client_env($bus), {PATH:"/usr/bin:/bin",HOME:$tmp .. "/home",MIX_STATS:"off",
-    FIXTURE_DIR:$tmp,SCENE_NAME:"panel",SCENE_GENERATION:"1",SCENE_HOST:$stub,
+    FIXTURE_DIR:$tmp,PATCH_CLOCK:$case,SCENE_NAME:"panel",SCENE_GENERATION:"1",SCENE_HOST:$stub,
     SCENES_SERVICE:$stub,COMP_SERVICE:$stub,APPS_SERVICE:$stub,NOTIFY_SERVICE:"notify-stub",
     TRAY_SERVICE:"tray-stub",SCENES_LIB:$tmp .. "/lib",SCENE_DIR:$tmp .. "/home"})
   start($stub, $tmp .. "/stub.mix")
@@ -250,7 +266,7 @@ end
     -- real broker/ACP startup hints must not repair the negative cache first.
     $behaviour=replace_must($behaviour,"      queue_registry()\n","      return\n")
   elif $case == "clock" then
-    write_file($tmp .. "/clock-time",to_string(time()))
+    write_file($tmp .. "/clock-time","1798279200")
     $behaviour=replace_must($behaviour,"sleep($p.seconds_to_next_minute(time()))","fixture_clock()")
     $behaviour=replace_must($behaviour,"$m.panel(snapshot(), $state.icons, time())","$m.panel(snapshot(), $state.icons, to_number(read_file(env(\"FIXTURE_DIR\") .. \"/clock-time\")))")
     $behaviour=$behaviour .. '
@@ -509,13 +525,14 @@ print(json_encode({rc:$rc,value:$body}))
     write_file($tmp .. "/clock-release","1")
     quiet()
     check(len(split(read_file($tmp .. "/models"),"\n")) == $models,"unchanged display republished")
-    write_file($tmp .. "/clock-time",to_string(time()+60))
+    write_file($tmp .. "/clock-time","1798279260")
     write_file($tmp .. "/clock-release","1")
     for $i=1 to 30
       if len(split(read_file($tmp .. "/models"),"\n")) > $models then break end
       sleep(0.05)
     end
     check(len(split(read_file($tmp .. "/models"),"\n")) == $models+1,"minute change did not publish exactly once")
+    check(ends_with(read_file($tmp .. "/models"),"patch\n"),"clock must use negotiated patch verb")
     check(calls_for("comp.windows.list")==$windows and calls_for("comp.workspaces.list")==$workspaces,"clock repaint re-read comp")
     write_file($tmp .. "/windows",json_encode([{id:7,band:"normal",app_id:"example",title:"changed",workspace:1}]))
     call("panel-stub","windows.change")

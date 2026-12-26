@@ -7,6 +7,32 @@
 use super::*;
 
 #[test]
+fn tiles_split_refuses_invalid_specs_with_the_accepted_forms() {
+    for spec in [
+        json!(null),
+        json!({}),
+        json!({"fraction":0.09}),
+        json!({"fraction":0.91}),
+        json!({"fraction":0.5,"slot":"left"}),
+        json!({"fraction":0.5,"layout":"tree"}),
+        json!({"fraction":0.5,"fill":"true"}),
+        json!({"slot":"top_left","px":200}),
+        json!({"slot":"right","px":0}),
+        json!({"slot":"right","px":9.5}),
+        json!({"slot":"right","px":2147483648_u64}),
+        json!({"slot":"right","aspect":0}),
+        json!({"slot":"right","aspect":0.45,"px":200}),
+        json!({"slot":"right","aspect":0.45,"typo":true}),
+    ] {
+        let (_, body) = classify("comp.tiles.split", &json!({"spec":spec}), false)
+            .expect_err("invalid split accepted");
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["error"], "invalid_argument");
+        assert_eq!(body["hint"], crate::tiling::SPLIT_FORMS);
+    }
+}
+
+#[test]
 fn fullscreen_recovery_is_focused_and_accepts_no_client_target() {
     assert!(matches!(
         parse_window_command("comp.window.exit_fullscreen", &json!({})).unwrap(),

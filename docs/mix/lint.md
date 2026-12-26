@@ -89,6 +89,7 @@ MIX-E1202  user-function arity mismatch     MIX-E1502  discarded pure transform
                                             MIX-E1506  write to an outer variable in fn (--agent)
                                             MIX-E1507  shell command written as a bare string
                                             MIX-E1508  assign-back of an in-place mutator
+                                            MIX-E1514  `$` inside an interpolation
                                             MIX-E1601  malformed `-- lint:` pragma
                                             MIX-W2101  unreachable statement
                                             MIX-W2201  discarded must-use result

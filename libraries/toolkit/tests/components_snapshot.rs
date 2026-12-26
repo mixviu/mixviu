@@ -169,7 +169,7 @@ fn gallery(ui: &mut Ui, s: &mut Gallery) {
                 meta: "RGB/16".into(),
                 dirty: true,
                 progress: Some(0.6),
-                marker: None,
+                ..DocTab::default()
             },
         ];
         tabs::documents(ui, Id::unique("docs"), &docs, 0, None);

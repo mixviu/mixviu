@@ -6,7 +6,9 @@
 use std::collections::BTreeMap;
 
 use dispatcher::state::Dispatch;
-use dispatcher::wire::trait_::surface_event::{InteractiveOp, SurfaceEvent, SurfaceHandle};
+use dispatcher::wire::trait_::surface_event::{
+    InteractiveOp, InteractiveSource, SurfaceEvent, SurfaceHandle,
+};
 use dispatcher::wire::trait_::wire_trait::WireTrait;
 use smithay::desktop::{PopupKeyboardGrab, PopupManager, PopupPointerGrab, Window};
 use smithay::input::pointer::{ClickGrab, MotionEvent};
@@ -496,7 +498,7 @@ fn a_window_move_ends_where_it_stands() {
         InteractiveOp::Begin {
             edges: 0,
             pointer: (110.0, 110.0).into(),
-            float_on_resize: false,
+            source: InteractiveSource::Client,
         },
     );
     interactive(&mut desk, InteractiveOp::Update { dx: 900.0, dy: 0.0 });

@@ -1477,7 +1477,7 @@ fn retire_panel_reporters(panels: &mut Panels, live: &BTreeSet<String>) {
 }
 
 #[cfg(test)]
-fn panel_test_loop() -> (Loop, smithay::reexports::calloop::EventLoop<'static, Loop>) {
+pub(crate) fn panel_test_loop() -> (Loop, smithay::reexports::calloop::EventLoop<'static, Loop>) {
     use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
     use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
     use world::state::{Loader, Orchestrator};

@@ -170,6 +170,21 @@ pub(super) fn open_scene(
     state.wake_window_menu();
 }
 
+pub(super) fn dismiss_scene(state: &mut State, output: &str, scene: &str) -> bool {
+    let Some(menu) = &state.window_menu else {
+        return false;
+    };
+    if menu.citizen.is_none()
+        || menu.target["scene"] != scene
+        || state.resolve_output(Some(output)).as_ref() != Some(&menu.output)
+    {
+        return false;
+    }
+    state.window_menu = None;
+    state.wake_window_menu();
+    true
+}
+
 /// The existing shell connection delivers this topic beside its normal command
 /// loop, so settings and panel replies cannot block painting a menu.
 pub(super) fn delivery(
@@ -715,6 +730,7 @@ mod tests {
                         owner: "scenes".into(),
                         page: Some("scene-launcher".into()),
                         anchor: None,
+                        opened_at: 1,
                     },
                 );
                 shared.input("test", "left", PanelInput::Hold(true));
