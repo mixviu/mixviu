@@ -427,9 +427,10 @@ on "shell.panel.changed"
       if $event.headers.gap == "true" then
         $state = refresh_services($state, true)
       else
-        $settings_revision = $state.panels.top.settings_revision
+        -- The first notice can arrive before the first snapshot.
+        $settings_revision = ($state.panels.top ?? {}).settings_revision
         $state = schedule_handover($loader.panel_changed($state, $event.args))
-        $current_revision = $state.panels.top.settings_revision
+        $current_revision = ($state.panels.top ?? {}).settings_revision
         if $current_revision != nil and $current_revision != $settings_revision then
           $state = $loader.retry_edge_modes($state)
         end

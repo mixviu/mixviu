@@ -583,10 +583,8 @@ title: "Locally edited bar"
   $host_state.fail_mode_adopt = false
   $m = $l.retry_edge_modes($m)
   check($m.mode_generation == to_string($host_state.generation) and $m.mode_diagnostic == nil and $host_state.panels.top.mode == "docked" and read_file($mode_path) == $before, "next lifecycle event restores the durable choice")
-  for $key in keys($saved_host) $host_state[$key] = $saved_host[$key] end
+  $host_state = $saved_host
   $host_state.generation = nil
-  $host_state.outputs = nil
-  $host_state.extra_panels = nil
   write_file($log, "")
 end
 
