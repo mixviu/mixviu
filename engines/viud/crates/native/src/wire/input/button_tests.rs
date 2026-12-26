@@ -33,8 +33,19 @@ fn sequence(release_while_paused: bool) -> Vec<(u32, bool)> {
         .element_location(space.elements().next().unwrap())
         .unwrap();
     let at = (f64::from(origin.x) + 160.0, f64::from(origin.y) + 120.0);
-    seat::inject::pointer_to(&mut lp, at.into(), 0);
+    let pointer = lp.state.seat.seat.get_pointer().unwrap();
+    pointer.motion(
+        &mut lp.state,
+        None,
+        &smithay::input::pointer::MotionEvent {
+            location: at.into(),
+            serial: smithay::utils::SERIAL_COUNTER.next_serial(),
+            time: 0,
+        },
+    );
     button(&mut lp, Pressed, 1);
+    assert_eq!(pointer.current_pressed(), [LEFT]);
+    assert!(pointer.current_focus().is_some(), "window at {at:?}");
     crate::wire::session::transition(&mut lp, false);
     release_held(&mut lp);
     if release_while_paused {
