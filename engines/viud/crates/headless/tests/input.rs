@@ -632,10 +632,15 @@ fn save_then_close_one(label: &str) -> (Bus, process::Process, pattern::Pattern,
 
 #[test]
 #[ignore = "needs a GPU render node and built viud and mixd"]
-fn keep_above_keeps_the_closed_apps_places() {
+fn keep_above_is_saved_at_the_next_snapshot() {
     let (bus, _process, _b, before) = save_then_close_one("places-keep");
+    let unchanged = bus.call(SERVICE, "comp.windows.remembered", json!({}));
+    assert_eq!(unchanged, before);
+    bus.call(SERVICE, "comp.windows.snapshot", json!({}));
     let after = bus.call(SERVICE, "comp.windows.remembered", json!({}));
-    assert_eq!(after["apps"]["places-a"], before["apps"]["places-a"]);
+    let mut closed = before["apps"]["places-a"].clone();
+    closed[0].as_object_mut().unwrap().remove("open_at_shutdown");
+    assert_eq!(after["apps"]["places-a"], closed);
     assert_eq!(after["apps"]["places-b"][0]["keep_above"], true);
 }
 
