@@ -62,6 +62,9 @@ $model=$chooser.ch_project($file_op,$state)
 chooser_check(not $model.values.places.rows[0].selected and $model.values.places.rows[1].selected,"Places highlight follows navigation")
 chooser_check(not $model.up.properties.enabled and deep_eq($nav.ch_up($file_op,$state),$state),"Up is disabled and leaves the chooser unchanged at root")
 
+$counts=map([0,1,256,257],fn($n)=$chooser.ch_count_refusal($n))
+chooser_check(deep_eq($counts,["Select a file first","","","Select at most 256 items (257 are selected)"]),"a selection that Files would refuse is explained in plain words")
+
 chooser_check(not has_key($scene,"buttons-pane"),"the separate button pane is gone")
 chooser_check(deep_eq($scene["controls-pane"].children,["name-row","controls-scroll"]) and deep_eq($scene["controls-scroll"].children,["options-row"]),"only the options scroll, below the name row and its buttons")
 $refused=$fresh;$refused.error="Choose a file";$refused.refusals=2

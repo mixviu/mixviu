@@ -18,6 +18,13 @@ fn ch_display_text($value,$limit)
   return left(trim(re_replace($raw,'[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]',"")),$limit)
 end
 
+-- Files takes 1 to 256 paths. Say so in the words of the person choosing.
+fn ch_count_refusal($count)
+  if $count==0 then return "Select a file first" end
+  if $count>256 then return "Select at most 256 items (${count} are selected)" end
+  return ""
+end
+
 fn ch_project($file_op,$s)
   $rows=[]
   for $row in $s.rows
