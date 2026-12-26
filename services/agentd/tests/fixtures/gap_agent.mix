@@ -21,6 +21,7 @@ on agent.session.close
 end
 
 on agent.session.resume
+  if is_file($dir .. "/other") then return reply(10, {error_code: "USAGE", message: "session is live"}) end
   write_file($dir .. "/resumed", "")
   reply(0, {session: $event.args.session})
 end
@@ -42,6 +43,8 @@ on agent.session.read
     push($events, {session: $sid, seq: 3, kind: "stop", stop: "end_turn", request: $requests[$sid]})
   end
   if is_file($dir .. "/resumed") then push($events, {session: $sid, seq: 4, kind: "resumed"}) end
+  -- Another client resumed the session after the worker's second close.
+  if is_file($dir .. "/other") then push($events, {session: $sid, seq: 5, kind: "resumed"}) end
   $status = if $finished then "ready" else "running" end
   reply(0, {session: {session: $sid, status: $status}, events: filter($events, fn($e) = $e.seq > $since), more: false})
 end

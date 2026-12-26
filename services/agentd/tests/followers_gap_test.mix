@@ -177,6 +177,18 @@ try
   check(wait_file($tmp .. "/resumed"), "ACP did not resume the agent at its ended event")
   check(wait_file($tmp .. "/gap-acp.out", '"id":4'), "ACP did not answer the load: " .. read_file($tmp .. "/gap-acp.out"))
   print("PASS ACP resumes a load at the ended event, whatever the session reads as")
+  -- The same, but the ended event is lost and another client resumed first.
+  remove($tmp .. "/closed")
+  write_file($tmp .. "/mcp/" .. $ref, json_encode([{type: "http", name: "other", url: "http://127.0.0.1:9/", headers: []}]))
+  chmod($tmp .. "/mcp/" .. $ref, 0o600)
+  call("gap-acp", "acp.input", {operation: "load", request: 5, args: {session: "acp", cwd: $tmp, mcp_ref: $ref}})
+  check(wait_file($tmp .. "/closed"), "ACP did not close the agent for the second load")
+  check(kill($acp, 19), "could not pause ACP")
+  fill_queue("agent.session.updated")
+  write_file($tmp .. "/other", "")
+  check(kill($acp, 18), "could not resume ACP")
+  check(wait_file($tmp .. "/gap-acp.out", '"id":5'), "ACP did not answer the load after a lost ended event")
+  print("PASS ACP answers a load whose ended event was lost, when another client resumed the session")
   -- Every print to /dev/full raises, as it does when the reader has gone.
   $full = citizen($here .. "/../scripts/agent_cli.mix", "gap-full", {MIX_AGENTD_CLI_WAIT:
     json_encode({session: "full", since: 1, timeout: 1, body: {session: "full", content: "go"}})}, "/dev/full")

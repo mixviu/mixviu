@@ -51,6 +51,7 @@ fn attach($sid, $id, $new)
   if $S.sessions[$sid] != nil and ($S.sessions[$sid].prompt != nil or $S.sessions[$sid].setup != nil) then raise("ACP_BUSY", "a request is still attached") end
   $S.sessions[$sid] = {seq: 0, setup: $id, new: $new, replay: not $new, prompt: nil,
     meta: {}, reopen: nil, request: nil}
+  $S.exited = delete($S.exited, $sid)
 end
 
 fn setup_done($sid)
@@ -72,6 +73,8 @@ fn event_row($sid, $e)
   $S.sessions[$sid].seq = $e.seq
   if contains(["ready", "resumed"], $e.kind) then
     $S.sessions[$sid].meta = $e
+    -- A new run while our close is out: the run that we closed has exited.
+    if $s.reopen != nil then $S.exited[$sid] = true end
     if not $s.replay then setup_done($sid) end
   elif type($e.update) == "map" then
     update($sid, $e.update)
@@ -319,10 +322,13 @@ on acp.input
   reply(0, "{}")
 end
 
--- $exited: an ended event says that the agent exited. Without one only the
--- status can say so, and a session that is still closing is left alone.
-fn read_ended($sid, $exited)
+-- $S.exited: an ended event, or a row of a later run, says that the agent
+-- exited. Without either only the status can say so, and a session that is
+-- still closing is left alone.
+fn read_ended($sid)
   $v = catch_up($sid)
+  $exited = $S.exited[$sid] ?? false
+  $S.exited = delete($S.exited, $sid)
   $ref = $S.sessions[$sid].reopen
   if $ref != nil and ($exited or $v.status == "ended") then
     $S.sessions[$sid].reopen = nil
@@ -347,9 +353,7 @@ on bus.gap async
       $S.gap_again = false
       for $sid in keys($S.sessions)
         try
-          $exited = $S.exited[$sid] ?? false
-          $S.exited = delete($S.exited, $sid)
-          read_ended($sid, $exited)
+          read_ended($sid)
         catch $message
           session_failed($sid, $message)
         end
@@ -389,12 +393,10 @@ end
 on agent.session.ended
   $sid = body().session
   if $S.sessions[$sid] == nil then return nil end
-  if gap_pending() then
-    $S.exited[$sid] = true
-    return nil
-  end
+  $S.exited[$sid] = true
+  if gap_pending() then return nil end
   try
-    read_ended($sid, true)
+    read_ended($sid)
   catch $message
     session_failed($sid, $message)
   end
