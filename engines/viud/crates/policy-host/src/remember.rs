@@ -397,7 +397,9 @@ mod tests {
         assert!(update.places.is_none());
         assert_eq!(
             update.skipped.message().as_deref(),
-            Some(r#"window places at close: skipped "bad\n\u{1b}[2J" and 2 more at capacity; comp.windows.forget makes room"#)
+            Some(
+                r#"window places at close: skipped "bad\n\u{1b}[2J" and 2 more at capacity; comp.windows.forget makes room"#
+            )
         );
     }
 
