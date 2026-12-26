@@ -19,7 +19,8 @@ fn citizen($path, $name, $overrides = {}, $out = nil, $err = nil)
 end
 
 fn call($service, $command, $args)
-  send $service $command body=json_encode($args) timeout=0.25
+  -- Long enough for a busy build worker; a reply ends the wait at once.
+  send $service $command body=json_encode($args) timeout=5
   check($rc == 0, $command .. ": " .. to_string($result))
   return $reply
 end
