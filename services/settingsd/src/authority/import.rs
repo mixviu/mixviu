@@ -15,8 +15,20 @@ pub(super) struct Group {
     ambiguous: &'static [&'static str],
 }
 
-// The foundation registers no legacy writer. Each cutover adds its group.
-pub(super) const GROUPS: &[Group] = &[];
+pub(super) const GROUPS: &[Group] = &[
+    Group {
+        name: "panel_modes",
+        source: "scenes.modes",
+        paths: &["shell.edges.<edge>.mode"],
+        ambiguous: &[],
+    },
+    Group {
+        name: "ced_light",
+        source: "ced.session",
+        paths: &["ced.editor.light"],
+        ambiguous: &["ced.editor.light"],
+    },
+];
 
 fn marker_key(group: &Group) -> String {
     format!("{PREFIX}{}", group.name)

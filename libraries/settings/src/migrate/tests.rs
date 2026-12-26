@@ -964,6 +964,18 @@ fn an_on_step_record_reverses_exactly() {
 }
 
 #[test]
+fn reverse_blocks_edge_modes_instead_of_rewriting_panel_records() {
+    let mut values = migrated(&Desktop::default()).values;
+    let before = reverse(&values);
+    let key = "shell.edges.bottom.mode";
+    values.insert(key.into(), json!("hidden"));
+    registry::validate(&values).unwrap();
+    let back = reverse(&values);
+    assert_eq!(back.desktop, before.desktop);
+    assert!(back.blocking.contains(&key.to_owned()));
+}
+
+#[test]
 fn reverse_round_trip_omits_import_bookkeeping() {
     let mut desktop = Desktop::default();
     desktop.appearance.scheme = registry::theming::scheme(&desktop.appearance.scheme).into();

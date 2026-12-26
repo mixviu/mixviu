@@ -1,5 +1,22 @@
 # Registry data migration and integrity rules
 
+Registry 11 → 12 adds `shell.edges.<edge>.mode` for top, bottom, left and
+right. Each edge accepts `hidden`, `pinned` or `docked`. Null restores the
+scene default. The `shell.edges` topic lists all four defaults. The key
+stays internal until viu starts applying it.
+
+The transition leaves preferences and design unchanged. It keeps the
+registry 11 record for rollback and writes the usual migration receipt.
+No panel record is moved or retired. Format 4 has no place for an edge
+override, so reverse conversion reports any authored edge mode as blocking.
+An absent mode needs no conversion.
+
+The `panel_modes` group reserves these paths for `scenes.modes`.
+`ced_light` reserves `ced.editor.light` for `ced.session`. Seeding that
+existing key requires explicit opt-in via `seed_ambiguous`. A choice,
+default or reset (including a covering prefix) claims its destination
+before import. As in registry 11, reverse conversion omits the markers.
+
 Registry 10 → 11 introduces `state.imported.<group>`. Existing profiles have
 no migration markers to rewrite. The format-4 reverse omits this
 authority bookkeeping. Imported preference values still follow the ordinary
