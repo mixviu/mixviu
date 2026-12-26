@@ -343,6 +343,15 @@ fn gap_pending()
   return $S.reading_gap
 end
 
+-- `eprint` raises when stderr is full. A gap pass must reach its end.
+fn note($message)
+  try
+    eprint("agent ACP: " .. $message)
+  catch $unwritten
+    return nil
+  end
+end
+
 fn recover($sid)
   try
     read_ended($sid)
@@ -364,7 +373,7 @@ on bus.gap async
           recover($sid)
         catch $message
           -- The answer itself could not be written. Read the other sessions.
-          eprint("agent ACP: " .. $message)
+          note($message)
         end
       end
     end
@@ -376,7 +385,7 @@ on bus.gap async
         accept_input($input)
       catch $message
         -- One bad input must not leave the worker reading for good.
-        eprint("agent ACP: " .. $message)
+        note($message)
       end
     end
   end
