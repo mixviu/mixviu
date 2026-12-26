@@ -46,26 +46,29 @@ use std::net::SocketAddr;
 const MAX_FIELD: usize = 256;
 
 /// Whether `c` is no control character and still changes how the text around
-/// it reads in a terminal: it reorders text (the bidi controls), breaks a
-/// line, or takes no space (Trojan-Source class).
+/// it reads in a terminal: it reorders text, breaks a line or shows nothing
+/// (Trojan-Source class).
+///
+/// This is Unicode's `Default_Ignorable_Code_Point` set, which holds every
+/// `Bidi_Control`, with the line and paragraph separators and the annotation
+/// marks. Left out: the variation selectors, which emoji use, and the Hangul
+/// fillers, which are letters.
 pub(crate) fn hides_or_reorders(c: char) -> bool {
     matches!(
         c,
-        // Soft hyphen, line/paragraph separators, BOM/ZWNBSP.
-        '\u{00AD}' | '\u{2028}' | '\u{2029}' | '\u{FEFF}'
-        // The Unicode `Bidi_Control` set in full: ALM (U+061C),
-        // LRM/RLM (U+200E/200F), the embedding/override block
-        // (U+202A..U+202E) and the isolates
-        | '\u{061C}'
-        | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
-        // (U+2066..U+2069), with the deprecated shaping controls after them.
-        | '\u{2066}'..='\u{206F}'
-        // Zero-width space/non-joiner/joiner, word joiner, the invisible
-        // operators (U+2061..U+2064), Mongolian vowel separator.
-        | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}'..='\u{2064}'
-        | '\u{180E}'
-        // Interlinear annotation marks and the invisible tag characters.
-        | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E007F}'
+        // Soft hyphen, grapheme joiner, Arabic letter mark, Khmer inherent
+        // vowels, Mongolian vowel separator.
+        '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{17B4}' | '\u{17B5}' | '\u{180E}'
+        // Zero-width space and joiners, LRM/RLM, the line separators, the
+        // embeddings and overrides.
+        | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
+        // Word joiner, invisible operators, isolates, shaping controls.
+        | '\u{2060}'..='\u{206F}'
+        // BOM/ZWNBSP, annotation marks.
+        | '\u{FEFF}' | '\u{FFF0}'..='\u{FFFB}'
+        // Shorthand and musical format controls, tag characters.
+        | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}'
+        | '\u{E0000}'..='\u{E00FF}'
     )
 }
 
