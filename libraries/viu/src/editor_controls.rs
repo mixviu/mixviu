@@ -216,6 +216,14 @@ pub fn admit(kind: &str, current: &Value, action: &str, payload: &Value) -> Resu
         Err("invalid editor control intent".into())
     }
 }
+/// A field reached with the keyboard comes into view in its scroll area.
+fn reveal(response: egui::Response) -> egui::Response {
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+    response
+}
+
 pub fn draw(
     ui: &mut Ui,
     id: &str,
@@ -375,13 +383,27 @@ pub fn draw(
                                 row["read_only"] != true || row["type"] == "label",
                                 |ui| match row["type"].as_str() {
                                     Some("label") => {
-                                        ui.label(&text);
+                                        let shown = ui.label(&text);
+                                        // Each new `reveal` value scrolls the row into view once.
+                                        let seen = ui.scope_id().with("reveal");
+                                        if !row["reveal"].is_null()
+                                            && !ui.is_sizing_pass()
+                                            && ui.ctx().data(|d| d.get_temp::<Value>(seen)).as_ref()
+                                                != Some(&row["reveal"])
+                                        {
+                                            shown.scroll_to_me(None);
+                                            ui.ctx().data_mut(|d| {
+                                                d.insert_temp(seen, row["reveal"].clone())
+                                            });
+                                        }
                                     }
                                     Some("checkbox") => {
                                         let mut checked = text == "true";
-                                        changed |= ui
-                                            .checkbox(&mut checked, row["label"].as_str().unwrap())
-                                            .changed();
+                                        changed |= reveal(ui.checkbox(
+                                            &mut checked,
+                                            row["label"].as_str().unwrap(),
+                                        ))
+                                        .changed();
                                         text = checked.to_string();
                                     }
                                     Some("select") => {
@@ -397,7 +419,7 @@ pub fn draw(
                                                 .unwrap()["label"]
                                                 .as_str()
                                                 .unwrap();
-                                            egui::ComboBox::from_id_salt("select")
+                                            let shown = egui::ComboBox::from_id_salt("select")
                                                 .selected_text(selected)
                                                 .show_ui(ui, |ui| {
                                                     for option in row["options"].as_array().unwrap()
@@ -416,20 +438,21 @@ pub fn draw(
                                                             changed = true;
                                                         }
                                                     }
-                                                })
-                                                .response
+                                                });
+                                            reveal(shown.response)
                                                 .accessible_name(row["label"].as_str().unwrap());
                                         });
                                     }
                                     _ => {
                                         ui.horizontal(|ui| {
                                             ui.label(row["label"].as_str().unwrap());
-                                            changed |= ui
-                                                .add(
+                                            changed |= reveal(
+                                                ui.add(
                                                     egui::TextEdit::singleline(&mut text)
                                                         .desired_width(f32::INFINITY),
-                                                )
-                                                .changed();
+                                                ),
+                                            )
+                                            .changed();
                                         });
                                     }
                                 },
