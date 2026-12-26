@@ -38,6 +38,7 @@ fn every_served_command_is_registered_and_nothing_else() {
     let served: BTreeSet<String> = SceneCommand::names(DEFAULT_SERVICE).into_iter().collect();
     assert_eq!(served.len(), 39);
     assert!(served.contains("shell.panel.hold"));
+    assert!(served.contains("shell.panel.modes.adopt"));
     assert!(served.contains("shell.ui.stats"));
     assert!(served.contains("shell.ui.menu"));
     assert_eq!(registered(), served);

@@ -38,6 +38,8 @@ pub enum SceneCommand {
     PanelState,
     /// `shell.panel.mode {edge, mode}`.
     PanelMode,
+    /// Adopt the scene loader's edge modes without writing them back.
+    PanelModesAdopt,
     /// `shell.panel.page.set {edge, id}`.
     PanelPageSet,
     PanelHold,
@@ -119,6 +121,7 @@ impl SceneCommand {
             "props.get" => Self::PropsGet,
             "panel.state" => Self::PanelState,
             "panel.mode" => Self::PanelMode,
+            "panel.modes.adopt" => Self::PanelModesAdopt,
             "panel.page.set" => Self::PanelPageSet,
             "panel.hold" => Self::PanelHold,
             "panel.order" => Self::PanelOrder,
@@ -188,6 +191,7 @@ impl SceneCommand {
                 | Self::ToastShow
                 | Self::ToastHide
                 | Self::PanelMode
+                | Self::PanelModesAdopt
                 | Self::PanelPageSet
                 | Self::PanelHold
                 | Self::PanelOrder
@@ -224,6 +228,7 @@ impl SceneCommand {
             "props.get",
             "panel.state",
             "panel.mode",
+            "panel.modes.adopt",
             "panel.page.set",
             "panel.hold",
             "panel.order",

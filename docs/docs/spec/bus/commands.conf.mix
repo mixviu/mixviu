@@ -757,6 +757,7 @@
     {name:"comp.input.release_all", owner:"viud", version:"0.1.11", status:"accepted", class:"input", schema:"pending"},
     {name:"viud.truth", owner:"viud", version:"0.2.0", status:"accepted", class:"query", schema:"pending"},
     {name:"scenes.close", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
+    {name:"scenes.edge.mode", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
     {name:"scenes.disable", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
     {name:"scenes.editor.action", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
     {name:"scenes.editor.close", owner:"viud", version:"0.2.5", status:"accepted", class:"intent", schema:"none"},
@@ -801,6 +802,7 @@
     {name:"shell.panel.state", owner:"viu", version:"0.2.0", status:"accepted", class:"query", schema:"none"},
     {name:"shell.panel.hold", owner:"viu", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
     {name:"shell.panel.mode", owner:"viu", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
+    {name:"shell.panel.modes.adopt", owner:"viu", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
     {name:"shell.panel.page.set", owner:"viu", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
     {name:"shell.panel.order", owner:"viu", version:"0.2.0", status:"draft", class:"intent", schema:"none"},
     {name:"shell.panel.resize", owner:"viu", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
@@ -1109,10 +1111,21 @@
       "mode": "hidden|pinned|docked",
       "edge?": "left|right|top|bottom (default bottom)",
       "output?": "string",
-      "expected_revision?": "settings revision (canonical decimal string); rejects stale managed mode intent"
+      "expected_revision?": "settings revision (canonical decimal string); requires an adopted snapshot",
+      "intent?": "restore (apply live without writing)"
     },
-    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
-    "source": "engines/viu/src/runtime.rs:878"
+    "reply": "{edge:string,output:string,mode:string,mode_owner:string|null,persisted:bool,pending?:bool,reason?:string,hint?:string}",
+    "source": "engines/viu/src/runtime.rs"
+  },
+  "shell.panel.modes.adopt": {
+    "params": {"modes":"map from edge to hidden|pinned|docked"},
+    "reply": "{generation:string,applied:[edge],owners:{edge:settings|scenes|null}}",
+    "source": "engines/viu/src/runtime/mode.rs"
+  },
+  "scenes.edge.mode": {
+    "params": {"edge":"left|right|top|bottom","mode":"hidden|pinned|docked","output":"string","page":"string","seat":"human|agent|bus","generation":"string","seq":"positive safe integer","workspace?":"reserved; ignored"},
+    "reply": "{edge:string,mode:string,stored:bool,ignored?:bool}",
+    "source": "engines/viud/scripts/lib/scenes.mix"
   },
   "shell.panel.page.set": {
     "params": {
