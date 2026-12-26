@@ -124,6 +124,25 @@ fn running_row($r, $windows)
   return {handle: $r.handle, id: $r.id, name: $r.name, pid: $r.pid, started_utc: $r.started_utc, state: $r.state, windows: map($windows, fn($w) = $w.id)}
 end
 
+fn live_table_read($path)
+  if $path == nil or not is_file($path) then return [] end
+  $rows = json_parse(read_file($path))
+  if type($rows) != "list" then raise("APPS_TABLE", "expected a list of app rows") end
+  return $rows
+end
+
+fn live_table_write($path, $live)
+  if $path == nil then return end
+  $rows = []
+  for $r in values($live)
+    if $r.start_ticks != nil then
+      push($rows, {handle: $r.handle, id: $r.id, name: $r.name, pid: $r.pid,
+        start_ticks: $r.start_ticks, started_utc: $r.started_utc, state: $r.state})
+    end
+  end
+  write_atomic($path, json_encode($rows) .. "\n", {mode: 0o600})
+end
+
 fn history_data($r)
   $data = {handle: $r.handle, id: $r.id, pid: $r.pid, executable: ($r.argv ?? [])[0], argc: len($r.argv ?? []), exit_code: $r.exit_code, signal: $r.signal, reason: $r.reason}
   if has_key($r, "old") then $data = merge($data, {old: $r.old, value: $r.value}) end
