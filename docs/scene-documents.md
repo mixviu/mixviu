@@ -351,8 +351,13 @@ The design's line height applies.
 A row or column with a definite main axis can mark one child `optional: true`.
 The child goes when the children cannot fit that axis with fitted text at its
 scaled minimum. A box with its own width (or height, in a column) counts at
-that size, even if its children spill out of it. An optional child cannot use
-`fill` or `grow`. The omitted child reads as hidden in `shell.scene.layout`.
+that size, even if its children spill out of it. Marking a child `optional`
+does not change how the room is shared: the layout runs as usual, and the child
+goes if that leaves it less room than its own children need. An optional box
+that may shrink below its children (`min_width: 0`) can therefore go while a
+neighbour with a `basis` still has room to spare; leave `min_width: 0` off and
+the neighbour shrinks first. An optional child cannot use `fill` or `grow`. The
+omitted child reads as hidden in `shell.scene.layout`.
 
 This clock uses the pill's 40 px height to fit the time, with any remaining
 height available to the date. The tooltip still shows the date if the line

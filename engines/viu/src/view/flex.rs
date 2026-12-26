@@ -318,6 +318,8 @@ struct Meta {
     leaf: Option<Leaf>,
     /// Room between children along a flex container's own direction.
     gap: f32,
+    /// The author's `max_width` and `max_height`.
+    max: Size<Option<f32>>,
 }
 
 struct Origin<'a> {
@@ -735,6 +737,10 @@ impl<'a> Builder<'a> {
             cell: false,
             leaf,
             gap: 0.0,
+            max: Size {
+                width: number(node, "max_width"),
+                height: number(node, "max_height"),
+            },
         };
         let created = match node.family.as_str() {
             "column" | "row" | "grid" => {
@@ -1001,6 +1007,10 @@ impl<'a> Builder<'a> {
                         cell: true,
                         leaf: None,
                         gap: 0.0,
+                        max: Size {
+                            width: None,
+                            height: None,
+                        },
                     }),
                 )
                 .ok()?;
@@ -1071,6 +1081,10 @@ impl<'a> Builder<'a> {
                     cell: false,
                     leaf: None,
                     gap,
+                    max: Size {
+                        width: number(node, "max_width"),
+                        height: number(node, "max_height"),
+                    },
                 }),
             )
             .ok()?;
@@ -1216,9 +1230,10 @@ fn compute(
     );
 }
 
-/// The least room `id` needs along `main` with fitted text at its floor. Taffy
-/// may have shrunk a box below its children, so their needs are added up. A
-/// box with a size of its own keeps it, and its text elides inside.
+/// The room the layout gives `id` along `main`, raised to what it needs with
+/// fitted text at its floor. Taffy may have shrunk a box below its children, so
+/// their needs are added up, to at most the box's own maximum. A box with a
+/// size of its own keeps it, and its text elides inside.
 fn floor_extent(tree: &TaffyTree<Meta>, id: NodeId, main: Axis) -> f32 {
     let horizontal = main == Axis::Horizontal;
     let along = |size: Size<f32>| if horizontal { size.width } else { size.height };
@@ -1227,17 +1242,25 @@ fn floor_extent(tree: &TaffyTree<Meta>, id: NodeId, main: Axis) -> f32 {
     let Ok(style) = tree.style(id) else {
         return allocated;
     };
-    let (size, max) = if horizontal {
-        (style.size.width, style.max_size.width)
+    let size = if horizontal {
+        style.size.width
     } else {
-        (style.size.height, style.max_size.height)
+        style.size.height
     };
-    let free = max == LengthPercentageAuto::auto() || max == LengthPercentageAuto::percent(1.0);
-    if size != Dimension::auto() || !free {
+    if size != Dimension::auto() {
         return allocated;
     }
-    if let Some(Leaf::Fit(fit)) = tree.get_node_context(id).and_then(|m| m.leaf.as_ref()) {
-        return allocated.max(along(fit.natural(true)));
+    let context = tree.get_node_context(id);
+    let max = context.and_then(|meta| {
+        if horizontal {
+            meta.max.width
+        } else {
+            meta.max.height
+        }
+    });
+    let raised = |need: f32| allocated.max(need.min(max.unwrap_or(f32::INFINITY)));
+    if let Some(Leaf::Fit(fit)) = context.and_then(|meta| meta.leaf.as_ref()) {
+        return raised(along(fit.natural(true)));
     }
     let children = tree.children(id).unwrap_or_default();
     if children.is_empty() || style.display != Display::Flex || style.flex_wrap == FlexWrap::Wrap {
@@ -1254,12 +1277,12 @@ fn floor_extent(tree: &TaffyTree<Meta>, id: NodeId, main: Axis) -> f32 {
         .map(|&child| floor_extent(tree, child, main));
     let content = if (style.flex_direction == FlexDirection::Row) == horizontal {
         // Not the span of the children: `justify` can spread them out.
-        let gap = tree.get_node_context(id).map_or(0.0, |meta| meta.gap);
+        let gap = context.map_or(0.0, |meta| meta.gap);
         floors.sum::<f32>() + children.len().saturating_sub(1) as f32 * gap
     } else {
         floors.fold(0.0, f32::max)
     };
-    allocated.max(content + edges)
+    raised(content + edges)
 }
 
 fn optional_overflows(tree: &TaffyTree<Meta>, parent: NodeId, main: Axis, gap: f32) -> bool {
