@@ -217,6 +217,10 @@ struct State {
     mode_writes: Vec<mode::Pending>,
     mode_flight: Option<mode::Flight>,
     mode_refresh: bool,
+    mode_seq: u64,
+    scene_mode_owner: Option<String>,
+    scene_modes: BTreeMap<String, PanelMode>,
+    scene_mode_flight: Option<mode::Pending>,
     panel_pending: bool,
     store: SceneStore,
     panels: BTreeMap<Key, PanelStateMachine>,
@@ -346,6 +350,10 @@ impl State {
             mode_writes: Vec::new(),
             mode_flight: None,
             mode_refresh: false,
+            mode_seq: 0,
+            scene_mode_owner: None,
+            scene_modes: BTreeMap::new(),
+            scene_mode_flight: None,
             panel_pending: false,
             store: SceneStore::default(),
             panels: BTreeMap::new(),
@@ -480,18 +488,16 @@ impl State {
         }
     }
     fn panel(&mut self, output: &str, edge: &str) -> &mut PanelStateMachine {
-        let geometry = self.output_geometry(output);
-        self.panels
-            .entry((output.into(), edge.into()))
-            .or_insert_with(|| Self::fresh_panel(&self.preferences, edge, geometry))
+        let key = (output.into(), edge.into());
+        if !self.panels.contains_key(&key) {
+            let panel = self.fresh_panel(edge, self.output_geometry(output));
+            self.panels.insert(key.clone(), panel);
+        }
+        self.panels.get_mut(&key).unwrap()
     }
-    fn fresh_panel(
-        preferences: &crate::preferences::Preferences,
-        edge: &str,
-        geometry: Option<edges::LogicalSize>,
-    ) -> PanelStateMachine {
+    fn fresh_panel(&self, edge: &str, geometry: Option<edges::LogicalSize>) -> PanelStateMachine {
         let pref = shell_edge(edge)
-            .and_then(|edge| preferences.record(edge))
+            .and_then(|edge| self.preferences.record(edge))
             .map(|r| r.preference);
         let thickness = Self::requested_thickness(pref, edge, geometry);
         let mut model = PanelStateMachine::new(
@@ -508,7 +514,7 @@ impl State {
         model
             .apply(
                 Duration::ZERO,
-                PanelInput::SetMode(pref.map_or(PanelMode::Hidden, |p| p.mode())),
+                PanelInput::SetMode(self.stored_mode(edge).unwrap_or(PanelMode::Hidden)),
             )
             .unwrap();
         model
@@ -592,9 +598,18 @@ impl State {
         }
     }
     fn input(&mut self, output: &str, edge: &str, input: PanelInput) {
-        self.input_at(output, edge, input, None);
+        self.input_at(output, edge, input, Some(mode::Source::human()));
     }
-    fn input_at(&mut self, output: &str, edge: &str, input: PanelInput, revision: Option<&Value>) {
+    fn input_at(
+        &mut self,
+        output: &str,
+        edge: &str,
+        input: PanelInput,
+        source: Option<mode::Source>,
+    ) {
+        if mode::explicit(input) && self.holds.contains_key(&(output.into(), edge.into())) {
+            return;
+        }
         let before = self.panel(output, edge).snapshot();
         let now = self.started.elapsed();
         let _ = self.panel(output, edge).apply(now, input);
@@ -611,16 +626,19 @@ impl State {
             self.panel_seats
                 .insert((output.into(), edge.into()), "human".into());
         }
-        if before != after
-            && !matches!(
+        if (before != after
+            || (matches!(
                 input,
-                PanelInput::Reveal
-                    | PanelInput::ToggleShown
-                    | PanelInput::HolderReveal
-                    | PanelInput::HolderConceal
-            )
+                PanelInput::SetMode(_) | PanelInput::Pin | PanelInput::Dock
+            ) && self.stored_mode(edge) != Some(after)
+                && !self.protected_mode(edge)
+                && self.mode_flight.is_none()))
+            && mode::explicit(input)
+            && let Some(source) = source
+            && let Some(page) = self.effective_page(output, edge)
+            && let Some(id) = self.resolve_output(Some(output))
         {
-            mode::queue(self, edge, before, after, revision);
+            mode::queue(self, edge, id, page, before, after, source);
         }
         self.observe_panels();
         self.bus_wake.notify_one();
@@ -2308,7 +2326,7 @@ async fn worker_connected(
     mut outgoing: tokio::sync::mpsc::UnboundedReceiver<Outgoing>,
     mut incoming: tokio::sync::mpsc::UnboundedReceiver<bus::IncomingCommand>,
 ) -> Result<(), String> {
-    let scenes = std::env::var("SCENES_SERVICE").unwrap_or_else(|_| "scenes".into());
+    let scenes = mode::loader_service();
     let scenes_topic = if scenes == "scenes" {
         "scenes.changed".to_owned()
     } else {
@@ -2354,6 +2372,8 @@ async fn worker_connected(
     let mut comp_retry = None;
     let mut comp_delay = Duration::from_secs(1);
     let mut panel_publish = PanelPublish::new();
+    let mut scene_mode_write = None;
+    let mut scene_mode_reply = None::<(u64, bus::IncomingCommand, Value)>;
     // Boot inventory is advisory, just like later refreshes. Poll it beside
     // commands so a silent scenes service cannot delay first validation.
     let mut scenes_refresh = None;
@@ -2484,8 +2504,6 @@ async fn worker_connected(
             let mut shared = state.lock().unwrap();
             if let Ok(preferences) = preferences {
                 mode::adopted(&mut shared, &snapshot);
-                let protected: Vec<_> = shared.mode_writes.iter().map(|p| p.edge.clone()).collect();
-                let now = shared.started.elapsed();
                 for ((_, edge), panel) in &mut shared.panels {
                     if let Some(record) = shell_edge(edge).and_then(|e| preferences.record(e))
                         && record.preference.thickness() > 0.0
@@ -2493,17 +2511,15 @@ async fn worker_connected(
                         let _ = panel.restore_thickness(record.preference.thickness());
                     }
                 }
-                {
-                    for ((_, edge), panel) in &mut shared.panels {
-                        if let Some(record) = shell_edge(edge).and_then(|e| preferences.record(e))
-                            && !protected.contains(edge)
-                        {
-                            let _ = panel.apply(now, PanelInput::SetMode(record.preference.mode()));
-                        }
-                    }
-                }
+                let previous = mode::EDGES.map(|edge| shared.mode_owner(edge));
                 shared.preferences = preferences;
                 shared.settings_snapshot = Some(snapshot.clone());
+                for (edge, old) in mode::EDGES.into_iter().zip(previous) {
+                    let owner = shared.mode_owner(edge);
+                    if owner == mode::Owner::Settings || owner != old {
+                        shared.apply_stored_mode(edge);
+                    }
+                }
             }
             shared.panel_preferences =
                 serde_json::to_value(&snapshot.values).expect("accepted preference values");
@@ -2514,6 +2530,15 @@ async fn worker_connected(
             }
         }
         let _ = mode::flush(&state, &client).await;
+        if scene_mode_write.is_none()
+            && let Some((owner, args)) = mode::start_scene_write(&mut state.lock().unwrap())
+        {
+            let client = client.clone();
+            scene_mode_write = Some(tokio::spawn(async move {
+                let seq = args["seq"].as_u64().unwrap();
+                (seq, mode::submit_scene(&client, owner, args).await)
+            }));
+        }
         // Compare all local transitions, including UI deadlines and Bus commands.
         // An unchanged panel generates no RPC. Reconnect clears the cache.
         if client.is_connected() && !comp_dirty {
@@ -2586,6 +2611,32 @@ async fn worker_connected(
             }
         }
         tokio::select! {
+            result=async {
+                match scene_mode_write.as_mut() {
+                    Some(write)=>write.await,
+                    None=>std::future::pending().await,
+                }
+            }=>{
+                scene_mode_write=None;
+                let (seq, (rc, reply)) = result.expect("panel mode task");
+                let stored = mode::finish_scene_write(&mut state.lock().unwrap(), rc, &reply);
+                if scene_mode_reply.as_ref().is_some_and(|(waiting, _, _)| *waiting <= seq)
+                    && let Some((waiting, command, mut receipt)) = scene_mode_reply.take()
+                {
+                    receipt.as_object_mut().unwrap().remove("pending");
+                    receipt["persisted"] = json!(stored && waiting == seq);
+                    let (rc, body) = if waiting != seq {
+                        receipt["reason"] = json!("SUPERSEDED");
+                        receipt["hint"] = json!("Read shell.panel.state for the newer mode");
+                        (0, receipt)
+                    } else if stored {
+                        (0, receipt)
+                    } else if rc == 0 && reply["hint"].is_null() {
+                        (10, mode::scene_mode_reply_error())
+                    } else { (10, reply) };
+                    let _=client.respond_parts(command.generation,&command.from,&command.command,command.id.as_deref(),rc,&body.to_string()).await;
+                }
+            }
             body=async {
                 match scenes_refresh.as_mut() {
                     Some(refresh)=>refresh.await,
@@ -2701,16 +2752,58 @@ async fn worker_connected(
                     }
                     continue;
                 }
+                let previous_seq = state.lock().unwrap().mode_seq;
                 let (mut rc,mut body)=if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::PanelOrder) {
                     order::apply(&state, &client, &command, &args).await
                 } else { dispatch(&state,&service,&command,&args) };
-                if let Some(failure) = mode::flush(&state, &client).await { (rc,body) = failure; }
+                let settings_seq = {
+                    let shared=state.lock().unwrap();
+                    (rc == 0 && body["pending"] == true && body["mode_owner"] == "settings")
+                        .then(|| shared.mode_writes.iter().find(|p| p.seq > previous_seq && body["edge"] == p.edge).map(|p| p.seq))
+                        .flatten()
+                };
+                let failure = mode::flush(&state, &client).await;
+                if let Some(seq) = settings_seq {
+                    if let Some(failure) = failure {
+                        (rc, body) = failure;
+                    } else if !state.lock().unwrap().mode_writes.iter().any(|p| p.seq == seq) {
+                        body.as_object_mut().unwrap().remove("pending");
+                        body.as_object_mut().unwrap().remove("hint");
+                        body["persisted"] = json!(true);
+                    }
+                }
                 let publications=std::mem::take(&mut state.lock().unwrap().publish);
                 for wire in publications {
                     let mut headers=std::collections::BTreeMap::new();
                     headers.insert("name".into(),format!("{service}.scene.changed"));
                     headers.insert("retain".into(),"false".into());
                     let _=client.call_with_headers_raw("noded","topic.publish",&headers,&wire).await;
+                }
+                let (scene_seq, scene_write) = {
+                    let mut shared = state.lock().unwrap();
+                    let seq = if rc == 0 && command.id.is_some()
+                        && body["pending"] == true && body["mode_owner"] == "scenes"
+                    {
+                        shared.mode_writes.iter().find(|p| p.seq > previous_seq && body["edge"] == p.edge).map(|p| p.seq)
+                    } else { None };
+                    let write = if scene_mode_write.is_none() {
+                        mode::start_scene_write(&mut shared)
+                    } else { None };
+                    (seq, write)
+                };
+                if let Some((owner, args)) = scene_write {
+                    let seq = args["seq"].as_u64().unwrap();
+                    let finalise = scene_seq == Some(seq);
+                    if finalise {
+                        scene_mode_reply = Some((seq, command, body));
+                    } else if command.id.is_some() {
+                        let _=client.respond_parts(command.generation,&command.from,&command.command,command.id.as_deref(),rc,&body.to_string()).await;
+                    }
+                    let client = client.clone();
+                    scene_mode_write = Some(tokio::spawn(async move {
+                        (seq, mode::submit_scene(&client, owner, args).await)
+                    }));
+                    continue;
                 }
                 if command.id.is_some() {let _=client.respond_parts(command.generation,&command.from,&command.command,command.id.as_deref(),rc,&body.to_string()).await;}
             }
@@ -2841,16 +2934,26 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value, gap: bool) {
             Some("right") => PanelInput::DockToggle,
             _ => return,
         };
-        shared.input(&output, edge, input);
-        shared.panel_seats.insert(
-            (output, edge.into()),
-            if body["seat"] == "agent" {
-                "agent"
-            } else {
-                "human"
-            }
-            .into(),
+        if shared.holds.contains_key(&(output.clone(), edge.into())) {
+            return;
+        }
+        let seat = if body["seat"] == "agent" {
+            "agent"
+        } else {
+            "human"
+        };
+        shared.input_at(
+            &output,
+            edge,
+            input,
+            Some(mode::Source {
+                seat,
+                revision: None,
+            }),
         );
+        shared
+            .panel_seats
+            .insert((output, edge.into()), seat.into());
     }
 }
 fn dispatch(
@@ -3011,6 +3114,9 @@ fn dispatch_inner(
             snapshot.as_object_mut().unwrap().extend(row);
             snapshot
         }
+        SceneCommand::PanelModesAdopt => {
+            return mode::adopt_table(shared, command, args);
+        }
         SceneCommand::PanelHold => {
             if output.is_empty() {
                 return (10, shared.output_refusal(args["output"].as_str()));
@@ -3079,12 +3185,16 @@ fn dispatch_inner(
                 let hold = shared.holds.remove(&key);
                 if let Some(page) = hold.and_then(|hold| hold.page) {
                     let now = shared.started.elapsed();
-                    let panel = shared.panel(&output, edge);
                     // A popup only borrows visibility. Dismiss the panel live,
                     // even under the pointer. Keep docks and pinned bars.
+                    let base_seated = shared
+                        .page_order(&output, edge)
+                        .iter()
+                        .any(|id| id != &page);
+                    let panel = shared.panel(&output, edge);
                     let mode = panel.snapshot().mode;
-                    dismiss =
-                        mode == PanelMode::Hidden || (mode == PanelMode::Pinned && !is_bar(edge));
+                    dismiss = mode == PanelMode::Hidden
+                        || (mode == PanelMode::Pinned && !is_bar(edge) && !base_seated);
                     if dismiss && mode == PanelMode::Pinned {
                         let _ = panel.apply(now, PanelInput::SetMode(PanelMode::Hidden));
                     }
@@ -3162,13 +3272,15 @@ fn dispatch_inner(
             json!({"accepted":true,"applied":true})
         }
         SceneCommand::PanelMode | SceneCommand::Panel { .. } => {
-            if output.is_empty() {
-                return (10, shared.output_refusal(args["output"].as_str()));
-            }
             let input = match kind {
                 SceneCommand::PanelMode => match args["mode"].as_str().and_then(PanelMode::parse) {
                     Some(mode) => PanelInput::SetMode(mode),
-                    None => return (10, json!({"error_code":"INVALID_ARGS","field":"mode"})),
+                    None => {
+                        return (
+                            10,
+                            json!({"error_code":"INVALID_ARGS","field":"mode","hint":"Use hidden, pinned or docked"}),
+                        );
+                    }
                 },
                 SceneCommand::Panel { kind, .. } => match kind {
                     crate::panels::PanelCommand::Show => PanelInput::Reveal,
@@ -3180,9 +3292,21 @@ fn dispatch_inner(
                 },
                 _ => unreachable!(),
             };
-            if kind == SceneCommand::PanelMode
-                && let Some(hold) = shared.holds.get(&(output.clone(), edge.into()))
-            {
+            let restore = kind == SceneCommand::PanelMode && args["intent"] == "restore";
+            if kind == SceneCommand::PanelMode && args.get("intent").is_some() && !restore {
+                return (
+                    10,
+                    json!({"error_code":"INVALID_ARGS","field":"intent","hint":"Omit intent for a user choice or use restore for a live-only change"}),
+                );
+            }
+            let legacy_restore = kind == SceneCommand::PanelMode
+                && shared.scene_mode_owner.is_none()
+                && args.get("intent").is_none()
+                && args.get("expected_revision").is_none()
+                && command.header("broker_origin") == Some("local")
+                && command.from == mode::loader_service();
+            let explicit = mode::explicit(input);
+            if explicit && let Some(hold) = shared.holds.get(&(output.clone(), edge.into())) {
                 let hint = if let Some(scene) = shared.held_scene(&output, edge, hold) {
                     let (command, _) = popup_close(&scene);
                     if scene == "editor" {
@@ -3207,21 +3331,84 @@ fn dispatch_inner(
                     }),
                 );
             }
-            // A disabled record leaves its edge to Quoin's own model: the mode
-            // applies live and is not persisted, as on top.
-            let unmanaged = edge != "top"
-                && shell_edge(edge)
-                    .and_then(|e| shared.preferences.record(e))
-                    .is_none();
-            shared.input_at(&output, edge, input, args.get("expected_revision"));
-            let mode = shared.panel(&output, edge).snapshot().mode.as_str();
-            if edge == "top" {
-                json!({"edge":edge,"mode":mode,"persisted":false,"reason":"TOP_MODE_NOT_PERSISTED"})
-            } else if unmanaged {
-                json!({"edge":edge,"mode":mode,"persisted":false,"reason":"PANEL_NOT_MANAGED"})
+            let revision = if explicit && let Some(value) = args.get("expected_revision") {
+                let Some(snapshot) = shared.settings_snapshot.as_ref() else {
+                    return (10, State::settings_refusal());
+                };
+                match serde_json::from_value(value.clone()) {
+                    Ok(revision) if revision == snapshot.revision => Some(revision),
+                    Ok(_) => {
+                        return (
+                            10,
+                            json!({"error_code":"conflict","hint":"Read shell.panel.state and retry with its settings_revision"}),
+                        );
+                    }
+                    Err(_) => {
+                        return (
+                            10,
+                            json!({"error_code":"INVALID_ARGS","field":"expected_revision","hint":"Use settings_revision from shell.panel.state"}),
+                        );
+                    }
+                }
             } else {
-                json!({"edge":edge,"mode":mode})
+                None
+            };
+            if output.is_empty() {
+                return (10, shared.output_refusal(args["output"].as_str()));
             }
+            let owner = shared.mode_owner(edge);
+            let page = shared.effective_page(&output, edge);
+            let own_scene = explicit && !restore && {
+                let pages = shared.page_order(&output, edge);
+                shared.store.scenes().any(|(_, entry)| {
+                    entry.document.citizen == command.from
+                        && pages.contains(&mount::page_id(entry.tree()))
+                })
+            };
+            let mut receipt = json!({"edge":edge,"output":resolved,"mode_owner":owner.as_str(),"persisted":false});
+            if own_scene && shared.scene_mode_owner.is_some() {
+                receipt["mode"] = json!(shared.panel(&output, edge).snapshot().mode.as_str());
+                receipt["applied"] = json!(false);
+                receipt["reason"] = json!("SCENE_SELF_MODE");
+                receipt["hint"] = json!(
+                    "set default_mode in template.conf.mix; the user's choice is stored per edge"
+                );
+                return (0, receipt);
+            }
+            let source = (!restore && !legacy_restore && !own_scene).then_some(mode::Source {
+                seat: "bus",
+                revision,
+            });
+            shared.input_at(&output, edge, input, source);
+            let live = shared.panel(&output, edge).snapshot().mode;
+            receipt["mode"] = json!(live.as_str());
+            if explicit && page.is_none() {
+                receipt["reason"] = json!("EDGE_EMPTY");
+                receipt["hint"] = json!(format!(
+                    "scenes.move {{name, edge:{}}} puts a panel here",
+                    json!(edge)
+                ));
+            } else if restore || legacy_restore || own_scene {
+                receipt["reason"] = json!("LIVE_ONLY");
+                receipt["hint"] = json!("Use a panel control to make a stored choice");
+            } else if explicit {
+                let queued = shared.mode_writes.iter().any(|p| p.edge == edge);
+                if queued {
+                    receipt["pending"] = json!(true);
+                    receipt["hint"] = json!("The panel owner will confirm the queued mode");
+                } else if shared.stored_mode(edge) == Some(live) {
+                    receipt["persisted"] = json!(true);
+                } else {
+                    receipt["reason"] = json!("UNCHANGED");
+                    receipt["hint"] = json!("The panel is already in this mode");
+                }
+            } else if input == PanelInput::Hide && live != PanelMode::Hidden {
+                receipt["hint"] = json!(format!(
+                    "shell.panel.mode {{edge:{}, mode:\"hidden\"}} keeps it hidden",
+                    json!(edge)
+                ));
+            }
+            receipt
         }
         SceneCommand::Frame => match shared
             .store
@@ -4025,7 +4212,8 @@ mod idle_tests {
         let state = Arc::new(Mutex::new(State::new()));
         state.lock().unwrap().panel("example", "bottom");
         let (client, incoming, forward) = idle_bus::native(&broker, "shell").await;
-        let (send, recv) = tokio::sync::mpsc::unbounded_channel();
+        let (caller, _incoming, caller_forward) = idle_bus::native(&broker, "caller").await;
+        let (_send, recv) = tokio::sync::mpsc::unbounded_channel();
         let task = tokio::spawn(worker_connected(
             client,
             "shell".into(),
@@ -4036,16 +4224,17 @@ mod idle_tests {
         ));
         comp.wait("comp.panel.mode", 1).await;
         assert_eq!(comp.count("comp.props.get"), 1);
-        send.send(Outgoing::Mode(
-            "example".into(),
-            "bottom".into(),
-            "hidden".into(),
-        ))
-        .unwrap();
-        state_ready(&state, "mode refusal recorded", |state| {
-            state.errors.contains_key("panel.mode.bottom")
-        })
-        .await;
+        let error = caller
+            .call(
+                "shell",
+                "shell.panel.mode",
+                json!({
+                    "edge":"bottom","mode":"hidden","expected_revision":"1"
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("SETTINGS_NOT_READY"), "{error}");
         assert_eq!(
             state
                 .lock()
@@ -4055,7 +4244,6 @@ mod idle_tests {
                 .mode,
             PanelMode::Docked
         );
-        assert!(state.lock().unwrap().errors["panel.mode.bottom"].contains("SETTINGS_NOT_READY"));
         assert_eq!(
             comp.count("comp.panel.mode"),
             1,
@@ -4069,6 +4257,125 @@ mod idle_tests {
         .await;
         task.abort();
         forward.abort();
+        caller_forward.abort();
+    }
+
+    #[tokio::test]
+    async fn pending_modes_drain_on_first_snapshots_and_after_echo_timeout() {
+        let broker = test_broker::Broker::start();
+        let settings = idle_bus::Service::start(&broker, "settingsd").await;
+        let comp = idle_bus::Service::start(&broker, "comp").await;
+        let (scenes, mut requests, scenes_forward) =
+            idle_bus::native(&broker, &mode::loader_service()).await;
+        settings
+            .responses
+            .lock()
+            .unwrap()
+            .insert("settings.apply".into(), json!({"receipt":{"revision":"2"}}));
+        let state = Arc::new(Mutex::new(State::new()));
+        {
+            let mut shared = state.lock().unwrap();
+            for (edge, before, after) in [
+                ("bottom", PanelMode::Docked, PanelMode::Pinned),
+                ("top", PanelMode::Hidden, PanelMode::Docked),
+                ("left", PanelMode::Hidden, PanelMode::Docked),
+            ] {
+                mode::queue(
+                    &mut shared,
+                    edge,
+                    "o_example".into(),
+                    "scene-panel".into(),
+                    before,
+                    after,
+                    mode::Source::human(),
+                );
+            }
+        }
+        let (client, incoming, forward) = idle_bus::native(&broker, "shell").await;
+        let (_send, recv) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(worker_connected(
+            client,
+            "shell".into(),
+            "comp".into(),
+            state.clone(),
+            recv,
+            incoming,
+        ));
+        settings.wait("settings.apply", 1).await;
+        assert_eq!(settings.count("settings.get"), 1);
+        assert!(state.lock().unwrap().scene_mode_flight.is_none());
+        {
+            let mut shared = state.lock().unwrap();
+            mode::queue(
+                &mut shared,
+                "bottom",
+                "o_example".into(),
+                "scene-panel".into(),
+                PanelMode::Pinned,
+                PanelMode::Hidden,
+                mode::Source::human(),
+            );
+        }
+        // The authority acknowledges apply but withholds the echo. A later
+        // command leaves the queued intent eligible after the refresh.
+        comp.client
+            .call("shell", "shell.ui.stats", json!({}))
+            .await
+            .unwrap();
+        settings.wait("settings.get", 2).await;
+        settings.wait("settings.apply", 2).await;
+        scenes
+            .call(
+                "shell",
+                "shell.panel.modes.adopt",
+                json!({"modes":{"top":"pinned","left":"pinned"}}),
+            )
+            .await
+            .unwrap();
+        assert!(state.lock().unwrap().scene_mode_flight.is_none());
+        // The settings echo releases the first scene write. Its reply alone
+        // releases the next write, with no other command sent to the worker.
+        settings.settings_changed(2, "first").await;
+        for edge in ["top", "left"] {
+            loop {
+                let request = idle_bus::ready("next queued scene write", requests.recv())
+                    .await
+                    .unwrap();
+                let (reply, submitted) = match request.command.as_str() {
+                    "scenes.list" => (json!({"scenes":[]}), false),
+                    "scenes.edge.mode" => {
+                        assert_eq!(request.args["edge"], edge);
+                        assert_eq!(request.args["mode"], "docked");
+                        (json!({"edge":edge,"mode":"docked","stored":true}), true)
+                    }
+                    command => panic!("unexpected loader command: {command}"),
+                };
+                scenes
+                    .respond_parts(
+                        request.generation,
+                        &request.from,
+                        &request.command,
+                        request.id.as_deref(),
+                        0,
+                        &reply.to_string(),
+                    )
+                    .await
+                    .unwrap();
+                if submitted {
+                    break;
+                }
+            }
+        }
+        state_ready(&state, "both scene modes committed", |s| {
+            ["top", "left"]
+                .iter()
+                .all(|edge| s.scene_modes.get(*edge) == Some(&PanelMode::Docked))
+        })
+        .await;
+        assert!(state.lock().unwrap().mode_writes.is_empty());
+        task.abort();
+        forward.abort();
+        scenes_forward.abort();
     }
 
     #[tokio::test]
