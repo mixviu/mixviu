@@ -45,9 +45,6 @@ fn view()
   return json_encode({dialog:$st.dialog, panels:$st.panels, holds:$holds})
 end
 
--- The state a service starts with is not a change, so it is never published.
-$st.published = view()
-
 fn changed()
   $view = view()
   if $view == $st.published then return end
@@ -355,4 +352,4 @@ on fake.validation
   reply(0, json_encode({refuse_writes:$st.refuse_writes}))
 end
 
-$st.published = json_encode({dialog:$st.dialog, panels:$st.panels})
+$st.published = view()
