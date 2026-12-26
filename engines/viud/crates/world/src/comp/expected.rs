@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Bounded, one-shot placement hints. No polling or post-map window movement.
+//! Initial placement from one-shot launch hints and persistent app rules.
 use super::{CompState, Placement, TileSlot};
 use comp_model::{
     reply::ControlReply,
@@ -8,9 +8,11 @@ use comp_model::{
 use protocols::window::{ident, shell};
 use smithay::{
     desktop::{Space, Window},
+    output::Output,
     utils::{Logical, Rectangle},
 };
 use std::time::{Duration, Instant};
+use surfaces::SurfaceId;
 
 #[derive(Default)]
 pub struct Pending(Vec<(Instant, ExpectPlacement)>);
@@ -28,15 +30,17 @@ impl Pending {
 
     pub fn take(&mut self, pid: Option<u32>, app_id: Option<&str>) -> Option<ExpectPlacement> {
         self.0.retain(|(until, _)| *until > Instant::now());
-        let exact = self
+        let index = self
             .0
             .iter()
-            .position(|(_, s)| pid.is_some() && s.pid == pid && s.ordinal.unwrap_or(1) == 1);
-        let index = exact.or_else(|| {
-            self.0.iter().position(|(_, s)| {
-                app_id.is_some() && s.app_id.as_deref() == app_id && s.ordinal.unwrap_or(1) == 1
+            .enumerate()
+            .filter(|(_, (_, s))| {
+                s.ordinal.unwrap_or(1) == 1
+                    && ((pid.is_some() && s.pid == pid)
+                        || (app_id.is_some() && s.app_id.as_deref() == app_id))
             })
-        });
+            .min_by_key(|(_, (_, s))| (s.remembered, pid.is_none() || s.pid != pid))
+            .map(|(i, _)| i);
         for (_, s) in &mut self.0 {
             if (app_id.is_some() && s.app_id.as_deref() == app_id)
                 || (pid.is_some() && s.pid == pid)
@@ -52,29 +56,124 @@ impl Pending {
 /// Geometry retained until initial map; the frame hook must not centre it again.
 pub struct InitialArea(pub std::sync::Mutex<Option<Rectangle<i32, Logical>>>);
 
-pub fn prepare(comp: &mut CompState, space: &Space<Window>, window: &Window, pid: Option<u32>) {
-    let names = ident::names(window);
-    let Some(spec) = comp.expected.take(pid, names.app_id.as_deref()) else {
+/// Set at a Wayland window's first placement. A re-shown window takes its
+/// initial commit again, and rules only place new windows.
+struct Offered;
+
+/// Decide where a Wayland window opens, before its first configure: an explicit
+/// expect, else a matching rule, else the saved session place, else the normal
+/// default. `dragged` says the window's client is dragging a tab.
+pub fn prepare(
+    comp: &mut CompState,
+    space: &Space<Window>,
+    window: &Window,
+    pid: Option<u32>,
+    dragged: bool,
+) {
+    let Some(id) = window_id(comp, window) else {
         return;
     };
-    let Some(handle) = dispatcher::wire::trait_::surface_event::SurfaceHandle::of_window(window)
+    let new = window.user_data().insert_if_missing(|| Offered);
+    let names = ident::names(window);
+    let app = names.app_id.as_deref();
+    let hint = comp.expected.take(pid, app);
+    let rule = (new && !dragged)
+        .then(|| rule_for(comp, space, window, app))
+        .flatten();
+    if let Some(spec) = initial_placement(hint, rule) {
+        apply(comp, space, id, window, &spec);
+    }
+}
+
+/// X11 has no initial configure, so its placement is decided at first map, in
+/// the same order.
+pub fn prepare_map(comp: &mut CompState, space: &Space<Window>, window: &Window) {
+    if !window.is_x11() {
+        return;
+    }
+    let Some(id) = window_id(comp, window) else {
+        return;
+    };
+    let Some(row) = comp
+        .registry
+        .get(id)
+        .filter(|row| row.role().managed_toplevel())
     else {
         return;
     };
-    let Some(id) = comp.registry.id_for_handle(&handle) else {
+    if comp.placed.contains(&id) {
         return;
-    };
+    }
+    let pid = row.pid().and_then(|pid| pid.try_into().ok());
+    let names = ident::names(window);
+    let app = names.app_id.as_deref();
+    let hint = comp.expected.take(pid, app);
+    if let Some(spec) = initial_placement(hint, rule_for(comp, space, window, app)) {
+        apply(comp, space, id, window, &spec);
+    }
+}
+
+/// The rule for an application's own new window. A dialog (xdg parent, X11
+/// transient or ephemeral window) opens where it would without one.
+fn rule_for(
+    comp: &CompState,
+    space: &Space<Window>,
+    window: &Window,
+    app: Option<&str>,
+) -> Option<ExpectPlacement> {
+    if shell::has_parent(window) || ident::is_ephemeral_x11(window) {
+        return None;
+    }
+    let spec = comp_model::rules::matching(app?, comp.workspaces.count)?;
+    if let Some(name) = &spec.output
+        && named_output(space, name).is_none()
+        && comp_model::rules::first_missing_output(name)
+    {
+        warn!(
+            "windows.rules: no output {name:?} for app_id {app:?}; using the default output (correct the rule's output in settingsd)"
+        );
+    }
+    Some(spec)
+}
+
+fn initial_placement(
+    hint: Option<ExpectPlacement>,
+    rule: Option<ExpectPlacement>,
+) -> Option<ExpectPlacement> {
+    if hint.as_ref().is_some_and(|s| !s.remembered) {
+        return hint;
+    }
+    rule.or(hint)
+}
+
+fn named_output<'a>(space: &'a Space<Window>, name: &str) -> Option<&'a Output> {
+    space
+        .outputs()
+        .find(|o| o.name() == name || comp_model::snapshot::output_key(&o.name()) == name)
+}
+
+fn window_id(comp: &CompState, window: &Window) -> Option<SurfaceId> {
+    let handle = dispatcher::wire::trait_::surface_event::SurfaceHandle::of_window(window)?;
+    comp.registry.id_for_handle(&handle)
+}
+
+fn apply(
+    comp: &mut CompState,
+    space: &Space<Window>,
+    id: SurfaceId,
+    window: &Window,
+    spec: &ExpectPlacement,
+) {
     let _ = comp.registry.set_keep_above(id, spec.keep_above);
     let _ = comp.registry.set_all_workspaces(id, spec.all_workspaces);
     if let Some(ws) = spec.workspace.filter(|ws| *ws <= comp.workspaces.count) {
         comp.expected_workspaces.insert(id, ws);
         let _ = comp.registry.set_workspace(id, ws);
     }
-    let output = space.outputs().find(|o| {
-        spec.output.as_ref().is_none_or(|name| {
-            o.name() == *name || comp_model::snapshot::output_key(&o.name()) == *name
-        })
-    });
+    let output = match &spec.output {
+        Some(name) => named_output(space, name),
+        None => space.outputs().next(),
+    };
     let output = output
         .or_else(|| {
             space.outputs().find(|o| {
@@ -138,6 +237,7 @@ mod tests {
     use super::*;
     fn spec() -> ExpectPlacement {
         ExpectPlacement {
+            remembered: false,
             keep_above: false,
             all_workspaces: false,
             pid: Some(1),
@@ -150,6 +250,44 @@ mod tests {
             ordinal: None,
         }
     }
+    fn rule() -> ExpectPlacement {
+        let mut rule = spec();
+        rule.pid = None;
+        rule.workspace = Some(2);
+        rule
+    }
+
+    fn saved() -> ExpectPlacement {
+        let mut saved = spec();
+        saved.remembered = true;
+        saved.workspace = Some(3);
+        saved
+    }
+
+    #[test]
+    fn explicit_expect_beats_rule_and_saved_place() {
+        let mut pending = Pending::default();
+        pending.admit(saved());
+        pending.admit(spec());
+        let hint = pending.take(Some(1), Some("app"));
+        assert_eq!(initial_placement(hint, Some(rule())), Some(spec()));
+    }
+
+    #[test]
+    fn rule_beats_saved_place() {
+        assert_eq!(initial_placement(Some(saved()), Some(rule())), Some(rule()));
+    }
+
+    #[test]
+    fn saved_place_beats_default() {
+        assert_eq!(initial_placement(Some(saved()), None), Some(saved()));
+    }
+
+    #[test]
+    fn nothing_leaves_default_placement() {
+        assert_eq!(initial_placement(None, None), None);
+    }
+
     #[test]
     fn two_expects_for_one_app_both_restore() {
         for pid in [None, Some(1)] {

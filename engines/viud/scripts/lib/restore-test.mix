@@ -30,12 +30,14 @@ $hint={workspace:1,placement:"tiled",slot:"left"}
 $values={"apps_startup.entries":["mix.term.desktop"],"apps_startup.place.mix.term.desktop":$hint}
 $runner.launch_entries($values,fn($t,$c,$b)=rpc($t,$c,$b))
 $extra=filter($calls,fn($c)=$c.command=="comp.window.expect")[0].body
+if $extra.remembered!=true then raise("RESTORE","extra saved window yields to a rule") end
 if not deep_eq(launch_place(),$hint) or $extra.ordinal!=2 or $extra.workspace!=2 or $extra.output!="DP-1" then raise("RESTORE","explicit hint wins; extra window still armed") end
 $calls=[];$values["apps_startup.place.mix.term.desktop"]=nil
 $runner.launch_entries($values,fn($t,$c,$b)=rpc($t,$c,$b))
 if launch_place().keep_above!=true or launch_place().all_workspaces!=true then raise("RESTORE","placement flags forwarded") end
 if not $apps.start_valid({id:"mix.term.desktop",place:launch_place()}) then raise("RESTORE","launcher must accept restored flags") end
-for $key in ["keep_above","all_workspaces"]
+if launch_place().remembered!=true then raise("RESTORE","first saved window yields to a rule") end
+for $key in ["remembered","keep_above","all_workspaces"]
   $bad=launch_place()
   $bad[$key]="true"
   if $apps.place_valid($bad) then raise("RESTORE","flag requires a boolean") end
