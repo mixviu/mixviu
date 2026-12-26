@@ -184,7 +184,7 @@ impl State {
             .get(&(output.clone(), edge.into()))
             .map(|panel| panel.snapshot())
             .unwrap_or_else(|| {
-                Self::fresh_panel(&self.preferences, edge, self.output_geometry(&output)).snapshot()
+                self.fresh_panel(edge, self.output_geometry(&output)).snapshot()
             });
         let owner = shell_edge(edge).and_then(|edge| self.preferences.record(edge));
         let gap = owner.map_or(0, |r| r.preference.gap());
@@ -195,6 +195,7 @@ impl State {
             "pages":pages,"page":page,"declared":self.declared(edge),
             "settings_revision":self.settings_snapshot.as_ref().map(|s| s.revision),
             "settings_owner":owner.map(|r| &r.id),
+            "mode_owner":self.mode_owner(edge).as_str(),
             "held":self.holds.contains_key(&(output.clone(), edge.into())),
             "hold_owner":self.holds.get(&(output.clone(), edge.into())).map(|hold| &hold.owner),
             "width_px":p.settled_thickness_px,
@@ -293,6 +294,8 @@ pub(super) fn valid(value: &Value) -> bool {
         && EDGES.into_iter().all(|edge| {
             let row = &value["panels"][edge];
             fields(row, &spec["panel"])
+                && (row["mode_owner"].is_null()
+                    || matches!(row["mode_owner"].as_str(), Some("settings" | "scenes")))
                 && row["output"] == value["output"]
                 && row["edge"] == edge
                 && row["pages"].as_array().is_some_and(|pages| {
@@ -433,9 +436,11 @@ mod tests {
             let mut shared = state.lock().unwrap();
             dispatch_inner(&mut shared, "shell", &command, &hold);
             shared.input("z", "left", PanelInput::SetMode(PanelMode::Docked));
-            assert_eq!(shared.mode_writes.len(), 1);
+            assert!(shared.mode_writes.is_empty());
             shared.release_absent_holders(&[]);
             assert!(shared.holds.is_empty());
+            shared.input("z", "left", PanelInput::SetMode(PanelMode::Docked));
+            assert_eq!(shared.mode_writes.len(), 1);
             assert_eq!(shared.panel("z", "left").snapshot().mode, PanelMode::Docked);
         }
         let pending = state.clone();
