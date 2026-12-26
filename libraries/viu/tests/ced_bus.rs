@@ -1082,7 +1082,7 @@ fn a_file_that_stays_gone_is_reported_once_while_ced_keeps_trying() {
     app.event("viu.timer", retry);
     let job = app.job("reattach");
     app.complete_job(&job, 10, json!({"message":"Permission denied"}));
-    let denied = format!("{newer} · Failed: Permission denied");
+    let denied = format!("{newer} · /tmp/contract.rs: Failed: Permission denied");
     assert_eq!(app.status_line(), denied);
 
     // A new edit service starts afresh: nothing is missing until it says so.
