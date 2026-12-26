@@ -3148,9 +3148,6 @@ fn dispatch_inner(
             json!({"accepted":true,"applied":true})
         }
         SceneCommand::PanelMode | SceneCommand::Panel { .. } => {
-            if output.is_empty() {
-                return (10, shared.output_refusal(args["output"].as_str()));
-            }
             let input = match kind {
                 SceneCommand::PanelMode => match args["mode"].as_str().and_then(PanelMode::parse) {
                     Some(mode) => PanelInput::SetMode(mode),
@@ -3208,6 +3205,9 @@ fn dispatch_inner(
             } else {
                 None
             };
+            if output.is_empty() {
+                return (10, shared.output_refusal(args["output"].as_str()));
+            }
             let owner = shared.mode_owner(edge);
             let page = shared.effective_page(&output, edge);
             let own_scene = explicit && !restore && {
