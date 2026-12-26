@@ -467,8 +467,7 @@ mod tests {
     #[test]
     fn a_lifecycle_gap_is_a_registration_whatever_its_body_holds() {
         for body in ["", "gap", "{}"] {
-            let mut follower =
-                ScopedFollower::new(binding(), vec!["window.gaps".into()]).unwrap();
+            let mut follower = ScopedFollower::new(binding(), vec!["window.gaps".into()]).unwrap();
             let subscribe = follower.connected(1).unwrap();
             let read = follower.subscribed(&subscribe, true).unwrap();
             assert!(follower.answered(&read, None).is_none());
