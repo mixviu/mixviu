@@ -638,7 +638,6 @@ impl State {
                 && self.mode_flight.is_none()))
             && explicit
             && let Some(source) = source
-            && (self.mode_owner(edge) != mode::Owner::Scenes || page.is_some())
             && let Some(id) = self.resolve_output(Some(output))
         {
             let page = page.map_or_else(String::new, |(_, page)| page);
