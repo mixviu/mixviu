@@ -18,6 +18,13 @@ fn ch_display_text($value,$limit)
   return left(trim(re_replace($raw,'[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]',"")),$limit)
 end
 
+-- Files takes 1 to 256 paths. Say so in the words of the person choosing.
+fn ch_count_refusal($count)
+  if $count==0 then return "Select a file first" end
+  if $count>256 then return "Select at most 256 items (${count} are selected)" end
+  return ""
+end
+
 fn ch_project($file_op,$s)
   $rows=[]
   for $row in $s.rows
@@ -40,7 +47,8 @@ fn ch_project($file_op,$s)
     $c=$s.request.choices[$i]
     push($options,{id:"choice:"..to_string($i),type:if len($c.options)==0 then "checkbox" else "select" end,label:$c.label,value:$s.choices[$c.id],options:$c.options})
   end
-  if $s.error!="" then push($options,{id:"error",type:"label",label:"",value:$s.error,read_only:true}) end
+  -- Each refusal comes into view, however far the choices are scrolled.
+  if $s.error!="" then push($options,{id:"error",type:"label",label:"",value:$s.error,read_only:true,reveal:$s.refusals ?? 0}) end
   $selected_places=[]
   for $p in $s.places
     try

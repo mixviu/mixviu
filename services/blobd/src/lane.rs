@@ -20,6 +20,12 @@
 //! queue) bound the lane's resources. A dropped upload starts again —
 //! v1 has no resume. `/blob/uploads` adds durable strict-offset sessions;
 //! its HTTP adapter is in `lane_uploads.rs`, recovery in the store core.
+//!
+//! **Same-node writes:** under `lane_auth: local-writes` (the default)
+//! every method but `GET` and `HEAD` is served only to a peer on the
+//! lane's own bound address — a client on this node, such as maild or
+//! webd. Any other peer gets 401 `ticket_required` from the request head
+//! alone ([`refuse_remote_writes`]); it reaches a node with `blob.fetch`.
 
 use std::io::{self, Read};
 use std::net::{IpAddr, SocketAddr};
@@ -30,8 +36,9 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{ConnectInfo, Path as AxumPath, State};
+use axum::extract::{ConnectInfo, Path as AxumPath, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::middleware::Next;
 use axum::response::Response;
 use axum::routing::{get, post};
 use http_body_util::BodyExt;
@@ -40,8 +47,9 @@ use mds::types::BlobHash;
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, mpsc};
 use tokio_util::io::ReaderStream;
-use tracing::debug;
+use tracing::{debug, info};
 
+use crate::core::config::LaneAuth;
 use crate::core::mime;
 use crate::core::reference::Reference;
 use crate::core::store::{PutOutcome, Store, StoreError};
@@ -101,7 +109,8 @@ fn abort_error(abort: LaneAbort) -> io::Error {
 /// else is refused by class: the lane serves the inner network only, and
 /// a lane on a globally routable address would be public exposure. An
 /// IPv4-mapped IPv6 address is not a ULA, so it is refused as
-/// non-private (fail closed; write the IPv4 form).
+/// non-private (fail closed; write the IPv4 form). `100.64/10` is shared
+/// carrier-NAT space, allowed only because the bind must equal `mesh_addr`.
 pub fn refused_class(ip: IpAddr) -> Option<&'static str> {
     match ip {
         IpAddr::V4(v4) => {
@@ -184,11 +193,23 @@ pub struct Lane {
     /// Total per-upload deadline (F8): the idle timeout bounds
     /// inter-frame gaps only, so this bounds the whole body.
     upload_deadline: Duration,
+    auth: LaneAuth,
+    /// The lane's bound address, the one peer address that may write
+    /// under [`LaneAuth::LocalWrites`].
+    own_ip: IpAddr,
 }
 
 impl Lane {
-    fn new(store: Arc<Store>, max_uploads: usize, upload_deadline: Duration) -> Self {
+    fn new(
+        store: Arc<Store>,
+        max_uploads: usize,
+        upload_deadline: Duration,
+        auth: LaneAuth,
+        own_ip: IpAddr,
+    ) -> Self {
         Self {
+            auth,
+            own_ip,
             shutdown: crate::shutdown::Shutdown::default(),
             store,
             uploads: Arc::new(Semaphore::new(max_uploads)),
@@ -201,6 +222,14 @@ impl Lane {
     #[cfg(test)]
     pub(crate) fn gets(&self) -> u64 {
         self.gets.load(Ordering::Relaxed)
+    }
+
+    /// One line per write served under [`LaneAuth::LocalWrites`]: a
+    /// same-node writer that sent no ticket.
+    fn log_write(&self, owner: &str, bytes: u64) {
+        if self.auth == LaneAuth::LocalWrites {
+            info!(owner, bytes, "lane write served without a ticket");
+        }
     }
 }
 
@@ -228,7 +257,35 @@ fn lane_router(lane: Arc<Lane>) -> Router {
         )
         .route("/blob", post(post_upload))
         .merge(sessions)
-        .with_state(lane)
+        .with_state(Arc::clone(&lane))
+        // Last, because a layer covers only the routes and fallbacks already
+        // there: register every lane route above, never on the returned router.
+        .layer(axum::middleware::from_fn_with_state(
+            lane,
+            refuse_remote_writes,
+        ))
+}
+
+/// [`LaneAuth::LocalWrites`]: refuse every method but `GET` and `HEAD`
+/// from a peer that is not on the lane's own address. It runs before any
+/// handler, so no body byte is read and no quota, upload slot or staging
+/// file is touched. The peer address is the TCP one; no request header
+/// takes part.
+async fn refuse_remote_writes(
+    State(lane): State<Arc<Lane>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let read = matches!(*request.method(), Method::GET | Method::HEAD);
+    if lane.auth == LaneAuth::LocalWrites && !read && peer.ip() != lane.own_ip {
+        debug!(peer = %peer, method = %request.method(), "lane write refused");
+        return uploads::no_store(json_response(
+            StatusCode::UNAUTHORIZED,
+            crate::refusal::ticket_required(),
+        ));
+    }
+    next.run(request).await
 }
 
 /// A lane listener whose bind address [`prove_mesh_bind`] has proved is
@@ -286,7 +343,8 @@ impl MeshProvenBind {
 
 /// Serve the byte lane on a mesh-proven listener — see [`MeshProvenBind`].
 /// `upload_deadline` (`lane_upload_deadline_secs`) bounds each
-/// upload's total duration (F8).
+/// upload's total duration (F8). Writes are same-node only
+/// ([`LaneAuth::LocalWrites`]).
 pub async fn serve_lane(
     bind: MeshProvenBind,
     store: Arc<Store>,
@@ -298,6 +356,7 @@ pub async fn serve_lane(
         store,
         max_uploads,
         upload_deadline,
+        LaneAuth::default(),
         crate::shutdown::Shutdown::default(),
     )
     .await
@@ -308,9 +367,11 @@ pub(crate) async fn serve_lane_until(
     store: Arc<Store>,
     max_uploads: usize,
     upload_deadline: Duration,
+    auth: LaneAuth,
     shutdown: crate::shutdown::Shutdown,
 ) -> std::io::Result<()> {
-    let mut lane = Lane::new(store, max_uploads, upload_deadline);
+    let own_ip = bind.listener.local_addr()?.ip();
+    let mut lane = Lane::new(store, max_uploads, upload_deadline, auth, own_ip);
     lane.shutdown = shutdown.clone();
     let lane = Arc::new(lane);
     let stop = shutdown.stop.clone();
@@ -645,7 +706,10 @@ impl Lane {
             && matches!(blob::exists(&self.store.blobs_root(), &expected), Ok(true))
         {
             return match self.finish_present(&expected, &mime, name.as_deref(), &owner) {
-                Ok(outcome) => reference_response(StatusCode::OK, &outcome.reference),
+                Ok(outcome) => {
+                    self.log_write(&owner, outcome.reference.size);
+                    reference_response(StatusCode::OK, &outcome.reference)
+                }
                 // The pin pays its cap (F6): the quota band, as at
                 // admission.
                 Err(e @ (StoreError::QuotaOwner { .. } | StoreError::QuotaTotal { .. })) => {
@@ -697,6 +761,7 @@ impl Lane {
             self.shutdown.cancel.clone(),
         )));
         let store = Arc::clone(&self.store);
+        let writer = owner.clone();
         let landed = tokio::task::spawn_blocking(move || {
             // Cancellation of the handler must not admit a replacement while
             // its blocking writer still owns a transfer and quota hold.
@@ -708,6 +773,7 @@ impl Lane {
         let response = match landed {
             Ok(Ok(UploadOutcome::Committed(outcome))) => {
                 let _ = (&mut pump.0).await;
+                self.log_write(&writer, outcome.reference.size);
                 reference_response(StatusCode::CREATED, &outcome.reference)
             }
             Ok(Ok(UploadOutcome::Mismatch { message })) => {
@@ -1056,8 +1122,9 @@ fn json_response(status: StatusCode, body: serde_json::Value) -> Response {
 /// In production a lane is constructed only by main, and only after
 /// `prove_mesh_bind` has proved the bind is this node's own private mesh
 /// address — fail closed, exit 2 before any socket; loopback is never a
-/// legal production bind, even when `mesh_addr` is loopback. The proof itself is a pure function with its own
-/// unit test below (the arm-6 shape).
+/// legal production bind, even when `mesh_addr` is loopback. The proof
+/// itself is a pure function with its own unit test below (the arm-6
+/// shape).
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
@@ -1131,7 +1198,15 @@ pub(crate) mod test_support {
     ) -> (SocketAddr, Arc<Lane>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let lane = Arc::new(Lane::new(Arc::clone(&store), 4, upload_deadline));
+        // The test client connects from this same address: a same-node
+        // writer under the production default.
+        let lane = Arc::new(Lane::new(
+            Arc::clone(&store),
+            4,
+            upload_deadline,
+            LaneAuth::default(),
+            addr.ip(),
+        ));
         let serve_lane = Arc::clone(&lane);
         tokio::spawn(async move {
             if let Err(error) = axum::serve(
@@ -1831,6 +1906,10 @@ mod tests {
                 // Global IPv6 and an IPv4-mapped private address.
                 ("[2001:db8::5]:4210", "2001:db8::5"),
                 ("[::ffff:10.42.0.5]:4210", "::ffff:10.42.0.5"),
+                // Beside the ULA and link-local blocks, in neither.
+                ("[fb00::1]:4210", "fb00::1"),
+                ("[fe00::1]:4210", "fe00::1"),
+                ("[fec0::1]:4210", "fec0::1"),
             ],
         );
     }
@@ -2029,5 +2108,383 @@ mod tests {
             assert_eq!(status, 200, "{spec} must be ignored");
             assert_eq!(body.len(), 8192, "{spec} serves the whole blob");
         }
+    }
+}
+
+/// `lane_auth`: who may write. The lane's "own address" is injected, so
+/// one loopback client stands for a same-node writer or a remote host.
+#[cfg(test)]
+mod lane_auth_tests {
+    use super::test_support::{options, pseudo_random};
+    use super::*;
+    use crate::core::store::{StoreOptions, UploadCreate};
+    use futures_util::StreamExt;
+    use std::net::Ipv4Addr;
+    use std::path::PathBuf;
+    use tempfile::TempDir;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpSocket, TcpStream};
+
+    /// Every test client connects from here.
+    const HERE: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    /// An own address no test client has: a lane that owns it sees them
+    /// all as remote.
+    const ELSEWHERE: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 42, 0, 5));
+
+    struct Rig {
+        _dir: TempDir,
+        store: Arc<Store>,
+        lane: Arc<Lane>,
+        addr: SocketAddr,
+        /// Request-body bytes the lane has read.
+        read: Arc<AtomicU64>,
+    }
+
+    async fn rig(options: StoreOptions, auth: LaneAuth, own: IpAddr) -> Rig {
+        let dir = TempDir::new().unwrap();
+        let store = Arc::new(Store::open(dir.path().join("store"), options).unwrap());
+        let lane = Arc::new(Lane::new(
+            Arc::clone(&store),
+            1,
+            Duration::from_secs(60),
+            auth,
+            own,
+        ));
+        let read = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&read);
+        // Outermost, so it wraps the body before the lane sees the request.
+        let router = lane_router(Arc::clone(&lane)).layer(axum::middleware::from_fn(
+            move |request: Request, next: Next| {
+                let counter = Arc::clone(&counter);
+                async move {
+                    let request = request.map(|body| {
+                        Body::from_stream(body.into_data_stream().inspect(move |chunk| {
+                            if let Ok(chunk) = chunk {
+                                counter.fetch_add(chunk.len() as u64, Ordering::SeqCst);
+                            }
+                        }))
+                    });
+                    next.run(request).await
+                }
+            },
+        ));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let service = router.into_make_service_with_connect_info::<SocketAddr>();
+            if let Err(error) = axum::serve(listener, service).await {
+                eprintln!("test lane stopped: {error}");
+            }
+        });
+        Rig {
+            _dir: dir,
+            store,
+            lane,
+            addr,
+            read,
+        }
+    }
+
+    struct Answer {
+        status: u16,
+        /// The response head, lowercased.
+        head: String,
+        body: Vec<u8>,
+    }
+
+    /// Send `wire` and read the whole response.
+    async fn send(mut stream: TcpStream, wire: &[u8]) -> Answer {
+        stream.write_all(wire).await.unwrap();
+        let mut response = Vec::new();
+        tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut response))
+            .await
+            .expect("the lane did not answer")
+            .unwrap();
+        let split = response
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("a response head");
+        let head = String::from_utf8_lossy(&response[..split]).to_ascii_lowercase();
+        Answer {
+            status: head.split(' ').nth(1).unwrap().parse().unwrap(),
+            head,
+            body: response[split + 4..].to_vec(),
+        }
+    }
+
+    /// Head and body in one write: a refusal is sent without the lane
+    /// reading the body, so a second write could find the socket closed.
+    fn wire(method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
+        let mut head = format!("{method} {path} HTTP/1.1\r\nHost: blobd.test\r\n");
+        for (name, value) in headers {
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
+        head.push_str(&format!(
+            "Connection: close\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        ));
+        let mut wire = head.into_bytes();
+        wire.extend_from_slice(body);
+        wire
+    }
+
+    async fn request(
+        addr: SocketAddr,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Answer {
+        let stream = TcpStream::connect(addr).await.unwrap();
+        send(stream, &wire(method, path, headers, body)).await
+    }
+
+    fn assert_refused(answer: &Answer, what: &str) {
+        assert_eq!(answer.status, 401, "{what}");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&answer.body).unwrap(),
+            crate::refusal::ticket_required(),
+            "{what}"
+        );
+        assert!(answer.head.contains("cache-control: no-store"), "{what}");
+    }
+
+    /// Every file under the CAS root: blobs, staging and sessions.
+    fn files(dir: &Path) -> Vec<(PathBuf, u64)> {
+        let mut out = Vec::new();
+        for entry in std::fs::read_dir(dir).into_iter().flatten() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                out.extend(files(&entry.path()));
+            } else {
+                out.push((entry.path(), entry.metadata().unwrap().len()));
+            }
+        }
+        out.sort();
+        out
+    }
+
+    fn session(owner: &str, size: u64) -> UploadCreate {
+        UploadCreate {
+            owner: owner.into(),
+            size,
+            expected_hash: None,
+            mime: "application/octet-stream".into(),
+            name: None,
+            key: None,
+        }
+    }
+
+    fn blob_path(bytes: &[u8]) -> String {
+        format!("/blob/{}", blob::hex(&blob::hash_bytes(bytes)))
+    }
+
+    /// Method, path, headers, body.
+    type Write = (
+        &'static str,
+        String,
+        Vec<(&'static str, String)>,
+        &'static [u8],
+    );
+
+    /// Every kind of write, against a session `id` of 3 bytes and a blob
+    /// `present` already in the CAS.
+    fn writes(id: &str, present: &[u8]) -> Vec<Write> {
+        let owner = || ("X-Mix-Owner", "maild:1".to_string());
+        vec![
+            ("PUT", blob_path(b"new"), vec![owner()], b"new"),
+            ("PUT", blob_path(present), vec![owner()], b""),
+            ("POST", "/blob".into(), vec![owner()], b"new"),
+            ("POST", blob_path(b"new"), vec![owner()], b"new"),
+            (
+                "POST",
+                "/blob/uploads".into(),
+                vec![owner(), ("X-Mix-Size", "3".to_string())],
+                b"",
+            ),
+            (
+                "PATCH",
+                format!("/blob/uploads/{id}"),
+                vec![("Content-Range", "bytes 0-2/3".to_string())],
+                b"abc",
+            ),
+            ("POST", format!("/blob/uploads/{id}/commit"), vec![], b""),
+            ("DELETE", format!("/blob/uploads/{id}"), vec![], b""),
+            ("OPTIONS", "/blob/uploads".into(), vec![], b""),
+        ]
+    }
+
+    async fn assert_every_write_refused(rig: &Rig, id: &str, present: &[u8]) {
+        for (method, path, headers, body) in writes(id, present) {
+            let headers: Vec<(&str, &str)> =
+                headers.iter().map(|(n, v)| (*n, v.as_str())).collect();
+            let answer = request(rig.addr, method, &path, &headers, body).await;
+            assert_refused(&answer, &format!("{method} {path}"));
+        }
+        assert_eq!(rig.read.load(Ordering::SeqCst), 0, "a body byte was read");
+    }
+
+    #[tokio::test]
+    async fn remote_writes_are_refused_and_change_nothing() {
+        // Room and free slots: without the refusal these would all land.
+        let rig = rig(options(), LaneAuth::LocalWrites, ELSEWHERE).await;
+        let present = pseudo_random(64, 1);
+        let hash = blob::put(&rig.store.blobs_root(), &present).unwrap();
+        let (open, _) = rig.store.upload_create(&session("maild:1", 3)).unwrap();
+        let state = || {
+            let quota = rig.store.quota_report(None).unwrap().total;
+            (
+                (quota.used, quota.reserved),
+                rig.store.upload_list(None).unwrap().len(),
+                files(&rig.store.blobs_root()),
+                rig.store.stat(&hash).unwrap().pins,
+            )
+        };
+        let before = state();
+        assert_every_write_refused(&rig, &open.id, &present).await;
+        assert_eq!(state(), before);
+        assert_eq!(rig.store.upload_status(&open.id).unwrap().offset, 0);
+    }
+
+    #[tokio::test]
+    async fn the_refusal_comes_before_quota_and_slots() {
+        // One session holds the whole quota and every slot is taken: a
+        // request that reached either would answer 413 or 503.
+        let mut full = options();
+        full.quota_total_bytes = 3;
+        let rig = rig(full, LaneAuth::LocalWrites, ELSEWHERE).await;
+        let (open, _) = rig.store.upload_create(&session("maild:1", 3)).unwrap();
+        let _uploads = Arc::clone(&rig.lane.uploads)
+            .try_acquire_many_owned(1)
+            .unwrap();
+        let _controls = Arc::clone(&rig.lane.controls)
+            .try_acquire_many_owned(16)
+            .unwrap();
+        assert_every_write_refused(&rig, &open.id, b"gone").await;
+    }
+
+    #[tokio::test]
+    async fn no_header_lets_a_remote_peer_write() {
+        let rig = rig(options(), LaneAuth::LocalWrites, ELSEWHERE).await;
+        let present = pseudo_random(64, 2);
+        let hash = blob::put(&rig.store.blobs_root(), &present).unwrap();
+        let own = ELSEWHERE.to_string();
+        let mut answers = Vec::new();
+        for header in [
+            ("X-Mix-Owner", "maild:1"),
+            ("X-Mixos-Owner", "webd"),
+            ("X-Forwarded-For", own.as_str()),
+            ("X-Real-IP", own.as_str()),
+            ("Host", own.as_str()),
+        ] {
+            // A present and an absent hash answer alike: no oracle.
+            for path in [blob_path(&present), blob_path(b"absent")] {
+                let answer = request(rig.addr, "PUT", &path, &[header], b"").await;
+                assert_refused(&answer, header.0);
+                answers.push(answer.body);
+            }
+        }
+        answers.dedup();
+        assert_eq!(answers.len(), 1);
+        assert!(rig.store.stat(&hash).unwrap().pins.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refused_client_is_never_asked_for_its_body() {
+        let rig = rig(options(), LaneAuth::LocalWrites, ELSEWHERE).await;
+        let stream = TcpStream::connect(rig.addr).await.unwrap();
+        // The first response line is the refusal, not `100 Continue`,
+        // and it arrives with none of the declared megabyte sent.
+        let head = "POST /blob HTTP/1.1\r\nHost: blobd.test\r\nExpect: 100-continue\r\n\
+                    Connection: close\r\nContent-Length: 1048576\r\n\r\n";
+        let answer = send(stream, head.as_bytes()).await;
+        assert_refused(&answer, "expect");
+    }
+
+    /// A whole-body `PUT`, a `POST` and a session to its end.
+    async fn assert_writes_served(rig: &Rig) {
+        let owner = ("X-Mix-Owner", "maild:1");
+        let put = request(rig.addr, "PUT", &blob_path(b"put"), &[owner], b"put").await;
+        assert_eq!(put.status, 201);
+        let post = request(rig.addr, "POST", "/blob", &[owner], b"posted").await;
+        assert_eq!(post.status, 201);
+        let created = request(
+            rig.addr,
+            "POST",
+            "/blob/uploads",
+            &[owner, ("X-Mix-Size", "3")],
+            b"",
+        )
+        .await;
+        assert_eq!(created.status, 201);
+        let created: serde_json::Value = serde_json::from_slice(&created.body).unwrap();
+        let url = format!("/blob/uploads/{}", created["upload"].as_str().unwrap());
+        let range = ("Content-Range", "bytes 0-2/3");
+        let patched = request(rig.addr, "PATCH", &url, &[range], b"abc").await;
+        assert_eq!(patched.status, 200);
+        let commit = format!("{url}/commit");
+        for status in [201, 200] {
+            let done = request(rig.addr, "POST", &commit, &[], b"").await;
+            assert_eq!(done.status, status);
+        }
+        let deleted = request(rig.addr, "DELETE", &url, &[], b"").await;
+        assert_eq!(deleted.status, 204);
+        assert_eq!(rig.read.load(Ordering::SeqCst), 3 + 6 + 3);
+        assert_eq!(rig.store.quota_report(None).unwrap().total.used, 3 + 6 + 3);
+    }
+
+    #[tokio::test]
+    async fn a_same_address_peer_writes_as_before() {
+        let rig = rig(options(), LaneAuth::LocalWrites, HERE).await;
+        assert_writes_served(&rig).await;
+    }
+
+    #[tokio::test]
+    async fn off_serves_a_remote_writer() {
+        let rig = rig(options(), LaneAuth::Off, ELSEWHERE).await;
+        assert_writes_served(&rig).await;
+    }
+
+    #[tokio::test]
+    async fn reads_are_unchanged_for_a_remote_peer() {
+        let rig = rig(options(), LaneAuth::LocalWrites, ELSEWHERE).await;
+        let bytes = pseudo_random(4096, 3);
+        blob::put(&rig.store.blobs_root(), &bytes).unwrap();
+        let path = blob_path(&bytes);
+        let whole = request(rig.addr, "GET", &path, &[], b"").await;
+        assert_eq!((whole.status, whole.body), (200, bytes.clone()));
+        let range = [("Range", "bytes=10-19")];
+        let part = request(rig.addr, "GET", &path, &range, b"").await;
+        assert_eq!((part.status, part.body), (206, bytes[10..20].to_vec()));
+        assert!(part.head.contains("content-range: bytes 10-19/4096"));
+        let head = request(rig.addr, "HEAD", &path, &[], b"").await;
+        assert_eq!(head.status, 200);
+        assert!(head.head.contains("content-length: 4096"));
+        let missing = request(rig.addr, "GET", &blob_path(b"absent"), &[], b"").await;
+        assert_eq!(missing.status, 404);
+        let (open, _) = rig.store.upload_create(&session("maild:1", 3)).unwrap();
+        let url = format!("/blob/uploads/{}", open.id);
+        let status = request(rig.addr, "HEAD", &url, &[], b"").await;
+        assert_eq!(status.status, 200);
+        assert!(status.head.contains("x-mix-offset: 0"));
+    }
+
+    /// The production wiring, with a real second source address: the
+    /// served lane takes its own address from its listener.
+    #[tokio::test]
+    async fn the_served_lane_owns_its_bound_address_and_no_other() {
+        let dir = TempDir::new().unwrap();
+        let store = Arc::new(Store::open(dir.path().join("store"), options()).unwrap());
+        let proven = MeshProvenBind::loopback_for_tests().await.unwrap();
+        let addr = proven.local_addr().unwrap();
+        tokio::spawn(serve_lane(proven, store, 1, Duration::from_secs(60)));
+        let from = |source: [u8; 4]| async move {
+            let socket = TcpSocket::new_v4().unwrap();
+            socket.bind(SocketAddr::from((source, 0))).unwrap();
+            let stream = socket.connect(addr).await.unwrap();
+            send(stream, &wire("PUT", &blob_path(b"abc"), &[], b"abc")).await
+        };
+        assert_refused(&from([127, 0, 0, 2]).await, "another address");
+        assert_eq!(from([127, 0, 0, 1]).await.status, 201);
     }
 }

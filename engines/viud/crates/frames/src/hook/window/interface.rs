@@ -448,9 +448,12 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
         slot::set_expected_auto(&window);
     } else {
         slot::set_expected_size(&window, geometry.size);
-        shell::stage(&window, geometry.size, false);
-        shell::send_initial_placement(&window);
-        dispatcher::wayland::compositor::place::arm_size_propagation(&window, geometry.size);
+        let (comp, space) = state.inner.comp_space_of_mut(owner_world);
+        if !world::comp::geometry::apply_floating_minimum(comp, space, &window) {
+            shell::stage(&window, geometry.size, false);
+            shell::send_initial_placement(&window);
+            dispatcher::wayland::compositor::place::arm_size_propagation(&window, geometry.size);
+        }
     }
 
     // Register the window in the spatial world's draw-order authority
