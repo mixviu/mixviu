@@ -555,6 +555,16 @@ fn recover_creating()
   end
 end
 
+fn recover_closes()
+  for each $r in sqlexec($DB, "SELECT * FROM streams WHERE state = 'closing'", [])
+    try
+      resume_close($r)
+    catch $m
+      eprint("streamd: " .. $r.id .. ": closing, but agentd could not be asked: " .. $m)
+    end
+  end
+end
+
 -- At start: builds that ended meanwhile, half-made streams, and closes that
 -- were waiting for an agent to stop.
 fn catch_up()
@@ -567,17 +577,33 @@ fn catch_up()
       eprint("streamd: " .. $r.id .. ": agent start still unresolved: " .. $m)
     end
   end
-  for each $r in sqlexec($DB, "SELECT * FROM streams WHERE state = 'closing'", [])
-    try
-      resume_close($r)
-    catch $m
-      eprint("streamd: " .. $r.id .. ": closing, but agentd could not be asked: " .. $m)
-    end
-  end
+  recover_closes()
 end
 
 on bus.connected
   catch_up()
+end
+
+$gap_builds = false
+$gap_closes = false
+on bus.gap async
+  if $event.headers.topic == $BUILD .. ".op.done" then $gap_builds = true
+  elif $event.headers.topic == "agent.session.ended" then $gap_closes = true end
+end
+on bus.gap
+  $builds = $gap_builds
+  $closes = $gap_closes
+  $gap_builds = false
+  $gap_closes = false
+  if $builds then
+    -- A failed build read must not lose the closes taken with it.
+    try
+      reconcile(nil)
+    catch $m
+      eprint("streamd: open builds could not be read: " .. $m)
+    end
+  end
+  if $closes then recover_closes() end
 end
 
 -- Why removing the worktree now would lose work, or nil. Never delete work
