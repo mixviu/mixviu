@@ -11,9 +11,9 @@ fn check($ok, $message)
   if not $ok then raise("FOLLOWERS_GAP", $message) end
 end
 
-fn citizen($path, $name, $overrides = {}, $out = nil)
+fn citizen($path, $name, $overrides = {}, $out = nil, $err = nil)
   $pid = spawn([$mix, "--serve", $path, "--name", $name], {die_with_parent: true,
-    env: merge($env, $overrides), stdout: {file: $out ?? $tmp .. "/" .. $name .. ".out"}, stderr: {file: $tmp .. "/" .. $name .. ".err"}})
+    env: merge($env, $overrides), stdout: {file: $out ?? $tmp .. "/" .. $name .. ".out"}, stderr: {file: $err ?? $tmp .. "/" .. $name .. ".err"}})
   push($pids, $pid)
   return $pid
 end
@@ -190,14 +190,17 @@ try
   check(wait_file($tmp .. "/gap-acp.out", '"id":5'), "ACP did not answer the load after a lost ended event")
   print("PASS ACP answers a load whose ended event was lost, when another client resumed the session")
   -- Every print to /dev/full raises, as it does when the reader has gone.
-  $full = citizen($here .. "/../scripts/agent_cli.mix", "gap-full", {MIX_AGENTD_CLI_WAIT:
-    json_encode({session: "full", since: 1, timeout: 1, body: {session: "full", content: "go"}})}, "/dev/full")
-  check(wait_file($tmp .. "/full.prompt"), "CLI without output did not send its prompt")
-  for $i = 1 to 100
-    if not process_alive($full) then break end
-    sleep(0.02)
+  for $err in [nil, "/dev/full"]
+    remove($tmp .. "/full.prompt")
+    $full = citizen($here .. "/../scripts/agent_cli.mix", "gap-full", {MIX_AGENTD_CLI_WAIT:
+      json_encode({session: "full", since: 1, timeout: 1, body: {session: "full", content: "go"}})}, "/dev/full", $err)
+    check(wait_file($tmp .. "/full.prompt"), "CLI without output did not send its prompt")
+    for $i = 1 to 100
+      if not process_alive($full) then break end
+      sleep(0.02)
+    end
+    check(not process_alive($full), "CLI without output did not stop at its timeout (stderr " .. ($err ?? "open") .. ")")
   end
-  check(not process_alive($full), "CLI without output did not stop at its timeout")
   print("PASS CLI whose output is gone still stops at its timeout")
   agentd_followers()
 finally

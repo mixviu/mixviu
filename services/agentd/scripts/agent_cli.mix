@@ -110,6 +110,15 @@ if env("MIX_AGENTD_CLI_WAIT") != "" then
   subscribe("agent.session.ended")
   subscribe("agent.permission.requested")
 
+  -- `eprint` raises when stderr is full. The wait must still end.
+  fn note($line)
+    try
+      eprint("mix agent: " .. $line)
+    catch $unwritten
+      return nil
+    end
+  end
+
   fn finish($code)
     if not $S.done then
       $S.done = true
@@ -126,10 +135,10 @@ if env("MIX_AGENTD_CLI_WAIT") != "" then
       print_raw(to_string($e.update.content.text ?? ""))
     elif $e.kind == "stop" then
       print("")
-      if $e.stop != "end_turn" then eprint("mix agent: the turn stopped: " .. to_string($e.stop)) end
+      if $e.stop != "end_turn" then note("the turn stopped: " .. to_string($e.stop)) end
       finish(stop_code($e.stop))
     elif $e.kind == "error" then
-      eprint("mix agent: " .. event_line($e))
+      note(event_line($e))
       if $e.during == "prompt" then finish(1) end
     end
   end
@@ -168,10 +177,10 @@ if env("MIX_AGENTD_CLI_WAIT") != "" then
     if $view == nil or ($view.open_permissions ?? 0) == 0 then return false end
     print("")
     for each $req in $view.permission_requests ?? []
-      eprint("mix agent: waiting on a human: answer with: mix agent answer " .. $W.session .. " " .. to_string($req) .. " OPTION")
+      note("waiting on a human: answer with: mix agent answer " .. $W.session .. " " .. to_string($req) .. " OPTION")
     end
     if len($view.permission_requests ?? []) == 0 then
-      eprint("mix agent: waiting on a human: a permission question is open (mix agent read " .. $W.session .. ")")
+      note("waiting on a human: a permission question is open (mix agent read " .. $W.session .. ")")
     end
     finish(2)
     return true
@@ -182,7 +191,7 @@ if env("MIX_AGENTD_CLI_WAIT") != "" then
     if $S.done or $view == nil then return nil end
     if waiting_on_human($view) then return nil end
     if $view.status == "ended" then
-      eprint("mix agent: the session ended")
+      note("the session ended")
       finish(1)
     end
   end
@@ -205,11 +214,11 @@ if env("MIX_AGENTD_CLI_WAIT") != "" then
       try
         catch_up()
       catch $message
-        eprint("mix agent: " .. $message)
+        note($message)
       end
       if $final and not $S.done then
         try print("") catch $message end
-        eprint("mix agent: no stop within " .. to_string($W.timeout) .. " s; the turn goes on (mix agent read " .. $W.session .. ")")
+        note("no stop within " .. to_string($W.timeout) .. " s; the turn goes on (mix agent read " .. $W.session .. ")")
         finish(124)
       end
     end
@@ -235,7 +244,7 @@ if env("MIX_AGENTD_CLI_WAIT") != "" then
   on agent.session.ended
     $p = if type($event.args) == "map" then $event.args else {} end
     if $p.session == $W.session then
-      eprint("mix agent: the session ended")
+      note("the session ended")
       finish(1)
     end
   end
