@@ -539,6 +539,12 @@ pub(crate) fn draw(
     crate::media_gallery::begin(ui, id);
     let theme = crate::appearance::session_theme(ui.ctx());
     let look = Look::of(&theme, &value["settings"]);
+    let look = if look.window.a() < 255 && look.ink.is_some() {
+        let root = crate::appearance::root_surface(ui.ctx(), ui.visuals());
+        look.on(root.blend(look.window))
+    } else {
+        look
+    };
     // Paint from the installed session theme, as the title band does. A
     // model revision can arrive independently of an effective auto-mode or
     // window theme change; it cannot be a palette invalidation key.
@@ -621,12 +627,10 @@ pub(crate) fn draw(
                     } else {
                         look
                     };
-                    let row_ink = |secondary| {
-                        if !selected && row.ink.is_some_and(|ink| ink.text.is_some()) {
-                            if secondary { row.icon } else { row.text }
-                        } else {
-                            collection::row_ink(ui, selected, secondary)
-                        }
+                    let row_ink = |secondary| match row.ink {
+                        Some(ink) if !selected && secondary && ink.icon.is_some() => row.icon,
+                        Some(ink) if !selected && !secondary && ink.text.is_some() => row.text,
+                        _ => collection::row_ink(ui, selected, secondary),
                     };
                     let mut content = rect.shrink2(vec2(metrics.pad, 0.0));
                     if let Some(glyph) = crate::icons::Icon::from_name(text(p, "icon")) {
@@ -634,13 +638,8 @@ pub(crate) fn draw(
                             content.left_center() + vec2(metrics.icon / 2.0, 0.0),
                             egui::Vec2::splat(metrics.icon),
                         );
-                        crate::icons::image_of(
-                            ui.ctx(),
-                            glyph,
-                            metrics.icon,
-                            row_ink(true),
-                        )
-                        .paint_at(ui, slot);
+                        crate::icons::image_of(ui.ctx(), glyph, metrics.icon, row_ink(true))
+                            .paint_at(ui, slot);
                         content.min.x = (slot.right() + metrics.gap).min(content.right());
                     }
                     collection::label(
@@ -1368,9 +1367,15 @@ fn standard_button(ui: &mut Ui, text: &str, look: &Look) -> Response {
         Density::Standard => 32.0,
         Density::Spacious => 48.0,
     };
+    // The fill (and hence the ink) is known only after hover testing.
+    let colour = if look.ink.is_some() {
+        Color32::PLACEHOLDER
+    } else {
+        look.text
+    };
     let galley = ui
         .painter()
-        .layout_no_wrap(text.into(), text_font(ui, 14.0), look.text);
+        .layout_no_wrap(text.into(), text_font(ui, 14.0), colour);
     let (rect, response) = ui.allocate_exact_size(
         vec2(galley.size().x + 24.0, height.max(galley.size().y)),
         Sense::click(),
@@ -1385,12 +1390,6 @@ fn standard_button(ui: &mut Ui, text: &str, look: &Look) -> Response {
     ui.painter()
         .rect_filled(rect, Look::radius(look.r_xl), fill);
     let ink = look.on(fill).text;
-    let galley = if ink == look.text {
-        galley
-    } else {
-        ui.painter()
-            .layout_no_wrap(text.into(), text_font(ui, 14.0), ink)
-    };
     ui.painter().galley(
         rect.center() - galley.size() / 2.0,
         galley,
@@ -1921,7 +1920,8 @@ fn draw_control(
                         ),
                         Sense::click(),
                     );
-                    ui.painter().rect_filled(rect, Look::radius(look.r_xl), fill);
+                    ui.painter()
+                        .rect_filled(rect, Look::radius(look.r_xl), fill);
                     if let Some((fill, ink)) = scheme_swatch(
                         text(choice, "value"),
                         row["resolved_dark"].as_bool().unwrap_or(look.dark),
@@ -3804,6 +3804,35 @@ mod look_tests {
     }
 
     #[test]
+    fn tuned_page_paints_heading_search_and_card_text() {
+        let yellow = Color32::from_rgb(255, 215, 95);
+        let ctx = egui::Context::default();
+        crate::appearance::install_theme(&ctx, &with_text(yellow)).unwrap();
+        let value = json!({"title":"Preferences", "search_hint":"Search preferences",
+            "children":[{"id":"child", "title":"Appearance", "description":"Colours"}]});
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1040.0, 680.0))),
+                ..Default::default()
+            },
+            |ui| {
+                draw(ui, "browser", &value, &mut BTreeMap::new(), &mut Vec::new());
+            },
+        );
+        output.textures_delta.clear();
+        for label in ["Preferences", "Search preferences", "Appearance", "Colours"] {
+            let ink = output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text == label => {
+                    Some(t.galley.job.sections[0].format.color)
+                }
+                _ => None,
+            });
+            assert_eq!(ink, Some(yellow), "{label}");
+        }
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
     fn untuned_preferences_preserve_every_field() {
         for scheme in Scheme::ALL.into_iter().chain([Scheme::Mix]) {
             for mode in Mode::ALL {
@@ -3835,9 +3864,10 @@ mod look_tests {
         let plain = Look::untuned(&theme, &Value::Null);
         let mut look = Look::of(&theme, &Value::Null);
         // Supply a local fill after the theme repair, as a page control can.
-        look.card = look.text;
+        look.card = Color32::from_gray(80);
         let card = look.on(look.card);
         assert_ne!(look.text, plain.text);
+        assert!(card.ink.unwrap().readable(plain.text, "ink"));
         assert_eq!(card.text, plain.text);
         assert_eq!(card.value, plain.value);
         assert_eq!(card.on(look.window).text, look.text);
