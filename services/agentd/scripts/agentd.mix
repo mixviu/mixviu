@@ -1354,9 +1354,10 @@ fn notify_gap()
     if $link == nil then continue end
     send notify notify.get body=json_encode({id: to_number($id)}) timeout=5
     if not deep_eq($link, $S.notify[$id]) then continue end
+    if type($reply) != "map" then continue end
     if $rc == 0 and $reply.status == "done" and $reply.request_id == $link.session .. "-" .. $link.request then
       notify_settled($reply, $reply.outcome.kind == "action")
-    elif type($reply) == "map" and $reply.error_code == "NOT_FOUND" then
+    elif $reply.error_code == "NOT_FOUND" then
       -- Forgotten notifications can no longer be answered.
       notify_settled({id: $id}, false)
     end
@@ -1380,7 +1381,11 @@ on bus.gap async
       try
         if $topic == "notify.changed" then notify_gap() else await_gap($topic) end
       catch $message
-        eprint("agentd: could not recover " .. $topic .. ": " .. $message)
+        try
+          eprint("agentd: could not recover " .. $topic .. ": " .. $message)
+        catch $unwritten
+          -- `eprint` raises when stderr is full. The pass must reach its end.
+        end
       end
     end
   end
