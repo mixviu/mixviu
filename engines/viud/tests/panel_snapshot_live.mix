@@ -850,10 +850,11 @@ fn mode_case()
     $stored=rpc("settingsd","settings.get",{binding:$binding,view:"values",prefix:"shell.panels"}).values
     check($stored["shell.panels."..$edge..".mode"]=="overlay" and $stored["shell.panels."..$edge..".autohide"]==false,"pinned settings pair differs")
   end
-  rpc("shell","shell.panel.mode",{edge:"right",mode:"docked"})
+  $dock=rpc("shell","shell.panel.mode",{edge:"right",mode:"docked"})
+  print("Right-edge dock receipt " .. json_encode($dock))
   $until=monotonic()+10
   while rpc("settingsd","settings.get",{binding:$binding,view:"values",prefix:"shell.panels"}).values["shell.panels.right.mode"]!="dock"
-    check(monotonic()<$until,"Bus dock not stored")
+    check(monotonic()<$until,"Bus dock not stored: " .. json_encode($dock))
     sleep(0.025)
   end
   mode_restart()
