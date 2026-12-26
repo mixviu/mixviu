@@ -3773,16 +3773,78 @@ mod look_tests {
     use toolkit::Theme;
 
     fn with_text(colour: Color32) -> Theme {
+        tuned(Mode::Dark, &[("text", colour)])
+    }
+
+    fn tuned(mode: Mode, colours: &[(&str, Color32)]) -> Theme {
         let mut overlay = toolkit::theme::Overlay::default();
-        overlay
-            .chrome
-            .insert("text".into(), StyleColour(colour.to_srgba_unmultiplied()));
+        for &(slot, colour) in colours {
+            overlay.chrome.insert(
+                slot.into(),
+                StyleColour(colour.to_srgba_unmultiplied()),
+            );
+        }
         Theme::for_context(DesignContext {
-            mode: Mode::Dark,
+            mode,
             ..Default::default()
         })
         .with_overlay(overlay)
         .unwrap()
+    }
+
+    fn check_inks(look: Look, background: Color32) {
+        let ink = look.ink.expect("surface tunes need page contrast checks");
+        assert_eq!(ink.background, background);
+        assert!(ink.readable(look.text, "ink"), "{look:?}");
+        assert!(ink.readable(look.value, "ink"), "{look:?}");
+        assert!(ink.readable(look.icon, "icon"), "{look:?}");
+    }
+
+    fn check_card(mode: Mode, fill: Color32) {
+        let theme = tuned(mode, &[("card", fill)]);
+        let look = Look::of(&theme, &Value::Null);
+        // The shared repair can move the authored fill. Exercise the served
+        // card and the opposite-polarity surface independently.
+        check_inks(look.on(look.card), look.window.blend(look.card));
+        check_inks(look.on(fill), fill);
+    }
+
+    #[test]
+    fn light_card_alone_in_dark_mode() {
+        check_card(Mode::Dark, Color32::WHITE);
+    }
+
+    #[test]
+    fn dark_card_alone_in_light_mode() {
+        check_card(Mode::Light, Color32::BLACK);
+    }
+
+    #[test]
+    fn mid_grey_hover_alone() {
+        let theme = tuned(Mode::Dark, &[("hover", Color32::from_gray(128))]);
+        let look = Look::of(&theme, &Value::Null);
+        check_inks(look.on(look.card_hover), look.window.blend(look.card_hover));
+        let card = look.on(look.card);
+        let bg = look.window.blend(look.card);
+        check_inks(card.on(card.card_hover), bg.blend(card.card_hover));
+    }
+
+    #[test]
+    fn failing_icon_tries_passing_text_before_plain_icon() {
+        let yellow = Color32::from_rgb(255, 215, 95);
+        let theme = tuned(Mode::Dark, &[("icon", Color32::from_gray(160)), ("text", yellow)]);
+        let look = Look::of(&theme, &Value::Null);
+        let card = look.on(Color32::from_gray(80));
+        let ink = card.ink.unwrap();
+        assert!(!ink.readable(ink.icon.unwrap(), "icon"));
+        assert!(ink.readable(yellow, "icon"));
+        assert_eq!(card.icon, yellow);
+    }
+
+    #[test]
+    fn unreadable_plain_fallback_is_checked_too() {
+        let look = Look::of(&with_text(Color32::WHITE), &Value::Null);
+        check_inks(look.on(Color32::WHITE), Color32::WHITE);
     }
 
     #[test]
