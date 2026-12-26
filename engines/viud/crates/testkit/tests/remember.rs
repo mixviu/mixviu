@@ -94,7 +94,7 @@ fn restart_restores_split_and_slots_with_logical_float_geometry_at_a_new_scale()
         windows,
         json!({}),
         1,
-        host.comp.saved_tile_splits(|_| true),
+        host.comp.saved_tile_splits(),
     );
     let path = SnapshotFile(std::env::temp_dir().join(format!(
         "viud-restart-layout-test-{}.json",
@@ -220,7 +220,7 @@ fn old_window_places_remain_available_without_arming_a_restart_restore() {
         saved,
         &file["remembered_tile_splits"],
     );
-    let splits = h.comp().saved_tile_splits(|_| true);
+    let splits = h.comp().saved_tile_splits();
     assert_eq!(splits, json!([]));
     let (id, _) = open(&mut h, "example.term");
     assert_eq!(h.comp().placement(id), Placement::Floating);
@@ -233,34 +233,36 @@ fn old_window_places_remain_available_without_arming_a_restart_restore() {
 }
 
 #[test]
-fn shutdown_keeps_window_rows_but_saves_split_changes_after_a_fresh_apps_snapshot() {
+fn shutdown_saves_live_and_never_seen_splits_with_or_without_a_fresh_apps_snapshot() {
     use model::environment::preference::base::read_field;
     use policy_host::remember::{at_shutdown, read, store};
 
     let h = Harness::new();
     let mut lp = h.policy_loop();
     let output = h.wire.inner.output.name();
-    let split = |workspace, fraction| {
-        json!([{
-            "output": output, "workspace": workspace,
-            "spec": {"layout": "split", "fraction": fraction, "fill": false}
-        }])
+    let splits = |fraction| {
+        json!([
+            {"output": output, "workspace": 1,
+             "spec": {"layout": "split", "fraction": fraction, "fill": false}},
+            {"output": "testkit-1", "workspace": 1,
+             "spec": {"layout": "split", "fraction": 0.4, "fill": false}}
+        ])
     };
     let open = json!({"example.term": [{"workspace": 1, "placement": "tiled", "slot": "left"}]});
     let (fields, _, _) = policy_host::remember::snapshot_fields(open, json!({}), 42, json!([]));
     let windows = fields["remembered_windows"].clone();
     store(windows.clone()).unwrap();
 
-    lp.inner.comp.restore_tile_splits(&split(1, 0.7));
+    let (comp, space) = lp.inner.comp_space_mut();
+    comp.restore_tile_splits(&splits(0.7));
+    assert_eq!(space.outputs().count(), 1);
+    geometry::refresh_usable(comp, space, &[]);
     at_shutdown(&lp).unwrap();
     assert_eq!(read(), windows);
-    assert_eq!(read_field("remembered_tile_splits"), Some(split(1, 0.7)));
+    assert_eq!(read_field("remembered_tile_splits"), Some(splits(0.7)));
 
     lp.inner.comp.places_saved = Some(Instant::now());
-    lp.inner.comp.restore_tile_splits(&json!([
-        {"output": "absent", "workspace": 1, "spec": {"fraction": 0.4}}
-    ]));
-    let (comp, space) = lp.inner.comp_space_of_mut(lp.inner.worlds.spawn_target());
+    let (comp, space) = lp.inner.comp_space_mut();
     geometry::tiles_split(
         comp,
         space,
@@ -271,11 +273,14 @@ fn shutdown_keeps_window_rows_but_saves_split_changes_after_a_fresh_apps_snapsho
     .unwrap();
     at_shutdown(&lp).unwrap();
     assert_eq!(read(), windows);
-    assert_eq!(read_field("remembered_tile_splits"), Some(split(1, 0.6)));
+    assert_eq!(read_field("remembered_tile_splits"), Some(splits(0.6)));
 }
 
 #[test]
-fn split_restore_is_bounded_and_waits_for_staggered_output_discovery() {
+fn split_restore_waits_for_staggered_discovery_and_retires_known_removals() {
+    use comp_model::observation::ObservationRecord;
+    use comp_model::tiling::SplitSpec;
+
     let mut h = Harness::two_outputs();
     let host = &mut h.wire.inner;
     let output = host.output.name();
@@ -303,7 +308,7 @@ fn split_restore_is_bounded_and_waits_for_staggered_output_discovery() {
     ];
     rows.extend((0..256).map(|i| row(&format!("missing-{i}"), spec.clone())));
     host.comp.restore_tile_splits(&json!(rows));
-    let saved = host.comp.saved_tile_splits(|_| true);
+    let saved = host.comp.saved_tile_splits();
     let saved = saved.as_array().unwrap();
     assert_eq!(saved.len(), 251);
     assert!(saved.iter().all(|r| {
@@ -324,6 +329,47 @@ fn split_restore_is_bounded_and_waits_for_staggered_output_discovery() {
     };
     assert_eq!(layout["spec"]["fraction"], 0.3);
     assert_eq!(host.comp.observe_tiles(&host.space.state, false).len(), 1);
+
+    host.space.state.unmap_output(&late);
+    geometry::refresh_usable(&mut host.comp, &mut host.space.state, &[]);
+    let saved = host.comp.saved_tile_splits();
+    assert!(saved.as_array().unwrap().iter().all(|row| row["output"] != late_name));
+    assert_eq!(host.comp.tile_spec(&late_name, 1), SplitSpec::default());
+    let events = host.comp.observe_tiles(&host.space.state, false);
+    let [ObservationRecord::TilesChanged { payload, .. }] = events.as_slice() else {
+        panic!("expected one removal observation");
+    };
+    assert_eq!(
+        *payload,
+        json!({"output": "o_testkit_1", "workspace": 1,
+               "spec": SplitSpec::default().body(), "windows": []})
+    );
+}
+
+#[test]
+fn split_snapshot_prefers_usable_outputs_at_the_row_limit() {
+    let mut h = Harness::new();
+    let host = &mut h.wire.inner;
+    let output = host.output.name();
+    let rows: Vec<_> = (0..256)
+        .map(|i| json!({"output": format!("pending-{i:03}"), "workspace": 1,
+                        "spec": {"fraction": 0.4}}))
+        .collect();
+    host.comp.restore_tile_splits(&json!(rows));
+    geometry::refresh_usable(&mut host.comp, &mut host.space.state, &[]);
+    geometry::tiles_split(
+        &mut host.comp,
+        &host.space.state,
+        Some(&output),
+        Some(1),
+        comp_model::tiling::SplitSpec::parse(&json!({"fraction": 0.6})).unwrap(),
+    )
+    .unwrap();
+    let saved = host.comp.saved_tile_splits();
+    assert_eq!(saved.as_array().unwrap().len(), 256);
+    assert_eq!(saved[0]["output"], output);
+    assert_eq!(saved[0]["spec"]["fraction"], 0.6);
+    assert_eq!(saved[1]["output"], "pending-000");
 }
 
 #[test]
