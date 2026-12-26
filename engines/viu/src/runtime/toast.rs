@@ -744,6 +744,7 @@ pub(super) mod tests {
                 owner: "loader".into(),
                 page: Some("scene-notes".into()),
                 anchor: None,
+                opened_at: 1,
             },
         );
         state.input("test", "right", PanelInput::Hold(true));
@@ -769,6 +770,7 @@ pub(super) mod tests {
                 owner: "loader".into(),
                 page: Some("scene-volume".into()),
                 anchor: None,
+                opened_at: 1,
             },
         );
         state.input("test", "right", PanelInput::Hold(true));

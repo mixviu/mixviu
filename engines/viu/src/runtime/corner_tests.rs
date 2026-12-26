@@ -107,6 +107,7 @@ fn seated_corner_modes_queue_once_and_transient_inputs_do_not_write() {
                 owner: "scenes".into(),
                 page: Some("scene-base".into()),
                 anchor: None,
+                opened_at: 0,
             },
         );
         drop(shared);
