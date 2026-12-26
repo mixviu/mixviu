@@ -271,8 +271,9 @@ impl FittedText {
         };
         let width_limit = limit(bounds.width, self.measured.x).max(self.min);
         let mut size = (height_limit.min(width_limit) + EPSILON).floor();
-        // The scaled floor may be fractional. It only wins over a width constraint.
-        if size < self.min && height_limit >= self.min && width_limit == self.min {
+        // The scaled floor may be fractional, so rounding down can pass it.
+        // Only the height may take the text below it.
+        if size < self.min && height_limit >= self.min {
             size = self.min;
         }
         if size < 1.0 {
@@ -1209,6 +1210,67 @@ fn compute(
     );
 }
 
+/// The least room `id` needs along `main` with fitted text at its floor. Taffy
+/// has already shrunk the nodes, so what each one lost is added back. A box
+/// with a size of its own keeps it, and its text elides inside.
+fn floor_extent(tree: &TaffyTree<Meta>, id: NodeId, main: Axis) -> f32 {
+    let horizontal = main == Axis::Horizontal;
+    let along = |size: Size<f32>| if horizontal { size.width } else { size.height };
+    let layout = tree.unrounded_layout(id);
+    let allocated = along(layout.size);
+    let Ok(style) = tree.style(id) else {
+        return allocated;
+    };
+    let (size, max) = if horizontal {
+        (style.size.width, style.max_size.width)
+    } else {
+        (style.size.height, style.max_size.height)
+    };
+    let free = max == LengthPercentageAuto::auto() || max == LengthPercentageAuto::percent(1.0);
+    if size != Dimension::auto() || !free {
+        return allocated;
+    }
+    if let Some(Leaf::Fit(fit)) = tree.get_node_context(id).and_then(|m| m.leaf.as_ref()) {
+        return allocated.max(along(fit.natural(true)));
+    }
+    let children = tree.children(id).unwrap_or_default();
+    if children.is_empty() || style.display != Display::Flex || style.flex_wrap == FlexWrap::Wrap {
+        return allocated;
+    }
+    let (padding, border) = (layout.padding, layout.border);
+    let edges = if horizontal {
+        padding.left + padding.right + border.left + border.right
+    } else {
+        padding.top + padding.bottom + border.top + border.bottom
+    };
+    let content = if (style.flex_direction == FlexDirection::Row) == horizontal {
+        let (mut start, mut end, mut lost) = (f32::MAX, f32::MIN, 0.0);
+        for &child in &children {
+            let layout = tree.unrounded_layout(child);
+            let at = if horizontal {
+                layout.location.x
+            } else {
+                layout.location.y
+            };
+            let size = along(layout.size);
+            start = start.min(at);
+            end = end.max(at + size);
+            lost += floor_extent(tree, child, main) - size;
+        }
+        // Nothing was squeezed, so the box already has the room it needs.
+        if lost <= 0.0 {
+            return allocated;
+        }
+        end - start + lost
+    } else {
+        children
+            .iter()
+            .map(|&child| floor_extent(tree, child, main))
+            .fold(0.0, f32::max)
+    };
+    allocated.max(content + edges)
+}
+
 fn optional_overflows(tree: &TaffyTree<Meta>, parent: NodeId, main: Axis, gap: f32) -> bool {
     const EPSILON: f32 = 0.0001;
     let layout = tree.unrounded_layout(parent);
@@ -1227,13 +1289,7 @@ fn optional_overflows(tree: &TaffyTree<Meta>, parent: NodeId, main: Axis, gap: f
     let Ok(style) = tree.style(parent) else {
         return false;
     };
-    let extent = |child| {
-        let allocated = along(tree.unrounded_layout(child).size);
-        match tree.get_node_context(child).and_then(|m| m.leaf.as_ref()) {
-            Some(Leaf::Fit(fit)) => allocated.max(along(fit.natural(true))),
-            _ => allocated,
-        }
-    };
+    let extent = |child| floor_extent(tree, child, main);
     if style.flex_wrap == FlexWrap::Wrap {
         return children.iter().any(|&child| {
             let x = tree.unrounded_layout(child).location.x;

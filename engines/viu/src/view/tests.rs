@@ -1136,6 +1136,66 @@ fn fitted_clock_uses_the_design_line_height() {
     assert_eq!(scene.layout.nodes["time"].height(), 25.);
 }
 
+fn row_scene(width: u32, nodes: &str) -> SceneUi {
+    let source = format!(
+        "---\nscene: 1\nname: fit-row\ncitizen: test\n---\n```mix\nroot: {{widget: \"row\", min_width: {width}, max_width: {width}, gap: 10, children: [\"time\", \"date\"]}}\n{nodes}\n```\n"
+    );
+    SceneUi::new(content(&source, None, false))
+}
+
+#[test]
+fn a_fitted_text_in_a_fixed_box_leaves_room_for_the_optional_child() {
+    // 50 + 10 + 50 fits 120: the long text elides inside its own 50.
+    let mut scene = row_scene(
+        120,
+        r#"time: {widget: "text", width: 50, shrink: 0, elide: true, fit: {min: 20, max: 40}, text: "WWWWWWWW"}
+date: {widget: "text", width: 50, shrink: 0, optional: true, size: 11, text: "Sun"}"#,
+    );
+    clock_frame(&mut scene, 60., &mut readback::Readback::default());
+    assert_eq!(scene.layout.nodes["time"].width(), 50.);
+    assert!(scene.layout.nodes.contains_key("date"));
+}
+
+#[test]
+fn an_optional_box_goes_when_the_fitted_text_inside_it_is_squeezed() {
+    let nodes = |text: &str| {
+        format!(
+            r#"time: {{widget: "text", width: 30, shrink: 0, size: 11, text: "9:59"}}
+date: {{widget: "row", optional: true, children: ["inner"]}}
+inner: {{widget: "text", fit: {{min: 20, max: 24}}, text: "{text}"}}"#
+        )
+    };
+    for (text, shown) in [("W", true), ("WWWWWWWW", false)] {
+        let mut scene = row_scene(100, &nodes(text));
+        clock_frame(&mut scene, 60., &mut readback::Readback::default());
+        assert_eq!(scene.layout.nodes.contains_key("date"), shown, "{text}");
+    }
+}
+
+#[test]
+fn width_never_takes_fitted_text_below_a_fractional_floor() {
+    let mut desktop = settings::Desktop::default();
+    desktop.ui.text_scale = 1.25;
+    let look =
+        Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
+    let mut seen = std::collections::BTreeSet::new();
+    for width in 30..110 {
+        let source = format!(
+            "---\nscene: 1\nname: fit-floor\ncitizen: test\n---\n```mix\nroot: {{widget: \"row\", children: [\"time\"]}}\ntime: {{widget: \"text\", width: {width}, shrink: 0, fit: {{min: 15, max: 20}}, text: \"10:00:00\"}}\n```\n"
+        );
+        let mut scene = SceneUi::with_look(content(&source, None, false), look.clone());
+        let text = clock_frame(&mut scene, 60., &mut readback::Readback::default());
+        let size = text[0].1;
+        assert!(
+            size == 18.75 || (size >= 19. && size.fract() == 0.),
+            "width {width}: {size}"
+        );
+        seen.insert((size * 100.) as u32);
+    }
+    // The widths reach from the floor to the scaled maximum.
+    assert!(seen.contains(&1875) && seen.contains(&2500), "{seen:?}");
+}
+
 #[test]
 fn a_fixed_width_can_fit_a_line_and_a_row_can_omit_its_optional_child() {
     let source = r#"---
