@@ -38,7 +38,12 @@ pub const COMMANDS: &[&str] = &[
 pub const MIRROR_ATTACH: &str = "settings.mirror.attach";
 pub const MIRROR_REVISION: &str = "settings.mirror.revision";
 /// The writes a mirror forwards to its authority.
-const WRITES: [&str; 4] = ["settings.validate", "settings.apply", "settings.import", "settings.reset"];
+const WRITES: [&str; 4] = [
+    "settings.validate",
+    "settings.apply",
+    "settings.import",
+    "settings.reset",
+];
 // A push carries a full sealed cache plus binding and per-topic revision metadata.
 const MAX_REVISION_PUSH_BYTES: usize = crate::store::MAX_STORE_BYTES as usize + 64 * 1024;
 
@@ -1314,25 +1319,39 @@ mod tests {
         use settings::consumer::ScopedFollower;
         let broker = test_broker::Broker::start();
         let client = SupervisedClient::connect_options("settingsd", &broker.url)
-            .connect().await.unwrap();
+            .connect()
+            .await
+            .unwrap();
         let dir = tempfile::tempdir().unwrap();
         let mut authority = fixture_authority(dir.path());
         let mut ctx = fixture_ctx(client, dir.path());
         connected(&mut authority, &mut ctx).await;
-        let subscriber = NodedClient::connect("scoped-follower", &broker.url).await.unwrap();
+        let subscriber = NodedClient::connect("scoped-follower", &broker.url)
+            .await
+            .unwrap();
         let mut incoming = subscriber.incoming_async().await.unwrap();
         let binding = authority.accepted.binding.clone();
         let topic = topics::delta_topic(&binding.profile);
-        let mut follower = ScopedFollower::new(binding.clone(), vec!["accessibility.text_scale".into()]).unwrap();
+        let mut follower =
+            ScopedFollower::new(binding.clone(), vec!["accessibility.text_scale".into()]).unwrap();
         let subscription = follower.connected(1).unwrap();
-        subscriber.call_with_headers(
-            "noded", "topic.subscribe",
-            &BTreeMap::from([("name".into(), topic.clone())]), "",
-        ).await.unwrap();
+        subscriber
+            .call_with_headers(
+                "noded",
+                "topic.subscribe",
+                &BTreeMap::from([("name".into(), topic.clone())]),
+                "",
+            )
+            .await
+            .unwrap();
         let work = follower.subscribed(&subscription, true).unwrap();
         let read = serde_json::to_string(&follower.read_request()).unwrap();
         let initial = dispatch(&mut authority, "settings.get", &read).unwrap();
-        assert!(follower.answered(&work, serde_json::from_value(initial.clone()).ok()).is_none());
+        assert!(
+            follower
+                .answered(&work, serde_json::from_value(initial.clone()).ok())
+                .is_none()
+        );
         ctx.client.deregister().await.unwrap();
         drop(ctx);
         drop(authority);
@@ -1340,7 +1359,9 @@ mod tests {
         let (store, accepted) = Store::open(dir.path(), &binding).unwrap();
         let mut authority = Authority::new(store, accepted).unwrap();
         let client = SupervisedClient::connect_options("settingsd", &broker.url)
-            .connect().await.unwrap();
+            .connect()
+            .await
+            .unwrap();
         let mut ctx = fixture_ctx(client, dir.path());
         connected(&mut authority, &mut ctx).await;
         let fence = tokio::time::timeout(Duration::from_secs(3), async {
@@ -1350,15 +1371,24 @@ mod tests {
                     break serde_json::from_str::<topics::DeltaBody>(&event.body).unwrap();
                 }
             }
-        }).await.expect("restart fence");
+        })
+        .await
+        .expect("restart fence");
         assert_eq!(fence.prev, fence.revision);
         assert_eq!(fence.incarnation, initial["incarnation"].as_str().unwrap());
         assert_eq!(json!(fence.revision), initial["revision"]);
         let repair = follower.delta(1, fence).expect("one scoped repair");
         assert!(follower.current().is_none());
-        assert_eq!(serde_json::to_string(&follower.read_request()).unwrap(), read);
+        assert_eq!(
+            serde_json::to_string(&follower.read_request()).unwrap(),
+            read
+        );
         let reply = dispatch(&mut authority, "settings.get", &read).unwrap();
-        assert!(follower.answered(&repair, serde_json::from_value(reply).ok()).is_none());
+        assert!(
+            follower
+                .answered(&repair, serde_json::from_value(reply).ok())
+                .is_none()
+        );
         assert_eq!(follower.current().unwrap().values.len(), 1);
     }
 

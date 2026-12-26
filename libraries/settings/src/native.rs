@@ -55,7 +55,8 @@ pub async fn execute_scoped_until(
                 Ok(None)
             }
             WorkKind::Read => {
-                let body = serde_json::to_value(work.request()).map_err(|error| fault(error.to_string()))?;
+                let body = serde_json::to_value(work.request())
+                    .map_err(|error| fault(error.to_string()))?;
                 match client
                     .call_typed("settingsd", "settings.get", body)
                     .await
@@ -84,7 +85,9 @@ impl ScopedFollower {
         let profile = command
             .topic()
             .and_then(|topic| topic.strip_prefix(topics::DELTA_TOPIC_PREFIX))?;
-        if profile != self.binding().profile || command.header(BROKER_SERVICE_HEADER) != Some("settingsd") {
+        if profile != self.binding().profile
+            || command.header(BROKER_SERVICE_HEADER) != Some("settingsd")
+        {
             return None;
         }
         if command.header(GAP_HEADER) == Some("true") {

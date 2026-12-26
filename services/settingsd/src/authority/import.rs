@@ -36,8 +36,10 @@ fn covers(selector: &str, path: &str) -> bool {
 impl Group {
     fn owns(&self, path: &str) -> bool {
         registry::lookup(path).is_ok_and(|matched| {
-            matches!(matched.def.class, registry::Class::Stored | registry::Class::Applied)
-                && self.paths.contains(&matched.def.path)
+            matches!(
+                matched.def.class,
+                registry::Class::Stored | registry::Class::Applied
+            ) && self.paths.contains(&matched.def.path)
                 && !registry::retired_panel_key(path)
         })
     }
@@ -52,7 +54,9 @@ impl Group {
         self.paths.iter().any(|pattern| {
             let mut parts = pattern.split('.');
             for segment in prefix.split('.') {
-                let Some(part) = parts.next() else { return false };
+                let Some(part) = parts.next() else {
+                    return false;
+                };
                 if matches!(part, "<action>" | "<desktop_id>") {
                     return true;
                 }
@@ -96,21 +100,34 @@ impl Authority {
         self.import_with_groups(request, GROUPS)
     }
 
-    fn import_with_groups(&mut self, request: ImportRequest, groups: &[Group]) -> Result<Value, Value> {
+    fn import_with_groups(
+        &mut self,
+        request: ImportRequest,
+        groups: &[Group],
+    ) -> Result<Value, Value> {
         self.target(&request.binding)?;
         self.writable()?;
         if self.recovering() {
-            return Err(json!({"status":"outcome_unknown","message":"Recovery required before importing"}));
+            return Err(
+                json!({"status":"outcome_unknown","message":"Recovery required before importing"}),
+            );
         }
         if request.changes.len() > registry::MAX_BATCH
-            || !request.seed_ambiguous.iter().all(|key| request.changes.contains_key(key))
+            || !request
+                .seed_ambiguous
+                .iter()
+                .all(|key| request.changes.contains_key(key))
         {
-            return Err(json!({"status":"validation_failed","message":"Import accepts at most 64 changes and opt-ins for keys in that batch"}));
+            return Err(
+                json!({"status":"validation_failed","message":"Import accepts at most 64 changes and opt-ins for keys in that batch"}),
+            );
         }
         let group = groups
             .iter()
             .find(|group| group.name == request.group && group.source == request.source)
-            .ok_or_else(|| json!({"status":"validation_failed","message":"Unknown import group or source"}))?;
+            .ok_or_else(
+                || json!({"status":"validation_failed","message":"Unknown import group or source"}),
+            )?;
         let key = marker_key(group);
         let claims = match self.accepted.values.get(&key).map(marker).transpose()? {
             Some(Marker::Completed { .. }) => {
@@ -123,7 +140,9 @@ impl Authority {
             && !request.changes.is_empty()
             && !request.copy_to_profile
         {
-            return Err(json!({"status":"validation_failed","message":"Set copy_to_profile to explicitly copy a legacy source into this profile"}));
+            return Err(
+                json!({"status":"validation_failed","message":"Set copy_to_profile to explicitly copy a legacy source into this profile"}),
+            );
         }
 
         let skipped = request.changes.is_empty();
@@ -137,7 +156,10 @@ impl Authority {
                 || claims.iter().any(|claim| covers(claim, &path))
             {
                 kept.push(path);
-            } else if group.ambiguous.iter().any(|selector| covers(selector, &path))
+            } else if group
+                .ambiguous
+                .iter()
+                .any(|selector| covers(selector, &path))
                 && !request.seed_ambiguous.contains(&path)
             {
                 refused.insert(path, "ambiguous_requires_opt_in".into());
@@ -145,14 +167,19 @@ impl Authority {
                 refused.insert(path, "no_seed_value".into());
             } else {
                 match registry::check_value(&path, &value) {
-                    Ok(value) => { changes.insert(path, value); }
-                    Err(error) => { refused.insert(path, error.message); }
+                    Ok(value) => {
+                        changes.insert(path, value);
+                    }
+                    Err(error) => {
+                        refused.insert(path, error.message);
+                    }
                 }
             }
         }
         // Validate coupled fields together. A failed batch leaves the group
         // eligible for a corrected request.
-        let mut values = registry::apply(&self.accepted.values, &changes, &[]).map_err(diagnostics)?;
+        let mut values =
+            registry::apply(&self.accepted.values, &changes, &[]).map_err(diagnostics)?;
         let completed = json!(Marker::Completed {
             source: request.source,
             imported: changes.into_keys().collect(),
@@ -169,18 +196,29 @@ impl Authority {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{path::Path, sync::{Arc, Barrier, Mutex}};
+    use std::{
+        path::Path,
+        sync::{Arc, Barrier, Mutex},
+    };
 
     const TEST_GROUPS: &[Group] = &[Group {
         name: "fixture",
         source: "fixture-v1",
-        paths: &["window.gaps", "input.mouse.speed", "input.mouse.acceleration", "input.mouse.natural_scroll"],
+        paths: &[
+            "window.gaps",
+            "input.mouse.speed",
+            "input.mouse.acceleration",
+            "input.mouse.natural_scroll",
+        ],
         ambiguous: &["input.mouse.natural_scroll"],
     }];
     const KEY: &str = "state.imported.fixture";
 
     fn binding(profile: &str) -> Binding {
-        Binding { instance: "example".into(), profile: profile.into() }
+        Binding {
+            instance: "example".into(),
+            profile: profile.into(),
+        }
     }
 
     fn create(path: &Path, binding: Binding) -> Authority {
@@ -193,8 +231,12 @@ mod tests {
             binding,
             group: "fixture".into(),
             source: "fixture-v1".into(),
-            changes: [("window.gaps".into(), json!(8)), ("input.mouse.speed".into(), json!(70))]
-                .into_iter().collect(),
+            changes: [
+                ("window.gaps".into(), json!(8)),
+                ("input.mouse.speed".into(), json!(70)),
+            ]
+            .into_iter()
+            .collect(),
             seed_ambiguous: BTreeSet::new(),
             copy_to_profile: false,
         }
@@ -206,15 +248,18 @@ mod tests {
         changes: registry::Values,
         reset: Vec<String>,
     ) -> Result<Value, Value> {
-        authority.apply_with_groups(ApplyRequest {
-            binding: authority.accepted.binding.clone(),
-            expected_incarnation: authority.accepted.incarnation.clone(),
-            expected_revision: authority.accepted.revision,
-            operation_id: id,
-            changes,
-            reset,
-            request_digest: None,
-        }, TEST_GROUPS)
+        authority.apply_with_groups(
+            ApplyRequest {
+                binding: authority.accepted.binding.clone(),
+                expected_incarnation: authority.accepted.incarnation.clone(),
+                expected_revision: authority.accepted.revision,
+                operation_id: id,
+                changes,
+                reset,
+                request_digest: None,
+            },
+            TEST_GROUPS,
+        )
     }
 
     #[test]
@@ -222,31 +267,82 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let binding = binding("default");
         let mut authority = create(dir.path(), binding.clone());
-        let first = authority.import_with_groups(request(binding.clone()), TEST_GROUPS).unwrap();
+        let first = authority
+            .import_with_groups(request(binding.clone()), TEST_GROUPS)
+            .unwrap();
         let revision = authority.accepted.revision;
-        assert_eq!(first["marker"]["imported"], json!(["input.mouse.speed", "window.gaps"]));
-        assert_eq!(first, authority.import_with_groups(request(binding.clone()), TEST_GROUPS).unwrap());
+        assert_eq!(
+            first["marker"]["imported"],
+            json!(["input.mouse.speed", "window.gaps"])
+        );
+        assert_eq!(
+            first,
+            authority
+                .import_with_groups(request(binding.clone()), TEST_GROUPS)
+                .unwrap()
+        );
         assert_eq!(revision, authority.accepted.revision);
         drop(authority);
 
         let (store, accepted) = Store::open(dir.path(), &binding).unwrap();
         let mut authority = Authority::new(store, accepted).unwrap();
-        let receipt = authority.read(ReadRequest {
-            binding: binding.clone(), view: View::Values, prefix: None, prefixes: None,
-            keys: Some(vec![KEY.into()]),
-        }).unwrap();
+        let receipt = authority
+            .read(ReadRequest {
+                binding: binding.clone(),
+                view: View::Values,
+                prefix: None,
+                prefixes: None,
+                keys: Some(vec![KEY.into()]),
+            })
+            .unwrap();
         assert_eq!(receipt["values"][KEY], first["marker"]);
-        assert_eq!(first, authority.import_with_groups(request(binding.clone()), TEST_GROUPS).unwrap());
+        assert_eq!(
+            first,
+            authority
+                .import_with_groups(request(binding.clone()), TEST_GROUPS)
+                .unwrap()
+        );
 
         // Reset the imported values, then turn the ordinary dedup cache over.
-        apply(&mut authority, "reset".into(), registry::Values::new(), vec!["*".into()]).unwrap();
+        apply(
+            &mut authority,
+            "reset".into(),
+            registry::Values::new(),
+            vec!["*".into()],
+        )
+        .unwrap();
         for n in 0..=settings::MAX_RECEIPTS {
-            apply(&mut authority, format!("later-{n}"), registry::Values::new(), Vec::new()).unwrap();
+            apply(
+                &mut authority,
+                format!("later-{n}"),
+                registry::Values::new(),
+                Vec::new(),
+            )
+            .unwrap();
         }
-        assert!(!authority.accepted.receipts.iter().any(|receipt| receipt.operation_id == "reset"));
-        assert_eq!(first, authority.import_with_groups(request(binding), TEST_GROUPS).unwrap());
+        assert!(
+            !authority
+                .accepted
+                .receipts
+                .iter()
+                .any(|receipt| receipt.operation_id == "reset")
+        );
+        assert_eq!(
+            first,
+            authority
+                .import_with_groups(request(binding), TEST_GROUPS)
+                .unwrap()
+        );
         assert!(!authority.accepted.values.contains_key("window.gaps"));
-        assert!(apply(&mut authority, "delete-marker".into(), registry::Values::new(), vec![KEY.into()]).is_err());
+        assert!(
+            apply(
+                &mut authority,
+                "delete-marker".into(),
+                registry::Values::new(),
+                vec![KEY.into()]
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -263,7 +359,11 @@ mod tests {
                 let authority = authority.clone();
                 scope.spawn(move || {
                     barrier.wait();
-                    authority.lock().unwrap().import_with_groups(input, TEST_GROUPS).unwrap()
+                    authority
+                        .lock()
+                        .unwrap()
+                        .import_with_groups(input, TEST_GROUPS)
+                        .unwrap()
                 })
             };
             let left = run(8);
@@ -279,21 +379,46 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let binding = binding("default");
         let mut authority = create(dir.path(), binding.clone());
-        apply(&mut authority, "choices".into(), registry::Values::from([
-            ("input.mouse.speed".into(), json!(57)),
-            ("window.gaps".into(), json!(12)),
-        ]), vec!["input.mouse.acceleration".into()]).unwrap();
+        apply(
+            &mut authority,
+            "choices".into(),
+            registry::Values::from([
+                ("input.mouse.speed".into(), json!(57)),
+                ("window.gaps".into(), json!(12)),
+            ]),
+            vec!["input.mouse.acceleration".into()],
+        )
+        .unwrap();
         assert!(!authority.accepted.values.contains_key("input.mouse.speed"));
-        assert!(!authority.accepted.values.contains_key("input.mouse.acceleration"));
+        assert!(
+            !authority
+                .accepted
+                .values
+                .contains_key("input.mouse.acceleration")
+        );
         drop(authority);
         let (store, accepted) = Store::open(dir.path(), &binding).unwrap();
         let mut authority = Authority::new(store, accepted).unwrap();
         let mut request = request(binding);
-        request.changes.insert("input.mouse.acceleration".into(), json!(false));
-        request.changes.insert("input.mouse.natural_scroll".into(), json!(true));
+        request
+            .changes
+            .insert("input.mouse.acceleration".into(), json!(false));
+        request
+            .changes
+            .insert("input.mouse.natural_scroll".into(), json!(true));
         let answer = authority.import_with_groups(request, TEST_GROUPS).unwrap();
-        assert_eq!(answer["marker"]["kept"], json!(["input.mouse.acceleration", "input.mouse.speed", "window.gaps"]));
-        assert_eq!(answer["marker"]["refused"]["input.mouse.natural_scroll"], "ambiguous_requires_opt_in");
+        assert_eq!(
+            answer["marker"]["kept"],
+            json!([
+                "input.mouse.acceleration",
+                "input.mouse.speed",
+                "window.gaps"
+            ])
+        );
+        assert_eq!(
+            answer["marker"]["refused"]["input.mouse.natural_scroll"],
+            "ambiguous_requires_opt_in"
+        );
         assert_eq!(authority.accepted.values["window.gaps"], json!(12));
     }
 
@@ -307,13 +432,31 @@ mod tests {
         skip.changes.clear();
         let skipped = first.import_with_groups(skip, TEST_GROUPS).unwrap();
         assert_eq!(skipped["marker"]["skipped"], true);
-        assert_eq!(skipped, first.import_with_groups(request(binding("default")), TEST_GROUPS).unwrap());
-        assert_eq!(second.import_with_groups(request(binding("default")), TEST_GROUPS).unwrap_err()["status"], "wrong_target");
-        assert!(second.import_with_groups(request(binding("other")), TEST_GROUPS).is_err());
+        assert_eq!(
+            skipped,
+            first
+                .import_with_groups(request(binding("default")), TEST_GROUPS)
+                .unwrap()
+        );
+        assert_eq!(
+            second
+                .import_with_groups(request(binding("default")), TEST_GROUPS)
+                .unwrap_err()["status"],
+            "wrong_target"
+        );
+        assert!(
+            second
+                .import_with_groups(request(binding("other")), TEST_GROUPS)
+                .is_err()
+        );
         let mut request = request(binding("other"));
         request.copy_to_profile = true;
-        request.changes.insert("input.mouse.natural_scroll".into(), json!(true));
-        request.seed_ambiguous.insert("input.mouse.natural_scroll".into());
+        request
+            .changes
+            .insert("input.mouse.natural_scroll".into(), json!(true));
+        request
+            .seed_ambiguous
+            .insert("input.mouse.natural_scroll".into());
         let imported = second.import_with_groups(request, TEST_GROUPS).unwrap();
         assert_eq!(imported["marker"]["skipped"], false);
         assert_eq!(second.accepted.values["input.mouse.natural_scroll"], true);

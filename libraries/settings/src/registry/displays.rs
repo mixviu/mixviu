@@ -4,8 +4,7 @@
 use super::{DefaultValue as D, Domain::*, Grammar, KeyDef as K, Kind, Kind::*};
 
 const fn k(path: &'static str, kind: Kind, default: D) -> K {
-    K::new(path, kind, default)
-        .on("system/displays", &[System])
+    K::new(path, kind, default).on("system/displays", &[System])
 }
 
 const fn unapplied(path: &'static str, kind: Kind, default: D) -> K {

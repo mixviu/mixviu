@@ -223,7 +223,9 @@ impl Authority {
             .chain(&request.reset)
             .any(|path| path.starts_with(settings::import::PREFIX))
         {
-            return Err(json!({"status":"validation_failed","message":"Import markers are written only by settingsd"}));
+            return Err(
+                json!({"status":"validation_failed","message":"Import markers are written only by settingsd"}),
+            );
         }
         // Retain old values for load/downgrade, but never acknowledge a dead
         // panel edit, including a targeted reset or null-valued change.
