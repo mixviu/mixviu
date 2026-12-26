@@ -31,11 +31,12 @@ end
 fn record($command, $body)
   append_file($log, json_encode({command:$command, body:$body}) .. "\n")
 end
-fn fixture_snapshot()
+fn fixture_snapshot($output = "o_test_1")
+  $source = $output == "o_test_1" ? $host_state.panels : ($host_state.extra_panels ?? {})[$output] ?? {}
   $panels = {}
   for $edge in ["left", "right", "top", "bottom"]
-    $raw = $host_state.panels[$edge] ?? {}
-    $row = {output:"o_test_1",edge:$edge,mode:"hidden",mapped:false,visible:false,fraction:0,
+    $raw = $source[$edge] ?? {}
+    $row = {output:$output,edge:$edge,mode:"hidden",mapped:false,visible:false,fraction:0,
       pages:[],page:nil,declared:[],held:false,hold_owner:nil,settings_owner:nil,width_px:40,requested_px:nil,
       fitted_px:nil,presented_px:40,reserved_px:0,max_thickness_px:nil}
     for $key in keys($raw) $row[$key] = $raw[$key] end
@@ -43,7 +44,7 @@ fn fixture_snapshot()
     $row.fraction = $row.visible ? 1 : 0
     $panels[$edge] = $row
   end
-  return {output:"o_test_1",generation:to_string($host_state.generation ?? 99),revision:$host_state.rev,
+  return {output:$output,generation:to_string($host_state.generation ?? 99),revision:$host_state.rev,
     panels:$panels,dialog:$host_state.dialog == nil ? {occupied:false} : merge($host_state.dialog,{occupied:true})}
 end
 fn rpc($host, $command, $body)
@@ -54,8 +55,10 @@ fn rpc($host, $command, $body)
   if $command == $host_state.nil_command then return nil end
   if $command == $host_state.refuse_command then return {accepted:false, error_code:"PANEL_NOT_APPLIED"} end
   if $command == "noded.props.get" then return {services:{registered:$host_state.names}} end
+  if $command == "comp.props.get" and $body.path == "outputs" then return $host_state.outputs ?? {} end
   if $command == "shell.panel.modes.adopt" then
     if $host_state.old_mode_host then
+      if $host_state.old_mode_reply then return {error_code:$host_state.old_mode_code} end
       raise("SCENES_UPSTREAM", "scene host refused request", {upstream:{error_code:$host_state.old_mode_code ?? "UNKNOWN_COMMAND"}})
     end
     if $host_state.fail_mode_adopt then raise("SCENES_TRANSPORT", "temporary adopt failure", {}) end
@@ -137,18 +140,21 @@ fn rpc($host, $command, $body)
     return fixture_snapshot()
   end
   if $command == "shell.panel.state" then
-    $snapshot = fixture_snapshot()
+    $snapshot = fixture_snapshot($body.output ?? "o_test_1")
     for $key in keys($snapshot.panels[$body.edge]) $snapshot[$key] = $snapshot.panels[$body.edge][$key] end
     return $snapshot
   end
   if $host_state.apply and $command == "shell.panel.page.set" then $host_state.panels[$body.edge].page = $body.id end
-  if $host_state.apply and $command == "shell.panel.mode" then
-    $host_state.panels[$body.edge].mode = $body.mode
-    $host_state.panels[$body.edge].visible = $body.mode != "hidden"
-  end
-  if $host_state.apply and $command == "shell.panel.pin" then
-    $host_state.panels[$body.edge].mode = "pinned"
-    $host_state.panels[$body.edge].visible = true
+  if $host_state.apply and contains(["shell.panel.mode", "shell.panel.pin"], $command) then
+    if $body.output != nil and $host_state.refuse_mode_output == $body.output then return {applied:false} end
+    $mode = $command == "shell.panel.pin" ? "pinned" : $body.mode
+    if ($body.output ?? "o_test_1") == "o_test_1" then
+      $host_state.panels[$body.edge].mode = $mode
+      $host_state.panels[$body.edge].visible = $mode != "hidden"
+    else
+      $host_state.extra_panels[$body.output][$body.edge].mode = $mode
+      $host_state.extra_panels[$body.output][$body.edge].visible = $mode != "hidden"
+    end
   end
   if $command == "shell.scenes.list" and $host_state.hosted != nil then return $host_state.hosted end
   if $command == "shell.scenes.list" then
@@ -520,21 +526,36 @@ title: "Locally edited bar"
     $m = $l.adopt_edge_modes($m)
     check(len(calls("shell.panel.modes.adopt")) == len($adopts), "unchanged table sends nothing")
   end
+  $m = $l.edge_mode_intent($m, $sender, merge($intent,{mode:"pinned",seq:42}))
+  check($m.response.stored and $m.mode_seq.top == 42, "old generation sets a high-water mark")
+  $host_state.generation = $host_state.generation + 1
+  $m = $l.adopt_edge_modes($m, true)
+  $m = $l.edge_mode_intent($m, $sender, $intent)
+  check($m.response.error_code == "STALE_HOST", "prior generation is still refused after adoption")
+  $m = $l.edge_mode_intent($m, $sender, merge($intent,{generation:$m.mode_generation,mode:"docked",seq:1}))
+  $before = read_file($mode_path)
+  check($m.response.stored and not $m.response.ignored and data_parse($before).modes.top == "docked", "seq one persists for the new generation of the same loader")
   $saved_host = $host_state
-  $m.scenes.topbar = {mounted:true, edge:"top", page:"scene-topbar"}
+  $m.scenes.topbar = {mounted:true, edge:"top", page:"scene-topbar", generation:0}
   $host_state.apply = true
   $host_state.panels.top = {mode:"hidden", pages:["scene-topbar"],page:"scene-topbar"}
+  $host_state.extra_panels = {o_test_2:{top:$host_state.panels.top},o_test_3:{top:{mode:"hidden",page:"scene-other"}}}
+  $host_state.outputs = {o_test_1:{},o_test_2:{},o_test_3:{}}
   $host_state.old_mode_host = true
   for $code in ["UNKNOWN_COMMAND", "SCENES_HOST_TOO_OLD"]
     $host_state.old_mode_code = $code
+    $host_state.old_mode_reply = $code == "SCENES_HOST_TOO_OLD"
     $host_state.generation = $host_state.generation + 1
     $m.panel_generation = to_string($host_state.generation)
     $host_state.panels.top.mode = "hidden"
+    $host_state.panels.top.visible = false
+    $host_state.extra_panels.o_test_2.top.mode = "hidden"
+    $host_state.extra_panels.o_test_2.top.visible = false
     $mark = log_mark()
     $m = $l.restore_topbar_default($l.adopt_edge_modes($m, true))
-    check($host_state.panels.top.visible and $host_state.panels.top.mode == "pinned", "old host visibly pins the top bar")
+    check($host_state.panels.top.mode == "pinned" and $host_state.extra_panels.o_test_2.top.mode == "pinned", "old host pins the bar on both seated outputs")
     $m = $l.retry_edge_modes($m)
-    check(len(since($mark,"shell.panel.pin")) == 1 and len(since($mark,"shell.panel.modes.adopt")) == 1, "old host pins once per generation")
+    check(len(since($mark,"shell.panel.pin")) == 2 and len(since($mark,"shell.panel.modes.adopt")) == 1, "old host pins once per seated output and generation")
     $m = $l.edge_mode_intent($m, $sender, $intent)
     check($m.mode_diagnostic.error_code == "SCENES_HOST_TOO_OLD" and not $m.response.stored and read_file($mode_path) == $before, "old host has no storage capability")
   end
@@ -542,17 +563,27 @@ title: "Locally edited bar"
   $host_state.generation = $host_state.generation + 1
   $m.panel_generation = to_string($host_state.generation)
   $host_state.panels.top.mode = "hidden"
+  $host_state.panels.top.visible = false
+  $host_state.extra_panels.o_test_2.top.mode = "hidden"
+  $host_state.extra_panels.o_test_2.top.visible = false
   $host_state.fail_mode_adopt = true
+  $host_state.refuse_mode_output = "o_test_1"
   $mark = log_mark()
-  $m = $l.restore_topbar_default($l.adopt_edge_modes($m, true))
+  $m = $l.services($m, ["test-shell"], true)
   $restores = since($mark,"shell.panel.mode")
-  check($host_state.panels.top.visible and $host_state.panels.top.mode == "pinned" and len($restores) == 1 and $restores[0].body.intent == "restore", "transient failure applies the template default live")
+  check(len(since($mark,"shell.panel.modes.adopt")) == 1, "host return attempts adoption once even on failure")
+  check($host_state.panels.top.mode == "hidden" and $host_state.extra_panels.o_test_2.top.mode == "pinned" and len($restores) == 2 and all($restores, fn($call) = $call.body.intent == "restore"), "transient failure applies the live default on both seats even when one refuses")
+  $host_state.refuse_mode_output = nil
+  $m = $l.restore_topbar_default($m)
+  check($host_state.panels.top.mode == "pinned" and len(since($mark,"shell.panel.mode")) == 3, "only the refused output needs a later restore")
   check(not $l.panel_pending(merge($m,{sync_needed:false})), "failed adopt does not arm panel recovery timer")
   $host_state.fail_mode_adopt = false
   $m = $l.retry_edge_modes($m)
   check($m.mode_generation == to_string($host_state.generation) and $m.mode_diagnostic == nil and $host_state.panels.top.mode == "docked" and read_file($mode_path) == $before, "next lifecycle event restores the durable choice")
   for $key in keys($saved_host) $host_state[$key] = $saved_host[$key] end
   $host_state.generation = nil
+  $host_state.outputs = nil
+  $host_state.extra_panels = nil
   write_file($log, "")
 end
 
