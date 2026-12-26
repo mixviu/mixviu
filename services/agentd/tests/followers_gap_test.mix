@@ -148,7 +148,11 @@ try
     $sent = publish("agent.session.updated", json_encode({session: $sid, seq: 3, kind: "stop", stop: "end_turn"}), {command: "agent.session.updated"})
     check($sent == 0, "stop publish failed for " .. $sid)
   end
+  write_file($tmp .. "/slow", "")
   for $pid in [$acp, $cli, $workshop] check(kill($pid, 18), "could not resume follower") end
+  check(wait_file($tmp .. "/reading"), "ACP did not read after its marker")
+  check(not contains(read_file($tmp .. "/gap-acp.out"), "stopReason"), "the held read is already over")
+  call("gap-acp", "acp.input", {operation: "list", request: 3, args: {}})
   check(wait_file($tmp .. "/gap-cli.out", "recovered cli"), "CLI did not read the lost stop before its catch-up")
   for $i = 1 to 15
     if not process_alive($cli) then break end
@@ -156,6 +160,7 @@ try
   end
   check(not process_alive($cli), "CLI did not finish at the recovered stop")
   check(wait_file($tmp .. "/gap-acp.out", '"stopReason":"end_turn"'), "ACP did not finish the pending prompt")
+  check(wait_file($tmp .. "/gap-acp.out", "\"id\":3"), "ACP did not answer the input that came during the read")
   $t = call("gap-workshop", "fixture.transcript", {})
   check($t.last == 3 and $t.items[-1].item == "stop" and not $t.filling, "Workshop did not recover the terminal transcript")
   print("PASS CLI, ACP and Workshop recovered their lost stops")

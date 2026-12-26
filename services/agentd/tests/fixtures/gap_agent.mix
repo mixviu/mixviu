@@ -2,6 +2,7 @@
 -- A terminal row becomes readable independently of its live publication.
 $dir = env("GAP_TEST_DIR")
 $requests = {}
+$held = false
 
 on agent.session.new
   reply(0, {session: "acp"})
@@ -17,6 +18,12 @@ end
 on agent.session.read
   $sid = $event.args.session
   $since = $event.args.since
+  -- Hold one read open, so the test can send input while it is out.
+  if $sid == "acp" and not $held and is_file($dir .. "/slow") then
+    $held = true
+    write_file($dir .. "/reading", "")
+    sleep(0.2)
+  end
   $events = [{session: $sid, seq: 1, kind: "ready"}]
   $finished = is_file($dir .. "/finish")
   if $finished then
