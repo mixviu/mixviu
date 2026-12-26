@@ -742,13 +742,19 @@ mod tests {
 
     #[tokio::test]
     async fn live_followers_publish_each_surface_to_its_own_viewport() {
-        tokio::task::LocalSet::new().run_until(check_live_followers()).await;
+        tokio::task::LocalSet::new()
+            .run_until(check_live_followers())
+            .await;
     }
 
     async fn check_live_followers() {
         let broker = test_broker::Broker::start();
-        let comp = Arc::new(SupervisedClient::connect_options("comp", &broker.url)
-            .connect().await.unwrap());
+        let comp = Arc::new(
+            SupervisedClient::connect_options("comp", &broker.url)
+                .connect()
+                .await
+                .unwrap(),
+        );
         let mut requests = comp.incoming().unwrap();
         let server = comp.clone();
         let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -771,7 +777,17 @@ mod tests {
                 } else {
                     json!({})
                 };
-                server.respond_parts(request.generation, &request.from, &request.command, request.id.as_deref(), 0, &body.to_string()).await.unwrap();
+                server
+                    .respond_parts(
+                        request.generation,
+                        &request.from,
+                        &request.command,
+                        request.id.as_deref(),
+                        0,
+                        &body.to_string(),
+                    )
+                    .await
+                    .unwrap();
             }
         });
         let ctx = egui::Context::default();
@@ -782,21 +798,37 @@ mod tests {
             let ctx = ctx.clone();
             tokio::task::spawn_local(async move {
                 let name = format!("follower-{surface}");
-                let client = SupervisedClient::connect_options(&name, &url).bounded_incoming(32).start();
+                let client = SupervisedClient::connect_options(&name, &url)
+                    .bounded_incoming(32)
+                    .start();
                 let mut incoming = client.incoming_bounded().unwrap();
-                follow(&client, &mut incoming, &FollowerOwner { ctx, viewport }, "comp", surface, 123).await;
+                follow(
+                    &client,
+                    &mut incoming,
+                    &FollowerOwner { ctx, viewport },
+                    "comp",
+                    surface,
+                    123,
+                )
+                .await;
             })
         };
         let root_task = start(9, root);
         let child_task = start(10, child);
-        let clipped = |viewport| ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(("toolkit.viud-content-clip", viewport))));
+        let clipped = |viewport| {
+            ctx.data(|d| {
+                d.get_temp::<bool>(egui::Id::unique(("toolkit.viud-content-clip", viewport)))
+            })
+        };
         let hidden = |viewport| ctx.data(|d| d.get_temp::<bool>(bar_key(viewport)));
         async fn wait(check: impl Fn() -> bool) {
             tokio::time::timeout(Duration::from_secs(4), async {
                 while !check() {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
-            }).await.unwrap();
+            })
+            .await
+            .unwrap();
         }
         wait(|| clipped(root) == Some(true) && clipped(child) == Some(true)).await;
         let baseline = reads.load(Ordering::Relaxed);
@@ -808,8 +840,14 @@ mod tests {
             let mut frame = bus::BusMessage::new();
             frame.set("command", "props.changed");
             frame.body = json!({"path":path,"new":new}).to_string();
-            let headers = BTreeMap::from([("name".into(),"comp.props.changed".into()),("retain".into(),"false".into())]);
-            let (rc, body, _) = comp.call_with_headers_raw("noded", "topic.publish", &headers, &frame.to_wire()).await.unwrap();
+            let headers = BTreeMap::from([
+                ("name".into(), "comp.props.changed".into()),
+                ("retain".into(), "false".into()),
+            ]);
+            let (rc, body, _) = comp
+                .call_with_headers_raw("noded", "topic.publish", &headers, &frame.to_wire())
+                .await
+                .unwrap();
             assert_eq!(rc, 0, "{body}");
             if path == "windows.s1.content_clipped" {
                 wait(|| clipped(root) == Some(false)).await;
@@ -823,18 +861,31 @@ mod tests {
         crate::install(&ctx, &crate::Theme::embedded());
         let measure = |viewport_id| {
             let mut height = 0.0;
-            let mut input = egui::RawInput { viewport_id, ..Default::default() };
+            let mut input = egui::RawInput {
+                viewport_id,
+                ..Default::default()
+            };
             input.viewports.entry(viewport_id).or_default();
             ctx.run_ui(input, |ui| {
                 let top = ui.available_rect_before_wrap().top();
-                crate::titlebar::show(ui, "Test", None, &crate::Registry::<()>::new(), &(), &crate::Strings::new(""));
+                crate::titlebar::show(
+                    ui,
+                    "Test",
+                    None,
+                    &crate::Registry::<()>::new(),
+                    &(),
+                    &crate::Strings::new(""),
+                );
                 height = ui.available_rect_before_wrap().top() - top;
-            }).drop_without_applying_deltas();
+            })
+            .drop_without_applying_deltas();
             height
         };
-        assert_eq!(measure(root),0.0);
-        assert!(measure(child)>0.0);
-        for task in [root_task, child_task, responder] { task.abort(); }
+        assert_eq!(measure(root), 0.0);
+        assert!(measure(child) > 0.0);
+        for task in [root_task, child_task, responder] {
+            task.abort();
+        }
     }
 
     #[tokio::test]
