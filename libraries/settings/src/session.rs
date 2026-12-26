@@ -63,3 +63,12 @@ pub fn binding() -> Result<Binding, Diagnostic> {
     binding.validate()?;
     Ok(binding)
 }
+
+#[cfg(test)]
+mod tests {
+    /// Rust slices this out of the Mix module, so an edit there shows here.
+    #[test]
+    fn the_shared_default_profile_is_a_bare_name() {
+        assert_eq!(super::DEFAULT_PROFILE, "default");
+    }
+}

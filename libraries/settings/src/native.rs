@@ -91,16 +91,19 @@ impl ScopedFollower {
         {
             return None;
         }
+        // A gap may hide a registration, whatever its body holds.
+        if command.header(GAP_HEADER) == Some("true") {
+            return self.registered(command.generation);
+        }
         let body: serde_json::Value = serde_json::from_str(&command.body).ok()?;
         let includes_settingsd = |field: &str| {
             body[field]
                 .as_array()
                 .is_some_and(|names| names.iter().any(|name| name == "settingsd"))
         };
-        if command.header(GAP_HEADER) == Some("true")
-            || (body["path"] == "services.registered"
-                && includes_settingsd("new")
-                && !includes_settingsd("old"))
+        if body["path"] == "services.registered"
+            && includes_settingsd("new")
+            && !includes_settingsd("old")
         {
             return self.registered(command.generation);
         }
@@ -457,6 +460,28 @@ mod tests {
             Admission::Admitted(_)
         ));
         assert!(Decoded::from_command(&binding(), &frame).is_some());
+    }
+
+    /// A lost lifecycle event may have been a registration, so it starts one
+    /// scoped read, as in the Mix follower, even when its body is not JSON.
+    #[test]
+    fn a_lifecycle_gap_is_a_registration_whatever_its_body_holds() {
+        for body in ["", "gap", "{}"] {
+            let mut follower =
+                ScopedFollower::new(binding(), vec!["window.gaps".into()]).unwrap();
+            let subscribe = follower.connected(1).unwrap();
+            let read = follower.subscribed(&subscribe, true).unwrap();
+            assert!(follower.answered(&read, None).is_none());
+            let mut frame = delivery(&[
+                ("topic", LIFECYCLE_TOPIC),
+                (BROKER_SERVICE_HEADER, "noded"),
+                ("broker_origin", "local"),
+            ]);
+            frame.body = body.into();
+            assert!(follower.native_registration(&frame).is_none(), "{body:?}");
+            frame.headers.insert(GAP_HEADER.into(), "true".into());
+            assert!(follower.native_registration(&frame).is_some(), "{body:?}");
+        }
     }
 
     /// The owner stamp is judged first, so only a stamped frame can be a gap.
