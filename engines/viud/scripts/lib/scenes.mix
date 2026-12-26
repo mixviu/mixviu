@@ -2070,7 +2070,8 @@ end
 fn drive_popups_inner($s)
   for each $edge in keys($s.holds)
     $h = $s.holds[$edge]
-    if $h.name != $s.open then
+    -- A remount can move the open scene before the next panel snapshot.
+    if $h.name != $s.open or $s.scenes[$h.name].edge != $edge then
       $s = hold_command($s, $edge, false, nil)
       $s.holds = delete($s.holds, $edge)
     end
