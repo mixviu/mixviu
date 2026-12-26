@@ -177,6 +177,67 @@ fn scene_corner_borrows_first_display_page_and_keeps_click_attribution() {
 }
 
 #[test]
+fn an_owner_that_takes_over_in_flight_applies_its_own_mode() {
+    for (rc, reply) in [
+        (0, json!({"edge":"bottom","mode":"pinned","stored":true})),
+        (10, json!({"error_code":"SCENES_WRITE"})),
+    ] {
+        let mut state = scene_state();
+        // The default settings own the bottom edge, so start without their records.
+        state.preferences = crate::preferences::Preferences::default();
+        assert_eq!(state.mode_owner("bottom").as_str(), Some("scenes"));
+        mount_page(&mut state, "bottom");
+        state.panel("second", "bottom");
+        state.input_at("first", "bottom", PanelInput::Pin, Some(Source::human()));
+        start_scene_write(&mut state).expect("queued scene write");
+        let snapshot = state.settings_snapshot.clone().unwrap();
+        state.preferences =
+            crate::preferences::Preferences::prepare(&settings::view::Panels::of(&snapshot.values))
+                .unwrap();
+        assert_eq!(state.mode_owner("bottom").as_str(), Some("settings"));
+        state.apply_stored_mode("bottom");
+        assert_eq!(
+            state.panel("first", "bottom").snapshot().mode,
+            PanelMode::Pinned
+        );
+        assert_eq!(finish_scene_write(&mut state, rc, &reply), rc == 0);
+        for output in ["first", "second"] {
+            assert_eq!(
+                state.panel(output, "bottom").snapshot().mode,
+                PanelMode::Docked,
+                "{output} after rc {rc}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_refused_scene_write_leaves_the_other_display_alone() {
+    let mut state = scene_state();
+    mount_page(&mut state, "left");
+    state.scene_modes.insert("left".into(), PanelMode::Docked);
+    state.panel("first", "left");
+    state.panel("second", "left");
+    state.apply_stored_mode("left");
+    state.input_at("second", "left", PanelInput::Pin, Some(Source::human()));
+    start_scene_write(&mut state).expect("queued scene write");
+    // A restored popup page changes the first display live, without a write.
+    state.input_at("first", "left", PanelInput::Pin, None);
+    assert!(!finish_scene_write(
+        &mut state,
+        10,
+        &json!({"error_code":"SCENES_WRITE"})
+    ));
+    for (output, mode) in [("first", PanelMode::Pinned), ("second", PanelMode::Docked)] {
+        assert_eq!(
+            state.panel(output, "left").snapshot().mode,
+            mode,
+            "{output}"
+        );
+    }
+}
+
+#[test]
 fn scene_bus_mode_on_edge_empty_everywhere_is_live_only() {
     let mut state = scene_state();
     let (rc, receipt) = pin_on_second(&mut state, "left", "operator");
