@@ -2404,8 +2404,8 @@ fn adopt_edge_modes($s, $returning = false)
   return $s
 end
 
--- This is a boot default for a seated topbar while the exchange is unavailable.
--- It never reads or writes the durable edge choice.
+-- The mode of a seated topbar at boot while the exchange is unavailable: the
+-- saved choice, or the default. It never writes the durable edge choice.
 fn restore_topbar_default($s)
   $bar = $s.scenes.topbar
   -- A desk need not have a topbar scene at all.
@@ -2432,9 +2432,17 @@ fn restore_topbar_default($s)
         if $s.mode_diagnostic.error_code == "SCENES_HOST_TOO_OLD" then
           $reply = $s.io.rpc($s.host, "shell.panel.pin", $args)
         else
-          $default = candidate($s, "topbar", scene_dir($s, "topbar")).default_mode
-          if $default == nil then continue end
-          $reply = $s.io.rpc($s.host, "shell.panel.mode", merge($args, {mode:$default, intent:"restore"}))
+          -- The adoption failed, not the choice: a saved mode comes first.
+          $mode = ($s.desired.modes ?? {}).top ?? candidate($s, "topbar", scene_dir($s, "topbar")).default_mode
+          if $mode == nil then continue end
+          -- This host already holds that mode: hidden is then a newer choice,
+          -- and its write may still be on the way here.
+          if $s.mode_generation == $snapshot.generation and $s.adopted_modes.top == $mode then continue end
+          if $mode != "hidden" then
+            $reply = $s.io.rpc($s.host, "shell.panel.mode", merge($args, {mode:$mode, intent:"restore"}))
+          else
+            $reply = {}
+          end
         end
         if $reply == nil or $reply.accepted == false or $reply.applied == false or $reply.error_code != nil then continue end
       elif not contains(["pinned", "docked"], $top.mode) then
@@ -2457,6 +2465,10 @@ fn edge_mode_intent($s, $headers, $args)
   $s.rc = 10
   if $headers.broker_origin != "local" or $headers.from != $s.host or $headers.topic != nil then
     $s.response = {error_code:"FORBIDDEN", hint:"send panel choices from the local scene host"}
+    return $s
+  end
+  if type($args) != "map" then
+    $s.response = {error_code:"SCENES_ARGUMENT", hint:"send a map with an edge, mode, output, page, seat and sequence"}
     return $s
   end
   if $s.mode_generation == nil or $args.generation != $s.mode_generation then

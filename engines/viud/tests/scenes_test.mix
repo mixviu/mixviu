@@ -533,6 +533,8 @@ title: "Locally edited bar"
   $m = $l.edge_mode_intent($m, $sender, $intent)
   check($m.response.error_code == "STALE_HOST", "prior generation is still refused after adoption")
   $m = $l.edge_mode_intent($m, $sender, merge($intent,{generation:$m.mode_generation,mode:"docked",seq:1}))
+  $bad = $l.edge_mode_intent($m, $sender, ["left"])
+  check($bad.rc == 10 and $bad.response.error_code == "SCENES_ARGUMENT", "an intent that is not a map is refused")
   $before = read_file($mode_path)
   check($m.response.stored and not $m.response.ignored and data_parse($before).modes.top == "docked", "seq one persists for the new generation of the same loader")
   $saved_host = $host_state
@@ -575,18 +577,42 @@ title: "Locally edited bar"
   $m = $l.services($m, ["test-shell"], true)
   $restores = since($mark,"shell.panel.mode")
   check(len(since($mark,"shell.panel.modes.adopt")) == 1, "host return attempts adoption once even on failure")
-  check($host_state.panels.top.mode == "hidden" and $host_state.extra_panels.o_test_2.top.mode == "pinned" and len($restores) == 2 and all($restores, fn($call) = $call.body.intent == "restore"), "transient failure applies the live default on both seats even when one refuses")
+  check($host_state.panels.top.mode == "hidden" and $host_state.extra_panels.o_test_2.top.mode == "docked" and len($restores) == 2 and all($restores, fn($call) = $call.body.intent == "restore"), "transient failure applies the saved mode on both seats even when one refuses")
   $host_state.refuse_mode_output = nil
   $m = $l.restore_topbar_default($m)
-  check($host_state.panels.top.mode == "pinned" and len(since($mark,"shell.panel.mode")) == 3, "only the refused output needs a later restore")
+  check($host_state.panels.top.mode == "docked" and len(since($mark,"shell.panel.mode")) == 3, "only the refused output needs a later restore")
+  -- A bar that was saved hidden stays hidden through the same failure, and one
+  -- with no saved mode gets its default.
+  for each $saved, $shown in {hidden:"hidden", none:"pinned"}
+    $case = $m
+    $case.mode_fallback_outputs = {}
+    if $saved == "none" then $case.desired.modes = {} else $case.desired.modes.top = $saved end
+    $host_state.panels.top.mode = "hidden"
+    $host_state.extra_panels.o_test_2.top.mode = "hidden"
+    $mark = log_mark()
+    $case = $l.restore_topbar_default($l.restore_topbar_default($case))
+    check($host_state.panels.top.mode == $shown and $host_state.extra_panels.o_test_2.top.mode == $shown and len(since($mark,"shell.panel.mode")) == ($saved == "none" ? 2 : 0) and len(keys($case.mode_fallback_outputs)) == 2, "failed adoption with a saved mode of " .. $saved)
+  end
+  -- Hidden by a choice whose write is still on the way, on a host that has
+  -- adopted the table before: a failed adoption must not undo it.
+  $host_state.panels.top.mode = "hidden"
+  $host_state.extra_panels.o_test_2.top.mode = "hidden"
+  $mark = log_mark()
+  $case = $l.restore_topbar_default(merge($m, {mode_fallback_outputs:{}, mode_generation:to_string($host_state.generation)}))
+  check($m.desired.modes.top == "docked" and $m.adopted_modes.top == "docked" and $host_state.panels.top.mode == "hidden" and len(since($mark,"shell.panel.mode")) == 0, "a choice on its way survives a failed adoption")
+  -- The same host, but its table had no mode for the bar yet, or an older one.
+  for each $name, $adopted in {none:{}, older:{top:"hidden"}}
+    $host_state.panels.top.mode = "hidden"
+    $host_state.extra_panels.o_test_2.top.mode = "hidden"
+    $case = $l.restore_topbar_default(merge($m, {mode_fallback_outputs:{}, mode_generation:to_string($host_state.generation), adopted_modes:$adopted}))
+    check($host_state.panels.top.mode == "docked" and $host_state.extra_panels.o_test_2.top.mode == "docked", "the bar gets its mode when the host holds another: " .. $name)
+  end
   check(not $l.panel_pending(merge($m,{sync_needed:false})), "failed adopt does not arm panel recovery timer")
   $host_state.fail_mode_adopt = false
   $m = $l.retry_edge_modes($m)
   check($m.mode_generation == to_string($host_state.generation) and $m.mode_diagnostic == nil and $host_state.panels.top.mode == "docked" and read_file($mode_path) == $before, "next lifecycle event restores the durable choice")
-  for $key in keys($saved_host) $host_state[$key] = $saved_host[$key] end
+  $host_state = $saved_host
   $host_state.generation = nil
-  $host_state.outputs = nil
-  $host_state.extra_panels = nil
   write_file($log, "")
 end
 
