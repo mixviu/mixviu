@@ -46,7 +46,8 @@ pub fn restore(comp: &mut world::comp::CompState) {
 
 pub fn restore_fields(comp: &mut world::comp::CompState, windows: &Value, splits: &Value) {
     comp.restore_tile_splits(splits);
-    comp.expected.restore_session(windows, comp.workspaces.count);
+    comp.expected
+        .restore_session(windows, comp.workspaces.count);
 }
 
 /// Replace whole lists for open apps. All rows of an app share a stamp, so
@@ -63,7 +64,9 @@ fn merge(now: Value, saved: Value, stamp: u64) -> (Value, usize) {
         .into_iter()
         .filter(|(id, _)| !apps.contains_key(id))
         .collect();
-    closed.sort_by_key(|(_, rows)| std::cmp::Reverse(rows.get(0).and_then(|r| r["saved_at"].as_u64())));
+    closed.sort_by_key(|(_, rows)| {
+        std::cmp::Reverse(rows.get(0).and_then(|r| r["saved_at"].as_u64()))
+    });
     closed.truncate(MAX_APPS.saturating_sub(apps.len()));
     for row in closed
         .iter_mut()

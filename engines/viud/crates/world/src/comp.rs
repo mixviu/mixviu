@@ -1144,7 +1144,8 @@ impl CompState {
                 continue;
             };
             if let Some(spec) = comp_model::tiling::SplitSpec::parse(&row["spec"]) {
-                self.tile_specs.insert((output.into(), workspace as u32), spec);
+                self.tile_specs
+                    .insert((output.into(), workspace as u32), spec);
             }
         }
     }

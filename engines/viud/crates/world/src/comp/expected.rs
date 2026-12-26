@@ -6,12 +6,12 @@ use comp_model::{
     request::{ExpectPlacement, PlacementKind, WindowOp, parse_window_op},
 };
 use protocols::window::{ident, shell};
+use serde_json::{Value, json};
 use smithay::{
     desktop::{Space, Window},
     output::Output,
     utils::{Logical, Rectangle},
 };
-use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, VecDeque},
     time::{Duration, Instant},
@@ -38,7 +38,14 @@ impl Pending {
                         return None;
                     }
                     let mut args = json!({"app_id": app_id, "remembered": true});
-                    for key in ["workspace", "placement", "slot", "output", "keep_above", "all_workspaces"] {
+                    for key in [
+                        "workspace",
+                        "placement",
+                        "slot",
+                        "output",
+                        "keep_above",
+                        "all_workspaces",
+                    ] {
                         if let Some(value) = row.get(key).filter(|value| !value.is_null()) {
                             args[key] = value.clone();
                         }
@@ -71,7 +78,9 @@ impl Pending {
     }
 
     fn take_session(&mut self, app_id: &str) -> Option<ExpectPlacement> {
-        self.1.get_mut(&config::app_id::canonical(app_id))?.pop_front()
+        self.1
+            .get_mut(&config::app_id::canonical(app_id))?
+            .pop_front()
     }
 
     pub fn admit(&mut self, spec: ExpectPlacement) -> ControlReply {
@@ -201,12 +210,13 @@ fn choose_session(
     hint: Option<ExpectPlacement>,
     rule: Option<ExpectPlacement>,
 ) -> Option<ExpectPlacement> {
-    match session {
-        Some(place) if !hint.as_ref().is_some_and(|hint| hint.pid.is_some() && !hint.remembered) => {
-            Some(place)
-        }
-        _ => initial_placement(hint, rule),
+    if hint
+        .as_ref()
+        .is_some_and(|hint| hint.pid.is_some() && !hint.remembered)
+    {
+        return hint;
     }
+    session.or_else(|| initial_placement(hint, rule))
 }
 
 /// The rule for an application's own new window. A dialog (xdg parent, X11
@@ -292,7 +302,9 @@ fn apply(
         },
         _ => Placement::Floating,
     };
-    if placement.constrained() && let Some(g) = spec.geometry {
+    if placement.constrained()
+        && let Some(g) = spec.geometry
+    {
         comp.save_float_geometry(
             id,
             FloatGeometry {

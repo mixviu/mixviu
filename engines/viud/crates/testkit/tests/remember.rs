@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+use dispatcher::wire::trait_::wire_trait::WireTrait;
 use serde_json::json;
 use smithay::desktop::Window;
 use smithay::output::Scale;
@@ -19,12 +20,8 @@ fn open(h: &mut Harness, app: &str) -> (SurfaceId, Window) {
     h.roundtrip();
     h.tick_frame();
     let handle = h.handle_of(&surface);
-    let window = world::comp::window_for_handle(
-        h.comp(),
-        h.wire.inner.all_world_spaces(),
-        &handle,
-    )
-    .unwrap();
+    let window =
+        world::comp::window_for_handle(h.comp(), h.wire.inner.all_world_spaces(), &handle).unwrap();
     (h.record(&handle).unwrap().id(), window)
 }
 
@@ -61,7 +58,13 @@ fn restart_restores_split_and_slots_with_logical_float_geometry_at_a_new_scale()
         (left, &left_window, TileSlot::Left),
         (right, &right_window, TileSlot::Right),
     ] {
-        geometry::set_placement(&mut host.comp, &mut host.space.state, id, window, place(side));
+        geometry::set_placement(
+            &mut host.comp,
+            &mut host.space.state,
+            id,
+            window,
+            place(side),
+        );
     }
     let left_float = host.comp.float_geometry(left).unwrap();
     let right_float = host.comp.float_geometry(right).unwrap();
@@ -70,10 +73,11 @@ fn restart_restores_split_and_slots_with_logical_float_geometry_at_a_new_scale()
         vec![&host.space, &host.other_space],
         &[],
     );
-    let (fields, _, _) =
-        policy_host::remember::snapshot_fields(&host.comp, windows, json!({}), 1);
-    let path =
-        std::env::temp_dir().join(format!("viud-restart-layout-test-{}.json", std::process::id()));
+    let (fields, _, _) = policy_host::remember::snapshot_fields(&host.comp, windows, json!({}), 1);
+    let path = std::env::temp_dir().join(format!(
+        "viud-restart-layout-test-{}.json",
+        std::process::id()
+    ));
     model::environment::preference::base::save_fields_at(&path, fields).unwrap();
     drop(before);
 
@@ -112,7 +116,10 @@ fn restart_restores_split_and_slots_with_logical_float_geometry_at_a_new_scale()
     };
     assert_eq!(layout["split"]["x"], json!(660.0 / 960.0));
     assert_eq!(host.comp.placement(id), Placement::Floating);
-    assert_eq!(host.space.state.element_location(&window), Some((320, 90).into()));
+    assert_eq!(
+        host.space.state.element_location(&window),
+        Some((320, 90).into())
+    );
     assert_eq!(slot::size_of(&window), Some((280, 170).into()));
     let (second, _) = open(&mut after, "example.term");
     assert_eq!(after.comp().placement(second), Placement::Floating);
