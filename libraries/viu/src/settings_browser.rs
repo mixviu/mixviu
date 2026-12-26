@@ -2150,7 +2150,7 @@ fn draw_control(
             let value = row["value"].as_bool().unwrap_or(false);
             let r = cosmic_switch(ui, value, look, text(row, "title"));
             record(geometry, id, &format!("row.{key}.control"), &r);
-            if r.clicked() {
+            if toolkit::toggle::flipped(&r) {
                 edit = Some(json!(!value));
             }
         }
@@ -3150,7 +3150,7 @@ fn append_list(
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let r = cosmic_switch(ui, extended, look, text(row, "more_label"));
                                 record(geometry, id, &format!("row.{key}.more"), &r);
-                                if r.clicked() {
+                                if toolkit::toggle::flipped(&r) {
                                     extended = !extended;
                                     ui.data_mut(|d| d.insert_temp(more_id, extended));
                                 }
