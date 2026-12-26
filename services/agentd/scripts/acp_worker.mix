@@ -5,7 +5,8 @@ $a = require("lib/acp.mix")
 $TARGET = env("MIX_AGENTD_ACP_SERVICE", "agent")
 $AGENT = env("MIX_AGENTD_ACP_AGENT", "codex")
 $CONNECTION = env("MIX_AGENTD_ACP_CONNECTION")
-$S = {sessions: {}, requests: {}, permissions: {}, sets: {}}
+$S = {sessions: {}, requests: {}, permissions: {}, sets: {},
+  reading_gap: false, gap_again: false, exited: {}, pending_input: []}
 
 fn body()
   return $event.args ?? {}
@@ -50,6 +51,7 @@ fn attach($sid, $id, $new)
   if $S.sessions[$sid] != nil and ($S.sessions[$sid].prompt != nil or $S.sessions[$sid].setup != nil) then raise("ACP_BUSY", "a request is still attached") end
   $S.sessions[$sid] = {seq: 0, setup: $id, new: $new, replay: not $new, prompt: nil,
     meta: {}, reopen: nil, request: nil}
+  $S.exited = delete($S.exited, $sid)
 end
 
 fn setup_done($sid)
@@ -71,6 +73,8 @@ fn event_row($sid, $e)
   $S.sessions[$sid].seq = $e.seq
   if contains(["ready", "resumed"], $e.kind) then
     $S.sessions[$sid].meta = $e
+    -- A new run while our close is out: the run that we closed has exited.
+    if $s.reopen != nil then $S.exited[$sid] = true end
     if not $s.replay then setup_done($sid) end
   elif type($e.update) == "map" then
     update($sid, $e.update)
@@ -283,8 +287,7 @@ fn session_failed($sid, $message)
   end
 end
 
-on acp.input
-  $input = body()
+fn accept_input($input)
   $methods = {initialize: "initialize", new: "session/new", load: "session/load", list: "session/list",
     prompt: "session/prompt", cancel: "session/cancel", mode: "session/set_mode", option: "session/set_config_option"}
   $p = $input.args ?? {}
@@ -308,12 +311,81 @@ on acp.input
       $S.sessions[$m.params.sessionId].setup = nil
     end
   end
+end
+
+on acp.input
+  if $S.reading_gap then
+    $S.pending_input = push($S.pending_input, body())
+  else
+    accept_input(body())
+  end
   reply(0, "{}")
+end
+
+-- $S.exited: an ended event, or a row of a later run, says that the agent
+-- exited. Without either only the status can say so, and a session that is
+-- still closing is left alone.
+fn read_ended($sid)
+  $v = catch_up($sid)
+  $exited = $S.exited[$sid] ?? false
+  $S.exited = delete($S.exited, $sid)
+  $ref = $S.sessions[$sid].reopen
+  if $ref != nil and ($exited or $v.status == "ended") then
+    $S.sessions[$sid].reopen = nil
+    resume($sid, $ref)
+  elif contains(["ended", "waiting"], $v.status) then
+    session_failed($sid, "native agent exited")
+  end
+end
+
+fn gap_pending()
+  if $S.reading_gap then $S.gap_again = true end
+  return $S.reading_gap
+end
+
+fn recover($sid)
+  try
+    read_ended($sid)
+  catch $message
+    session_failed($sid, $message)
+  end
+end
+
+on bus.gap async
+  if not contains(["agent.session.updated", "agent.permission.requested", "agent.session.ended", "agent.session.suspended"], $event.headers.topic) then return nil end
+  if gap_pending() then return nil end
+  $S.reading_gap = true
+  $S.gap_again = true
+  while $S.gap_again or len($S.pending_input) > 0
+    if $S.gap_again then
+      $S.gap_again = false
+      for $sid in keys($S.sessions)
+        try
+          recover($sid)
+        catch $message
+          -- The answer itself could not be written. Read the other sessions.
+          eprint("agent ACP: " .. $message)
+        end
+      end
+    end
+    -- ACP input may also read history. Run it after the current pass.
+    $pending = $S.pending_input
+    $S.pending_input = []
+    for $input in $pending
+      try
+        accept_input($input)
+      catch $message
+        -- One bad input must not leave the worker reading for good.
+        eprint("agent ACP: " .. $message)
+      end
+    end
+  end
+  $S.reading_gap = false
 end
 
 on agent.session.updated
   $sid = body().session
-  if $S.sessions[$sid] != nil then
+  if $S.sessions[$sid] != nil and not gap_pending() then
     try
       $v = catch_up($sid)
     catch $message
@@ -324,36 +396,26 @@ end
 
 on agent.permission.requested
   $sid = body().session
-  if $S.sessions[$sid] != nil then $v = catch_up($sid) end
+  if $S.sessions[$sid] != nil and not gap_pending() then $v = catch_up($sid) end
 end
 
 on agent.session.ended
   $sid = body().session
-  if $S.sessions[$sid] != nil then
-    try
-      $v = catch_up($sid)
-      if $S.sessions[$sid].reopen != nil then
-        $ref = $S.sessions[$sid].reopen
-        $S.sessions[$sid].reopen = nil
-        resume($sid, $ref)
-      elif contains(["ended", "waiting"], $v.status) then
-        session_failed($sid, "native agent exited")
-      end
-    catch $message
-      session_failed($sid, $message)
-    end
-  end
+  if $S.sessions[$sid] == nil then return nil end
+  $S.exited[$sid] = true
+  if not gap_pending() then recover($sid) end
 end
 
 on agent.session.suspended
   $sid = body().session
-  if $S.sessions[$sid] != nil then
+  if $S.sessions[$sid] != nil and not gap_pending() then
     $v = catch_up($sid)
     if $v.status == "waiting" then session_failed($sid, "native session suspended") end
   end
 end
 
 on bus.connected
+  if gap_pending() then return nil end
   for $sid in keys($S.sessions)
     try
       $v = catch_up($sid)

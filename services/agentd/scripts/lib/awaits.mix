@@ -346,6 +346,15 @@ fn await_event()
   await_arm()
 end
 
+fn await_gap($topic)
+  $rows = sqlexec($DB, "SELECT * FROM awaits WHERE state = 'pending' AND service || '.op.done' = ?", [$topic])
+  for $row in $rows await_query($row, false) end
+  if len($rows) > 0 then
+    await_drain()
+    await_arm()
+  end
+end
+
 on "topic.*"
   if $event.headers.topic == $event.command and ends_with($event.command, ".op.done") then
     await_event()

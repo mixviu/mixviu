@@ -339,6 +339,8 @@ on workshop.notice
   $state=$controller.notice($state,$event)
   $dirty=true
 end
+-- lint: ignore MIX-W2401
+include "agent-gap.mix"
 on workshop.mesh
   $out=handle($state,$event);$state=$out.state;$state=changed_workshop($state,[])
   if not $out.deferred then reply($out.rc,$counter.wire($out.body)) end
