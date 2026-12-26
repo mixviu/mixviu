@@ -754,6 +754,8 @@ on viu.job.completed
   if $d.tag.id=="prefs-work" and $state.busy and $d.tag.owner==$state.serial then
     $state.busy=false;$state.read_at=monotonic()
     $pending=$state.pending
+    $has_scale=$pending.op=="write" and any(keys($state.inflight_changes),fn($key)=$displays.is_scale($key))
+    $receipt=if $has_scale and type($answer)=="map" then $answer.receipt else nil end
     if $pending.op=="display-read" then
       $state=complete_display_read($state,$pending,$d.body ?? {})
     elif $d.rc==0 and $d.body.op=="read" then
@@ -781,15 +783,16 @@ on viu.job.completed
         if not any($state.catalog,fn($k)=$k.path==$state.key) then $state.key=$state.catalog[0].path end
         $state=$core.choose($state,$state.key)
       end
+    elif $d.rc==0 and $has_scale and (not $displays.receipt_valid($receipt) or $receipt.incarnation!=$pending.request.expected_incarnation) then
+      $state=$writes.display_refusal($state,$pending.request,{status:"outcome_unknown"},$d.rc)
     elif $d.rc==0 then
       $scale_only=$core.scale_only(keys($state.inflight_changes))
       $wallpaper_only=all(keys($state.inflight_changes),fn($key)=starts_with($key,"wallpaper."))
       if $wallpaper_only then $state.values=merge($state.values,$state.inflight_changes) end
-      if any(keys($state.inflight_changes),fn($key)=$displays.is_scale($key)) then
+      if $has_scale then
         $request=$pending.request
-        $receipt=if type($answer)=="map" then $answer.receipt else nil end
         $state.displays=$displays.confirmed($state.displays,$request,$receipt)
-        if $scale_only and type($receipt)=="map" and $state.revision==$request.expected_revision and $state.incarnation==$receipt.incarnation then
+        if $scale_only and $state.revision==$request.expected_revision and $state.incarnation==$receipt.incarnation then
           $state.revision=$receipt.revision
         end
       end
@@ -810,7 +813,6 @@ on viu.job.completed
       end
       if $pending.op=="write" then
         $request=$pending.request
-        $has_scale=any(keys($state.inflight_changes),fn($key)=$displays.is_scale($key))
         $retryable=contains(["conflict","outcome_unknown","authority_unreachable"],$answer.status) or $d.rc>=20 or contains($answer.message ?? "","not found")
         -- An explicit validation refusal is final even if a transport wrapper
         -- classified it as unavailable. Retry only the unrelated atomic writes.
@@ -994,7 +996,7 @@ end
 
 on viu.timer
   if $event.args.timer!="prefs-display-read" or not $state.connected then return end
-  if $state.displays.want==nil then $state.displays.want=$event.args.value.scope end
+  if $state.displays.want==nil then $state.displays=$displays.request_read($state.displays,$event.args.value.scope,false) end
   $state=pump_display($state)
 end
 
@@ -1003,7 +1005,7 @@ fn observe_display_settings($s,$change,$gap)
   $before=$s.displays.values
   $ready=$s.displays.revision!=nil
   $s.displays=$displays.delta($s.displays,$s.binding,$change,$gap)
-  if $gap and $s.busy and $s.pending.op=="display-read" and $s.pending.scope=="outputs" then
+  if $gap and $displays.gap_scope($s)=="outputs" then
     $s.displays=$displays.request_read($s.displays,"outputs")
   end
   if $s.displays.revision==nil and len(keys($s.displays.outputs))>0 and not ($s.busy and $s.pending.op=="display-read") then
@@ -1050,7 +1052,7 @@ on prefs.notice
   elif $topic=="settingsd.desktop.keys.default.displays" then
     if $gap then
       $state.displays.want_other=true
-      $scope=if $state.busy and $state.pending.op=="display-read" and $state.pending.scope=="outputs" then "outputs" else "scales" end
+      $scope=$displays.gap_scope($state)
       $state.displays=$displays.request_read($state.displays,$scope)
       $state=pump_display($state);publish_prefs($state)
     elif deep_eq($change.binding,$state.binding) and type($change.values)=="map" and type($change.incarnation)=="string" and $displays.revision_valid($change.revision) then

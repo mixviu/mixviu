@@ -67,7 +67,7 @@ fn display_recovered($s,$request,$body)
   $receipt=$status.receipt
   $read=$body.read
   $scale_only=all(concat(keys($request.changes),$request.reset),fn($key)=$displays.is_scale($key))
-  if type($receipt)=="map" and $receipt.operation_id==$request.operation_id then
+  if $displays.receipt_valid($receipt) and $receipt.operation_id==$request.operation_id and $receipt.incarnation==$request.expected_incarnation then
     $s.inflight_changes={};$s.displays.recovery=nil
   elif $receipt==nil and $status.status=="unknown_operation" and $status.incarnation==$request.expected_incarnation and $status.role=="authority" and ($read==nil or (type($read)=="map" and $read.incarnation==$status.incarnation)) then
     $s=refused($s,$status,true)

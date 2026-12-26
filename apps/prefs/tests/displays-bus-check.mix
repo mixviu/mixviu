@@ -1,7 +1,8 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
 -- Isolated Viu/Bus check. Run with mix apps/prefs/tests/displays-bus-check.mix [VIU MIX NODED].
-$app=dirname(script_path())
+$tests=dirname(script_path())
+$app=dirname($tests)
 $pb=require("../../../tests/lib/private_bus.mix")
 $bin=env("MIX_PREFIX","/opt/mix").."/bin"
 $viu=args()[0] ?? $bin.."/viu"
@@ -27,10 +28,11 @@ end
 $bus=$pb.start({dir:$dir,name:"prefs-scale-r2",noded:$noded})
 try
   $env=merge($pb.client_env($bus),{MIX_INSTANCE:"example",MIX_COMP_SERVICE:"comp-fixture",HOME:$dir.."/home",XDG_RUNTIME_DIR:$dir.."/run",XDG_CONFIG_HOME:$dir.."/config",XDG_DATA_HOME:$dir.."/data",XDG_STATE_HOME:$dir.."/state",XDG_CACHE_HOME:$dir.."/cache"})
-  $server=spawn([$mix,"--serve",$app.."/displays-settings-fixture.mix","--name","settingsd"],{die_with_parent:true,env:$env,stdout:{file:$dir.."/settings.log"},stderr:"stdout"})
+  $server=spawn([$mix,"--serve",$tests.."/displays-settings-fixture.mix","--name","settingsd"],{die_with_parent:true,env:$env,stdout:{file:$dir.."/settings.log"},stderr:"stdout"})
   settle("settingsd","fixture.log",{},fn($r)=$r.code==0)
-  write_file($dir.."/comp.mix",'$fail=false;$failed=false
+  write_file($dir.."/comp.mix",'$fail=false;$failed=false;$reads=0
 on comp.props.get
+  $reads=$reads+1
   if $fail then
     $fail=false
     sleep(0.8)
@@ -46,6 +48,13 @@ on fixture.fail
 end
 on fixture.failed
   reply(0,json_encode({failed:$failed}))
+end
+on fixture.reads
+  reply(0,json_encode({reads:$reads}))
+end
+on fixture.gap
+  $published=publish("comp-fixture.props.changed",json_encode({gap:true}),{command:"props.changed"})
+  reply(if $published==0 then 0 else 10 end,"{}")
 end
 ')
   $comp=spawn([$mix,"--serve",$dir.."/comp.mix","--name","comp-fixture"],{die_with_parent:true,env:$env,stdout:{file:$dir.."/comp.log"},stderr:"stdout"})
@@ -86,9 +95,34 @@ end
   settle("prefs","prefs.execute",$params,fn($r)=$r.code==0 and $r.body.result.ready and $r.body.result.stored==175)
   $reconnected=rpc("settingsd","fixture.log",{}).body
   check(len($reconnected.gets)>len($log.gets),"the app reads again after the broker reconnects")
-  print("PASS native notice routing, absent key, external 260, wire reads, conflict, outcome unknown, prefix gap repair, failed inventory and broker reconnect")
+
+  check(rpc("settingsd","fixture.fail-reads",{fail:true}).code==0,"arm malformed scoped settings replies")
+  check(rpc("prefs","prefs.refresh",{}).code==0,"start the display read")
+  settle("settingsd","fixture.log",{},fn($r)=$r.code==0 and $r.body.malformed_gets>=2)
+  sleep(1.1)
+  check(rpc("settingsd","fixture.log",{}).body.malformed_gets==2,"two failed reads exhaust the single retry")
+  $parked=rpc("prefs","prefs.execute",$params)
+  check($parked.code==0 and not $parked.body.result.ready and $parked.body.result.stored==175,"failed reads leave the known display scale visible")
+  check(rpc("settingsd","fixture.fail-reads",{fail:false}).code==0,"send a new notice to restart display reads")
+  settle("prefs","prefs.execute",$params,fn($r)=$r.code==0 and $r.body.result.ready)
+
+  $before=rpc("settingsd","fixture.log",{}).body
+  $inventories=rpc("comp-fixture","fixture.reads",{}).body.reads
+  check(rpc("settingsd","fixture.bad-apply",{}).code==0,"arm a malformed receipt and queued gaps")
+  $set=rpc("prefs","prefs.execute",{id:"displays.scale.set",params:{output:"HDMI-A-1",value:200}})
+  check($set.code==0,"start the write with a malformed receipt: "..json_encode($set))
+  $recovered=settle("prefs","prefs.execute",$params,fn($r)=$r.code==0 and $r.body.result.ready and $r.body.result.stored==200 and not $r.body.writing)
+  $after=rpc("settingsd","fixture.log",{}).body
+  $operation=$after.applies[len($before.applies)].operation_id
+  check(len($after.applies)==len($before.applies)+1 and contains(slice($after.status_checks,len($before.status_checks)),$operation),"an invalid receipt triggers lookup of the original operation without another write")
+  check(re_match($recovered.result.revision,"^[1-9][0-9]*$"),"the recovered fence comes from the authoritative read")
+  $inventory_after=rpc("comp-fixture","fixture.reads",{}).body.reads
+  check($inventory_after==$inventories+1,"a prefix gap preserves the inventory read queued behind the write ("..$inventories.." then "..$inventory_after..")")
+  print("PASS native notice routing, conflict and receipt recovery, prefix gap repair, reconnect, bounded read retry and queued inventory")
 catch $message,$error
   print($dir)
+  print(rpc("settingsd","fixture.log",{}))
+  print(rpc("prefs","prefs.info",{}).body.store)
   for $log in ["prefs.log","settings.log","comp.log"]
     if is_file($dir.."/"..$log) then print(read_file($dir.."/"..$log)) end
   end
