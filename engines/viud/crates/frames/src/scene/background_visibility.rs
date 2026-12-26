@@ -19,10 +19,11 @@ use smithay::backend::renderer::{ImportAll, ImportDma, ImportMem, Renderer, Text
 use smithay::desktop::{Space, Window, layer_map_for_output};
 use smithay::output::Output;
 use smithay::reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface};
-use smithay::utils::{Physical, Rectangle, Scale, Size};
+use smithay::utils::{IsAlive, Physical, Rectangle, Scale, Size};
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::wlr_layer::{ExclusiveZone, Layer, LayerSurfaceCachedState};
-use world::comp::{CompState, placement::Placement};
+use world::camera::transform::translate::slot;
+use world::comp::{CompState, fullscreen, geometry, placement::Placement};
 use world::state::{Loop, StatusSession};
 use world::window::interface::record::window::LoopWindow;
 
@@ -32,6 +33,8 @@ type Rect = Rectangle<i32, Physical>;
 struct Coverage {
     revision: u64,
     covered: HashSet<WlSurface>,
+    // Windows whose own elements filled the zone-0 area on their last draw.
+    own_cover: HashSet<Window>,
     deferred: bool,
 }
 
@@ -71,67 +74,117 @@ fn output_geometry(output: &Output, size: Size<i32, Physical>) -> (Rect, Scale<f
     )
 }
 
-pub(super) fn sample<R>(
-    lp: &Loop,
-    renderer: &mut R,
-    size: Size<i32, Physical>,
-    plan: Plan<R>,
-) -> (Vec<SceneElement<R>>, Vec<dispatcher::frame::ElementMeta>)
-where
-    R: Renderer + ImportAll + ImportDma + ImportMem + SceneDispatch,
-    R::TextureId: Texture + Clone + Send + 'static,
-{
+pub(super) fn pending_revision(lp: &Loop) -> Option<u64> {
     let output = lp.inner.current_output();
     let revision = lp
         .state
         .redraw
         .coverage_revision_for(&world::state::output_key(output));
-    if matches!(lp.inner.status_session, StatusSession::Paused)
-        || BACKGROUNDS.with_borrow(|state| {
+    (!matches!(lp.inner.status_session, StatusSession::Paused)
+        && BACKGROUNDS.with_borrow(|state| {
             state
                 .by_output
                 .get(output)
-                .is_some_and(|entry| entry.revision == revision)
-        })
-    {
-        return plan.lower(renderer);
-    }
+                .is_none_or(|entry| entry.revision != revision)
+        }))
+    .then_some(revision)
+}
+
+pub(super) fn sample<R>(
+    lp: &Loop,
+    renderer: &mut R,
+    size: Size<i32, Physical>,
+    plan: Plan<R>,
+    revision: u64,
+) -> (Vec<SceneElement<R>>, Vec<dispatcher::frame::ElementMeta>)
+where
+    R: Renderer + ImportAll + ImportDma + ImportMem + SceneDispatch,
+    R::TextureId: Texture + Clone + Send + 'static,
+{
     lp.state.redraw.trace_coverage_sample();
+    let output = lp.inner.current_output();
     let (bounds, scale) = output_geometry(output, size);
     let comp = &lp.inner.comp;
     let space = &lp.inner.space_state().state;
-    let mut opaque = HashMap::<Window, Vec<Rect>>::new();
-    let mut covered = HashSet::new();
-    let result = plan.lower_observing_coverage(
-        renderer,
-        Some(&mut |owner, elements| match owner {
-            CoverageOwner::Window(window) => {
-                if cover_window(comp, space, &window, output) {
-                    opaque
-                        .entry(window)
-                        .or_default()
-                        .extend(opaque_pixels(elements, scale, bounds));
-                }
-            }
-            CoverageOwner::Background(surface) => {
-                if background_area(output, &surface, bounds, scale, elements)
-                    .is_some_and(|area| opaque.values().any(|rects| fully_covered(area, rects)))
-                {
-                    covered.insert(surface);
-                }
-            }
-        }),
-    );
     BACKGROUNDS.with_borrow_mut(|state| {
         let entry = state.by_output.entry(output.clone()).or_default();
+        let mut opaque = HashMap::<Window, Vec<Rect>>::new();
+        let mut seen = HashSet::new();
+        let mut culled = Vec::new();
+        let mut covered = HashSet::new();
+        let result = plan.lower_observing_coverage(
+            renderer,
+            Some(&mut |owner, elements| match owner {
+                CoverageOwner::Window(window) => {
+                    let eligible = window.alive() && cover_window(comp, space, &window, output);
+                    let rects = opaque.entry(window).or_default();
+                    if eligible {
+                        rects.extend(opaque_pixels(elements, scale, bounds));
+                    }
+                }
+                CoverageOwner::CulledWindow(window, reach) => {
+                    seen.insert(window.clone());
+                    if window.alive()
+                        && entry.own_cover.contains(&window)
+                        && cover_window(comp, space, &window, output)
+                    {
+                        culled.push((window, reach));
+                    }
+                }
+                CoverageOwner::Background(surface) => {
+                    let Some(area) = background_area(output, &surface, bounds, scale, elements)
+                    else {
+                        return;
+                    };
+                    if opaque.values().any(|rects| fully_covered(area, rects))
+                        || culled.iter().any(|(window, reach)| {
+                            reach.contains_rect(area) && !opaque.contains_key(window)
+                        })
+                    {
+                        covered.insert(surface);
+                    }
+                }
+            }),
+        );
+        entry.own_cover.retain(|window| {
+            window.alive() && seen.contains(window) && !opaque.contains_key(window)
+        });
+        if let Some(area) = zone_zero_area(output, bounds, scale) {
+            entry.own_cover.extend(
+                opaque
+                    .into_iter()
+                    .filter_map(|(window, rects)| fully_covered(area, &rects).then_some(window)),
+            );
+        }
         entry.revision = revision;
         // The same cover after unlock still needs to replace Locked.
         state.sampled |= std::mem::take(&mut entry.deferred) || entry.covered != covered;
         entry.covered = covered;
-    });
-    result
+        result
+    })
 }
 
+/// Inspect the kept answer after a render in the test harness.
+#[doc(hidden)]
+pub fn has_own_cover(output: &Output, window: &Window) -> bool {
+    BACKGROUNDS.with_borrow(|state| {
+        state
+            .by_output
+            .get(output)
+            .is_some_and(|entry| entry.own_cover.contains(window))
+    })
+}
+
+// A hidden cover window counts only on what its own pixels showed when it
+// was last drawn here, whatever wallpapers were mapped then. Two cases lag:
+// a window that arrived here hidden reads exposed until it is first drawn,
+// and one that changed its own opacity while hidden reads covered until it
+// is next drawn. In both, every wallpaper client on this output sees one
+// edge of that window's occlusion, the bit its owner reads from frame
+// callbacks. Only that owner or the user can set either case up, and
+// neither reading hides a wallpaper the user can see. A window opaque over
+// the zone-0 area but not over all its reach can read covered for a larger
+// wallpaper while hidden. A floating window can still move these edges.
 fn cover_window(comp: &CompState, space: &Space<Window>, window: &Window, output: &Output) -> bool {
     let Some(id) =
         SurfaceHandle::of_window(window).and_then(|handle| comp.registry.id_for_handle(&handle))
@@ -141,18 +194,22 @@ fn cover_window(comp: &CompState, space: &Space<Window>, window: &Window, output
     if window.is_fullscreen() {
         return space.output_geometry(output).is_some_and(|area| {
             space.element_location(window) == Some(area.loc)
-                && world::camera::transform::translate::slot::expected_size(window)
-                    == Some(area.size)
-                && world::comp::fullscreen::output_in_space(
-                    space,
-                    window,
-                    comp.fullscreen.selected(id),
-                )
-                .as_ref()
+                && slot::expected_size(window) == Some(area.size)
+                && fullscreen::output_in_space(space, window, comp.fullscreen.selected(id)).as_ref()
                     == Some(output)
         });
     }
-    matches!(comp.placement(id), Placement::Maximized { output: name } if name == output.name())
+    let Placement::Maximized { output: name } = comp.placement(id) else {
+        return false;
+    };
+    space
+        .outputs()
+        .find(|candidate| candidate.name() == name && space.output_geometry(candidate).is_some())
+        == Some(output)
+        && geometry::placement_area(comp, space, id, window).is_some_and(|area| {
+            space.element_location(window) == Some(area.loc)
+                && slot::decided_size(window) == Some(area.size)
+        })
 }
 
 fn opaque_pixels(
@@ -173,6 +230,13 @@ fn opaque_pixels(
         }));
     }
     opaque
+}
+
+fn zone_zero_area(output: &Output, bounds: Rect, scale: Scale<f64>) -> Option<Rect> {
+    layer_map_for_output(output)
+        .non_exclusive_zone()
+        .to_physical_precise_round(scale)
+        .intersection(bounds)
 }
 
 /// Accept a background only when its root matches the area it was configured
@@ -196,19 +260,15 @@ fn background_area(
         return None;
     }
     // Backdrop uses zone 0. The map reserves panel edges before placing it.
-    // A layer ignoring reservations uses the layer map's whole logical
-    // output size. Round to logical pixels before converting back to physical.
+    // A layer ignoring reservations uses the same logical output size as the
+    // layer map. Convert to physical pixels and clip to the output bounds.
     let area = match layer.exclusive_zone {
-        ExclusiveZone::Neutral => layer_map_for_output(output)
-            .non_exclusive_zone()
-            .to_physical_precise_round(scale),
-        ExclusiveZone::DontCare => {
-            Rectangle::from_size(bounds.size.to_f64().to_logical(scale).to_i32_round::<i32>())
-                .to_physical_precise_round(scale)
-        }
+        ExclusiveZone::Neutral => zone_zero_area(output, bounds, scale)?,
+        ExclusiveZone::DontCare => Rectangle::from_size(output.logical_size()?)
+            .to_physical_precise_round(scale)
+            .intersection(bounds)?,
         ExclusiveZone::Exclusive(_) => bounds,
-    }
-    .intersection(bounds)?;
+    };
     let root = root.geometry(scale).intersection(bounds)?;
     (root == area
         && tree
