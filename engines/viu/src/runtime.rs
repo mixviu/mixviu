@@ -4181,10 +4181,11 @@ mod idle_tests {
         let settings = idle_bus::Service::start(&broker, "settingsd").await;
         let comp = idle_bus::Service::start(&broker, "comp").await;
         let scenes = idle_bus::Service::start(&broker, &mode::loader_service()).await;
-        settings.responses.lock().unwrap().insert(
-            "settings.apply".into(),
-            json!({"receipt":{"revision":"2"}}),
-        );
+        settings
+            .responses
+            .lock()
+            .unwrap()
+            .insert("settings.apply".into(), json!({"receipt":{"revision":"2"}}));
         scenes.responses.lock().unwrap().insert(
             "scenes.edge.mode".into(),
             json!({"edge":"top","mode":"docked","stored":true}),
