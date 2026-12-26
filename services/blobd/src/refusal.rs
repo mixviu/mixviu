@@ -1,4 +1,5 @@
-//! Fatal startup refusals — the exact texts and the one way out.
+//! Refusal texts: the fatal startup refusals with their one way out, and
+//! the byte lane's answer to a write it will not serve.
 //!
 //! A refusal must reach the operator on both channels before the exit:
 //! stderr via `eprintln!` (a binary run by hand must see the reason without
@@ -9,6 +10,15 @@ use std::net::SocketAddr;
 use std::path::Path;
 
 use tracing::error;
+
+/// The body of the lane's HTTP 401 to a write from another host under
+/// `lane_auth: local-writes`.
+pub fn ticket_required() -> serde_json::Value {
+    serde_json::json!({
+        "error": "ticket_required",
+        "hint": "put it on your own node's blobd, then have the target run blob.fetch",
+    })
+}
 
 /// Report `message` on stderr and journald, then exit 2.
 pub fn fatal(message: &str) -> ! {
@@ -88,6 +98,14 @@ mod tests {
         assert_eq!(
             not_inner("192.0.2.5:4210".parse().unwrap(), "non-private"),
             "lane_bind 192.0.2.5:4210 is refused as non-private: a lane binds only a private inner address (RFC 1918, RFC 6598 or IPv6 ULA) — the lane serves the inner network only; set mesh_addr and lane_bind to the node's inner address; refusing to start"
+        );
+    }
+
+    #[test]
+    fn ticket_required_keeps_the_wire_text() {
+        assert_eq!(
+            ticket_required().to_string(),
+            r#"{"error":"ticket_required","hint":"put it on your own node's blobd, then have the target run blob.fetch"}"#
         );
     }
 
