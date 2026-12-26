@@ -28,6 +28,30 @@ struct Effect {
     driven: bool,
 }
 
+/// The live sizes a chooser scene reads as `__viu_metrics`.
+pub fn metrics(ctx: &egui::Context) -> Value {
+    let style = ctx.global_style();
+    let chrome = toolkit::chrome::Chrome::of(ctx);
+    json!({
+        "item_spacing_x": style.spacing.item_spacing.x,
+        "item_spacing_y": style.spacing.item_spacing.y,
+        "control_row_height": toolkit::button::icon_button_of(ctx).max(style.spacing.interact_size.y + 4.0),
+        "field_height": toolkit::field::height_of(ctx),
+        "height": ctx.content_rect().height(),
+        "dialog_resize_max_share": chrome.style.dialog_resize_max_share,
+        "dialog_pad": chrome.style.space_md,
+        "dialog_field_gap": chrome.style.space_sm,
+    })
+}
+/// The least height of a chooser window at the installed text size. `minimum`
+/// is the model's, for text at the default size. The strip under the list may
+/// take 0.4 of the window, and has to hold the name and one choice. So for each
+/// point a field grows, the window needs five more.
+pub fn minimum_height(ctx: &egui::Context, minimum: f32) -> f32 {
+    let body = egui::TextStyle::Body.resolve(&ctx.global_style()).size;
+    let grown = toolkit::field::text_height(body, 1) - toolkit::field::text_height(0.0, 1);
+    minimum + 5.0 * grown
+}
 fn is_driven_input(command: &str) -> bool {
     command.starts_with("files.ui.") && !matches!(command, "files.ui.tree" | "files.ui.capture")
 }
@@ -54,6 +78,8 @@ struct Window {
     input_error: Option<String>,
     created: std::time::Instant,
     mapped: bool,
+    /// The size the window opened at. A later change would resize it.
+    opened: Option<[f32; 2]>,
     applied_focus: Option<Value>,
     fatal: Option<String>,
     frame: crate::window_frame::WindowFrame,
@@ -118,6 +144,7 @@ impl Window {
             input_error: None,
             created: std::time::Instant::now(),
             mapped: false,
+            opened: None,
             applied_focus: None,
             fatal: None,
             frame: crate::window_frame::WindowFrame::undecorated(),
@@ -266,20 +293,9 @@ impl Window {
                 if let Err(error) = view.set_slots(slots) {
                     self.error = error;
                 }
-                let style = ctx.global_style();
                 let mut projected = self.model.clone();
                 projected["__viu_window_client"] = json!(crate::window_frame::is_client(&settings));
-                let chrome = toolkit::chrome::Chrome::of(&ctx);
-                projected["__viu_metrics"] = json!({
-                    "item_spacing_x": style.spacing.item_spacing.x,
-                    "item_spacing_y": style.spacing.item_spacing.y,
-                    "control_row_height": toolkit::button::icon_button_of(&ctx).max(style.spacing.interact_size.y + 4.0),
-                    "field_height": toolkit::field::height_of(&ctx),
-                    "height": ctx.content_rect().height(),
-                    "dialog_resize_max_share": chrome.style.dialog_resize_max_share,
-                    "dialog_pad": chrome.style.space_md,
-                    "dialog_field_gap": chrome.style.space_sm,
-                });
+                projected["__viu_metrics"] = metrics(&ctx);
                 if let Err(error) = view.apply_model(projected) {
                     self.error = error;
                 }
@@ -1091,7 +1107,7 @@ impl eframe::App for Shell {
             .map(|(id, w)| (id.clone(), w.clone()))
             .collect();
         for (id, window) in windows {
-            let locked = window.lock().unwrap();
+            let mut locked = window.lock().unwrap();
             if locked.view.is_none() {
                 continue;
             }
@@ -1111,12 +1127,15 @@ impl eframe::App for Shell {
                     })
                     .unwrap_or(default)
             };
-            let size = dimensions("size", [640.0, 480.0]);
-            let minimum = dimensions("minimum", [320.0, 240.0]);
+            let mut size = dimensions("size", [640.0, 480.0]);
+            let mut minimum = dimensions("minimum", [320.0, 240.0]);
+            minimum[1] = minimum_height(ui.ctx(), minimum[1]);
+            size[1] = size[1].max(minimum[1]);
             let app_id = viewport_model["app_id"]
                 .as_str()
                 .unwrap_or("viu.files")
                 .to_owned();
+            let size = *locked.opened.get_or_insert(size);
             drop(locked);
             ui.ctx().show_viewport_deferred(
                 viewport(&id),
