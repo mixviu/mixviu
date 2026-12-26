@@ -10,7 +10,6 @@ use crate::camera::transform::translate::slot;
 use crate::comp::{CompState, FloatGeometry, Interactive, Placement, usable::Reserved};
 use crate::window::interface::record::window::LoopWindow;
 use dispatcher::state::PopupWindowBounds;
-use dispatcher::wire::trait_::surface_event::SurfaceHandle;
 use protocols::window::shell;
 use smithay::desktop::{Space, Window};
 use smithay::output::Output;
@@ -849,6 +848,8 @@ pub fn apply_floating_minimum(
     space: &mut Space<Window>,
     window: &Window,
 ) -> bool {
+    use dispatcher::wire::trait_::surface_event::SurfaceHandle;
+
     let Some(top) = window.toplevel() else {
         return false;
     };
