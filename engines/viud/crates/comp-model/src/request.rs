@@ -1312,7 +1312,11 @@ pub fn parse_window_command(
                     invalid_argument(
                         "command",
                         "registry command id",
-                        "required, up to 128 bytes",
+                        if menu_serial.is_some() {
+                            "required, up to 256 bytes without control characters"
+                        } else {
+                            "required, up to 128 bytes"
+                        },
                     )
                 })?
                 .to_owned();

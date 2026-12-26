@@ -619,17 +619,23 @@ impl SceneView {
     /// Resolve the bar on demand, independent of what popup was last painted.
     pub fn menu_list(&self, ctx: &egui::Context) -> Value {
         let tree = &self.frame.as_deref().unwrap_or(self).tree;
-        tree.nodes
-            .values()
-            .find_map(|node| {
-                let def = node.ports.get("definition")?;
-                if def["kind"] != "menubar" {
-                    return None;
-                }
+        let mut menus = tree.nodes.values().filter_map(|node| {
+            let def = node.ports.get("definition")?;
+            (def["kind"] == "menubar" && node.ports.get("hidden") != Some(&Value::Bool(true))).then_some(def)
+        });
+        // Gold frames have an authored menu node. In other scenes a single
+        // visible menubar can be read without guessing among multiple bars.
+        let definition = if self.frame.is_some() {
+            tree.nodes.get("gold-menu").and_then(|node| node.ports.get("definition"))
+        } else {
+            menus.next().filter(|_| menus.next().is_none())
+        };
+        definition
+            .and_then(|def| {
                 let widget = Widget::decode(def).ok()?;
                 let items = widget.value(&tree.model);
-                let menus = crate::rich::menu_model(ctx, items);
-                let mut result = toolkit::drive::menu_list(&menus);
+                let model = crate::rich::menu_model(ctx, items);
+                let mut result = toolkit::drive::menu_list(&model);
                 // The native Menu has no enabled field on its title.
                 for (index, item) in items.as_array()?.iter().enumerate() {
                     result["menus"][index]["enabled"] = item["enabled"].clone();

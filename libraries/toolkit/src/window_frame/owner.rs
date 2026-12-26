@@ -742,6 +742,7 @@ mod tests {
 
     #[tokio::test]
     async fn live_followers_publish_each_surface_to_its_own_viewport() {
+        tokio::task::LocalSet::new().run_until(async {
         let broker = test_broker::Broker::start();
         let comp = Arc::new(SupervisedClient::connect_options("comp", &broker.url)
             .connect().await.unwrap());
@@ -754,7 +755,8 @@ mod tests {
                 let body = if request.command == "comp.props.get" {
                     count.fetch_add(1, Ordering::Relaxed);
                     let pid = std::process::id();
-                    match request.args["path"].as_str() {
+                    let args: Value = serde_json::from_str(&request.body).unwrap();
+                    match args["path"].as_str() {
                         Some("info.instance") => json!("test"),
                         Some("info.wayland_server_pid") => json!(123),
                         Some("windows") => json!({
@@ -775,7 +777,7 @@ mod tests {
         let start = |surface, viewport| {
             let url = broker.url.clone();
             let ctx = ctx.clone();
-            tokio::spawn(async move {
+            tokio::task::spawn_local(async move {
                 let name = format!("follower-{surface}");
                 let client = SupervisedClient::connect_options(&name, &url).bounded_incoming(32).start();
                 let mut incoming = client.incoming_bounded().unwrap();
@@ -815,7 +817,20 @@ mod tests {
         assert_eq!(hidden(root), Some(true));
         assert_eq!(hidden(child), Some(false));
         assert_eq!(reads.load(Ordering::Relaxed), baseline);
+        crate::install(&ctx, &crate::Theme::embedded());
+        let measure = |viewport_id| {
+            let mut height = 0.0;
+            ctx.run_ui(egui::RawInput { viewport_id, ..Default::default() }, |ui| {
+                let top = ui.available_rect_before_wrap().top();
+                crate::titlebar::show(ui, "Test", None, &crate::Registry::<()>::new(), &(), &crate::Strings::new(""));
+                height = ui.available_rect_before_wrap().top() - top;
+            }).drop_without_applying_deltas();
+            height
+        };
+        assert_eq!(measure(root),0.0);
+        assert!(measure(child)>0.0);
         for task in [root_task, child_task, responder] { task.abort(); }
+        }).await;
     }
 
     #[tokio::test]

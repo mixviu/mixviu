@@ -332,6 +332,9 @@ pub(super) async fn read(state: Shared, client: Arc<bus::SupervisedClient>, curr
     let Some(popup) = current.upgrade() else {
         return;
     };
+    if !is_current(&state, &popup) {
+        return;
+    }
     let Some(app) = &popup.app else { return };
     let Some(budget) = BUDGET.checked_sub(app.started.get().unwrap().elapsed()) else {
         popup.resolve(Err(TIMEOUT));
@@ -429,7 +432,7 @@ pub(super) fn drive(
                 }
                 *popup.open_path.lock().unwrap() = Some(path);
                 shared.wake_window_menu();
-                return Ok((json!({"open":true}), None));
+                return Ok((json!({"queued":true}), None));
             }
             outgoing = Some(
                 row.id
@@ -784,6 +787,32 @@ mod tests {
         assert!(app_entries(&model).is_some());
         model[0]["rows"] = json!(vec![model[0]["rows"][0].clone(); 100]);
         assert!(app_entries(&model).is_none(), "aggregate string budget");
+    }
+
+    #[test]
+    fn replacement_popup_refuses_old_serial_and_keeps_its_own_menu_model() {
+        let state = Arc::new(Mutex::new(State::new()));
+        let topic = topic("comp");
+        let mut event = open_event(&topic, 20);
+        let mut model: Value = serde_json::from_str(&event.body).unwrap();
+        model["app"] = json!({"service":"example","viewport":"child"});
+        event.body = model.to_string();
+        assert!(delivery(&state, "comp", &topic, &event));
+        let old = state.lock().unwrap().window_menu.clone().unwrap();
+        model["serial"] = json!(2);
+        model["generation"] = json!(4);
+        event.body = model.to_string();
+        assert!(delivery(&state, "comp", &topic, &event));
+        old.resolve(Ok(vec![Entry::Row(Row::command("old", "Old", None, true))]));
+        assert!(!is_current(&state, &old));
+        event.body = json!({"open":false,"id":7,"serial":1}).to_string();
+        assert!(delivery(&state, "comp", &topic, &event));
+        let error = drive(&state, "comp", &json!({"op":"pick","serial":1,"path":["Keep above"]}));
+        assert!(matches!(error, Err(STALE)));
+        let (list, _) = drive(&state, "comp", &json!({"op":"list"})).unwrap();
+        assert_eq!(list["serial"], 2);
+        assert_eq!(list["target"]["generation"], 4);
+        assert_eq!(list["menus"][0]["rows"].as_array().unwrap().last().unwrap()["submenu"][0]["label"], "Loading…");
     }
 
     #[tokio::test]
