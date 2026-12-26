@@ -153,7 +153,7 @@ pub fn closed(lp: &mut Loop) {
     }
     if closed.left_out() > 0 {
         model::info!(
-            "window places at close: {} closes past the limits of one pass keep their earlier places",
+            "window places at close: {} closes past the limits of one pass were not saved",
             closed.left_out()
         );
     }
