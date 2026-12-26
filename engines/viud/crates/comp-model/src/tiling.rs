@@ -6,6 +6,103 @@ use serde_json::Value;
 
 use crate::observation::{PropValue, SetValidationError, invalid_value};
 
+pub const SPLIT_FORMS: &str = "Use {fraction: 0.1..0.9}, {slot: left|right|top|bottom, aspect: positive width/height}, or {slot: left|right|top|bottom, px: positive integer logical pixels}. Optional: fill (boolean), layout (\"split\"). Leave room for both sides.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SplitSide {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl SplitSide {
+    pub fn horizontal(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+
+    pub fn trailing(self) -> bool {
+        matches!(self, Self::Right | Self::Bottom)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum SplitRule {
+    Fraction { fraction: f64 },
+    Aspect { slot: SplitSide, aspect: f64 },
+    Pixels { slot: SplitSide, px: i32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SplitSpec {
+    pub rule: SplitRule,
+    pub fill: bool,
+}
+
+impl Default for SplitSpec {
+    fn default() -> Self {
+        Self {
+            rule: SplitRule::Fraction { fraction: 0.5 },
+            fill: false,
+        }
+    }
+}
+
+impl SplitSpec {
+    pub fn parse(value: &Value) -> Option<Self> {
+        let spec = value.as_object()?;
+        if spec
+            .get("layout")
+            .is_some_and(|v| v.as_str() != Some("split"))
+            || spec.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "layout" | "fill" | "fraction" | "slot" | "aspect" | "px"
+                )
+            })
+        {
+            return None;
+        }
+        let fill = match spec.get("fill") {
+            Some(value) => value.as_bool()?,
+            None => false,
+        };
+        let side = |value: &Value| serde_json::from_value(value.clone()).ok();
+        let rule = match (
+            spec.get("fraction"),
+            spec.get("slot"),
+            spec.get("aspect"),
+            spec.get("px"),
+        ) {
+            (Some(value), None, None, None) => SplitRule::Fraction {
+                fraction: value.as_f64().filter(|v| (0.1..=0.9).contains(v))?,
+            },
+            (None, Some(slot), Some(value), None) => SplitRule::Aspect {
+                slot: side(slot)?,
+                aspect: value.as_f64().filter(|v| v.is_finite() && *v > 0.0)?,
+            },
+            (None, Some(slot), None, Some(value)) => SplitRule::Pixels {
+                slot: side(slot)?,
+                px: value
+                    .as_i64()
+                    .and_then(|v| i32::try_from(v).ok())
+                    .filter(|v| *v > 0)?,
+            },
+            _ => return None,
+        };
+        Some(Self { rule, fill })
+    }
+
+    pub fn body(self) -> Value {
+        let mut body = serde_json::json!(self.rule);
+        body["layout"] = serde_json::json!("split");
+        body["fill"] = serde_json::json!(self.fill);
+        body
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TilingConfig {
