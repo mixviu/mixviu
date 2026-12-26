@@ -275,16 +275,11 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             world::comp::visibility::sync_hidden(lp);
             lp.state
                 .schedule_redraw(dispatcher::state::RedrawReason::WindowState);
-            Some(match crate::remember::snapshot(lp) {
-                Ok(_) => ControlReply::Body(serde_json::json!({
-                    "id": id,
-                    "keep_above": lp.inner.comp.registry.get(sid).unwrap().keep_above(),
-                    "all_workspaces": lp.inner.comp.registry.get(sid).unwrap().all_workspaces(),
-                })),
-                Err(error) => {
-                    ControlReply::refused("persist_failed", serde_json::json!({"reason": error}))
-                }
-            })
+            Some(ControlReply::Body(serde_json::json!({
+                "id": id,
+                "keep_above": lp.inner.comp.registry.get(sid).unwrap().keep_above(),
+                "all_workspaces": lp.inner.comp.registry.get(sid).unwrap().all_workspaces(),
+            })))
         }
         WindowOp::PlacementMenu { id } => Some(
             match lp.inner.comp.registry.resolve_window_target(*id, None) {
@@ -301,9 +296,12 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
                 lp.inner.comp.places_saved = Some(std::time::Instant::now());
                 ControlReply::Body(serde_json::json!({"persisted":true,"kept":kept}))
             }
-            Ok((false, kept)) => ControlReply::Body(
-                serde_json::json!({"persisted":false,"kept":kept,"reason":"no window to remember; kept the places saved before"}),
-            ),
+            Ok((false, kept)) => {
+                lp.inner.comp.places_saved = Some(std::time::Instant::now());
+                ControlReply::Body(
+                    serde_json::json!({"persisted":false,"kept":kept,"reason":"no open windows; kept previous window places and saved the current splits"}),
+                )
+            }
             Err(error) => {
                 ControlReply::refused("persist_failed", serde_json::json!({"reason":error}))
             }
@@ -326,7 +324,10 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             }
             lp.inner.comp.places_saved = None;
             Some(match crate::remember::store(saved) {
-                Ok(()) => ControlReply::Body(serde_json::json!({"persisted":true})),
+                Ok(()) => {
+                    lp.inner.comp.expected.forget_session(app_id.as_deref());
+                    ControlReply::Body(serde_json::json!({"persisted":true}))
+                }
                 Err(error) => {
                     ControlReply::refused("persist_failed", serde_json::json!({"reason":error}))
                 }
@@ -503,12 +504,6 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             Some(match outcome {
                 Ok((reply, effects)) => {
                     execute(lp, effects);
-                    if let Err(error) = crate::remember::snapshot(lp) {
-                        return Some(ControlReply::refused(
-                            "persist_failed",
-                            serde_json::json!({"reason":error}),
-                        ));
-                    }
                     reply
                 }
                 Err(refusal) => refusal,

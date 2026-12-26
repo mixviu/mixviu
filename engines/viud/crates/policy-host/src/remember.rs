@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Existing session memory; also saved when user placement flags change.
+//! Window and workspace layout captured at the session stop edge.
 use dispatcher::wire::trait_::wire_trait::WireTrait;
 use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -7,21 +7,53 @@ use world::state::Loop;
 use world::window::interface::record::window::LoopWindow;
 
 const MAX_APPS: usize = 64;
+const WINDOWS: &str = "remembered_windows";
+const SPLITS: &str = "remembered_tile_splits";
 
 /// Whether we wrote the places, and how many apps we kept without a window.
 pub fn snapshot(lp: &Loop) -> Result<(bool, usize), String> {
-    let now = capture(lp);
-    let saved = read();
-    if wipes(&now, &saved) {
-        return Ok((false, saved.as_object().unwrap().len()));
-    }
+    snapshot_with_splits(lp, lp.inner.comp.saved_tile_splits(|_| true))
+}
+
+fn snapshot_with_splits(lp: &Loop, splits: Value) -> Result<(bool, usize), String> {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let (places, kept) = merge(now, saved, stamp);
-    store(places)?;
-    Ok((true, kept))
+    let (fields, replaced, kept) = snapshot_fields(capture(lp), read(), stamp, splits);
+    model::environment::preference::base::save_fields(fields)?;
+    Ok((replaced, kept))
+}
+
+pub fn snapshot_fields(
+    now: Value,
+    saved: Value,
+    stamp: u64,
+    splits: Value,
+) -> (serde_json::Map<String, Value>, bool, usize) {
+    let replaced = !wipes(&now, &saved);
+    let (places, kept) = if replaced {
+        merge(now, saved, stamp)
+    } else {
+        let kept = saved.as_object().unwrap().len();
+        (saved, kept)
+    };
+    (
+        serde_json::Map::from_iter([(WINDOWS.into(), places), (SPLITS.into(), splits)]),
+        replaced,
+        kept,
+    )
+}
+
+pub fn restore(comp: &mut world::comp::CompState) {
+    let splits = model::environment::preference::base::read_field(SPLITS);
+    restore_fields(comp, &read(), &splits.unwrap_or(Value::Null));
+}
+
+pub fn restore_fields(comp: &mut world::comp::CompState, windows: &Value, splits: &Value) {
+    comp.restore_tile_splits(splits);
+    comp.expected
+        .restore_session(windows, comp.workspaces.count);
 }
 
 /// Replace whole lists for open apps. All rows of an app share a stamp, so
@@ -32,24 +64,49 @@ fn merge(now: Value, saved: Value, stamp: u64) -> (Value, usize) {
     };
     for row in apps.values_mut().filter_map(Value::as_array_mut).flatten() {
         row["saved_at"] = json!(stamp);
+        row["open_at_shutdown"] = json!(true);
     }
     let mut closed: Vec<_> = saved
         .into_iter()
         .filter(|(id, _)| !apps.contains_key(id))
         .collect();
-    closed.sort_by_key(|(_, rows)| std::cmp::Reverse(rows[0]["saved_at"].as_u64()));
+    closed.sort_by_key(|(_, rows)| {
+        std::cmp::Reverse(rows.get(0).and_then(|r| r["saved_at"].as_u64()))
+    });
     closed.truncate(MAX_APPS.saturating_sub(apps.len()));
+    for row in closed
+        .iter_mut()
+        .filter_map(|(_, rows)| rows.as_array_mut())
+        .flatten()
+        .filter_map(Value::as_object_mut)
+    {
+        row.remove("open_at_shutdown");
+    }
     let kept = closed.len();
     apps.extend(closed);
     (Value::Object(apps), kept)
 }
 
 /// The apps unit asks for a snapshot before closing its windows. A second
-/// save during shutdown could shorten the list for a partly closed app.
+/// window capture could shorten the list for a partly closed app. The split
+/// specs can still change between that snapshot and compositor shutdown.
 pub fn at_shutdown(lp: &Loop) -> Result<(), String> {
+    let space = &lp.inner.host_space().state;
+    // At session end the mapped outputs are the final inventory. If the
+    // session never lit a display or is already dark, keep the bounded set.
+    let outputs_known = space.outputs().next().is_some();
+    let splits = lp.inner.comp.saved_tile_splits(|name| {
+        !outputs_known || space.outputs().any(|output| output.name() == name)
+    });
     if just_saved(lp.inner.comp.places_saved.map(|at| at.elapsed())) {
+        if model::environment::preference::base::read_field(SPLITS).as_ref() != Some(&splits) {
+            model::environment::preference::base::save_fields(serde_json::Map::from_iter([(
+                SPLITS.into(),
+                splits,
+            )]))?;
+        }
         model::info!("window places: saved as the apps stopped");
-    } else if snapshot(lp)?.0 {
+    } else if snapshot_with_splits(lp, splits)?.0 {
         model::info!("window places: saved at shutdown; the apps did not ask for it first");
     } else {
         model::info!("window places: no window to remember; kept the places saved before");
@@ -127,7 +184,8 @@ pub fn capture_windows(
             continue;
         };
         let location = space.state.element_location(&window).unwrap_or_default();
-        let size = window.geometry().size;
+        let size = world::camera::transform::translate::slot::size_of(&window)
+            .unwrap_or_else(|| window.geometry().size);
         let placement = comp.placement(record.id());
         let saved = placement
             .constrained()
@@ -140,18 +198,19 @@ pub fn capture_windows(
             .or_else(|| {
                 world::comp::geometry::window_output(&space.state, &window).map(|o| o.name())
             });
-        let geometry = saved.map_or_else(
-            || json!({"x":location.x,"y":location.y,"w":size.w,"h":size.h}),
-            |g| json!({"x":g.x,"y":g.y,"w":g.w,"h":g.h}),
-        );
-        let (kind, slot) = if window.is_fullscreen() {
-            ("maximized", None)
+        let geometry = if placement.constrained() {
+            saved.map(|g| json!({"x":g.x,"y":g.y,"w":g.w,"h":g.h}))
         } else {
-            match placement {
-                world::comp::Placement::Floating => ("floating", None),
-                world::comp::Placement::Maximized { .. } => ("maximized", None),
-                world::comp::Placement::Tiled { slot, .. } => ("tiled", Some(slot.name())),
-            }
+            let (location, size) = window.fullscreen().map_or((location, size), |restore| {
+                (restore.restore_loc, restore.restore_size)
+            });
+            (size.w > 0 && size.h > 0)
+                .then(|| json!({"x":location.x,"y":location.y,"w":size.w,"h":size.h}))
+        };
+        let (kind, slot) = match placement {
+            world::comp::Placement::Floating => ("floating", None),
+            world::comp::Placement::Maximized { .. } => ("maximized", None),
+            world::comp::Placement::Tiled { slot, .. } => ("tiled", Some(slot.name())),
         };
         rows.push(json!({"keep_above":record.keep_above(),"all_workspaces":record.all_workspaces(),"app_id":app_id,"workspace":record.workspace(),"placement":kind,"slot":slot,"float_geometry":geometry,"output":output}));
     }
@@ -159,9 +218,7 @@ pub fn capture_windows(
 }
 
 pub fn read() -> Value {
-    read_places(model::environment::preference::base::read_field(
-        "remembered_windows",
-    ))
+    read_places(model::environment::preference::base::read_field(WINDOWS))
 }
 
 fn read_places(field: Option<Value>) -> Value {
@@ -185,7 +242,7 @@ fn drop_titles(saved: &mut Value) {
 
 pub fn store(value: Value) -> Result<(), String> {
     model::environment::preference::base::save_fields(serde_json::Map::from_iter([(
-        "remembered_windows".into(),
+        WINDOWS.into(),
         value,
     )]))
 }
@@ -199,16 +256,19 @@ mod tests {
     #[test]
     fn snapshot_keeps_closed_apps_and_dates_only_open_windows() {
         let saved = json!({
-            "prefs": [{"workspace": 2, "saved_at": 7}, {"workspace": 3, "saved_at": 7}],
+            "prefs": [{"workspace": 2, "saved_at": 7, "open_at_shutdown": true}, {"workspace": 3, "saved_at": 7}],
             "term": [{"workspace": 4, "saved_at": 8}]
         });
         let now = json!({"term": [{"workspace": 1}, {"workspace": 2}]});
         let (places, kept) = merge(now, saved.clone(), 10);
-        assert_eq!(places["prefs"], saved["prefs"]);
+        assert_eq!(
+            places["prefs"],
+            json!([{"workspace": 2, "saved_at": 7}, {"workspace": 3, "saved_at": 7}])
+        );
         assert_eq!(kept, 1);
         assert_eq!(
             places["term"],
-            json!([{"workspace": 1, "saved_at": 10}, {"workspace": 2, "saved_at": 10}])
+            json!([{"workspace": 1, "saved_at": 10, "open_at_shutdown": true}, {"workspace": 2, "saved_at": 10, "open_at_shutdown": true}])
         );
     }
 
@@ -216,7 +276,10 @@ mod tests {
     fn snapshot_replaces_all_three_saved_windows_with_one() {
         let saved = json!({"term": [{"workspace": 1}, {"workspace": 2}, {"workspace": 3}]});
         let (places, kept) = merge(json!({"term": [{"workspace": 4}]}), saved, 10);
-        assert_eq!(places["term"], json!([{"workspace": 4, "saved_at": 10}]));
+        assert_eq!(
+            places["term"],
+            json!([{"workspace": 4, "saved_at": 10, "open_at_shutdown": true}])
+        );
         assert_eq!(kept, 0);
     }
 
@@ -235,7 +298,10 @@ mod tests {
         assert_eq!(places.as_object().unwrap().len(), 64);
         assert_eq!(kept, 4);
         for i in 0..60 {
-            assert_eq!(places[format!("open{i}")], json!([{"saved_at": 0}]));
+            assert_eq!(
+                places[format!("open{i}")],
+                json!([{"saved_at": 0, "open_at_shutdown": true}])
+            );
         }
         for i in [0, 3, 5, 7] {
             let id = format!("closed{i}");

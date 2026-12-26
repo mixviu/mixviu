@@ -1,8 +1,330 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+use comp_model::request::{ExpectPlacement, PlacementKind};
+use dispatcher::wire::trait_::wire_trait::WireTrait;
 use serde_json::json;
+use smithay::desktop::Window;
+use smithay::output::Scale;
 use smithay::reexports::wayland_server::Resource;
 use smithay::wayland::seat::WaylandFocus;
+use std::{path::PathBuf, time::Instant};
+use surfaces::SurfaceId;
 use testkit::Harness;
+use world::camera::transform::translate::slot;
+use world::comp::{Placement, TileSlot, geometry};
+
+struct SnapshotFile(PathBuf);
+
+impl Drop for SnapshotFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(self.0.with_extension("json.lock"));
+    }
+}
+
+fn open(h: &mut Harness, app: &str) -> (SurfaceId, Window) {
+    let surface = h.client.create_surface();
+    let (_, top) = h.client.toplevel(&surface);
+    top.set_app_id(app.into());
+    h.client.commit(&surface);
+    h.roundtrip();
+    let requested = h.client.state.toplevel_configures.last().unwrap().size;
+    let (width, height) = if requested == (0, 0) {
+        (220, 130)
+    } else {
+        requested
+    };
+    h.client.attach(&surface, width, height);
+    h.roundtrip();
+    h.tick_frame();
+    let handle = h.handle_of(&surface);
+    let window =
+        world::comp::window_for_handle(h.comp(), h.wire.inner.all_world_spaces(), &handle).unwrap();
+    (h.record(&handle).unwrap().id(), window)
+}
+
+#[test]
+fn restart_restores_split_and_slots_with_logical_float_geometry_at_a_new_scale() {
+    let mut before = Harness::new();
+    let output = before.wire.inner.output.name();
+    let spec = json!({"slot": "right", "px": 300, "fill": true, "layout": "split"});
+    let (left, left_window) = open(&mut before, "example.term");
+    let (right, right_window) = open(&mut before, "example.mirror");
+    let (_, floating) = open(&mut before, "example.float");
+    let host = &mut before.wire.inner;
+    let place = |slot| Placement::Tiled {
+        slot,
+        output: output.clone(),
+    };
+    for (window, at) in [
+        (&left_window, (12, 30)),
+        (&right_window, (480, 75)),
+        (&floating, (320, 90)),
+    ] {
+        host.space.state.map_element(window.clone(), at, false);
+        slot::set_expected_size(window, (280, 170).into());
+    }
+    geometry::tiles_split(
+        &mut host.comp,
+        &host.space.state,
+        Some(&output),
+        Some(1),
+        comp_model::tiling::SplitSpec::parse(&spec).unwrap(),
+    )
+    .unwrap();
+    for (id, window, side) in [
+        (left, &left_window, TileSlot::Left),
+        (right, &right_window, TileSlot::Right),
+    ] {
+        geometry::set_placement(
+            &mut host.comp,
+            &mut host.space.state,
+            id,
+            window,
+            place(side),
+        );
+    }
+    let left_float = host.comp.float_geometry(left).unwrap();
+    let right_float = host.comp.float_geometry(right).unwrap();
+    let windows = policy_host::remember::capture_windows(
+        &host.comp,
+        vec![&host.space, &host.other_space],
+        &[],
+    );
+    let (fields, _, _) = policy_host::remember::snapshot_fields(
+        windows,
+        json!({}),
+        1,
+        host.comp.saved_tile_splits(|_| true),
+    );
+    let path = SnapshotFile(std::env::temp_dir().join(format!(
+        "viud-restart-layout-test-{}.json",
+        std::process::id()
+    )));
+    model::environment::preference::base::save_fields_at(&path.0, fields).unwrap();
+    drop(before);
+
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path.0).unwrap()).unwrap();
+    let mut after = Harness::new();
+    let host = &mut after.wire.inner;
+    host.output
+        .change_current_state(None, None, Some(Scale::Integer(2)), None);
+    host.space.state.map_output(&host.output, (0, 0));
+    policy_host::remember::restore_fields(
+        &mut host.comp,
+        &saved["remembered_windows"],
+        &saved["remembered_tile_splits"],
+    );
+    assert_eq!(host.comp.tile_spec(&output, 1).body(), spec);
+    // The phone window may map first, with no startup launch hint.
+    let (right, right_window) = open(&mut after, "example.mirror");
+    let (left, left_window) = open(&mut after, "example.term");
+    let (id, window) = open(&mut after, "example.float");
+    let host = &mut after.wire.inner;
+    assert_eq!(host.comp.placement(left), place(TileSlot::Left));
+    assert_eq!(host.comp.placement(right), place(TileSlot::Right));
+    assert_eq!(host.comp.float_geometry(left), Some(left_float));
+    assert_eq!(host.comp.float_geometry(right), Some(right_float));
+    geometry::refresh_usable(
+        &mut host.comp,
+        &mut host.space.state,
+        &[(left, left_window), (right, right_window)],
+    );
+    let comp_model::ControlReply::Body(layout) =
+        geometry::tiles_get(&host.comp, &host.space.state, Some(&output), Some(1))
+    else {
+        panic!("restored output has no split");
+    };
+    assert_eq!(layout["split"]["x"], json!(660.0 / 960.0));
+    assert_eq!(host.comp.placement(id), Placement::Floating);
+    assert_eq!(
+        host.space.state.element_location(&window),
+        Some((320, 90).into())
+    );
+    assert_eq!(window.geometry().size, (280, 170).into());
+    let (second, _) = open(&mut after, "example.term");
+    assert_eq!(after.comp().placement(second), Placement::Floating);
+}
+
+#[test]
+fn late_app_id_cannot_override_pid_hint_or_consume_its_app_rows() {
+    let mut h = Harness::new();
+    let output = h.wire.inner.output.name();
+    let saved = json!({"example.term": [
+        {"open_at_shutdown": true, "workspace": 1, "placement": "tiled", "slot": "left", "output": "removed"},
+        {"open_at_shutdown": true, "workspace": 1, "placement": "tiled", "slot": "right"}
+    ]});
+    policy_host::remember::restore_fields(&mut h.wire.inner.comp, &saved, &json!(null));
+    h.wire.inner.comp.expected.admit(ExpectPlacement {
+        remembered: false,
+        pid: Some(std::process::id()),
+        app_id: None,
+        workspace: Some(2),
+        placement: Some(PlacementKind::Maximized),
+        output: None,
+        geometry: None,
+        ordinal: None,
+        keep_above: false,
+        all_workspaces: false,
+        ttl_ms: 15_000,
+    });
+    let surface = h.client.create_surface();
+    let (_, top) = h.client.toplevel(&surface);
+    h.client.commit(&surface);
+    h.roundtrip();
+    let handle = h.handle_of(&surface);
+    let record = h.record(&handle).unwrap();
+    let id = record.id();
+    assert!(record.app_id().is_none());
+    assert_eq!(record.workspace(), Some(2));
+    let configure = h.client.state.toplevel_configures.last().unwrap();
+    assert!(configure.states.contains(&1)); // xdg Maximized
+    let size = configure.size;
+
+    top.set_app_id("example.term".into());
+    h.client.attach(&surface, size.0, size.1);
+    h.roundtrip();
+    let window =
+        world::comp::window_for_handle(h.comp(), h.wire.inner.all_world_spaces(), &handle).unwrap();
+    let host = &mut h.wire.inner;
+    world::comp::expected::prepare_map(&mut host.comp, &host.space.state, &window);
+    h.tick_frame();
+    assert_eq!(h.record(&handle).unwrap().workspace(), Some(2));
+    assert_eq!(
+        h.comp().placement(id),
+        Placement::Maximized {
+            output: output.clone()
+        }
+    );
+    for slot in [TileSlot::Left, TileSlot::Right] {
+        let (id, _) = open(&mut h, "example.term");
+        assert_eq!(
+            h.comp().placement(id),
+            Placement::Tiled {
+                slot,
+                output: output.clone()
+            }
+        );
+    }
+}
+
+#[test]
+fn old_window_places_remain_available_without_arming_a_restart_restore() {
+    let mut h = Harness::new();
+    let file = json!({"remembered_windows": {"example.term": [
+        {"workspace": 3, "placement": "tiled", "slot": "right"}
+    ]}});
+    let saved = &file["remembered_windows"];
+    policy_host::remember::restore_fields(
+        &mut h.wire.inner.comp,
+        saved,
+        &file["remembered_tile_splits"],
+    );
+    let splits = h.comp().saved_tile_splits(|_| true);
+    assert_eq!(splits, json!([]));
+    let (id, _) = open(&mut h, "example.term");
+    assert_eq!(h.comp().placement(id), Placement::Floating);
+    assert_ne!(h.comp().registry.get(id).unwrap().workspace(), Some(3));
+    let (fields, replaced, kept) =
+        policy_host::remember::snapshot_fields(json!({}), saved.clone(), 1, splits);
+    assert!(!replaced);
+    assert_eq!(kept, 1);
+    assert_eq!(&fields["remembered_windows"], saved);
+}
+
+#[test]
+fn shutdown_keeps_window_rows_but_saves_split_changes_after_a_fresh_apps_snapshot() {
+    use model::environment::preference::base::read_field;
+    use policy_host::remember::{at_shutdown, read, store};
+
+    let h = Harness::new();
+    let mut lp = h.policy_loop();
+    let output = h.wire.inner.output.name();
+    let split = |workspace, fraction| {
+        json!([{
+            "output": output, "workspace": workspace,
+            "spec": {"layout": "split", "fraction": fraction, "fill": false}
+        }])
+    };
+    let open = json!({"example.term": [{"workspace": 1, "placement": "tiled", "slot": "left"}]});
+    let (fields, _, _) = policy_host::remember::snapshot_fields(open, json!({}), 42, json!([]));
+    let windows = fields["remembered_windows"].clone();
+    store(windows.clone()).unwrap();
+
+    lp.inner.comp.restore_tile_splits(&split(1, 0.7));
+    at_shutdown(&lp).unwrap();
+    assert_eq!(read(), windows);
+    assert_eq!(read_field("remembered_tile_splits"), Some(split(1, 0.7)));
+
+    lp.inner.comp.places_saved = Some(Instant::now());
+    lp.inner.comp.restore_tile_splits(&json!([
+        {"output": "absent", "workspace": 1, "spec": {"fraction": 0.4}}
+    ]));
+    let (comp, space) = lp.inner.comp_space_of_mut(lp.inner.worlds.spawn_target());
+    geometry::tiles_split(
+        comp,
+        space,
+        Some(&output),
+        Some(1),
+        comp_model::tiling::SplitSpec::parse(&json!({"fraction": 0.6})).unwrap(),
+    )
+    .unwrap();
+    at_shutdown(&lp).unwrap();
+    assert_eq!(read(), windows);
+    assert_eq!(read_field("remembered_tile_splits"), Some(split(1, 0.6)));
+}
+
+#[test]
+fn split_restore_is_bounded_and_waits_for_staggered_output_discovery() {
+    let mut h = Harness::two_outputs();
+    let host = &mut h.wire.inner;
+    let output = host.output.name();
+    let late = host
+        .space
+        .state
+        .outputs()
+        .find(|output| output.name() == "testkit-1")
+        .unwrap()
+        .clone();
+    host.space.state.unmap_output(&late);
+    host.other_space.state.unmap_output(&late);
+    let late_name = late.name();
+    let row = |name: &str, spec| json!({"output": name, "workspace": 1, "spec": spec});
+    let spec = json!({"fraction": 0.7});
+    let long_name = "x".repeat(257);
+    let mut rows = vec![
+        row(&output, spec.clone()),
+        row(&output, json!({"fraction": 0.6})),
+        row(&late_name, json!({"fraction": 0.3})),
+        row("bad-spec", json!({"fraction": 0.6, "extra": true})),
+        row("bad\nname", spec.clone()),
+        row(&long_name, spec.clone()),
+        row(" ", spec.clone()),
+    ];
+    rows.extend((0..256).map(|i| row(&format!("missing-{i}"), spec.clone())));
+    host.comp.restore_tile_splits(&json!(rows));
+    let saved = host.comp.saved_tile_splits(|_| true);
+    let saved = saved.as_array().unwrap();
+    assert_eq!(saved.len(), 251);
+    assert!(saved.iter().all(|r| {
+        r["output"] == output
+            || r["output"] == late_name
+            || r["output"].as_str().unwrap().starts_with("missing-")
+    }));
+    assert_eq!(host.comp.tile_spec(&output, 1).body()["fraction"], 0.7);
+    geometry::refresh_usable(&mut host.comp, &mut host.space.state, &[]);
+    assert_eq!(host.comp.observe_tiles(&host.space.state, false).len(), 1);
+
+    host.space.state.map_output(&late, (1920, 0));
+    geometry::refresh_usable(&mut host.comp, &mut host.space.state, &[]);
+    let comp_model::ControlReply::Body(layout) =
+        geometry::tiles_get(&host.comp, &host.space.state, Some(&late_name), Some(1))
+    else {
+        panic!("late output has no layout");
+    };
+    assert_eq!(layout["spec"]["fraction"], 0.3);
+    assert_eq!(host.comp.observe_tiles(&host.space.state, false).len(), 1);
+}
 
 #[test]
 fn capture_is_bounded_filtered_and_survives_a_host_restart() {

@@ -1,23 +1,89 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Initial placement from one-shot launch hints and persistent app rules.
-use super::{CompState, Placement, TileSlot};
+use super::{CompState, FloatGeometry, Placement, TileSlot};
 use comp_model::{
     reply::ControlReply,
-    request::{ExpectPlacement, PlacementKind},
+    request::{ExpectPlacement, PlacementKind, WindowCommand, WindowOp, parse_window_command},
 };
 use protocols::window::{ident, shell};
+use serde_json::{Value, json};
 use smithay::{
     desktop::{Space, Window},
     output::Output,
     utils::{Logical, Rectangle},
 };
-use std::time::{Duration, Instant};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    time::{Duration, Instant},
+};
 use surfaces::SurfaceId;
 
 #[derive(Default)]
-pub struct Pending(Vec<(Instant, ExpectPlacement)>);
+pub struct Pending(
+    Vec<(Instant, ExpectPlacement)>,
+    BTreeMap<String, VecDeque<ExpectPlacement>>,
+);
 
 impl Pending {
+    pub fn restore_session(&mut self, windows: &Value, workspace_count: u32) {
+        self.1.clear();
+        for (app_id, rows) in windows.as_object().into_iter().flatten().take(64) {
+            let places: VecDeque<_> = rows
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(8)
+                .filter_map(|row| {
+                    if row["open_at_shutdown"] != true {
+                        return None;
+                    }
+                    let mut args = json!({"app_id": app_id, "remembered": true});
+                    for key in [
+                        "workspace",
+                        "placement",
+                        "slot",
+                        "output",
+                        "keep_above",
+                        "all_workspaces",
+                    ] {
+                        if let Some(value) = row.get(key).filter(|value| !value.is_null()) {
+                            args[key] = value.clone();
+                        }
+                    }
+                    if !row["float_geometry"].is_null() {
+                        args["geometry"] = row["float_geometry"].clone();
+                    }
+                    let Ok(WindowCommand::Op(WindowOp::Expect(place))) =
+                        parse_window_command("comp.window.expect", &args)
+                    else {
+                        return None;
+                    };
+                    if place.workspace.is_some_and(|index| index > workspace_count) {
+                        return None;
+                    }
+                    Some(place)
+                })
+                .collect();
+            if !places.is_empty() {
+                self.1.insert(config::app_id::canonical(app_id), places);
+            }
+        }
+    }
+
+    pub fn forget_session(&mut self, app_id: Option<&str>) {
+        if let Some(app_id) = app_id {
+            self.1.remove(&config::app_id::canonical(app_id));
+        } else {
+            self.1.clear();
+        }
+    }
+
+    fn take_session(&mut self, app_id: &str) -> Option<ExpectPlacement> {
+        self.1
+            .get_mut(&config::app_id::canonical(app_id))?
+            .pop_front()
+    }
+
     pub fn admit(&mut self, spec: ExpectPlacement) -> ControlReply {
         self.0.retain(|(until, _)| *until > Instant::now());
         if self.0.len() >= 512 {
@@ -60,9 +126,36 @@ pub struct InitialArea(pub std::sync::Mutex<Option<Rectangle<i32, Logical>>>);
 /// initial commit again, and rules only place new windows.
 struct Offered;
 
+/// Once per toplevel, even if it later unmaps and sends a new initial commit.
+struct SessionOffered;
+
+fn take_session(
+    comp: &mut CompState,
+    space: &Space<Window>,
+    window: &Window,
+    app: Option<&str>,
+    hint: Option<&ExpectPlacement>,
+) -> Option<ExpectPlacement> {
+    // A PID hint can win before a Wayland client supplies its app ID.
+    // Keep that decision through first map and leave the session row queued.
+    if hint.is_some_and(|hint| hint.pid.is_some() && !hint.remembered) {
+        window.user_data().insert_if_missing(|| SessionOffered);
+        return None;
+    }
+    let app = app?;
+    if space.outputs().next().is_none()
+        || shell::has_parent(window)
+        || ident::is_ephemeral_x11(window)
+        || !window.user_data().insert_if_missing(|| SessionOffered)
+    {
+        return None;
+    }
+    comp.expected.take_session(app)
+}
+
 /// Decide where a Wayland window opens, before its first configure: an explicit
-/// expect, else a matching rule, else the saved session place, else the normal
-/// default. `dragged` says the window's client is dragging a tab.
+/// PID hint, the session's returning window, then the normal launch policy.
+/// `dragged` says the window's client is dragging a tab.
 pub fn prepare(
     comp: &mut CompState,
     space: &Space<Window>,
@@ -77,20 +170,22 @@ pub fn prepare(
     let names = ident::names(window);
     let app = names.app_id.as_deref();
     let hint = comp.expected.take(pid, app);
-    let rule = (new && !dragged)
-        .then(|| rule_for(comp, space, window, app))
-        .flatten();
-    if let Some(spec) = initial_placement(hint, rule) {
+    if dragged {
+        window.user_data().insert_if_missing(|| SessionOffered);
+    }
+    let spec = take_session(comp, space, window, app, hint.as_ref()).or_else(|| {
+        let rule = (new && !dragged)
+            .then(|| rule_for(comp, space, window, app))
+            .flatten();
+        initial_placement(hint, rule)
+    });
+    if let Some(spec) = spec {
         apply(comp, space, id, window, &spec);
     }
 }
 
-/// X11 has no initial configure, so its placement is decided at first map, in
-/// the same order.
+/// X11 has no initial configure. Wayland may supply its app id after configure.
 pub fn prepare_map(comp: &mut CompState, space: &Space<Window>, window: &Window) {
-    if !window.is_x11() {
-        return;
-    }
     let Some(id) = window_id(comp, window) else {
         return;
     };
@@ -107,8 +202,16 @@ pub fn prepare_map(comp: &mut CompState, space: &Space<Window>, window: &Window)
     let pid = row.pid().and_then(|pid| pid.try_into().ok());
     let names = ident::names(window);
     let app = names.app_id.as_deref();
+    if !window.is_x11() {
+        if let Some(spec) = take_session(comp, space, window, app, None) {
+            apply(comp, space, id, window, &spec);
+        }
+        return;
+    }
     let hint = comp.expected.take(pid, app);
-    if let Some(spec) = initial_placement(hint, rule_for(comp, space, window, app)) {
+    let spec = take_session(comp, space, window, app, hint.as_ref())
+        .or_else(|| initial_placement(hint, rule_for(comp, space, window, app)));
+    if let Some(spec) = spec {
         apply(comp, space, id, window, &spec);
     }
 }
@@ -196,6 +299,18 @@ fn apply(
         },
         _ => Placement::Floating,
     };
+    if placement.constrained()
+        && let Some(g) = spec.geometry
+    {
+        comp.save_float_geometry(
+            id,
+            FloatGeometry {
+                location: (g.x, g.y).into(),
+                size: (g.w, g.h).into(),
+                output: output.name(),
+            },
+        );
+    }
     comp.set_placement(id, window, placement.clone());
     let floating = spec.geometry.and_then(|g| {
         let bounds = super::geometry::usable_area(

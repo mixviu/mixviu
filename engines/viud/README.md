@@ -19,12 +19,12 @@ The default is `[]`, and the list accepts up to 64 entries. For example:
 [{app_id: "mixviu.term", workspace: 1, placement: "maximized"}, {app_id: "thunderbird", workspace: 2, placement: "maximized"}, {app_id: "firefox", workspace: "last", placement: "maximized"}]
 ```
 
-An explicit `comp.window.expect` or launch place wins. Next comes the first
-valid matching rule, then the remembered place (below, "Saved window places"), then normal placement on
-the current workspace. Startup tags saved places with `remembered: true` on
-`apps.launch`'s `place` or directly on `comp.window.expect`. A rule replaces
-the saved place as a whole. A floating rule without geometry uses normal
-positioning.
+An explicit PID hint takes priority over a returning window's restart
+snapshot. With neither, the compositor tries the explicit launch place,
+the first matching rule, the remembered place offered by the startup
+launcher, and finally normal placement on the current workspace. Startup
+tags its saved places with `remembered: true`. A floating rule without
+geometry uses normal positioning.
 
 Each rule can set a 1-based `workspace` or `"last"`, `placement` of
 `floating` or `maximized`, `output` by name or key, floating `geometry`
@@ -57,20 +57,29 @@ refuses with `rules_not_loaded` until settingsd has delivered the setting.
 
 ## Saved window places
 
-`comp.windows.snapshot` replaces all places for each open app and keeps the
-last saved places of closed apps. Closing a window saves nothing. Only apps
-on the startup list use these places. A saved place never launches an app.
+`comp.windows.snapshot` saves the per-output workspace split specs and
+replaces all places for each open app. It runs as the apps unit stops, with
+a compositor shutdown fallback. Closing a window saves nothing. The
+compositor restores the rows marked `open_at_shutdown` once per returning
+window, matched by app ID and order. The startup launcher can also use the
+last saved places of closed apps. A saved place never launches an app.
 
 viud stores up to eight windows per app for up to 64 app IDs. Each place
-records the workspace, placement, tile slot, floating geometry, output,
+records the workspace, placement, tile slot, logical floating geometry, output,
 keep-above and all-workspaces flags, and save time (`saved_at` in Unix
 seconds). Titles are omitted. Places never expire by time. Open apps take
 priority. When space runs out, viud drops the oldest closed app first,
 starting with apps saved before timestamps were recorded.
 
 The reply reports `kept`, the number of closed apps retained. If no windows
-are open and places exist, the reply has `persisted: false` and viud leaves
-the store alone. Use `comp.windows.remembered` to inspect places and
+are open and places exist, `persisted: false` means no window places were
+replaced. The last window rows and their shutdown markers are retained,
+and the current split specs are saved. At shutdown viud refreshes the split
+specs even when it reuses the apps unit's window snapshot. Restored splits
+can wait for outputs to appear during the session. Shutdown saves the splits
+for the final mapped outputs, or retains the bounded set if no display is
+mapped. Use
+`comp.windows.remembered` to inspect places and
 `comp.windows.forget` to clear one app (pass `app_id`) or all apps (omit it).
 Prefs also offers **Forget saved window positions**. An open app gets a
 fresh list at the next save.
