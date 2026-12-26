@@ -1042,7 +1042,7 @@ fn clock_frame(
             Some((
                 text.galley.job.text.clone(),
                 text.galley.job.sections.first()?.format.font_id.size,
-                egui::Rect::from_min_size(text.pos, text.galley.size()),
+                text.visual_bounding_rect(),
             ))
         })
         .collect()
@@ -1087,6 +1087,9 @@ fn fitted_clocks_keep_their_text_in_both_bars() {
             }
             for (label, size, painted) in text {
                 let id = if label == "9:59" { "time" } else { "date" };
+                if id == "date" {
+                    assert_eq!(size, 11. * scale as f32);
+                }
                 let rect = rects[id];
                 assert!(rects["clock"].contains_rect(rect), "{id}: {rect:?}");
                 // Taffy snaps rectangle edges while egui can place a galley
@@ -1103,8 +1106,8 @@ fn fitted_clocks_keep_their_text_in_both_bars() {
                 clock_frame(&mut original, bar, &mut readback::Readback::default());
                 assert_eq!(*rects, original.layout.nodes);
                 let changed = clock_source(bottom, true, "10:00");
-                let mut changed = SceneUi::with_look(content(&changed, None, false), look.clone());
-                let changed = clock_frame(&mut changed, bar, &mut readback::Readback::default());
+                scene.update(SceneMessage::Replace(content(&changed, None, false)));
+                let changed = clock_frame(&mut scene, bar, &mut readback::Readback::default());
                 assert!(
                     changed
                         .iter()
@@ -1141,7 +1144,7 @@ name: fit-width
 citizen: test
 ---
 ```mix
-root: {widget: "row", width: 100, gap: 10, children: ["time", "date"]}
+root: {widget: "row", min_width: 100, max_width: 100, gap: 10, children: ["time", "date"]}
 time: {widget: "text", width: 50, shrink: 0, fit: {min: 10, max: 24}, text: "10:00"}
 date: {widget: "text", width: 50, shrink: 0, optional: true, size: 11, text: "Sun 27 Dec"}
 ```

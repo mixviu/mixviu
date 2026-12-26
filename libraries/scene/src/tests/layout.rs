@@ -28,7 +28,7 @@ fn responsive_error(body: &str, code: &str, hint: &str) {
 #[test]
 fn text_fit_and_row_fit_have_distinct_types() {
     let doc = document(
-        r#"root: {widget: "row", width: 100, children: ["time"], fit: ["time"]}
+        r#"root: {widget: "row", min_width: 100, max_width: 100, children: ["time"], fit: ["time"]}
 time: {widget: "text", text: "12:00", fit: {min: 13, max: 17}}"#,
     );
     let tree = resolve(&doc).unwrap();
@@ -79,7 +79,7 @@ fn text_fit_rejects_invalid_ranges() {
 #[test]
 fn optional_requires_a_row_or_column_parent() {
     responsive_error(
-        r#"root: {widget: "grid", width: 100, children: ["date"]}
+        r#"root: {widget: "grid", min_width: 100, max_width: 100, children: ["date"]}
 date: {widget: "text", text: "x", optional: true}"#,
         "optional-parent",
         "Move the child",
