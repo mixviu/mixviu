@@ -753,21 +753,13 @@ impl SceneUi {
         }
         let styles = self.text_styles();
         let scroll = toolkit::style::scroll_style(&self.theme().style());
-        let measure = |text: &str, size: f32, mono: bool, bold: bool| -> egui::Vec2 {
-            let font = paint::font(size, mono, bold);
-            ctx.fonts_mut(|fonts| {
-                fonts
-                    .layout_no_wrap(text.to_owned(), font, Color32::WHITE)
-                    .size()
-            })
-        };
         let layout = flex::layout(
             &self.content,
             bounds,
             styles,
             &self.images,
             scroll.allocated_width(),
-            &measure,
+            flex::Measurer(ctx),
         );
         let settled = self.fonts_pass != Some(ctx.cumulative_pass_nr());
         *slot = (settled && layout.responsive).then(|| CachedLayout {

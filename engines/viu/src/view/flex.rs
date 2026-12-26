@@ -105,8 +105,40 @@ impl TextStyles {
     }
 }
 
-/// Measures one line of text: `(text, size, mono, bold) -> (width, height)`.
-pub(crate) type Measurer<'a> = &'a dyn Fn(&str, f32, bool, bool) -> Vec2;
+#[derive(Clone, Copy)]
+pub(super) struct Measurer<'a>(pub(super) &'a egui::Context);
+
+impl Measurer<'_> {
+    fn text(self, text: &str, size: f32, mono: bool, bold: bool) -> Vec2 {
+        let font = super::paint::font(size, mono, bold);
+        self.0.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE)
+                .size()
+        })
+    }
+
+    // Reserve the same icon and gap as Face. Only break a label when it
+    // cannot fit on one line, even with the horizontal padding released.
+    pub(super) fn button(
+        self,
+        label: &str,
+        size: f32,
+        icon: Option<f32>,
+        width: f32,
+    ) -> std::sync::Arc<egui::Galley> {
+        let room = width - icon.map_or(0.0, |side| side + button_tokens::ICON_GAP);
+        let font = super::paint::font(size, false, false);
+        self.0.fonts_mut(|fonts| {
+            fonts.layout(
+                label.to_owned(),
+                font,
+                egui::Color32::PLACEHOLDER,
+                room.max(0.0),
+            )
+        })
+    }
+}
 
 /// Where a node's ports live: the document, or one list row's instance.
 #[derive(Clone, Debug, PartialEq)]
@@ -221,6 +253,7 @@ enum Leaf {
     Fit(FittedText),
     Button {
         label: String,
+        height: Option<f32>,
         geometry: button_tokens::ButtonGeometry,
         panel: bool,
         icon: Option<f32>,
@@ -292,7 +325,7 @@ impl FittedText {
         let mut actual = if size == self.max {
             self.measured
         } else {
-            measure(&self.text, size, self.mono, self.bold)
+            measure.text(&self.text, size, self.mono, self.bold)
         };
         // Glyph metrics can round at the new size. Correct the estimate from
         // the confirmation, retaining the width floor and the hard height cap.
@@ -843,7 +876,7 @@ impl<'a> Builder<'a> {
                         bold,
                         style: text_style,
                         line_height,
-                        measured: (self.measure)(line, max, mono, bold),
+                        measured: self.measure.text(line, max, mono, bold),
                         resolved: None,
                     };
                     let id = self
@@ -876,24 +909,34 @@ impl<'a> Builder<'a> {
                 let label = super::button_label(node, icon).to_owned();
                 let panel = port_text(node, "button_style") == "panel";
                 let mut style = style;
-                // A definite height bypasses flex's intrinsic measurement.
-                // Keep the authored height until the label needs more room.
-                if !label.is_empty()
-                    && let Some(height) = number(node, "height")
-                {
-                    let size = self.styles.button_size(panel);
-                    let text = (self.measure)(&label, size, false, false);
-                    style.size.height = len(height.max(text.y));
+                let height = number(node, "height");
+                if !label.is_empty() && self.styles.ui.scale > 1.0 {
+                    // A definite height bypasses flex's intrinsic measurement.
+                    // Let the label own its height at the final row width.
+                    if height.is_some() {
+                        style.size.height = Dimension::auto();
+                    }
+                    if style.size.width == Dimension::auto() {
+                        if !node.ports.contains_key("min_width") {
+                            style.min_size.width = lpa(0.0);
+                        }
+                        if !node.ports.contains_key("max_width") {
+                            style.max_size.width = LengthPercentageAuto::percent(1.0);
+                        }
+                    }
                 }
                 let leaf = Leaf::Button {
                     icon: icon.map(|_| {
-                        number(node, "icon_size").unwrap_or(if label.is_empty() {
+                        number(node, "icon_size").unwrap_or(if panel {
+                            button_tokens::PANEL_ICON_SIZE
+                        } else if label.is_empty() {
                             geometry.glyph
                         } else {
                             geometry.icon
                         })
                     }),
                     label,
+                    height,
                     geometry,
                     panel,
                 };
@@ -1136,7 +1179,7 @@ fn leaf_size(
             max_lines,
             line_height,
         } => {
-            let w = measure(text, *size, *mono, *bold).x;
+            let w = measure.text(text, *size, *mono, *bold).x;
             let bound = known.width.or(match available.width {
                 AvailableSpace::Definite(width) => Some(width.max(0.0)),
                 AvailableSpace::MinContent => Some(0.0),
@@ -1145,7 +1188,7 @@ fn leaf_size(
             if *wrap {
                 let width = bound.unwrap_or(w.ceil());
                 let lines = wrap_text(text, width, *max_lines, &|s| {
-                    measure(s, *size, *mono, *bold).x
+                    measure.text(s, *size, *mono, *bold).x
                 });
                 return Size {
                     width: known.width.unwrap_or(w.ceil().min(width)),
@@ -1168,33 +1211,34 @@ fn leaf_size(
             }
         }
         Leaf::Button {
-            label, panel: true, ..
-        } => {
-            let size = styles.button_size(true);
-            let w = measure(label, size, false, false).x;
-            Size {
-                width: (w + button_tokens::PANEL_PADDING_X).ceil(),
-                height: line(false, size) + button_tokens::PANEL_PADDING_Y,
-            }
-        }
-        Leaf::Button {
             label,
             geometry,
             icon,
-            ..
+            panel,
+            height,
         } => {
-            if let Some(icon) = icon.filter(|_| label.is_empty()) {
+            if let Some(icon) = icon.filter(|_| label.is_empty() && !panel) {
                 let side = geometry.height.max(icon);
                 Size {
                     width: side,
                     height: side,
                 }
             } else {
-                let text = measure(label, styles.button_size(false), false, false);
+                let size = styles.button_size(*panel);
+                let width = known.width.unwrap_or(f32::INFINITY);
+                let text = measure.button(label, size, *icon, width).size();
                 let icon_room = icon.map_or(0.0, |side| side + button_tokens::ICON_GAP);
+                let (padding, natural) = if *panel {
+                    (
+                        button_tokens::PANEL_PADDING_X,
+                        line(false, size) + button_tokens::PANEL_PADDING_Y,
+                    )
+                } else {
+                    (2.0 * geometry.padding(), geometry.height)
+                };
                 Size {
-                    width: (text.x + icon_room + 2.0 * geometry.padding()).ceil(),
-                    height: geometry.height.max(text.y),
+                    width: (text.x + icon_room + padding).ceil(),
+                    height: height.unwrap_or(natural).max(text.y),
                 }
             }
         }
@@ -1207,7 +1251,7 @@ fn leaf_size(
         },
         Leaf::Toggle { label } => {
             let h = line(false, styles.ui.size);
-            let w = measure(label, styles.ui.size, false, false).x;
+            let w = measure.text(label, styles.ui.size, false, false).x;
             let switch = h * 1.8;
             Size {
                 width: (switch + if label.is_empty() { 0.0 } else { 8.0 + w }).ceil(),

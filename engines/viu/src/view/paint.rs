@@ -707,13 +707,6 @@ pub(crate) fn paint(
                     let label = super::button_label(&node, icon);
                     let icon_only = icon.is_some() && label.is_empty();
                     let size = styles.button_size(panel);
-                    let label = (!label.is_empty()).then(|| {
-                        painter.layout_no_wrap(
-                            label.to_owned(),
-                            font(size, false, false),
-                            Color32::PLACEHOLDER,
-                        )
-                    });
                     let icon = icon.map(|icon| {
                         let side = if panel {
                             button_tokens::PANEL_ICON_SIZE
@@ -723,6 +716,14 @@ pub(crate) fn paint(
                             geometry.icon
                         };
                         (icon, number(&node, "icon_size").unwrap_or(side))
+                    });
+                    let label = (!label.is_empty()).then(|| {
+                        super::flex::Measurer(ui.ctx()).button(
+                            label,
+                            size,
+                            icon.map(|(_, side)| side),
+                            rect.width(),
+                        )
                     });
                     ui.set_clip_rect(clip.intersect(ui.clip_rect()));
                     toolkit::button::Face::for_scene(

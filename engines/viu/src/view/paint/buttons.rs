@@ -5,6 +5,7 @@ use crate::view::tests::content;
 // Exercise the hidden controls too, including both sides of the editor's fork.
 fn scenes(scales: &[f32], mut check: impl FnMut(&str, f32, &SceneUi, egui::FullOutput)) {
     let base = crate::appearance::fixture("dark", 1.);
+    let mut views = Vec::new();
     for name in [
         "toast",
         "notes",
@@ -74,17 +75,23 @@ fn scenes(scales: &[f32], mut check: impl FnMut(&str, f32, &SceneUi, egui::FullO
             _ => {}
         }
         let source = source.replace(row, &format!("model: {model}"));
-        let mut scene = SceneUi::new(content(&source, None, false));
-        let ctx = egui::Context::default();
+        let content = content(&source, None, false);
         let size = vec2(
             window["w"].as_f64().unwrap() as f32,
             window["h"].as_f64().unwrap_or(864.) as f32,
         );
-        for &scale in scales {
-            let mut look = (*base).clone();
-            look.text_scale = scale;
-            scene.apply_appearance(Arc::new(look));
-            scene.setup(&ctx);
+        for (i, &scale) in scales.iter().enumerate() {
+            if views.len() == i {
+                let mut look = (*base).clone();
+                look.text_scale = scale;
+                let mut scene = SceneUi::with_look(content.clone(), Arc::new(look));
+                let ctx = egui::Context::default();
+                scene.setup(&ctx);
+                views.push((scene, ctx));
+            } else {
+                views[i].0.update(SceneMessage::Replace(content.clone()));
+            }
+            let (scene, ctx) = &mut views[i];
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
                 ..Default::default()
@@ -94,7 +101,7 @@ fn scenes(scales: &[f32], mut check: impl FnMut(&str, f32, &SceneUi, egui::FullO
                 scene.show(ui, &mut Vec::new());
             });
             output.textures_delta.clear();
-            check(name, scale, &scene, output);
+            check(name, scale, scene, output);
         }
     }
 }
