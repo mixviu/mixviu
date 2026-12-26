@@ -920,17 +920,18 @@ pub fn apply_floating_minimum(
     else {
         return false;
     };
-    if !comp.registry.get(id).is_some_and(|record| record.mapped()) {
-        if let Some(minimum) = window.user_data().get::<CommittedMinimum>() {
+    let mapped = comp.registry.get(id).is_some_and(|record| record.mapped());
+    if !mapped || comp.interactive.as_ref().is_some_and(|grab| grab.id == id) {
+        // During a grab, forget only a minimum the client moves away from: the
+        // grab can resize against a lower one before the client restores it.
+        if let Some(minimum) = window.user_data().get::<CommittedMinimum>()
+            && (!mapped || minimum.0.get() != Some(size_hints(window).0))
+        {
             minimum.0.set(None);
         }
         return false;
     }
-    if slot::is_auto(window)
-        || comp.placement(id).constrained()
-        || fullscreen_owns(window)
-        || comp.interactive.as_ref().is_some_and(|grab| grab.id == id)
-    {
+    if slot::is_auto(window) || comp.placement(id).constrained() || fullscreen_owns(window) {
         return false;
     }
     let Some(mut area) = slot::rect(space, window) else {
