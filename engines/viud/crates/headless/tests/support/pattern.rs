@@ -513,6 +513,25 @@ impl Pattern {
         self.surface.commit();
         self.conn.flush().unwrap();
     }
+    pub fn inset_geometry(&mut self) {
+        self.buffer = buffer(&self.shm, &self.queue.handle(), 200, 160, |_, _| 0xff336699);
+        self.xdg.set_window_geometry(10, 10, 180, 140);
+        self.commit(true);
+        self.roundtrip();
+    }
+
+    pub fn disconnect(self) {
+        let socket = self.conn.backend().poll_fd().try_clone_to_owned().unwrap();
+        UnixStream::from(socket)
+            .shutdown(std::net::Shutdown::Both)
+            .unwrap();
+    }
+
+    pub fn destroy_toplevel(&mut self) {
+        self._top.destroy();
+        self.roundtrip();
+    }
+
     pub fn destroy_window(&mut self) {
         self._top.destroy();
         self.xdg.destroy();

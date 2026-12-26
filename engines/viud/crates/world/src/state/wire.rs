@@ -5,6 +5,7 @@ use crate::state::{Orchestrator, StateDRMBinding};
 use crate::window::interface::record::data::{DiscardPlaceholder, WindowData};
 use crate::window::lifecycle::event::WindowLifecycleEvent;
 use dispatcher::state::{Dispatch, PopupWindowBounds};
+use dispatcher::wire::trait_::surface_event::{SurfaceEvent, SurfaceHandle};
 use dispatcher::wire::trait_::wire_trait::{ActivationOrigin, WireTrait};
 use protocols::window::find;
 use protocols::window::ident;
@@ -17,6 +18,35 @@ use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::xdg::ToplevelSurface;
 use smithay::xwayland::X11Surface;
 use std::sync::Mutex;
+use surfaces::SurfaceRole;
+
+impl Orchestrator {
+    fn closing_place(&self, handle: &SurfaceHandle) -> Option<serde_json::Value> {
+        let record = self
+            .comp
+            .registry
+            .get(self.comp.registry.id_for_handle(handle)?)?;
+        if record.role() != SurfaceRole::Toplevel {
+            return None;
+        }
+        let app_id = crate::comp::ordinary_app(record)?;
+        for space in self.all_world_spaces() {
+            // The protocol objects may already be dead. The Space still owns the
+            // element, and its last drawn size lives on the Window.
+            if let Some(window) = space
+                .state
+                .elements()
+                .find(|window| SurfaceHandle::of_window(window).as_ref() == Some(handle))
+            {
+                let size = crate::comp::input_geometry::last_drawn_size(window)?;
+                return Some(crate::comp::place_row(
+                    &self.comp, record, window, space, size, &app_id,
+                ));
+            }
+        }
+        None
+    }
+}
 
 impl WireTrait for Orchestrator {
     fn host_space(&self) -> &protocols::space::state::SpaceState {
@@ -363,17 +393,26 @@ impl WireTrait for Orchestrator {
         // `modify` caller relies on holds without anyone guarding it.
     }
 
-    fn surface_event(&mut self, event: dispatcher::wire::trait_::surface_event::SurfaceEvent) {
+    fn surface_event(&mut self, event: SurfaceEvent) {
         // A window took the primary seat's keyboard (a click, comp.window.focus,
         // an activation, focus-on-map, a workspace switch): the compositor UI
         // surface that held the keyboard lets go, since keys go UI-first when
         // the registry holds them (seat should_forward). Moving the seat's
         // focus to None (a click on UI, a scene dialog's grab) clears nothing.
-        if let dispatcher::wire::trait_::surface_event::SurfaceEvent::Focus(Some(_))
-        | dispatcher::wire::trait_::surface_event::SurfaceEvent::GuardedFocus(Some(_)) = &event
+        if let SurfaceEvent::Focus(Some(_)) | SurfaceEvent::GuardedFocus(Some(_)) = &event
             && let Some(registry) = self.surface_mut().registry.as_mut()
         {
             registry.set_keyboard_focus(None);
+        }
+        if let SurfaceEvent::Dormant(handle)
+        | SurfaceEvent::Destroyed(handle)
+        | SurfaceEvent::Buffer {
+            handle,
+            attached: false,
+        } = &event
+            && let Some(row) = self.closing_place(handle)
+        {
+            self.comp.closed_places.push(row);
         }
         self.comp.apply(event);
     }
