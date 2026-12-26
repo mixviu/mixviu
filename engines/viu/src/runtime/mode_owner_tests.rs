@@ -229,7 +229,11 @@ fn a_refused_scene_write_leaves_the_other_display_alone() {
         &json!({"error_code":"SCENES_WRITE"})
     ));
     for (output, mode) in [("first", PanelMode::Pinned), ("second", PanelMode::Docked)] {
-        assert_eq!(state.panel(output, "left").snapshot().mode, mode, "{output}");
+        assert_eq!(
+            state.panel(output, "left").snapshot().mode,
+            mode,
+            "{output}"
+        );
     }
 }
 
