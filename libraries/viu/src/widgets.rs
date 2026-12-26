@@ -486,7 +486,10 @@ impl Widget {
         let c = toolkit::chrome::Chrome::of(ui.ctx());
         let width = match form {
             design::MenuStyle::Titlebar => return 0.0,
-            design::MenuStyle::Button => c.style.icon_button as f32,
+            // The menu button is a plain icon button, not a title bar control.
+            design::MenuStyle::Button => {
+                toolkit::button::IconButton::side_of(ui.ctx(), Default::default())
+            }
             design::MenuStyle::Bar => crate::native_menu::row_width(
                 ui,
                 self.value(model)

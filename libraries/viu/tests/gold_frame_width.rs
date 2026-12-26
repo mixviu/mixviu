@@ -14,6 +14,7 @@ use viu::{
 
 const SCENE: &str = "---\nscene: 1\nname: test\ncitizen: test\n---\n```mix\n{root:{widget:\"column\",children:[]}}\n```\n";
 const GROUPS: [&str; 4] = ["gold-menu", "gold-title", "gold-toolbar", "gold-captions"];
+const ROUNDING_STEP: f32 = egui::emath::GUI_ROUNDING;
 const CAPTIONS: [&str; 3] = ["minimize", "maximize", "close"];
 const ICONS: [(&str, &str); 5] = [
     ("file.save", "save"),
@@ -154,6 +155,12 @@ fn narrow_frames_fit_with_whole_controls() {
                             );
                         }
                     }
+                    let drawn = view.geometry["gold-menu"];
+                    assert!(
+                        groups[0].expand(2.0 * ROUNDING_STEP).contains_rect(drawn),
+                        "{case}, menu {drawn:?} leaves {:?}",
+                        groups[0]
+                    );
                     let toolbar = groups[2];
                     let icons: Vec<_> = icon_rects(&view).collect();
                     let shown = icons.len();
@@ -262,7 +269,9 @@ fn narrow_captions_respond_to_clicks() {
 
 #[test]
 fn wide_frames_keep_the_main_rectangles() {
-    // Recorded at 1286056c2 with the Studio house style and text scale 1.
+    // Recorded at 1286056c2 with the Studio house style and text scale 1. The
+    // menu button drew to 74 there too, but its group ended at 72, so the
+    // title began under the button's last two points.
     // Zero and two icons have the same group allocations in these cases.
     let ctx = context(1.0);
     for menu in [false, true] {
@@ -273,8 +282,8 @@ fn wide_frames_keep_the_main_rectangles() {
             for width in [480, 600, 640, 800] {
                 draw(&ctx, &mut view, &mut frame, width, vec![]).drop_without_applying_deltas();
                 let (title, drawn_title) = match (width, menu, sparse) {
-                    (480, _, true) => ([72.0, 206.0], [72.0, 206.0]),
-                    (480, _, false) => ([72.0, 168.0], [72.0, 168.0]),
+                    (480, _, true) => ([74.0, 206.0], [74.0, 206.0]),
+                    (480, _, false) => ([74.0, 168.0], [74.0, 168.0]),
                     (600, _, true) => ([129.609_38, 268.390_63], [129.625, 268.406_25]),
                     (600, _, false) => ([110.609_375, 249.390_63], [110.625, 249.406_25]),
                     (640, true, true) => ([302.343_75, 366.0], [302.343_75, 366.0]),
@@ -284,10 +293,10 @@ fn wide_frames_keep_the_main_rectangles() {
                     (800, _, _) => ([330.609_38, 469.390_63], [330.625, 469.406_25]),
                     _ => unreachable!(),
                 };
-                let (menu_right, drawn_menu_right) = match (width, menu) {
-                    (480 | 600, _) => (72.0, 74.0),
-                    (_, true) => (302.343_75, 302.343_75),
-                    (_, false) => (44.0, 44.0),
+                let menu_right = match (width, menu) {
+                    (480 | 600, _) => 74.0,
+                    (_, true) => 302.343_75,
+                    (_, false) => 44.0,
                 };
                 let right = width as f32;
                 let caption_left = right - 138.0;
@@ -307,7 +316,7 @@ fn wide_frames_keep_the_main_rectangles() {
                     expected,
                     "{width}, menu {menu}, {count} icons"
                 );
-                assert_eq!(view.geometry["gold-menu"], row([0.0, drawn_menu_right]));
+                assert_eq!(view.geometry["gold-menu"], row([0.0, menu_right]));
                 assert_eq!(view.geometry["gold-title"], row(drawn_title));
                 assert_eq!(view.geometry["gold-toolbar"], toolbar);
                 assert_eq!(

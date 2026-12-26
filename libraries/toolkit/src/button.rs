@@ -344,6 +344,12 @@ impl IconButton {
         }
     }
 
+    /// The side of a plain icon button of `size`, for a caller that has to
+    /// know its room before drawing it.
+    pub fn side_of(ctx: &egui::Context, size: ButtonSize) -> f32 {
+        tokens::ButtonGeometry::for_size(size).height * density(ctx)
+    }
+
     /// The box's side; the icon is 52% of it.
     pub fn size(mut self, size: f32) -> Self {
         self.size = Some(size);
@@ -406,7 +412,7 @@ impl Widget for IconButton {
         let size = size.unwrap_or(if chrome_button {
             chrome.style.icon_button as f32
         } else {
-            geometry.height * density(ui.ctx())
+            Self::side_of(ui.ctx(), control_size)
         });
         let (rect, response) = ui.allocate_exact_size(
             Vec2::splat(size),
