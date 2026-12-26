@@ -169,8 +169,9 @@ on chooser.call
         else raise("UNKNOWN_ACTION",$c) end
       end
     else raise("UNKNOWN_COMMAND","Unknown chooser command") end
+    if $candidate.error!="" then $candidate.refusals=($candidate.refusals ?? 0)+1 end
     $s=$candidate;ch_publish($s);reply(0,json_encode({ok:true}))
   catch $message,$error
-    $s.error=$message;ch_publish($s);reply(10,json_encode({error_code:$error.code,message:$message}))
+    $s.error=$message;$s.refusals=($s.refusals ?? 0)+1;ch_publish($s);reply(10,json_encode({error_code:$error.code,message:$message}))
   end
 end

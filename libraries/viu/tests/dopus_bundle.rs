@@ -9,6 +9,38 @@ use std::{
 };
 use viu::runtime::{Completion, Runtime};
 
+/// A context with the interface text at 18 points, times `text_scale`, and its
+/// chooser metrics as the host gives them. Without motion, so that a scroll
+/// ends in the frame after it starts.
+fn chooser_look(text_scale: f64, height: f32) -> (egui::Context, serde_json::Value, f32) {
+    let ctx = egui::Context::default();
+    let theme = toolkit::Theme::embedded()
+        .with_overlay(toolkit::theme::Overlay {
+            size: Some(18.0),
+            ..Default::default()
+        })
+        .unwrap()
+        .with_ui(settings::model::CommonUi {
+            text_scale,
+            reduced_motion: true,
+            ..Default::default()
+        });
+    viu::appearance::install_theme(&ctx, &theme).unwrap();
+    // The window is never shorter than the host lets it be.
+    let height = height.max(viu::chooser_host::minimum_height(&ctx, 240.0));
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(615.0, height),
+        )),
+        ..Default::default()
+    };
+    ctx.run_ui(input, |_| {}).drop_without_applying_deltas();
+    let metrics = viu::chooser_host::metrics(&ctx);
+    assert_eq!(metrics["height"], json!(height));
+    (ctx, metrics, height)
+}
+
 fn chooser_frame(
     source: &str,
     model: serde_json::Value,
@@ -421,7 +453,7 @@ fn chooser_mix_mounts_shared_frame_and_keeps_native_save_focus_and_rows() {
     open["request"]["title"] = json!("Open file");
     open["request"]["accept_label"] = json!("Open");
     open["request"]["current_name"] = serde_json::Value::Null;
-    runtime.event("chooser.open".into(), open).unwrap();
+    runtime.event("chooser.open".into(), open.clone()).unwrap();
     let completion = done(&runtime, &rx);
     assert_eq!(completion.reply.unwrap().rc, 0);
     let model = completion.model.unwrap();
@@ -433,6 +465,189 @@ fn chooser_mix_mounts_shared_frame_and_keeps_native_save_focus_and_rows() {
     assert_eq!(toggled.reply.unwrap().rc, 0);
     assert_eq!(toggled.model.unwrap()["places_hidden"], false);
     assert!(!preference.exists());
+
+    // The list keeps its room, and the buttons stay in view, with every number
+    // of extra choices and with large text.
+    for (mode, count, height, text_scale) in [
+        ("open", 16, 450.0, 1.0),
+        ("open", 16, 240.0, 1.0),
+        ("save", 16, 450.0, 3.0),
+        ("save", 1, 450.0, 3.0),
+        ("save", 1, 240.0, 3.0),
+        ("open", 2, 450.0, 1.0),
+        ("open", 0, 450.0, 1.0),
+    ] {
+        let (ctx, metrics, height) = chooser_look(text_scale, height);
+        let case = format!("{mode}, {count} choices at {height}, text {text_scale}");
+        let options = json!([{"id":"yes","label":"Yes"},{"id":"no","label":"No"}]);
+        open["request"]["mode"] = json!(mode);
+        open["request"]["choices"] = (0..count)
+            .map(|i| json!({"id":format!("c{i}"),"label":format!("Choice {i}"),"options":options,"default":"yes"}))
+            .collect();
+        runtime.event("chooser.open".into(), open.clone()).unwrap();
+        let mut model = done(&runtime, &rx).model.unwrap();
+        assert_eq!(model["option_rows"], count, "{case}");
+        model["__viu_metrics"] = metrics;
+        let mut view = viu::gold_frame::mount(&source, model).unwrap();
+        let mut time = 0.0;
+        // Whether the last choice is in view, whole, in this frame.
+        let mut frame = |view: &mut viu::view::SceneView, tab: bool| {
+            time += 0.1;
+            let events = [true, false]
+                .into_iter()
+                .filter(|_| tab)
+                .map(|pressed| egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .collect();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(615.0, height),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                view.show(ui);
+            });
+            let last = format!("Choice {}", count - 1);
+            let shown = output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text)
+                    if text.galley.text() == last
+                        && shape.clip_rect.contains(text.pos)
+                        && shape.clip_rect.contains(text.pos + text.galley.size()))
+            });
+            output.drop_without_applying_deltas();
+            shown
+        };
+        for _ in 0..3 {
+            frame(&mut view, false);
+        }
+        let placed = |view: &viu::view::SceneView| {
+            ["location", "files", "cancel", "accept"].map(|id| view.geometry[id])
+        };
+        let before = placed(&view);
+        let [location, files, cancel, accept] = before;
+        let header = view.geometry["gold-header"];
+        assert!(header.bottom() <= location.top(), "{case}");
+        assert!(location.bottom() <= files.top(), "{case}");
+        assert!(files.bottom() <= accept.top(), "{case}");
+        assert!(files.bottom() <= cancel.top(), "{case}");
+        assert!(accept.bottom() <= height, "{case}");
+        let room = height - location.bottom();
+        let share = files.height() / room;
+        assert!(share >= 0.35, "{case}: the list has {share} of {room}");
+        if count == 16 {
+            assert!(!frame(&mut view, false), "{case}");
+            // Tab reaches the last choice, which comes into view and stays.
+            let reached = (0..60).any(|_| {
+                frame(&mut view, true);
+                frame(&mut view, false);
+                frame(&mut view, false)
+            });
+            assert!(reached, "{case}");
+        } else if count > 0 {
+            assert!(frame(&mut view, false), "{case}");
+        }
+        assert_eq!(placed(&view), before, "{case}");
+    }
+
+    // Save selects the stem of the name, so typing replaces it. A refusal comes
+    // into view past the choices, twice when it is refused twice.
+    open["request"]["current_name"] = json!("draft.txt");
+    let options = json!([{"id":"yes","label":"Yes"}]);
+    open["request"]["mode"] = json!("save");
+    open["request"]["choices"] = (0..16)
+        .map(|i| json!({"id":format!("c{i}"),"label":format!("Choice {i}"),"options":options,"default":"yes"}))
+        .collect();
+    for (text_scale, height) in [(1.0, 450.0), (3.0, 240.0)] {
+        let (ctx, metrics, height) = chooser_look(text_scale, height);
+        let case = format!("text {text_scale} at {height}");
+        runtime.event("chooser.open".into(), open.clone()).unwrap();
+        let mut model = done(&runtime, &rx).model.unwrap();
+        assert_eq!(model["focus"], json!({"id":"name","selection":[0,5]}));
+        model["__viu_metrics"] = metrics.clone();
+        let mut view = viu::gold_frame::mount(&source, model.clone()).unwrap();
+        // What the view sends, and whether `text` is in view, whole.
+        let draw = |view: &mut viu::view::SceneView, events: Vec<egui::Event>, text: &str| {
+            let mut sent = Vec::new();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(615.0, height),
+                )),
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                sent.extend(
+                    view.show(ui)
+                        .into_iter()
+                        .map(|event| event.body.to_string()),
+                );
+            });
+            let shown = output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(drawn)
+                    if drawn.galley.text() == text
+                        // Text starts at a whole point, and the clip need not.
+                        && shape.clip_rect.expand(1.0).contains(drawn.pos)
+                        && shape
+                            .clip_rect
+                            .expand(1.0)
+                            .contains(drawn.pos + drawn.galley.size()))
+            });
+            output.drop_without_applying_deltas();
+            (sent, shown)
+        };
+        draw(&mut view, Vec::new(), "");
+        view.request_focus_value(&model["focus"]).unwrap();
+        draw(&mut view, Vec::new(), "");
+        assert_eq!(view.take_focus_error(), None);
+        let (sent, _) = draw(&mut view, vec![egui::Event::Text("new".into())], "");
+        assert!(
+            sent.iter().any(|body| body.contains("new.txt")),
+            "{case}: {sent:?}"
+        );
+
+        let refuse = json!({"command":"result","rc":20,"body":{"message":"Choose a file"}});
+        for turn in 1..=2 {
+            runtime
+                .event("chooser.call".into(), refuse.clone())
+                .unwrap();
+            let mut model = done(&runtime, &rx).model.unwrap();
+            model["__viu_metrics"] = metrics.clone();
+            view.apply_model(model).unwrap();
+            let shown = (0..3).any(|_| draw(&mut view, Vec::new(), "Choose a file").1);
+            assert!(shown, "{case}: refusal {turn}");
+            // Back to the first choice, as with the wheel.
+            let at = view.geometry["controls-scroll"].center();
+            let wheel = vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::MouseWheel {
+                    source: egui::MouseWheelSource::Unknown,
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, 5000.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ];
+            draw(&mut view, wheel, "");
+            // The wheel is smoothed over frames. All of it has to be spent, or
+            // the rest would undo the next reveal.
+            for _ in 0..120 {
+                draw(&mut view, Vec::new(), "");
+            }
+            let (_, first) = draw(&mut view, Vec::new(), "Choice 0");
+            let (_, refusal) = draw(&mut view, Vec::new(), "Choose a file");
+            assert!(first && !refusal, "{case}: after the wheel, {turn}");
+        }
+    }
 }
 
 #[test]
