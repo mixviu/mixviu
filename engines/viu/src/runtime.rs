@@ -585,8 +585,10 @@ impl State {
                 .insert((output.into(), edge.into()), "human".into());
         }
         if (before != after
-            || (matches!(input, PanelInput::SetMode(_) | PanelInput::Pin | PanelInput::Dock)
-                && self.stored_mode(edge) != Some(after)
+            || (matches!(
+                input,
+                PanelInput::SetMode(_) | PanelInput::Pin | PanelInput::Dock
+            ) && self.stored_mode(edge) != Some(after)
                 && !self.protected_mode(edge)
                 && self.mode_flight.is_none()))
             && mode::explicit(input)
@@ -3182,7 +3184,12 @@ fn dispatch_inner(
             let input = match kind {
                 SceneCommand::PanelMode => match args["mode"].as_str().and_then(PanelMode::parse) {
                     Some(mode) => PanelInput::SetMode(mode),
-                    None => return (10, json!({"error_code":"INVALID_ARGS","field":"mode","hint":"Use hidden, pinned or docked"})),
+                    None => {
+                        return (
+                            10,
+                            json!({"error_code":"INVALID_ARGS","field":"mode","hint":"Use hidden, pinned or docked"}),
+                        );
+                    }
                 },
                 SceneCommand::Panel { kind, .. } => match kind {
                     crate::panels::PanelCommand::Show => PanelInput::Reveal,
@@ -3196,7 +3203,10 @@ fn dispatch_inner(
             };
             let restore = kind == SceneCommand::PanelMode && args["intent"] == "restore";
             if kind == SceneCommand::PanelMode && args.get("intent").is_some() && !restore {
-                return (10, json!({"error_code":"INVALID_ARGS","field":"intent","hint":"Omit intent for a user choice or use restore for a live-only change"}));
+                return (
+                    10,
+                    json!({"error_code":"INVALID_ARGS","field":"intent","hint":"Omit intent for a user choice or use restore for a live-only change"}),
+                );
             }
             let legacy_restore = kind == SceneCommand::PanelMode
                 && shared.scene_mode_owner.is_none()
@@ -3236,8 +3246,18 @@ fn dispatch_inner(
                 };
                 match serde_json::from_value(value.clone()) {
                     Ok(revision) if revision == snapshot.revision => Some(revision),
-                    Ok(_) => return (10, json!({"error_code":"conflict","hint":"Read shell.panel.state and retry with its settings_revision"})),
-                    Err(_) => return (10, json!({"error_code":"INVALID_ARGS","field":"expected_revision","hint":"Use settings_revision from shell.panel.state"})),
+                    Ok(_) => {
+                        return (
+                            10,
+                            json!({"error_code":"conflict","hint":"Read shell.panel.state and retry with its settings_revision"}),
+                        );
+                    }
+                    Err(_) => {
+                        return (
+                            10,
+                            json!({"error_code":"INVALID_ARGS","field":"expected_revision","hint":"Use settings_revision from shell.panel.state"}),
+                        );
+                    }
                 }
             } else {
                 None

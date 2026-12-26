@@ -144,7 +144,11 @@ pub(super) fn adopt_table(
                 || (first && shared.scene_modes.contains_key(edge)))
             && !shared.protected_mode(edge)
         {
-            let mode = shared.scene_modes.get(edge).copied().unwrap_or(PanelMode::Hidden);
+            let mode = shared
+                .scene_modes
+                .get(edge)
+                .copied()
+                .unwrap_or(PanelMode::Hidden);
             shared.apply_edge_mode(edge, mode);
             applied.push(edge);
         }
@@ -292,7 +296,9 @@ pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) -> Opt
                         .revision
                         .is_some_and(|r| r != snapshot.revision)
                 {
-                    return Err(json!({"error_code":"conflict","hint":"Read shell.panel.state and retry with its settings_revision"}));
+                    return Err(
+                        json!({"error_code":"conflict","hint":"Read shell.panel.state and retry with its settings_revision"}),
+                    );
                 }
                 let mode_key = format!("shell.panels.{}.mode", owner.id);
                 let mode = match pending.mode {
@@ -424,10 +430,13 @@ pub(super) async fn submit_scene(
         .await
     {
         Ok((rc, body, _)) => {
-            let mut reply = serde_json::from_str::<Value>(&body).ok().filter(Value::is_object);
+            let mut reply = serde_json::from_str::<Value>(&body)
+                .ok()
+                .filter(Value::is_object);
             if let Some(reply) = reply.as_mut() {
                 if rc != 0 && reply["hint"].is_null() {
-                    reply["hint"] = json!("Check the scene loader supports scenes.edge.mode, then retry");
+                    reply["hint"] =
+                        json!("Check the scene loader supports scenes.edge.mode, then retry");
                 }
                 (rc, std::mem::take(reply))
             } else {
@@ -748,11 +757,7 @@ fn loader_adopt_uses_record_ownership_and_preserves_pending_intent() {
         &json!({"modes":{"left":"docked","top":"hidden","right":"pinned"}}),
     );
     assert_eq!(replay["applied"], json!([]));
-    let (_, vacated) = adopt_table(
-        &mut state,
-        &command,
-        &json!({"modes":{"left":"docked"}}),
-    );
+    let (_, vacated) = adopt_table(&mut state, &command, &json!({"modes":{"left":"docked"}}));
     assert_eq!(vacated["applied"], json!(["right"]));
     assert_eq!(
         state.panel("later", "right").snapshot().mode,
