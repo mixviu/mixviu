@@ -701,6 +701,9 @@ fn block_events(mut raw: &str) -> Option<Vec<(Event<'static>, usize)>> {
                 out.events.push(Event::Code(text));
                 out.text_seen = true;
                 out.after_break = false;
+            } else if open.is_empty() || lead.is_some_and(|lead| lead >= at) {
+                // Nor does it lead into the next block, like an empty wrapper.
+                lead = None;
             }
         } else {
             if !kind.is_transparent() {
@@ -863,6 +866,15 @@ mod tests {
             (
                 "<h1>A</h1>\n<source srcset='a'>\n<h2>B</h2>\n",
                 &[0, 0, 1][..],
+            ),
+            // The same for code with nothing in it, but not for its wrapper.
+            (
+                "<h1>A</h1>\n<code><!-- c --></code>\n<h2>B</h2>\n",
+                &[0, 0, 1][..],
+            ),
+            (
+                "<h1>A</h1>\n<div>\n<code></code>\n<h2>B</h2>\n</div>\n",
+                &[0, 1, 1, 1, 1][..],
             ),
         ] {
             let doc = PositionedDocument::parse(source, options);
