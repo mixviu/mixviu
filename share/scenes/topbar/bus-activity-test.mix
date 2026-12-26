@@ -35,8 +35,70 @@ fn power_model($key, $label, $icon) = {}
 fn popup_selection($model) = $model
 '
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/topbar-bus-model.XXXXXXXX"]))
+
+-- Capture actual request bodies on both sides of the loader.
+$runtime = require("../lib/runtime.mix")
+$loader = require("../../../engines/viud/scripts/lib/scenes.mix")
+$trace = {}
+fn host_call($target, $verb, $body)
+  if $verb != "shell.scene.patch" then raise("TEST", $verb) end
+  $trace.shell = push($trace.shell, $body)
+  return {revision:len($trace.shell)}
+end
+fn scene_call($target, $verb, $body)
+  $trace.loader = push($trace.loader, $body)
+  $trace.state = $loader.request($trace.state, after($verb, "scenes."), $body)
+  if $trace.state.rc != 0 then raise("TEST", json_encode($trace.state.response)) end
+  return {ok:true, rc:0, value:$trace.state.response}
+end
+fn size_of($body) = byte_length(json_encode($body))
+fn minute_tick($name, $pair, $path)
+  global $trace
+  $trace = {shell:[], loader:[], state:$loader.initial($tmp, $dir .. "/..", "shell", "scenes", {rpc:fn($t,$c,$a) = host_call($t,$c,$a)})}
+  $trace.state.scenes[$name] = merge($loader.entry($name), {enabled:true,mounted:true,pid:1,generation:1})
+  $ctx = {name:$name, generation:1, loader:"scenes"}
+  for $model in $pair
+    $_ = $runtime.publish_model($ctx, $model, fn($t,$c,$a) = scene_call($t,$c,$a))
+  end
+  if (len($trace.loader) != 2 or len($trace.shell) != 2 or $trace.shell[1].path != $path or
+      json_encode($trace.state.scenes[$name].model) != json_encode($pair[1])) then
+    raise("TEST", $name .. " must deliver the exact minute model in one patch")
+  end
+  $first = size_of($trace.loader[1])
+  $second = size_of($trace.shell[1])
+  $before = size_of(merge($trace.loader[0], {value:$pair[1]}))
+  $forward = size_of(merge($trace.shell[0], {value:$pair[1]}))
+  print("TICK " .. json_encode({scene:$name,path:$path,model:size_of($pair[1]),loader:[$before,$first],shell:[$forward,$second]}))
+  if max($first,$second) * 4 > size_of($pair[1]) then raise("TEST", $name .. " minute exceeds a quarter of its model") end
+end
 try
   $probe = $tmp .. "/publish.mix"
+  -- Freeze the clock and external inputs. Use the shipped buttons, power,
+  -- popup selection and model builders on both sides of the minute.
+  $buttons = "fn button(" .. before(after($source, "fn button("), "fn push_model()")
+  $selection = "fn popup_selection(" .. before(after($source, "fn popup_selection("), "fn leave_popup(")
+  $launchers = "$LAUNCH = " .. before(after($source, "$LAUNCH = "), "-- Desk power actions")
+  write_file($probe, '
+$models = require($1 .. "/../lib/models.mix")
+$p = require($1 .. "/../lib/data.mix")
+$state = {clock:{h24:false},bus_activity:{level:"idle",rate:0},notice:{}}
+$IDENTITY = {desk:"example",vt:"1"}
+$POPUPS = {launcher:"launcher",calendar:"calendar"}
+$OPEN = {}
+fn launcher_themed() = {"start-here":"brand:cyclops"}
+' .. $launchers .. $selection .. replace_must($buttons, "$now = time()", "$now = $tick") .. '
+$pairs = {calendar:[],panel:[],topbar:[]}
+for $tick in [1798279200,1798279260]
+  $pairs.calendar = push($pairs.calendar, merge($models.calendar($tick,0), {marker_size:38}))
+  $pairs.panel = push($pairs.panel, $models.panel({ws_count:4}, {}, $tick))
+  $pairs.topbar = push($pairs.topbar, build_model())
+end
+print(json_encode($pairs))
+')
+  $pairs = json_parse(run_argv_must([env("MIX_TEST_MIX_EXE", "mix"), $probe, $dir], {timeout:4,env:{TZ:"UTC",MIX_PREFIX:"/opt/mix"}}))
+  minute_tick("calendar", $pairs.calendar, "model.full")
+  minute_tick("panel", $pairs.panel, "model.clock.time")
+  minute_tick("topbar", $pairs.topbar, "model.clock.time")
   write_file($probe, $setup .. $publish .. "\npush_model()\n")
   $out = run_argv([env("MIX_TEST_MIX_EXE", "mix"), $probe, $dir], {timeout: 4})
   if not $out.ok then raise("TEST", json_encode($out)) end

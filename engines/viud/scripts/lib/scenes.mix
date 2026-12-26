@@ -185,7 +185,7 @@ fn with_model($source, $model)
 end
 
 fn entry($name)
-  return {name:$name, installed:true, enabled:false, mounted:false, revision:0,
+  return {name:$name, installed:true, enabled:false, mounted:false, revision:0, patch_base:0, model_unsure:false,
     source:nil, model:nil, digest:"", attempted:"", behaviour_digest:"", meta_digest:"",
     generation:0, pid:nil, retiring:nil, status:"disabled", ready:false, converged:false, crashes:0, started:0, restart_at:nil,
     diagnostic:nil, load_diagnostic:nil, diagnostics:[], exit:nil, page:nil, edge:nil, kind:nil, pending:false, legacy_page:false,
@@ -661,7 +661,7 @@ fn invalidate($s, $name)
   if $s.host_live and $e.mounted and $e.source != nil then
     try
       $r = load_managed($s, $e.source, $e.model, 0)
-      $s.scenes[$name].revision = $r.revision
+      $s.scenes[$name] = with_receipt($s.scenes[$name], $r.revision)
     catch $message, $error
       -- Never lose the owned retirement after stop has already happened.
       $s.scenes[$name].diagnostic = {error_code:$error.code, message:$message, context:$error.details}
@@ -719,7 +719,7 @@ fn start($s, $name)
     $e.converged = false
     -- Install the host fence before admitting any messages from the child.
     $r = load_managed($s, $e.source, $e.model, $e.generation)
-    $e.revision = $r.revision
+    $e = with_receipt($e, $r.revision)
     $e.pid = $s.io.launch($dir, $name, $e.generation, $s.host, $s.me)
     $e.status = "starting"
     $e.diagnostic = nil
@@ -970,14 +970,14 @@ fn remount($s, $name, $c, $model)
   $s.remount_error = nil
   try
     $r = load_managed($s, $c.source, $model, $e.generation)
-    $s.scenes[$name].revision = $r.revision
+    $s.scenes[$name] = with_receipt($s.scenes[$name], $r.revision)
     $s.scenes[$name].mounted = true
     return $s
   catch $message, $error
     $new = {error_code:$error.code, message:$message, context:$error.details}
     try
       $r = load_managed($s, $e.source, $e.model, $e.generation)
-      $s.scenes[$name].revision = $r.revision
+      $s.scenes[$name] = with_receipt($s.scenes[$name], $r.revision)
       $s.scenes[$name].mounted = true
       $s.remount_error = $new
     catch $message2, $error2
@@ -1067,9 +1067,10 @@ fn reconcile_one($s, $name, $force)
           fail($failure.error_code, $failure.message, $failure.context)
         end
         $e.revision = $s.scenes[$name].revision
+        $e.patch_base = $s.scenes[$name].patch_base
       else
         $r = load_managed($s, $c.source, $model, $e.generation)
-        $e.revision = $r.revision
+        $e = with_receipt($e, $r.revision)
       end
       $e.source = $c.source
       $e.model = $model
@@ -1571,7 +1572,7 @@ fn reload_group_once($s, $scope, $name, $validated)
     $s.scenes[$n].digest = $c.digest
     $s.scenes[$n].behaviour_digest = $c.behaviour_digest
     $s.scenes[$n].meta_digest = $c.meta_digest
-    $s.scenes[$n].revision = $receipt.revisions[$n]
+    $s.scenes[$n] = with_receipt($s.scenes[$n], $receipt.revisions[$n])
     $s.scenes[$n].mounted = true
     $s.scenes[$n].page = $c.page
     $s.scenes[$n].edge = $c.edge
@@ -2099,7 +2100,8 @@ end
 fn drive_popups_inner($s)
   for each $edge in keys($s.holds)
     $h = $s.holds[$edge]
-    if $h.name != $s.open then
+    -- A remount can move the open scene before the next panel snapshot.
+    if $h.name != $s.open or $s.scenes[$h.name].edge != $edge then
       $s = hold_command($s, $edge, false, nil)
       $s.holds = delete($s.holds, $edge)
     end
@@ -2571,7 +2573,7 @@ fn services($s, $names, $reconnect, $mode_event = true)
           legacy_guard($s, $e.page)
           $r = load_managed($s, $e.source, $e.model, $e.generation)
           $s.scenes[$name].mounted = true
-          $s.scenes[$name].revision = $r.revision
+          $s.scenes[$name] = with_receipt($s.scenes[$name], $r.revision)
         catch $message, $error
           $s.scenes[$name].diagnostic = {error_code:$error.code, message:$message, context:$error.details}
         end
@@ -3001,6 +3003,8 @@ fn editor_reset($s)
       return $s
     end
   else
+    -- The running shipped copy was not replaced: keep its accepted model.
+    if $e.copy != "user" then $s.scenes.editor.model = $e.model end
     $s.scenes.editor.user_dirty = true
   end
   $s.response = {name:"editor"}
@@ -3789,6 +3793,63 @@ fn reset_scene_locked($s, $name, $e)
   return $s
 end
 
+-- A restarted host can issue the same render revision on remount while
+-- the behaviour generation survives. Fence every receipt in the loader.
+fn with_receipt($e, $revision)
+  $e.revision = $revision
+  $e.patch_base = ($e.patch_base ?? 0) + 1
+  $e.model_unsure = false
+  return $e
+end
+
+fn replace_model_path($model, $path, $index, $value)
+  $key = $path[$index]
+  if type($key) != "string" or $key == "" or contains($key, ".") or type($model) != "map" or $model[$key] == nil then
+    fail("SCENES_MODEL", "path must name existing non-null map keys without dots", {index:$index})
+  end
+  if $index + 1 == len($path) then
+    $model[$key] = $value
+  else
+    $model[$key] = replace_model_path($model[$key], $path, $index + 1, $value)
+  end
+  return $model
+end
+
+fn publish_scene_model($s, $e, $args, $partial)
+  $name = $e.name
+  $model = $args.value
+  $path = "model"
+  if $partial then
+    if len($args) != 5 or type($args.base) != "number" or type($args.path) != "list" or len($args.path) == 0 or len($args.path) > 32 or $args.value == nil then
+      fail("SCENES_MODEL", "expected scenes.model.patch {name,generation,base,path,value} with nonempty path of at most 32 keys and non-null value", {})
+    end
+    if $e.model == nil or $e.model_unsure or $args.base != $e.patch_base then
+      fail("SCENES_MODEL_BASE", "publish the complete model with scenes.model {name,generation,value}", {name:$name})
+    end
+    $model = replace_model_path($e.model, $args.path, 0, $args.value)
+    $path = "model." .. join($args.path, ".")
+  elif has_key($args, "base") or has_key($args, "path") then
+    fail("SCENES_MODEL", "use scenes.model.patch for base and path", {})
+  elif len($args) != 3 then
+    fail("SCENES_MODEL", "expected scenes.model {name,generation,value}", {})
+  end
+  if type($model) != "map" then fail("SCENES_MODEL", "value must be the complete model map", {}) end
+  $encoded = json_encode($model)
+  if byte_length($encoded) > 262144 then fail("SCENES_LIMIT", "model exceeds limit", {}) end
+  if $e.model_unsure or $encoded != json_encode($e.model) then
+    $r = $s.io.rpc($s.host, "shell.scene.patch", {scene:$name, path:$path, value:$args.value, generation:$e.generation})
+    if type($r) != "map" or type($r.revision) != "number" then fail("SCENES_SNAPSHOT", "missing model receipt", {name:$name}) end
+    $e = with_receipt($e, $r.revision)
+    $e.model = $model
+    if type($r.diagnostics) == "list" then $e.diagnostics = $r.diagnostics end
+  end
+  $e.diagnostic = nil
+  $e.converged = true
+  $s.scenes[$name] = $e
+  $s.response = {name:$name, accepted:true, revision:$e.revision, patch_base:$e.patch_base}
+  return $s
+end
+
 fn request($s, $command, $args)
   if $s.boot_held == nil then return request_inner($s, $command, $args) end
   -- A full manual pass settles the whole plan, including unchanged scenes.
@@ -3964,7 +4025,7 @@ fn request_inner($s, $command, $args)
       -- Restoring a retired template would only have the next start retire it.
       require_current_template($s, $s.desired.origins[$name] ?? "")
       return reset_scene($s, $name, $e)
-    elif contains(["ready", "confirm", "model"], $command) then
+    elif contains(["ready", "confirm", "model", "model.patch"], $command) then
       if not $e.enabled or $e.pid == nil or type($args.generation) != "number" or $e.generation != $args.generation then
         fail("SCENES_STALE_GENERATION", "behaviour generation is no longer current", {name:$name})
       end
@@ -3978,17 +4039,7 @@ fn request_inner($s, $command, $args)
         $s.scenes[$name].converged = true
         $s.response = {name:$name, generation:$e.generation, converged:true}
       else
-        if not has_key($args, "value") or type($args.value) != "map" then fail("SCENES_MODEL", "value must be the complete model map", {}) end
-        if bytes_len(string_to_bytes(json_encode($args.value))) > 262144 then fail("SCENES_LIMIT", "model exceeds limit", {}) end
-        if not deep_eq($args.value, $e.model) then
-          $r = $s.io.rpc($s.host, "shell.scene.patch", {scene:$name, path:"model", value:$args.value, generation:$e.generation})
-          if type($r) != "map" or type($r.revision) != "number" then fail("SCENES_SNAPSHOT", "missing model receipt", {name:$name}) end
-          $s.scenes[$name].model = $args.value
-          $s.scenes[$name].revision = $r.revision
-          if type($r.diagnostics) == "list" then $s.scenes[$name].diagnostics = $r.diagnostics end
-        end
-        $s.scenes[$name].diagnostic = nil
-        $s.scenes[$name].converged = true
+        $s = publish_scene_model($s, $e, $args, $command == "model.patch")
       end
       $s = drive_popups($s)
     elif contains(["open", "close", "toggle"], $command) then
@@ -4039,6 +4090,12 @@ fn request_inner($s, $command, $args)
     $s.response = {error_code:$error.code, message:$message, context:$error.details}
     if type($args) == "map" and type($args.name) == "string" and has_key($s.scenes, $args.name) and contains(["SCENES_UPSTREAM", "SCENES_TRANSPORT"], $error.code) then
       $s.scenes[$args.name].diagnostic = $s.response
+    end
+    -- The host may have applied a publish whose receipt was lost. Until it
+    -- confirms a whole model, this copy is no base for a partial and no
+    -- reason to skip an equal one.
+    if contains(["model", "model.patch"], $command) and contains(["SCENES_UPSTREAM", "SCENES_TRANSPORT", "SCENES_SNAPSHOT"], $error.code) then
+      $s.scenes[$args.name].model_unsure = true
     end
     -- Failed persistence must not leave an uncommitted desire in memory.
     -- A full-durability write can fail after rename; reread the real file.

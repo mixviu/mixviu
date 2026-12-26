@@ -630,6 +630,11 @@ impl Bus {
         // input in this dispatch, or by a `comp.input.*` key the port just ran
         // (after it, so an injected chord lands in this pass, not the next).
         policy_host::control::apply_bindings(lp);
+        // Window controls and chords can change tile occupancy or chrome
+        // after the work-area refresh at the start of this pass.
+        if lp.inner.comp.has_tile_layout() {
+            policy_host::control::refresh_usable(lp);
+        }
         self.stop_agent(lp);
         // The user keys' commands for other services, fire-and-forget, with the
         // row's args as the body (inputd's rule).
@@ -650,6 +655,14 @@ impl Bus {
         world::comp::visibility::sync_hidden(lp);
         policy_host::project::service_inhibitors(lp);
         service_background_visibility(lp);
+        // Publish the final tile view once per dispatch. The Wayland unlock
+        // dispatch reaches this pass even without a pending Bus request.
+        let locked = world::comp::session_lock::active(lp);
+        let (comp, space) = lp.inner.comp_space_mut();
+        for record in comp.observe_tiles(space, locked) {
+            self.producer
+                .offer_next(move |event_seq| record.with_event_seq(event_seq));
+        }
         // What the port's commands and the chords changed this pass reaches the
         // topics NOW, with its noted causes. The pass above ran before them,
         // so observers see the applied control before its next frame. This

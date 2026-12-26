@@ -686,8 +686,14 @@ on scenes.confirm desc "Child received a successful ready reply {name,generation
   $state = panel_progress($state)
 end
 
-on scenes.model desc "Publish complete runtime model {name,generation,value}; reject stale generations"
+on scenes.model desc "Publish a complete runtime map {name,generation,value} and return patch_base for scenes.model.patch"
   $state = $loader.request($state, "model", $event.args ?? {})
+  reply($state.rc, json_encode($state.response))
+  $state = panel_progress($state)
+end
+
+on scenes.model.patch desc "Replace one runtime subtree {name,generation,base,path,value} using patch_base and a list of map keys"
+  $state = $loader.request($state, "model.patch", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
   $state = panel_progress($state)
 end

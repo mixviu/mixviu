@@ -1200,6 +1200,15 @@ impl Widgets {
         self.focus_selection = selection;
         Ok(())
     }
+    /// Take the pending focus, so that a pass that only measures leaves it for
+    /// the pass that shows the widget.
+    pub fn hold_focus(&mut self) -> (Option<String>, Option<[usize; 2]>) {
+        (self.focus.take(), self.focus_selection.take())
+    }
+    /// Give back what [`hold_focus`](Self::hold_focus) took.
+    pub fn restore_focus(&mut self, held: (Option<String>, Option<[usize; 2]>)) {
+        (self.focus, self.focus_selection) = held;
+    }
     pub fn image_states(&self) -> Value {
         self.images.states()
     }
@@ -1458,16 +1467,77 @@ impl Widgets {
                     // Reserve the right fields before laying out the notice.
                     let mut rect = ui.available_rect_before_wrap();
                     let fields = value["right"].as_array().unwrap();
+                    let spacing = ui.spacing().item_spacing.x;
                     if !fields.is_empty() {
                         let right = ui.with_layout(
                             egui::Layout::right_to_left(egui::Align::Center),
                             |ui| {
-                                for item in fields {
-                                    ui.small(item.as_str().unwrap());
+                                let mut remaining = rect.width();
+                                let mut visible = Vec::with_capacity(fields.len());
+                                // Fit the most important fields first. Paint the
+                                // retained suffix in its original order.
+                                for field in fields.iter().rev() {
+                                    let text = egui::RichText::new(field.as_str().unwrap()).small();
+                                    let mut job = std::sync::Arc::unwrap_or_clone(
+                                        egui::WidgetText::from(text).into_layout_job(
+                                            ui.style(),
+                                            egui::FontSelection::Default,
+                                            ui.text_valign(),
+                                        ),
+                                    );
+                                    job.halign = egui::Align::RIGHT;
+                                    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+                                    if galley.size().x > remaining {
+                                        if visible.is_empty() && remaining > 0.0 {
+                                            let mut job = (*galley.job).clone();
+                                            job.wrap = egui::text::TextWrapping::truncate_at_width(
+                                                remaining,
+                                            );
+                                            let elided =
+                                                ui.fonts_mut(|fonts| fonts.layout_job(job));
+                                            if elided.size().x <= remaining {
+                                                visible.push(elided);
+                                            }
+                                        }
+                                        break;
+                                    }
+                                    remaining -= galley.size().x + spacing;
+                                    visible.push(galley);
+                                }
+                                ui.set_clip_rect(ui.clip_rect().intersect(rect));
+                                // Omitted fields still have their full accessible labels.
+                                let omitted = &fields[..fields.len() - visible.len()];
+                                let sense = if ui.memory(|m| m.options.screen_reader) {
+                                    Sense::focusable_noninteractive()
+                                } else {
+                                    Sense::hover()
+                                };
+                                for (index, field) in omitted.iter().enumerate() {
+                                    let response = ui.interact(
+                                        egui::Rect::from_min_size(
+                                            rect.right_top(),
+                                            egui::Vec2::ZERO,
+                                        ),
+                                        ui.make_persistent_id(("omitted-status-field", index)),
+                                        sense,
+                                    );
+                                    response.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::Role::Label,
+                                            ui.is_enabled(),
+                                            field.as_str().unwrap(),
+                                        )
+                                    });
+                                }
+                                for galley in visible.into_iter().rev() {
+                                    ui.add(egui::Label::new(galley));
                                 }
                             },
                         );
-                        rect.max.x = (right.response.rect.left() - ui.spacing().item_spacing.x)
+                        // With no field drawn the row has no left edge: keep the
+                        // whole bar for the notice.
+                        rect.max.x = (right.response.rect.left() - spacing)
+                            .min(rect.max.x)
                             .max(rect.min.x);
                     }
                     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
