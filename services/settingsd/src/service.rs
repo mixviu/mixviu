@@ -608,12 +608,16 @@ impl Ctx {
 }
 
 /// A forwarded import's refusal, with the hint every import refusal carries.
-/// A body that is not an object comes from a broker, not the authority, and is
-/// kept as the message. The reply's `error` header is not touched.
+/// A body that is not an object comes from a broker, not the authority: its
+/// text is kept as the message. The reply's `error` header is not touched.
 fn import_refusal(answer: String) -> String {
     let error = match serde_json::from_str::<Value>(&answer) {
         Ok(error) if error.is_object() => error,
-        _ => json!({"status": "authority_unreachable", "message": answer}),
+        _ => json!({
+            "status": "broker_refused",
+            "message": answer,
+            "hint": "Check the remote policy for settings.import on the authority's node, or run the import there",
+        }),
     };
     import_hint(error).to_string()
 }
@@ -1611,7 +1615,12 @@ mod tests {
             let error = relayed(body);
             assert!(error["hint"].as_str().is_some_and(|hint| !hint.is_empty()));
         }
-        assert_eq!(relayed("not allowed here")["message"], "not allowed here");
+        let refused = relayed("not allowed here");
+        assert_eq!(refused["message"], "not allowed here");
+        assert_eq!(refused["status"], "broker_refused");
+        let blank = import_hint(json!({"status":"odd","message":" "}));
+        let fallback = "Correct the request using the import diagnostics";
+        assert_eq!(blank["hint"], fallback);
     }
 
     /// A mirror forwards these to its authority, whose broker judges them by

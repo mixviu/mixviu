@@ -507,6 +507,7 @@ pub(crate) fn import_hint(mut error: Value) -> Value {
         Some("revision_exhausted") => "Ask the settingsd operator to check this profile",
         _ => error["message"]
             .as_str()
+            .filter(|message| !message.trim().is_empty())
             .unwrap_or("Correct the request using the import diagnostics"),
     };
     error["hint"] = json!(hint);
