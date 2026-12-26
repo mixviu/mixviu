@@ -74,7 +74,15 @@ fn remove_open_apps(rows: &mut Vec<Value>, open: &HashSet<String>) {
     rows.retain(|row| !open.contains(row["app_id"].as_str().unwrap()));
 }
 
-fn close_update(saved: Value, closed: Vec<Value>, stamp: u64) -> Option<Value> {
+struct CloseUpdate {
+    places: Option<Value>,
+    skipped: Vec<String>,
+}
+
+fn close_update(saved: Value, closed: Vec<Value>, stamp: u64) -> CloseUpdate {
+    let Value::Object(mut saved) = saved else {
+        unreachable!("read returns an object");
+    };
     let mut apps = Map::new();
     for row in closed {
         let app_id = row["app_id"].as_str().unwrap();
@@ -87,8 +95,18 @@ fn close_update(saved: Value, closed: Vec<Value>, stamp: u64) -> Option<Value> {
             rows.push(row);
         }
     }
+    let mut room = MAX_APPS.saturating_sub(saved.len());
+    let mut skipped = Vec::new();
     apps.retain(|id, rows| {
-        let mut prior = saved[id].clone();
+        let Some(prior) = saved.get(id) else {
+            if room == 0 {
+                skipped.push(id.clone());
+                return false;
+            }
+            room -= 1;
+            return true;
+        };
+        let mut prior = prior.clone();
         for row in prior.as_array_mut().into_iter().flatten() {
             if let Some(row) = row.as_object_mut() {
                 row.remove("saved_at");
@@ -96,11 +114,16 @@ fn close_update(saved: Value, closed: Vec<Value>, stamp: u64) -> Option<Value> {
         }
         *rows != prior
     });
-    if apps.is_empty() {
-        return None;
-    }
-    let now = Value::Object(apps.into_iter().take(MAX_APPS).collect());
-    Some(merge(now, saved, stamp).0)
+    let places = (!apps.is_empty()).then(|| {
+        // Stamp the changed lists through merge. A close preserves all other
+        // apps, even if an older file is already over capacity.
+        let (Value::Object(updated), _) = merge(Value::Object(apps), json!({}), stamp) else {
+            unreachable!("merge returns an object");
+        };
+        saved.extend(updated);
+        Value::Object(saved)
+    });
+    CloseUpdate { places, skipped }
 }
 
 pub fn closed(lp: &mut Loop) {
@@ -122,7 +145,13 @@ pub fn closed(lp: &mut Loop) {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    if let Some(places) = close_update(read(), rows, stamp)
+    let update = close_update(read(), rows, stamp);
+    for app in update.skipped {
+        model::info!(
+            "window places at close: skipped {app} at capacity; comp.windows.forget makes room"
+        );
+    }
+    if let Some(places) = update.places
         && let Err(error) = store(places)
     {
         model::warn!("window places at close: {error}");
@@ -193,6 +222,7 @@ pub fn capture_windows(
             space,
             window.geometry().size,
             &app_id,
+            None,
         ));
     }
     Value::Object(apps)
@@ -248,7 +278,9 @@ mod tests {
             "term": [{"app_id": "term", "workspace": 1, "saved_at": 7}],
             "other": [{"workspace": 2, "saved_at": 6}]
         });
-        let places = close_update(old.clone(), vec![term_at(3)], 10).unwrap();
+        let places = close_update(old.clone(), vec![term_at(3)], 10)
+            .places
+            .unwrap();
         assert_eq!(
             places["term"],
             json!([{"app_id": "term", "workspace": 3, "saved_at": 10}])
@@ -260,19 +292,23 @@ mod tests {
     fn close_skips_an_app_with_another_window() {
         let mut closed = vec![term_at(3)];
         remove_open_apps(&mut closed, &["term".to_owned()].into_iter().collect());
-        assert!(close_update(json!({}), closed, 10).is_none());
+        assert!(close_update(json!({}), closed, 10).places.is_none());
     }
 
     #[test]
     fn close_replaces_the_list_with_only_this_pass() {
         let saved = json!({"term": [term_at(1), term_at(2), term_at(3)]});
-        let places = close_update(saved.clone(), vec![term_at(6)], 10).unwrap();
+        let places = close_update(saved.clone(), vec![term_at(6)], 10)
+            .places
+            .unwrap();
         assert_eq!(
             places["term"],
             json!([{"app_id": "term", "workspace": 6, "saved_at": 10}])
         );
 
-        let places = close_update(saved, vec![term_at(5), term_at(6)], 10).unwrap();
+        let places = close_update(saved, vec![term_at(5), term_at(6)], 10)
+            .places
+            .unwrap();
         assert_eq!(
             places["term"],
             json!([
@@ -285,20 +321,41 @@ mod tests {
     #[test]
     fn close_skips_unchanged_rows_even_with_an_old_stamp() {
         let saved = json!({"term": [{"app_id": "term", "workspace": 1, "saved_at": 7}]});
-        assert!(close_update(saved, vec![term_at(1)], 10).is_none());
+        assert!(close_update(saved, vec![term_at(1)], 10).places.is_none());
     }
 
     #[test]
-    fn close_evicts_the_oldest_app_at_capacity() {
+    fn close_keeps_every_saved_app_at_capacity() {
         let mut saved = json!({});
-        for stamp in 0..64 {
+        for stamp in 0..63 {
             saved[format!("saved{stamp}")] = json!([{"saved_at": stamp}]);
         }
-        let places = close_update(saved, vec![term_at(1)], 64).unwrap();
-        assert_eq!(places.as_object().unwrap().len(), 64);
-        assert!(places.get("saved0").is_none());
-        assert_eq!(places["saved1"][0]["saved_at"], 1);
-        assert_eq!(places["term"][0]["saved_at"], 64);
+        let step = close_update(
+            saved.clone(),
+            vec![term_at(1), json!({"app_id": "viewer", "workspace": 2})],
+            64,
+        );
+        assert_eq!(step.skipped, ["viewer"]);
+        let mut full = step.places.unwrap();
+        assert_eq!(full.as_object().unwrap().len(), 64);
+        assert_eq!(full["term"][0]["saved_at"], 64);
+
+        for n in 0..65 {
+            let id = format!("new{n}");
+            let step = close_update(full.clone(), vec![json!({"app_id": id})], 65 + n);
+            assert!(
+                step.places.is_none(),
+                "{id} must leave the full store alone"
+            );
+            assert_eq!(step.skipped, [id]);
+        }
+        let step = close_update(full.clone(), vec![term_at(3)], 130);
+        assert!(step.skipped.is_empty());
+        full["term"] = json!([{"app_id": "term", "workspace": 3, "saved_at": 130}]);
+        let mut updated = step.places.unwrap();
+        assert_eq!(updated, full);
+        updated.as_object_mut().unwrap().remove("term");
+        assert_eq!(updated, saved);
     }
 
     #[test]

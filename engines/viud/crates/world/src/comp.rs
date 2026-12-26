@@ -209,6 +209,7 @@ pub fn ordinary_app(record: &SurfaceRecord<SurfaceHandle>) -> Option<String> {
 }
 
 /// Build a remembered row from the caller's resolved window and size.
+/// At close, the last drawn rectangle can supply the bounds for output selection.
 pub fn place_row(
     comp: &CompState,
     record: &SurfaceRecord<SurfaceHandle>,
@@ -216,6 +217,7 @@ pub fn place_row(
     space: &protocols::space::state::SpaceState,
     size: Size<i32, Logical>,
     app_id: &str,
+    bbox_if_empty: Option<Rectangle<i32, Logical>>,
 ) -> Value {
     let location = space.state.element_location(window).unwrap_or_default();
     let placement = comp.placement(record.id());
@@ -227,7 +229,11 @@ pub fn place_row(
         .output()
         .map(str::to_owned)
         .or_else(|| saved.as_ref().map(|g| g.output.clone()))
-        .or_else(|| geometry::window_output(&space.state, window).map(|o| o.name()));
+        .or_else(|| {
+            let bbox = space.state.element_bbox(window)?;
+            let bbox = bbox_if_empty.filter(|_| bbox.is_empty()).unwrap_or(bbox);
+            geometry::stable_output(&space.state, bbox).map(|o| o.name())
+        });
     let geometry = saved.map_or_else(
         || json!({"x":location.x,"y":location.y,"w":size.w,"h":size.h}),
         |g| json!({"x":g.x,"y":g.y,"w":g.w,"h":g.h}),

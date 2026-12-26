@@ -323,7 +323,10 @@ pub fn snapshot_popup_windows(
     }));
 }
 
-fn stable_output(space: &Space<Window>, bbox: Rectangle<i32, Logical>) -> Option<Output> {
+pub(super) fn stable_output(
+    space: &Space<Window>,
+    bbox: Rectangle<i32, Logical>,
+) -> Option<Output> {
     // Use the gap between the two rectangles on each axis to measure distance.
     let gap = |start: i32, size: i32, other_start: i32, other_size: i32| {
         let start = i128::from(start);
