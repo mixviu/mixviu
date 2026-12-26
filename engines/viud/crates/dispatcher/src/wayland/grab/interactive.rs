@@ -27,6 +27,7 @@ pub struct InteractiveGrab {
     handle: SurfaceHandle,
     ended: bool,
     shortcut: bool,
+    edges: u32,
 }
 
 impl InteractiveGrab {
@@ -63,7 +64,7 @@ fn cancel_matching(
     matches: impl FnOnce(&SurfaceHandle) -> bool,
     time: u32,
 ) -> bool {
-    let Some(handle) = revoke_matching(dispatch, matches, time) else {
+    let Some(handle) = revoke_matching(dispatch, |grab| matches(&grab.handle), time) else {
         return false;
     };
     dispatch.push_surface_event(SurfaceEvent::Interactive {
@@ -73,20 +74,22 @@ fn cancel_matching(
     true
 }
 
-/// Drop the grab if its window matches. Unsetting it reports End.
+/// Drop the interactive grab if it matches. Unsetting queues End. A caller
+/// can queue Abandon immediately after it, so the host drains both before
+/// applying the move and the zone never commits.
 fn revoke_matching(
     dispatch: &mut Dispatch,
-    matches: impl FnOnce(&SurfaceHandle) -> bool,
+    matches: impl FnOnce(&InteractiveGrab) -> bool,
     time: u32,
 ) -> Option<SurfaceHandle> {
     let pointer = dispatch.seat.seat.get_pointer()?;
     let handle = pointer
         .with_grab(|_, grab| {
             grab.downcast_ref::<InteractiveGrab>()
+                .filter(|grab| matches(grab))
                 .map(|grab| grab.handle.clone())
         })
-        .flatten()
-        .filter(matches)?;
+        .flatten()?;
     pointer.unset_grab_without_focus_restore(dispatch, SERIAL_COUNTER.next_serial(), time);
     Some(handle)
 }
@@ -141,6 +144,7 @@ pub fn start(
         handle,
         ended: false,
         shortcut: false,
+        edges,
     };
     let serial = serial.unwrap_or_else(|| SERIAL_COUNTER.next_serial());
     pointer.set_grab(dispatch, grab, serial, Focus::Clear);
@@ -219,6 +223,7 @@ fn start_compositor(
         handle,
         ended: false,
         shortcut: shortcut.is_some(),
+        edges,
     };
     pointer.set_grab(dispatch, grab, SERIAL_COUNTER.next_serial(), Focus::Clear);
     true
@@ -277,6 +282,18 @@ pub fn abandon_shortcut_of(dispatch: &mut Dispatch, handle: &SurfaceHandle) -> b
         crate::state::event_time_ms(),
         InteractiveOp::Abandon,
     )
+}
+
+/// Release a move without applying its last delta or committing a tiling
+/// zone. Resizes use the normal End from pointer teardown.
+pub(in crate::wayland) fn abandon_move(dispatch: &mut Dispatch, time: u32) {
+    dispatch.window_action_buttons.end_drag();
+    if let Some(handle) = revoke_matching(dispatch, |grab| grab.edges == 0, time) {
+        dispatch.push_surface_event(SurfaceEvent::Interactive {
+            handle,
+            op: InteractiveOp::Abandon,
+        });
+    }
 }
 
 pub fn release_shortcut(dispatch: &mut Dispatch, button: u32, serial: Serial, time: u32) {
