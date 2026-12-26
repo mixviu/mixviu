@@ -466,7 +466,7 @@ impl WindowFrame {
         }
         ui.ctx()
             .data_mut(|d| d.insert_temp(egui::Id::unique("viu-window-client"), self.client));
-        if !self.client && !header {
+        if toolkit::titlebar::hidden(ui.ctx()) || (!self.client && !header) {
             toolkit::titlebar::hosting::band(ui.ctx(), 0.0);
             return;
         }

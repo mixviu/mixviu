@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! viud's applied decision, not a second interpretation of window placement.
-use super::Corners;
+use super::WindowFrameState;
 use bus::native_client::{
     BoundedIncomingEvent, BoundedIncomingReceiver, ConnState, SupervisedClient,
 };
@@ -70,17 +70,18 @@ struct FollowerOwner {
 
 impl FollowerOwner {
     fn publish(&self, decision: Decision) {
-        let key = Corners::key(self.viewport);
-        let corners = Corners {
+        let key = WindowFrameState::key(self.viewport);
+        let corners = WindowFrameState {
             clipped: decision.clipped,
             square: decision.square,
+            bar_hidden: decision.bar_hidden,
         };
         let follow = egui::Id::unique(("toolkit.follow-occlusion", self.viewport));
         let hidden = compositor_hidden::key(self.viewport);
         let repaint = self.ctx.data_mut(|d| {
             let was_hidden = d.get_temp::<bool>(hidden).unwrap_or(false);
             let hide = decision.hidden && d.get_temp::<bool>(follow) == Some(true);
-            let changed = d.get_temp::<Corners>(key).unwrap_or_default() != corners;
+            let changed = d.get_temp::<WindowFrameState>(key).unwrap_or_default() != corners;
             d.insert_temp(key, corners);
             d.insert_temp(hidden, hide);
             !hide && (was_hidden || changed)
@@ -113,6 +114,7 @@ impl Drop for FollowerOwner {
 /// The default is the safe state: the client masks its corners and paints.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Decision {
+    bar_hidden: bool,
     clipped: bool,
     square: bool,
     hidden: bool,
@@ -126,6 +128,7 @@ struct WindowRow {
     same_surface: bool,
     clipped: bool,
     square: bool,
+    bar_hidden: bool,
     invisible: bool,
     minimized: bool,
     occluded: bool,
@@ -177,6 +180,7 @@ impl WindowOwner {
                 same_surface: row["wayland_surface_id"].as_u64() == Some(self.surface),
                 clipped: row["content_clipped"] == true,
                 square: row["square_corners"] == true,
+                bar_hidden: row["title_bar"] == "hidden",
                 invisible: row["visible"] == false,
                 minimized: row["minimized"] == true,
                 occluded: row["occluded"] == true,
@@ -191,12 +195,20 @@ impl WindowOwner {
             .map(|row| Decision {
                 clipped: row.clipped,
                 square: row.square,
+                bar_hidden: row.bar_hidden,
                 // viud's occlusion record requires complete opaque coverage.
                 hidden: row.invisible || row.minimized || row.occluded,
             })
             .reduce(|a, b| Decision {
+                bar_hidden: a.bar_hidden || b.bar_hidden,
                 clipped: a.clipped || b.clipped,
-                square: a.square || b.square,
+                // A row that does not supply the mask cannot override the
+                // shape of a compositor clip, even for the same surface.
+                square: match (a.clipped, b.clipped) {
+                    (true, false) => a.square,
+                    (false, true) => b.square,
+                    _ => a.square || b.square,
+                },
                 hidden: a.hidden && b.hidden,
             })
             .unwrap_or_default()
@@ -336,13 +348,18 @@ impl WindowOwner {
             }
             ("content_clipped", Some(Value::Bool(v))) => row.clipped = *v,
             ("square_corners", Some(Value::Bool(v))) => row.square = *v,
+            ("title_bar", Some(v)) if v.is_string() || v.is_null() => {
+                row.bar_hidden = v == "hidden";
+            }
             ("visible", Some(Value::Bool(v))) => row.invisible = !*v,
             ("minimized", Some(Value::Bool(v))) => row.minimized = *v,
             ("occluded", Some(Value::Bool(v))) => row.occluded = *v,
             ("pid" | "wayland_surface_id", _) => self.read_row(id, get).await,
-            ("content_clipped" | "square_corners" | "visible" | "minimized" | "occluded", _)
-                if row.ours() =>
-            {
+            (
+                "title_bar" | "content_clipped" | "square_corners" | "visible" | "minimized"
+                | "occluded",
+                _,
+            ) if row.ours() => {
                 self.read_row(id, get).await;
             }
             _ => {}
@@ -411,6 +428,7 @@ fn bind(
                 return;
             };
             runtime.block_on(async move {
+                let comp = std::env::var("MIX_VIU_COMP_SERVICE").unwrap_or_else(|_| "comp".into());
                 let client = SupervisedClient::connect_options(
                     &format!("csd-{}-{sequence}", std::process::id()),
                     &bus::client_helpers::resolve_noded_url(),
@@ -425,7 +443,7 @@ fn bind(
                 tokio::select! {
                     biased;
                     _ = closed => {}
-                    _ = follow(&client, &mut incoming, &owner, surface, server_pid) => {}
+                    _ = follow(&client, &mut incoming, &owner, &comp, surface, server_pid) => {}
                 }
                 // Release once, before close can await while a replacement
                 // follower starts for the same viewport.
@@ -522,11 +540,11 @@ async fn follow(
     client: &SupervisedClient,
     incoming: &mut BoundedIncomingReceiver,
     owner: &FollowerOwner,
+    comp: &str,
     surface: u32,
     server_pid: u32,
 ) {
-    let comp = std::env::var("MIX_VIU_COMP_SERVICE").unwrap_or_else(|_| "comp".into());
-    let mut window = WindowOwner::new(&comp, std::process::id(), surface, server_pid);
+    let mut window = WindowOwner::new(comp, std::process::id(), surface, server_pid);
     let mut state = client.subscribe_state();
     let mut generation = 0;
     let mut subscribed = false;
@@ -544,7 +562,7 @@ async fn follow(
     let mut get = async |path: &str| {
         tokio::time::timeout(
             deadline,
-            client.call(&comp, "comp.props.get", json!({"path": path})),
+            client.call(comp, "comp.props.get", json!({"path": path})),
         )
         .await
         .ok()
@@ -577,7 +595,7 @@ async fn follow(
                 watching = matches!(
                     tokio::time::timeout(
                         deadline,
-                        client.call(&comp, "comp.props.watch", json!({}))
+                        client.call(comp, "comp.props.watch", json!({}))
                     )
                     .await,
                     Ok(Ok(_))
@@ -722,6 +740,191 @@ mod tests {
         assert!(window.decision().clipped && !window.decision().hidden);
         assert_eq!(props.requests, ["info.wayland_server_pid", "windows"]);
         window
+    }
+
+    #[tokio::test]
+    async fn one_bar_delta_resizes_the_band_without_a_bus_read() {
+        let ctx = egui::Context::default();
+        crate::install(&ctx, &crate::Theme::embedded());
+        let owner = FollowerOwner {
+            ctx: ctx.clone(),
+            viewport: egui::ViewportId::ROOT,
+        };
+        let mut window = subscribed().await;
+        let mut props = Props::default();
+        let mut client = row();
+        client["title_bar"] = json!("client");
+        window.set_row("s1", &client);
+        let registry = crate::Registry::<()>::new();
+        let strings = crate::Strings::new("");
+        let measure = |decision: Decision| {
+            owner.publish(decision);
+            let mut height = 0.0;
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                let top = ui.available_rect_before_wrap().top();
+                crate::titlebar::show(ui, "Test", None, &registry, &(), &strings);
+                height = ui.available_rect_before_wrap().top() - top;
+            })
+            .drop_without_applying_deltas();
+            height
+        };
+        let original = measure(window.decision());
+        assert!(original > 0.0);
+        for (seq, state, height) in [(1, "hidden", 0.0), (2, "shown", original)] {
+            let change = json!({"path":"windows.s1.title_bar","new":state});
+            send(&mut window, &mut props, numbered(seq, change)).await;
+            assert_eq!(measure(window.decision()), height);
+            assert!(props.requests.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn live_followers_publish_each_surface_to_its_own_viewport() {
+        tokio::task::LocalSet::new()
+            .run_until(check_live_followers())
+            .await;
+    }
+
+    async fn check_live_followers() {
+        let broker = test_broker::Broker::start();
+        let comp = Arc::new(
+            SupervisedClient::connect_options("comp", &broker.url)
+                .connect()
+                .await
+                .unwrap(),
+        );
+        let mut requests = comp.incoming().unwrap();
+        let server = comp.clone();
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = reads.clone();
+        let responder = tokio::spawn(async move {
+            while let Some(request) = requests.recv().await {
+                let body = if request.command == "comp.props.get" {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    let pid = std::process::id();
+                    let args: Value = serde_json::from_str(&request.body).unwrap();
+                    match args["path"].as_str() {
+                        Some("info.instance") => json!("test"),
+                        Some("info.wayland_server_pid") => json!(123),
+                        Some("windows") => json!({
+                            "s1":{"pid":pid,"wayland_surface_id":9,"content_clipped":true,"title_bar":"client"},
+                            "s2":{"pid":pid,"wayland_surface_id":10,"content_clipped":true,"title_bar":"client"}
+                        }),
+                        _ => Value::Null,
+                    }
+                } else {
+                    json!({})
+                };
+                server
+                    .respond_parts(
+                        request.generation,
+                        &request.from,
+                        &request.command,
+                        request.id.as_deref(),
+                        0,
+                        &body.to_string(),
+                    )
+                    .await
+                    .unwrap();
+            }
+        });
+        let ctx = egui::Context::default();
+        let root = egui::ViewportId::ROOT;
+        let child = egui::ViewportId::from_hash_of("child");
+        let start = |surface, viewport| {
+            let url = broker.url.clone();
+            let ctx = ctx.clone();
+            tokio::task::spawn_local(async move {
+                let name = format!("follower-{surface}");
+                let client = SupervisedClient::connect_options(&name, &url)
+                    .bounded_incoming(32)
+                    .start();
+                let mut incoming = client.incoming_bounded().unwrap();
+                follow(
+                    &client,
+                    &mut incoming,
+                    &FollowerOwner { ctx, viewport },
+                    "comp",
+                    surface,
+                    123,
+                )
+                .await;
+            })
+        };
+        let root_task = start(9, root);
+        let child_task = start(10, child);
+        let frame = |viewport| {
+            ctx.data(|d| {
+                d.get_temp::<WindowFrameState>(WindowFrameState::key(viewport))
+                    .unwrap_or_default()
+            })
+        };
+        async fn wait(check: impl Fn() -> bool) {
+            tokio::time::timeout(Duration::from_secs(4), async {
+                while !check() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+        wait(|| frame(root).clipped && frame(child).clipped).await;
+        let baseline = reads.load(Ordering::Relaxed);
+        for (path, new) in [
+            ("windows.s1.title_bar", json!("hidden")),
+            ("windows.s1.square_corners", json!(true)),
+            ("windows.s1.content_clipped", json!(false)),
+            ("windows.s2.content_clipped", json!(false)),
+        ] {
+            let mut message = bus::BusMessage::new();
+            message.set("command", "props.changed");
+            message.body = json!({"path":path,"new":new}).to_string();
+            let headers = BTreeMap::from([
+                ("name".into(), "comp.props.changed".into()),
+                ("retain".into(), "false".into()),
+            ]);
+            let (rc, body, _) = comp
+                .call_with_headers_raw("noded", "topic.publish", &headers, &message.to_wire())
+                .await
+                .unwrap();
+            assert_eq!(rc, 0, "{body}");
+            if path == "windows.s1.content_clipped" {
+                wait(|| !frame(root).clipped).await;
+                assert!(frame(child).clipped);
+            }
+        }
+        wait(|| !frame(child).clipped).await;
+        assert!(frame(root).bar_hidden && frame(root).square);
+        assert!(!frame(child).bar_hidden && !frame(child).square);
+        assert_eq!(reads.load(Ordering::Relaxed), baseline);
+        crate::install(&ctx, &crate::Theme::embedded());
+        let measure = |viewport_id| {
+            let mut height = 0.0;
+            let mut input = egui::RawInput {
+                viewport_id,
+                ..Default::default()
+            };
+            input.viewports.entry(viewport_id).or_default();
+            ctx.run_ui(input, |ui| {
+                let top = ui.available_rect_before_wrap().top();
+                crate::titlebar::show(
+                    ui,
+                    "Test",
+                    None,
+                    &crate::Registry::<()>::new(),
+                    &(),
+                    &crate::Strings::new(""),
+                );
+                height = ui.available_rect_before_wrap().top() - top;
+            })
+            .drop_without_applying_deltas();
+            height
+        };
+        assert_eq!(measure(root), 0.0);
+        assert!(measure(child) > 0.0);
+        for task in [root_task, child_task, responder] {
+            task.abort();
+        }
     }
 
     #[tokio::test]
@@ -916,7 +1119,10 @@ mod tests {
             viewport: egui::ViewportId::ROOT,
         };
         owner.publish(window.decision());
-        assert!(!Corners::of(&ctx).square, "older rows omit the shape");
+        assert!(
+            !WindowFrameState::of(&ctx).square,
+            "older rows omit the shape"
+        );
         let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let observed = wakes.clone();
         ctx.set_request_repaint_callback(move |request| {
@@ -928,12 +1134,12 @@ mod tests {
                 ctx.run_ui(egui::RawInput::default(), |_| {})
                     .drop_without_applying_deltas();
             }
-            let before = Corners::of(&ctx);
+            let before = WindowFrameState::of(&ctx);
             wakes.store(0, Ordering::Relaxed);
             let delta = json!({"path": "windows.s1.square_corners", "new": square});
             send(&mut window, &mut props, event("comp.props.changed", delta)).await;
             owner.publish(window.decision());
-            let after = Corners::of(&ctx);
+            let after = WindowFrameState::of(&ctx);
             assert!(before.clipped && after.clipped);
             assert_eq!(after.square, square);
             assert_eq!(wakes.load(Ordering::Relaxed), usize::from(before != after));
@@ -1112,11 +1318,12 @@ mod tests {
     async fn ended_follower_stream_restores_client_mask_for_its_viewport() {
         let ctx = egui::Context::default();
         let viewport = egui::ViewportId::from_hash_of("child");
-        let root_key = Corners::key(egui::ViewportId::ROOT);
-        let child_key = Corners::key(viewport);
-        let corners = Corners {
+        let root_key = WindowFrameState::key(egui::ViewportId::ROOT);
+        let child_key = WindowFrameState::key(viewport);
+        let corners = WindowFrameState {
             clipped: true,
             square: true,
+            bar_hidden: true,
         };
         ctx.data_mut(|d| {
             d.insert_temp(root_key, corners);
@@ -1133,9 +1340,9 @@ mod tests {
             while let Some(_event) = incoming.recv().await {}
         }
         .await;
-        let child = ctx.data(|d| d.get_temp::<Corners>(child_key));
-        assert_eq!(child, Some(Corners::default()));
-        assert_eq!(Corners::of(&ctx), corners);
+        let child = ctx.data(|d| d.get_temp::<WindowFrameState>(child_key));
+        assert_eq!(child, Some(WindowFrameState::default()));
+        assert_eq!(WindowFrameState::of(&ctx), corners);
     }
 
     #[test]
@@ -1201,6 +1408,16 @@ mod tests {
     }
 
     #[test]
+    fn a_non_clipping_row_cannot_square_the_mask() {
+        let mut square = row();
+        square["square_corners"] = json!(true);
+        square["content_clipped"] = json!(false);
+        let window = holding(&[("s1", row()), ("s2", square)]);
+        assert!(window.decision().clipped);
+        assert!(!window.decision().square);
+    }
+
+    #[test]
     fn only_a_hidden_surface_suspends_an_opted_in_viewport() {
         let ctx = egui::Context::default();
         let viewport = egui::ViewportId::ROOT;
@@ -1211,6 +1428,7 @@ mod tests {
             viewport,
         };
         let hide = Decision {
+            bar_hidden: false,
             clipped: true,
             square: false,
             hidden: true,

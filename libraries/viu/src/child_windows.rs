@@ -214,6 +214,10 @@ impl Windows {
             c.pending = c.pending.saturating_sub(1);
         }
     }
+    pub(crate) fn menu_list(&self, key: &str, ctx: &egui::Context) -> Option<Value> {
+        Some(self.children.get(key)?.lock().unwrap().view.menu_list(ctx))
+    }
+
     pub(crate) fn request(&mut self, key: &str, request: Request, ctx: &egui::Context) {
         if let Some(child) = self.children.get(key) {
             let mut child = child.lock().unwrap();

@@ -796,6 +796,7 @@
     {name:"shell.ping", owner:"viu", version:"0.2.0", status:"accepted", class:"query", schema:"none"},
     {name:"shell.info", owner:"viu", version:"0.2.0", status:"accepted", class:"query", schema:"none"},
     {name:"shell.ui.stats", owner:"viu", version:"0.2.0", status:"accepted", class:"query", schema:"none"},
+    {name:"shell.ui.menu", owner:"viu", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
     {name:"shell.props.get", owner:"viu", version:"0.2.0", status:"accepted", class:"query", schema:"none"},
     {name:"shell.panel.state", owner:"viu", version:"0.2.0", status:"accepted", class:"query", schema:"none"},
     {name:"shell.panel.hold", owner:"viu", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
@@ -1028,6 +1029,21 @@
     },
     "reply": "{scene:string,output:string,scale:number,revision:number,surface:Rect,nodes:map<NodeId,Rect>,rows:map<ListId,{item:string,index:number,rect:Rect,nodes:map<NodeId,Rect>}[]>,page?:string,opacity?:number,leaving?:map<instance-path,Rect>}. Rect is {x,y,width,height,hidden?:true} in output-local logical pixels. Multiply by scale for physical pixels. nodes filters node maps with up to 1024 IDs of at most 256 bytes each; row boxes remain. scene and output names are at most 256 bytes; a longer one gets rc10 BAD_ARGUMENT. Hidden nodes have zero-size boxes. leaving reports retained exit paint from earlier layout. The shell waits up to 500 ms for a submitted frame. rc10 SCENE_NOT_RENDERED includes scene, message and hint. Local callers only: a mesh-origin call gets rc10 {error_code:FORBIDDEN,message}.",
     "source": "engines/viu/src/runtime/readback.rs"
+  },
+  "comp.window.decorations": {
+    "params": {"id":"integer", "generation":"integer", "show":"boolean", "remember?":"boolean"},
+    "reply": "Set the person's choice for this window. With remember, also set the default for its app. The window row reports title_bar hidden with title_bar_reason person, rule or app. A viu client hides its entire header and restores it on show. A client drawing its own bar without following viud is refused with a hint.",
+    "source": "engines/viud/crates/decor/src/title_bar.rs"
+  },
+  "comp.window.action": {
+    "params": {"id":"integer", "generation":"integer", "command":"string", "menu_serial?":"integer"},
+    "reply": "Queue an enabled title-bar action. With menu_serial, queue an App Menu action only while that popup, window generation and app target still match. A stale popup action is refused with a hint.",
+    "source": "engines/viud/crates/policy-host/src/control.rs"
+  },
+  "shell.ui.menu": {
+    "params": {"op":"list | open | pick | close", "serial?":"integer", "path?":"string[]"},
+    "reply": "List returns the window target, popup serial, menus and a nullable hint. Pass that serial with open, pick or close. Open a submenu or pick an enabled action by its path of row labels. Refusals return rc10 MENU_REFUSED with a hint. Mesh callers get rc10 FORBIDDEN and a hint to call from the local broker.",
+    "source": "engines/viu/src/runtime/window_menu.rs"
   },
   "shell.ui.stats": {
     "params": {
