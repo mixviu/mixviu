@@ -109,6 +109,79 @@ fn check_frame(window: &Window) {
 }
 
 #[test]
+fn floating_csd_corners_follow_the_title_bar_choice() {
+    use comp_model::request::WindowOp;
+    use serde_json::Value;
+
+    let mut theme = ChromeTheme::from_source(ChromeStyle::Win11, None);
+    let radius = theme.deco.metrics.corner_radius;
+    assert!(radius > 0.0);
+    theme.clip_floating = false;
+    decor::window::install(theme);
+    decor::window::menu_services(["term".into()].into_iter().collect());
+    let mut renderer = PixmanRenderer::new().unwrap();
+    for (app, follows) in [("mix.term", true), ("org.example.Other", false)] {
+        let mut h = Harness::new();
+        let (surface, _, top) = h.mapped_toplevel(300, 200);
+        top.set_app_id(app.into());
+        h.roundtrip();
+        let w = window(&h, &surface);
+        configure(&mut h, &surface, &w, Mode::ClientSide);
+        let id = h
+            .comp()
+            .registry
+            .id_for_handle(&h.handle_of(&surface))
+            .unwrap();
+        let generation = h.comp().registry.get(id).unwrap().generation();
+        let mut lp = h.policy_loop();
+        std::mem::swap(&mut h.wire.inner.comp, &mut lp.inner.comp);
+
+        assert!(!decor::window::content_corners(&w, false).square);
+        assert!(!decor::window::clips_content(&w, false));
+        for show in [false, true] {
+            let (rc, reply) = policy_host::control::window(
+                &mut lp,
+                &WindowOp::Decorations {
+                    id: id.0,
+                    generation,
+                    show,
+                    remember: false,
+                },
+            )
+            .unwrap()
+            .into_wire();
+            let reply: Value = serde_json::from_str(&reply).unwrap();
+            let square = follows && !show;
+            if follows {
+                assert_eq!(rc, 0, "{reply}");
+                assert_eq!(reply["title_bar"], if square { "hidden" } else { "shown" });
+            } else {
+                assert_eq!(rc, 10, "{reply}");
+                assert_eq!(reply["error"], "title_bar_unavailable");
+                assert_eq!(title_bar::state(&w), "client");
+            }
+            let corners = decor::window::content_corners(&w, false);
+            assert_eq!(corners.square, square, "{app} show={show}");
+            assert_eq!(corners.owns_content, square, "{app} show={show}");
+            assert!(decor::window::extents(&w).is_none(), "CSD keeps its frame");
+            let painted = decor::render::elements(
+                &mut renderer,
+                &w,
+                false,
+                Rectangle::new((20, 20).into(), (300, 200).into()),
+                (300, 200).into(),
+                1.0,
+                Rectangle::from_size((400, 300).into()),
+                decor::render::Pass::Presented,
+                1.0,
+            );
+            assert!(painted.clip.is_none(), "no rounded content clip");
+            assert_eq!(painted.outline_radius, if square { 0.0 } else { radius });
+        }
+    }
+}
+
+#[test]
 fn title_bar_eligibility_geometry_and_app_memory() {
     let mut h = Harness::new();
     let original = base::load();

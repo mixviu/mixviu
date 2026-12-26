@@ -350,8 +350,9 @@ pub(crate) fn frame_corners(
     let fullscreen = fullscreen || committed_fullscreen(window);
     let server_frame = !fullscreen && owns_frame(window);
     let ssd = server_frame && theme.is_some();
-    let hidden = server_frame && crate::title_bar::hidden(window);
-    let square = fullscreen || constrained(window) || hidden;
+    let bar_hidden = crate::title_bar::hidden(window);
+    let hidden = server_frame && bar_hidden;
+    let square = fullscreen || constrained(window) || bar_hidden;
     FrameCorners {
         fullscreen,
         ssd,
