@@ -7235,7 +7235,7 @@ fn check_null_barewords(stmts: &[Stmt], ctx: &FileContext, cfg: &AnalyzerConfig,
 // ── E1514 `$` inside an interpolation ────────────────────────────────
 
 /// MIX-E1514: `"${$name}"`. Interpolation takes the bare name, so this asks
-/// for a variable called `$name`, which nothing can bind. It raises when the
+/// for a variable called `$name`, which nothing in Mix can bind. It raises when the
 /// line runs or, with a default (`${$name ?? "x"}`), always gives the default.
 fn check_dollar_in_interpolation(stmts: &[Stmt], ctx: &FileContext, a: &mut Analysis) {
     walk_all_exprs(stmts, &mut |stmt, expr| {

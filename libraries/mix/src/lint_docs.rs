@@ -192,7 +192,7 @@ pub const LINT_DOCS: &[LintDoc] = &[
     LintDoc {
         code: "MIX-E1514",
         summary: "`$` inside an interpolation",
-        detail: "`\"${$name}\"`, in a double-quoted string or a heredoc. Interpolation takes the bare name, so the spec asks for a variable called `$name`, which nothing can bind: the line raises when it runs and, with a default (`${$name ?? 'x'}`), it always gives the default, even when `$name` is set. Write `${name}`. A `$` further in is an ordinary expression and stays silent (`${m[$key]}`, `${f($x)}`), as do a single-quoted string and an escaped `\\${`.",
+        detail: "`\"${$name}\"`, in a double-quoted string or a heredoc. Interpolation takes the bare name, so the spec asks for a variable called `$name`, which nothing in Mix can bind: the line raises when it runs and, with a default (`${$name ?? 'x'}`), it always gives the default, even when `$name` is set. Write `${name}`. A `$` further in is an ordinary expression and stays silent (`${m[$key]}`, `${f($x)}`), as do a single-quoted string and an escaped `\\${`.",
     },
     LintDoc {
         code: "MIX-W2410",

@@ -182,7 +182,8 @@ fn undefined_in_interpolation(name: &str) -> MixError {
     };
     // A default would hide this mistake for good, so do not offer one.
     let hint = match without_inner_dollar(name) {
-        Some(bare) => format!("write ${{{bare}}}: interpolation takes the bare name"),
+        // Only the head of the path is known here, so no corrected form.
+        Some(_) => "drop the inner $: interpolation takes the bare name".to_owned(),
         None => format!("use ${{{name} ?? default}} for a fallback"),
     };
     MixError::RuntimeError {

@@ -50,18 +50,19 @@ async fn interpolation_takes_indexes_and_calls() {
 }
 
 /// `"${$n}"`: offering a default there would hide the mistake, so the error
-/// shows the right form. Both evaluator paths say it.
+/// says what to drop. Both evaluator paths say it, whatever follows the name.
 #[tokio::test]
 async fn an_inner_dollar_in_interpolation_names_the_bare_form() {
     for src in [
         "$n = 5\nprint(\"${$n}\")\n",
         "$n = 5\nfn g() = \"a\"\nprint(\"${g()}${$n}\")\n",
+        "$n = {a: 1}\nprint(\"${$n.a}\")\n",
     ] {
         let err = run(src).await.expect_err("unset");
         assert!(
             err.contains(
                 "undefined variable '$$n' in interpolation \
-                 (write ${n}: interpolation takes the bare name)"
+                 (drop the inner $: interpolation takes the bare name)"
             ),
             "{src}: {err}"
         );
