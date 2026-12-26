@@ -2,6 +2,10 @@
 //! Optimistic mode changes, fenced against the snapshot already applied here.
 use super::*;
 
+#[cfg(test)]
+#[path = "mode_owner_tests.rs"]
+mod mode_owner_tests;
+
 #[cfg(feature = "test-support")]
 pub(super) fn fixture(state: &Shared) -> bool {
     let Some(root) = std::env::var_os(paths::env::test::TEST_RECORD_FIXTURE) else {
