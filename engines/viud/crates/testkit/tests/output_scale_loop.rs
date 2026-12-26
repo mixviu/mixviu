@@ -231,6 +231,74 @@ impl Desk {
 }
 
 #[test]
+fn offscreen_window_answers_frames_and_close_after_unplug() {
+    use comp_model::{reply::ControlReply, request::WindowOp};
+    use frames::draw::present::callbacks;
+    use std::time::{Duration, Instant};
+
+    let mut desk = Desk::new(100, Transform::Normal);
+    let right = output("right", 100, Transform::Normal);
+    desk.lp.inner.map_output_everywhere(&right, (3840, 0).into());
+    let (surface, xdg, toplevel) = desk.h.mapped_toplevel(320, 200);
+    let handle = desk.h.handle_of(&surface);
+    let window = desk.harness_window(&handle);
+    let record = desk.h.record(&handle).unwrap();
+    let close = WindowOp::Close {
+        id: record.id().0,
+        generation: record.generation(),
+    };
+    desk.lp
+        .inner
+        .host_space_mut()
+        .state
+        .map_element(window.clone(), (4000, 100), false);
+    desk.lp.inner.unmap_output_everywhere(&right);
+    assert_eq!(desk.at(&window), (4000, 100));
+    assert_eq!(desk.geometry(&desk.output).size.w, 3840);
+
+    // No damage or redraw. The client's UI only acts on a frame boundary.
+    let deadline = Instant::now() + Duration::from_secs(4);
+    for frame in 1..=2 {
+        let start = Instant::now();
+        desk.h.client.request_frame(&surface);
+        desk.h.pump();
+        callbacks::trickle(&desk.lp);
+        if frame == 2 {
+            std::mem::swap(
+                &mut desk.lp.inner.comp.registry,
+                &mut desk.h.wire.inner.comp.registry,
+            );
+            let reply = policy_host::control::window(&mut desk.lp, &close);
+            std::mem::swap(
+                &mut desk.lp.inner.comp.registry,
+                &mut desk.h.wire.inner.comp.registry,
+            );
+            assert!(matches!(reply, Some(ControlReply::Body(_))));
+        }
+        let until = deadline.min(start + Duration::from_millis(1750));
+        while desk.h.client.state.frame_callbacks < frame {
+            let now = Instant::now();
+            assert!(now < until, "offscreen frame {frame} never arrived");
+            desk._event_loop
+                .dispatch(Some(until - now), &mut desk.lp)
+                .unwrap();
+            desk.h.pump();
+        }
+        assert!(start.elapsed() >= Duration::from_secs(1));
+        assert_eq!(desk.h.client.state.frame_callbacks, frame);
+    }
+    assert_eq!(
+        desk.h.client.state.close_requests,
+        [testkit::client::protocol_id(&toplevel)]
+    );
+    toplevel.destroy();
+    xdg.destroy();
+    surface.destroy();
+    desk.h.pump();
+    assert!(desk.h.record(&handle).is_none());
+}
+
+#[test]
 fn floating_windows_out_of_reach_come_back_and_return_when_untouched() {
     for (percent, width, height) in [
         (175, 2195, 1235),

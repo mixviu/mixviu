@@ -108,6 +108,8 @@ pub struct ClientState {
     pub globals: Vec<(u32, String, u32)>,
     /// `wl_display.sync` callbacks that have come back.
     pub syncs: u64,
+    pub frame_callbacks: u64,
+    pub close_requests: Vec<u32>,
     /// `xdg_popup.popup_done` events received, on any popup.
     pub popup_dones: u64,
     /// Configures acked (xdg_surface and layer surface together).
@@ -561,6 +563,11 @@ impl TestClient {
         surface.commit();
     }
 
+    pub fn request_frame(&self, surface: &WlSurface) {
+        surface.frame(&self.qh, Frame);
+        surface.commit();
+    }
+
     pub fn set_opaque_rect(&self, surface: &WlSurface, rect: Option<(i32, i32, i32, i32)>) {
         if let Some((x, y, width, height)) = rect {
             let region = self
@@ -894,6 +901,21 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for ClientState {
     }
 }
 
+struct Frame;
+
+impl Dispatch<WlCallback, Frame> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &WlCallback,
+        _: wayland_client::protocol::wl_callback::Event,
+        _: &Frame,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        state.frame_callbacks += 1;
+    }
+}
+
 impl Dispatch<WlCallback, ()> for ClientState {
     fn event(
         state: &mut Self,
@@ -952,7 +974,11 @@ impl Dispatch<XdgToplevel, ()> for ClientState {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
-        if let wayland_protocols::xdg::shell::client::xdg_toplevel::Event::Configure {
+        use wayland_protocols::xdg::shell::client::xdg_toplevel::Event;
+        if let Event::Close = event {
+            state.close_requests.push(protocol_id(toplevel));
+        }
+        if let Event::Configure {
             width,
             height,
             states,
