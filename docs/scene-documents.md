@@ -352,8 +352,9 @@ A row or column with a definite main axis can mark one child `optional: true`.
 The child goes when the children cannot fit that axis with fitted text at its
 scaled minimum. A box with its own width (or height, in a column) counts at
 that size, and a box with a maximum counts at no more than that, even if its
-children spill out of it. An optional child cannot use `fill` or `grow`. The
-omitted child reads as hidden in `shell.scene.layout`.
+children spill out of it. A column or list that scrolls counts at the height the
+layout gives it. An optional child cannot use `fill` or `grow`. The omitted
+child reads as hidden in `shell.scene.layout`.
 
 Marking a child `optional` does not change how the room is shared: the layout
 runs as usual, and the child goes if that leaves it less room than its children

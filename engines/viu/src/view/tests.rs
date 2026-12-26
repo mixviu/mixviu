@@ -1278,6 +1278,34 @@ d: {{widget: "text", width: 30, shrink: 0, size: 11, text: "D"}}"#
 }
 
 #[test]
+fn an_optional_line_stays_beside_a_pane_that_scrolls() {
+    // The pane's lines need 120. It gets about 75 of the 90, and only a pane
+    // that does not scroll counts at more, up to its maximum of 80.
+    for (scroll, shown) in [(true, true), (false, false)] {
+        let source = format!(
+            r#"---
+scene: 1
+name: scroll-optional
+citizen: test
+---
+```mix
+root: {{widget: "column", min_height: 90, max_height: 90, children: ["pane", "hint"]}}
+pane: {{widget: "column", scroll: {scroll}, min_height: 0, max_height: 80, children: ["a", "b", "c"]}}
+a: {{widget: "text", min_height: 40, max_height: 40, shrink: 0, size: 11, text: "A"}}
+b: {{widget: "text", min_height: 40, max_height: 40, shrink: 0, size: 11, text: "B"}}
+c: {{widget: "text", min_height: 40, max_height: 40, shrink: 0, size: 11, text: "C"}}
+hint: {{widget: "text", optional: true, shrink: 0, size: 11, text: "Hint"}}
+```
+"#
+        );
+        let mut scene = SceneUi::new(content(&source, None, false));
+        clock_frame(&mut scene, 90., &mut readback::Readback::default());
+        let nodes = &scene.layout.nodes;
+        assert_eq!(nodes.contains_key("hint"), shown, "{nodes:?}");
+    }
+}
+
+#[test]
 fn width_never_takes_fitted_text_below_a_fractional_floor() {
     let mut desktop = settings::Desktop::default();
     desktop.ui.text_scale = 1.25;
