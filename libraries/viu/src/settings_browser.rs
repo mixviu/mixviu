@@ -203,7 +203,11 @@ impl Look {
     // opaquely so the pixels underneath cannot change the button contrast.
     pub(crate) fn thumbnail_button(&self) -> (Color32, Color32) {
         let (fill, button) = self.layer(self.button);
-        (button.ink.map_or(fill, |ink| ink.background), button.text)
+        // The cross is an icon, so an icon tune reaches it. Untuned, it keeps
+        // the full-strength text colour it has always had.
+        button
+            .ink
+            .map_or((fill, button.text), |ink| (ink.background, button.icon))
     }
 
     pub(crate) fn link_ink(&self, colour: Color32) -> Color32 {
@@ -4019,6 +4023,42 @@ mod look_tests {
                 }
             }
         }
+    }
+
+    /// Fixed values, so a change to the untuned page shows up here.
+    #[test]
+    fn untuned_preferences_keep_their_colours() {
+        for (mode, expected) in [
+            (Mode::Dark, ["1b1b1bff", "272727ff", "2e2e2eff", "00000000", "00000000", "00000000", "00000000"]),
+            (Mode::Light, ["00000000", "00000000", "00000000", "00000000", "00000000", "00000000", "00000000"]),
+        ] {
+            let theme = Theme::for_context(DesignContext {
+                mode,
+                ..Default::default()
+            });
+            let look = Look::of(&theme, &Value::Null);
+            let drawn = [
+                look.window,
+                look.sidebar,
+                look.card,
+                look.field,
+                look.text,
+                look.icon,
+                look.value,
+            ]
+            .map(|c| c.to_array().map(|b| format!("{b:02x}")).concat());
+            assert_eq!(drawn, expected, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn close_button_takes_an_icon_tune_and_is_unchanged_without_one() {
+        let green = Color32::from_rgb(120, 255, 160);
+        let plain = Look::of(&Theme::default(), &Value::Null);
+        assert_eq!(plain.thumbnail_button(), (plain.button, plain.text));
+        let theme = tuned(Mode::Dark, &[("icon", green)]);
+        let look = Look::of(&theme, &Value::Null);
+        assert_eq!(look.thumbnail_button().1, green);
     }
 
     #[test]
