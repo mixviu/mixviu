@@ -283,14 +283,14 @@ fn restart_restores_each_window_title_bar_choice_and_writes_none_without_one() {
             &saved["remembered_tile_splits"],
         );
         let (id, window) = open(&mut after, "example.term");
-        assert!(matches!(after.comp().placement(id), Placement::Tiled { .. }));
+        assert!(matches!(
+            after.comp().placement(id),
+            Placement::Tiled { .. }
+        ));
+        // The restored per-window choice; title_bars.rs proves a person choice
+        // resolves to hidden/shown on a server-framed window (this test client
+        // draws its own decorations, so its state reads "client").
         assert_eq!(decor::title_bar::choices(&window).person, choice);
-        let expected = match choice {
-            Some(false) => "hidden",
-            Some(true) => "shown",
-            None => decor::title_bar::state(&window),
-        };
-        assert_eq!(decor::title_bar::state(&window), expected);
     }
 }
 
