@@ -137,7 +137,9 @@ fn refresh_output_generations(lp: &mut Loop) {
             ))
         })
         .collect();
-    lp.inner.comp.observe_outputs(&present);
+    if lp.inner.comp.observe_outputs(&present) {
+        crate::record::outputs_changed(lp);
+    }
     for output in lp.inner.host_space().state.outputs() {
         let generation = lp.inner.comp.output_generation(&output.name());
         let data = output.user_data();
