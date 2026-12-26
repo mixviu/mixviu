@@ -68,6 +68,7 @@ pub fn entering(lp: &Loop) -> bool {
 /// One loop pass (viud's loop closure): transitions, the keyboard's place,
 /// the `locked` confirmation.
 pub fn service(lp: &mut Loop) {
+    super::region::finish_for_lock(lp);
     let now = phase(lp);
     let seen = lp.inner.comp.lock.seen;
     if now != seen {
@@ -108,9 +109,10 @@ fn enter(lp: &mut Loop) {
     crate::window::draw::ghost::clear();
     lp.inner.comp.panels.focus_owed.clear();
     lp.inner.comp.panels.corner_focus.clear();
-    // A region selection ends `locked`; an interactive grab is dropped.
     super::region::finish(lp, super::region::Outcome::Locked);
-    lp.inner.comp.interactive = None;
+    if let Some(grab) = lp.inner.comp.interactive.take() {
+        lp.inner.close_interactive_resize(grab);
+    }
     lp.inner.comp.drag = None;
     // A Super/Alt drag ends with the lock (Cancel, before the generic grab
     // teardown below): no press under the lock feeds it.
