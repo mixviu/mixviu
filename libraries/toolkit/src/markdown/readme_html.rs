@@ -513,9 +513,9 @@ fn inline_events<'a>(
 }
 
 /// As in a browser, a complete comment inside a code span shows nothing; one
-/// that never closes is text, as ever. After a tag, `<!--` can also be part of
-/// a quoted attribute or a `<textarea>`, so all from there on stays as written:
-/// showing a comment does less harm than hiding words.
+/// that never closes is text, as ever. Where `<!--` may not start a comment, or
+/// the comment may end earlier, all from there on stays as written: showing a
+/// comment does less harm than hiding words.
 fn code_text(raw: &str) -> CowStr<'static> {
     let run = |text: &str| decoded(&text.replace("\r\n", " ").replace(['\r', '\n'], " "));
     let mut text = String::with_capacity(raw.len());
@@ -525,7 +525,8 @@ fn code_text(raw: &str) -> CowStr<'static> {
         let Some((Token::Comment, tail)) = token(&rest[at..]) else {
             break;
         };
-        if opens_markup(&rest[..at]) {
+        let comment = &rest[at..rest.len() - tail.len()];
+        if may_own_marker(&rest[..at]) || comment.contains("--!>") {
             break;
         }
         // Each piece alone: `&am<!-- x -->p;` is not a reference.
@@ -539,11 +540,13 @@ fn code_text(raw: &str) -> CowStr<'static> {
     text.into()
 }
 
-/// Whether a `<` in `text` starts a tag, a declaration or the like, complete or not.
-fn opens_markup(text: &str) -> bool {
-    text.split('<').skip(1).any(|tail| {
-        tail.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'))
-    })
+/// Whether a `<!--` after `text` may be something else than a comment: part of a
+/// tag or a `<textarea>`, of a Markdown code span, or escaped.
+fn may_own_marker(text: &str) -> bool {
+    text.contains(['`', '\\'])
+        || text.split('<').skip(1).any(|tail| {
+            tail.starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'))
+        })
 }
 
 #[derive(Default)]
@@ -1023,12 +1026,20 @@ mod tests {
         ] {
             assert_eq!(readme(source), Document::parse(markdown), "{source}");
         }
+        // Two code spans own these markers, so the words between them stay.
+        let source = "<kbd>`<!--` to open and `-->` to close</kbd>";
+        assert_eq!(
+            readme(source),
+            Document::parse("`` `<!--` to open and `-->` to close ``"),
+        );
         // After a tag it may not be a comment, so no words are lost.
         for code in [
             "<span title=\"<!--\">do not </span><span title=\"-->\">merge</span>",
             "<img alt=\"<!-- x -->\">",
             "<textarea><!-- x --></textarea>",
             "<!<!-- x -->y",
+            "<!-- x --!>do not <!-- y -->merge",
+            "\\<!-- x -->y",
         ] {
             let expected = Document::parse(&format!("`{code}`"));
             let block = format!("<p><code>{code}</code></p>");
