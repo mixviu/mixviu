@@ -317,13 +317,17 @@ fn show_text_item(
                 .max(content.top() - ink.top())
         };
         let shift = egui::vec2(0., dy);
+        let clip = egui::Rect::from_min_max(
+            egui::pos2(content.left(), bounds.top()),
+            egui::pos2(content.right(), bounds.bottom()),
+        );
         for i in start..list.next_idx().0 {
             list.mutate_shape(egui::layers::ShapeIdx(i), |paint| {
                 paint.shape.translate(shift);
-                paint.clip_rect = content;
+                paint.clip_rect = clip;
             });
         }
-        ink.translate(shift).intersect(content)
+        ink.translate(shift).intersect(clip)
     });
     // A sized card fills both axes. Other backings hug the ink on unsized axes.
     let mut rect = if text_rect.is_positive() && !fill_box {
@@ -1340,7 +1344,11 @@ mod tests {
                                 || !fits
                                 || (plate.bottom() - 802.).abs() > 0.5
                             {
-                                failures.push(format!("{case}: ink {ink:?}, layout {item}"));
+                                let clip = text.map(|(_, paint)| paint.clip_rect);
+                                let actual_rows = text.map(|(shape, _)| shape.galley.rows.len());
+                                failures.push(format!(
+                                    "{case}: ink {ink:?}, clip {clip:?}, rows {actual_rows:?}, layout {item}"
+                                ));
                             }
                             if let Some(height) = height
                                 && (plate.height() < height as f32 - 0.5
