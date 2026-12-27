@@ -5,7 +5,7 @@
 $account_policy=require("accounts.mix")
 $argument_policy=require("arguments.mix")
 $request_policy=require("request.mix")
-$wire_sequence=0;$wire_pending={};$wire_sessions={};$wire_views={};$wire_generations={};$wire_data={};$wire_open_targets={};$wire_list_targets={};$wire_box_asked={};$wire_box_listed={};$wire_pim_targets={};$wire_waiting=[];$wire_running={};$wire_retry={}
+$wire_sequence=0;$wire_pending={};$wire_sessions={};$wire_views={};$wire_generations={};$wire_data={};$wire_open_targets={};$wire_list_targets={};$wire_box_asked={};$wire_box_listed={};$wire_pim_targets={};$wire_waiting=[];$wire_running={}
 $mail_settings={binding:{instance:env("MIX_INSTANCE",env("MIX_SETTINGS_INSTANCE",hostname())),profile:"default"},source:"cache",default_account:nil,page_size:100,mark_read_on_open:true,confirm_delete:true,quote_on_reply:true,reply_position:"above",revision:nil}
 fn wire_entry($id)
   for $e in $entries if $e.id==$id then return $e end end
@@ -122,6 +122,7 @@ end
 -- longer and longer gaps up to 5 minutes, and at once when the window gets the focus.
 -- $wire_retry holds the next gap of each account that is waiting. Every connect
 -- raises the account's generation, so a timer set before it does nothing.
+$wire_retry={}
 fn wire_retry_later($id)
   global $wire_retry
   $gap=$wire_retry[$id] ?? 5000
