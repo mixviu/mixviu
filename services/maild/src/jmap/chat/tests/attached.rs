@@ -271,6 +271,26 @@ async fn blobd_stops_during_a_send() {
     s.assert_pins(f.bob, &[&file]);
 }
 
+/// blobd's lane may come up at any time, so nobody's pins go before the
+/// question.
+#[tokio::test]
+async fn a_send_asks_for_a_lane_before_each_persons_pins() {
+    let s = Shared::new().await;
+    let f = &s.f;
+    let one = s.upload(f.alice, "one", b"1").await;
+    let two = s.upload(f.alice, "two", b"2").await;
+    s.stand.state.lock().unwrap().calls.clear();
+    f.send(f.alice, with_files(BOB, "", &[&one, &two])).await;
+    let (ask, pin) = ("blob.props.get", "blob.pin");
+    assert_eq!(
+        s.stand.state.lock().unwrap().calls,
+        [ask, pin, pin, ask, pin, pin]
+    );
+    s.stand.state.lock().unwrap().lane = "192.0.2.1:9000".into();
+    let error = f.refuse(f.alice, with_files(BOB, "", &[&one])).await;
+    assert_eq!(error["type"], "serverUnavailable", "{error}");
+}
+
 #[tokio::test]
 async fn a_full_share_at_the_other_end_fails_the_line() {
     let s = Shared::new().await;
@@ -412,7 +432,7 @@ async fn random_steps_leave_exactly_the_pins_that_are_needed() {
         let stop = (random.below(2) == 0).then(|| *random.of(stops).unwrap());
         s.files.testing.stop_at(stop);
         if random.below(10) == 0 {
-            s.stand.state.lock().unwrap().calls_left = Some(random.below(5));
+            s.stand.state.lock().unwrap().calls_left = Some(random.below(8));
         }
         match kind {
             0..=2 => {

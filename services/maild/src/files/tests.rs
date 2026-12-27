@@ -803,6 +803,24 @@ async fn blobd_stops_during_an_upload() {
 }
 
 #[tokio::test]
+async fn a_lane_that_comes_up_during_an_upload_ends_it() {
+    let b = Bench::new();
+    let stand = b.stand.clone();
+    let sent = b.send(
+        1000,
+        async_stream::stream! {
+            yield Ok(vec![7; 500]);
+            stand.state.lock().unwrap().lane = "192.0.2.1:9000".into();
+            yield Ok(vec![7; 500]);
+        },
+    );
+    assert!(matches!(sent.await, Err(FileError::Unavailable)));
+    b.assert_nothing_kept();
+    let calls = b.stand.state.lock().unwrap().calls.clone();
+    assert!(!calls.contains(&"blob.put".into()), "{calls:?}");
+}
+
+#[tokio::test]
 async fn a_start_empties_the_staging_directory() {
     let b = Bench::new();
     std::fs::write(b.files.stage.join("0123.upload"), "left").unwrap();

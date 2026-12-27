@@ -65,6 +65,10 @@ impl Files {
         owner: String,
         files: &[ChatFile],
     ) -> Result<Taken, FileError> {
+        // Asked for each person, because blobd's lane may have come up since.
+        if !self.offered().await {
+            return Err(FileError::Unavailable);
+        }
         let sizes: BTreeMap<_, _> = files.iter().map(|file| (&file.hash, file.size)).collect();
         let hashes = sizes.keys().map(|hash| hash.to_string()).collect();
         let wait = 2 * CALL_WAIT * sizes.len() as u32;

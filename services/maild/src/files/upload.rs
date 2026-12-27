@@ -324,6 +324,10 @@ impl Taken {
     async fn put(&mut self, staged: &Path, file: &ChatFile) -> Result<(), FileError> {
         let files = self.files.clone();
         for _ in 0..2 {
+            // The bytes may have taken hours, and blobd's lane come up since.
+            if !files.offered().await {
+                return Err(FileError::Unavailable);
+            }
             let args = json!({"path": staged, "mode": "reflink", "owner": self.owner});
             let answer = files.blobd.call("blob.put", args, put_wait(file.size));
             match answer.await {

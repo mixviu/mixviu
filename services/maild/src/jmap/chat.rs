@@ -345,9 +345,6 @@ async fn attach(
         }
     }
     let service = store.files().ok_or(FileError::Unavailable)?;
-    if !service.offered().await {
-        return Err(FileError::Unavailable.into());
-    }
     let set = account_id_to_setid(sender.account);
     let owner = files::owner(&sender.key);
     let (mine, files) = match stored {
