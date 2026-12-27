@@ -1380,11 +1380,9 @@ end
 
 -- notifyd answers. answered: a button; closed: dismissed, expired or
 -- withdrawn, which is never yes.
+-- The record must come from notifyd: a publication that passed
+-- `notify_published`, or the reply to a request that agentd sent to it.
 fn notify_settled($record, $answered)
-  -- Only noded's reserved topic carries the owner's stamp. A directed
-  -- command with the same name and a plausible body is not a publication.
-  $h = $event.headers ?? {}
-  if $h.topic != "notify.changed" or $h.broker_service != "notify" or ($h.broker_peer ?? "") != "" then return end
   $link = $S.notify[to_string($record.id)]
   if $link == nil then return nil end
   $id = $link.session
@@ -1397,7 +1395,7 @@ fn notify_settled($record, $answered)
   end
   -- Older notifyd versions accept the request but can't attest the press.
   -- Missing information is no answer, including for a rejection button.
-  if $h.broker_origin != "local" or not deep_eq($record.human_only, true) then return end
+  if not deep_eq($record.human_only, true) then return end
   if $record.request_id != $id .. "-" .. $key or $record.id != $p.notify then return end
   if $record.status != "done" or type($record.outcome) != "map" or $record.outcome.kind != "action" then return end
   if type($record.outcome.action) != "string" then return end
@@ -1412,12 +1410,19 @@ fn notify_settled($record, $answered)
   end
 end
 
+-- Only noded's reserved topic carries the owner's stamp. A directed
+-- command with the same name and a plausible body is not a publication.
+fn notify_published()
+  $h = $event.headers ?? {}
+  return $h.topic == "notify.changed" and $h.broker_service == "notify" and ($h.broker_peer ?? "") == ""
+end
+
 on notification.answered
-  notify_settled(body(), true)
+  if notify_published() and $event.headers.broker_origin == "local" then notify_settled(body(), true) end
 end
 
 on notification.closed
-  notify_settled(body(), false)
+  if notify_published() then notify_settled(body(), false) end
 end
 
 -- The await handlers share the citizen scope, so they are included, not required.
