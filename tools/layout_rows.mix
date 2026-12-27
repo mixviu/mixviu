@@ -1,15 +1,24 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- The rows of share/layout/host.tmpfiles.conf an archive may carry: those
--- whose user and group are root or an account the archive's units create.
+-- whose user and group are root or one that the archive's sysusers files make.
 -- Library for tools/release_stage.mix:
 --
 --   $layout = require("layout_rows.mix")
---   $layout.rows(TEXT, ["root", "webd"])
+--   $layout.rows(TEXT, $layout.accounts([SYSUSERS_TEXT, ...]))
 --
 -- Comments and blank lines are kept. Any other row must read
 -- `d PATH MODE USER GROUP -` in plain ASCII, so no row can leave, or name an
 -- account the archive lacks, without a word, and systemd-tmpfiles reads each
 -- row as it is read here.
+fn accounts($texts)
+  $names = ["root"]
+  for $text in $texts
+    for $line in split($text, "\n")
+      if re_match($line, '^[gu]!?[ \t]') then push($names, re_split($line, '[ \t]+')[1]) end
+    end
+  end
+  return $names
+end
 fn rows($text, $accounts)
   $kept = []
   for $line in split($text, "\n")
