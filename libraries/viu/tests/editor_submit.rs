@@ -469,8 +469,8 @@ citizen: test
 ```
 "#;
     let form = json!({"id":"foot","kind":"header-form","label":"To","properties":{},"initial":{
-        "enabled":true,"identity":"to","attachments":[],
-        "fields":[{"id":"to","label":"To","value":"a","visible":true,"actions":[],
+        "enabled":true,"identity":"to","attachments":[],"focus_instance":1,
+        "fields":[{"id":"to","label":"To","value":"a","visible":true,"actions":[],"focus":true,
             "suggestions":["alpha","beta"],"cursor":0}],
         "attachment_label":"Files","attach_label":"Add","remove_label":"Remove",
         "chooser":{"open":false,"title":"","directory":"/"}}});
@@ -478,10 +478,10 @@ citizen: test
     let mut view = SceneView::with_model(source, json!({"form":form})).unwrap();
     let mut answers = Vec::new();
     for frame in 1..10 {
-        let events = match frame {
-            3 => tap("Tab", Modifiers::NONE),
-            6 => tap("ArrowDown", Modifiers::NONE),
-            _ => vec![],
+        let events = if frame == 6 {
+            tap("ArrowDown", Modifiers::NONE)
+        } else {
+            vec![]
         };
         ctx.run_ui(input(events, frame), |ui| {
             answers.extend(view.show(ui).into_iter().map(|e| e.body["action"].clone()));
