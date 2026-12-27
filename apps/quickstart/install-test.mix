@@ -411,6 +411,9 @@ try
   write_file($upgrade_local[1] .. "/install.mix","tampered\n")
   $message = rejected(fn()=install_execute($upgrade,"example.org",$upgrade_io),"RELEASE","invalid signed asset install.mix")
   expect(contains($message,"Retry with " .. $install_command),"A refusal without a command lost its retry line")
+  $create = install_parse(concat(["--id","246","--yes"],$upgrade_local))
+  $message = rejected(fn()=install_provision({opts:$create.opts,version:$fixture.release},$upgrade_io.run,$base,$stage,$root .. "/share/quickstart"),"RELEASE","invalid signed asset install.mix")
+  expect(contains($message,"Retry with " .. $install_command),"Create lost its retry line")
   expect(len($fixture.steps) == 0,"A tampered release reached the guest")
 finally
   remove_dir($base)
