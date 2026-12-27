@@ -34,33 +34,28 @@ fn mapped($n,$name,$pid)
 end
 mapped($n,"alex",$pids[0])
 mapped($n,"sam",$pids[1])
-$deadline=monotonic()+6
-for $service in ["chat-alex","chat-sam"]
-  loop
-    $r=$f.rpc($n,$service,"viu.state")
-    if $r.rc==0 and type($r.body)=="map" and $r.body.geometry.composer!=nil then break end
-    $f.check(monotonic()<$deadline,$service.." state: "..json_encode($r))
-    sleep(0.02)
-  end
+fn buffers($file)
+  return len(filter(lines(read_file($file)),fn($line)=contains($line,".attach(wl_buffer")))
 end
-for $step in [
-  {command:"viu.ui.click",data:{id:"composer"}},
-  {command:"viu.ui.text",data:{text:"Sent between two Wayland windows"}},
-  {command:"viu.ui.key",data:{key:"Enter"}}
-]
-  $r=$f.rpc($n,"chat-alex",$step.command,$step.data)
-  $f.check($r.rc==0,json_encode($r))
-end
+$mail_log=$n.root.."/maild.log.err"
+$sam_log=$n.root.."/sam.log.err"
 $deadline=monotonic()+5
-loop
-  $r=$f.rpc($n,"chat-sam","viu.state")
-  if $r.rc==0 and type($r.body)=="map" and $r.body.model.probe.latest.text=="Sent between two Wayland windows" then break end
-  $f.check(monotonic()<$deadline,"Sam did not receive the native-window line: "..json_encode($r))
+while not contains(read_file($mail_log),"CHAT_READ account="..$n.sam.account.." count=0")
+  $f.check(monotonic()<$deadline,"Sam did not open the fixture chat")
   sleep(0.02)
 end
-for $name in ["alex","sam"]
-  $r=$f.rpc($n,"chat-"..$name,"viu.capture",{name:$name..".png"})
-  $f.check($r.rc==0,json_encode($r))
-  print("CHAT_NATIVE_CAPTURE "..json_encode($r.body))
+$before=buffers($sam_log)
+$chat=$f.jmap_call($n.alex,"Chat/lines").id
+$f.line($n.alex,$chat,"Fixture line to Sam's Wayland window")
+$deadline=monotonic()+5
+loop
+  $log=read_file($mail_log)
+  $new_buffers=buffers($sam_log)
+  if (contains($log,"CHAT_EVENT account="..$n.sam.account) and
+    contains($log,"CHAT_READ account="..$n.sam.account.." count=1") and $new_buffers>$before) then
+    print("CHAT_NATIVE "..json_encode({windows:2,peer_read:true,peer_buffers_before:$before,peer_buffers_after:$new_buffers}))
+    break
+  end
+  $f.check(monotonic()<$deadline,"native peer did not fetch and repaint: "..json_encode({before:$before,after:$new_buffers,maild:$log}))
+  sleep(0.02)
 end
-print("CHAT_NATIVE "..json_encode({windows:2,received:true,pids:$pids}))

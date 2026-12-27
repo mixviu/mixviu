@@ -108,7 +108,7 @@ fn start($bin)
   end
   $addr="127.0.0.1:"..port()
   $n={root:$root,env:$env,base:"https://"..$addr,cert:$root.."/cert.pem",config:$root.."/etc/maild.conf.mix",
-    maild:$root.."/maild",mix:$bin.."/mix",node:$node}
+    maild:$root.."/maild",node:$node}
   symlink($bin.."/mixd",$n.maild)
   $key=$root.."/key.pem"
   run_argv_must(["openssl","req","-x509","-newkey","ed25519","-keyout",$key,"-out",$n.cert,"-days","1","-nodes",
@@ -167,10 +167,3 @@ fn windows($bin,$app,$n,$wayland,$options={})
   return [$a,$b]
 end
 
-fn rpc($side,$service,$command,$body={})
-  $code="send "..json_encode($service).." "..json_encode($command).." body="..json_encode(json_encode($body))..
-    ' timeout=2; print(json_encode({rc:$rc,body:$result}))'
-  $r=run_argv([$side.mix,"-c",$code],{env:$side.env,clear_env:true,timeout:4})
-  check($r.ok,$command.." "..$r.stderr)
-  return json_parse(trim($r.stdout))
-end
