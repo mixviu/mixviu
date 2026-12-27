@@ -390,8 +390,8 @@ on agent.await.clock
   await_deadlines()
 end
 
-on timer.tick
-  if body().id != $S.await_timer or body().tag != $S.await_clock then return end -- lint: ignore MIX-E1102
+fn await_tick($tick)
+  if $tick.id != $S.await_timer or $tick.tag != $S.await_clock then return end
   $S.await_timer = nil
   await_deadlines()
 end

@@ -100,6 +100,7 @@ impl Bar {
         let mut calls = Vec::new();
         while let Ok(message) = self.receive.try_recv() {
             match message {
+                // A key supplied by this fixture must never be classified as Bus input.
                 Outgoing::Fire(service, command, args)
                 | Outgoing::SceneInput(service, command, args, "physical") => {
                     calls.push((service, command, args))

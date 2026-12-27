@@ -309,16 +309,16 @@ fn press($index, $now = time(), $input = "bus")
 end
 
 on toast.press0 async
-  $r.respond(press(0, time(), $r.scene_input($event)))
+  $r.respond(press(0, time(), $r.scene_input($ctx, $event)))
 end
 on toast.press1 async
-  $r.respond(press(1, time(), $r.scene_input($event)))
+  $r.respond(press(1, time(), $r.scene_input($ctx, $event)))
 end
 on toast.press2 async
-  $r.respond(press(2, time(), $r.scene_input($event)))
+  $r.respond(press(2, time(), $r.scene_input($ctx, $event)))
 end
 on toast.press3 async
-  $r.respond(press(3, time(), $r.scene_input($event)))
+  $r.respond(press(3, time(), $r.scene_input($ctx, $event)))
 end
 
 on toast.dismiss async

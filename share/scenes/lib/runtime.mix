@@ -13,9 +13,9 @@ end
 
 -- Only a directed event from the local scene host can report desk input.
 -- A caller-supplied body or a direct Bus press cannot do so.
-fn scene_input($event)
+fn scene_input($ctx, $event)
   $h = $event.headers ?? {}
-  if $h.broker_origin == "local" and $h.from == "shell" and $h.topic == nil then
+  if $h.broker_origin == "local" and $h.from == $ctx.host and $h.topic == nil then
     return $h.viu_input ?? "unknown"
   end
   return "bus"
@@ -37,6 +37,9 @@ fn call($target, $command, $args)
     end
   end
   if $code != 0 then
+    if $command == "notify.action" and type($body) == "map" and $body.error_code == "HUMAN_ONLY" then
+      eprint(serve_name() .. ": HUMAN_ONLY " .. $body.message .. ". " .. $body.hint)
+    end
     return {ok: false, rc: $code < 0 ? 20 : 21,
       absent: $code == 10 and type($body) == "string" and
         contains(["Service '" .. $target .. "' not found", "Service '" .. $target .. "' disconnected"], $body), value: {

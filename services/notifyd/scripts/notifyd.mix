@@ -70,7 +70,7 @@ fn body()
 end
 
 fn fail($code, $message, $details = nil)
-  $rc = if $code == "NOT_FOUND" then 14 elif $code == "ALREADY_ANSWERED" then 15 elif $code == "TOO_MANY_OPEN" then 16 else 10 end
+  $rc = if $code == "NOT_FOUND" then 14 elif contains(["ALREADY_ANSWERED", "EXPIRED"], $code) then 15 elif $code == "TOO_MANY_OPEN" then 16 else 10 end
   $answer = {error_code: $code, message: $message}
   if type($details) == "map" and $details.hint != nil then $answer.hint = $details.hint end
   reply($rc, json_encode($answer))
@@ -115,8 +115,13 @@ fn settle_and_reply($id, $kind, $action, $press = nil)
   try
     $out = $n.settle($S, $id, $kind, $action, now_iso(), $press)
     save($out.state)
-    announce(if $kind == "action" then "notification.answered" else "notification.closed" end, $out.record)
-    reply(0, json_encode($n.view($out.record)))
+    $actual = $out.record.outcome.kind
+    announce(if $actual == "action" then "notification.answered" else "notification.closed" end, $out.record)
+    if $kind == "action" and $actual == "expired" then
+      fail("EXPIRED", "This notification has expired")
+    else
+      reply(0, json_encode($n.view($out.record)))
+    end
     return $out.state
   catch $m, $err
     fail($err.code, $m, $err.details)

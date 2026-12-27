@@ -27,7 +27,15 @@ local and mesh actions. Dismissal, withdrawal and expiry never grant permission.
 when supplied. For a button action, `outcome.press` records the broker's
 `from`, `broker_origin`, `broker_connection`, `broker_peer` and `broker_service` fields and the
 reported `viu_input` (`physical`, `bus` or `unknown`). Older outcomes can
-lack this record. Agentd leaves an unverified answer pending.
+lack this record. Agentd leaves an unverified answer pending until a
+person responds or the permission's own deadline expires. A press at or
+after the notification deadline returns `EXPIRED` (rc 15), even if the
+expiry task has yet to run.
+
+Update notifyd, the viu shell and both scenes before or alongside agentd.
+An older shell or scene cannot report physical input. The updated scenes
+log `HUMAN_ONLY` when notifyd refuses a press. Workshop and the terminal
+remain available until the deadline.
 
 This checks how viu classified the input. A program running as the same
 user could report a press that never happened. Input sent through

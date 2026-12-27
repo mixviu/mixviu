@@ -53,13 +53,13 @@ end
 $t = $case.start()
 try
   $own = "mcp-s-" .. $t.session .. "-1f2e"
-  $local = merge($pb.client_env_unix($t.bus), {SCENE_GENERATION: "1", SCENES_SERVICE: "shell",
+  $local = merge($pb.client_env_unix($t.bus), {SCENE_GENERATION: "1", SCENES_SERVICE: "test-host", SCENE_HOST: "test-host",
     SCENES_LIB: realpath("share/scenes/lib"), HOME: $t.tmp .. "/home"})
   $other = "mcp-s-abcd1234-2e3f"
   for $name in [$own, $other]
     launch("services/agentd/tests/fixtures/impostor.mix", $name, $local)
   end
-  launch("services/agentd/tests/fixtures/approval_host.mix", "shell", $local)
+  launch("services/agentd/tests/fixtures/approval_host.mix", "test-host", $local)
   $id = question($t.session)
   $press = rpc($own, "impostor.call", {service: "notify", command: "notify.action", body: {id: $id, action: "allow"}})
   if $press.rc == 0 then
@@ -78,7 +78,7 @@ try
 
   for $scene in ["toast", "notes"]
     if $scene == "notes" then
-      rpc("shell", "fixture.panel", {})
+      rpc("test-host", "fixture.panel", {})
       $id = question($t.session)
     end
     $name = "scene-" .. $scene
@@ -86,10 +86,11 @@ try
     rpc($name, "refresh", {})
     sleep(1.2)
     $click = {scene: $scene, id: $id, index: $scene == "toast" ? 0 : 1}
-    refused(rpc("shell", "ui.click", $click), $scene .. " ui.click")
+    refused(rpc("test-host", "ui.click", $click), $scene .. " ui.click")
+    check(contains(read_file($t.tmp .. "/" .. $name .. ".log"), "HUMAN_ONLY"), $scene .. " logged refusal")
     rpc($name, "refresh", {})
     sleep(1.2)
-    $physical = rpc("shell", "fixture.physical", $click)
+    $physical = rpc("test-host", "fixture.physical", $click)
     check($physical.rc == 0, $scene .. " physical press")
     $record = rpc("notify", "notify.get", {id: $id})
     $via = $record.outcome.press
@@ -109,7 +110,7 @@ try
       "ACP received " .. $expected .. " once")
   end
 catch $m
-  for $name in ["shell", "scene-toast", "scene-notes", "notify", "agent"]
+  for $name in ["test-host", "scene-toast", "scene-notes", "notify", "agent"]
     $log = $t.tmp .. "/" .. $name .. ".log"
     if is_file($log) then print(read_file($log)) end
   end

@@ -160,7 +160,7 @@ end
 
 -- Give record $id its one outcome. $action is the button id for kind
 -- "action", else nil. Returns {state, record}.
-fn settle($state, $id, $kind, $action, $now_iso, $press = nil)
+fn settle($state, $id, $kind, $action, $now_iso, $press = nil, $now = time())
   if not contains($KINDS, $kind) then _usage("unknown outcome " .. to_string($kind)) end
   if type($id) != "number" or floor($id) != $id then _usage("id must be a whole number") end
   $found = nil
@@ -168,7 +168,14 @@ fn settle($state, $id, $kind, $action, $now_iso, $press = nil)
   for each $r in $state.records
     if $r.id == $id then
       if not is_open($r) then
+        if $kind == "action" and $r.outcome.kind == "expired" then
+          raise("EXPIRED", "This notification has expired")
+        end
         raise("ALREADY_ANSWERED", "notification " .. to_string($id) .. " already has an outcome: " .. $r.outcome.kind)
+      end
+      -- The expiry task may still be waiting to run, including after restore.
+      if $kind == "action" and $r.deadline_t != nil and $now >= $r.deadline_t then
+        $kind = "expired"
       end
       if $kind == "action" then
         if $r.human_only == true and (type($press) != "map" or $press.broker_origin != "local" or

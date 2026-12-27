@@ -181,7 +181,7 @@ on note_close async
   $r.respond(close_note($r.item_id($event)))
 end
 on note_body async
-  $r.respond(read_note($r.item_id($event), time(), $r.scene_input($event)))
+  $r.respond(read_note($r.item_id($event), time(), $r.scene_input($ctx, $event)))
 end
 on notes_older
   $r.respond(change_page(1))
@@ -190,16 +190,16 @@ on notes_newer
   $r.respond(change_page(-1))
 end
 on notes.press0 async
-  $r.respond(press($r.item_id($event), 0, time(), $r.scene_input($event)))
+  $r.respond(press($r.item_id($event), 0, time(), $r.scene_input($ctx, $event)))
 end
 on notes.press1 async
-  $r.respond(press($r.item_id($event), 1, time(), $r.scene_input($event)))
+  $r.respond(press($r.item_id($event), 1, time(), $r.scene_input($ctx, $event)))
 end
 on notes.press2 async
-  $r.respond(press($r.item_id($event), 2, time(), $r.scene_input($event)))
+  $r.respond(press($r.item_id($event), 2, time(), $r.scene_input($ctx, $event)))
 end
 on notes.press3 async
-  $r.respond(press($r.item_id($event), 3, time(), $r.scene_input($event)))
+  $r.respond(press($r.item_id($event), 3, time(), $r.scene_input($ctx, $event)))
 end
 -- Clear the list while keeping open questions available.
 on notes_clear async
