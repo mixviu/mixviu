@@ -35,7 +35,7 @@ fn publish_email()
   $chosen=filter($boxes,fn($b)=$b.id==$box)
   $m.mailboxes={id:"mailboxes",kind:"combo",label:"Mailbox",initial:if len($chosen)>0 then $chosen[0].choice ?? $chosen[0].name else "Select mailbox" end,properties:{choices:concat(["Select mailbox"],map($boxes,fn($b)=$b.choice ?? $b.name))}}
   $m.values.view=$view;$m.mail_hidden=$view!="Mail";$m.compose_hidden=$view!="Compose"
-  $m.values["reader-body"]=if $message!=nil then $message.text ?? $message.html ?? "" else "" end
+  $m.values["reader-body"]=if $message!=nil then reader_shown($message.text ?? $message.html ?? "") else "" end
   if not $fixture then $m=surface_model($m) end
   if $fixture then $m=reader_files_model($m) end
   $look=merge(action_context(),{fixture:$fixture,accounts:len($entries),connected:$connected,status:$status})
@@ -63,6 +63,12 @@ fn begin_mail($op,$data)
   $owner=$serial+1;$a=merge($data,{op:$op,entry:entry(),account:if $session!=nil then $session.account else nil end})
   send "viu-local" "jobs.start" id="email-work" owner=$owner path=$path source=read_file($path) command="job.run" args=$a
   if $rc!=0 then raise("JOB","Mail worker unavailable") end
+end
+-- The server sets no limit on a body. A control refuses a value that is too big
+-- for it, and with that every later change of the window.
+fn reader_shown($text)
+  if length($text)<=200000 then return $text end
+  return substr($text,0,200000).."\n\n[This text is too long to show in full.]"
 end
 fn reader_text($m)
   return "Subject: "..substr($m.subject ?? "",0,120).."\nFrom: "..substr(json_encode($m.from),0,120)

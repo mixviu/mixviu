@@ -25,6 +25,10 @@ fn table_cell($value)
   -- substr counts Unicode scalars: even four-byte scalars plus ellipsis fit.
   return substr($value,0,1023).."…"
 end
+-- A search box shows its text again, so it must not keep more than it can show.
+fn search_fits($value)
+  return type($value)=="string" and byte_length($value)<=4096
+end
 fn address_display($a)
   if type($a)=="string" then return table_cell($a) end
   if type($a)!="map" then return "" end
@@ -134,7 +138,7 @@ fn surface_model($m)
   $nav=navigation_rows();$tree_selected=navigation_shown($nav)
   $m.navigation={id:"account-tree",kind:"tree-table",label:"Accounts",initial:{key:"accounts",revision:$revision,rows:$nav,columns:[{id:"name",label:""}],selected_keys:if any($nav,fn($r)=$r.key==$tree_selected) then [$tree_selected] else [] end,focused_key:if any($nav,fn($r)=$r.key==$tree_cursor) then $tree_cursor else nil end},properties:{style:"outline",row_layout:"sides",keyboard:true}}
   $found=filter($boxes,fn($b)=$b.id==$box);$name=if len($found)>0 then $found[0].name else "Mail" end
-  $m.list_titles=concat([$name],if $total>0 then [to_string(len($rows)).." of "..to_string($total)] else [] end)
+  $m.list_titles=concat([table_cell($name)],if $total>0 then [to_string(len($rows)).." of "..to_string($total)] else [] end)
   $m.native_table={id:"emails",kind:"tree-table",label:"emails",initial:{key:"emails",revision:$revision,rows:$rows,columns:[{id:"subject",label:"Subject",fraction:0.55,min_width:120},{id:"from",label:"From",remainder:true,min_width:80},{id:"date",label:"Date",samples:["23:58","Wed 23:58","28 May","28/05/2025"],align:"right"}],state:{sort:$mail_sort,page:floor($offset/$mail_settings.page_size),page_size:$mail_settings.page_size,selection:$mail_selection,focus:$mail_focus,widths:$mail_widths,hidden:$mail_hidden_columns,density:$mail_density},total:$total,empty:if any(values($wire_pending),fn($p)=$p.purpose=="list") then "Loading…" else "No emails" end,select_everything:"Select all "..grouped($total).." in folder",everything_done:if $mail_everything then "All "..grouped($total).." selected" else nil end,selected_count:if $mail_everything then selection_count() else nil end,cancel_pending:$bulk_fetches[$active]!=nil,selected_keys:$mail_selection,focused_key:if $mail_focus!=nil then $rows[$mail_focus].key else nil end},properties:{style:"gold"}}
   if len($mail_selection)==0 and $opened.id!=nil and any($rows,fn($r)=$r.key==$opened.id) then
     $m.native_table.initial.state.selection=[$opened.id];$m.native_table.initial.state.focus=index_of(map($rows,fn($r)=$r.key),$opened.id)
@@ -144,10 +148,10 @@ fn surface_model($m)
   $m.reader_actions=concat(slice($m.reader_actions,0,1),[{id:"reply-options",label:"",icon:"chevron-down",enabled:$can_read,children:map([{id:"mail.reply_quoted",label:"Reply with quote"},{id:"mail.reply_unquoted",label:"Reply without quote"},{id:"mail.reply_all_quoted",label:"Reply All with quote"},{id:"mail.reply_all_unquoted",label:"Reply All without quote"}],fn($a)=merge($a,{enabled:$can_read}))}],slice($m.reader_actions,1,3),[{separator:true}],slice($m.reader_actions,3))
   $m.selection_toolbar=selection_count()>1;$m.values["selection-line"]=if $bulk_fetches[$active]!=nil then "Fetching "..grouped($bulk_fetches[$active].expected).."…" else "Applies to "..grouped(selection_count()).." selected" end
   $m.no_message=$message==nil;$m.message_subject=$opened.subject ?? "";$m.message_from="From: "..address_display(($opened.from ?? [])[0]);$m.message_to="To: "..join(map($opened.to ?? [],fn($a)=$a.email),", ")
-  $m.values["message-body"]=$opened.text ?? $opened.html ?? $opened.unshown ?? "This email has no body.";$m.values["message-markdown"]=$opened.text ?? ""
+  $m.values["message-body"]=reader_shown($opened.text ?? $opened.html ?? $opened.unshown ?? "This email has no body.");$m.values["message-markdown"]=reader_shown($opened.text ?? "")
   $m.html_source=$message!=nil and $opened.text==nil and $opened.html!=nil;$m.markdown=$reader_markdown and $opened.text!=nil
   $m.reader_content=$mail_settings.reader ?? {}
-  $m.message_body={id:"message-body",kind:"label",label:"",initial:"",properties:{wrap:true,mono:$m.html_source,weak:$opened.text==nil and $opened.html==nil}}
+  $m.message_body={id:"message-body",kind:"label",label:"",initial:"",properties:{wrap:true,max_bytes:8388608,mono:$m.html_source,weak:$opened.text==nil and $opened.html==nil}}
   $m.values["message-date"]=""
   if $opened.date!=nil or $opened.receivedAt!=nil then
     -- Like the list, use the session's local zone (including TZ).
@@ -156,7 +160,12 @@ fn surface_model($m)
   $m.account_state=if $state.state=="no_password" then "No password is saved for this account. Open Email Settings to set one." elif $state.state=="failed" then $state.error ?? "Connection failed" elif $state.state=="disabled" then "This account is disabled." else "Connecting…" end
   $m.values["connection-state"]=$m.account_state;$m.values["message-subject"]=$m.message_subject;$m.values["message-from"]=$m.message_from;$m.values["message-to"]=$m.message_to
   $m.values["search-mail"]=$search_text
-  return reader_files_model(pim_model($m))
+  $m=reader_files_model(pim_model($m))
+  -- Senders, servers and calendars write these, and a label takes 4 kB.
+  for $id in ["connection-state","message-subject","message-from","message-to","pim-title","pim-line-0","pim-line-1","pim-line-2","pim-line-3"]
+    if $m.values[$id]!=nil then $m.values[$id]=table_cell($m.values[$id]) end
+  end
+  return $m
 end
 fn surface_account($id)
   if $id==nil or $id=="" then return wire_refuse("INVALID_ARGUMENT","id is required") end
@@ -262,9 +271,11 @@ fn surface_intent($a)
   elif $a.id=="pim-list" then
     $wire_data[$active][if $mode=="calendar" then "open_event" else "open_contact" end]=$a.value.key;$pane="list"
   elif $a.id=="contact-filter" then
+    if not search_fits($a.value) then return wire_refuse("INVALID_ARGUMENT","Search text can be up to 4,096 bytes") end
     $wire_data[$active].contact_filter=$a.value
     wire_start("email.contacts",{filter:$a.value},nil,"contacts")
   elif $a.id=="search-mail" then
+    if not search_fits($a.value) then return wire_refuse("INVALID_ARGUMENT","Search text can be up to 4,096 bytes") end
     $search_text=$a.value
     if $a.action=="submit" then wire_start("email.list",{mailbox:$box,query:$search_text,limit:$mail_settings.page_size},nil,"list") end
   elif contains(["open-settings","open-settings-again"],$a.id) then return execute_email("file.accounts","ui")
