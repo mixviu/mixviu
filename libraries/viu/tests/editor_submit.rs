@@ -20,17 +20,18 @@ fn tap(name: &str, modifiers: Modifiers) -> Vec<Event> {
     vec![key(name, modifiers, true), key(name, modifiers, false)]
 }
 
-fn input(events: Vec<Event>, frame: u32) -> RawInput {
+fn input(mut events: Vec<Event>, frame: u32) -> RawInput {
+    let modifiers = events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            Event::Key { modifiers, .. } => Some(*modifiers),
+            _ => None,
+        })
+        .unwrap_or_default();
+    events.insert(0, Event::ModifiersChanged(modifiers));
     RawInput {
         screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(420.0, 500.0))),
-        modifiers: events
-            .iter()
-            .rev()
-            .find_map(|event| match event {
-                Event::Key { modifiers, .. } => Some(*modifiers),
-                _ => None,
-            })
-            .unwrap_or_default(),
         time: Some(f64::from(frame) / 60.0),
         events,
         ..Default::default()
@@ -92,6 +93,7 @@ impl Editor {
             .unwrap()
             .primary
             .index
+            .into()
     }
 }
 
