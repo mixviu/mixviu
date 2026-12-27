@@ -1,0 +1,29 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The old wire contract ignores unknown send fields and publishes the
+-- action without any information about the press.
+$note = nil
+$seq = 0
+$closed = []
+on notify.send
+  $seq = $seq + 1
+  $note = {id: $seq, source: $event.args.source, request_id: $event.args.request_id, actions: $event.args.actions}
+  reply(0, json_encode({id: $seq, status: "open"}))
+end
+on notify.list
+  reply(0, json_encode(if $note == nil then [] else [$note] end))
+end
+on notify.action
+  $note.outcome = {kind: "action", action: $event.args.action, at: now_iso()}
+  $note.status = "done"
+  publish("notify.changed", json_encode($note), {command: "notification.answered"})
+  reply(0, json_encode($note))
+end
+-- Slow on purpose: agentd must not wait for it at a deadline.
+on notify.close
+  sleep(3)
+  push($closed, $event.args.id)
+  reply(15, "{}")
+end
+on fixture.closed
+  reply(0, json_encode($closed))
+end

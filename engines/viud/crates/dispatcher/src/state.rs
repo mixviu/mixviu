@@ -8,6 +8,7 @@ pub mod bounds;
 pub mod deferred;
 
 use crate::state::deferred::Deferred;
+use crate::wayland::grab::paired::Paired;
 /// Every redraw names its reason; re-exported so the
 /// crates above reach it through the wrappers' own crate.
 pub use protocols::redraw::schedule::RedrawReason;
@@ -15,9 +16,11 @@ use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::input::dnd::DndGrabHandler;
 use smithay::input::keyboard::LedState;
 use smithay::input::pointer::CursorImageStatus;
+use smithay::input::pointer::PointerHandle;
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::Weak;
+use smithay::reexports::wayland_server::backend::ClientId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial};
 use smithay::wayland::buffer::BufferHandler;
@@ -86,6 +89,10 @@ pub struct PopupWindowBounds {
 pub struct Dispatch {
     pub hover: crate::hover::Hover,
     pub last_menu_press: Option<WindowMenuPress>,
+    /// A held press keeps its connection across surface destruction. None
+    /// means no client still owns the press, including after lock entry.
+    pub button_clients: HashMap<(PointerHandle<Dispatch>, u32), Option<ClientId>>,
+    pub(crate) foreign_release: Option<Serial>,
     pub title_lower_pressed: bool,
     /// Presses the window shortcuts took, by device and button, until their releases.
     pub window_action_buttons: crate::window_actions::ShortcutPresses,
@@ -547,7 +554,8 @@ pub fn establish_popup_grab(
             grab.ungrab(PopupUngrabStrategy::All);
             return;
         }
-        pointer.set_grab(dispatch, PopupPointerGrab::new(&grab), serial, Focus::Keep);
+        let popup = Paired(PopupPointerGrab::new(&grab));
+        pointer.set_grab(dispatch, popup, serial, Focus::Keep);
     }
     if dispatch.seat.agent.as_ref() == Some(&seat) {
         dispatch.agent_popup_grab = Some(grab);
@@ -1966,7 +1974,7 @@ impl DispatchWire for Dispatch {}
 // ── All smithay handler impls (inlined; bodies use only `*.base` state +
 // smithay + leaf helpers — no `*.dispatch` crate, to avoid a dependency cycle).
 mod handler_impls {
-    use super::RedrawReason;
+    use super::{Paired, RedrawReason};
     use crate::state::deferred::Deferred;
 
     use smithay::reexports::wayland_server::backend::ClientId;
@@ -3013,6 +3021,14 @@ mod handler_impls {
                 |state: &mut Dispatch, surface: &WlSurface| {
                     use crate::wire::trait_::surface_event::{SurfaceEvent, SurfaceHandle};
                     state.push_surface_event(SurfaceEvent::Destroyed(SurfaceHandle::wl(surface)));
+                    if compositor::get_role(surface)
+                        == Some(smithay::wayland::shell::wlr_layer::LAYER_SURFACE_ROLE)
+                    {
+                        state
+                            .deferred
+                            .push(Deferred::LayerDestroyed(surface.clone()));
+                        state.schedule_redraw(RedrawReason::Layer);
+                    }
                 },
             );
             let Some(scale) = self.fractional.last_emitted() else {
@@ -3335,12 +3351,12 @@ mod handler_impls {
                             }
                             ptr.set_grab(
                                 self,
-                                ToplevelDragGrab::new(grab, drag),
+                                Paired(ToplevelDragGrab::new(grab, drag)),
                                 serial,
                                 Focus::Keep,
                             );
                         }
-                        None => ptr.set_grab(self, grab, serial, Focus::Keep),
+                        None => ptr.set_grab(self, Paired(grab), serial, Focus::Keep),
                     }
                 }
                 GrabType::Touch => {
@@ -3419,7 +3435,8 @@ mod handler_impls {
             self.push_surface_event(crate::wire::trait_::surface_event::SurfaceEvent::Dormant(
                 crate::wire::trait_::surface_event::SurfaceHandle::wl(surface.wl_surface()),
             ));
-            self.deferred.push(Deferred::LayerDestroyed(surface));
+            self.deferred
+                .push(Deferred::LayerDestroyed(surface.wl_surface().clone()));
             self.schedule_redraw(RedrawReason::Layer);
         }
         // A popup created with a NULL xdg parent has its layer parent by this

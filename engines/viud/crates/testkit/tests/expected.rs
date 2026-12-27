@@ -16,6 +16,7 @@ fn missing_output_clamps_float_and_second_hint_waits_for_second_window() {
         output: Some("gone".into()),
         ttl_ms: 15000,
         ordinal: Some(2),
+        title_bar: None,
         geometry: Some(comp_model::request::RestoreGeometry {
             x: i32::MAX,
             y: i32::MIN,
@@ -52,6 +53,7 @@ fn expired_hint_does_not_change_first_configure() {
         all_workspaces: true,
         geometry: None,
         ordinal: None,
+        title_bar: None,
         pid: None,
         app_id: Some("expired".into()),
         workspace: Some(4),
@@ -82,6 +84,7 @@ fn forked_app_matches_app_id_before_first_configure() {
         all_workspaces: true,
         geometry: None,
         ordinal: None,
+        title_bar: None,
         pid: Some(u32::MAX), // Firefox and Thunderbird fork: pid alone cannot match.
         app_id: Some("firefox".into()),
         workspace: Some(4),

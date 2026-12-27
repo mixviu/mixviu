@@ -660,9 +660,18 @@ fn owner_events_with_focus(
 }
 
 /// Application-authored shortcuts use native key consumption before widgets.
-pub(crate) fn consume_chord(ctx: &egui::Context, chord: &str) -> bool {
-    toolkit::keymap::parse_chord(chord)
-        .is_some_and(|chord| ctx.input_mut(|i| i.consume_key(chord.modifiers, chord.logical_key)))
+/// Whether `binding` runs now: its chord is taken even when a held key's
+/// repeat does not run it ([`crate::shortcuts::runs`]).
+pub(crate) fn consume_chord(ctx: &egui::Context, binding: &serde_json::Value) -> bool {
+    binding["chord"]
+        .as_str()
+        .and_then(toolkit::keymap::parse_chord)
+        .is_some_and(|chord| {
+            ctx.input_mut(|i| {
+                let run = crate::shortcuts::runs(binding, i, &chord);
+                i.consume_key(chord.modifiers, chord.logical_key) && run
+            })
+        })
 }
 
 #[cfg(test)]

@@ -106,7 +106,7 @@ fn admitted($s,$key,$value,$page=nil)
     $writes=$gallery.writes($s,$key,$value);$changes={};$reset=[]
     for $path in keys($writes) if $writes[$path]==nil then push($reset,$path) else $changes[$path]=$writes[$path] end end
   end
-  $base=if starts_with($key,"wallpaper.") then $gallery.effective_values($s) else $s.values end
+  $base=if starts_with($key,"wallpaper.") then $gallery.effective_values($s) else $nav.pending_values($s) end
   $other=($s.displays ?? {}).other ?? {}
   if len(keys($other))>0 then $base=merge($base,$other) end
   $validation=viu_settings("admit",$base,$changes,$reset)

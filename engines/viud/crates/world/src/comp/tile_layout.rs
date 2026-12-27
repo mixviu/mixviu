@@ -231,6 +231,7 @@ pub(super) fn observe(
     let mut groups: BTreeMap<(String, u32), Vec<(u64, Value)>> = comp
         .tile_specs
         .keys()
+        .filter(|(output, _)| comp.usable.contains_key(output))
         .map(|key| (key.clone(), Vec::new()))
         .collect();
     for (&id, (placement, window)) in &comp.placements {

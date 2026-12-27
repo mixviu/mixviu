@@ -13,6 +13,9 @@ $c=require($root.."/monitor/core.mix");$a=require($root.."/monitor/actions.mix")
 $s=$c.initial()
 if $p.admission($s,nil).message!="Select a process in the table" or $p.admission($s,1).message!="Select a process other than PID 1" then raise("SELECTION","Wrong disabled reason") end
 if contains($c.project($s).status,"Select a process") or $c.status_line($s).message!=nil then raise("SELECTION","Idle status contains selection prompt") end
+for $row in $a.shortcuts($s)
+  if ($row.repeat ?? true)==contains(["view.tree","view.pause"],$row.id) then raise("SHORTCUTS","A held key and "..$row.id) end
+end
 $s.selected=1
 if not contains($c.project($s).status,"PID 1") or not contains($c.status_line($s).message,"PID 1") then raise("SELECTION","Selected PID 1 needs visible reason") end
 for $column in ["name","pid","user","cpu","memory","io"]
