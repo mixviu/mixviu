@@ -49,7 +49,9 @@ use smithay_client_toolkit::{
 };
 
 use super::gpu::{Gpu, Skipped, Target};
-use super::{LayerOptions, LayerProgram, Outputs, SurfaceInfo, input, kinetic, scale, timing};
+use super::{
+    LayerOptions, LayerProgram, Outputs, SurfaceInfo, input, kinetic, origin, scale, timing,
+};
 
 #[cfg(test)]
 mod remount;
@@ -89,6 +91,7 @@ struct Surface {
     visibility: Option<Watcher>,
     ctx: egui::Context,
     events: Vec<egui::Event>,
+    origin: origin::Origin,
     size: (u32, u32),
     scale: f32,
     configured: bool,
@@ -482,6 +485,7 @@ impl<P: LayerProgram + 'static> State<P> {
                         &mut surface.repaint_at,
                         &mut surface.dirty,
                     );
+                    surface.origin.dropped();
                     visibility::inferred(
                         &mut self.program,
                         &surface.ctx,
@@ -603,6 +607,7 @@ impl<P: LayerProgram + 'static> State<P> {
             visibility,
             ctx,
             events: Vec::new(),
+            origin: origin::Origin::default(),
             size: (0, 0),
             scale: 1.0,
             configured: false,
@@ -886,7 +891,9 @@ impl<P: LayerProgram + 'static> State<P> {
             scale: s.scale,
         };
         let program = &mut self.program;
+        s.origin.begin(&s.ctx);
         let output = s.ctx.run_ui(raw, |ui| program.show(ui, &info));
+        s.origin.end(&s.ctx);
         let cursor = output.platform_output.cursor_icon;
         let wl = s.layer.wl_surface().clone();
         // Each frame callback carries its frame's generation: a late one
@@ -948,7 +955,13 @@ impl<P: LayerProgram + 'static> State<P> {
         if !self.input_allowed(wl) {
             return;
         }
+        let seat = self
+            .active_seat
+            .as_ref()
+            .and_then(|seat| self.seat.info(seat))
+            .and_then(|info| info.name);
         if let Some(s) = self.by_wl(wl) {
+            s.origin.queued(seat.as_deref());
             s.events.push(event);
             s.dirty = true;
         }

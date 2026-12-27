@@ -3319,6 +3319,74 @@ fn mail_proxy_path_is_safe(path: &str) -> bool {
     !path.split('/').any(|seg| seg == "." || seg == "..")
 }
 
+/// maild's routes for files. Any blob name counts: maild decodes percent
+/// escapes, so a check of its form here could miss a real file, which would
+/// then be buffered whole.
+fn is_jmap_file_route(method: &axum::http::Method, path: &str) -> bool {
+    use axum::http::Method;
+    let Some(path) = path.strip_prefix("/jmap/files/") else {
+        return false;
+    };
+    match (method, path.split_once('/')) {
+        (&Method::POST, None) => !path.is_empty(),
+        (&(Method::GET | Method::HEAD), Some((account, blob))) => {
+            !account.is_empty() && !blob.is_empty() && !blob.contains('/')
+        }
+        _ => false,
+    }
+}
+
+/// Pass a body on only as long as it matches the length that was declared for
+/// it. More or fewer bytes end the stream in an error, which drops the
+/// connection to maild. The piece that completes the length waits for the end
+/// of the body: a client library stops reading there and would not see more.
+fn exact_length<S, E>(
+    data: S,
+    declared: Option<u64>,
+) -> impl futures_util::Stream<Item = std::io::Result<axum::body::Bytes>>
+where
+    S: futures_util::Stream<Item = Result<axum::body::Bytes, E>> + Unpin,
+    E: std::fmt::Display,
+{
+    use std::io::{Error, ErrorKind};
+    futures_util::stream::unfold(Some((data, declared)), |state| async move {
+        let (mut data, left) = state?;
+        let read = |e: E| Error::other(format!("jmap file read: {e}"));
+        let chunk = match (data.next().await, left) {
+            (Some(Ok(chunk)), _) => chunk,
+            (Some(Err(e)), _) => return Some((Err(read(e)), None)),
+            (None, None | Some(0)) => return None,
+            (None, Some(_)) => {
+                let short = "the body is shorter than its Content-Length";
+                return Some((Err(Error::new(ErrorKind::UnexpectedEof, short)), None));
+            }
+        };
+        let Some(left) = left else {
+            return Some((Ok(chunk), Some((data, None))));
+        };
+        let long = || {
+            Error::new(
+                ErrorKind::InvalidData,
+                "the body is longer than its Content-Length",
+            )
+        };
+        let Some(left) = left.checked_sub(chunk.len() as u64) else {
+            return Some((Err(long()), None));
+        };
+        if left > 0 {
+            return Some((Ok(chunk), Some((data, Some(left)))));
+        }
+        loop {
+            match data.next().await {
+                None => return Some((Ok(chunk), None)),
+                Some(Ok(more)) if more.is_empty() => {}
+                Some(Ok(_)) => return Some((Err(long()), None)),
+                Some(Err(e)) => return Some((Err(read(e)), None)),
+            }
+        }
+    })
+}
+
 fn is_dav_path(path: &str) -> bool {
     matches!(
         path,
@@ -3326,10 +3394,17 @@ fn is_dav_path(path: &str) -> bool {
     ) || path.starts_with("/dav/")
 }
 
+/// For DAV and files: answers pass through as maild sent them. Another crate in
+/// the build turns on reqwest's gzip, and with it every client would unpack one
+/// and drop its length.
 fn dav_proxy_client(accept_invalid_certs: bool) -> Result<reqwest::Client, reqwest::Error> {
     reqwest::Client::builder()
         .danger_accept_invalid_certs(accept_invalid_certs)
         .redirect(reqwest::redirect::Policy::none())
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
+        .no_zstd()
         .build()
 }
 
@@ -3364,14 +3439,19 @@ async fn jmap_proxy(
         let body = serde_json::json!({ "error": "jmap not configured for this host" });
         return Ok((StatusCode::NOT_FOUND, Json(body)).into_response());
     };
-    proxy_maild(&node.http_client, upstream_base, req, JMAP_BLOB_UPLOAD_CAP).await
+    let client = if is_jmap_file_route(req.method(), req.uri().path()) {
+        &node.dav_proxy_client
+    } else {
+        &node.http_client
+    };
+    proxy_maild(client, upstream_base, req, JMAP_BLOB_UPLOAD_CAP).await
 }
 
 /// Reverse-proxy a JMAP or DAV request to the vhost's maild upstream.
 ///
 /// DAV requests and JMAP JSON requests are buffered under
-/// [`MAIL_PROXY_BODY_CAP`]. DAV responses always stream. The JMAP blob and
-/// eventsource endpoints also pass through unbuffered:
+/// [`MAIL_PROXY_BODY_CAP`]. DAV responses always stream. These JMAP routes
+/// also pass through unbuffered:
 /// - `POST /jmap/upload/{accountId}` — the REQUEST body STREAMS to maild
 ///   (byte-capped by [`JMAP_BLOB_UPLOAD_CAP`], never fully buffered), so a large
 ///   attachment doesn't sit in webd's heap.
@@ -3382,6 +3462,9 @@ async fn jmap_proxy(
 /// - `GET /jmap/eventsource` — the RESPONSE STREAMS; it never ends, so the old
 ///   `resp.bytes()` buffer-the-whole-body path would hang/OOM (the bug this
 ///   fixes).
+/// - `POST /jmap/files/{accountId}` streams to maild, which owns the upload
+///   limits. File responses stream with their original length, including
+///   `GET` and `HEAD /jmap/files/{accountId}/{blob}`.
 ///
 /// Auth: the client's `Authorization` header is forwarded verbatim; `Host`,
 /// `Cookie` (webd's sealed session cookie must never cross to maild), and
@@ -3420,8 +3503,11 @@ async fn proxy_maild(
     // streamed behaviour — it falls through to the buffered JSON path (and
     // maild 404s it), as it did before this change.
     use axum::http::{Method, header};
+    let is_file = is_jmap_file_route(&method, &path);
+    let is_file_upload = is_file && method == Method::POST;
     let is_upload = method == Method::POST && path.starts_with("/jmap/upload/");
-    let stream_response = is_dav
+    let stream_response = is_file
+        || is_dav
         || (method == Method::GET
             && (path.starts_with("/jmap/blob/")
                 || path.starts_with("/jmap/download/")
@@ -3443,6 +3529,9 @@ async fn proxy_maild(
     } else {
         None
     };
+    // With both headers the length is not the body's: leave it out, and maild
+    // refuses the upload.
+    let drop_length = is_file_upload && headers.contains_key(header::TRANSFER_ENCODING);
     let mut upstream_req = client.request(method, &upstream_url);
     for (name, value) in &headers {
         if name == axum::http::header::HOST
@@ -3453,6 +3542,7 @@ async fn proxy_maild(
             )
             || is_hop_by_hop(name)
             || req_conn_skip.contains(name.as_str())
+            || drop_length && name == header::CONTENT_LENGTH
         {
             continue;
         }
@@ -3473,9 +3563,17 @@ async fn proxy_maild(
     }
     upstream_req = upstream_req.header("x-forwarded-proto", "https");
 
-    // REQUEST body: stream a blob upload (byte-capped); buffer + cap everything
-    // else.
-    if is_upload {
+    if is_file_upload {
+        // Keep the client's length header. The stream has an unknown size hint,
+        // so an absent header stays absent and maild can return 411. maild may
+        // answer early; the client library must read that while it still sends.
+        let declared = headers
+            .get(header::CONTENT_LENGTH)
+            .filter(|_| !drop_length)
+            .and_then(|value| value.to_str().ok()?.parse().ok());
+        let data = exact_length(req.into_body().into_data_stream(), declared);
+        upstream_req = upstream_req.body(reqwest::Body::wrap_stream(data));
+    } else if is_upload {
         let mut total: u64 = 0;
         let capped = req.into_body().into_data_stream().map(move |res| {
             let chunk = res.map_err(|e| std::io::Error::other(format!("jmap upload read: {e}")))?;
@@ -3498,7 +3596,6 @@ async fn proxy_maild(
     let resp_headers = resp.headers().clone();
     let resp_conn_skip = connection_nominated(&resp_headers);
 
-    // RESPONSE body: stream DAV, blob downloads and eventsource; buffer JSON.
     let mut response = if stream_response {
         (status, Body::from_stream(resp.bytes_stream())).into_response()
     } else {
@@ -3513,7 +3610,9 @@ async fn proxy_maild(
         // `Content-Length` onto an unknown-length stream risks a mismatch (a
         // mid-stream upstream error would then truncate against a fixed CL,
         // hanging the client). Let the streamed path frame itself (chunked).
-        if stream_response && name == axum::http::header::CONTENT_LENGTH {
+        // A file is the exception: its client needs the length, also on HEAD,
+        // and a download that breaks off must not look complete.
+        if stream_response && !is_file && name == header::CONTENT_LENGTH {
             continue;
         }
         let location = dav_origins
@@ -10822,6 +10921,15 @@ mod session_login_tests {
         stub: Option<&str>,
         mfa_break_glass: bool,
     ) -> Arc<NodeState> {
+        synth_jmap_node_for_host(td, stub, mfa_break_glass, VHOST)
+    }
+
+    pub(super) fn synth_jmap_node_for_host(
+        td: &TempDir,
+        stub: Option<&str>,
+        mfa_break_glass: bool,
+        host: &str,
+    ) -> Arc<NodeState> {
         let www = td.path().join("pim-www");
         std::fs::create_dir_all(&www).unwrap();
         // derive_handler_root(www) == www (not a `public` dir), so the
@@ -10839,7 +10947,7 @@ mod session_login_tests {
         let vhost = Arc::new(VhostState {
             redirect: None,
             headers: Default::default(),
-            fqdn: VHOST.into(),
+            fqdn: host.into(),
             db: Some(Arc::new(tokio::sync::Mutex::new(mem))),
             www_dir: www,
             jmap_upstream: stub.map(str::to_owned),
@@ -10865,7 +10973,7 @@ mod session_login_tests {
 
         let handlers = mix_handler::HandlerTable::from_rows(vec![handlers_namespace::HandlerRow {
             route_id: "pim-probe".into(),
-            vhost_fqdn: VHOST.into(),
+            vhost_fqdn: host.into(),
             method: "GET".into(),
             path_pattern: "/pim/probe".into(),
             handler_kind: "mix".into(),
@@ -11645,6 +11753,9 @@ mod session_login_tests {
 
 #[cfg(test)]
 mod dav_proxy_tests;
+
+#[cfg(test)]
+mod jmap_files_tests;
 
 #[cfg(test)]
 mod jmap_proxy_tests {
