@@ -188,6 +188,8 @@ pub(crate) struct Files {
     /// Each account's lane, for as long as someone has it. It is shared while
     /// pins are being taken, and alone while they are given back.
     lanes: Mutex<HashMap<SetId, Weak<RwLock<()>>>>,
+    /// The downloads in progress, by account and hash.
+    readers: Mutex<HashMap<(SetId, String), open::Readers>>,
     looks: mpsc::UnboundedSender<Look>,
     /// Where uploads land first, on blobd's file system.
     stage: PathBuf,
@@ -237,6 +239,7 @@ impl Files {
             db,
             blobd,
             lanes: Mutex::default(),
+            readers: Mutex::default(),
             looks: sender,
             stage,
             arriving: Mutex::default(),
@@ -427,6 +430,10 @@ impl Files {
         let mut next = check.next;
         let mut forgot = false;
         for (hash, owner) in check.unneeded {
+            // The last of its downloads has this account looked at again.
+            if self.is_read(set, &hash) {
+                continue;
+            }
             let args = json!({"blob": blob_id(&hash), "owner": owner});
             let result = match self.blobd.call("blob.unpin", args, CALL_WAIT).await {
                 // blobd may have dropped the pin before now, when its answer

@@ -22,6 +22,10 @@ pub(crate) struct Testing {
     pub slow: Mutex<Vec<(&'static str, std::thread::ThreadId)>>,
     /// Pretend that the disk has this much free space.
     pub free: Mutex<Option<u64>>,
+    /// Each removal of a staging file takes this much longer.
+    pub removal: Mutex<Duration>,
+    /// Pretend that a new staging file can't have its permissions.
+    pub no_mode: AtomicBool,
     /// Pretend that the disk is full after this many bytes of an upload.
     pub full_after: Mutex<Option<u64>>,
 }
@@ -42,6 +46,10 @@ impl Testing {
     pub fn slow(&self, name: &'static str) {
         let thread = std::thread::current().id();
         self.slow.lock().unwrap().push((name, thread));
+        if name == "remove_file" {
+            let longer = *self.removal.lock().unwrap();
+            std::thread::sleep(longer);
+        }
     }
 
     /// Stop there once, or with None no more.
@@ -273,6 +281,17 @@ impl Files {
             self.give_back(set, lane).await;
         }
         let _ = self.sweep().await;
+    }
+
+    /// A download of a longer file than fits ahead of its reader.
+    pub(crate) async fn download(
+        self: &Arc<Self>,
+        set: SetId,
+        hash: &str,
+    ) -> Option<Pin<Box<impl tokio_stream::Stream<Item = std::io::Result<Vec<u8>>> + use<>>>> {
+        let reading = self.reading(set, hash);
+        let (_, size) = reading.find().await.unwrap()?;
+        Some(Box::pin(reading.open(size).await.unwrap().stream(0, size)))
     }
 
     /// How many uploads are in progress, and what they may still write.
@@ -905,6 +924,33 @@ async fn a_staging_file_is_never_removed_on_an_async_thread() {
     gone(6);
 }
 
+/// So a retry never meets what is left of its first try.
+#[tokio::test]
+async fn a_failed_upload_is_answered_after_its_file_is_gone() {
+    let b = Bench::new();
+    *b.files.testing.removal.lock().unwrap() = Duration::from_millis(200);
+    let nothing_left = || {
+        assert_eq!(std::fs::read_dir(&b.files.stage).unwrap().count(), 0);
+        assert_eq!(b.files.coming(), (0, 0));
+    };
+    let short = b.send(1000, chunks(&[500])).await;
+    assert!(matches!(short, Err(FileError::Incomplete)));
+    nothing_left();
+
+    // An account without a store has no table of holds.
+    let nobody = SetId(uuid::Uuid::new_v4());
+    let (owner, name, kind) = (b.owner.clone(), "a".into(), "text/plain".into());
+    let all = chunks(&[1000]);
+    let not_held = b.files.upload(nobody, owner, name, kind, 1000, all);
+    assert!(matches!(not_held.await, Err(FileError::Other(_))));
+    nothing_left();
+
+    b.files.testing.no_mode.store(true, Ordering::Relaxed);
+    let no_mode = b.send(1000, chunks(&[1000])).await;
+    assert!(matches!(no_mode, Err(FileError::Other(_))));
+    nothing_left();
+}
+
 /// The client goes away while the one thread for slow work has other work.
 #[test]
 fn a_cancelled_upload_keeps_its_space_until_its_file_is_gone() {
@@ -1005,11 +1051,15 @@ async fn a_download_that_nobody_reads_ends_and_closes_its_file() {
     let b = Bench::new();
     let hash = b.stand.plant(&vec![7; SIZE as usize]);
     let path = b.stand.path(&hash);
-    let opened = b.files.open(&hash, SIZE).await.unwrap();
+    let opened = b.files.reading(b.set, &hash).open(SIZE).await.unwrap();
     tokio::time::pause();
-    let mut body = Box::pin(opened.stream(0, SIZE).await.unwrap());
+    let mut body = Box::pin(opened.stream(0, SIZE));
     let mut got = body.next().await.unwrap().unwrap().len() as u64;
-    tokio::time::sleep(open::time_for(SIZE) - Duration::from_secs(1)).await;
+    // However long the file is, only what was handed over gives it more time:
+    // the piece that came, and two that wait.
+    let given = open::time_for(3 * 256 * 1024);
+    assert_eq!(given, Duration::from_secs(600 + 12));
+    tokio::time::sleep(given - Duration::from_secs(1)).await;
     assert_eq!(open_files(&path), 1);
     // Nobody polls the body now.
     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -1023,8 +1073,35 @@ async fn a_download_that_nobody_reads_ends_and_closes_its_file() {
     assert!(matches!(end, Some(Err(_))), "{end:?}");
     // Only a few pieces had been read ahead.
     assert!(got <= 1 << 20, "{got}");
-    // 5 GiB at 64 KiB a second, and ten minutes.
-    assert_eq!(open::time_for(5 << 30), Duration::from_secs(81_920 + 600));
+}
+
+/// The slowest line that is allowed takes much longer than ten minutes. One
+/// at half its speed is cut off once it is ten minutes behind.
+#[tokio::test]
+async fn a_slow_download_goes_on_while_it_keeps_up() {
+    use tokio_stream::StreamExt;
+    const SIZE: usize = 50_000_000;
+    let b = Bench::new();
+    let hash = b.stand.plant(&vec![7; SIZE]);
+    tokio::time::pause();
+    for (seconds, whole) in [(4, true), (8, false)] {
+        let started = tokio::time::Instant::now();
+        let opened = b.files.reading(b.set, &hash).open(SIZE as u64).await;
+        let mut body = Box::pin(opened.unwrap().stream(0, SIZE as u64));
+        let mut got = 0;
+        let end = loop {
+            match body.next().await {
+                Some(Ok(piece)) => got += piece.len(),
+                end => break end,
+            }
+            // 256 KiB in four seconds is the slowest rate.
+            tokio::time::sleep(Duration::from_secs(seconds)).await;
+        };
+        assert_eq!((end.is_none(), got == SIZE), (whole, whole), "{end:?}");
+        let lasted = started.elapsed().as_secs();
+        let expected = if whole { 750..800 } else { 1200..1260 };
+        assert!(expected.contains(&lasted), "{lasted}");
+    }
 }
 
 #[tokio::test]
@@ -1034,12 +1111,66 @@ async fn a_download_whose_reader_leaves_closes_its_file_at_once() {
     let b = Bench::new();
     let hash = b.stand.plant(&vec![7; SIZE as usize]);
     let path = b.stand.path(&hash);
-    let opened = b.files.open(&hash, SIZE).await.unwrap();
-    let mut body = Box::pin(opened.stream(0, SIZE).await.unwrap());
+    let opened = b.files.reading(b.set, &hash).open(SIZE).await.unwrap();
+    let mut body = Box::pin(opened.stream(0, SIZE));
     body.next().await.unwrap().unwrap();
     assert_eq!(open_files(&path), 1);
     drop(body);
     within_ten_seconds(|| open_files(&path) == 0).await;
+}
+
+/// Otherwise its blocks would be on the disk and in nobody's share.
+#[tokio::test]
+async fn a_file_keeps_its_pin_until_its_last_download_ends() {
+    use tokio_stream::StreamExt;
+    const SIZE: usize = 4_000_000;
+    let mut b = Bench::new();
+    let hash = b.stand.plant(&[7; SIZE]);
+    let mut taken = b.hold(&hash).await.unwrap();
+    taken.pin(&hash, SIZE as u64).await.unwrap();
+    let mut file = ChatFile {
+        hash: hash.clone(),
+        name: "a".into(),
+        kind: "text/plain".into(),
+        size: SIZE as u64,
+    };
+    let expires = b.files.now() + millis(DAY);
+    table::add_upload(&b.files.mds, &b.set, &file, expires).unwrap();
+    // Another file, which nobody reads, goes at once.
+    file.hash = b.stand.plant(b"bytes");
+    let mut other = b.hold(&file.hash).await.unwrap();
+    other.pin(&file.hash, 5).await.unwrap();
+    table::add_upload(&b.files.mds, &b.set, &file, expires).unwrap();
+    other.finish().await;
+    taken.finish().await;
+
+    let first = b.files.download(b.set, &hash).await.unwrap();
+    let mut last = b.files.download(b.set, &hash).await.unwrap();
+    last.next().await.unwrap().unwrap();
+    b.files.testing.pass(DAY);
+    let mine = std::slice::from_ref(&hash);
+    assert_eq!(b.files.release(b.set).await, (true, None));
+    assert_eq!(b.stand.pins(&b.owner), mine);
+    // The account has it no longer, so there is no way to begin another.
+    assert!(b.files.download(b.set, &hash).await.is_none());
+
+    let worker = b.worker.take().unwrap().spawn();
+    let swept = || {
+        let state = b.stand.state.lock().unwrap();
+        state.calls.iter().any(|call| call == "blob.gc")
+    };
+    within_ten_seconds(swept).await;
+    let path = b.stand.path(&hash);
+    drop(first);
+    within_ten_seconds(|| open_files(&path) == 1).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!((b.held(), b.stand.pins(&b.owner).as_slice()), (1, mine));
+    drop(last);
+    within_ten_seconds(|| b.stand.stored().is_empty()).await;
+    assert_eq!(b.held(), 0);
+    assert!(b.stand.pins(&b.owner).is_empty());
+    assert!(b.files.readers.lock().unwrap().is_empty());
+    worker.abort();
 }
 
 #[tokio::test]

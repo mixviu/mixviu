@@ -325,6 +325,33 @@ async fn one_person_deletes_what_two_people_have() {
     assert_eq!(std::fs::read(path).unwrap(), b"same bytes");
 }
 
+#[tokio::test]
+async fn a_deleted_line_leaves_its_file_in_the_share_of_who_reads_it() {
+    let s = Shared::new().await;
+    let f = &s.f;
+    let file = s.upload(f.alice, "a", &[7; 4_000_000]).await;
+    let line = f.send(f.alice, with_files(BOB, "", &[&file])).await;
+    let hash = file["blob"].as_str().unwrap()[3..].to_owned();
+    let set = account_id_to_setid(f.alice);
+    let stalled = s.files.download(set, &hash).await.unwrap();
+    s.files.testing.pass(Duration::from_secs(25 * 3600));
+    f.store.delete_email(f.alice, item(&line["id"])).unwrap();
+    s.files.tidy().await;
+    assert!(s.needed(f.alice).is_empty());
+    assert_eq!(s.stand.pins(&s.owner(f.alice)), [hash]);
+    drop(stalled);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !s.stand.pins(&s.owner(f.alice)).is_empty() {
+            s.files.tidy().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    s.assert_pins(f.alice, &[]);
+    s.assert_pins(f.bob, &[&file]);
+}
+
 /// maild starts with files on, the real mail stores, and an accounts database
 /// that is new, or older than these accounts.
 #[tokio::test]

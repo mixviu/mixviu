@@ -238,9 +238,21 @@ impl Files {
         let made = tokio::task::spawn_blocking(move || {
             let mut options = std::fs::OpenOptions::new();
             let file = options.write(true).create_new(true).open(&path)?;
-            let staged = Staged(Some(OnDisk { path, reserved }));
+            // This thread may wait, so an error comes after the file is gone.
+            let staged = OnDisk { path, reserved };
+            #[cfg(test)]
+            if staged
+                .reserved
+                .files
+                .testing
+                .no_mode
+                .load(Ordering::Relaxed)
+            {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
             // The directory's group is blobd's, whatever the umask says.
             file.set_permissions(std::fs::Permissions::from_mode(0o640))?;
+            let staged = Staged(Some(staged));
             Ok::<_, std::io::Error>((tokio::fs::File::from_std(file), staged))
         });
         made.await
@@ -348,9 +360,14 @@ impl Files {
         // Two puts, each with a question before and after it.
         let wait = 2 * (OFFER_WAIT + put_wait(file.size) + CALL_WAIT);
         let lane = self.lane(&set).read_owned().await;
-        let mut taken = self
-            .hold(lane, set, owner, vec![file.hash.clone()], wait)
-            .await?;
+        let held = self.hold(lane, set, owner, vec![file.hash.clone()], wait);
+        let mut taken = match held.await {
+            Ok(taken) => taken,
+            Err(err) => {
+                staged.remove().await;
+                return Err(err);
+            }
+        };
         let put = taken.put(staged.path(), &file).await;
         // blobd counts and stores it now, or won't.
         staged.remove().await;
