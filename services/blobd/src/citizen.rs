@@ -18,6 +18,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
@@ -213,6 +214,8 @@ pub struct Citizen {
     instance: String,
     lane_bind: Option<SocketAddr>,
     fetcher: Arc<Fetcher>,
+    /// Whether the store last failed to say what other nodes may see.
+    blind: AtomicBool,
     /// Commands admitted at once on a connection ([`MAX_IN_FLIGHT`];
     /// tests lower it).
     pub(crate) max_in_flight: usize,
@@ -238,6 +241,7 @@ impl Citizen {
             instance,
             lane_bind,
             fetcher,
+            blind: AtomicBool::new(false),
             max_in_flight: MAX_IN_FLIGHT,
             #[cfg(test)]
             slow_commands: BTreeMap::new(),
@@ -530,11 +534,24 @@ impl Citizen {
     /// away that there is something here to ask about. Ask this first, not
     /// after a look at the file, so that an absent one takes the same steps.
     fn hidden(&self, hash: &BlobHash, caller: &CallerId) -> bool {
-        *caller != CallerId::Local
-            && !self.store.offered(hash).unwrap_or_else(|error| {
-                warn!(%error, "the store can't say what other nodes may see, so they are told nothing is here");
-                false
-            })
+        if *caller == CallerId::Local {
+            return false;
+        }
+        match self.store.offered(hash) {
+            Ok(offered) => {
+                self.blind.store(false, Ordering::Relaxed);
+                !offered
+            }
+            Err(error) => {
+                // Once: another node decides how often this runs.
+                if !self.blind.swap(true, Ordering::Relaxed) {
+                    warn!(
+                        "the store can't say what other nodes may see, so they are told that nothing is here: {error}"
+                    );
+                }
+                true
+            }
+        }
     }
 
     /// Another node can't pin a private file by its hash: that pin would
@@ -562,13 +579,14 @@ impl Citizen {
         })?;
         let hash = blob_arg(Some(args))?;
         let owner = owner_for(command, args, caller);
-        if pin {
-            self.refuse_private(&hash, caller)?;
+        let hidden = self.hidden(&hash, caller);
+        if pin && hidden {
+            return Err(StoreError::NotPresent(blob::hex(&hash)));
         }
 
         // Another node may let go of a pin it had before the file turned
-        // private, but isn't told that there was one to let go of.
-        let hidden = self.hidden(&hash, caller);
+        // private, but isn't told that there was one to let go of: the reply
+        // is the one for an absent file, and no event goes out.
         let before = self.props_input()?;
         let changed = if pin {
             self.store.pin(&hash, &owner)?
@@ -583,7 +601,9 @@ impl Citizen {
             let topic = if pin { TOPIC_PINNED } else { TOPIC_UNPINNED };
             events.extend(pin_event(&self.store, topic, &hash, &owner));
         }
-        self.append_props_events(before, &mut events);
+        if !hidden {
+            self.append_props_events(before, &mut events);
+        }
         Ok((
             0,
             json!({"blob": reference::blob_id(&hash), "owner": owner, "pinned": changed})
@@ -1876,6 +1896,13 @@ mod tests {
         }
         let named = json!({"owner": "file:person"});
         assert_eq!(ask("blob.quota", named, &away).0["owners"], json!({}));
+        // A pin from before pins had a size counts the file's.
+        rusqlite::Connection::open(dir.path().join("store/blobd.sqlite"))
+            .unwrap()
+            .execute("UPDATE pins SET size_bytes = 0", [])
+            .unwrap();
+        let old = ask("blob.quota", json!({"owner": "web"}), &away).0;
+        assert_eq!(old["owners"]["web"]["used"], 4);
 
         // A node with an older pin can let go of it, and hears what it would
         // about a file that was never here.
@@ -1886,7 +1913,7 @@ mod tests {
         absent["blob"] = id;
         let (reply, events) = ask("blob.unpin", one, &away);
         assert_eq!(reply, absent);
-        assert!(events.iter().all(|e| e.topic != TOPIC_UNPINNED));
+        assert!(events.is_empty());
         assert_eq!(c.store.stat(&hash).unwrap().pins, ["file:person", "web"]);
     }
 

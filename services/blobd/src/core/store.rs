@@ -250,7 +250,9 @@ pub struct StartupReport {
 /// - With `lane_auth: off`, a host that has the file can upload it and learn
 ///   the same.
 /// - Totals without a hash or an owner (`blob.quota`, `blob.info`, `blob.gc`
-///   and the properties) count private files.
+///   and the properties) count private files. A node that may read them can
+///   see them change when it lets go of a pin of its own from before the file
+///   turned private.
 pub const PRIVATE_OWNER_PREFIX: &str = "file:";
 /// The lane's answer to an upload that names such an owner.
 pub const PRIVATE_OWNER_HINT: &str = "X-Mix-Owner: names that start with file: are for private files, which don't use the byte lane. Send your service's own name.";
@@ -715,7 +717,8 @@ impl Store {
     /// re-put pins nothing new. The returned reference describes the
     /// attrs as they stand after the call — an already-recorded blob
     /// keeps its original mime/name, so the reference always matches
-    /// `blob.stat`.
+    /// `blob.stat`. For a blob that only private owners hold, nothing is
+    /// recorded, and the reference has the general type and no name.
     pub fn record_upload(
         &self,
         hash: &BlobHash,
@@ -855,12 +858,15 @@ impl Store {
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(db_err)?;
-        tx.execute(
-            "INSERT OR IGNORE INTO blob_attrs (hash, mime, name_hint, origin, first_put) \
-             VALUES (?1, ?2, NULL, ?3, ?4)",
-            params![blob::hex(hash), mime, source_node, now_ms()],
-        )
-        .map_err(db_err)?;
+        // As in `record_upload_reserved`: nothing is kept for private owners.
+        if owners.iter().any(|o| !o.starts_with(PRIVATE_OWNER_PREFIX)) {
+            tx.execute(
+                "INSERT OR IGNORE INTO blob_attrs (hash, mime, name_hint, origin, first_put) \
+                 VALUES (?1, ?2, NULL, ?3, ?4)",
+                params![blob::hex(hash), mime, source_node, now_ms()],
+            )
+            .map_err(db_err)?;
+        }
         let mut pins = FetchPins::default();
         let mut ordered = owners.iter().collect::<Vec<_>>();
         ordered.sort_by_key(|owner| !reservation.is_some_and(|r| &r.owner == *owner));
@@ -1349,21 +1355,37 @@ impl Store {
             owners.retain(|name, _| !name.starts_with(PRIVATE_OWNER_PREFIX));
             let mut stmt = db
                 .prepare(
-                    "SELECT owner, SUM(size_bytes) FROM pins WHERE hash IN \
-                     (SELECT hash FROM pins WHERE substr(owner, 1, ?1) = ?2) GROUP BY owner",
+                    "SELECT owner, size_bytes, hash FROM pins WHERE hash IN \
+                     (SELECT hash FROM pins WHERE substr(owner, 1, ?1) = ?2)",
                 )
                 .map_err(db_err)?;
             let rows = stmt
                 .query_map(
                     params![PRIVATE_OWNER_PREFIX.len() as i64, PRIVATE_OWNER_PREFIX],
-                    |r| Ok((r.get::<_, String>(0)?, sql_u64(r, 1)?)),
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            sql_u64(r, 1)?,
+                            r.get::<_, String>(2)?,
+                        ))
+                    },
                 )
                 .map_err(db_err)?;
             for row in rows {
-                let (name, hidden) = row.map_err(db_err)?;
-                if let Some(quota) = owners.get_mut(&name) {
-                    quota.used = quota.used.saturating_sub(hidden);
+                let (name, mut hidden, hash) = row.map_err(db_err)?;
+                let Some(quota) = owners.get_mut(&name) else {
+                    continue;
+                };
+                // A pre-v2 row has no size: take the file's, as `unpin` does.
+                // When even that is gone, the owner shows no use at all.
+                if hidden == 0 {
+                    hidden = blob::from_hex(&hash)
+                        .and_then(|hash| {
+                            fs::metadata(blob::blob_path(&self.blobs_root(), &hash)).ok()
+                        })
+                        .map_or(u64::MAX, |file| file.len());
                 }
+                quota.used = quota.used.saturating_sub(hidden);
             }
         }
         let total_used = db
@@ -2373,6 +2395,25 @@ mod tests {
         age_file(&store.path(&hash).unwrap());
         let dry = store.gc(true).unwrap();
         assert_eq!(dry.swept, vec![blob::hex(&hash)]);
+    }
+
+    #[test]
+    fn a_fetch_for_private_owners_keeps_no_type() {
+        let (_dir, store) = store();
+        let hash = mds::blob::put(&store.blobs_root(), b"fetched").unwrap();
+        let person = "file:person".to_string();
+        let fetch = |owners: &[String]| {
+            store
+                .record_fetch(&hash, 7, "image/gif", "alpha", owners)
+                .unwrap();
+            let stat = store.stat(&hash).unwrap();
+            (stat.mime, stat.origin)
+        };
+        assert_eq!(fetch(std::slice::from_ref(&person)), (None, None));
+        assert_eq!(
+            fetch(&[person, "web".into()]),
+            (Some("image/gif".into()), Some("alpha".into()))
+        );
     }
 
     #[test]
