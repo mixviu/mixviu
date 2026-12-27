@@ -1,7 +1,7 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.2.0
--- lint: globals app_args app_launch
+-- lint: globals app_args
 $app_mode=require("../../libraries/viu/mix/app-mode.mix")
 $states=require("state.mix");$op=require("operations.mix");$events=require("events.mix");$model=require("model.mix")
 $journal=require("journal.mix")
@@ -9,8 +9,7 @@ $macros=require("macros.mix")
 $ctx=viu_context()
 $launch={}
 if $app_args[1]=="--launch" then $launch=json_parse($app_args[2]) end
-$comp=if $app_args[0]=="@viu" then $app_launch.comp else $app_args[0] ?? env("MIX_COMP_SERVICE","comp") end
-$state=$states.initial($comp,if $app_args[1]=="--launch" then nil else $app_args[1] end,if $app_args[1]=="--launch" then nil else $app_args[2] end)
+$state=$states.initial($app_args[0] ?? env("MIX_COMP_SERVICE","comp"),if $app_args[1]=="--launch" then nil else $app_args[1] end,if $app_args[1]=="--launch" then nil else $app_args[2] end)
 $options=$ctx.options ?? {}
 $state.headless=$options.headless ?? false
 $state.build=$ctx.build
