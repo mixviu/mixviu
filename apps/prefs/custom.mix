@@ -32,8 +32,6 @@ fn value_of($s,$key)
   $default=$catalog.definition($s,$key).default
   if has_key($s.queue_changes ?? {},$key) then return $s.queue_changes[$key] ?? $default end
   if has_key($s.inflight_changes ?? {},$key) then return $s.inflight_changes[$key] ?? $default end
-  $accepted=($s.pending ?? {}).accepted ?? {}
-  if $s.busy and has_key($accepted,$key) then return $accepted[$key] ?? $default end
   return $s.values[$key] ?? $default
 end
 fn row($s,$key,$title,$kind,$options)
