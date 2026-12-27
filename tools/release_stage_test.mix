@@ -4,7 +4,8 @@ $key_out = env("MIX_TRY_LAB_KEY_DIR","")
 if uid() == 0 then
   $r = run_argv(["runuser","-u","nobody","--",$mix,realpath(script_path())], {timeout:150,stdout:"inherit",stderr:"inherit",env:{MIX_TEST_MIX_EXE:$mix,MIX_TRY_LAB_KEY_DIR:$key_out,GIT_CONFIG_COUNT:"1",GIT_CONFIG_KEY_0:"safe.directory",GIT_CONFIG_VALUE_0:cwd()}})
   if $r.timed_out then raise("TIMEOUT","release_stage_test took more than 150 seconds as nobody") end
-  exit($r.exit_code ?? 1)
+  if $r.exit_code == nil then raise("CHILD","release_stage_test as nobody ended without an exit code: " .. to_string($r.error ?? "signal " .. to_string($r.signal))) end
+  exit($r.exit_code)
 end
 if which("ssh-keygen") == nil then
   print("SKIP release_stage signature round trip: ssh-keygen absent; install with pacman -S openssh")
