@@ -263,8 +263,11 @@ pub(super) fn apply_patch_locked(
             )
         };
         if let (Some(sender), Some(peer)) = (sender, peer) {
-            receipt =
-                Some(store.chat_receipt(peer.account, &chat, &sender.key, &line_id.to_string())?);
+            let delivered =
+                store.chat_receipt(peer.account, &chat, &sender.key, &line_id.to_string())?;
+            if delivered || peer_exists(db, &peer)? {
+                receipt = Some(delivered);
+            }
         }
     }
     store.patch_chat(account, id, patch, receipt)

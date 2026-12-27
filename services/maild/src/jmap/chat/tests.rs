@@ -877,6 +877,35 @@ async fn discard_and_retry_serialize_in_both_orders() {
 }
 
 #[tokio::test]
+async fn discard_keeps_the_copy_when_the_peer_store_cannot_be_checked() {
+    let f = Fixture::new().await;
+    let (mut line, chat, _) = f.waiting();
+    f.store
+        .finish_chat_line(f.alice, &mut line, LineState::Failed)
+        .unwrap();
+    f.db.conn
+        .lock()
+        .unwrap()
+        .execute("DELETE FROM accounts WHERE id=?1", [f.bob])
+        .unwrap();
+    let result = f
+        .chat_call(
+            f.alice,
+            "Chat/set",
+            json!({"update":{(&chat.id):{"discard":line.line_id}}}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result["notUpdated"][&chat.id]["type"], "invalidProperties");
+    let result = f
+        .chat_call(f.alice, "Chat/get", json!({"ids":[chat.id]}))
+        .await
+        .unwrap();
+    assert_eq!(result["list"][0]["stuck"]["lineId"], line.line_id);
+    assert_eq!(result["list"][0]["peer"]["available"], false);
+}
+
+#[tokio::test]
 async fn simultaneous_starts_file_both_ways_and_notify_both_accounts() {
     let f = Fixture::new().await;
     let a_box = f.mailbox(f.alice, "Chat", None);
