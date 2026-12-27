@@ -312,7 +312,7 @@ fn session_document(
     account_caps.insert(CAPABILITY_MIME_LIMITS.into(), serde_json::json!({}));
     account_caps.insert(
         chat::PROPERTY.into(),
-        serde_json::json!({"maySend":may_send_chat}),
+        serde_json::json!({"maySend":false}),
     );
 
     let mut accounts = HashMap::new();
@@ -330,9 +330,18 @@ fn session_document(
     primary.insert(CAPABILITY_MAIL.into(), acct.clone());
     primary.insert(CAPABILITY_SUBMISSION.into(), acct.clone());
     primary.insert(CAPABILITY_CONTACTS.into(), acct.clone());
-    primary.insert(CAPABILITY_PIM.into(), acct);
+    primary.insert(CAPABILITY_PIM.into(), acct.clone());
 
+    // Sending policy is live advice on the session resource. API replies
+    // use the same state token without consulting domain settings.
     let state_val = session_state(&username, &accounts, &capabilities);
+    if may_send_chat {
+        accounts
+            .get_mut(&acct)
+            .expect("the session account was inserted above")
+            .account_capabilities
+            .insert(chat::PROPERTY.into(), serde_json::json!({"maySend":true}));
+    }
 
     Session {
         capabilities,
@@ -402,9 +411,7 @@ pub async fn api(
         Ok(Some(account)) => account,
         _ => return (StatusCode::INTERNAL_SERVER_ERROR, "account lookup failed").into_response(),
     };
-    let may_send_chat = session_chat_permission(&state, &account).await;
-    let session_state =
-        session_document(account_id, account.email, &state.base_url, may_send_chat).state;
+    let session_state = session_document(account_id, account.email, &state.base_url, false).state;
 
     let mut responses = Vec::new();
     let report_mime_limits = request
@@ -1132,20 +1139,23 @@ pub async fn eventsource(
     let Some(account_id) = auth::authenticate(&state.db, &headers).await else {
         return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
     };
-    let credential = StreamCredential {
-        token: auth::tokens::bearer(&headers).map(auth::tokens::hash_token),
-    };
-    if !credential.valid(&state.db, account_id).await {
-        return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
-    }
-    state.jmap_activity.touch(account_id);
-
     let close_after_state = params.close_after.as_deref() == Some("state");
     let ping_secs = ping_interval(params.ping);
     let type_filter = push_filter(params.types.as_deref());
+    let wants_chat = wants_chat(type_filter.as_deref());
+    let credential = if wants_chat {
+        let credential = StreamCredential::new(auth::tokens::bearer(&headers).map(auth::tokens::hash_token));
+        if !credential.valid(&state.db, account_id).await {
+            return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+        }
+        Some(credential)
+    } else {
+        None
+    };
+    state.jmap_activity.touch(account_id);
     let Some(rx) = state
         .state_tx
-        .subscribe_types(account_id, wants_chat(type_filter.as_deref()))
+        .subscribe_types(account_id, wants_chat)
     else {
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -1160,7 +1170,7 @@ pub async fn eventsource(
         type_filter,
         ping_secs,
         close_after_state,
-        Some(credential),
+        credential,
     ))
     .into_response()
 }
@@ -1198,15 +1208,22 @@ impl StreamCredential {
     }
 }
 
-async fn stream_credential_valid(
+const STREAM_AUTH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+async fn refresh_stream_credential(
     credential: Option<&StreamCredential>,
     db: &Db,
     account: i32,
+    next_check: &mut tokio::time::Instant,
 ) -> bool {
-    match credential {
-        Some(credential) => credential.valid(db, account).await,
-        None => true,
+    if let Some(credential) = credential {
+        let now = tokio::time::Instant::now();
+        if now >= *next_check {
+            *next_check = now + STREAM_AUTH_INTERVAL;
+            return credential.valid(db, account).await && tokio::time::Instant::now() < *next_check;
+        }
     }
+    true
 }
 
 /// Drop logging covers normal EOF, a disconnected client and an unpolled body.
@@ -1311,10 +1328,9 @@ fn authenticated_state_stream(
         pings: 0,
         reason: "closed",
     };
+    let mut auth_at = tokio::time::Instant::now() + STREAM_AUTH_INTERVAL;
     async_stream::stream! {
         let wants_chat = wants_chat(history.types.as_deref());
-        let auth_interval = std::time::Duration::from_secs(1);
-        let mut auth_at = tokio::time::Instant::now() + auth_interval;
         let mut pending = HashMap::<String, String>::new();
         let mut delivery_refresh_requested = false;
         let mut deadline = None;
@@ -1327,11 +1343,10 @@ fn authenticated_state_stream(
                 // Flush cannot be starved by a busy producer.
                 biased;
                 _ = tokio::time::sleep_until(auth_at), if credential.is_some() => {
-                    if !stream_credential_valid(credential.as_ref(),&state.db,account_id).await {
+                    if !refresh_stream_credential(credential.as_ref(),&state.db,account_id,&mut auth_at).await {
                         history.reason = "auth_ended";
                         break;
                     }
-                    auth_at = tokio::time::Instant::now() + auth_interval;
                 }
                 _ = tokio::time::sleep_until(deadline.unwrap_or(far)), if deadline.is_some() => {
                     deadline = None;
@@ -1382,7 +1397,7 @@ fn authenticated_state_stream(
                         else { delivery_high_water = value; }
                     }
                     if pending.is_empty() { continue; }
-                    if !stream_credential_valid(credential.as_ref(),&state.db,account_id).await {
+                    if !refresh_stream_credential(credential.as_ref(),&state.db,account_id,&mut auth_at).await {
                         history.reason = "auth_ended";
                         break;
                     }
@@ -1398,7 +1413,7 @@ fn authenticated_state_stream(
                     if close_after_state { break; }
                 }
                 _ = tokio::time::sleep_until(ping_at), if ping_secs != 0 => {
-                    if !stream_credential_valid(credential.as_ref(),&state.db,account_id).await {
+                    if !refresh_stream_credential(credential.as_ref(),&state.db,account_id,&mut auth_at).await {
                         history.reason = "auth_ended";
                         break;
                     }
@@ -1411,7 +1426,7 @@ fn authenticated_state_stream(
                         Ok(change) if change.account_id == account_id => {
                             if wants_chat {
                                 for chat in change.chat {
-                                    if !stream_credential_valid(credential.as_ref(),&state.db,account_id).await {
+                                    if !refresh_stream_credential(credential.as_ref(),&state.db,account_id,&mut auth_at).await {
                                         history.reason = "auth_ended";
                                         break 'stream;
                                     }

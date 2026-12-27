@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::super::types::JmapMethodError;
+use super::super::{MAX_OBJECTS_PER_CALL, types::JmapMethodError};
 use super::*;
 use crate::mailstore::{
     EmailQueryFilter, EmailSort, ListOpts,
-    chat::{ChatPatch, ChatRow, LineWindow, MixedMode, MixedQuery, PatchError, PeerSummary},
+    chat::{ChatPatch, LineWindow, MixedMode, MixedQuery, PatchError, PeerSummary},
 };
 use serde_json::{Map, json};
+use std::{
+    collections::{BTreeSet, HashMap},
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 fn error(kind: &str, description: &str) -> anyhow::Error {
     JmapMethodError {
@@ -37,24 +41,6 @@ pub(in crate::jmap) async fn call(
     }
 }
 
-async fn populate_peer(
-    domains: &::props::Runtime,
-    viewer: &Member,
-    mut row: ChatRow,
-    peer: Option<Member>,
-) -> Result<Value> {
-    let available = match &peer {
-        Some(peer) => admitted(domains, viewer, &peer.address, Some(peer)).await?,
-        None => false,
-    };
-    row.row["peer"] = json!({
-        "email": peer.as_ref().map(|peer| &peer.address).or(row.previous_address.as_ref()),
-        "name": peer.as_ref().and_then(|peer| peer.name.as_ref()),
-        "available": available
-    });
-    Ok(row.row)
-}
-
 async fn get(
     db: &Db,
     store: &Arc<SqliteMailStore>,
@@ -64,24 +50,67 @@ async fn get(
 ) -> Result<Value> {
     let ids: Option<Vec<String>> = serde_json::from_value(args["ids"].clone())
         .map_err(|_| arguments("ids must be null or a list of chat IDs."))?;
+    if ids.as_ref().is_some_and(|ids| ids.len() > MAX_OBJECTS_PER_CALL) {
+        return Err(error("requestTooLarge", "Too many chat IDs."));
+    }
     let store = store.clone();
     let db = db.conn.clone();
-    let (state, rows, missing, viewer, peers) = tokio::task::spawn_blocking(move || {
-        let (state, rows, missing) = store.chat_rows(account, ids)?;
+    let (view, viewer, peers) = tokio::task::spawn_blocking(move || {
+        let view = store.chat_rows(account, ids)?;
+        let keys = serde_json::to_string(&view.peer_keys)?;
         let conn = db.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
         let viewer = member(&conn, "id", account)?.ok_or(Refusal::Recipient)?;
-        let peers = rows
-            .iter()
-            .map(|row| member(&conn, "chat_key", &row.peer_key))
-            .collect::<Result<Vec<_>>>()?;
-        Ok::<_, anyhow::Error>((state, rows, missing, viewer, peers))
+        let peers = conn.prepare_cached(
+            "SELECT id,email,chat_key,COALESCE(quota,0),allowed_recipients,name,
+                    substr(password,1,1)='!' FROM accounts
+             WHERE chat_key IN (SELECT value FROM json_each(?1))",
+        )?.query_map([keys], member_row)?
+            .map(|row| row.map(|peer| (peer.key.clone(),peer)))
+            .collect::<rusqlite::Result<HashMap<_,_>>>()?;
+        Ok::<_, anyhow::Error>((view, viewer, peers))
     })
     .await??;
-    let mut list = Vec::new();
-    for (row, peer) in rows.into_iter().zip(peers) {
-        list.push(populate_peer(domains, &viewer, row, peer).await?);
+
+    let own = domain(&viewer.address).to_ascii_lowercase();
+    let mut groups = HashMap::new();
+    if !peers.is_empty() {
+        let names: BTreeSet<_> = peers.values()
+            .map(|peer| domain(&peer.address).to_ascii_lowercase())
+            .chain([own.clone()])
+            .collect();
+        for name in names {
+            groups.insert(name.clone(), group(domains,&name).await?);
+        }
     }
-    Ok(json!({"accountId":account.to_string(), "state":state, "list":list, "notFound":missing}))
+
+    // State covers the account's peer projections even for an IDs subset.
+    let mut digest = DefaultHasher::new();
+    let mut available = HashMap::new();
+    for key in &view.peer_keys {
+        key.hash(&mut digest);
+        let peer = peers.get(key);
+        let can_chat = if let Some(peer) = peer {
+            let peer_domain = domain(&peer.address).to_ascii_lowercase();
+            admitted_for_groups(&viewer,&peer.address,Some(peer),&groups[&own],&groups[&peer_domain])?
+        } else {
+            false
+        };
+        peer.map(|peer| (&peer.address,&peer.name,can_chat)).hash(&mut digest);
+        available.insert(key.as_str(),can_chat);
+    }
+    let state = format!("{}:{}",view.revision,digest.finish());
+
+    let mut list = Vec::new();
+    for mut row in view.rows {
+        let peer = peers.get(&row.peer_key);
+        row.row["peer"] = json!({
+            "email":peer.map(|peer| &peer.address).or(row.previous_address.as_ref()),
+            "name":peer.and_then(|peer| peer.name.as_ref()),
+            "available":available[&row.peer_key.as_str()]
+        });
+        list.push(row.row);
+    }
+    Ok(json!({"accountId":account.to_string(), "state":state, "list":list, "notFound":view.missing}))
 }
 
 async fn lines(store: &Arc<SqliteMailStore>, account: i32, args: Value) -> Result<Value> {
@@ -142,16 +171,14 @@ async fn set(
             .as_object()
             .ok_or_else(|| arguments("update must be an object."))?,
     };
-    let read_state = |store: Arc<SqliteMailStore>| async move {
-        tokio::task::spawn_blocking(move || {
-            store.chat_rows(account, Some(Vec::new())).map(|row| row.0)
-        })
-        .await?
-    };
-    let old_state = read_state(store.clone()).await?;
+    if updates.len() > MAX_OBJECTS_PER_CALL {
+        return Err(error("requestTooLarge", "Too many chat updates."));
+    }
+    let old = get(db, store, domains, account, json!({"ids":[]})).await?;
+    let old_state = old["state"].as_str().expect("Chat/get state is a string");
     if args
         .get("ifInState")
-        .is_some_and(|expected| expected.as_str() != Some(&old_state))
+        .is_some_and(|expected| expected.as_str() != Some(old_state))
     {
         return Err(error("stateMismatch", "Chat state has changed."));
     }

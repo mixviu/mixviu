@@ -8,7 +8,7 @@ use serde::Serialize;
 mod mixed;
 mod view;
 pub(crate) use mixed::{MixedMode, MixedQuery, PeerSummary};
-pub(crate) use view::{ChatPatch, ChatRow, LineWindow, PatchError};
+pub(crate) use view::{ChatPatch, LineWindow, PatchError};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS mail_chats (
@@ -79,6 +79,8 @@ pub(super) struct ChatChanges {
     pub only_chat: bool,
 }
 
+pub(crate) const CHAT_EVENT_LIMIT: i64 = 32;
+
 // Capture line identity before a last-membership removal clears item_id.
 // TEMP objects belong to the connection, and their writes roll back along
 // with the mail transaction. Old binaries never run these triggers.
@@ -102,6 +104,7 @@ pub(super) fn watch_mutations(db: &rusqlite::Connection) -> mds::Result<()> {
             kind INTEGER NOT NULL, notify INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(chat_id,seq,kind)
         );
+        CREATE INDEX mail_chat_pending_item ON mail_chat_pending(item_id);
         CREATE TEMP TRIGGER chat_membership AFTER INSERT ON main.set_change BEGIN
             INSERT OR IGNORE INTO mail_chat_pending(chat_id,seq,item_id,kind)
             SELECT chat_id,seq,item_id,CASE NEW.kind WHEN 'METADATA_CHANGED' THEN 1 ELSE 2 END
@@ -142,16 +145,25 @@ pub(super) fn finish_mutations(
     }
     let mut stmt = db
         .prepare_cached(
-            "SELECT p.chat_id,COALESCE(NULLIF(p.seq,0),c.last_seq),p.kind,p.notify AND NOT c.muted
-         FROM mail_chat_pending p JOIN mail_chats c ON c.chat_id=p.chat_id
-         WHERE p.kind<>1 OR p.seq=0 OR NOT EXISTS(
-            SELECT 1 FROM mail_chat_pending other
-            WHERE other.chat_id=p.chat_id AND other.seq=p.seq AND other.kind=2
-         ) ORDER BY p.chat_id,p.seq,p.kind",
+            "WITH bulk AS MATERIALIZED (
+                SELECT chat_id,MAX(notify) notify FROM mail_chat_pending
+                GROUP BY chat_id HAVING COUNT(*)>?1
+             ), events AS (
+                SELECT p.chat_id,p.seq,p.kind,p.notify
+                FROM mail_chat_pending p LEFT JOIN bulk USING(chat_id)
+                WHERE bulk.chat_id IS NULL AND (p.kind<>1 OR p.seq=0 OR NOT EXISTS(
+                    SELECT 1 FROM mail_chat_pending other
+                    WHERE other.chat_id=p.chat_id AND other.seq=p.seq AND other.kind=2
+                ))
+                UNION ALL SELECT chat_id,0,1,notify FROM bulk
+             )
+             SELECT e.chat_id,COALESCE(NULLIF(e.seq,0),c.last_seq),e.kind,e.notify AND NOT c.muted
+             FROM events e JOIN mail_chats c USING(chat_id)
+             ORDER BY e.chat_id,e.seq,e.kind",
         )
         .map_err(sql)?;
     let events = stmt
-        .query_map([], |row| {
+        .query_map([CHAT_EVENT_LIMIT], |row| {
             Ok(ChatEvent {
                 account_id: account.to_string(),
                 chat_id: row.get(0)?,

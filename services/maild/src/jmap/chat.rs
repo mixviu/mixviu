@@ -76,20 +76,20 @@ fn member(db: &Connection, lookup: &str, key: impl rusqlite::ToSql) -> Result<Op
         "SELECT id,email,chat_key,COALESCE(quota,0),allowed_recipients,name,
                 substr(password,1,1)='!' FROM accounts WHERE {lookup}=?1"
     );
-    Ok(db
-        .query_row(&query, [key], |row| {
-            let quota: i64 = row.get(3)?;
-            Ok(Member {
-                account: row.get(0)?,
-                address: row.get(1)?,
-                key: row.get(2)?,
-                quota: quota.max(0) as u64,
-                allowed: row.get(4)?,
-                name: row.get(5)?,
-                locked: row.get(6)?,
-            })
-        })
-        .optional()?)
+    Ok(db.prepare_cached(&query)?.query_row([key], member_row).optional()?)
+}
+
+fn member_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
+    let quota: i64 = row.get(3)?;
+    Ok(Member {
+        account: row.get(0)?,
+        address: row.get(1)?,
+        key: row.get(2)?,
+        quota: quota.max(0) as u64,
+        allowed: row.get(4)?,
+        name: row.get(5)?,
+        locked: row.get(6)?,
+    })
 }
 
 fn domain(address: &str) -> &str {
@@ -127,8 +127,16 @@ async fn admitted(
         group(runtime, domain(&sender.address)),
         group(runtime, domain(address)),
     );
-    let own_group = own_group?;
-    let peer_group = peer_group?;
+    admitted_for_groups(sender, address, peer, &own_group?, &peer_group?)
+}
+
+fn admitted_for_groups(
+    sender: &Member,
+    address: &str,
+    peer: Option<&Member>,
+    own_group: &str,
+    peer_group: &str,
+) -> Result<bool> {
     let allowed = crate::submission_guard::recipients_allowed(
         sender.allowed.as_deref(),
         &[address.to_owned()],

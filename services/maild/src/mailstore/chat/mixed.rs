@@ -109,6 +109,8 @@ impl SqliteMailStore {
                     r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?,
                 ))).map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?;
                 let keys: Vec<_> = headers.iter().map(|(_,key,_,_)| key.clone()).collect();
+                // Lock order is mail set, then accounts DB. DB-first callers
+                // release their accounts guard before opening a mail set.
                 peer_map = peers(&keys)?;
                 for (chat_id,peer_key,topic,newest) in headers {
                     let peer = peer_map.get(&peer_key);
@@ -206,8 +208,31 @@ impl SqliteMailStore {
         }
     }
 
-    pub(crate) fn chat_mailbox_marks(&self, account: AccountId) -> Result<MailboxMarks> {
-        Ok(self.read_chat(account, |db| {
+    pub(crate) fn mailbox_snapshot(
+        &self,
+        account: AccountId,
+        chat: bool,
+    ) -> Result<(Vec<MailboxRecord>, Option<MailboxMarks>, String)> {
+        let set = account_id_to_setid(account);
+        match self.mds.with_set_read(&set, |db| {
+            let snapshot = db.unchecked_transaction().map_err(sql)?;
+            let mailboxes = Self::mailboxes_at(&snapshot)?;
+            let marks = if chat && has_schema(&snapshot)? {
+                Some(Self::chat_mailbox_marks_at(&snapshot)?)
+            } else {
+                chat.then(MailboxMarks::default)
+            };
+            let (_, state) = Self::mail_states_at(&snapshot, &set)?;
+            Ok((mailboxes, marks, state))
+        }) {
+            Err(mds::Error::SetNotFound(_)) => {
+                Ok((Vec::new(), chat.then(MailboxMarks::default), "0:0".into()))
+            }
+            result => Ok(result?),
+        }
+    }
+
+    fn chat_mailbox_marks_at(db: &rusqlite::Connection) -> mds::Result<MailboxMarks> {
             let chat_box = db
                 .query_row(
                     "SELECT container_id FROM mail_chat_box WHERE id=1",
@@ -264,6 +289,5 @@ impl SqliteMailStore {
                 unread_chats,
                 unread_lines: counts,
             })
-        })?)
     }
 }

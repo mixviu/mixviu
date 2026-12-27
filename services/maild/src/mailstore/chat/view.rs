@@ -13,6 +13,13 @@ pub(crate) struct ChatRow {
     pub row: Value,
 }
 
+pub(crate) struct ChatRows {
+    pub revision: i64,
+    pub rows: Vec<ChatRow>,
+    pub missing: Vec<String>,
+    pub peer_keys: Vec<String>,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum LineWindow {
     After(i64),
@@ -207,8 +214,8 @@ impl SqliteMailStore {
         &self,
         account: AccountId,
         ids: Option<Vec<String>>,
-    ) -> Result<(String, Vec<ChatRow>, Vec<String>)> {
-        let (revision, rows, missing) = self.read_chat(account, |db| {
+    ) -> Result<ChatRows> {
+        let (revision, rows, missing, peer_keys) = self.read_chat(account, |db| {
             let ids = match &ids {
                 Some(ids) => ids.clone(),
                 None => db
@@ -227,14 +234,21 @@ impl SqliteMailStore {
                     None => missing.push(id),
                 }
             }
-            Ok((Some(chat_revision(db)?), rows, missing))
+            let peer_keys = db
+                .prepare_cached("SELECT DISTINCT peer_key FROM mail_chats ORDER BY peer_key")
+                .map_err(sql)?
+                .query_map([], |r| r.get(0))
+                .map_err(sql)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(sql)?;
+            Ok((Some(chat_revision(db)?), rows, missing, peer_keys))
         })?;
         let missing = if revision.is_none() {
             ids.unwrap_or_default()
         } else {
             missing
         };
-        Ok((revision.unwrap_or(0).to_string(), rows, missing))
+        Ok(ChatRows { revision:revision.unwrap_or(0), rows, missing, peer_keys })
     }
 
     pub(crate) fn standing_chat(

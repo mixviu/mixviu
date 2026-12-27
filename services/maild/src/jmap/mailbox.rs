@@ -82,7 +82,7 @@ pub async fn get(
     args: serde_json::Value,
 ) -> Result<serde_json::Value> {
     let acct = account_id.to_string();
-    let chat_marks = if let Some(argument) = args.get(super::chat::PROPERTY) {
+    let include_chat = if let Some(argument) = args.get(super::chat::PROPERTY) {
         if !argument.as_object().is_some_and(serde_json::Map::is_empty) {
             return Err(JmapMethodError {
                 error_type: "invalidArguments".into(),
@@ -92,10 +92,9 @@ pub async fn get(
             }
             .into());
         }
-        let store = mailstore.clone();
-        Some(tokio::task::spawn_blocking(move || store.chat_mailbox_marks(account_id)).await??)
+        true
     } else {
-        None
+        false
     };
 
     let requested_ids: Option<Vec<String>> = args
@@ -103,7 +102,8 @@ pub async fn get(
         .and_then(|v| serde_json::from_value(v.clone()).ok());
 
     let ms = mailstore.clone();
-    let all = tokio::task::spawn_blocking(move || ms.list_mailboxes(account_id)).await??;
+    let (all, chat_marks, state) =
+        tokio::task::spawn_blocking(move || ms.mailbox_snapshot(account_id, include_chat)).await??;
 
     let (mut list, not_found) = if let Some(ids) = requested_ids {
         let by_id: std::collections::HashMap<Uuid, &MailboxRecord> =
@@ -148,13 +148,6 @@ pub async fn get(
             }
         }
     }
-
-    // Paired token from the MCS Phase 2 substrate (see
-    // `MailStore::mailbox_state` doc). `spawn_blocking` mirrors every
-    // other mailstore call in this handler — the trait is sync, the
-    // JMAP entry point is async.
-    let ms = mailstore.clone();
-    let state = tokio::task::spawn_blocking(move || ms.mailbox_state(account_id)).await??;
 
     let resp = serde_json::json!({
         "accountId": acct,

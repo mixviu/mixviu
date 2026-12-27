@@ -1682,6 +1682,46 @@ std::thread_local! {
 }
 
 impl SqliteMailStore {
+    fn mailboxes_at(db: &rusqlite::Connection) -> mds::Result<Vec<MailboxRecord>> {
+        let containers = mds::container::list_containers(db)?;
+        let mut out = Vec::with_capacity(containers.len());
+        for ci in containers {
+            if ci.name == UPLOAD_STAGING_NAME {
+                continue;
+            }
+            let status = mds::container::container_status(db, &ci.id)?;
+            let role = ci
+                .attrs
+                .special_use
+                .as_deref()
+                .and_then(MailboxRole::from_special_use);
+            let sort_order = jmap_sort_order_from_attrs(&ci.attrs);
+            let is_subscribed = ci.attrs.subscribed;
+            let my_rights = jmap_my_rights_from_attrs(&ci.attrs);
+            out.push(MailboxRecord {
+                id: ci.id,
+                name: ci.name,
+                parent: ci.parent,
+                attrs: ci.attrs,
+                total_emails: status.exists,
+                unread_emails: status.unread,
+                role,
+                sort_order,
+                is_subscribed,
+                my_rights,
+                uid_validity: status.seq_validity,
+                // The container counter survives removal of the latest membership.
+                highest_mod_seq: status.change_seq.0,
+                // `container.next_seq` is the IMAP UIDNEXT source.
+                // Read inside the same `container_status` call above
+                // so it's snapshot-consistent with EXISTS / HIGHESTMODSEQ
+                // for the same container (no second mds round-trip).
+                uid_next: u64::from(status.next_seq.0),
+            });
+        }
+        Ok(out)
+    }
+
     /// Shared by SMTP/Sieve, IMAP and JMAP. Notifications leave only after
     /// MDS has committed and replayed its IMAP IDLE container events.
     pub fn set_push_sender(&self, sender: crate::jmap::StateChannels) {
@@ -1743,17 +1783,22 @@ impl SqliteMailStore {
                 "mail state snapshot: forced rollback".into(),
             ));
         }
-        tx.tx().query_row(
+        Self::mail_states_at(tx.tx(), tx.set())
+    }
+
+    fn mail_states_at(db: &rusqlite::Connection, set: &SetId) -> mds::Result<(u64, String)> {
+        db.query_row(
             "SELECT set_change_seq, MAX(COALESCE((SELECT MAX(container_change_set_seq) FROM container_change_set), 0), container_change_set_floor) FROM set_state WHERE set_id = ?1",
-            [tx.set().0.to_string()],
+            [set.0.to_string()],
             |r| { let s: i64 = r.get(0)?; let l: i64 = r.get(1)?; Ok((s as u64, format!("{l}:{s}"))) },
         ).optional().map(|v| v.unwrap_or((0, "0:0".into())))
             .map_err(|e| mds::Error::Other(format!("mail state snapshot: {e}")))
     }
 
     // New mail mutators must use this wrapper; direct MDS writes will not push.
-    // Deliberate exceptions: upload-staging create_blob_ref, import_legacy_ref
-    // and the expiry sweep mutate hidden items, so must not send visible push.
+    // Upload expiry reaps only the fresh staging items created by create_blob_ref.
+    // Chat filing allocates its own item, and persistent blob aliases have no TTL.
+    // Junk/Trash retention uses this wrapper because it can change chat visibility.
     fn with_mail_tx<R>(
         &self,
         account: AccountId,
@@ -3620,64 +3665,10 @@ impl MailStore for SqliteMailStore {
     }
 
     fn list_mailboxes(&self, account: AccountId) -> Result<Vec<MailboxRecord>> {
-        let set = account_id_to_setid(account);
-        // Brand-new accounts have no set yet — map `SetNotFound` to
-        // `Ok(vec![])` so the JMAP `Mailbox/get` handler does not have
-        // to special-case it. One read, no global O(N) set scan.
-        let containers = match self.mds.list_containers(&set) {
-            Ok(v) => v,
-            Err(mds::Error::SetNotFound(_)) => return Ok(Vec::new()),
-            Err(e) => return Err(anyhow!(e)),
-        };
-        let mut out = Vec::with_capacity(containers.len());
-        for ci in containers {
-            // The per-account upload-staging container is an internal
-            // landing zone for `create_blob_ref`; JMAP must never
-            // expose it as a mailbox.
-            if ci.name == UPLOAD_STAGING_NAME {
-                continue;
-            }
-            // Eventual consistency: if the container is destroyed
-            // between `list_containers` and `container_status`, drop
-            // the row rather than fail the whole listing — see trait
-            // doc for the snapshot-consistency contract.
-            let status = match self.mds.container_status(&set, &ci.id) {
-                Ok(s) => s,
-                Err(mds::Error::ContainerNotFound(_)) => continue,
-                Err(e) => return Err(anyhow!(e)),
-            };
-            let role = ci
-                .attrs
-                .special_use
-                .as_deref()
-                .and_then(MailboxRole::from_special_use);
-            let sort_order = jmap_sort_order_from_attrs(&ci.attrs);
-            let is_subscribed = ci.attrs.subscribed;
-            let my_rights = jmap_my_rights_from_attrs(&ci.attrs);
-            out.push(MailboxRecord {
-                id: ci.id,
-                name: ci.name,
-                parent: ci.parent,
-                attrs: ci.attrs,
-                total_emails: status.exists,
-                unread_emails: status.unread,
-                role,
-                sort_order,
-                is_subscribed,
-                my_rights,
-                uid_validity: status.seq_validity,
-                // `container.change_seq` is the IMAP HIGHESTMODSEQ
-                // source. See in for
-                // why `MAX(membership.change_seq)` is wrong.
-                highest_mod_seq: status.change_seq.0,
-                // `container.next_seq` is the IMAP UIDNEXT source.
-                // Read inside the same `container_status` call above
-                // so it's snapshot-consistent with EXISTS / HIGHESTMODSEQ
-                // for the same container (no second mds round-trip).
-                uid_next: u64::from(status.next_seq.0),
-            });
+        match self.mds.with_set_read(&account_id_to_setid(account), Self::mailboxes_at) {
+            Err(mds::Error::SetNotFound(_)) => Ok(Vec::new()),
+            result => Ok(result?),
         }
-        Ok(out)
     }
 
     fn move_message(
