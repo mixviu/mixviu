@@ -47,8 +47,8 @@ fn wire_schedule($command,$args,$event,$purpose)
     if contains(["email.list","email.search"],$command) then
       $args.limit=$args.limit ?? $mail_settings.page_size
       $args=delete($args,"chat_show")
-      $inbox=filter(($wire_data[$id] ?? {}).boxes ?? [],fn($b)=$b.role=="inbox")[0]
-      $args=$wire_chat_view.list_args($args,$wire_sessions[$id],($inbox ?? {}).id,"all")
+      $data=$wire_data[$id] ?? {}
+      $args=$wire_chat_view.list_args($args,$wire_sessions[$id],$wire_chat_view.inbox($data.boxes ?? []),$data.chat_show ?? "all")
     end
     if contains(["email.events","email.event.create"],$command) then $args.calendar=$args.calendar ?? ($wire_data[$id] ?? {}).calendar end
     if contains(["email.contacts","email.contact.create"],$command) then $args.book=$args.book ?? ($wire_data[$id] ?? {}).book end

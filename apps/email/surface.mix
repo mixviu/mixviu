@@ -166,7 +166,24 @@ fn surface_model($m)
   for $id in ["connection-state","message-subject","message-from","message-to","pim-title","pim-line-0","pim-line-1","pim-line-2","pim-line-3"]
     if $m.values[$id]!=nil then $m.values[$id]=table_cell($m.values[$id]) end
   end
+  if chat_switch_visible() then
+    $m.chat_switch_visible=true
+    $m.chat_switch=$chat_view.switch_model($data.chat_show,$data.unread_chats ?? 0)
+  end
   return $chat_view.projection($m,$wire_sessions[$active])
+end
+fn chat_switch_visible()
+  return $chat_view.availability($wire_sessions[$active]).read and $box!="" and $box==$chat_view.inbox($boxes)
+end
+fn surface_list_show($show)
+  global $wire_data
+  if not chat_switch_visible() then return wire_refuse("DISABLED","Chat views are available in a chat-enabled Inbox.") end
+  if not contains(["all","mail","chats"],$show) then return wire_refuse("INVALID_ARGUMENT","Choose All, Mail or Chats.") end
+  $data=$wire_data[$active]
+  if ($data.chat_show ?? "all")==$show then return {rc:0,body:{show:$show}} end
+  $wire_data[$active].chat_show=$show
+  $args=merge($data.list_args ?? {},{account:$active,mailbox:$box,offset:0})
+  return wire_start("email.list",$args,nil,"list")
 end
 fn surface_account($id)
   if $id==nil or $id=="" then return wire_refuse("INVALID_ARGUMENT","id is required") end
@@ -224,7 +241,7 @@ fn surface_mailbox($account,$id)
   if $r.rc!=0 then return $r end
   if not any($boxes,fn($b)=$b.id==$id) then return wire_refuse("NOT_FOUND","No such mailbox "..to_string($id)) end
   $box=$id;$rows=[];$message=nil;$mail_selection=[];$mail_focus=nil;$mail_everything=false;selection_cancel($active);$revision=$revision+1;$mode="mail";$total=0;$offset=0
-  $wire_data[$account]=$wire_data[$account] ?? {};$wire_data[$account].box=$id;$wire_data[$account].message=nil;$wire_data[$account].emails=[];$wire_data[$account].total=0;$wire_data[$account].offset=0;$wire_data[$account].list_args={}
+  $wire_data[$account]=$wire_data[$account] ?? {};$wire_data[$account].box=$id;$wire_data[$account].message=nil;$wire_data[$account].emails=[];$wire_data[$account].total=0;$wire_data[$account].offset=0;$wire_data[$account].list_args={};$wire_data[$account].mixed=nil
   wire_start("email.list",{account:$account,mailbox:$id,limit:$mail_settings.page_size},nil,"list")
   return {rc:0,body:{account:$account,id:$id}}
 end
@@ -250,6 +267,9 @@ fn surface_intent($a)
       elif $parts[1]=="books" then surface_account($parts[0]);surface_mode("contacts") end
       $pane="tree"
     end
+  elif $a.id=="chat-list-show" then
+    $choices=$chat_view.switch_choices(($wire_data[$active] ?? {}).unread_chats ?? 0)
+    return surface_list_show(filter(keys($choices),fn($k)=$choices[$k]==$a.value)[0])
   elif $a.id=="emails" then
     $p=$a.value;$kind=$p.event
     if contains(["select","selection","sort","page"],$kind) then selection_cancel($active);$mail_everything=false end

@@ -22,6 +22,17 @@ fn list_args($args,$session,$inbox,$show)
   end
   return merge($args,{chat_show:$show ?? "all"})
 end
+fn inbox($boxes)
+  return (filter($boxes,fn($b)=$b.role=="inbox")[0] ?? {}).id
+end
+fn switch_choices($unread)
+  return {all:"All",mail:"Mail",chats:if $unread>0 then "Chats ("..to_string($unread)..")" else "Chats" end}
+end
+fn switch_model($show,$unread)
+  $choices=switch_choices($unread)
+  return {id:"chat-list-show",kind:"tabs",label:"Show",initial:$choices[$show ?? "all"],
+    properties:{choices:[$choices.all,$choices.mail,$choices.chats]}}
+end
 fn mail_ids($page)
   return filter($page.ids,fn($id)=$page.chats[$id]==nil)
 end
@@ -39,7 +50,7 @@ fn chat_row($account,$r,$date)
   $markers=["message-square"]
   if $r.stuck!=nil then push($markers,"circle-alert") end
   return {key:$chat.key($account,$r.id),depth:0,branch:false,expanded:false,selected:false,focused:false,
-    cells:[$topic,$peer,$date],strong:$r.unread>0,weak_cells:[false,false,$r.unread==0],markers:[$markers,[],[]]}
+    cells:[substr($topic,0,1023),substr($peer,0,1023),$date],strong:$r.unread>0,weak_cells:[false,false,$r.unread==0],markers:[$markers,[],[]]}
 end
 fn rows($account,$mixed,$mail_rows,$date)
   if $mixed==nil then return $mail_rows end
