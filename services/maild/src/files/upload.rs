@@ -228,7 +228,10 @@ impl Files {
 
     /// Make the staging file. One that comes too late for its client goes
     /// again.
-    async fn staging_file(&self, reserved: Reserved) -> Result<(tokio::fs::File, Staged), FileError> {
+    async fn staging_file(
+        &self,
+        reserved: Reserved,
+    ) -> Result<(tokio::fs::File, Staged), FileError> {
         let path = self
             .stage
             .join(format!("{}{SUFFIX}", uuid::Uuid::new_v4().simple()));

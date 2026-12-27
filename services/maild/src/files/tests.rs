@@ -470,8 +470,8 @@ async fn accounts_do_not_wait_for_each_other() {
     drop(sending);
 
     let _giving_back = b.files.lane(&other).write_owned().await;
-    let held = b.hold(&"0".repeat(64));
-    let held = tokio::time::timeout(Duration::from_secs(10), held).await;
+    let hash = "0".repeat(64);
+    let held = tokio::time::timeout(Duration::from_secs(10), b.hold(&hash)).await;
     let _taken = held.unwrap().unwrap();
     // Only the lanes that someone has are kept, and the last one asked for.
     for _ in 0..1000 {
