@@ -140,8 +140,25 @@ fn an_unknown_field_is_ignored_whatever_it_holds() {
         m.0.extend([1, 2, 0, 0, 0, 0, 0, 0, 3, 4]);
         m.u32(5);
     });
+    assert_received("dictionary with a variant value", |m| {
+        m.field(10, "a{yv}");
+        m.u32(5);
+        m.align(8);
+        m.0.push(1);
+        m.signature("y");
+        m.0.push(2);
+    });
     assert_received("empty array of u64, padded all the same", |m| {
         m.field(10, "at");
+        m.u32(0);
+        m.align(8);
+    });
+    assert_received("dictionary whose value is an empty, padded array", |m| {
+        m.field(10, "a{sv}");
+        m.u32(24);
+        m.align(8);
+        m.string("padding");
+        m.signature("at");
         m.u32(0);
         m.align(8);
     });
@@ -247,7 +264,58 @@ fn a_variant_signature_must_be_one_complete_type() {
             }
         }
     }
-    assert!(accepted.is_empty(), "accepted malformed variants {accepted:?}");
+    assert!(
+        accepted.is_empty(),
+        "accepted malformed variants {accepted:?}"
+    );
+}
+
+#[test]
+fn a_variant_in_an_array_also_needs_one_complete_type() {
+    for endian in [Endian::Little, Endian::Big] {
+        let bytes = call(endian, 0, |m| {
+            m.field(10, "av");
+            m.u32(2);
+            m.signature("");
+        });
+        assert!(receive(bytes, endian).is_err());
+    }
+}
+
+#[test]
+fn unknown_field_container_depth_is_bounded() {
+    for endian in [Endian::Little, Endian::Big] {
+        let arrays = |depth| {
+            call(endian, 0, |m| {
+                m.field(10, &format!("{}y", "a".repeat(depth)));
+                m.u32(0);
+            })
+        };
+        let structures = |depth| {
+            call(endian, 0, |m| {
+                m.field(10, &format!("{}y{}", "(".repeat(depth), ")".repeat(depth)));
+                m.align(8);
+                m.0.push(1);
+            })
+        };
+        let mixed = |depth| {
+            call(endian, 0, |m| {
+                m.field(10, "(v)");
+                m.align(8);
+                for _ in 3..depth {
+                    m.signature("v");
+                }
+                m.signature("y");
+                m.0.push(1);
+            })
+        };
+        assert!(receive(arrays(32), endian).is_ok());
+        assert!(receive(arrays(33), endian).is_err());
+        assert!(receive(structures(32), endian).is_ok());
+        assert!(receive(structures(33), endian).is_err());
+        assert!(receive(mixed(64), endian).is_ok());
+        assert!(receive(mixed(65), endian).is_err());
+    }
 }
 
 #[test]
