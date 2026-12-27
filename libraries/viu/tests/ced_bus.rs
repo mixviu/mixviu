@@ -253,7 +253,8 @@ fn the_real_job_writes_and_imports_the_light_setting() {
             })
             .unwrap();
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(runtime.try_completion().unwrap().error.is_none());
+        let loaded = runtime.try_completion().unwrap();
+        assert!(loaded.error.is_none(), "{kind}: load: {:?}", loaded.error);
         runtime
             .event(
                 "job.run".into(),
@@ -264,7 +265,11 @@ fn the_real_job_writes_and_imports_the_light_setting() {
         let done = runtime.try_completion().unwrap();
         assert!(done.error.is_none(), "{kind}: {:?}", done.error);
         let reply = done.reply.unwrap();
-        assert_eq!((reply.rc, &reply.body["status"]), (0, &json!(status)), "{kind}");
+        assert_eq!(
+            (reply.rc, &reply.body["status"]),
+            (0, &json!(status)),
+            "{kind}"
+        );
     }
 }
 
@@ -337,7 +342,9 @@ fn a_fault_while_opening_names_the_line_that_failed() {
             let _ = tx.send(());
         }),
         // Success with a body that is not a map: no service sends it.
-        Some(Box::new(|| std::rc::Rc::new(Answering(0, json!("odd"), ("edit", "edit.open"))))),
+        Some(Box::new(|| {
+            std::rc::Rc::new(Answering(0, json!("odd"), ("edit", "edit.open")))
+        })),
     );
     runtime
         .load(viu::runtime::Program {
