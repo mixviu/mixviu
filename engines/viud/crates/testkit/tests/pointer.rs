@@ -1284,13 +1284,13 @@ fn chord_key(h: &mut Harness, code: u32, pressed: bool) {
 fn told_once() -> Vec<testkit::client::KeyboardEvent> {
     use testkit::client::KeyboardEvent::{Enter, Key, Leave, Modifiers};
     vec![
-        Key(EV_ALT, true),
         Modifiers(MOD_ALT),
+        Key(EV_ALT, true),
         Leave,
         Enter(vec![EV_ALT]),
         Modifiers(MOD_ALT),
-        Key(EV_ALT, false),
         Modifiers(0),
+        Key(EV_ALT, false),
     ]
 }
 
