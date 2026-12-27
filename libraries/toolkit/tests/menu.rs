@@ -1415,6 +1415,49 @@ fn alt_gestures_and_focus_loss_do_not_open_menus() {
 }
 
 #[test]
+fn alt_held_when_focus_returns_does_not_open_menus() {
+    for focus_first in [true, false] {
+        for split_frames in [false, true] {
+            let mut h = window();
+            h.input_mut().focused = false;
+            h.event(Event::WindowFocused(false));
+            h.run_steps(2);
+
+            let focus = Event::WindowFocused(true);
+            let alt = Event::ModifiersChanged(Modifiers::ALT);
+            let [first, second] = if focus_first {
+                [focus, alt]
+            } else {
+                [alt, focus]
+            };
+            h.input_mut().focused = focus_first || !split_frames;
+            h.input_mut().events.push(first);
+            if split_frames {
+                h.run_steps(2);
+            }
+            h.input_mut().focused = true;
+            h.input_mut().events.push(second);
+            h.run_steps(1);
+            h.event(Event::ModifiersChanged(Modifiers::NONE));
+            h.run();
+            assert!(
+                !menu::is_open(&h.ctx),
+                "focus_first={focus_first}, split_frames={split_frames}"
+            );
+
+            h.event(Event::ModifiersChanged(Modifiers::ALT));
+            h.run_steps(1);
+            h.event(Event::ModifiersChanged(Modifiers::NONE));
+            h.run();
+            assert!(
+                menu::is_open(&h.ctx),
+                "focus_first={focus_first}, split_frames={split_frames}"
+            );
+        }
+    }
+}
+
+#[test]
 fn f10_stays_available_to_the_user() {
     for style in [design::MenuStyle::Bar, design::MenuStyle::Button] {
         let mut h = window();

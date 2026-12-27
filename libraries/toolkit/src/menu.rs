@@ -623,10 +623,18 @@ struct State {
     popup_right: bool,
     alt_down: bool,
     alt_used: bool,
-    alt_blocked: bool,
+    alt_block: AltBlock,
     search_active: bool,
     context: Option<(Id, Pos2, u64)>,
     context_rows: Vec<(Cow<'static, str>, Rect)>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum AltBlock {
+    #[default]
+    None,
+    UntilRelease,
+    UntilFocusModifiers,
 }
 
 fn state_id(ctx: &Context) -> Id {
@@ -773,7 +781,7 @@ pub(crate) fn cancel_alt_gesture(ctx: &Context) {
         let mut state: State = d.get_temp(key).unwrap_or_default();
         state.alt_down = false;
         state.alt_used = true;
-        state.alt_blocked = true;
+        state.alt_block = AltBlock::UntilRelease;
         d.insert_temp(key, state);
     });
 }
@@ -1681,42 +1689,62 @@ fn render_picked(
     let state_key = state_id(&ctx);
     let chrome = Chrome::of(&ctx);
     let model = menus.to_vec();
-    let lost_focus = ui.input(|i| i.events.contains(&egui::Event::WindowFocused(false)));
-    if lost_focus {
-        ctx.data_mut(|d| {
-            let mut st: State = d.get_temp(state_key).unwrap_or_default();
-            st.alt_down = false;
-            st.alt_used = false;
-            st.alt_blocked = true;
-            d.insert_temp(state_key, st);
-        });
+    let (focused, held_alt, lost_focus, gained_focus, first_modifier_alt) = ui.input(|i| {
+        let events = i
+            .events
+            .rsplit(|event| *event == egui::Event::WindowFocused(false))
+            .next()
+            .unwrap_or_default();
+        (
+            i.focused,
+            i.modifiers.alt,
+            events.len() != i.events.len(),
+            events.contains(&egui::Event::WindowFocused(true)),
+            events.iter().find_map(|event| match event {
+                egui::Event::ModifiersChanged(modifiers) => Some(modifiers.alt),
+                _ => None,
+            }),
+        )
+    });
+    let mut st: State = ctx.data(|d| d.get_temp(state_key)).unwrap_or_default();
+    if lost_focus || gained_focus || !focused {
+        st.alt_down = false;
+        st.alt_used = false;
+        st.alt_block = if gained_focus && focused {
+            AltBlock::UntilFocusModifiers
+        } else {
+            AltBlock::UntilRelease
+        };
+    }
+    // The focus modifier snapshot can arrive in a later frame. A blank
+    // frame while waiting for it gives us no evidence that Alt is up.
+    if st.alt_block == AltBlock::UntilFocusModifiers
+        && let Some(alt) = first_modifier_alt.or(held_alt.then_some(true))
+    {
+        st.alt_block = if alt {
+            AltBlock::UntilRelease
+        } else {
+            AltBlock::None
+        };
     }
     // A covered bar still draws, but cannot replace the menu/drive state
     // belonging to the dialog above it.
     // It looks exactly like an idle bar (same colour, rounding and
     // accessibility labels), so covering it changes no pixel.
     let context_active = standalone.is_none()
-        && ctx
-            .data(|d| d.get_temp::<State>(state_key).and_then(|s| s.context))
+        && st
+            .context
             .is_some_and(|(_, _, seen)| ctx.cumulative_frame_nr().saturating_sub(seen) <= 1);
     if context_active || !ui.is_enabled() || !ctx.memory(|m| m.allows_interaction(ui.layer_id())) {
-        ctx.data_mut(|d| {
-            if let Some(st) = d.get_temp::<State>(state_key)
-                && !context_active
-                && st.layer == Some(ui.layer_id())
-                && st.nav.open.is_some()
-            {
-                d.insert_temp(
-                    state_key,
-                    State {
-                        layer: st.layer,
-                        menus: st.menus,
-                        alt_blocked: st.alt_blocked,
-                        ..Default::default()
-                    },
-                );
-            }
-        });
+        if !context_active && st.layer == Some(ui.layer_id()) && st.nav.open.is_some() {
+            st = State {
+                layer: st.layer,
+                menus: st.menus,
+                alt_block: st.alt_block,
+                ..Default::default()
+            };
+        }
+        ctx.data_mut(|d| d.insert_temp(state_key, st));
         let ppp = ctx.pixels_per_point();
         for menu in menus
             .iter()
@@ -1739,12 +1767,11 @@ fn render_picked(
         }
         return None;
     }
-    let mut st: State = ctx.data(|d| d.get_temp(state_key)).unwrap_or_default();
     if st.layer.is_some_and(|layer| layer != ui.layer_id())
         || (standalone.is_none() && st.context.is_some())
     {
         st = State {
-            alt_blocked: st.alt_blocked,
+            alt_block: st.alt_block,
             ..State::default()
         };
     }
@@ -1804,12 +1831,10 @@ fn render_picked(
     let search_level = usize::from(vertical);
     st.nav.vertical_root = vertical;
     let before = st.nav.clone();
-    let held_alt = ui.input(|i| i.modifiers.alt);
-    st.alt_blocked |= lost_focus;
-    if !lost_focus && !held_alt {
-        st.alt_blocked = false;
+    if focused && !held_alt && st.alt_block == AltBlock::UntilRelease {
+        st.alt_block = AltBlock::None;
     }
-    let alt = !lost_focus && !st.alt_blocked && held_alt;
+    let alt = focused && st.alt_block == AltBlock::None && held_alt;
     if alt && !st.alt_down {
         st.alt_used = false;
     }
