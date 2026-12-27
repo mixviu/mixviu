@@ -463,7 +463,10 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
     let chooser_id = Id::unique((id, "chooser", &v["identity"], &v["chooser"]["instance"]));
     // A measured dock edge draws its content twice and drops the first pass's
     // events, so the requester would close there with its answer lost.
-    if v["chooser"]["open"] == true && !ui.is_sizing_pass() {
+    if ui.is_sizing_pass() {
+        return response;
+    }
+    if v["chooser"]["open"] == true {
         let chooser = ui.ctx().data_mut(|d| {
             d.get_temp_mut_or_insert_with(chooser_id, || {
                 let start = v["chooser"]["directory"].as_str().unwrap();
