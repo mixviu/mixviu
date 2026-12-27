@@ -3436,6 +3436,10 @@ async fn proxy_maild(
     let method = req.method().clone();
     let headers = req.headers().clone();
 
+    // Exact endpoint + method classification (maild's routes). A near-miss
+    // prefix like `/jmap/uploadX` or `/jmap/eventsourceX` must NOT inherit
+    // streamed behaviour — it falls through to the buffered JSON path (and
+    // maild 404s it), as it did before this change.
     use axum::http::{Method, header};
     let is_file = is_jmap_file_route(&method, &path);
     let is_file_upload = is_file && method == Method::POST;
@@ -3531,8 +3535,12 @@ async fn proxy_maild(
         if is_hop_by_hop(name) || resp_conn_skip.contains(name.as_str()) {
             continue;
         }
-        // Keep the existing framing for other streams. File responses carry
-        // maild's length, including the representation length on HEAD.
+        // A streamed body is re-framed by axum/hyper; copying the upstream
+        // `Content-Length` onto an unknown-length stream risks a mismatch (a
+        // mid-stream upstream error would then truncate against a fixed CL,
+        // hanging the client). Let the streamed path frame itself (chunked).
+        // A file is the exception: its client needs the length, also on HEAD,
+        // and a download that breaks off must not look complete.
         if stream_response && !is_file && name == header::CONTENT_LENGTH {
             continue;
         }
