@@ -7,15 +7,16 @@ use smithay::backend::input::ButtonState::{Pressed, Released};
 use smithay::backend::input::{ButtonState, InputEvent};
 use std::time::Duration;
 use testkit::Harness;
-use world::state::{Loop, StatusSession};
+use world::state::{CoordinateTrait, Loop, StatusSession};
 
 const LEFT: u32 = 0x110;
+const RIGHT: u32 = 0x111;
 
-fn button(lp: &mut Loop, state: ButtonState, time: u32) {
+fn button(lp: &mut Loop, button: u32, state: ButtonState, time: u32) {
     let paused = matches!(lp.inner.status_session, StatusSession::Paused);
     if !drop_paused_event(paused, false) {
         let event = Btn {
-            button: LEFT,
+            button,
             state,
             time,
         };
@@ -48,22 +49,28 @@ fn sequence(finish_first_click: fn(&mut Loop)) -> Vec<(u32, bool)> {
         .unwrap();
     let at = (f64::from(origin.x) + 160.0, f64::from(origin.y) + 120.0);
     let pointer = lp.state.seat.seat.get_pointer().unwrap();
-    pointer.motion(
-        &mut lp.state,
-        None,
-        &smithay::input::pointer::MotionEvent {
-            location: at.into(),
-            serial: smithay::utils::SERIAL_COUNTER.next_serial(),
-            time: 0,
-        },
-    );
-    button(&mut lp, Pressed, 1);
+    let over_window = |lp: &mut Loop, time| {
+        pointer.motion(
+            &mut lp.state,
+            None,
+            &smithay::input::pointer::MotionEvent {
+                location: at.into(),
+                serial: smithay::utils::SERIAL_COUNTER.next_serial(),
+                time,
+            },
+        );
+    };
+    over_window(&mut lp, 0);
+    button(&mut lp, LEFT, Pressed, 1);
     assert_eq!(pointer.current_pressed(), [LEFT]);
     assert!(pointer.current_focus().is_some(), "window at {at:?}");
     finish_first_click(&mut lp);
     assert!(pointer.current_pressed().is_empty());
-    button(&mut lp, Pressed, 5);
-    button(&mut lp, Released, 6);
+    if pointer.current_location() != at.into() {
+        over_window(&mut lp, 5);
+    }
+    button(&mut lp, LEFT, Pressed, 6);
+    button(&mut lp, LEFT, Released, 7);
     std::mem::swap(&mut lp.inner.comp, &mut h.wire.inner.comp);
     std::mem::swap(&mut lp.state, &mut h.wire.state);
     h.roundtrip();
@@ -75,15 +82,22 @@ fn sequence(finish_first_click: fn(&mut Loop)) -> Vec<(u32, bool)> {
         .collect()
 }
 
-fn check_clicks(finish_first_click: fn(&mut Loop)) {
+fn client_buttons(finish_first_click: fn(&mut Loop)) -> Vec<(u32, bool)> {
     // Bound the entire sequence, including the harness's setup roundtrips.
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || tx.send(sequence(finish_first_click)).unwrap());
+    std::thread::spawn(move || {
+        let result = std::panic::catch_unwind(|| sequence(finish_first_click));
+        let _ = tx.send(result);
+    });
+    match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+        Ok(buttons) => buttons,
+        Err(error) => std::panic::resume_unwind(error),
+    }
+}
+
+fn check_clicks(finish_first_click: fn(&mut Loop)) {
     let click = [(LEFT, true), (LEFT, false)];
-    assert_eq!(
-        rx.recv_timeout(Duration::from_secs(5)).unwrap(),
-        click.repeat(2)
-    );
+    assert_eq!(client_buttons(finish_first_click), click.repeat(2));
 }
 
 #[test]
@@ -91,7 +105,7 @@ fn release_after_resume() {
     check_clicks(|lp| {
         pause(lp);
         resume(lp);
-        button(lp, Released, 2);
+        button(lp, LEFT, Released, 2);
     });
 }
 
@@ -99,18 +113,49 @@ fn release_after_resume() {
 fn release_before_resume() {
     check_clicks(|lp| {
         pause(lp);
-        button(lp, Released, 2);
+        button(lp, LEFT, Released, 2);
         resume(lp);
     });
 }
 
 #[test]
-fn overlapping_left_buttons_share_one_seat_hold() {
-    check_clicks(|lp| {
-        button(lp, Pressed, 2);
-        button(lp, Released, 3);
+fn a_second_press_of_a_held_button_reaches_the_client() {
+    let buttons = client_buttons(|lp| {
+        button(lp, LEFT, Pressed, 2);
+        button(lp, LEFT, Released, 3);
         let pointer = lp.state.seat.seat.get_pointer().unwrap();
         assert!(pointer.current_pressed().is_empty());
-        button(lp, Released, 4);
+        button(lp, LEFT, Released, 4);
+    });
+    let down = (LEFT, true);
+    let up = (LEFT, false);
+    assert_eq!(buttons, [down, down, up, down, up]);
+}
+
+#[test]
+fn separator_drag_does_not_swallow_the_clients_release() {
+    use world::viewport::state::{Slot, Viewport};
+
+    check_clicks(|lp| {
+        // Split the output equally and press right on the centre divider
+        // while the client still has the left button down.
+        let views = lp.inner.viewports_mut();
+        let Viewport::Slots { slots, .. } = &mut views.root else {
+            panic!("expected a tiled viewport");
+        };
+        slots.push(Slot {
+            id: views.next_id,
+            camera: Default::default(),
+            content: None,
+            weight: 1.0,
+        });
+        views.next_id += 1;
+        let (w, h) = lp.size_ctx_all().screen_size_physical;
+        seat::inject::pointer_to(lp, (w / 2.0, h / 2.0).into(), 2);
+        button(lp, RIGHT, Pressed, 2);
+        assert!(lp.inner.output_views().separator_drag.is_some());
+        button(lp, LEFT, Released, 3);
+        button(lp, RIGHT, Released, 4);
+        assert!(lp.inner.output_views().separator_drag.is_none());
     });
 }
