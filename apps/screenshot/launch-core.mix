@@ -56,3 +56,21 @@ fn parse_cli($args)
   $out.service=$out.service ?? service_name($out.comp,$out.headless)
   return $out
 end
+-- viu's launch plan for a command line: the app's own arguments, and what a copy
+-- that is already open is asked to do instead. launch.mix and the tests pass the
+-- app's own arguments, which start with a compositor name; those go through.
+-- viu takes --comp out before this runs, so "@viu" stands for the name it holds.
+fn plan($args)
+  $first=$args[0]
+  if $first=="--host-options" or valid_service($first) and not is_file(path_join(cwd(),$first)) then return {args:$args} end
+  $a=parse_cli($args)
+  if $a.headless then raise("ARGUMENT","start a headless instance with apps/screenshot/launch.mix --headless") end
+  $calls=[]
+  if $a.path!=nil then push($calls,{command:"screenshot.open",body:{path:$a.path}}) end
+  if $a.capture!=nil then
+    $take={mode:$a.capture}
+    if $a.window!=nil then $take.window=$a.window end
+    push($calls,{command:"screenshot.take",body:$take})
+  else push($calls,{command:"screenshot.show",body:{}}) end
+  return {args:["@viu","--launch",json_encode({path:$a.path,capture:$a.capture,window:$a.window})],activation:$calls}
+end

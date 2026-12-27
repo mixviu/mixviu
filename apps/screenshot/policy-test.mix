@@ -16,6 +16,18 @@ try
     $refused=false;try $cli.parse_cli($args) catch $m $refused=true end
     if not $refused then raise("LAUNCH","invalid CLI accepted") end
   end
+  -- Print Screen as viud sends it: viu has already taken --comp out.
+  $p=$cli.plan(["--capture","region"])
+  if $p.args[0]!="@viu" or $p.args[1]!="--launch" or json_parse($p.args[2]).capture!="region" then raise("LAUNCH","Print Screen lost its capture") end
+  if not deep_eq($p.activation,[{command:"screenshot.take",body:{mode:"region"}}]) then raise("LAUNCH","an open copy must be asked for the capture") end
+  $p=$cli.plan(["--capture","window","--window","7:3"])
+  if not deep_eq(json_parse($p.args[2]).window,{id:7,generation:3}) or not deep_eq($p.activation[0].body,{mode:"window",window:{id:7,generation:3}}) then raise("LAUNCH","Alt+Print lost its window") end
+  $p=$cli.plan(["/tmp/a.png"])
+  if json_parse($p.args[2]).path!="/tmp/a.png" or not deep_eq(map($p.activation,fn($c)=$c.command),["screenshot.open","screenshot.show"]) then raise("LAUNCH","an image to open was lost") end
+  if not deep_eq($cli.plan([]).activation,[{command:"screenshot.show",body:{}}]) then raise("LAUNCH","a plain start must raise the open copy") end
+  for $args in [["comp","/tmp/saved","/tmp/raw"],["--host-options","{}","comp","--launch","{}"]]
+    if not deep_eq($cli.plan($args),{args:$args}) then raise("LAUNCH","the app's own arguments must pass unchanged") end
+  end
   $s=$states.initial("comp",path_join($tmp,"saved"),path_join($tmp,"raw"))
   $missing=path_join($tmp,"missing/export.png")
   $refused=false
