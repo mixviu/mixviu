@@ -30,8 +30,22 @@ fn switch_choices($unread)
 end
 fn switch_model($show,$unread)
   $choices=switch_choices($unread)
-  return {id:"chat-list-show",kind:"tabs",label:"Show",initial:$choices[$show ?? "all"],
-    properties:{choices:[$choices.all,$choices.mail,$choices.chats]}}
+  return {id:"chat-list-show",kind:"tabs",label:"Show",initial:$show ?? "all",
+    properties:{choices:["all","mail","chats"],labels:$choices}}
+end
+fn list_position($base,$sort,$offset,$query)
+  return merge($base,{query:$query,offset:$offset,
+    sort:if $sort.column=="date" then "receivedAt" else $sort.column end,ascending:$sort.order=="ascending"})
+end
+fn restart_page($old,$previous,$args,$page)
+  if $old==nil or $page==nil or ($args.offset ?? 0)==0 or $old.queryState==$page.queryState then return false end
+  for $key in ["mailbox","query","sort","ascending","chat_show","limit"]
+    if $previous[$key]!=$args[$key] then return false end
+  end
+  return true
+end
+fn focus_index($rows,$key)
+  return if $key==nil then nil else index_of(map($rows,fn($r)=$r.key),$key) end
 end
 fn mail_ids($page)
   return filter($page.ids,fn($id)=$page.chats[$id]==nil)

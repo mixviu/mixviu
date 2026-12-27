@@ -427,6 +427,11 @@ fn wire_apply_completed($d)
     end
     $answer.body={id:$job.account}
   elif $answer.rc==0 and contains(["list","refresh-list"],$job.purpose) and $job.account==$active then
+    $prior=$wire_data[$job.account]
+    if $wire_chat_view.restart_page($prior.mixed,$prior.list_args ?? {},$job.args,$answer.body.mixed) then
+      wire_start("email.list",merge(delete($job.args,"_push_epoch"),{offset:0,account:$job.account}),nil,"refresh-list")
+      return
+    end
     $mail_emails=$answer.body.emails;$rows=gold_rows($mail_emails);$total=$answer.body.total;$offset=$answer.body.offset;$box=$job.args.mailbox;$revision=$revision+1
     if $answer.body.mixed!=nil then $rows=$wire_chat_view.rows($job.account,$answer.body.mixed,$rows,fn($stamp)=compact_date($stamp)) end
     $wire_data[$job.account].mixed=$answer.body.mixed
@@ -440,7 +445,7 @@ fn wire_apply_completed($d)
     if $job.purpose=="list" then $mail_selection=[];$mail_focus=nil;$mail_everything=false
     else
       $mail_selection=if $mail_everything then map($rows,fn($r)=$r.key) else filter($mail_selection,fn($id)=any($rows,fn($r)=$r.key==$id)) end
-      if $mail_focus!=nil and $mail_focus>=len($rows) then $mail_focus=nil end
+      -- Keep the key even if it moved off this page.
     end
     $wire_data[$job.account].emails=$mail_emails;$wire_data[$job.account].total=$total;$wire_data[$job.account].offset=$offset;$wire_data[$job.account].box=$box
     $wire_data[$job.account].list_args=delete($job.args,"_push_epoch")
