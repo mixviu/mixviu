@@ -2931,7 +2931,7 @@ try
 catch $message,$error
   $hint = mask_cleanup_hint($start_paths)
   -- Failed steps arrive as refusals. Anything else is a fault and keeps its report.
-  if $error.code == "QUICKSTART_REFUSAL" and $upgrade_retry != nil and not contains($message,$upgrade_retry) and not re_match($message,'^(CONFIRM|VERSION|RUNNING|UPGRADE|CLEANUP|DISK|SCALE):') then
+  if $error.code == "QUICKSTART_REFUSAL" and $upgrade_retry != nil and not contains($message,$upgrade_retry) and not re_match($message,'^(ROOT|CONFIRM|VERSION|RUNNING|UPGRADE|CLEANUP|DISK|SCALE):') then
     $hint = " After resolving this, retry " .. $upgrade_retry .. "." .. $hint
   end
   if $error.code == "QUICKSTART_REFUSAL" or $hint != "" then
