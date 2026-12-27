@@ -174,6 +174,11 @@ fn every_key_is_read_by_exactly_one_view() {
             assert!(readers.is_empty(), "{path}: authority bookkeeping");
             continue;
         }
+        if def.path == "shell.edges.<edge>.mode" {
+            assert_eq!(def.tier, Some("internal"));
+            assert!(readers.is_empty(), "{path}: reserved until panel cutover");
+            continue;
+        }
         if def.export_only {
             assert!(
                 readers.is_empty(),

@@ -16,8 +16,12 @@ end
 
 fn follower($keys,$target=nil)
   $target=$target ?? binding()
+  -- Match registry::MAX_KEY_BYTES and MAX_BATCH. The authority checks membership.
+  if type($keys)!="list" or not all($keys,fn($key)=type($key)=="string" and $key!="" and byte_length($key)<=274) then
+    raise("SETTINGS_SCOPE","Use exact settings keys of 1–274 bytes")
+  end
   $keys=sort(unique($keys))
-  if len($keys)==0 or len($keys)>64 or not all($keys,fn($key)=type($key)=="string" and $key!="") then
+  if len($keys)==0 or len($keys)>64 then
     raise("SETTINGS_SCOPE","Select 1–64 exact settings keys")
   end
   return {binding:$target,keys:$keys,topic:"settingsd.desktop.delta."..$target.profile,generation:nil,ticket:0,work:nil,subscribed:false,buffer:[],gap:false,registration_pending:nil,current:nil}

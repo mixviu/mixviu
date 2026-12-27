@@ -6,6 +6,15 @@ end
 $binding=$settings.binding()
 $fallback=require("default-profile.mix")
 assert($binding.profile==env("MIX_SETTINGS_PROFILE",$fallback),"configured or shared fallback profile")
+$longest="apps_startup.place."..repeat("a",247)..".desktop"
+$scope=[$longest]
+for $i=1 to 63 push($scope,"keymaps.example.action"..$i) end
+assert(len($settings.follower(concat($scope,[$longest]),$binding).keys)==64,"64 distinct keys including a 274-byte key")
+for $invalid in [[],[""],[$longest.."a"],[repeat("é",138)],concat($scope,["window.gaps"])]
+  $refused=false
+  try $settings.follower($invalid,$binding) catch $message $refused=true end
+  assert($refused,"refuse empty or oversized scopes and keys")
+end
 $wire=json_parse(read_file(path_join(dirname(realpath(script_path())),"scoped-reply.json")))
 $wire.binding=$binding
 $state=$settings.follower(["window.gaps"],$binding)
