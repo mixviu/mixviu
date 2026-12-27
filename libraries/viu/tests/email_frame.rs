@@ -17,6 +17,12 @@ fn complete(runtime: &Runtime, wakes: &mpsc::Receiver<()>) -> Completion {
     done
 }
 fn isolated_runtime() -> (tempfile::TempDir, Runtime, mpsc::Receiver<()>) {
+    timed_runtime(Default::default())
+}
+
+fn timed_runtime(
+    timers: viu::timers::Timers,
+) -> (tempfile::TempDir, Runtime, mpsc::Receiver<()>) {
     let root = tempfile::tempdir().unwrap();
     let (tx, rx) = mpsc::channel();
     let runtime = Runtime::with_services(
@@ -27,7 +33,7 @@ fn isolated_runtime() -> (tempfile::TempDir, Runtime, mpsc::Receiver<()>) {
         None,
         viu::runtime::Services {
             application_roots: Some(root.path().to_owned()),
-            timers: Some(Default::default()),
+            timers: Some(timers),
             ..Default::default()
         },
     );
@@ -390,6 +396,10 @@ on test.blank
   composer_close($key);$out.attachment=$composers[$key].confirm;composer_close($key,"discard")
   $key=test_open();$composers[$key].attempt={submission:"unknown"}
   composer_close($key);$out.attempt=$composers[$key].confirm;composer_close($key,"discard")
+  $key=test_open();$path=test_draft($key);$composers[$key].restored=true;$composers[$key].revision=0
+  composer_close($key);$out.restored_blank={open:$composers[$key]!=nil,draft:exists($path)}
+  $key=test_open();$composers[$key].subject="x";$composers[$key].restored=true;$composers[$key].revision=0
+  composer_close($key);$out.restored=$composers[$key].confirm;composer_close($key,"discard")
   $key=test_open();$path=test_draft($key)
   $entries=[];composer_reconcile();$out.aside_signature=len($compose_restore)
   $compose_restore=[];$entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true,signature:"",identities:[]}]
@@ -408,6 +418,7 @@ end
     let gone = json!({"open":false,"draft":false});
     assert_eq!(body["cleared"], gone);
     assert_eq!(body["no_signature"], gone);
+    assert_eq!(body["restored_blank"], gone);
     for asks in [
         "to",
         "cc",
@@ -416,12 +427,55 @@ end
         "body",
         "attachment",
         "attempt",
+        "restored",
     ] {
         assert_eq!(body[asks], true, "{asks} must still ask");
     }
     // The account and its signature are gone, so the text that is left is kept.
     assert_eq!(body["aside_signature"], 1);
     assert_eq!(body["aside"], json!({"offered":0,"draft":false}));
+}
+
+/// The first window stays when its account goes. An autosave that was still
+/// waiting must not bring the removed draft back.
+#[test]
+fn a_blank_first_window_set_aside_is_not_saved_again() {
+    let bundle = Bundle::load(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email"),
+        &["--compose".into()],
+    )
+    .unwrap();
+    let mut program = bundle.program;
+    program.source.push_str(r#"
+on test.aside
+  $entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true,signature:"",identities:[]}];$active="a"
+  $key=composer_open({}).body.window;$compose_root=$key
+  $path=path_join(viu_app_dirs("email").state,"drafts/"..$composers[$key].draft_id..".json")
+  composer_intent({window:$key,id:"compose-body",action:"edit",value:"Hello"});composer_save($key);$saved=exists($path)
+  composer_intent({window:$key,id:"compose-body",action:"edit",value:""})
+  if $event.args.gone then $entries=[];composer_reconcile() end
+  publish_email();reply(0,json_encode({saved:$saved,parked:$composers[$key].parked==true,draft:exists($path)}))
+end
+"#);
+    for gone in [false, true] {
+        let timers = viu::timers::Timers::default();
+        let (_root, mut runtime, rx) = timed_runtime(timers.clone());
+        runtime.load(program.clone()).unwrap();
+        complete(&runtime, &rx);
+        runtime
+            .event("test.aside".into(), json!({"gone":gone}))
+            .unwrap();
+        let body = complete(&runtime, &rx).reply.unwrap().body;
+        assert_eq!(body, json!({"saved":true,"parked":gone,"draft":!gone}));
+        std::thread::sleep(Duration::from_millis(600));
+        let autosaves = timers
+            .poll()
+            .0
+            .iter()
+            .filter(|due| due["value"]["kind"] == "draft")
+            .count();
+        assert_eq!(autosaves, usize::from(!gone), "account gone: {gone}");
+    }
 }
 
 #[test]
