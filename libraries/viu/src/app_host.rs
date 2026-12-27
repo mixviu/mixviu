@@ -2451,7 +2451,11 @@ impl Host {
             self.window_frame.show(ui, &self.title, &settings);
             self.window_frame.content_edges(ui);
             ui.add_space(24.0);
-            open_error(ui, &self.error);
+            // Clear of the resize strips at the window's edges, which would take
+            // a press at the start of the text.
+            egui::Frame::NONE
+                .inner_margin(egui::Margin::same(16))
+                .show(ui, |ui| open_error(ui, &self.error));
             self.window_frame.edges(ui);
             if self.window_frame.close_requested {
                 self.bus
