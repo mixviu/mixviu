@@ -212,10 +212,17 @@ async fn range_head_and_statuses_keep_upstream_headers() {
             },
             _ => panic!("unexpected range"),
         };
+        let body = match (req.method(), status) {
+            // Give Hyper an unknown size hint so it writes the representation
+            // length header on the bodyless 304.
+            (_, StatusCode::NOT_MODIFIED) => Body::from_stream(stream::empty::<Result<Bytes, std::io::Error>>()),
+            (&axum::http::Method::HEAD, _) => Body::empty(),
+            _ => Body::from(body),
+        };
         let mut response = (
             status,
             [(header::CONTENT_LENGTH, length), (header::ETAG, "\"tag\""), (header::ACCEPT_RANGES, "bytes")],
-            if req.method() == "HEAD" { "" } else { body },
+            body,
         ).into_response();
         if !content_range.is_empty() {
             response.headers_mut().insert(header::CONTENT_RANGE, content_range.parse().unwrap());
@@ -244,7 +251,7 @@ async fn range_head_and_statuses_keep_upstream_headers() {
             .await
             .unwrap();
         assert_eq!(response.status(), status, "{method} {range}");
-        assert_eq!(response.headers()[header::CONTENT_LENGTH], length);
+        assert_eq!(response.headers().get(header::CONTENT_LENGTH).map(|h| h.to_str().unwrap()), Some(length), "{method} {status}");
         assert_eq!(response.headers()[header::ETAG], "\"tag\"");
         assert_eq!(response.headers()[header::ACCEPT_RANGES], "bytes");
         assert_eq!(response.headers().get(header::CONTENT_RANGE).map(|h| h.to_str().unwrap()), content_range);
@@ -266,6 +273,7 @@ async fn near_misses_remain_buffered_and_unsafe_paths_are_rejected() {
         ("PUT", "/jmap/files/account"),
         ("GET", "/jmap/files/account"),
         ("GET", "/jmap/files//b3:invalid"),
+        ("GET", "/jmap/files/account/b3:invalid"),
         ("GET", &format!("{blob_path}/extra")),
         ("DELETE", blob_path),
     ] {
