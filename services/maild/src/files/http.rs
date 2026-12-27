@@ -21,8 +21,24 @@ use tokio_stream::StreamExt;
 
 const MAX_NAME: usize = 255;
 const MAX_TYPE: usize = 255;
-/// What someone who may not upload here can send before the connection breaks.
-const STRANGER_BYTES: u64 = 64 * 1024 * 1024;
+/// How much of a refused upload is still read.
+pub(super) struct Drain {
+    pub bytes: u64,
+    /// For the whole of it, however slowly it comes.
+    pub time: Duration,
+}
+
+/// Someone who may not upload here: enough for a small file's reason.
+const STRANGER: Drain = Drain {
+    bytes: 64 * 1024 * 1024,
+    time: Duration::from_secs(60),
+};
+/// A known account may be sending a large file, which ends sooner than this
+/// at 12 Mbit/s for 5 GiB. It is also blobd's limit for one upload by its lane.
+const KNOWN: Drain = Drain {
+    bytes: u64::MAX,
+    time: Duration::from_secs(3600),
+};
 const ANY_TYPE: &str = "application/octet-stream";
 pub(crate) const CAPABILITY: &str = "https://mixviu.ai/jmap/files";
 
@@ -140,20 +156,19 @@ fn other(err: impl std::fmt::Display) -> Response {
 /// Answer now, and throw away what the client still sends. Some clients read
 /// the answer only after their last byte, and would otherwise see a broken
 /// connection instead of the reason.
-fn refuse_upload(answer: Response, rest: BodyDataStream) -> Response {
-    refuse_most(answer, rest, u64::MAX)
-}
-
-/// The same, but break the connection after about `most` bytes.
-fn refuse_most(answer: Response, mut rest: BodyDataStream, mut most: u64) -> Response {
-    tokio::spawn(async move {
-        while most > 0
+///
+/// The connection breaks at the first limit. maild has no other limit on how
+/// long a connection may last.
+pub(super) fn refuse_upload(answer: Response, mut rest: BodyDataStream, limits: Drain) -> Response {
+    let Drain { mut bytes, time } = limits;
+    tokio::spawn(tokio::time::timeout(time, async move {
+        while bytes > 0
             && let Ok(Some(Ok(piece))) =
                 tokio::time::timeout(Duration::from_secs(60), rest.next()).await
         {
-            most = most.saturating_sub(piece.len() as u64);
+            bytes = bytes.saturating_sub(piece.len() as u64);
         }
-    });
+    }));
     answer
 }
 
@@ -266,7 +281,7 @@ async fn upload(
     let mut body = body.into_data_stream();
     let (account, owner) = match caller(&state, &headers, &account).await {
         Ok(caller) => caller,
-        Err(answer) => return refuse_most(answer, body, STRANGER_BYTES),
+        Err(answer) => return refuse_upload(answer, body, STRANGER),
     };
     let length = headers
         .get(header::CONTENT_LENGTH)
@@ -278,7 +293,7 @@ async fn upload(
             "lengthRequired",
             "An upload must say how long it is. Send Content-Length.",
         );
-        return refuse_upload(answer, body);
+        return refuse_upload(answer, body, KNOWN);
     };
     if !name_ok(&name) {
         let answer = refuse(
@@ -286,10 +301,10 @@ async fn upload(
             "invalidArguments",
             "Give the file a name of 1 to 255 bytes, without a slash or control characters.",
         );
-        return refuse_upload(answer, body);
+        return refuse_upload(answer, body, KNOWN);
     }
     let Some(files) = state.mailstore.files() else {
-        return refuse_upload(FileError::Unavailable.into_response(), body);
+        return refuse_upload(FileError::Unavailable.into_response(), body, KNOWN);
     };
     let kind = headers
         .get(header::CONTENT_TYPE)
@@ -303,8 +318,8 @@ async fn upload(
     let set = tokio::task::spawn_blocking(move || store.account_set(account));
     let set = match set.await {
         Ok(Ok(set)) => set,
-        Ok(Err(err)) => return refuse_upload(FileError::Other(err).into_response(), body),
-        Err(err) => return refuse_upload(FileError::Other(err.into()).into_response(), body),
+        Ok(Err(err)) => return refuse_upload(FileError::Other(err).into_response(), body, KNOWN),
+        Err(err) => return refuse_upload(FileError::Other(err.into()).into_response(), body, KNOWN),
     };
     match files
         .upload(set, owner, name, kind, length, &mut body)
@@ -317,6 +332,6 @@ async fn upload(
             });
             (StatusCode::CREATED, Json(answer)).into_response()
         }
-        Err(err) => refuse_upload(err.into_response(), body),
+        Err(err) => refuse_upload(err.into_response(), body, KNOWN),
     }
 }

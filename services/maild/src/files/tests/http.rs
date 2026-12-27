@@ -327,6 +327,37 @@ async fn a_client_that_reads_after_its_last_byte_still_gets_the_reason() {
     }
 }
 
+/// The real limit is a minute, so this server has a shorter one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_sender_is_cut_off_in_the_end() {
+    let refuse = |body: axum::body::Body| async move {
+        let limits = crate::files::http::Drain {
+            bytes: u64::MAX,
+            time: Duration::from_millis(500),
+        };
+        let answer = axum::response::IntoResponse::into_response("no");
+        crate::files::http::refuse_upload(answer, body.into_data_stream(), limits)
+    };
+    let router = axum::Router::new().route("/", axum::routing::post(refuse));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let mut socket = TcpStream::connect(at).await.unwrap();
+    let head = "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 1000000\r\n\r\n";
+    socket.write_all(head.as_bytes()).await.unwrap();
+    let started = std::time::Instant::now();
+    // A byte now and then keeps every single wait short.
+    while started.elapsed() < Duration::from_secs(10) {
+        if socket.write_all(b"x").await.is_err() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let lasted = started.elapsed();
+    assert!(lasted >= Duration::from_millis(400), "{lasted:?}");
+    assert!(lasted < Duration::from_secs(5), "{lasted:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stranger_can_not_send_without_end() {
     let s = Server::new().await;
