@@ -684,7 +684,7 @@ answer_to(running(),{rc:10,body:{error_code:"SERVER"}})
 notice(2,"lines")
 answer_ok({list:[row("c",2,2)]})
 answer_ok(page("c",[line(1),line(2)],2))
-equal([map(current().lines,fn($line)=$line.seq),current().detached],[[1,2],false])
+equal([map(current().lines,fn($line)=$line.seq),current().detached,current().note],[[1,2],false,""])
 -- Nor when the pane showed another match before.
 go({kind:"open",account:"a",chatId:"c",matchSeq:1})
 answer_ok(page("c",[line(1)],2))

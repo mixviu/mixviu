@@ -463,7 +463,10 @@ fn answer($p,$e)
   end
   try
     $p=trim_tail(succeeded($p,$e.result.body,$q))
-    if $q.op=="lines" then $p.refusals=0 end
+    if $q.op=="lines" then
+      $p.refusals=0
+      if contains(["Couldn’t load the chat.","Couldn’t refresh the chat."],$p.note) then $p.note="" end
+    end
     return $p
   catch $invalid
     return refused($p,$q,if $q.purpose=="send" then "OUTCOME_UNKNOWN" else "CHAT_REPLY" end)
