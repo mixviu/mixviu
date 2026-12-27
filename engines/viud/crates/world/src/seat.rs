@@ -28,15 +28,15 @@ pub fn send_button(
         if let Some(owner) = previous
             && let Some(target) = pointer.current_focus().and_then(|s| s.client())
             && Some(target.id()) != owner
-            && release::consume(pointer, dispatch, event)
         {
+            release::consume(pointer, dispatch, event);
             return false;
         }
     }
     pointer.button(dispatch, event);
     if event.state == ButtonState::Pressed {
-        // A focusless press still needs pairing if a lock transition
-        // breaks its grab before the release.
+        // Popup grabs can restore focus before forwarding the press.
+        // Read it after dispatch, including None for a focusless press.
         let owner = pointer.current_focus().and_then(|s| s.client());
         dispatch.button_clients.insert(key, owner.map(|c| c.id()));
     }

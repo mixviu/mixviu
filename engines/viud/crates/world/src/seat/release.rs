@@ -12,7 +12,7 @@ pub(super) fn consume(
     pointer: &PointerHandle<Dispatch>,
     dispatch: &mut Dispatch,
     event: &ButtonEvent,
-) -> bool {
+) {
     // Explicit grabs (move, resize, drag and popup) own their termination.
     // A new click on another button can already be in progress on this seat.
     let click = pointer.with_grab(|serial, grab| {
@@ -20,7 +20,8 @@ pub(super) fn consume(
             .then(|| (serial, grab.start_data().clone()))
     });
     if matches!(click, Some(None)) {
-        return false;
+        dispatch.release_to_grab(pointer, event);
+        return;
     }
     let grab = ConsumeRelease(GrabStartData {
         focus: None,
@@ -35,7 +36,6 @@ pub(super) fn consume(
         let grab = dispatch.click_grab(start);
         pointer.set_grab(dispatch, grab, serial, Focus::Keep);
     }
-    true
 }
 
 struct ConsumeRelease(GrabStartData<Dispatch>);

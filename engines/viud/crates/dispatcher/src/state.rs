@@ -8,6 +8,7 @@ pub mod bounds;
 pub mod deferred;
 
 use crate::state::deferred::Deferred;
+use crate::wayland::grab::paired::Paired;
 /// Every redraw names its reason; re-exported so the
 /// crates above reach it through the wrappers' own crate.
 pub use protocols::redraw::schedule::RedrawReason;
@@ -91,6 +92,7 @@ pub struct Dispatch {
     /// A held press keeps its connection across surface destruction. None
     /// means no client still owns the press, including after lock entry.
     pub button_clients: HashMap<(PointerHandle<Dispatch>, u32), Option<ClientId>>,
+    pub(crate) foreign_release: Option<Serial>,
     pub title_lower_pressed: bool,
     /// Presses the window shortcuts took, by device and button, until their releases.
     pub window_action_buttons: crate::window_actions::ShortcutPresses,
@@ -552,7 +554,8 @@ pub fn establish_popup_grab(
             grab.ungrab(PopupUngrabStrategy::All);
             return;
         }
-        pointer.set_grab(dispatch, PopupPointerGrab::new(&grab), serial, Focus::Keep);
+        let popup = Paired(PopupPointerGrab::new(&grab));
+        pointer.set_grab(dispatch, popup, serial, Focus::Keep);
     }
     if dispatch.seat.agent.as_ref() == Some(&seat) {
         dispatch.agent_popup_grab = Some(grab);
@@ -1971,7 +1974,7 @@ impl DispatchWire for Dispatch {}
 // ── All smithay handler impls (inlined; bodies use only `*.base` state +
 // smithay + leaf helpers — no `*.dispatch` crate, to avoid a dependency cycle).
 mod handler_impls {
-    use super::RedrawReason;
+    use super::{Paired, RedrawReason};
     use crate::state::deferred::Deferred;
 
     use smithay::reexports::wayland_server::backend::ClientId;
@@ -3340,12 +3343,12 @@ mod handler_impls {
                             }
                             ptr.set_grab(
                                 self,
-                                ToplevelDragGrab::new(grab, drag),
+                                Paired(ToplevelDragGrab::new(grab, drag)),
                                 serial,
                                 Focus::Keep,
                             );
                         }
-                        None => ptr.set_grab(self, grab, serial, Focus::Keep),
+                        None => ptr.set_grab(self, Paired(grab), serial, Focus::Keep),
                     }
                 }
                 GrabType::Touch => {

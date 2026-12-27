@@ -38,7 +38,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde_json::{Value, json};
 use smithay::backend::input::{AxisSource, KeyState};
-use smithay::desktop::{PopupKeyboardGrab, PopupPointerGrab};
+use smithay::desktop::PopupKeyboardGrab;
 use smithay::input::keyboard::{FilterResult, Keycode, Keysym, xkb};
 use smithay::input::pointer::{AxisFrame, ButtonEvent, ClickGrab, MotionEvent};
 use smithay::reexports::wayland_server::Resource;
@@ -55,6 +55,7 @@ use comp_model::snapshot::{
     OutputSnapshot, SeatFocusSnapshot, SeatPointerSnapshot, SeatSnapshot, output_key,
 };
 use dispatcher::state::Dispatch;
+use dispatcher::wayland::grab::paired::PopupPointerGrab;
 use dispatcher::wire::trait_::surface_event::SurfaceHandle;
 use dispatcher::wire::trait_::wire_trait::WireTrait;
 use policy::agent::{

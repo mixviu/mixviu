@@ -252,6 +252,14 @@ fn release_held_keys(
 }
 
 impl Dispatch {
+    // Both pointers cross a lock boundary. Even the same connection must
+    // start fresh on the other side. Smithay still needs the physical ups.
+    fn reset_button_clients(&mut self) {
+        for owner in self.button_clients.values_mut() {
+            *owner = None;
+        }
+    }
+
     /// The seat half of lock entry, on both seats: no grab or focus survives
     /// into the lock. Called twice: by `SessionLockHandler::lock` when a lock
     /// is accepted, so no input reaches a client between the request and the
@@ -277,12 +285,7 @@ impl Dispatch {
         // a_lock_given_up_before_any_pass_commits_no_zone_for_a_super_drag
         // and a_lock_given_up_before_any_pass_commits_no_zone_for_a_client_move.
         crate::wayland::grab::interactive::abandon_move(self, time);
-        // Both pointers leave without a same-frame enter. Clients reset
-        // their buttons, even if the same window regains focus at unlock.
-        // Smithay still needs the physical releases.
-        for owner in self.button_clients.values_mut() {
-            *owner = None;
-        }
+        self.reset_button_clients();
         for mut grab in [self.popup_grab.take(), self.agent_popup_grab.take()]
             .into_iter()
             .flatten()
@@ -496,6 +499,7 @@ impl SessionLockHandler for Dispatch {
             return;
         }
         self.session_lock.clear();
+        self.reset_button_clients();
         self.suspend_input_methods(false);
         // Points held on the lock surface end with it.
         self.cancel_touches();
@@ -561,6 +565,7 @@ impl SessionLockHandler for Dispatch {
                 let prior = self.session_lock.prior_focus.take();
                 let owed = self.session_lock.before_entry;
                 self.session_lock.clear();
+                self.reset_button_clients();
                 self.session_lock.retarget_owed = owed;
                 self.suspend_input_methods(false);
                 // Points held on the lock surface end with it.
