@@ -5,6 +5,47 @@
 use super::*;
 
 #[test]
+fn window_menu_requires_alt_alone_and_never_repeats() {
+    let alt = Modifiers {
+        alt: true,
+        ..Modifiers::default()
+    };
+    for profile in [
+        BindingProfile::Nested,
+        BindingProfile::KmsLive,
+        BindingProfile::Headless,
+    ] {
+        let mut state = BindingState::for_profile(profile, true);
+        let space = Some(u32::from(b' '));
+        for modifiers in [
+            Modifiers { shift: true, ..alt },
+            Modifiers { ctrl: true, ..alt },
+        ] {
+            assert_eq!(
+                state.dispatch(65, true, space, &modifiers),
+                KeyDisposition::Forward
+            );
+        }
+        let KeyDisposition::Act(action) = state.dispatch(65, true, space, &alt) else {
+            panic!("Alt+Space did not match in {profile:?}");
+        };
+        assert_eq!(action.name(), "ToggleWindowMenu");
+        assert_eq!(
+            state.dispatch(65, true, space, &alt),
+            KeyDisposition::SwallowRelease
+        );
+        assert_eq!(
+            state.dispatch(65, false, space, &Modifiers::default()),
+            KeyDisposition::SwallowRelease
+        );
+        assert_eq!(
+            state.dispatch(65, true, space, &alt),
+            KeyDisposition::Act(action)
+        );
+    }
+}
+
+#[test]
 fn stop_agent_is_reserved_in_every_profile_and_swallows_its_release() {
     for profile in [
         BindingProfile::Nested,
