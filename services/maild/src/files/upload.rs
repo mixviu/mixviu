@@ -7,7 +7,7 @@ use crate::mailstore::files::ChatFile;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{MutexGuard, PoisonError};
 use tokio::io::AsyncWriteExt;
 use tokio_stream::{Stream, StreamExt};
 
@@ -15,6 +15,11 @@ use tokio_stream::{Stream, StreamExt};
 const KEPT: Duration = Duration::from_secs(24 * 3600);
 /// The longest silence while the bytes come in.
 const IDLE: Duration = Duration::from_secs(60);
+/// The longest for all the bytes: this, and their length at the slowest rate.
+const TIME: Duration = Duration::from_secs(600);
+const SLOWEST: u64 = 256 * 1024;
+/// One account's uploads in progress. blobd takes eight at a time from all.
+pub(super) const MAX_AT_ONCE: usize = 4;
 /// Free space that an upload may not touch.
 const SPARE: u64 = 256 * 1024 * 1024;
 const WRITE_SIZE: usize = 1024 * 1024;
@@ -26,12 +31,19 @@ fn put_wait(size: u64) -> Duration {
     Duration::from_secs(30 + size / 10_000_000)
 }
 
-/// A staging file, gone when this is.
-struct Staged(PathBuf);
+pub(super) fn time_for(size: u64) -> Duration {
+    TIME + Duration::from_secs(size / SLOWEST)
+}
+
+/// A staging file, gone when this is. Only then does its reservation end.
+struct Staged {
+    path: PathBuf,
+    reserved: Reserved,
+}
 
 impl Drop for Staged {
     fn drop(&mut self) {
-        if let Err(err) = std::fs::remove_file(&self.0)
+        if let Err(err) = std::fs::remove_file(&self.path)
             && err.kind() != std::io::ErrorKind::NotFound
         {
             tracing::warn!(%err, "a staged upload was not removed");
@@ -39,19 +51,71 @@ impl Drop for Staged {
     }
 }
 
-/// Bytes that uploads in progress may still write.
-struct Coming<'a>(&'a AtomicU64, u64);
+/// Uploads in progress. The sums are wide because a client may claim any
+/// length.
+#[derive(Default)]
+pub(super) struct Arriving {
+    /// Bytes that they may still write to the disk, blobd's copies included.
+    pub(super) to_write: u128,
+    /// How many each owner has, and their whole length.
+    pub(super) owners: HashMap<String, (usize, u128)>,
+}
 
-impl<'a> Coming<'a> {
-    fn new(total: &'a AtomicU64, size: u64) -> Self {
-        total.fetch_add(size, Ordering::Relaxed);
-        Self(total, size)
+/// One upload's part of [`Arriving`].
+struct Reserved {
+    files: Arc<Files>,
+    owner: String,
+    size: u64,
+    to_write: u128,
+}
+
+impl Reserved {
+    /// Returns also the length of all this owner's uploads in progress.
+    fn new(files: &Arc<Files>, owner: &str, size: u64) -> Result<(Self, u64), FileError> {
+        let mut arriving = files.arriving();
+        let (uploads, bytes) = arriving.owners.entry(owner.into()).or_default();
+        if *uploads >= MAX_AT_ONCE {
+            return Err(FileError::Busy);
+        }
+        *uploads += 1;
+        *bytes += u128::from(size);
+        let all = u64::try_from(*bytes).unwrap_or(u64::MAX);
+        drop(arriving);
+        let reserved = Self {
+            files: files.clone(),
+            owner: owner.into(),
+            size,
+            to_write: 0,
+        };
+        Ok((reserved, all))
+    }
+
+    /// Room for two copies: the staging file, and blobd's own where it can't
+    /// share the blocks.
+    fn space(&mut self) -> Result<(), FileError> {
+        self.to_write = 2 * u128::from(self.size);
+        self.files.arriving().to_write += self.to_write;
+        self.files.space()
+    }
+
+    fn wrote(&mut self, bytes: usize) {
+        let bytes = self.to_write.min(bytes as u128);
+        self.to_write -= bytes;
+        self.files.arriving().to_write -= bytes;
     }
 }
 
-impl Drop for Coming<'_> {
+impl Drop for Reserved {
     fn drop(&mut self) {
-        self.0.fetch_sub(self.1, Ordering::Relaxed);
+        let mut arriving = self.files.arriving();
+        arriving.to_write -= self.to_write;
+        if let Some((uploads, bytes)) = arriving.owners.get_mut(&self.owner) {
+            *uploads -= 1;
+            *bytes -= u128::from(self.size);
+            if *uploads == 0 {
+                arriving.owners.remove(&self.owner);
+            }
+        }
     }
 }
 
@@ -97,34 +161,38 @@ impl Files {
         Ok(())
     }
 
-    /// Room for two copies of all that is coming in: the staging file, and
-    /// blobd's own where it can't share the blocks.
+    pub(super) fn arriving(&self) -> MutexGuard<'_, Arriving> {
+        self.arriving.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the disk has room for all that is still to be written.
     fn space(&self) -> Result<(), FileError> {
         let free = free_space(&self.stage).map_err(|err| FileError::Other(err.into()))?;
         #[cfg(test)]
         let free = self.testing.free.lock().unwrap().unwrap_or(free);
-        let coming = self.coming.load(Ordering::Relaxed);
-        if free < coming.saturating_mul(2).saturating_add(SPARE) {
+        if u128::from(free) < self.arriving().to_write + u128::from(SPARE) {
             return Err(FileError::Space);
         }
         Ok(())
     }
 
-    /// Everything that can be refused before the first byte. `size` counts as
-    /// coming in until the returned guard goes.
-    async fn admit(&self, owner: &str, size: u64) -> Result<Coming<'_>, FileError> {
+    /// Everything that can be refused before the first byte. blobd knows
+    /// nothing of uploads in progress, so they are counted here. The share
+    /// comes first, so that nobody can reserve more of the disk than that.
+    async fn admit(self: &Arc<Self>, owner: &str, size: u64) -> Result<Reserved, FileError> {
         if !self.offered().await {
             return Err(FileError::Unavailable);
         }
-        self.room(owner, size).await?;
-        let coming = Coming::new(&self.coming, size);
-        self.space()?;
-        Ok(coming)
+        let (mut reserved, all) = Reserved::new(self, owner, size)?;
+        self.room(owner, all).await?;
+        reserved.space()?;
+        Ok(reserved)
     }
 
     async fn receive<B, E>(
         &self,
         size: u64,
+        reserved: Reserved,
         mut body: impl Stream<Item = Result<B, E>> + Unpin,
     ) -> Result<(Staged, String), FileError>
     where
@@ -141,7 +209,7 @@ impl Files {
             .open(&path)
             .await
             .map_err(write_error)?;
-        let staged = Staged(path);
+        let mut staged = Staged { path, reserved };
         // The directory's group is blobd's, whatever the umask says.
         file.set_permissions(std::fs::Permissions::from_mode(0o640))
             .await
@@ -175,6 +243,7 @@ impl Files {
             }
             hash.update(chunk);
             file.write_all(chunk).await.map_err(write_error)?;
+            staged.reserved.wrote(chunk.len());
         }
         if got != size {
             return Err(FileError::Incomplete);
@@ -198,8 +267,9 @@ impl Files {
         B: AsRef<[u8]>,
         E: std::fmt::Display,
     {
-        let _coming = self.admit(&owner, size).await?;
-        let (staged, hash) = self.receive(size, body).await?;
+        let reserved = self.admit(&owner, size).await?;
+        let received = tokio::time::timeout(time_for(size), self.receive(size, reserved, body));
+        let (staged, hash) = received.await.map_err(|_| FileError::Slow)??;
         let file = ChatFile {
             hash,
             name,
@@ -226,7 +296,9 @@ impl Files {
         let mut taken = self
             .hold(lane, set, owner, vec![file.hash.clone()], wait)
             .await?;
-        let put = taken.put(&staged.0, &file).await;
+        let put = taken.put(&staged.path, &file).await;
+        // blobd counts and stores it now, or won't.
+        let _ = tokio::task::spawn_blocking(move || drop(staged)).await;
         self.point("put");
         let filed = match put {
             Ok(()) => {

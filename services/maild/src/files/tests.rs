@@ -50,6 +50,8 @@ impl Testing {
 pub(crate) struct Stand {
     root: tempfile::TempDir,
     pub state: Mutex<State>,
+    /// A put waits while a test holds this.
+    pub gate: tokio::sync::Mutex<()>,
 }
 
 pub(crate) struct State {
@@ -75,6 +77,7 @@ impl Stand {
     pub fn at(root: tempfile::TempDir) -> Arc<Self> {
         Arc::new(Self {
             root,
+            gate: Default::default(),
             state: Mutex::new(State {
                 pins: BTreeSet::new(),
                 down: false,
@@ -238,7 +241,12 @@ impl Stand {
 
 impl Blobd for Stand {
     fn call<'a>(&'a self, command: &'a str, args: Value, _wait: Duration) -> Answer<'a> {
-        Box::pin(async move { self.answer(command, &args) })
+        Box::pin(async move {
+            if command == "blob.put" {
+                drop(self.gate.lock().await);
+            }
+            self.answer(command, &args)
+        })
     }
 }
 
@@ -252,6 +260,13 @@ impl Files {
             self.give_back(set, lane).await;
         }
         let _ = self.sweep().await;
+    }
+
+    /// How many uploads are in progress, and what they may still write.
+    fn coming(&self) -> (usize, u128) {
+        let arriving = self.arriving();
+        let uploads = arriving.owners.values().map(|(uploads, _)| uploads);
+        (uploads.sum(), arriving.to_write)
     }
 }
 
@@ -640,7 +655,7 @@ async fn a_failed_upload_leaves_no_file_and_no_row() {
     b.assert_nothing_kept();
     b.files.release(b.set).await;
     assert_eq!(b.held(), 0);
-    assert_eq!(b.files.coming.load(Ordering::Relaxed), 0);
+    assert_eq!(b.files.coming(), (0, 0));
 }
 
 #[tokio::test]
@@ -659,6 +674,107 @@ async fn uploads_in_progress_count_against_the_free_space() {
     );
     first.await.unwrap();
     b.send(1000, chunks(&[1000])).await.unwrap();
+
+    // What is on the disk already is no longer to come: 1000 of this one, and
+    // twice 700 of the next.
+    let first = b.send(
+        1000,
+        async_stream::stream! {
+            yield Ok(vec![7; 1000]);
+            files.send(700, chunks(&[700])).await.unwrap();
+        },
+    );
+    first.await.unwrap();
+    assert_eq!(b.files.coming(), (0, 0));
+}
+
+/// The client goes away after its last byte, while blobd copies the file.
+#[tokio::test]
+async fn an_upload_keeps_its_space_until_blobd_has_the_file() {
+    let b = Bench::new();
+    drop(b.hold(&"0".repeat(64)).await.unwrap());
+    let gate = b.stand.gate.lock().await;
+    let (files, set, owner) = (b.files.clone(), b.set, b.owner.clone());
+    let sent = tokio::spawn(async move {
+        let (name, kind) = ("a".into(), "text/plain".into());
+        files
+            .upload(set, owner, name, kind, 1000, chunks(&[1000]))
+            .await
+    });
+    within_ten_seconds(|| b.held() == 2).await;
+    sent.abort();
+    assert!(sent.await.unwrap_err().is_cancelled());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(b.files.coming(), (1, 1000));
+    drop(gate);
+    within_ten_seconds(|| b.files.coming() == (0, 0)).await;
+    assert_eq!(std::fs::read_dir(&b.files.stage).unwrap().count(), 0);
+    // The upload is good all the same.
+    let needed = || table::needed(&b.files.mds, &b.set, b.files.now()).unwrap();
+    within_ten_seconds(|| !needed().is_empty()).await;
+    assert_eq!(needed(), b.stand.pins(&b.owner));
+}
+
+#[tokio::test]
+async fn uploads_in_progress_count_against_the_share() {
+    let b = Bench::new();
+    b.stand.state.lock().unwrap().share = 2500;
+    let files = &b;
+    let second = b.send(
+        1000,
+        async_stream::stream! {
+            yield Ok(vec![2; 500]);
+            let third = files.send(1000, chunks(&[1000])).await;
+            assert!(matches!(third, Err(FileError::Share)));
+            yield Ok(vec![2; 500]);
+        },
+    );
+    let first = b.send(
+        1000,
+        async_stream::stream! {
+            yield Ok(vec![1; 500]);
+            second.await.unwrap();
+            yield Ok(vec![1; 500]);
+        },
+    );
+    first.await.unwrap();
+    assert_eq!(b.stand.pins(&b.owner).len(), 2);
+    assert_eq!(b.files.coming(), (0, 0));
+}
+
+#[tokio::test]
+async fn an_accepted_upload_has_a_total_time() {
+    let b = Bench::new();
+    tokio::time::pause();
+    let started = tokio::time::Instant::now();
+    // No single wait is long.
+    let slow = b.send(
+        100_000,
+        async_stream::stream! {
+            loop {
+                yield Ok(vec![7]);
+                tokio::time::sleep(Duration::from_secs(50)).await;
+            }
+        },
+    );
+    assert!(matches!(slow.await, Err(FileError::Slow)));
+    let lasted = started.elapsed().as_secs();
+    assert!((600..=610).contains(&lasted), "{lasted}");
+    b.assert_nothing_kept();
+    assert_eq!(b.files.coming(), (0, 0));
+
+    let steady = b.send(
+        1000,
+        async_stream::stream! {
+            for _ in 0..10 {
+                yield Ok(vec![7; 100]);
+                tokio::time::sleep(Duration::from_secs(50)).await;
+            }
+        },
+    );
+    steady.await.unwrap();
+    // 5 GiB at 256 KiB a second, and ten minutes.
+    assert_eq!(upload::time_for(5 << 30), Duration::from_secs(20_480 + 600));
 }
 
 #[tokio::test]

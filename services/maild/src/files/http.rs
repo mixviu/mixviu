@@ -28,7 +28,8 @@ pub(super) struct Drain {
     pub time: Duration,
 }
 
-/// Someone who may not upload here: enough for a small file's reason.
+/// Someone who may not upload here, or had their time: enough for a small
+/// file's reason.
 const STRANGER: Drain = Drain {
     bytes: 64 * 1024 * 1024,
     time: Duration::from_secs(60),
@@ -106,6 +107,8 @@ impl IntoResponse for FileError {
             Self::Share => (StatusCode::PAYLOAD_TOO_LARGE, "overQuota"),
             Self::Space => (StatusCode::PAYLOAD_TOO_LARGE, "tooLarge"),
             Self::Incomplete => (StatusCode::BAD_REQUEST, "invalidArguments"),
+            Self::Slow => (StatusCode::REQUEST_TIMEOUT, "requestTimeout"),
+            Self::Busy => (StatusCode::TOO_MANY_REQUESTS, "rateLimit"),
             Self::Other(error) => {
                 tracing::error!(%error, "a file request failed");
                 return refuse(
@@ -334,6 +337,12 @@ async fn upload(
             });
             (StatusCode::CREATED, Json(answer)).into_response()
         }
-        Err(err) => refuse_upload(err.into_response(), body, KNOWN),
+        Err(err) => {
+            let rest = match err {
+                FileError::Slow => STRANGER,
+                _ => KNOWN,
+            };
+            refuse_upload(err.into_response(), body, rest)
+        }
     }
 }

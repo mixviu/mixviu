@@ -11,7 +11,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -125,6 +124,10 @@ pub(crate) enum FileError {
     Space,
     /// Fewer or more bytes came than the upload said.
     Incomplete,
+    /// The bytes took longer than an upload of this length may.
+    Slow,
+    /// The account has as many uploads in progress as it may.
+    Busy,
     Other(anyhow::Error),
 }
 
@@ -135,6 +138,14 @@ impl std::fmt::Display for FileError {
             Self::Share => f.write_str("There isn't enough room left in your share for files."),
             Self::Space => f.write_str("The server doesn't have enough free space for this file."),
             Self::Incomplete => f.write_str("The upload did not arrive whole. Send it again."),
+            Self::Slow => {
+                f.write_str("The upload took too long. Send it again over a faster connection.")
+            }
+            Self::Busy => write!(
+                f,
+                "You already have {} uploads in progress. Wait until one of them has finished.",
+                upload::MAX_AT_ONCE
+            ),
             Self::Other(err) => write!(f, "{err}"),
         }
     }
@@ -171,8 +182,7 @@ pub(crate) struct Files {
     looks: mpsc::UnboundedSender<Look>,
     /// Where uploads land first, on blobd's file system.
     stage: PathBuf,
-    /// Bytes that uploads in progress may still write.
-    coming: AtomicU64,
+    arriving: Mutex<upload::Arriving>,
     #[cfg(test)]
     pub(crate) testing: tests::Testing,
 }
@@ -219,7 +229,7 @@ impl Files {
             lanes: (0..64).map(|_| Arc::default()).collect(),
             looks: sender,
             stage,
-            coming: AtomicU64::new(0),
+            arriving: Mutex::default(),
             #[cfg(test)]
             testing: Default::default(),
         });

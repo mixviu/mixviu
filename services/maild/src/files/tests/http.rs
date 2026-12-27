@@ -403,15 +403,39 @@ async fn an_upload_that_breaks_off_leaves_nothing() {
     drop(socket);
     staged(0).await;
     // The space it had asked for is free again just after the file is gone.
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while s.files.coming.load(Ordering::Relaxed) != 0 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
+    within_ten_seconds(|| s.files.coming() == (0, 0)).await;
     assert!(s.needed(alice).is_empty());
     assert!(s.stand.pins(&s.owner(alice)).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_has_at_most_four_uploads_in_progress() {
+    let s = Server::new().await;
+    let (alice, bob) = (s.account(ALICE), s.account(BOB));
+    let mut sockets = Vec::new();
+    for _ in 0..4 {
+        let mut socket = TcpStream::connect(s.at).await.unwrap();
+        socket
+            .write_all(head(&s, alice, 1000).as_bytes())
+            .await
+            .unwrap();
+        sockets.push(socket);
+    }
+    within_ten_seconds(|| s.staged() == 4).await;
+    let (status, kind, text) = refusal(s.upload(alice, ALICE, "a", b"a").await).await;
+    assert_eq!((status, kind.as_str()), (429, "rateLimit"));
+    assert!(text.contains("4 uploads in progress"), "{text}");
+    // Someone else has their own four.
+    assert_eq!(s.upload(bob, BOB, "a", b"a").await.status(), 201);
+    sockets.pop();
+    within_ten_seconds(|| s.files.coming().0 == 3).await;
+    assert_eq!(s.upload(alice, ALICE, "a", b"a").await.status(), 201);
+}
+
+#[test]
+fn a_slow_upload_reads_like_one() {
+    let answer = axum::response::IntoResponse::into_response(FileError::Slow);
+    assert_eq!(answer.status(), 408);
 }
 
 fn header(answer: &Response, name: &str) -> String {
