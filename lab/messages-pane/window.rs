@@ -260,12 +260,20 @@ fn messages_pane() {
 
         pair.sam.wheel(300.0);
         pair.wait(|p, _, _| p.sam.probe()["at_bottom"] == false);
-        let pinned = pair.sam.frame(vec![]);
+        for _ in 0..10 {
+            pair.frame();
+            sleep(Duration::from_millis(15));
+        }
+        let viewport = pair.sam.host.view.geometry["lines"];
+        let (anchor, anchor_y) = pair.sam.host.view.geometry.iter()
+            .filter(|(id, rect)| id.starts_with("lines.") && viewport.contains_rect(**rect))
+            .min_by(|(_, a), (_, b)| a.top().total_cmp(&b.top()))
+            .map(|(id, rect)| (id.clone(), rect.top()))
+            .expect("visible history block");
         pair.start("Incoming while reading back");
         pair.wait(|p, _, b| p.sam.probe()["new"] == 1 && !b.contains("Incoming while reading back"));
         pair.sam.screenshot(&root.join("new-lines.png"));
-        assert!(pinned.lines().filter(|s| s.contains("Fixture history"))
-            .any(|s| pair.sam.frame(vec![]).contains(s)));
+        assert!((pair.sam.host.view.geometry[&anchor].top() - anchor_y).abs() < 1.0);
         pair.sam.click("newer");
         pair.wait(|p, _, b| p.sam.probe()["at_bottom"] == true && b.contains("Incoming while reading back"));
 
@@ -275,8 +283,14 @@ fn messages_pane() {
         pair.alex.screenshot(&root.join("failed.png"));
         pair.alex.click("retry");
         pair.wait(|p, _, b| p.alex.probe()["pending"].is_null() && b.contains("A failed fixture line"));
+        let count = pair.sam.probe()["count"].as_u64().unwrap();
+        let last = pair.sam.probe()["last"].clone();
+        pair.sam.click("older");
+        pair.wait(|p, _, _| p.sam.probe()["count"].as_u64().unwrap() > count);
+        assert_eq!(pair.sam.probe()["last"], last);
         println!("CHAT_STATES {}", json!({"multiline":true,"draft_round_trip":true,
-            "focus_after_enter":true,"scroll_and_jump":true,"failed_and_retry":true}));
+            "focus_after_enter":true,"scroll_and_jump":true,"viewport_anchor_y":anchor_y,
+            "failed_and_retry":true,"older_page_added":pair.sam.probe()["count"].as_u64().unwrap()-count}));
         return;
     }
     if group == "faults" {
