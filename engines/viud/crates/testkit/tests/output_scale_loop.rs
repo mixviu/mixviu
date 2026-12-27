@@ -243,6 +243,10 @@ impl Desk {
         self.lp.inner.unmap_output_everywhere(output);
         policy_host::control::refresh_usable(&mut self.lp);
     }
+
+    fn display_off(&mut self, off: bool) {
+        *self.lp.inner.kernel.get_mut(&drivers::lid::base::DISPLAY_OFF_MUT) = off;
+    }
 }
 
 #[test]
@@ -357,12 +361,22 @@ fn monitor_loss_with_no_survivors_waits_for_a_destination() {
 
 #[test]
 fn monitor_loss_keeps_constrained_restore_behaviour() {
+    check_constrained_restore(false);
+}
+
+#[test]
+fn monitor_loss_defers_only_floats_until_display_on() {
+    check_constrained_restore(true);
+}
+
+fn check_constrained_restore(dark: bool) {
     use world::comp::{Placement, TileSlot, geometry};
 
     let mut desk = Desk::new(100, Transform::Normal);
     let right = desk.add_right();
     let tile = desk.window((4040, 120), (340, 200));
     let max = desk.window((4140, 240), (340, 200));
+    let float = desk.window((4240, 360), (340, 200));
     std::mem::swap(
         &mut desk.lp.inner.comp.registry,
         &mut desk.h.wire.inner.comp.registry,
@@ -387,11 +401,137 @@ fn monitor_loss_keeps_constrained_restore_behaviour() {
     geometry::set_maximized(comp, space, m, &max, true);
     assert!(comp.placement(t).constrained());
     assert!(comp.placement(m).maximized());
+    desk.display_off(dark);
     desk.unplug(&right);
+    if dark {
+        assert_eq!(desk.at(&float), (4240, 360));
+    }
+    assert!(desk.lp.inner.comp.usable.contains_key("left"));
+    assert!(!desk.lp.inner.comp.usable.contains_key("right"));
     assert_eq!(desk.lp.inner.comp.placement(t), Placement::Floating);
     assert_eq!(desk.lp.inner.comp.placement(m), Placement::Floating);
     assert_eq!(desk.at(&tile).0, 200);
     assert_eq!(desk.at(&max).0, 300);
+    if dark {
+        desk.display_off(false);
+        policy_host::control::refresh_usable(&mut desk.lp);
+        assert_eq!(desk.at(&float), (400, 360));
+        assert_eq!(desk.at(&tile).0, 200);
+        assert_eq!(desk.at(&max).0, 300);
+    }
+}
+
+#[test]
+fn monitor_loss_empty_layout_clears_usable_areas() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    policy_host::control::refresh_usable(&mut desk.lp);
+    assert!(desk.lp.inner.comp.usable.contains_key("left"));
+    desk.unplug(&desk.output.clone());
+    assert!(desk.lp.inner.comp.usable.is_empty());
+}
+
+#[test]
+fn monitor_loss_smaller_mode_at_same_origin() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let window = desk.window((3400, 120), (340, 200));
+    let full = desk.window((0, 0), (3840, 2160));
+    full.set_fullscreen(Some(WindowFullscreen {
+        restore_loc: (3400, 240).into(),
+        restore_size: (340, 200).into(),
+    }));
+    std::mem::swap(
+        &mut desk.lp.inner.comp.registry,
+        &mut desk.h.wire.inner.comp.registry,
+    );
+    desk.unplug(&desk.output.clone());
+    let smaller = output("left", 100, Transform::Normal);
+    smaller.change_current_state(
+        Some(Mode {
+            size: (1920, 1080).into(),
+            refresh: 60_000,
+        }),
+        None,
+        None,
+        None,
+    );
+    desk.lp.inner.map_output_everywhere(&smaller, (0, 0).into());
+    policy_host::control::refresh_usable(&mut desk.lp);
+    assert_eq!(desk.at(&window), (1580, 120));
+    assert_eq!(full.fullscreen().unwrap().restore_loc, (1580, 240).into());
+    assert_eq!(
+        world::camera::transform::translate::slot::decided_size(&full),
+        Some((1920, 1080).into())
+    );
+}
+
+#[test]
+fn monitor_loss_higher_zoom_at_same_origin() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let window = desk.window((3400, 120), (340, 200));
+    desk.unplug(&desk.output.clone());
+    let zoomed = output("left", 200, Transform::Normal);
+    desk.lp.inner.map_output_everywhere(&zoomed, (0, 0).into());
+    policy_host::control::refresh_usable(&mut desk.lp);
+    assert_eq!(desk.at(&window), (1580, 120));
+}
+
+#[test]
+fn monitor_loss_smaller_usable_area_at_same_origin() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let window = desk.window((400, 2040), (340, 200));
+    desk.unplug(&desk.output.clone());
+    desk.lp.inner.comp.reserved.get_mut("left").unwrap().bottom = 200;
+    desk.lp
+        .inner
+        .map_output_everywhere(&desk.output, (0, 0).into());
+    policy_host::control::refresh_usable(&mut desk.lp);
+    assert_eq!(desk.at(&window), (400, 1760));
+}
+
+#[test]
+fn monitor_loss_two_changes_while_dark_use_current_window_positions() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let right = desk.add_right();
+    let still = desk.window((4040, 120), (340, 200));
+    let moved = desk.window((4140, 240), (340, 200));
+    let safe = desk.window((4240, 360), (340, 200));
+    desk.display_off(true);
+    desk.lp.inner.unmap_output_everywhere(&right);
+    let extra = output("extra", 100, Transform::Normal);
+    desk.lp.inner.map_output_everywhere(&extra, (7680, 0).into());
+    policy_host::control::refresh_usable(&mut desk.lp);
+    desk.put(&moved, (8180, 240));
+    desk.put(&safe, (700, 360));
+    desk.unplug(&extra);
+    assert_eq!(desk.at(&still), (4040, 120));
+    assert_eq!(desk.at(&moved), (8180, 240));
+    desk.display_off(false);
+    policy_host::control::refresh_usable(&mut desk.lp);
+    assert_eq!(desk.at(&still), (200, 120));
+    assert_eq!(desk.at(&safe), (700, 360));
+    assert_eq!(desk.at(&moved), (500, 240));
+    desk.add_right();
+    assert_eq!(desk.at(&still), (4040, 120));
+    assert_eq!(desk.at(&moved), (500, 240));
+    assert_eq!(desk.at(&safe), (700, 360));
+}
+
+#[test]
+fn monitor_loss_intersection_at_i32_limits() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let right = output("right", 100, Transform::Normal);
+    desk.lp
+        .inner
+        .map_output_everywhere(&right, (i32::MAX - 3840, 0).into());
+    let y = i32::MIN + 4000;
+    let window = desk.window((i32::MAX - 20, y), (340, 200));
+    world::camera::transform::translate::slot::set_expected_size(
+        &window,
+        (i32::MAX, i32::MAX).into(),
+    );
+    desk.unplug(&right);
+    // Only 20 pixels of width show. The height still spans the entire output.
+    assert_eq!(desk.at(&window), (0, y));
 }
 
 #[test]
