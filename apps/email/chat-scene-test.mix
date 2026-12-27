@@ -200,7 +200,6 @@ $intents=[
   {id:"chat-send",action:"activate"},
   {id:"chat-retry",action:"activate"},
   {id:"chat-discard",action:"activate"},
-  {id:"chat-older",action:"activate"},
   {id:"chat-newer",action:"activate"},
   {id:"chat-add",action:"activate"},
   {id:"chat-lines",action:"scroll",value:{at_bottom:true,at_top:false}},

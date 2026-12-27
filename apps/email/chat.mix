@@ -570,9 +570,11 @@ fn interact($p,$e,$enabled,$now)
     $p.bottom=$e.at_bottom
     $p.at_top=$e.at_top
     $p=trim_tail($p)
-  elif $e.kind=="older" and $p.loaded and $p.more and first($p)>1 and $p.window==nil and ($p.running ?? {}).purpose!="before" then
-    $p.window=window($p.id,"before",first($p))
-    $p.hold_history=$p.bottom
+    -- Reaching the top asks for the page before it; the list keeps its place.
+    if $p.at_top and $p.loaded and $p.more and first($p)>1 and $p.window==nil and ($p.running ?? {}).purpose!="before" then
+      $p.window=window($p.id,"before",first($p))
+      $p.hold_history=$p.bottom
+    end
   elif $e.kind=="newer" and $p.id!=nil then
     $p.hold_history=false
     if $p.detached then
