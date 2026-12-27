@@ -182,7 +182,7 @@ fn stage_props($mix)
   $seed = $o.opts.seed ?? to_string(random(1, 4294967295))
   if not re_match($seed, "^[0-9]{1,19}$") then raise("USAGE", "--seed takes a whole number, such as --seed 20261228") end
   $commit = trim(run_argv_must(["git", "rev-parse", "HEAD"]))
-  $again = "mix tools/ci.mix props --seed " .. $seed
+  $again = "mix tools/ci.mix props --seed " .. $seed .. (if $o.opts.mix != nil then " --mix " .. shell_quote($mix) else "" end)
   print("props seed=" .. $seed .. " commit=" .. $commit .. " again: " .. $again)
   $seen = {}
   $runs = []
@@ -194,7 +194,9 @@ fn stage_props($mix)
     $key = $package .. " " .. join($target, " ")
     if not has_key($seen, $key) then
       $seen[$key] = true
-      push($runs, concat(["cargo", "test", "--locked", "-p", $package], $target))
+      -- The shell is tested with the features the gate gives it.
+      $features = if $package == "mix" then ["--features", "test-hooks"] else [] end
+      push($runs, concat(concat(["cargo", "test", "--locked", "-p", $package], $features), $target))
     end
   end
   ensure_mix($mix)
