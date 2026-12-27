@@ -27,7 +27,12 @@ fn ready($n,$service,$pid)
     $r=$f.rpc($n,$service,"viu.state")
     if $r.rc==0 and $r.body.ready==true and $r.body.geometry.composer!=nil then return $r.body end
     $log=$n.root.."/"..split($service,"chat-")[1]..".log.err"
-    $f.check(process_alive($pid) and monotonic()<$deadline,$service.." did not draw: "..read_file($log))
+    if not process_alive($pid) or monotonic()>=$deadline then
+      print("CHAT_NATIVE_STATE "..json_encode({service:$service,alive:process_alive($pid),
+        rc:$r.rc,ready:$r.body.ready,geometry:keys($r.body.geometry ?? {}),error:$r.body.error,
+        stats:$r.body.stats}))
+      $f.check(false,$service.." did not draw: "..read_file($log))
+    end
     sleep(0.03)
   end
 end

@@ -160,8 +160,10 @@ end
 
 fn windows($bin,$app,$n,$wayland,$options={})
   $e=merge($n.env,{WAYLAND_DISPLAY:$wayland})
-  $a=launch([$bin.."/viu","run",$app,"--service","chat-alex","--title","Messages · Alex",profile($n,$n.alex,$options)],$e,$n.root.."/alex.log")
-  $b=launch([$bin.."/viu","run",$app,"--service","chat-sam","--title","Messages · Sam",profile($n,$n.sam,$options)],$e,$n.root.."/sam.log")
+  $a=launch([$bin.."/viu","run",$app,"--service","chat-alex","--app-id","mix.email.chat-lab.alex",
+    "--title","Messages · Alex",profile($n,$n.alex,$options)],$e,$n.root.."/alex.log")
+  $b=launch([$bin.."/viu","run",$app,"--service","chat-sam","--app-id","mix.email.chat-lab.sam",
+    "--title","Messages · Sam",profile($n,$n.sam,$options)],$e,$n.root.."/sam.log")
   return [$a,$b]
 end
 
