@@ -95,8 +95,12 @@ impl SqliteMailStore {
             let mut candidates = Vec::new();
             let mut peer_map = HashMap::new();
             let mut peer_state = std::collections::hash_map::DefaultHasher::new();
-            if marked && query.mode != MixedMode::Mail {
-                let matches = term.as_deref().map(|term| chat_hits(&db,term)).transpose()?;
+            if marked {
+                let matches = if query.mode == MixedMode::Mail {
+                    None
+                } else {
+                    term.as_deref().map(|term| chat_hits(&db,term)).transpose()?
+                };
                 let mut stmt = db.prepare_cached(
                     "SELECT chat_id,peer_key,topic,newest_seq FROM mail_chats
                      WHERE archived_seq=0 OR last_seq>archived_seq ORDER BY chat_id",
@@ -108,8 +112,10 @@ impl SqliteMailStore {
                 peer_map = peers(&keys)?;
                 for (chat_id,peer_key,topic,newest) in headers {
                     let peer = peer_map.get(&peer_key);
+                    // A folder-wide action compares the state across views.
                     peer_key.hash(&mut peer_state);
                     peer.map(|p| &p.email).hash(&mut peer_state);
+                    if query.mode == MixedMode::Mail { continue; }
                     let match_seq = matches.as_ref().and_then(|hits| hits.get(&chat_id)).copied();
                     if matches.is_some() && match_seq.is_none() { continue; }
                     if let Some((id,seq,at)) = newest_visible(&db,&chat_id,newest)? {
