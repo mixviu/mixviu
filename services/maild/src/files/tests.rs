@@ -16,6 +16,8 @@ pub(crate) struct Testing {
     stop: Mutex<Option<String>>,
     /// The stops that were made.
     pub stopped: Mutex<Vec<String>>,
+    /// What may wait for a disk or a lock, and the thread it ran on.
+    pub slow: Mutex<Vec<(&'static str, std::thread::ThreadId)>>,
     /// Pretend that the disk has this much free space.
     pub free: Mutex<Option<u64>>,
     /// Pretend that the disk is full after this many bytes of an upload.
@@ -29,6 +31,11 @@ impl Testing {
 
     pub fn pass(&self, time: Duration) {
         self.later.fetch_add(millis(time), Ordering::Relaxed);
+    }
+
+    pub fn slow(&self, name: &'static str) {
+        let thread = std::thread::current().id();
+        self.slow.lock().unwrap().push((name, thread));
     }
 
     /// Stop there once, or with None no more.
@@ -818,6 +825,42 @@ async fn a_lane_that_comes_up_during_an_upload_ends_it() {
     b.assert_nothing_kept();
     let calls = b.stand.state.lock().unwrap().calls.clone();
     assert!(!calls.contains(&"blob.put".into()), "{calls:?}");
+}
+
+/// This runtime has one thread, which is this one.
+#[tokio::test]
+async fn nothing_slow_runs_on_the_async_threads() {
+    let mut b = Bench::new();
+    let worker = b.worker.take().unwrap().spawn();
+    b.send(1000, chunks(&[1000])).await.unwrap();
+    let ran = |name| {
+        let slow = b.files.testing.slow.lock().unwrap();
+        slow.iter().any(|(ran, _)| *ran == name)
+    };
+    within_ten_seconds(|| ran("statvfs") && ran("list_sets")).await;
+    worker.abort();
+    let here = std::thread::current().id();
+    let slow = b.files.testing.slow.lock().unwrap().clone();
+    assert!(slow.iter().all(|(_, thread)| *thread != here), "{slow:?}");
+
+    // Someone else has the account database for a while.
+    let db = b.files.db.clone();
+    let (locked, is_locked) = std::sync::mpsc::channel();
+    let (done, is_done) = std::sync::mpsc::channel::<()>();
+    let other = std::thread::spawn(move || {
+        let _db = db.lock().unwrap();
+        locked.send(()).unwrap();
+        let _ = is_done.recv_timeout(Duration::from_secs(5));
+    });
+    is_locked.recv().unwrap();
+    let started = std::time::Instant::now();
+    let key = tokio::spawn(crate::files::http::chat_key(b.files.db.clone(), 1));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(!key.is_finished());
+    done.send(()).unwrap();
+    assert_eq!(key.await.unwrap().unwrap().as_deref(), Some("key"));
+    other.join().unwrap();
 }
 
 #[tokio::test]

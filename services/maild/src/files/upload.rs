@@ -92,10 +92,10 @@ impl Reserved {
 
     /// Room for two copies: the staging file, and blobd's own where it can't
     /// share the blocks.
-    fn space(&mut self) -> Result<(), FileError> {
+    async fn space(&mut self) -> Result<(), FileError> {
         self.to_write = 2 * u128::from(self.size);
         self.files.arriving().to_write += self.to_write;
-        self.files.space()
+        self.files.space().await
     }
 
     fn wrote(&mut self, bytes: usize) {
@@ -166,8 +166,12 @@ impl Files {
     }
 
     /// Whether the disk has room for all that is still to be written.
-    fn space(&self) -> Result<(), FileError> {
-        let free = free_space(&self.stage).map_err(|err| FileError::Other(err.into()))?;
+    async fn space(self: &Arc<Self>) -> Result<(), FileError> {
+        let free = self.blocking(|files| {
+            files.slow("statvfs");
+            Ok(free_space(&files.stage)?)
+        });
+        let free = free.await?;
         #[cfg(test)]
         let free = self.testing.free.lock().unwrap().unwrap_or(free);
         if u128::from(free) < self.arriving().to_write + u128::from(SPARE) {
@@ -185,7 +189,7 @@ impl Files {
         }
         let (mut reserved, all) = Reserved::new(self, owner, size)?;
         self.room(owner, all).await?;
-        reserved.space()?;
+        reserved.space().await?;
         Ok(reserved)
     }
 
@@ -341,7 +345,7 @@ impl Taken {
                 }
                 Err(CallError::Refused(text)) => {
                     files.room(&self.owner, file.size).await?;
-                    files.space()?;
+                    files.space().await?;
                     tracing::warn!(error = text, "blobd refused an upload");
                     return Err(FileError::Unavailable);
                 }

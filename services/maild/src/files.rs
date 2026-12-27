@@ -252,6 +252,14 @@ impl Files {
         self.on.load(Ordering::Relaxed)
     }
 
+    async fn sets(self: &Arc<Self>) -> anyhow::Result<Vec<SetId>> {
+        self.blocking(|files| {
+            files.slow("list_sets");
+            Ok(files.mds.list_sets()?)
+        })
+        .await
+    }
+
     /// Whether any account still has a pin, from before files were turned off.
     pub(crate) async fn any_pins(self: &Arc<Self>) -> bool {
         let found = self.blocking(|files| {
@@ -281,6 +289,12 @@ impl Files {
     fn point(&self, _name: &str) {
         #[cfg(test)]
         self.testing.point(_name);
+    }
+
+    /// Something that may wait for a disk or a lock. Tests note its thread.
+    fn slow(&self, _name: &'static str) {
+        #[cfg(test)]
+        self.testing.slow(_name);
     }
 
     /// Check one account's pins soon.
@@ -527,7 +541,7 @@ impl Worker {
                     let now = self.files.now();
                     match look {
                         Some(Look::One(set)) => { due.insert(set, now); }
-                        Some(Look::All) => match self.files.mds.list_sets() {
+                        Some(Look::All) => match self.files.sets().await {
                             Ok(sets) => due.extend(sets.into_iter().map(|set| (set, now))),
                             Err(err) => tracing::warn!(%err, "file pins could not be listed"),
                         },

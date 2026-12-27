@@ -15,7 +15,7 @@ use axum::{
 };
 use rusqlite::OptionalExtension;
 use serde_json::json;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio_stream::StreamExt;
 
@@ -139,17 +139,26 @@ async fn caller(
     if account != id.to_string() {
         return Err(not_found());
     }
-    let key: Option<String> = {
-        let db = state.db.conn.lock();
-        let db = db.map_err(|_| other("the account database lock is poisoned"))?;
-        db.query_row("SELECT chat_key FROM accounts WHERE id=?1", [id], |row| {
-            row.get(0)
-        })
-        .optional()
-        .map_err(other)?
-    };
+    let key = chat_key(state.db.conn.clone(), id).await.map_err(other)?;
     let key = key.ok_or_else(not_found)?;
     Ok((id, owner(&key)))
+}
+
+pub(super) async fn chat_key(
+    conn: Arc<Mutex<rusqlite::Connection>>,
+    account: i32,
+) -> anyhow::Result<Option<String>> {
+    tokio::task::spawn_blocking(move || {
+        let db = conn.lock();
+        let db = db.map_err(|_| anyhow::anyhow!("the account database lock is poisoned"))?;
+        let key = db.query_row(
+            "SELECT chat_key FROM accounts WHERE id=?1",
+            [account],
+            |row| row.get(0),
+        );
+        Ok(key.optional()?)
+    })
+    .await?
 }
 
 fn other(err: impl std::fmt::Display) -> Response {
