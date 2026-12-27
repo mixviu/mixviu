@@ -120,6 +120,30 @@ impl SplitSpec {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_rules_keep_their_exact_json() {
+        let slot = SplitSide::Right;
+        for (rule, expected) in [
+            (SplitRule::Fraction { fraction: 0.333 }, r#"{"fraction":0.333}"#),
+            (SplitRule::Pixels { slot, px: 200 }, r#"{"slot":"right","px":200}"#),
+            (
+                SplitRule::Aspect { slot, aspect: 1.5 },
+                r#"{"slot":"right","aspect":1.5}"#,
+            ),
+            (SplitRule::Client { slot }, r#"{"aspect":"client","slot":"right"}"#),
+        ] {
+            let encoded = serde_json::to_string(&rule).unwrap();
+            assert_eq!(encoded, expected);
+            let json = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(SplitSpec::parse(&json), Some(SplitSpec { rule, fill: false }));
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TilingConfig {
