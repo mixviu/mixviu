@@ -188,6 +188,10 @@ fn stage_props($mix)
   $runs = []
   for $file in split(trim(run_argv_must(["git", "grep", "-l", "-F", "proptest!", "--", "*.rs"])), "\n")
     $in_src = contains($file, "/src/")
+    -- Other places (src/bin, main.rs, a helper folder, benches) belong to a target this can not name: say so, never skip it.
+    if not re_match($file, "/src/|/tests/[^/]+[.]rs$") or re_match($file, "/src/(bin/|main[.]rs$)") then
+      raise("PROPS", $file .. " holds proptest! in a place props can not map to a test target. Move the test to src/ of the library or to tests/NAME.rs, or teach stage_props about it")
+    end
     $parts = split($file, if $in_src then "/src/" else "/tests/" end)
     $package = toml_parse(read_file($parts[0] .. "/Cargo.toml")).package.name
     $target = if $in_src then ["--lib"] else ["--test", replace($parts[1], ".rs", "")] end
