@@ -3,14 +3,21 @@
 use super::*;
 use crate::mailstore::files::ChatFile;
 use std::collections::BTreeSet;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, Ordering};
+
+mod http;
 
 /// A clock that tests move, and one place at which to stop as a crash would.
 #[derive(Default)]
 pub(crate) struct Testing {
     later: AtomicI64,
     stop: Mutex<Option<String>>,
+    /// Pretend that the disk has this much free space.
+    pub free: Mutex<Option<u64>>,
+    /// Pretend that the disk is full after this many bytes of an upload.
+    pub full_after: Mutex<Option<u64>>,
 }
 
 impl Testing {
@@ -127,7 +134,9 @@ impl Stand {
                 assert_eq!(args["mode"], "reflink");
                 assert!(args.get("name").is_none() && args.get("mime").is_none());
                 let source = PathBuf::from(args["path"].as_str().unwrap());
-                let size = std::fs::metadata(&source).unwrap().len();
+                let staged = std::fs::metadata(&source).unwrap();
+                assert_eq!(staged.permissions().mode() & 0o777, 0o640);
+                let size = staged.len();
                 if self.used(&state, Some(owner)) + size > state.share {
                     return Err(CallError::Refused("quota".into()));
                 }
@@ -216,7 +225,7 @@ struct Bench {
 impl Bench {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
-        let mds = Arc::new(SqliteCasMds::open(root.path()).unwrap());
+        let mds = Arc::new(SqliteCasMds::open(root.path().join("mds")).unwrap());
         let set = SetId(uuid::Uuid::new_v4());
         mds.create_set(&set).unwrap();
         let db = Connection::open_in_memory().unwrap();
@@ -225,7 +234,9 @@ impl Bench {
         )
         .unwrap();
         let stand = Stand::new();
-        let (files, worker) = Files::new(mds, Arc::new(Mutex::new(db)), stand.clone());
+        let stage = root.path().join("stage");
+        let (files, worker) = Files::new(mds, Arc::new(Mutex::new(db)), stand.clone(), stage);
+        files.clear_stage().unwrap();
         Self {
             files,
             worker: Some(worker),
@@ -240,6 +251,26 @@ impl Bench {
         self.files
             .hold(self.set, self.owner.clone(), vec![hash.into()], CALL_WAIT)
             .await
+    }
+
+    async fn send(
+        &self,
+        size: u64,
+        body: impl tokio_stream::Stream<Item = Result<Vec<u8>, String>>,
+    ) -> Result<(ChatFile, i64), FileError> {
+        let (name, kind) = ("a.txt".into(), "text/plain".into());
+        let body = Box::pin(body);
+        self.files
+            .upload(self.set, self.owner.clone(), name, kind, size, body)
+            .await
+    }
+
+    /// No staged file, no upload and no pin.
+    fn assert_nothing_kept(&self) {
+        assert_eq!(std::fs::read_dir(&self.files.stage).unwrap().count(), 0);
+        let now = self.files.now();
+        assert!(table::needed(&self.files.mds, &self.set, now).unwrap().is_empty());
+        assert!(self.stand.pins(&self.owner).is_empty());
     }
 
     fn upload(&self, hash: &str, expires_at: i64) {
@@ -351,6 +382,97 @@ async fn a_lost_answer_is_looked_up_and_an_unknown_one_waits() {
     b.stand.state.lock().unwrap().down = false;
     assert!(b.files.release(b.set).await.0);
     assert_eq!(b.held(), 0);
+}
+
+fn chunks(sizes: &[usize]) -> impl tokio_stream::Stream<Item = Result<Vec<u8>, String>> {
+    tokio_stream::iter(sizes.iter().map(|size| Ok(vec![7; *size])).collect::<Vec<_>>())
+}
+
+#[tokio::test]
+async fn a_failed_upload_leaves_no_file_and_no_row() {
+    let b = Bench::new();
+    for sizes in [[500, 400], [500, 600]] {
+        let wrong = b.send(1000, chunks(&sizes)).await;
+        assert!(matches!(wrong, Err(FileError::Incomplete)));
+        b.assert_nothing_kept();
+    }
+    *b.files.testing.full_after.lock().unwrap() = Some(600);
+    let full = b.send(1000, chunks(&[500, 500])).await;
+    assert!(matches!(full, Err(FileError::Space)));
+    b.assert_nothing_kept();
+    *b.files.testing.full_after.lock().unwrap() = None;
+
+    // The share runs out between the check and blobd's own.
+    let stand = b.stand.clone();
+    let late = b.send(
+        1000,
+        async_stream::stream! {
+            yield Ok(vec![7; 500]);
+            stand.state.lock().unwrap().share = 999;
+            yield Ok(vec![7; 500]);
+        },
+    );
+    assert!(matches!(late.await, Err(FileError::Share)));
+    b.assert_nothing_kept();
+    b.files.release(b.set).await;
+    assert_eq!(b.held(), 0);
+    assert_eq!(b.files.coming.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn uploads_in_progress_count_against_the_free_space() {
+    let b = Bench::new();
+    *b.files.testing.free.lock().unwrap() = Some(256 * 1024 * 1024 + 2500);
+    let files = &b;
+    let first = b.send(
+        1000,
+        async_stream::stream! {
+            yield Ok(vec![7; 500]);
+            let second = files.send(1000, chunks(&[1000])).await;
+            assert!(matches!(second, Err(FileError::Space)));
+            yield Ok(vec![7; 500]);
+        },
+    );
+    first.await.unwrap();
+    b.send(1000, chunks(&[1000])).await.unwrap();
+}
+
+#[tokio::test]
+async fn blobd_stops_during_an_upload() {
+    let b = Bench::new();
+    let stand = b.stand.clone();
+    let cut = b.send(
+        1000,
+        async_stream::stream! {
+            yield Ok(vec![7; 500]);
+            stand.state.lock().unwrap().down = true;
+            yield Ok(vec![7; 500]);
+        },
+    );
+    assert!(matches!(cut.await, Err(FileError::Unavailable)));
+    b.assert_nothing_kept();
+    b.stand.state.lock().unwrap().down = false;
+    // Only the answer is lost: the upload is good.
+    b.stand.state.lock().unwrap().lose = Some("blob.put");
+    let (file, _) = b.send(1000, chunks(&[1000])).await.unwrap();
+    assert_eq!(b.stand.pins(&b.owner), [file.hash]);
+    b.files.testing.pass(DAY);
+    b.files.release(b.set).await;
+    b.assert_nothing_kept();
+    assert_eq!(b.held(), 0);
+}
+
+#[tokio::test]
+async fn a_start_empties_the_staging_directory() {
+    let b = Bench::new();
+    std::fs::write(b.files.stage.join("0123.upload"), "left").unwrap();
+    std::fs::write(b.files.stage.join("README"), "not ours").unwrap();
+    b.files.clear_stage().unwrap();
+    let left: Vec<_> = std::fs::read_dir(&b.files.stage)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["README"]);
 }
 
 #[tokio::test]

@@ -1738,8 +1738,8 @@ impl SqliteMailStore {
         self.files.load_full()
     }
 
-    pub(crate) fn set_files(&self, files: Arc<crate::files::Files>) {
-        self.files.store(Some(files));
+    pub(crate) fn set_files(&self, files: Option<Arc<crate::files::Files>>) {
+        self.files.store(files);
     }
 
     fn push_states(

@@ -740,7 +740,7 @@ fn download_headers(
     response
 }
 
-fn parse_media_type(value: &str) -> Option<HeaderValue> {
+pub(crate) fn parse_media_type(value: &str) -> Option<HeaderValue> {
     fn token(b: u8) -> bool {
         b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
     }

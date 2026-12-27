@@ -117,19 +117,21 @@ pub(crate) fn settle(mds: &SqliteCasMds, set: &SetId, hashes: &[String]) -> Resu
     })
 }
 
-/// The same bytes again keep one row, with the later expiry.
+/// The same bytes again keep one row, with the later expiry, which is
+/// returned.
 pub(crate) fn add_upload(
     mds: &SqliteCasMds,
     set: &SetId,
     file: &ChatFile,
     expires_at: i64,
-) -> Result<()> {
+) -> Result<i64> {
     mds.with_set_tx(set, |tx| {
         tx.tx()
-            .execute(
+            .query_row(
                 "INSERT INTO mail_file_uploads(hash,name,type,size,expires_at) VALUES(?1,?2,?3,?4,?5)
                  ON CONFLICT(hash) DO UPDATE SET name=excluded.name,type=excluded.type,
-                     expires_at=MAX(expires_at,excluded.expires_at)",
+                     expires_at=MAX(expires_at,excluded.expires_at)
+                 RETURNING expires_at",
                 params![
                     file.hash,
                     file.name,
@@ -137,9 +139,9 @@ pub(crate) fn add_upload(
                     file.size as i64,
                     expires_at
                 ],
+                |row| row.get(0),
             )
-            .map_err(sql)?;
-        Ok(())
+            .map_err(sql)
     })
 }
 

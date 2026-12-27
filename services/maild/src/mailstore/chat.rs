@@ -8,7 +8,7 @@ use serde::Serialize;
 mod mixed;
 mod view;
 pub(crate) use mixed::{MixedMode, MixedQuery, PeerSummary};
-pub(crate) use view::{ChatPatch, LineWindow, PatchError};
+pub(crate) use view::{ChatPatch, LineWindow, PatchError, utc_date};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS mail_chats (

@@ -895,6 +895,7 @@ pub async fn build_runtime_with_sockets(
             "/auth/tokens/revoke",
             axum::routing::post(auth::tokens::revoke),
         )
+        .merge(crate::files::http::router())
         .merge(crate::dav::router())
         .with_state(app_state.clone());
 

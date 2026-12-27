@@ -9,7 +9,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,10 +23,15 @@ use tokio::sync::{OwnedRwLockReadGuard, RwLock, mpsc};
 use crate::bus::subscribe_granter::SharedBrokerHandle;
 use crate::mailstore::files as table;
 
+pub(crate) mod http;
+mod upload;
+
 /// Only this node's callers may name an owner with this prefix, and blobd
 /// gives no other node a file that such an owner pins.
 const OWNER_PREFIX: &str = "file:";
 const CALL_WAIT: Duration = Duration::from_secs(10);
+/// The session asks too, and must not wait long for a blobd that is away.
+const OFFER_WAIT: Duration = Duration::from_secs(3);
 const GC_WAIT: Duration = Duration::from_secs(300);
 /// Added to a call's wait before its pin is judged, for a blobd that is
 /// still working on a call nobody waits for any more.
@@ -110,6 +117,8 @@ pub(crate) enum FileError {
     Share,
     /// The server has too little room.
     Space,
+    /// Fewer or more bytes came than the upload said.
+    Incomplete,
     Other(anyhow::Error),
 }
 
@@ -119,6 +128,7 @@ impl std::fmt::Display for FileError {
             Self::Unavailable => f.write_str("Files are unavailable just now. Try again later."),
             Self::Share => f.write_str("There isn't enough room left in your share for files."),
             Self::Space => f.write_str("The server doesn't have enough free space for this file."),
+            Self::Incomplete => f.write_str("The upload did not arrive whole. Send it again."),
             Self::Other(err) => write!(f, "{err}"),
         }
     }
@@ -144,6 +154,10 @@ pub(crate) struct Files {
     /// Shared while pins are being taken, alone while they are given back.
     lanes: Vec<Arc<RwLock<()>>>,
     looks: mpsc::UnboundedSender<Look>,
+    /// Where uploads land first, on blobd's file system.
+    stage: PathBuf,
+    /// Bytes that uploads in progress may still write.
+    coming: AtomicU64,
     #[cfg(test)]
     pub(crate) testing: tests::Testing,
 }
@@ -178,6 +192,7 @@ impl Files {
         mds: Arc<SqliteCasMds>,
         db: Arc<Mutex<Connection>>,
         blobd: Arc<dyn Blobd>,
+        stage: PathBuf,
     ) -> (Arc<Self>, Worker) {
         let (sender, looks) = mpsc::unbounded_channel();
         let files = Arc::new(Self {
@@ -186,6 +201,8 @@ impl Files {
             blobd,
             lanes: (0..64).map(|_| Arc::default()).collect(),
             looks: sender,
+            stage,
+            coming: AtomicU64::new(0),
             #[cfg(test)]
             testing: Default::default(),
         });

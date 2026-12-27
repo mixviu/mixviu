@@ -194,7 +194,7 @@ pub(super) fn chat_row(
     }))
 }
 
-fn utc_date(millis: i64) -> Option<String> {
+pub(crate) fn utc_date(millis: i64) -> Option<String> {
     datetime::DateTime::<datetime::Utc>::from_timestamp_millis(millis)
         .map(|dt| dt.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
 }
