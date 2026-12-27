@@ -169,6 +169,7 @@ equal($chat_live.running,nil)
 $slot=$chat.key("local","chat-1")
 $chat_state.active=$slot
 $chat_state.panes[$slot].meta_due=false
+$chat_state.panes[$slot].loaded=true
 push_reset("local",1000);push_open(1000);hello()
 equal($catchups,2)
 $pane_job=$wire_pending[$wire_waiting[len($wire_waiting)-1]]
