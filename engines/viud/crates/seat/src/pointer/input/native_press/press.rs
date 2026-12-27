@@ -136,7 +136,8 @@ pub fn input_received<I: InputBackend>(
     if !grabbed && let Some(surface) = pointer.current_focus() {
         _loop.state.note_window_menu_press(surface, serial, button);
     }
-    pointer.button(
+    world::seat::send_button(
+        pointer,
         &mut _loop.state,
         &ButtonEvent {
             button,

@@ -545,7 +545,7 @@ enum QueueAction {
     Cancel { id: i64 },
     /// List queued messages
     List,
-    /// Flush queue (retry all now)
+    /// Make queued entries due for the delivery worker's next pass
     Flush,
 }
 
@@ -1431,11 +1431,12 @@ where
 }
 
 /// A reply as text for the terminal: control characters are escaped, so a reply that is
-/// not JSON cannot move the cursor or colour what follows.
+/// not JSON cannot move the cursor or colour what follows. So are the characters that
+/// reorder or hide text, as in the mail log.
 fn printable(reply: &str) -> String {
     let mut text = String::with_capacity(reply.len());
     for c in reply.chars() {
-        if c.is_control() {
+        if c.is_control() || crate::maillog::hides_or_reorders(c) {
             text.extend(c.escape_default());
         } else {
             text.push(c);
@@ -2569,8 +2570,11 @@ async fn async_main(inherited: crate::activation::InheritedSockets) -> Result<()
             }
             QueueAction::Flush => {
                 let database = db::Db::connect(&cfg.database_path, &cfg.blob_dir).await?;
-                let count = smtp::queue::flush(&database.conn).await?;
-                println!("Flushed {count} queue entries for immediate retry.");
+                let count = smtp::queue::flush(&database).await?;
+                println!(
+                    "Flushed {count} queue entries. The running service retries eligible entries on its next pass, within {} seconds when idle.",
+                    smtp::delivery::MAINTENANCE_INTERVAL.as_secs()
+                );
             }
         },
 
@@ -2692,6 +2696,23 @@ mod alias_version_tests {
         assert_eq!(
             error.to_string(),
             r"alias lookup failed (rc=20): no\u{1b}[2J\r\nway é"
+        );
+    }
+
+    #[test]
+    fn escapes_characters_that_reorder_or_hide_text() {
+        // An override and its end, an isolate, a right-to-left mark, a zero-width space,
+        // an invisible operator, a grapheme joiner, a tag character. An emoji keeps its
+        // variation selector.
+        let reply = "a\u{202E}b\u{202C}\u{2066}c\u{2069}\u{200F}\u{200B}\u{2061}\u{34F}\u{E0041}é עברית ❤\u{FE0F}";
+        assert_eq!(
+            alias_version(20, reply).unwrap_err().to_string(),
+            [
+                r"alias lookup failed (rc=20): a\u{202e}b\u{202c}\u{2066}c\u{2069}\u{200f}",
+                r"\u{200b}\u{2061}\u{34f}\u{e0041}é עברית ",
+                "❤\u{FE0F}",
+            ]
+            .concat()
         );
     }
 
