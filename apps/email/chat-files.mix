@@ -67,7 +67,8 @@ fn move($request)
       sleep(0.1)
       $turn=$turn+1
       -- Other downloads and programs use the disk too, so keep looking.
-      if $request.kind=="get" and $turn%10==0 and (room(dirname($request.path)) ?? 268435456)<134217728 then
+      -- One that has just ended has its answer.
+      if $request.kind=="get" and $turn%10==0 and (room(dirname($request.path)) ?? 268435456)<134217728 and process_alive($pid) and not is_file($told) then
         kill($pid,9)
         return {status:0,error_code:"NO_ROOM",body:""}
       end
@@ -135,7 +136,11 @@ fn sweep($dir)
   for $name in ls($dir)
     if re_match($name,"^\\.email-file-[0-9]+-") then
       $owner=to_number(split($name,"-")[2])
-      if $owner!=pid() and not process_alive($owner) then viu_files("remove-dir",{path:path_join($dir,$name)}) end
+      -- Another transfer may drop it first.
+      try
+        if $owner!=pid() and not process_alive($owner) then viu_files("remove-dir",{path:path_join($dir,$name)}) end
+      catch $gone
+      end
     end
   end
 end
@@ -179,7 +184,11 @@ fn open($e,$s,$a)
   $keep=if $free!=nil and $free<$a.file.size+2147483648 then 86400 else 604800 end
   for $old in ls($root)
     $dir=path_join($root,$old)
-    if $old!=$hash and re_match($old,"^[0-9a-f]{64}$") and time()-stat($dir).mtime>$keep then viu_files("remove-dir",{path:$dir}) end
+    -- Another Open may drop it first.
+    try
+      if $old!=$hash and re_match($old,"^[0-9a-f]{64}$") and time()-stat($dir).mtime>$keep then viu_files("remove-dir",{path:$dir}) end
+    catch $gone
+    end
   end
   $dir=path_join($root,$hash)
   viu_private_directory($dir)
