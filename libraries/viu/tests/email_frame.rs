@@ -368,7 +368,7 @@ fn connected_email_model_mounts_all_panes_and_draws_native_rows() {
     program.source.push_str(r#"
 on test.ready
   $entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true}];$active="a"
-  $wire_views.a={state:"ready",unread:1};$connected=true
+  $wire_views.a={state:"ready",unread:1};$connected=true;$tree_open=["a"]
   $boxes=[{id:"inbox",name:"Inbox",role:"inbox",parentId:nil,totalEmails:1,unreadEmails:1}]
   $mail_emails=[{id:"e1",subject:"Hello",from:[{name:"Example",email:"sender@example.test"}],receivedAt:"2026-11-07T08:00:00Z",keywords:{}}]
   $wire_data.a={boxes:$boxes,emails:$mail_emails};$box="inbox";$rows=gold_rows($mail_emails);$total=1
