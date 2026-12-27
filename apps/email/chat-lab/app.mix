@@ -18,7 +18,7 @@ $page=$config.page ?? $hold
 
 fn block_for($line)
   $mark=if $line.mine then "  ·  "..$line.state else "" end
-  return {id:$line.lineId,space:3,text:(if $line.mine then "You" else $config.peer_name end)..$mark.."\n"..$line.text,
+  return {id:$line.lineId,kind:"text",space:3,text:(if $line.mine then "You" else $config.peer_name end)..$mark.."\n"..$line.text,
     error:$line.state=="Failed" or $line.state=="Outcome unknown",weak:$line.state=="Waiting"}
 end
 fn button($id,$text,$enabled=true)
@@ -41,7 +41,7 @@ fn publish_chat($append_hint=nil)
     error:chat_label("error",$error),has_error:$error!="",
     older:button("older","Older lines",$more and not $reading),
     lines:{kind:"block-list",id:"lines",label:"Chat lines",initial:$rows,
-      properties:{stick_to_bottom:true,report_scroll:true,jump_bottom:$jump,reserve_height:118}},
+      properties:{stick_to_bottom:true,report_scroll:true,jump_bottom:if $jump>0 then $jump else nil end,reserve_height:118}},
     newer:button("newer","New lines ("..$new..")",$new>0),
     new_visible:$new>0,
     composer:{kind:"editor",id:"composer",label:"Message",initial:$draft,
@@ -96,7 +96,7 @@ fn reopen()
   fetch("tail")
 end
 fn completed($a,$answer)
-  global $reading,$sending,$pending,$line_rows,$last,$wanted,$error,$chat,$latest,$last_send,$new,$more,$email_body
+  global $reading,$sending,$pending,$line_rows,$last,$wanted,$error,$chat,$latest,$last_send,$new,$more,$email_body,$jump
   if $a.op=="email" then
     $email_body=if $answer.error!=nil then $answer.error else ($answer.data.list[0].subject ?? "Fixture email").."\n\n"..($answer.data.list[0].preview ?? "") end
     publish_chat();return
@@ -127,6 +127,7 @@ fn completed($a,$answer)
   end
   $reading=false
   if $answer.error!=nil then $error=$answer.error;publish_chat();return end
+  if $chat==nil then $jump=$jump+1 end
   $error="";$chat=$answer.data.id
   $rows=map($answer.data.lines,fn($line)=merge($line,{state:if $line.state=="delivered" then "Delivered" elif $line.state=="failed" then "Failed" else "Waiting" end}))
   $stuck=filter($rows,fn($line)=$line.mine and $line.state!="Delivered")
@@ -189,7 +190,8 @@ on viu.model.refused
   publish_chat()
 end
 on viu.job.completed
-  completed($event.args.tag.owner,if $event.args.rc==0 then $event.args.body else {error:"The request job failed"} end)
+  $done=$event.args
+  completed($done.tag.owner,if $done.rc==0 then $done.body else {error:$done.body.message ?? "The request job failed"} end)
 end
 on chat.intent
   $a=$event.args

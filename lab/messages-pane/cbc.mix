@@ -5,11 +5,9 @@ fn checked($argv)
   if not $r.ok then exit($r.exit_code ?? 124) end
 end
 
-if (args()[0] ?? "")!="reuse" then
-  checked(["cargo","build","--locked","-p","noded"])
-  checked(["cargo","build","--locked","-p","mix"])
-  checked(["cargo","build","--locked","-p","mixd","--no-default-features","--features","maild,blobd"])
-end
+checked(["cargo","build","--locked","-p","noded"])
+checked(["cargo","build","--locked","-p","mix"])
+checked(["cargo","build","--locked","-p","mixd","--no-default-features","--features","maild,blobd"])
 if any(args(),fn($arg)=contains(["windows","native","bundle"],$arg)) then
   checked(["cargo","build","--locked","-p","viu","--bin","viu"])
 end
@@ -27,7 +25,7 @@ if contains(args(),"native") then
   $target=realpath(env("CARGO_TARGET_DIR","target"))
   checked([$target.."/debug/mix","lab/messages-pane/native.mix"])
 end
-if all(args(),fn($arg)=contains(["windows","native","bundle","reuse"],$arg)) then exit(0) end
+if all(args(),fn($arg)=contains(["windows","native","bundle"],$arg)) then exit(0) end
 if deep_eq(args(),["crash"]) then
   $target=realpath(env("CARGO_TARGET_DIR","target"))
   checked([$target.."/debug/mix","lab/messages-pane/crash.mix"])
@@ -49,10 +47,15 @@ if not $r.ok then exit($r.exit_code ?? 124) end
 if $test=="" then raise("MESSAGES_TEST","lib-viu test binary missing") end
 export CHAT_TEST_EXE=$test
 $target=realpath(env("CARGO_TARGET_DIR","target"))
+$bad=[]
 for $arg in args()
-  if contains(["reuse","windows","native","bundle"],$arg) then continue end
-  if $arg=="crash" then checked([$target.."/debug/mix","lab/messages-pane/crash.mix"]);continue end
-  if $arg=="crash-ui" then checked([$target.."/debug/mix","lab/messages-pane/crash.mix","ui"]);continue end
-  $pair=split($arg,":")
-  checked(concat([$target.."/debug/mix","lab/messages-pane/measure.mix"],$pair))
+  if contains(["windows","native","bundle"],$arg) then continue end
+  $argv=if $arg=="crash" then [$target.."/debug/mix","lab/messages-pane/crash.mix"]
+    elif $arg=="crash-ui" then [$target.."/debug/mix","lab/messages-pane/crash.mix","ui"]
+    else concat([$target.."/debug/mix","lab/messages-pane/measure.mix"],split($arg,":")) end
+  $result=run_argv($argv,{timeout:1200,stderr:"inherit",stdout:"inherit"})
+  print("CHAT_GROUP "..$arg.." rc="..($result.exit_code ?? 124).." ms="..($result.duration_ms ?? 0))
+  if not $result.ok then push($bad,$arg) end
+  if not $result.ok and $arg=="smoke" then break end
 end
+if len($bad)>0 then exit(1) end

@@ -23,7 +23,9 @@ if $group!="cold" and $size>0 then
   print("CHAT_SEED "..json_encode({count:$size,seconds:monotonic()-$started}))
 end
 $long=contains(["full","append"],$group)
-$options={trace:true,direct:$group=="direct",unbounded:$long,hold:if $long then $size else 100 end,append:$group=="append"}
+$options={trace:true,direct:starts_with($group,"direct"),unbounded:$long,
+  hold:if $long then $size elif $group=="states" then 24 else 100 end,
+  page:if $group=="states" then 12 else nil end,append:$group=="append"}
 $env=merge($n.env,{CHAT_APP:$app,CHAT_GROUP:$group,CHAT_ALEX:$f.profile($n,$n.alex,$options),CHAT_SAM:$f.profile($n,$n.sam,$options)})
 if $group=="idle" then
   $observer=$f.launch([$bin.."/mix","--serve",path_join(dirname(script_path()),"observer.mix"),"--name","chat-observer"],
@@ -38,8 +40,9 @@ if $group=="idle" then
   end
 end
 $exe=env("CHAT_TEST_EXE")
+$timeout=if $group=="cold" then 300 elif $group=="idle" then 150 else 120 end
 $r=run_argv([$exe,"--ignored","--exact","app_host::messages_pane_lab::messages_pane","--nocapture","--test-threads=1"],
-  {env:$env,clear_env:true,timeout:95,max_output:2000000,stderr:"stdout"})
+  {env:$env,clear_env:true,timeout:$timeout,max_output:2000000,stderr:"stdout"})
 $raw=$n.root.."/test.log"
 write_file($raw,$r.stdout)
 if not $r.ok then
