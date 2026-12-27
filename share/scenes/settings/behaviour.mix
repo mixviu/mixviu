@@ -8,6 +8,7 @@ $settings = require("state.mix")
 $ctx = $r.scene_context("quoin-settings")
 $COMP = env("COMP_SERVICE", env("MIX_VIU_COMP_SERVICE", "comp"))
 $NODED = env("MIX_NODED_SERVICE", "noded")
+$gap_reads = {}
 $state = {ready: false, binding: {instance: env("MIX_INSTANCE", "desktop"), profile: "default"}, read: nil, outputs: {}}
 
 fn read_outputs()
@@ -119,7 +120,7 @@ on props.changed
     elif $r.arrived($args, "settingsd") then refresh() end
   elif $event.headers.topic == $COMP .. ".props.changed" then
     $path = split($args.path ?? "", ".")
-    if $event.headers.gap == "true" or ($path[0] == "outputs" and (len($path) == 2 or $path[2] == "name")) then
+    if $path[0] == "outputs" and (len($path) == 2 or $path[2] == "name") then
       read_outputs()
       refresh()
     elif $path[0] == "outputs" and $state.outputs[$path[1]] != nil then
@@ -131,6 +132,20 @@ on props.changed
       end
     end
   end
+end
+on bus.gap async
+  $topic = $event.headers.topic
+  if $topic == $NODED .. ".props.changed" or $topic == $COMP .. ".props.changed" then
+    $r.mark_gap("outputs")
+  elif contains(["settingsd.desktop.look.default", "settingsd.desktop.keys.default.shell.panels",
+    "settingsd.desktop.keys.default.displays"], $topic) then
+    $r.mark_gap("settings")
+  end
+end
+on bus.gap
+  $pending = $r.take_gaps()
+  if $pending.outputs then read_outputs() end
+  if $pending.outputs or $pending.settings then refresh() end
 end
 subscribe("settingsd.desktop.look.default")
 subscribe("settingsd.desktop.keys.default.shell.panels")

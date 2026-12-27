@@ -13,6 +13,176 @@ fn document(body: &str) -> SceneDocument {
     .unwrap()
 }
 
+fn responsive_error(body: &str, code: &str, hint: &str) {
+    let doc = document(body);
+    let diagnostics = lint(&doc);
+    assert!(
+        diagnostics.iter().any(|d| {
+            d.code == code && d.severity == Severity::Error && d.message.contains(hint)
+        }),
+        "{diagnostics:?}"
+    );
+    assert!(resolve(&doc).is_err());
+}
+
+#[test]
+fn text_fit_and_row_fit_have_distinct_types() {
+    let doc = document(
+        r#"root: {widget: "row", min_width: 100, max_width: 100, children: ["time"], fit: ["time"]}
+time: {widget: "text", text: "12:00", fit: {min: 13, max: 17}}"#,
+    );
+    let tree = resolve(&doc).unwrap();
+    assert!(tree.nodes["root"].ports["fit"].is_array());
+    assert!(tree.nodes["time"].ports["fit"].is_object());
+    assert!(!tree.nodes["time"].ports.contains_key("size"));
+}
+
+#[test]
+fn text_fit_rejects_size() {
+    responsive_error(
+        r#"root: {widget: "text", text: "x", width: 60, size: 18, fit: {min: 13, max: 17}}"#,
+        "text-fit-size",
+        "Remove size",
+    );
+}
+
+#[test]
+fn text_fit_rejects_wrap() {
+    responsive_error(
+        r#"root: {widget: "text", text: "x", width: 60, wrap: true, fit: {min: 13, max: 17}}"#,
+        "text-fit-wrap",
+        "Remove wrap",
+    );
+}
+
+#[test]
+fn text_fit_requires_a_definite_axis() {
+    responsive_error(
+        r#"root: {widget: "row", children: ["time"]}
+time: {widget: "text", text: "x", fit: {min: 13, max: 17}}"#,
+        "text-fit-box",
+        "fixed width or height",
+    );
+}
+
+#[test]
+fn text_fit_rejects_invalid_ranges() {
+    for range in ["[]", "{min: 5}", "{min: 0, max: 7}", "{min: 8, max: 7}"] {
+        responsive_error(
+            &format!(r#"root: {{widget: "text", text: "x", width: 60, fit: {range}}}"#),
+            "text-fit-range",
+            "Use {min, max}",
+        );
+    }
+}
+
+#[test]
+fn optional_requires_a_row_or_column_parent() {
+    responsive_error(
+        r#"root: {widget: "grid", min_width: 100, max_width: 100, children: ["date"]}
+date: {widget: "text", text: "x", optional: true}"#,
+        "optional-parent",
+        "Move the child",
+    );
+}
+
+const SCROLLING_COLUMN: &str = r#"root: {widget: "column", height: 90, scroll: true, children: ["a", "b", "hint"]}
+a: {widget: "text", height: 50, shrink: 0, size: 11, text: "A"}
+b: {widget: "text", height: 50, shrink: 0, size: 11, text: "B"}
+hint: {widget: "text", optional: true, shrink: 0, size: 11, text: "Hint"}"#;
+
+#[test]
+fn optional_rejects_a_scrolling_column() {
+    responsive_error(
+        SCROLLING_COLUMN,
+        "optional-scroll",
+        "Remove scroll from root or optional from hint",
+    );
+}
+
+#[test]
+fn optional_rejects_bound_scroll() {
+    responsive_error(
+        &SCROLLING_COLUMN.replace("scroll: true", r#"scroll: "= $model.scroll""#),
+        "optional-scroll",
+        "Remove scroll from root or optional from hint",
+    );
+}
+
+#[test]
+fn a_bound_optional_child_is_refused_in_a_scrolling_column_too() {
+    responsive_error(
+        &SCROLLING_COLUMN.replace("optional: true", r#"optional: "= $model.tight""#),
+        "optional-scroll",
+        "Remove scroll from root or optional from hint",
+    );
+}
+
+#[test]
+fn scroll_and_optional_work_separately() {
+    for body in [
+        SCROLLING_COLUMN.replace("scroll: true, ", ""),
+        SCROLLING_COLUMN.replace("optional: true, ", ""),
+        SCROLLING_COLUMN.replace("scroll: true", "scroll: false"),
+    ] {
+        resolve(&document(&body)).unwrap();
+    }
+}
+
+#[test]
+fn an_optional_child_can_itself_scroll() {
+    let doc = document(
+        r#"root: {widget: "column", height: 90, children: ["pane"]}
+pane: {widget: "column", optional: true, scroll: true, children: ["a"]}
+a: {widget: "text", text: "A"}"#,
+    );
+    resolve(&doc).unwrap();
+}
+
+#[test]
+fn scroll_on_a_row_does_not_scroll_its_main_axis() {
+    let doc = document(
+        r#"root: {widget: "row", min_width: 90, max_width: 90, scroll: true, children: ["hint"]}
+hint: {widget: "text", optional: true, text: "Hint"}"#,
+    );
+    resolve(&doc).unwrap();
+}
+
+#[test]
+fn optional_parent_needs_a_definite_main_axis() {
+    responsive_error(
+        r#"root: {widget: "row", height: 30, children: ["date"]}
+date: {widget: "text", text: "x", optional: true}"#,
+        "optional-content-size",
+        "definite width",
+    );
+}
+
+#[test]
+fn only_one_child_can_be_optional() {
+    responsive_error(
+        r#"root: {widget: "column", height: 40, children: ["a", "b"]}
+a: {widget: "text", text: "x", optional: true}
+b: {widget: "text", text: "y", optional: true}"#,
+        "optional-count",
+        "Keep optional on a single child",
+    );
+}
+
+#[test]
+fn optional_conflicts_with_fill_or_grow() {
+    for sizing in ["fill: true", "grow: 1", "height: \"fill\""] {
+        responsive_error(
+            &format!(
+                r#"root: {{widget: "column", height: 40, children: ["date"]}}
+date: {{widget: "text", text: "x", optional: true, {sizing}}}"#
+            ),
+            "optional-grow",
+            "Remove the fill or grow",
+        );
+    }
+}
+
 #[test]
 fn field_fill_is_optional_boolean_and_conflicts_with_explicit_width() {
     let port = describe("field")

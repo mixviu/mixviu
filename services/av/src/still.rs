@@ -135,6 +135,10 @@ pub fn rgba(width: u32, height: u32, pixels: Vec<u8>) -> Result<Image> {
     Image::from_u8(width, height, ChannelLayout::Rgba, pixels)
 }
 
+pub fn rgb(width: u32, height: u32, pixels: Vec<u8>) -> Result<Image> {
+    Image::from_u8(width, height, ChannelLayout::Rgb, pixels)
+}
+
 pub struct Picture {
     pub image: Image,
     pub depth: u8,

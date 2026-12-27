@@ -344,6 +344,7 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         ports.push(profile);
     }
     if f == "text" {
+        ports.push(p("fit", "object", false, None));
         ports.push(pn("letter_spacing", false, Some(-100.0)));
         ports.push(pn("line_height", false, Some(0.1)));
         ports.push(p("font", "string", false, None));
@@ -404,6 +405,7 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
     // and canonical resolved documents. A window is edge metadata, not a
     // flex child.
     if f != "window" {
+        ports.push(p("optional", "bool", false, None));
         ports.extend([
             p("enter", "motion", false, None),
             p("exit", "motion", false, None),
@@ -576,6 +578,15 @@ pub(crate) fn port_for(family: &str, name: &str) -> Option<Port> {
     schema(family)?.iter().find(|p| p.name == name).copied()
 }
 
+/// The authored logical pixel bounds of a single-line text fit.
+pub fn text_fit_range(value: &JsonValue) -> Option<(f32, f32)> {
+    let range = value.as_object()?;
+    let min = range.get("min")?.as_f64()?;
+    let max = range.get("max")?.as_f64()?;
+    (range.len() == 2 && min as f32 > 0.0 && min <= max && max <= 1e6)
+        .then_some((min as f32, max as f32))
+}
+
 pub(crate) fn check_port_value(
     id: &str,
     line: usize,
@@ -584,6 +595,14 @@ pub(crate) fn check_port_value(
     out: &mut Vec<Diagnostic>,
 ) {
     let k = p.name;
+    if k == "fit" && p.ty == "object" && text_fit_range(v).is_none() {
+        out.push(Diagnostic::error(
+            "text-fit-range",
+            line,
+            format!("{id}: invalid text fit range. Use {{min, max}} with positive pixel sizes and min at most max"),
+        ));
+        return;
+    }
     if matches!(
         k,
         "padding"
