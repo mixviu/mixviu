@@ -35,9 +35,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tracing::{debug, error, info, warn};
 
 use crate::core::reference::{self};
-use crate::core::store::{
-    PRIVATE_OWNER_PREFIX, PutOptions, StatInfo, Store, StoreError, UploadSession,
-};
+use crate::core::store::{PRIVATE_OWNER_PREFIX, PutOptions, StatInfo, Store, StoreError};
 use crate::fetch::{FetchTarget, Fetcher, SubmitOutcome, TOPIC_FETCHED};
 use crate::props::{BlobProps, PropsInput, props_diff_events};
 
@@ -314,10 +312,15 @@ impl Citizen {
                     .store
                     .upload_list(owner)?
                     .iter()
-                    .filter(|s| {
-                        *caller == CallerId::Local || !self.private_session(s)
+                    .filter_map(|s| {
+                        if *caller == CallerId::Local {
+                            Some(s.to_json())
+                        } else if s.owner.starts_with(PRIVATE_OWNER_PREFIX) {
+                            None
+                        } else {
+                            Some(s.to_json_for_others())
+                        }
                     })
-                    .map(|s| s.to_json())
                     .collect::<Vec<_>>();
                 Ok((0, json!({"uploads": uploads}).to_string(), Vec::new()))
             }
@@ -529,18 +532,6 @@ impl Citizen {
             ));
         }
         Ok((0, json!({"port": lane.port()}).to_string(), Vec::new()))
-    }
-
-    /// Whether an upload is for a private owner, or names a file that somebody
-    /// holds as private. A hash that can't be read or looked up counts as one.
-    fn private_session(&self, session: &UploadSession) -> bool {
-        session.owner.starts_with(PRIVATE_OWNER_PREFIX)
-            || [&session.expected_hash, &session.actual_hash]
-                .into_iter()
-                .flatten()
-                .any(|hex| {
-                    blob::from_hex(hex).is_none_or(|hash| self.store.private(&hash).unwrap_or(true))
-                })
     }
 
     /// Whether `caller` must be told that this node doesn't hold `hash`. Only
@@ -2534,10 +2525,12 @@ mod tests {
             node: "alpha".into(),
             account: Some("operator".into()),
         };
-        // Nor an ordinary owner's, for a file that somebody holds as private.
+        // An ordinary owner's is there whatever file it names, and doesn't say
+        // which: it could be one that somebody holds as private.
         let hidden = mds::blob::put(&c.store.blobs_root(), b"private").unwrap();
         c.store.pin(&hidden, "file:person").unwrap();
-        c.store
+        let (names_it, _) = c
+            .store
             .upload_create(&crate::core::store::UploadCreate {
                 owner: "tester".into(),
                 size: 7,
@@ -2547,13 +2540,16 @@ mod tests {
                 key: None,
             })
             .unwrap();
-        for (caller, count) in [(&CallerId::Local, 3), (&away, 1)] {
+        let hex = mds::blob::hex(&hidden);
+        for (caller, count) in [(&CallerId::Local, 3), (&away, 2)] {
             let (_, body, _) =
                 c.dispatch_from(&command("blob.upload.list", "tester", json!({})), caller);
+            assert_eq!(body.contains(&hex), *caller == CallerId::Local);
             let list: Value = serde_json::from_str(&body).unwrap();
             assert_eq!(list["uploads"].as_array().unwrap().len(), count);
         }
         c.store.upload_abort(&private.id).unwrap();
+        c.store.upload_abort(&names_it.id).unwrap();
         let (rc, _, _) = c.dispatch(&command("blob.upload.list", "tester", json!({"owner":42})));
         assert_eq!(rc, 10);
         let (rc, body, _) = c.dispatch(&command("blob.info", "tester", Value::Null));

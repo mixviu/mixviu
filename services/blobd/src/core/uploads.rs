@@ -141,6 +141,14 @@ impl UploadSession {
             "expires_at": self.expires_at, "state": self.state, "result": self.result, "error": self.error})
     }
 
+    /// For another node: how far it is, and nothing about the file. Leaving
+    /// out only the uploads of private files would tell which files those are.
+    pub fn to_json_for_others(&self) -> serde_json::Value {
+        serde_json::json!({"upload": self.id, "owner": self.owner, "size": self.size,
+            "offset": self.offset, "created_at": self.created_at,
+            "expires_at": self.expires_at, "state": self.state})
+    }
+
     fn conflict(&self, reason: &str) -> StoreError {
         StoreError::UploadConflict {
             offset: self.offset,

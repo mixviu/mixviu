@@ -2457,6 +2457,12 @@ mod tests {
             fetch(&[person, "web".into()]),
             (Some("image/gif".into()), Some("alpha".into()))
         );
+        // A later put gets the reference that a stat gives.
+        let put = store.record_upload(&hash, 7, "text/plain", None, "clip");
+        assert_eq!(put.unwrap().reference.origin, "testnode");
+        store.unpin(&hash, "file:person").unwrap();
+        let put = store.record_upload(&hash, 7, "text/plain", None, "clip");
+        assert_eq!(put.unwrap().reference.origin, "alpha");
     }
 
     #[test]
