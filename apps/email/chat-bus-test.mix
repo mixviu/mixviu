@@ -92,6 +92,16 @@ $file=$actions.menus($context)[0]
 equal($file.label,"File")
 equal(map(slice($file.children,0,2),fn($item)=$item.label),["New Email","New Chat"])
 equal(filter($actions.palette($context),fn($item)=$item.id=="email.chat.new")[0].enabled,true)
+-- Another account is selected: the same menus, with New Chat greyed.
+$chat_labels=map($actions.menus($context),fn($menu)=$menu.label)
+$wire_sessions.plain={raw:{accounts:{},capabilities:{},primaryAccounts:{}}}
+$active="plain"
+$context.chat=chat_owner_actions()
+equal([$context.chat.offered,$context.chat.read,$context.chat.send],[true,false,false])
+equal(map($actions.menus($context),fn($menu)=$menu.label),$chat_labels)
+equal(map(slice($actions.menus($context)[0].children,0,2),fn($item)=[$item.label,$item.enabled]),
+  [["New Email",true],["New Chat (this account can’t send chats)",false]])
+$active="local"
 $context.chat={}
 equal(any($actions.menus($context),fn($menu)=$menu.id=="Mail"),true)
 equal(any($actions.palette($context),fn($item)=$item.id=="email.chat.new"),false)

@@ -39,7 +39,7 @@ fn registry($s)
     push($out,$a)
   end
   $chat=$s.chat ?? {}
-  if $chat.read then
+  if $chat.read or $chat.offered then
     for $command in [
       ["email.chat.open","Open Chat","read"],["email.chat.new","New Chat","send"],
       ["email.chat.send","Send Chat Line","compose"],["email.chat.retry","Retry Chat Line","retry"],

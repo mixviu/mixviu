@@ -230,7 +230,9 @@ fn chat_owner_actions()
   $support=$owned_chat_view.availability($wire_sessions[$active])
   $p=chat_owner_pane()
   $ready=$p!=nil and $p.mutation==nil and $owned_chat.ready($p.pending)
-  return {read:$support.read,send:$support.send,compose:$p!=nil and $p.sendable!=false and $p.available and $p.capable and $p.pending==nil,
+  -- With a chat account the menus keep one layout, whichever account is selected.
+  $offered=any(values($wire_sessions),fn($session)=$owned_chat_view.availability($session).read)
+  return {offered:$offered,read:$support.read,send:$support.send,compose:$p!=nil and $p.sendable!=false and $p.available and $p.capable and $p.pending==nil,
     retry:$ready and $p.available,discard:$ready,list:$support.read and $box!="" and $box==$owned_chat_view.inbox(($wire_data[$active] ?? {}).boxes ?? [])}
 end
 fn chat_owner_new($args)
