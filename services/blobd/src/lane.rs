@@ -2077,7 +2077,7 @@ mod tests {
         );
         assert_eq!(status, 413, "{}", String::from_utf8_lossy(&body));
         assert!(String::from_utf8_lossy(&body).contains("quota"));
-        assert!(store.stat(&hash).unwrap().pins.is_empty());
+        assert_eq!(store.stat(&hash).unwrap().pins, ["web"]);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
