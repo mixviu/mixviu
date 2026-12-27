@@ -147,10 +147,12 @@ fn stop(point: &str) {
     }
 }
 async fn next(db: &Db, store: &Arc<SqliteMailStore>, conn: &VerifiedConnection, node: &str) -> Result<bool> {
-    let job = {
+    let started=Instant::now();
+    let (job, acquired) = {
         let c = db.conn.lock().unwrap();
         setup(&c)?;
-        c.query_row(
+        let acquired=Instant::now();
+        (c.query_row(
             "SELECT seq,submission,payload FROM peer_jobs WHERE peer=? ORDER BY seq LIMIT 1",
             [node],
             |r| {
@@ -161,11 +163,15 @@ async fn next(db: &Db, store: &Arc<SqliteMailStore>, conn: &VerifiedConnection, 
                 ))
             },
         )
-        .optional()?
+        .optional()?, acquired)
     };
     let Some((seq, id, payload)) = job else {
         return Ok(false);
     };
+    if std::env::var_os("LAB_TIMING").is_some() {
+        eprintln!("METRIC lane_lock us={}",acquired.duration_since(started).as_micros());
+        eprintln!("METRIC lane_read us={}",acquired.elapsed().as_micros());
+    }
     let batch: Batch = serde_json::from_str(&payload)?;
     let before = Instant::now();
     let destination = format!("maild.{node}");
@@ -223,7 +229,9 @@ async fn next(db: &Db, store: &Arc<SqliteMailStore>, conn: &VerifiedConnection, 
         payload.len()
     );
     stop("before-status");
+    let lock_started=Instant::now();
     let mut c = db.conn.lock().unwrap();
+    let status_started=Instant::now();
     let tx = c.transaction()?;
     for addr in batch.to {
         let result = reply[&addr]
@@ -248,6 +256,10 @@ async fn next(db: &Db, store: &Arc<SqliteMailStore>, conn: &VerifiedConnection, 
     }
     tx.execute("DELETE FROM peer_jobs WHERE seq=?", [seq])?;
     tx.commit()?;
+    if std::env::var_os("LAB_TIMING").is_some() {
+        eprintln!("METRIC status_lock us={}",status_started.duration_since(lock_started).as_micros());
+        eprintln!("METRIC status_tx us={}",status_started.elapsed().as_micros());
+    }
     Ok(true)
 }
 
@@ -367,6 +379,12 @@ pub async fn receive(
     let b: Batch =
         serde_json::from_value(super::try_resolve_args(cmd).map_err(anyhow::Error::msg)?)?;
     let data = STANDARD.decode(&b.data)?;
+    if let Ok(root) = std::env::var("LAB_ROOT")
+        && let Ok(ms) = std::fs::read_to_string(format!("{root}/slow"))
+        && let Ok(ms) = ms.trim().parse::<u64>()
+    {
+        tokio::time::sleep(Duration::from_millis(ms.min(750))).await;
+    }
     let reason = if owner(&b.from).as_ref() != Some(&peer.node) {
         Some("550 owner")
     } else if data.len() > 256 * 1024 {

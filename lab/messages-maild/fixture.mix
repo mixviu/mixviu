@@ -91,9 +91,10 @@ fn nodes($root,$count=2,$hub="alpha")
 end
 
 fn rpc($node,$target,$command,$args={})
+  $timeout=$node.rpc_wait ?? 2
   $source="send " .. json_encode($target) .. " " .. json_encode($command) ..
-    " body=" .. json_encode(json_encode($args)) .. " timeout=2\nprint(json_encode({rc:$rc,body:$result}))"
-  $r=run_argv([$mix,"-"],{env:$node.env,clear_env:true,stdin:$source,timeout:4})
+    " body=" .. json_encode(json_encode($args)) .. " timeout=" .. $timeout .. "\nprint(json_encode({rc:$rc,body:$result}))"
+  $r=run_argv([$mix,"-"],{env:$node.env,clear_env:true,stdin:$source,timeout:$timeout+2})
   require_ok($r.ok,$command .. ": " .. $r.stderr)
   return json_parse(trim($r.stdout))
 end

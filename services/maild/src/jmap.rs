@@ -57,6 +57,7 @@ pub(crate) fn recover_push_lock<T>(name: &'static str, error: std::sync::PoisonE
 pub struct StateChange {
     pub account_id: i32,
     pub changed: HashMap<String, String>,
+    pub(crate) lab_added: Vec<String>,
 }
 
 impl StateChange {
@@ -64,6 +65,7 @@ impl StateChange {
         Self {
             account_id,
             changed: HashMap::from([(object_type, new_state)]),
+            lab_added: Vec::new(),
         }
     }
 }

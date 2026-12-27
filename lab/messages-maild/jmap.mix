@@ -43,6 +43,10 @@ fn messages($client,$box)
 end
 
 fn submit($client,$box,$raw)
+  return submit_draft($client,draft($client,$box,$raw))
+end
+
+fn draft($client,$box,$raw)
   $blob=http($client,"POST","/jmap/upload/" .. $client.account,$raw,"message/rfc822")
   $boxes={}
   $boxes[$box]=true
@@ -50,8 +54,13 @@ fn submit($client,$box,$raw)
   if $import.created==nil then raise("LAB_JMAP","Email/import: " .. json_encode($import)) end
   $id=$import.created.lab.id
   if $id==nil then raise("LAB_JMAP","Email/import: " .. json_encode($import)) end
-  $identity=filter(method($client,"Identity/get").list,fn($row)=$row.email==$client.user)[0].id
+  return $id
+end
+
+fn submit_draft($client,$id)
+  $identity=$client.identity ?? filter(method($client,"Identity/get").list,fn($row)=$row.email==$client.user)[0].id
   $out=method($client,"EmailSubmission/set",{create:{lab:{emailId:$id,identityId:$identity}}})
+  if $out.created==nil then raise("LAB_JMAP","EmailSubmission/set: " .. json_encode($out)) end
   if $out.created.lab==nil then raise("LAB_JMAP","EmailSubmission/set: " .. json_encode($out)) end
   return $out.created.lab.id
 end

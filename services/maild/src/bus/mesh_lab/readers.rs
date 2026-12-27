@@ -64,7 +64,8 @@ impl Readers {
                     };
                     let Some(state) = change.changed.get("EmailDelivery") else { continue };
                     let readers = routes.lock().unwrap().clone();
-                    let payload = json!({"state":state,"account":account,"gap":missed}).to_string();
+                    if change.lab_added.is_empty() && !missed { continue; }
+                    let payload = json!({"state":state,"account":account,"gap":missed,"ids":change.lab_added}).to_string();
                     missed = false;
                     for (reader,_) in readers {
                         let message = BusMessage::new().with_header("type","event")

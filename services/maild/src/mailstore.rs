@@ -1699,6 +1699,7 @@ impl SqliteMailStore {
         before: (u64, String),
         after: (u64, String),
         delivery: bool,
+        lab_added: Vec<String>,
     ) {
         let push = self.push.read().unwrap_or_else(|error| {
             self.push.clear_poison();
@@ -1720,6 +1721,7 @@ impl SqliteMailStore {
         if !states.is_empty() {
             let _ = sender.send(crate::jmap::StateChange {
                 account_id: account,
+                lab_added,
                 changed: states
                     .into_iter()
                     .map(|(kind, value)| (kind.into(), value))
@@ -1762,7 +1764,8 @@ impl SqliteMailStore {
         f: impl FnOnce(&mut mds::SqliteSetTx<'_>) -> mds::Result<R>,
     ) -> mds::Result<R> {
         let started = std::time::Instant::now();
-        let (result, before, after) = self.mds.with_set_tx(set, |tx| {
+        let timing = std::env::var_os("LAB_TIMING").is_some();
+        let (result, before, after, lab_added) = self.mds.with_set_tx(set, |tx| {
             let before = match Self::mail_states(tx) {
                 Err(error) if tx.tx().is_autocommit() => return Err(error),
                 snapshot => snapshot,
@@ -1772,13 +1775,21 @@ impl SqliteMailStore {
                 Err(error) if tx.tx().is_autocommit() => return Err(error),
                 snapshot => snapshot,
             };
-            Ok((result, before, after))
+            let mut lab_added = Vec::new();
+            if timing && delivery && let (Ok((start,_)),Ok((end,_))) = (&before,&after) {
+                let rows = || -> rusqlite::Result<Vec<String>> {
+                    let mut stmt=tx.tx().prepare_cached("SELECT DISTINCT item_id FROM set_change WHERE set_change_seq > ?1 AND set_change_seq <= ?2 AND kind='ADDED'")?;
+                    stmt.query_map(params![*start,*end],|r|r.get(0))?.collect()
+                };
+                lab_added = rows().map_err(|e|mds::Error::Other(e.to_string()))?;
+            }
+            Ok((result, before, after, lab_added))
         })?;
-        if std::env::var_os("LAB_TIMING").is_some() {
+        if timing {
             eprintln!("METRIC store account={account} delivery={delivery} us={}",started.elapsed().as_micros());
         }
         match (before, after) {
-            (Ok(before), Ok(after)) => self.push_states(account, before, after, delivery),
+            (Ok(before), Ok(after)) => self.push_states(account, before, after, delivery, lab_added),
             (before, after) => {
                 tracing::warn!(
                     account_id = account,
@@ -1804,6 +1815,7 @@ impl SqliteMailStore {
                 {
                     let _ = sender.send(crate::jmap::StateChange {
                         account_id: account,
+                        lab_added: Vec::new(),
                         changed: kinds
                             .into_iter()
                             .map(|kind| (kind.into(), String::new()))
@@ -1851,6 +1863,7 @@ impl SqliteMailStore {
         {
             let _ = sender.send(crate::jmap::StateChange {
                 account_id: account,
+                lab_added: Vec::new(),
                 changed: ["Email", "Mailbox"]
                     .into_iter()
                     .map(|kind| (kind.into(), String::new()))

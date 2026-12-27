@@ -1,0 +1,198 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$f=require("fixture.mix")
+$j=require("jmap.mix")
+
+fn checked($r)
+  $f.require_ok($r.rc==0,json_encode($r))
+  return $r.body
+end
+fn add($host,$addr,$pw,$exe)
+  run_argv_must([$exe,"--config",$host.cfg,"account","add",$addr,"--stdin"],{env:$host.env,clear_env:true,stdin:$pw .. "\n",timeout:20})
+  $n=$host
+  $n.user=$addr
+  $n.client=$j.session($host.base,$addr,$pw,$host.cert)
+  $n.drafts=$j.mailbox_id($n.client,"Drafts")
+  $n.inbox=$j.mailbox_id($n.client,"Inbox")
+  return $n
+end
+fn watch($host,$reader,$name,$box,$key)
+  $path=$host.dir .. "/" .. $name
+  write_new($path .. ".json",json_encode($reader.client),0o600)
+  write_file($path .. ".samples","")
+  $f.citizen($host,"reader.mix",$name,{CHAT_READER_CONFIG:$path .. ".json",CHAT_READER_LOG:$path .. ".samples"})
+  $f.ready($host,$name,"INFO")
+  $result=$f.rpc($host,$name,"reader.start",{box:$box,key:$key})
+  return {name:$name,path:$path .. ".samples",result:$result}
+end
+fn draft_line($src,$address,$id,$parent)
+  $raw="From: " .. $src.user .. "\r\nTo: " .. $address .. "\r\nSubject: Chat fixture\r\nMessage-ID: <" .. $id .. "@example.test>\r\nIn-Reply-To: <" .. $parent .. "@example.test>\r\nReferences: <chat-0@example.test> <" .. $parent .. "@example.test>\r\nX-Lab-Chat: yes\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nline " .. $id .. "\r\n"
+  return $j.draft($src.client,$src.drafts,$raw)
+end
+fn send_one($src,$id,$label)
+  $t=monotonic()
+  $submission=$j.submit_draft($src.client,$id)
+  return {at:$t,ms:1000*(monotonic()-$t),id:$submission,label:$label .. "@example.test"}
+end
+fn samples($path)
+  return map(filter(split(trim(read_file($path)),"\n"),fn($row)=trim($row)!=""),fn($row)=json_parse($row))
+end
+fn received($reader,$n,$timeout)
+  $end=monotonic()+$timeout
+  loop
+    $rows=filter(samples($reader.path),fn($row)=$row.line!=nil)
+    if len($rows)>=$n then return $rows end
+    $f.require_ok(monotonic()<$end,"reader missed lines " .. len($rows) .. "/" .. $n)
+    sleep(0.10)
+  end
+end
+fn pct($series)
+  if len($series)==0 then return {n:0} end
+  $rows=sort($series)
+  $n=len($rows)
+  return {n:$n,p50:$rows[ceil(0.50*$n)-1],p95:$rows[ceil(0.95*$n)-1],p99:$rows[ceil(0.99*$n)-1],max:$rows[$n-1]}
+end
+fn summary($dst,$sent,$reader,$label)
+  $rows=received($reader,len($sent),75)
+  $by_id={}
+  for $row in $rows
+    $by_id[$row.line]=$row
+  end
+  $ev=[]
+  $visible=[]
+  $hydrate=[]
+  $ack=[]
+  $output=[]
+  for $s in $sent
+    $r=$by_id[$s.label]
+    $f.require_ok($r!=nil and $r.reason=="event","missing live " .. $s.label)
+    $e=1000*($r.at-$s.at)
+    $v=1000*($r.visible-$s.at)
+    push($ev,$e)
+    push($visible,$v)
+    push($hydrate,$v-$e)
+    push($ack,$s.ms)
+    push($output,{id:$s.label,ack_ms:$s.ms,event_ms:$e,visible_ms:$v})
+  end
+  $file=$reader.path .. ".timings"
+  write_file($file,join(map($output,fn($row)=json_encode($row)),"\n") .. "\n")
+  print(json_encode({case:$label,ack_ms:pct($ack),event_ms:pct($ev),visible_ms:pct($visible),hydrate_ms:pct($hydrate),
+    ack_under_100:len(filter($ack,fn($ms)=$ms<100)),event_under_200:len(filter($ev,fn($ms)=$ms<200)),
+    event_under_500:len(filter($ev,fn($ms)=$ms<500)),visible_under_200:len(filter($visible,fn($ms)=$ms<200)),
+    visible_under_500:len(filter($visible,fn($ms)=$ms<500)),raw:$file,reads:checked($f.rpc($dst,$reader.name,"reader.stats")).reads}))
+end
+fn memory($node)
+  $rows=filter(split(read_file("/proc/" .. $node.pid .. "/status"),"\n"),fn($x)=starts_with($x,"VmRSS:") or starts_with($x,"VmHWM:"))
+  print(json_encode({node:$node.name,proc:$rows}))
+end
+fn stage_summary($node,$offset)
+  $rows=slice(split(trim(read_file($node.dir .. "/maild.log.err")),"\n"),$offset)
+  $counts={}
+  $series={}
+  $event_bytes=0
+  $peer_bytes=0
+  for $row in $rows
+    if starts_with($row,"METRIC ") or starts_with($row,"LAB receive ") or starts_with($row,"LAB call ") then
+      $fields=split($row," ")
+      $key=$fields[1]
+      if $key=="store" then
+        $key=$key .. "-" .. $fields[3]
+      end
+      $counts[$key]=($counts[$key] ?? 0)+1
+      for $field in $fields
+        if starts_with($field,"us=") then
+          $points=$series[$key] ?? []
+          push($points,to_number(split($field,"=")[1]))
+          $series[$key]=$points
+        elif starts_with($field,"bytes=") then
+          $size=to_number(split($field,"=")[1])
+          if $key=="event" then $event_bytes=$event_bytes+$size end
+          if $key=="call" then $peer_bytes=$peer_bytes+$size end
+        end
+      end
+    end
+  end
+  $stats={}
+  for $key in keys($series)
+    $stats[$key]=pct($series[$key])
+  end
+  print(json_encode({node:$node.name,counts:$counts,us:$stats,event_bytes:$event_bytes,peer_payload_bytes:$peer_bytes}))
+end
+fn line_count($n)
+  $log=read_file($n.dir .. "/maild.log.err")
+  if trim($log)=="" then return 0 end
+  return len(split(trim($log),"\n"))
+end
+
+fn measure($group,$a,$b,$fixture,$client,$pw,$exe)
+  $a.client.identity=$j.method($a.client,"Identity/get").list[0].id
+  $dst=$b ?? add($a,"d@example.test",$pw,$exe)
+  if $group=="time-dead" then $dst=add($a,"d@example.test",$pw,$exe) end
+  $chat=$j.create_box($dst.client,"Chat")
+  $seed=uuid()
+  $key=uuid()
+  write_new($dst.dir .. "/readers.json",json_encode({seed:$seed,reader:{key:$key,account:to_number($dst.client.account)}}),0o600)
+  if $group=="time-warm" then
+    for $job in [["Inbox",5000],["Chat",1000]]
+      $dst.rpc_wait=30
+      print(json_encode(checked($f.rpc($dst,"maild","maild.lab.seed",{account:to_number($dst.client.account),key:$seed,box:$job[0],count:$job[1]}))))
+    end
+  end
+  $reader=watch($dst,$dst,"reader",$chat,$key)
+  checked($reader.result)
+  $outsider=nil
+  if $group=="time-idle" then
+    $outsider=watch($dst,$dst,"outsider",$chat,$key)
+    $f.require_ok($outsider.result.rc!=0,"outsider granted")
+  end
+  memory($a)
+  if $dst.name!=$a.name then memory($dst) end
+  $a_base=line_count($a)
+  $d_base=line_count($dst)
+  $sent=[]
+  $dead_id=""
+  if $group=="time-dead" then
+    $f.require_ok(kill($b.pid,9),"dead peer")
+    $dead_id=$j.submit_draft($a.client,draft_line($a,$b.user,"dead","chat-0"))
+  end
+  $count=$group=="time-idle" ? 1 : ($group=="time-dead" ? 30 : 1000)
+  for $chunk=0 to ceil($count/10)-1
+    $drafts=[]
+    for $offset=0 to min(9,$count-1-10*$chunk)
+      $label="live-" .. (10*$chunk+$offset)
+      push($drafts,{id:draft_line($a,$dst.user,$label,$offset==0 and $chunk==0 ? "chat-0" : "live-" .. (10*$chunk+$offset-1)),label:$label})
+    end
+    for $draft in $drafts
+      push($sent,send_one($a,$draft.id,$draft.label))
+    end
+  end
+  summary($dst,$sent,$reader,$group)
+  if $dead_id!="" then
+    $status=$j.method($a.client,"EmailSubmission/get",{ids:[$dead_id]}).list[0]
+    print(json_encode({dead:$status.deliveryStatus[$b.user]}))
+    $f.require_ok($status.deliveryStatus[$b.user].delivered=="queued","dead status")
+  end
+  if $group=="time-idle" then
+    checked($f.rpc($dst,"reader","reader.miss"))
+    $lost=draft_line($a,$dst.user,"missed","live-0")
+    send_one($a,$lost,"missed")
+    $deadline=monotonic()+5
+    while len(filter(samples($reader.path),fn($row)=$row.event!=nil))<2
+      $f.require_ok(monotonic()<$deadline,"missed event was never dispatched")
+      sleep(0.02)
+    end
+    checked($f.rpc($dst,"reader","reader.recover"))
+    $rows=received($reader,2,3)
+    $f.require_ok($rows[1].reason=="recovery" and $rows[1].line=="missed@example.test","cursor recovery")
+    $before=checked($f.rpc($dst,"reader","reader.stats")).reads
+    $t=monotonic()
+    sleep(60)
+    $after=checked($f.rpc($dst,"reader","reader.stats")).reads
+    $others=len(samples($outsider.path))
+    print(json_encode({idle_seconds:monotonic()-$t,before:$before,after:$after,outsider_events:$others,missed_recovered:1}))
+    $f.require_ok($after==$before and $others==0,"idle/access")
+  end
+  stage_summary($a,$a_base)
+  if $dst.name!=$a.name then stage_summary($dst,$d_base) end
+  memory($a)
+  if $dst.name!=$a.name then memory($dst) end
+end

@@ -1,0 +1,78 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$j=require("jmap.mix")
+$client=json_parse(read_file(env("CHAT_READER_CONFIG")))
+$cursor=""
+$file=env("CHAT_READER_LOG")
+$read_count=0
+$box=""
+$ignore=false
+
+fn logged($data)
+  append_file($file,json_encode($data) .. "\n")
+end
+
+fn recover_lines($event_at,$reason)
+  loop
+    $delta=$j.method($client,"Email/changes",{sinceState:$cursor,maxChanges:256})
+    $read_count=$read_count+1
+    if len($delta.created)>0 then
+      $lines=$j.method($client,"Email/get",{ids:$delta.created,properties:["messageId","mailboxIds","textBody","bodyValues"],fetchTextBodyValues:true}).list
+      $read_count=$read_count+1
+      $visible=monotonic()
+      for $line in $lines
+        if $line.mailboxIds[$box]==true then
+          logged({line:$line.messageId[0],at:$event_at,visible:$visible,reason:$reason})
+        end
+      end
+    end
+    $cursor=$delta.newState
+    if not $delta.hasMoreChanges then break end
+  end
+end
+
+on reader.start
+  $a=json_parse($event.body)
+  $box=$a.box
+  $cursor=$j.method($client,"Email/get",{ids:[],properties:["id"]}).state
+  send maild "maild.lab.watch" body=json_encode({account:to_number($client.account),key:$a.key})
+  reply($rc,json_encode($result))
+end
+on reader.stats
+  reply(0,json_encode({reads:$read_count,cursor:$cursor}))
+end
+on reader.miss
+  $ignore=true
+  reply(0,"{}")
+end
+on reader.recover
+  recover_lines(monotonic(),"recovery")
+  reply(0,json_encode({reads:$read_count,cursor:$cursor}))
+end
+on reader.stop
+  send maild "maild.lab.watch" body=json_encode({stop:true})
+  reply($rc,json_encode($result))
+end
+on maild.lab.changed
+  $now=monotonic()
+  if $event.headers.from!="maild" or $cursor=="" then return end
+  $state=json_parse($event.body)
+  if to_string($state.account)!=to_string($client.account) then return end
+  logged({event:$state.state,at:$now,gap:$state.gap})
+  if $ignore then
+    $ignore=false
+    return
+  end
+  if $state.gap then
+    recover_lines($now,"gap")
+  else
+    $lines=$j.method($client,"Email/get",{ids:$state.ids,properties:["messageId","mailboxIds","textBody","bodyValues"],fetchTextBodyValues:true}).list
+    $read_count=$read_count+1
+    $visible=monotonic()
+    for $line in $lines
+      if $line.mailboxIds[$box]==true then
+        logged({line:$line.messageId[0],at:$now,visible:$visible,reason:"event"})
+      end
+    end
+    $cursor=$state.state
+  end
+end

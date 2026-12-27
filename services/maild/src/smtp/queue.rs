@@ -324,12 +324,18 @@ pub(crate) async fn enqueue_transaction<T: Send + 'static>(
     let conn = db.conn.clone();
     let wake = db.queue_wake.clone();
     tokio::task::spawn_blocking(move || {
+        let started=std::time::Instant::now();
         let mut conn = conn
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         let tx = conn.transaction()?;
+        let acquired=std::time::Instant::now();
         let (result, queued) = insert(&tx)?;
         tx.commit()?;
+        if std::env::var_os("LAB_TIMING").is_some() {
+            eprintln!("METRIC submission_lock us={}",acquired.duration_since(started).as_micros());
+            eprintln!("METRIC submission_tx us={}",acquired.elapsed().as_micros());
+        }
         if queued {
             wake.notify_one();
         }
