@@ -1532,7 +1532,10 @@ mod push_tests {
                 .into_response(),
         )
         .await;
-        assert_eq!(document["capabilities"][chat::PROPERTY], json!({"version":1}));
+        assert_eq!(
+            document["capabilities"][chat::PROPERTY],
+            json!({"version":1})
+        );
         assert_eq!(
             document["accounts"][account.to_string()]["accountCapabilities"][chat::PROPERTY],
             json!({"maySend":true})
@@ -1574,7 +1577,10 @@ mod push_tests {
                 .into_response(),
         )
         .await;
-        assert_eq!(disabled["capabilities"][chat::PROPERTY], json!({"version":1}));
+        assert_eq!(
+            disabled["capabilities"][chat::PROPERTY],
+            json!({"version":1})
+        );
         assert_eq!(
             disabled["accounts"][account.to_string()]["accountCapabilities"][chat::PROPERTY],
             json!({"maySend":false})

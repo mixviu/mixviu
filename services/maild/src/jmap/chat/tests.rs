@@ -781,7 +781,11 @@ async fn random_jmap_and_imap_changes_match_a_full_recount() {
             10 => {
                 let (row, _) = all.choose(&mut rng).unwrap();
                 let item = row.id.0.to_string();
-                let seen = row.keywords.0 & Flags::SEEN == 0;
+                let seen = if row.keywords.0 & Flags::SEEN == 0 {
+                    Value::Bool(true)
+                } else {
+                    Value::Null
+                };
                 let reply = email::set(
                     &f.db,
                     &f.store,
