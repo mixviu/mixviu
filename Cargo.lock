@@ -762,6 +762,7 @@ dependencies = [
  "rav1e",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "svg-image",
  "tempfile",
 ]
