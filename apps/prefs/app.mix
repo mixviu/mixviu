@@ -403,6 +403,12 @@ fn hint_prefs($s)
   if not $s.busy then return refresh_prefs($s) end
   return $s
 end
+-- The account changes were dropped unwritten. A removal that never happened
+-- must not forget the password of an account that is still there.
+fn drop_account_marks($s)
+  $s.email.removed=nil;$s.email.added=nil
+  return $s
+end
 fn query_email($s)
   if $s.email.accounts_owner!=nil then return $s end
   $s.email.serial=$s.email.serial+1;$s.email.accounts_owner=$s.email.serial
@@ -807,6 +813,7 @@ on viu.job.completed
     elif $answer.status=="wrong_target" and not $state.retargeted and ($answer.binding ?? {}).profile=="default" then
       -- Edits belong to the binding where the user made them.
       if len(keys($state.queue_changes))+len(keys($state.inflight_changes))>0 then $state.store_error=$nav.text_for("store-retargeted") end
+      if has_key(merge($state.queue_changes,$state.inflight_changes),"email.accounts") then $state=drop_account_marks($state) end
       $state.queue_changes={};$state.inflight_changes={};$state.values={};$state.revision=nil
       $state.displays.recovery=nil
       $state.binding=$answer.binding;$state.catalog=[];$state.catalog_all=[];$state.catalogue_digest=nil;$state.look.catalog=[];$state.incarnation=nil;$state.retargeted=true;$state=refresh_prefs($state)
@@ -826,7 +833,9 @@ on viu.job.completed
         if $has_scale and $retryable and $answer.status!="authority_unreachable" then
           $state=$writes.display_refusal($state,$request,$answer,$d.rc)
         else
+          $accounts=has_key($state.inflight_changes,"email.accounts")
           $state=$writes.refused($state,$answer,$retryable)
+          if $accounts and not has_key($state.queue_changes,"email.accounts") then $state=drop_account_marks($state) end
           if $retryable then
             if $answer.status=="authority_unreachable" then $state.uncertain=true
             else $state=refresh_prefs($state) end
