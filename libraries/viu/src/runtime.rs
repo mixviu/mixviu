@@ -1046,6 +1046,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_load_error_names_the_app_file_and_its_own_line() {
+        for (behaviour, fault) in [
+            ("-- first line\n$args = $app_args\n$startup = $app_startup\n", None),
+            ("$x = [1 2]\n", Some(1)),
+            ("-- first line\n\n$x = [1 2]\n", Some(3)),
+            ("-- first line\n$x = \"never closed\n", Some(2)),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("app.mix"), behaviour).unwrap();
+            std::fs::write(dir.path().join("scene.mix"), "scene").unwrap();
+            let bundle = crate::bundle::Bundle::load(dir.path(), &["a\"b".into()]).unwrap();
+            let file = bundle.program.path.display().to_string();
+            let (tx, wakes) = mpsc::channel();
+            let mut runtime = Runtime::with_deadline(
+                2,
+                Arc::new(move || {
+                    let _ = tx.send(());
+                }),
+                None,
+                Services::default(),
+                Duration::from_secs(5),
+            );
+            runtime.load(bundle.program).unwrap();
+            wakes
+                .recv_timeout(Duration::from_secs(10))
+                .expect("completion wakes the host");
+            let error = runtime.try_completion().expect("a completion").error;
+            match fault {
+                None => assert_eq!(error, None, "{behaviour}"),
+                Some(line) => {
+                    let error = error.expect("a mistake is an error");
+                    assert!(
+                        error.contains(&format!(" error at {file}:{line}:")),
+                        "{behaviour}: {error}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn deadline_is_the_cause_in_later_refusals() {
         let (tx, wakes) = mpsc::channel();
         let mut runtime = Runtime::with_deadline(
