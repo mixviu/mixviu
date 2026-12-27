@@ -6,7 +6,8 @@
 //! ([`remote_kind`]): `blob.has` and `blob.lane.get` are free queries for
 //! every admitted member; the writes and `blob.fetch` are intents and the
 //! other reads are private, so a remote caller needs an allow on this
-//! node. The caller comes from the verified delivery, never from the
+//! node; `blob.put` names a path here, so it refuses one even then.
+//! The caller comes from the verified delivery, never from the
 //! request: a remote caller's `owner` argument is ignored and the owner is
 //! the account and node the broker vouches for. Quotas are correctness,
 //! not authorisation. Bytes never ride a frame: this namespace is
@@ -341,6 +342,14 @@ impl Citizen {
         args: Option<&Value>,
         caller: &CallerId,
     ) -> Result<(u8, String, Vec<BusEvent>), StoreError> {
+        // The path is one on this node: it could name any file blobd can
+        // read, a private one included.
+        if *caller != CallerId::Local {
+            return Ok(refusal(
+                "local_only",
+                "blob.put reads a path on the node that runs it, so it answers only callers on this node. Run blob.put on the node that has the file, then blob.fetch it here with from set to that node.",
+            ));
+        }
         let args =
             args.ok_or_else(|| StoreError::BadRequest("blob.put requires a JSON body".into()))?;
         let path = args
@@ -392,10 +401,14 @@ impl Citizen {
         let hash = blob_arg(args)?;
         // Read, then ask: a file that turns private between the two is hidden,
         // and so is one that was private when it was read.
-        let mut stat = self.store.stat(&hash)?;
-        if *caller != CallerId::Local && (!self.store.offered(&hash)? || held_private(&stat.pins)) {
-            stat = StatInfo::default();
+        let mut stat = self.store.stat(&hash);
+        if self.hidden(&hash, caller)
+            || *caller != CallerId::Local
+                && !matches!(&stat, Ok(stat) if !held_private(&stat.pins))
+        {
+            stat = Ok(StatInfo::default());
         }
+        let stat = stat?;
         let body = json!({
             "present": stat.present,
             "size": stat.size,
@@ -433,11 +446,9 @@ impl Citizen {
         };
         // The URL is only truthful while this node holds the bytes and
         // the lane gives them out.
+        self.refuse_private(&hash, caller)?;
         self.store.path(&hash)?;
         if !self.store.offered(&hash)? {
-            if *caller != CallerId::Local {
-                return Err(StoreError::NotPresent(blob::hex(&hash)));
-            }
             return Ok(refusal(
                 "private",
                 "This is a private file, or one that nobody pins any more, so the byte lane doesn't serve it. Ask the service that holds it for a download; on this node, blob.path gives its path.",
@@ -474,18 +485,14 @@ impl Citizen {
             })?;
             hashes.push(parse_id(id)?);
         }
-        let (mut present, mut missing) = self.store.has(&hashes)?;
-        if *caller != CallerId::Local {
+        let (present, missing): (Vec<_>, Vec<_>) = if *caller == CallerId::Local {
+            self.store.has(&hashes)?
+        } else {
             // Private files are missing to everyone outside this node.
-            (present, missing) = (Vec::new(), Vec::new());
-            for hash in hashes {
-                if self.store.offered(&hash)? {
-                    present.push(hash);
-                } else {
-                    missing.push(hash);
-                }
-            }
-        }
+            hashes
+                .into_iter()
+                .partition(|hash| !self.hidden(hash, caller))
+        };
         let body = json!({
             "present": present.iter().map(reference::blob_id).collect::<Vec<_>>(),
             "missing": missing.iter().map(reference::blob_id).collect::<Vec<_>>(),
@@ -508,7 +515,7 @@ impl Citizen {
                 "This blobd has no byte lane (lane_bind is unset). Ask the other members with blob.has, then blob.lane.get a holder.",
             ));
         };
-        if !self.store.offered(&hash)? {
+        if !matches!(self.store.offered(&hash), Ok(true)) {
             return Ok(refusal(
                 "not_held",
                 "This node does not hold the blob. Ask the other members with blob.has, then blob.lane.get a holder.",
@@ -517,14 +524,22 @@ impl Citizen {
         Ok((0, json!({"port": lane.port()}).to_string(), Vec::new()))
     }
 
+    /// Whether `caller` must be told that this node doesn't hold `hash`. Only
+    /// other nodes are, and also when the store can't say: an error would give
+    /// away that there is something here to ask about. Ask this first, not
+    /// after a look at the file, so that an absent one takes the same steps.
+    fn hidden(&self, hash: &BlobHash, caller: &CallerId) -> bool {
+        *caller != CallerId::Local && !matches!(self.store.offered(hash), Ok(true))
+    }
+
     /// Another node can't pin a private file by its hash: that pin would
     /// outlive the file's own and then open it to the lane. It reads as a
     /// blob this node doesn't hold.
     fn refuse_private(&self, hash: &BlobHash, caller: &CallerId) -> Result<(), StoreError> {
-        if *caller == CallerId::Local || self.store.offered(hash)? {
-            return Ok(());
+        if self.hidden(hash, caller) {
+            return Err(StoreError::NotPresent(blob::hex(hash)));
         }
-        Err(StoreError::NotPresent(blob::hex(hash)))
+        Ok(())
     }
 
     fn command_pin(
@@ -600,8 +615,8 @@ impl Citizen {
                 // Another node sees neither a private file nor its hash, so
                 // it is skipped here and is never the cursor.
                 if blobs.len() == limit
-                    || (*caller != CallerId::Local
-                        && (!self.store.offered(&row.hash)? || held_private(&row.pins)))
+                    || self.hidden(&row.hash, caller)
+                    || (*caller != CallerId::Local && held_private(&row.pins))
                 {
                     continue;
                 }
@@ -744,8 +759,8 @@ impl Citizen {
         // reply is the completion. For another node a private file is not
         // here, so that fetch goes on like any other.
         let away = *caller != CallerId::Local;
-        if matches!(blob::exists(&self.store.blobs_root(), &hash), Ok(true))
-            && (!away || self.store.offered(&hash)?)
+        if !self.hidden(&hash, caller)
+            && matches!(blob::exists(&self.store.blobs_root(), &hash), Ok(true))
         {
             let before = self.props_input()?;
             let changed = self.store.pin(&hash, &owner)?;
@@ -1767,6 +1782,79 @@ mod tests {
     }
 
     /// Verified Unix connect options for a socket this test owns.
+    #[test]
+    fn a_store_that_cannot_answer_hides_every_file_from_other_nodes() {
+        let (dir, c) = citizen();
+        let hash = mds::blob::hash_bytes(b"private");
+        mds::blob::put(&c.store.blobs_root(), b"private").unwrap();
+        c.store.pin(&hash, "file:person").unwrap();
+        let never = mds::blob::hash_bytes(b"never stored");
+        // The index is what tells whether the sweep would keep a file.
+        rusqlite::Connection::open(dir.path().join("store/blobs.sqlite"))
+            .unwrap()
+            .execute_batch("ALTER TABLE blob RENAME TO blob_gone")
+            .unwrap();
+        assert!(c.store.offered(&hash).is_err());
+
+        let away = CallerId::Remote {
+            node: "alpha".into(),
+            account: Some("operator".into()),
+        };
+        let ask = |name: &str, hash: &BlobHash| {
+            let id = reference::blob_id(hash);
+            let body = json!({"blob": id, "blobs": [id]});
+            let (rc, body, _) = c.dispatch_from(&command(name, "tester", body), &away);
+            // The two replies may differ in the hash that was asked about.
+            (rc, body.replace(&mds::blob::hex(hash), "HASH"))
+        };
+        for name in [
+            "blob.has",
+            "blob.lane.get",
+            "blob.stat",
+            "blob.path",
+            "blob.url",
+            "blob.pin",
+            "blob.fetch",
+        ] {
+            assert_eq!(ask(name, &hash), ask(name, &never), "{name}");
+        }
+        let (rc, body, _) = c.dispatch_from(&command("blob.list", "tester", json!({})), &away);
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((rc, &body["blobs"]), (0, &json!([])), "{body}");
+        assert_eq!(c.store.stat(&hash).unwrap().pins, ["file:person"]);
+    }
+
+    #[test]
+    fn another_node_cannot_put_a_path() {
+        let (dir, c) = citizen();
+        let hash = mds::blob::hash_bytes(b"private");
+        let staged = dir.path().join("staged.bin");
+        std::fs::write(&staged, b"private").unwrap();
+        let local = json!({"path": staged, "owner": "file:person", "name": "secret.pdf"});
+        let (rc, body, _) = c.dispatch(&command("blob.put", "maild", local));
+        assert_eq!(rc, 0, "{body}");
+
+        let away = CallerId::Remote {
+            node: "alpha".into(),
+            account: Some("operator".into()),
+        };
+        let kept = mds::blob::blob_path(&c.store.blobs_root(), &hash);
+        let nothing = dir.path().join("nothing.bin");
+        let replies = [&staged, &kept, &nothing].map(|path| {
+            let body = json!({"path": path});
+            let (rc, body, events) = c.dispatch_from(&command("blob.put", "x", body), &away);
+            assert!(events.is_empty());
+            (rc, body)
+        });
+        assert_eq!(replies[0].0, 10);
+        assert_eq!(replies[0], replies[1]);
+        assert_eq!(replies[0], replies[2]);
+        let body: Value = serde_json::from_str(&replies[0].1).unwrap();
+        assert_eq!(body["error"], "local_only");
+        assert!(body["hint"].as_str().unwrap().contains("blob.fetch"));
+        assert_eq!(c.store.stat(&hash).unwrap().pins, ["file:person"]);
+    }
+
     fn unix_options(endpoint: &std::path::Path) -> UnixConnectOptions {
         let mut options = UnixConnectOptions::new(bus::native_client::BrokerAccount {
             // SAFETY: process credentials, never an application-supplied identity.
