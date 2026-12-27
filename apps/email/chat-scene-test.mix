@@ -186,6 +186,12 @@ verify_scene("chat in trouble")
 $chat_state.files_enabled=true
 $chat_state.panes[$slot].files=[{id:1,path:"/tmp/note.txt",state:"failed"}]
 verify_scene("open chat, files on")
+for $n in [1,3,4,10]
+  $many=$chat_state
+  $many.panes[$slot].files=map(range(1,$n),fn($id)={id:$id,path:"/tmp/note.txt",state:"failed"})
+  $props=$chat_scene.model($many).draft_files.properties
+  check(if $n<=3 then $props.scroll==false else $props.max_height==144 end,to_string($n).." draft files: "..json_encode($props))
+end
 $pane_a=$chat_state
 $view_a=$chat_scene.model($pane_a)
 $context_a=$view_a.editor.properties.context

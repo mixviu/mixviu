@@ -2,6 +2,7 @@
 $chat=require("chat.mix")
 $dates=require("dates.mix")
 $draft_max=144
+$draft_natural=3
 
 fn control($id,$kind,$label,$value,$properties={})
   return {id:$id,kind:$kind,label:$label,initial:$value,properties:$properties}
@@ -131,14 +132,14 @@ fn model($state)
   if $p.capable==false then $reason="Chat is unavailable." end
   $notice=if $why=="This line is too long for chat." then $why elif $reason!="" then $reason else $p.note ?? "" end
   $file_count=len($p.files ?? [])
+  -- A few files take the room they need; more than that scroll.
+  $draft_view=if $file_count>$draft_natural then {max_height:$draft_max} else {scroll:false} end
   $send=($has_pane and $why=="" and (trim($text)!="" or ($enabled and $file_count>0)))
   $send_text=if contains(["Wait for the files to finish adding.","Retry or remove the file."],$why) then $why else "Send" end
   $n=len(keys($p.arrivals ?? {}))
   $newer=$n>0 or ($p.detached==true and (($p.meta ?? {}).newestSeq ?? 0)>$chat.last($p))
   $generation=pane_context($state)
   $draft_blocks=if $enabled then draft_rows($p.files ?? []) else [] end
-  -- A few files take the room they need; more than that scroll.
-  $draft_view=if len($draft_blocks)>4 then {max_height:$draft_max} else {scroll:false} end
   $email=$notice=="This line is too long for chat." or ($reason!="" and $p.sendable!=false) or $f.note=="You can’t reach this person by chat."
   $scroll={document:$generation..":"..to_string($p.document ?? 0),report_scroll:true,anchor:true,
     stick_to_bottom:not ($p.detached==true)}
