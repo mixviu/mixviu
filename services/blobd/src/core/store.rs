@@ -240,9 +240,16 @@ pub struct StartupReport {
 
 /// Pin owners that start with this hold private files: see
 /// [`Store::offered`]. Bytes, owners and pins stay hidden from other nodes.
-/// One thing can't: a node that may fetch, knows the hash and has another
-/// source for it can fetch it through this one. It then sees that the file is
-/// still not offered here, and can guess that someone holds it privately.
+/// Known limits, until each pin records where its bytes came from:
+///
+/// - A node that may fetch, knows the hash and has another source for it can
+///   fetch it through this one. The file is still not offered here afterwards,
+///   and no `blob.pinned` names that node's pin, so it can guess that someone
+///   holds the file privately. The file appears once the private pin goes.
+/// - With `lane_auth: off`, a host that has the file can upload it and learn
+///   the same.
+/// - Totals without a hash or an owner (`blob.quota`, `blob.info`, `blob.gc`
+///   and the properties) count private files.
 pub const PRIVATE_OWNER_PREFIX: &str = "file:";
 /// The lane's answer to an upload that names such an owner.
 pub const PRIVATE_OWNER_HINT: &str = "X-Mix-Owner: names that start with file: are for private files, which don't use the byte lane. Send your service's own name.";
