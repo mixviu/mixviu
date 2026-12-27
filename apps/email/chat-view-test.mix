@@ -28,6 +28,9 @@ $r={id:"chat-id",topic:"",peer:{email:"sam@example.com",name:"Sam"},newestAt:"to
 $mixed={ids:["chat-email","mail"],chats:{"chat-email":$r},total:2}
 equal($policy.mail_ids($mixed),["mail"])
 $view=$policy.rows("local",$mixed,$model.native_table.rows,fn($date)=$date)
+$begun=$mixed
+$begun.chats["chat-email"].startedAt="in May"
+equal($policy.rows("local",$begun,$model.native_table.rows,fn($date)=$date)[0].cells,["Chat","Sam","in May"])
 equal($view[0].key,json_encode(["local","chat-id"]))
 equal($view[0].cells,["Chat","Sam","today"])
 equal($view[0].markers[0],["message-square","circle-alert"])

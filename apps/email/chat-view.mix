@@ -109,7 +109,7 @@ fn public_rows($account,$mixed)
     $r=$mixed.chats[$id]
     if $r!=nil then
       push($rows,{key:$chat.key($account,$r.id),id:$r.id,topic:$r.topic,peer:$r.peer,
-        newestAt:$r.newestAt,unread:$r.unread,stuck:$r.stuck!=nil,matchSeq:$r.matchSeq})
+        newestAt:$r.newestAt,startedAt:$r.startedAt,unread:$r.unread,stuck:$r.stuck!=nil,matchSeq:$r.matchSeq})
     end
   end
   return $rows
@@ -133,11 +133,12 @@ fn chat_row($account,$r,$date)
   return {key:$chat.key($account,$r.id),depth:0,branch:false,expanded:false,selected:false,focused:false,
     cells:[substr($topic,0,1023),substr($peer,0,1023),$date],strong:$r.unread>0,weak_cells:[false,false,$r.unread==0],markers:[$markers,[],[]]}
 end
+-- A chat’s date is when it started, though its newest line decides its place.
 fn rows($account,$mixed,$mail_rows,$date)
   if $mixed==nil then return $mail_rows end
   $by={}
   for $r in $mail_rows
     $by[$r.key]=$r
   end
-  return map($mixed.ids,fn($id)=if $mixed.chats[$id]==nil then $by[$id] else chat_row($account,$mixed.chats[$id],$date($mixed.chats[$id].newestAt)) end)
+  return map($mixed.ids,fn($id)=if $mixed.chats[$id]==nil then $by[$id] else chat_row($account,$mixed.chats[$id],$date($mixed.chats[$id].startedAt ?? $mixed.chats[$id].newestAt)) end)
 end

@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $chat=require("chat.mix")
+$dates=require("dates.mix")
 
 fn control($id,$kind,$label,$value,$properties={})
   return {id:$id,kind:$kind,label:$label,initial:$value,properties:$properties}
@@ -26,14 +27,42 @@ end
 fn choice($id,$label,$value)
   return {id:$id,label:$label,value:$value}
 end
-fn message_rows($line,$name,$enabled,$match)
+-- When a line was sent, in this desk’s time zone; nil when it can’t be told.
+fn sent_at($line)
+  if type($line.at)=="string" then
+    try return $dates.instant($line.at) catch $odd return nil end
+  end
+  return if type($line.at_ms)=="number" then $line.at_ms/1000 else nil end
+end
+fn day_name($at,$now)
+  $day=date_format($at,"%Y-%m-%d")
+  if $day==date_format($now,"%Y-%m-%d") then return "Today" end
+  if $day==date_format($now-86400,"%Y-%m-%d") then return "Yesterday" end
+  return date_format($at,if date_format($at,"%Y")==date_format($now,"%Y") then "%A %-d %B" else "%A %-d %B %Y" end)
+end
+-- Every line with its time at the right, and a row that names each new day.
+fn line_rows($lines,$name,$enabled,$match,$now)
+  $rows=[]
+  $day=""
+  for $line in $lines
+    $at=sent_at($line)
+    $new=if $at==nil then $day else date_format($at,"%Y-%m-%d") end
+    if $new!=$day then
+      push($rows,{id:"day:"..(if $line.mine then "mine:" else "theirs:" end)..$line.lineId,kind:"text",text:day_name($at,$now),strong:true,small:true,space:10})
+      $day=$new
+    end
+    $rows=concat($rows,message_rows($line,$name,$enabled,$match,if $at==nil then "" else date_format($at,"%H:%M") end))
+  end
+  return $rows
+end
+fn message_rows($line,$name,$enabled,$match,$time)
   $id=$line.lineId
   -- The other person chooses their line IDs, so each row says whose and what it is.
   $row=(if $line.mine then "mine:" else "theirs:" end)..$id
   $status={waiting:"Waiting",delivered:"Delivered",failed:"Failed",unknown:"Delivery unconfirmed"}
   $title=if $line.mine then "You · "..$status[$line.state] else $name end
   $rows=[
-    {id:"who:"..$row,kind:"text",text:$title,strong:$match!=nil and $line.seq==$match,weak:true,space:6},
+    {id:"who:"..$row,kind:"text",text:$title,strong:$match!=nil and $line.seq==$match,weak:true,space:6,aside:$time},
     {id:"text:"..$row,kind:"text",text:$line.text}
   ]
   $i=0
@@ -85,17 +114,9 @@ fn model($state)
   $route=if $address=="" then "Chat, on your mesh" else $address.." · Chat, on your mesh" end
   $text=$p.draft ?? ""
   $pending=$p.pending ?? {}
-  $rows=[]
-  $seen=false
-  for $line in $p.lines ?? []
-    if $pending.lineId==$line.lineId then
-      $rows=concat($rows,message_rows($pending,$name,$enabled,$p.match))
-      $seen=true
-    else
-      $rows=concat($rows,message_rows($line,$name,$enabled,$p.match))
-    end
-  end
-  if $p.pending!=nil and not $seen then $rows=concat($rows,message_rows($pending,$name,$enabled,$p.match)) end
+  $lines=map($p.lines ?? [],fn($line)=if $pending.lineId==$line.lineId then merge({at:$line.at},$pending) else $line end)
+  if $p.pending!=nil and not any($lines,fn($line)=$line.lineId==$pending.lineId) then push($lines,$pending) end
+  $rows=line_rows($lines,$name,$enabled,$p.match,time())
   $waiting=$pending.state=="waiting" and not $pending.expired
   $waiting_note=if $pending.state=="unknown" then "We couldn’t tell if the line arrived."
     elif $pending.state=="failed" then "The line couldn’t be sent."
@@ -206,8 +227,8 @@ fn nodes()
   return {
     "chat-pane":{widget:"dock",hidden:"= !$model.chat.pane",children:["chat-head","chat-foot","chat-lines"],
       placements:{"chat-head":{edge:"top",size:"content",native_spacing:true},"chat-foot":{edge:"bottom",size:"content",measure:true,max_fraction:0.6,separator:false},"chat-lines":{edge:"fill"}}},
-    "chat-head":{widget:"sides",wrap:true,children:["chat-title","chat-tools"]},
-    "chat-title":{widget:"column",gap:4,children:["chat-route","chat-topic"]},
+    "chat-head":{widget:"row",gap:12,children:["chat-title","chat-tools"]},
+    "chat-title":{widget:"column",grow:1,gap:4,children:["chat-route","chat-topic"]},
     "chat-tools":{widget:"row",gap:6,children:["chat-add","chat-send"]},
     "chat-foot":{widget:"column",gap:4,children:["chat-newer","chat-note","chat-trouble","chat-actions","chat-draft-files","chat-blocked","chat-editor"]},
     "chat-new":{widget:"column",gap:4,hidden:"= !$model.chat.form",

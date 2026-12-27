@@ -134,7 +134,7 @@ go({kind:"open",account:"b",chatId:"c",matchSeq:50})
 answer_ok({list:[row("c",128,128)]})
 equal(running().args,{chatId:"c",around:50,limit:100})
 answer_ok(page("c",[line(49),line(50),line(51)],128,true))
-equal(shown().lines.initial[0].id,"who:theirs:line-50")
+equal(slice(map(shown().lines.initial,fn($r)=$r.id),0,2),["day:theirs:line-50","who:theirs:line-50"])
 -- A match opens at the top of the pane, so the lines above it load at once.
 go({kind:"scroll",at_bottom:true,at_top:true})
 equal(running().args,{chatId:"c",before:50,limit:100})
