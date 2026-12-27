@@ -1,5 +1,45 @@
 # Registry data migration and integrity rules
 
+Registry 11 → 12 adds `shell.edges.<edge>.mode` for top, bottom, left and
+right. Each edge accepts `hidden`, `pinned` or `docked`. Null restores the
+scene default. The `shell.edges` topic lists all four defaults. The key
+stays internal until viu starts applying it.
+
+The transition leaves preferences and design unchanged. It keeps the
+registry 11 record for rollback and writes the usual migration receipt.
+No panel record is moved or retired. Format 4 has no place for an edge
+override, so reverse conversion reports any authored edge mode as blocking.
+An absent mode needs no conversion.
+
+The `panel_modes` group reserves these paths for `scenes.modes`.
+`ced_light` reserves `ced.editor.light` for `ced.session`. Seeding that
+existing key requires explicit opt-in via `seed_ambiguous`. A choice,
+default or reset (including a covering prefix) claims its destination
+before import. As in registry 11, reverse conversion omits the markers.
+
+Before writing, `settingsd downgrade --to 4` names the groups with pending
+claims or completed imports in the profile. When both groups have records
+it warns as follows.
+
+> Downgrading discards import records for ced_light, panel_modes, so imports can run again and overwrite explicit defaults or resets after an upgrade.
+
+Each pending or completed marker is limited to 32 KiB in the encoded
+store, including its key and indentation. The store limit is 2 MiB.
+The longest settings key is 274 bytes, including the 255-byte desktop
+file ID in `apps_startup.place.<desktop_id>`. The same byte limit applies
+to source names and reset selectors. Group IDs follow the registry's
+64-byte limit. Stored refusal codes and hints use at most 32 and 128 bytes
+respectively. An oversized name or marker rejects the batch without
+recording a result. A corrected import can retry.
+
+Registry 10 → 11 introduces `state.imported.<group>`. Existing profiles have
+no migration markers to rewrite. The format-4 reverse omits this
+authority bookkeeping. Imported preference values still follow the ordinary
+reverse checks.
+An older settingsd supporting registry 10 refuses a registry 11 profile
+before attempting backup recovery. The migration keeps the original registry
+10 record for rollback.
+
 Registry 7 → 8 makes absent `window.gaps` and the bottom, left and right
 `shell.panels.<panel>.gap` keys Auto. Stored values equal to the previous
 defaults (0 and false) migrate to absence; other explicit values remain.

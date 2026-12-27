@@ -11,6 +11,8 @@ $r = require($LIB .. "/runtime.mix")
 $m = require($LIB .. "/models.mix")
 $ctx = $r.scene_context("workspace-rename")
 $COMP = env("COMP_SERVICE", "comp")
+$NODED = env("MIX_NODED_SERVICE", "noded")
+$gap_reads = {}
 $state = {ready: false, index: 0, typed: nil, shown: false, released: false}
 
 fn show($shown)
@@ -109,7 +111,13 @@ on "shell.panel.changed"
   $mine = type($dialog) == "map" and $dialog.scene == $ctx.name
   if $mine and $dialog.visible == true then
     $state.shown = true
-  elif $state.shown then
+  else
+    check_dialog()
+  end
+end
+
+fn check_dialog()
+  if $state.shown then
     -- A notice can arrive late (an earlier hide after a newer show): only
     -- the host's current state decides.
     -- A failed read proves nothing: keep the seat until a read says hidden.
@@ -131,13 +139,23 @@ end
 
 on props.changed
   $a = $r.event_args($event)
-  if $event.headers.topic == env("MIX_NODED_SERVICE", "noded") .. ".props.changed" and $a.path == "services.registered" then
+  if $event.headers.topic == $NODED .. ".props.changed" and $a.path == "services.registered" then
     $state.ready = $r.ensure_ready($ctx, $state.ready)
   end
 end
 
+on bus.gap async
+  if $event.headers.topic == $NODED .. ".props.changed" then $r.mark_gap("ready")
+  elif $event.headers.topic == $ctx.host .. ".panel.changed" then $r.mark_gap("dialog") end
+end
+on bus.gap
+  $pending = $r.take_gaps()
+  if $pending.ready then $state.ready = $r.ensure_ready($ctx, $state.ready) end
+  if $pending.dialog then check_dialog() end
+end
+
 subscribe($ctx.host .. ".panel.changed")
-subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
+subscribe($NODED .. ".props.changed")
 $ready = $r.ready($ctx)
 -- A failed startup handshake waits for the next registration/connection event.
 $state.ready = $ready.ok
