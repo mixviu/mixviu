@@ -208,14 +208,21 @@ fn network_panel_text_fits() {
     const SOURCE: &str = include_str!("../../../../../share/scenes/network/scene.mix");
     const IPV4: &str = "192.0.2.10/24";
     const IPV6: &str = "2001:db8:abcd:1234:5678:9abc:def0:1234/64";
-    let model_line = SOURCE.lines().find(|line| line.starts_with("model:")).unwrap();
+    let model_line = SOURCE
+        .lines()
+        .find(|line| line.starts_with("model:"))
+        .unwrap();
     let mut model: Value = serde_json::from_str(&model_line["model:".len()..]).unwrap();
-    model["count"] = json!("3 interfaces");
+    model["count"] = json!("4 interfaces");
     model["summary"] = json!("Connected via example0 (Ethernet)");
     model["gateway"] = json!("192.0.2.1 on example0");
     model["has_gateway"] = json!(true);
     model["dns"] = json!("192.0.2.53, 2001:db8::53");
     model["has_dns"] = json!(true);
+    model["note"] = json!("Showing kernel state only");
+    model["has_note"] = json!(true);
+    model["hostd_note"] = json!("Host configuration is available");
+    model["has_hostd_note"] = json!(true);
     model["new_tunnels"] = json!([{
         "id": "wg_example", "cells": [], "label": "New tunnel: wg0"
     }]);
@@ -223,18 +230,22 @@ fn network_panel_text_fits() {
     model["empty"] = json!(false);
     model["row_height"] = json!(100);
     model["rows"] = json!([
-        {"id":"one", "cells":[], "name":"example1", "sub":"Ethernet · up",
+        {"id":"one", "cells":[], "name":"example1", "display_name":"example1", "sub":"Ethernet · up",
          "addresses": IPV4, "address_height":16, "address_lines":[IPV4],
          "editable":false, "has_detail":false, "background":"panel.raised"},
-        {"id":"two", "cells":[], "name":"example2", "sub":"Virtual · up",
+        {"id":"two", "cells":[], "name":"example2", "display_name":"example2", "sub":"Virtual · up",
          "addresses":format!("{IPV4}\n{IPV6}"), "address_height":32,
          "address_lines":[IPV4, IPV6], "editable":true, "cta":"Configure",
          "has_detail":true, "detail":"default route · networkd: configured",
          "background":"panel.raised"},
-        {"id":"three", "cells":[], "name":"example3", "sub":"Ethernet · down",
+        {"id":"three", "cells":[], "name":"example3", "display_name":"example3", "sub":"Ethernet · down",
          "addresses":format!("{IPV4}\n{IPV6}"), "address_height":32,
          "address_lines":[IPV4, IPV6], "editable":false, "has_detail":false,
-         "background":"panel.raised"}
+         "background":"panel.raised"},
+        {"id":"four", "cells":[], "name":"example4", "display_name":"example4", "sub":"Ethernet · up",
+         "addresses":format!("{IPV4}\n{IPV6}"), "address_height":32,
+         "address_lines":[IPV4, "192.0.2.11/24", IPV6, "2001:db8::7/64"], "address_more":"+2 more",
+         "editable":false, "has_detail":false, "background":"panel.raised"}
     ]);
     let mut failures = Vec::new();
     for scale in [1., 1.5, 2., 3.] {
@@ -256,6 +267,8 @@ fn network_panel_text_fits() {
             edit["show_pass"] = json!(editor == "wifi");
             edit["pass_value"] = json!("");
             edit["has_undo"] = json!(editor != "wifi");
+            edit["has_note"] = json!(true);
+            edit["note"] = json!("Configuration will be kept once the link has come up.");
             edit["networks"] = json!([{
                 "id":"ssid_example", "cells":[], "ssid":"Example wireless network",
                 "info":"WPA2 · −70 dBm", "background":"panel.raised"
@@ -266,22 +279,40 @@ fn network_panel_text_fits() {
             // Leave room to inspect every row's ink in one pass. The shipped
             // scene's scroll behaviour is covered separately.
             let panel = Rect::from_min_size(egui::Pos2::ZERO, vec2(400., 1800.));
-            let input = egui::RawInput { screen_rect: Some(panel), ..Default::default() };
+            let input = egui::RawInput {
+                screen_rect: Some(panel),
+                ..Default::default()
+            };
             let output = ctx.run_ui(input, |ui| {
                 ui.style_mut().animation_time = 0.0;
                 scene.show(ui, &mut Vec::new());
             });
             let placed = &scene.layout().placed;
-            assert_eq!(scene.layout().nodes["n_route_v"].left(), scene.layout().nodes["n_dns_v"].left(), "{case}");
+            let nodes = &scene.layout().nodes;
+            assert_eq!(nodes["n_route_v"].left(), nodes["n_dns_v"].left(), "{case}");
+            assert_eq!(nodes["n_route_v"].top(), nodes["n_route_l"].top(), "{case}");
+            assert_eq!(nodes["n_dns_v"].top(), nodes["n_dns_l"].top(), "{case}");
             if scale == 1. {
-                eprintln!("{case}: {:?}", placed.iter().filter(|item| matches!(
-                    item.id.as_str(), "n_row" | "f_row" | "n_newwg_btn" | "e_dhcp" | "e_static" | "w_hs"
-                )).map(|item| (&item.id, item.rect)).collect::<Vec<_>>());
+                eprintln!(
+                    "{case}: {:?}",
+                    placed
+                        .iter()
+                        .filter(|item| matches!(
+                            item.id.as_str(),
+                            "n_row" | "f_row" | "n_newwg_btn" | "e_dhcp" | "e_static" | "w_hs"
+                        ))
+                        .map(|item| (&item.id, item.rect))
+                        .collect::<Vec<_>>()
+                );
             }
             let mut address_lines = Vec::new();
+            let mut capped_lines = 0;
+            let mut checked = vec![false; output.shapes.len()];
             for (i, item) in placed.iter().enumerate() {
                 for sibling in &placed[..i] {
-                    if item.parent == sibling.parent && item.rect.intersect(sibling.rect).is_positive() {
+                    if item.parent == sibling.parent
+                        && item.rect.intersect(sibling.rect).is_positive()
+                    {
                         failures.push(format!("{case}: {} overlaps {}", item.key, sibling.key));
                     }
                 }
@@ -298,36 +329,70 @@ fn network_panel_text_fits() {
                 if label.is_empty() {
                     continue;
                 }
-                let Some((text, clip)) = output.shapes.iter().find_map(|shape| {
-                    let egui::Shape::Text(text) = &shape.shape else { return None };
-                    let painted = &text.galley.job.text;
-                    let matches = painted == label || painted.strip_suffix('…')
-                        .is_some_and(|prefix| label.starts_with(prefix));
-                    (matches && item.rect.contains(text.pos + text.galley.size() * 0.5))
-                        .then_some((text, shape.clip_rect))
-                }) else {
-                    failures.push(format!("{case}: missing {label:?} in {}", item.key));
-                    continue;
-                };
-                let ink = text.galley.mesh_bounds.translate(text.pos.to_vec2());
-                if !item.rect.contains_rect(ink) || !clip.contains_rect(ink) || !panel.contains_rect(ink) {
-                    failures.push(format!("{case}: {} ink {ink:?} outside {:?}", item.key, item.rect));
-                }
-                let mut parent = item.parent.as_ref();
-                while let Some(key) = parent {
-                    let ancestor = placed.iter().find(|ancestor| &ancestor.key == key).unwrap();
-                    if !ancestor.rect.contains_rect(ink) {
-                        failures.push(format!("{case}: {} ink {ink:?} outside {}", item.key, ancestor.key));
+                let mut found = false;
+                for (shape, checked) in output.shapes.iter().zip(&mut checked) {
+                    let egui::Shape::Text(text) = &shape.shape else {
+                        continue;
+                    };
+                    let painted = text.galley.job.text.as_str();
+                    let prefix = painted.strip_suffix('…').unwrap_or(painted);
+                    let matches = painted == label
+                        || (painted != prefix && label.starts_with(prefix))
+                        || (flag(node, "wrap") && label.contains(prefix));
+                    if !matches || !item.rect.contains(text.pos + text.galley.size() * 0.5) {
+                        continue;
                     }
-                    parent = ancestor.parent.as_ref();
+                    *checked = true;
+                    found = true;
+                    let ink = text.galley.mesh_bounds.translate(text.pos.to_vec2());
+                    if !item.rect.contains_rect(ink)
+                        || !shape.clip_rect.contains_rect(ink)
+                        || !panel.contains_rect(ink)
+                    {
+                        failures.push(format!(
+                            "{case}: {} ink {ink:?} outside {:?}",
+                            item.key, item.rect
+                        ));
+                    }
+                    let mut parent = item.parent.as_ref();
+                    while let Some(key) = parent {
+                        let ancestor = placed.iter().find(|ancestor| &ancestor.key == key).unwrap();
+                        if !ancestor.rect.contains_rect(ink) {
+                            failures.push(format!(
+                                "{case}: {} ink {ink:?} outside {}",
+                                item.key, ancestor.key
+                            ));
+                        }
+                        parent = ancestor.parent.as_ref();
+                    }
+                    if item.key.contains("#two/") && (label.starts_with(IPV4) || label == IPV6) {
+                        address_lines.push(painted);
+                    }
+                    if item.key.contains("#four/") && item.id.starts_with("n_addr_") {
+                        capped_lines += 1;
+                    }
                 }
-                if item.key.contains("#two/") && (label.starts_with(IPV4) || label == IPV6) {
-                    address_lines.push(text.galley.job.text.as_str());
+                if !found {
+                    failures.push(format!("{case}: missing {label:?} in {}", item.key));
                 }
             }
-            if address_lines.len() != 2 || address_lines[0] != IPV4
-                || (scale >= 2. && !address_lines[1].ends_with('…')) {
-                failures.push(format!("{case}: expected two address lines, got {address_lines:?}"));
+            for (shape, checked) in output.shapes.iter().zip(checked) {
+                if let egui::Shape::Text(text) = &shape.shape
+                    && !checked
+                {
+                    failures.push(format!("{case}: unassigned ink for {:?}", text.galley.job.text));
+                }
+            }
+            if address_lines.len() != 2
+                || address_lines[0] != IPV4
+                || (scale >= 2. && !address_lines[1].ends_with('…'))
+            {
+                failures.push(format!(
+                    "{case}: expected two address lines, got {address_lines:?}"
+                ));
+            }
+            if capped_lines != 5 {
+                failures.push(format!("{case}: expected four addresses and the overflow line"));
             }
         }
     }
