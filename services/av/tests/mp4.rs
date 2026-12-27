@@ -180,6 +180,12 @@ fn readme_examples_run_with_small_media() {
     ] {
         receipt(&run(path, &["convert", png, jpg]));
     }
+    fs::copy(path.join("harbour.png"), path.join("desk.png")).unwrap();
+    fs::write(
+        path.join("regions.json"),
+        r#"{"regions":[{"op":"cover","x":0,"y":0,"w":16,"h":24}]}"#,
+    )
+    .unwrap();
 
     let table = include_str!("../README.md")
         .split_once("## Everyday examples")
@@ -214,7 +220,7 @@ fn readme_examples_run_with_small_media() {
         receipt(&output);
         count += 1;
     }
-    assert_eq!(count, 13);
+    assert_eq!(count, 14);
 }
 
 fn render_mp4(flags: &[&str]) -> (tempfile::TempDir, Value) {

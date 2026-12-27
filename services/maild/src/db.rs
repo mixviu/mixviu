@@ -118,6 +118,7 @@ pub enum DeleteOutcome {
 pub struct Db {
     pub migration: Arc<tokio::sync::Semaphore>,
     pub conn: Arc<Mutex<Connection>>,
+    pub(crate) queue_wake: Arc<tokio::sync::Notify>,
     pub blob_dir: std::path::PathBuf,
     pub sieve_external_domains: Arc<Vec<String>>,
     pub sieve_vacation_external: bool,
@@ -144,6 +145,7 @@ impl Db {
         std::fs::create_dir_all(&blob_dir)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            queue_wake: Default::default(),
             migration: Arc::new(tokio::sync::Semaphore::new(1)),
             blob_dir,
             sieve_external_domains: Arc::new(Vec::new()),
@@ -305,6 +307,26 @@ impl Db {
             }
             tx.commit()?;
             conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_delivery_pending_domain ON smtp_delivery(queue_id,status,recipient_domain)")?;
+            if let Err(error) = conn.execute("ALTER TABLE smtp_delivery ADD COLUMN rcpt_reply TEXT", [])
+                && !error.to_string().contains("duplicate column name")
+            {
+                return Err(error.into());
+            }
+            // Install after the receipt table migration. A terminal outcome
+            // and the owning account's change must commit together.
+            // The trigger still runs if an older binary is started again.
+            // Its changes response may list an ID as both created and updated.
+            conn.execute_batch(
+                "CREATE TRIGGER IF NOT EXISTS smtp_delivery_settled
+                 AFTER UPDATE OF status ON smtp_delivery
+                 WHEN OLD.status IN ('queued','deferred') AND NEW.status IN ('delivered','bounced')
+                 BEGIN
+                     INSERT INTO changelog (account_id,object_type,object_id,change_type)
+                     SELECT s.account_id,'EmailSubmission',s.id,'updated'
+                     FROM email_submissions s JOIN accounts a ON a.id=s.account_id
+                     WHERE s.id=NEW.submission_id;
+                 END;",
+            )?;
             for column in ["allowed_recipients TEXT", "send_rate INTEGER"] {
                 if let Err(e) = conn.execute(&format!("ALTER TABLE accounts ADD COLUMN {column}"), [])
                     && !e.to_string().contains("duplicate column name") { return Err(e.into()); }
@@ -555,6 +577,7 @@ CREATE TABLE IF NOT EXISTS smtp_delivery (
     status TEXT NOT NULL DEFAULT 'queued'
         CHECK(status IN ('queued','delivered','deferred','bounced')),
     last_reply TEXT,
+    rcpt_reply TEXT,
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE(queue_id, recipient, target),
     UNIQUE(submission_id, recipient, target)
