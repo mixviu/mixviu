@@ -429,7 +429,7 @@ fn wire_apply_completed($d)
   end
   if $job.command=="email.account.connect" then
     if $answer.rc!=0 then $wire_views[$job.account]={state:if $answer.body.error_code=="NO_PASSWORD" then "no_password" else "failed" end,error:if $answer.body.error_code=="NO_PASSWORD" then nil else $answer.body.message end,has_password:$answer.body.error_code!="NO_PASSWORD"} end
-    if $answer.rc!=0 and $answer.body.retry==true then wire_retry_later($job.account) else $wire_retry=delete($wire_retry,$job.account) end
+    if $d.rc!=0 or ($answer.rc!=0 and $answer.body.retry==true) then wire_retry_later($job.account) else $wire_retry=delete($wire_retry,$job.account) end
     if $answer.rc==0 and $job.account==$active then
       $session={account:$answer.session.account,accounts:map(keys($answer.session.raw.accounts),fn($k)=merge({id:$k},$answer.session.raw.accounts[$k]))}
       $boxes=$answer.body.mailboxes

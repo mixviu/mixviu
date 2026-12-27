@@ -374,9 +374,12 @@ answer_connect($no_answer);equal($timers["email-connect-local"].delay,5000,"and 
 -- No worker to connect with: the next try still comes.
 $wire_waiting=[];$busy_kept=$wire_running;$wire_running={};fire();$wire_running=$busy_kept
 equal([$wire_views.local.error,$timers["email-connect-local"].delay,asked()],["Mail worker unavailable",10000,[]],"a try that never started is made again")
+-- The worker died on the way: the same.
+fire();wire_completed({tag:{owner:{id:"email-wire-"..to_string($wire_sequence)}},rc:1,body:nil})
+equal([$wire_views.local.error,$timers["email-connect-local"].delay,asked()],["Mail worker failed",20000,[]],"a try whose worker died is made again")
 -- Too many requests are waiting: the same.
 for $i=1 to 512 $wire_pending["other-"..to_string($i)]={command:"other",account:"other"} end
-fire();equal([len(asked()),$timers["email-connect-local"].delay],[512,20000],"a try that was refused is made again")
+fire();equal([len(asked()),$timers["email-connect-local"].delay],[512,40000],"a try that was refused is made again")
 $wire_pending={}
 fire();connected("email-wire-"..to_string($wire_sequence))
 equal([$wire_views.local.state,$wire_retry],["ready",{}],"once connected, nothing waits")
