@@ -52,7 +52,7 @@ fn preview_model($m)
       if not preview_eligible($p) then continue end
       $shown=preview_info($active,$message,$p);$entry=$preview_entries[$p.blobId] ?? {}
       $item.preview={phase:if $shown.state=="shown" then "ready" elif $shown.state=="failed" then "failed" else "pending" end,path:$entry.path}
-      $item.alt="Preview of "..$item.name;$item.status=if $shown.state=="failed" then "Couldn't show "..$item.name..": "..$shown.reason else "Loading "..$item.name.."…" end
+      $item.alt="Preview of "..$item.name;$item.status=table_cell(if $shown.state=="failed" then "Couldn't show "..$item.name..": "..$shown.reason else "Loading "..$item.name.."…" end)
       push($items,$item)
     end
   end

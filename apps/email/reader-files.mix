@@ -26,7 +26,7 @@ fn reader_files_model($m)
   for $p in $parts
     $size=$size+$p.size;$t=$p.transfer;$note=nil
     if $t!=nil then
-      $note=if $t.state=="saving" then "Saving the attachment…" elif $t.state=="opening" then "Opening the attachment…" elif $t.state=="saved" then "Saved "..$t.detail elif $t.state=="opened" then "Opened "..$t.detail else "Not saved: "..$t.detail end
+      $note=table_cell(if $t.state=="saving" then "Saving the attachment…" elif $t.state=="opening" then "Opening the attachment…" elif $t.state=="saved" then "Saved "..$t.detail elif $t.state=="opened" then "Opened "..$t.detail else "Not saved: "..$t.detail end)
     end
     push($items,{key:$p.part,name:$p.name,size:human_size($p.size),label:$p.name.." ("..human_size($p.size)..")",icon:attachment_icon($p.type),enabled:not $p.undecodable,save_only:$p.save_only,note:$note})
   end
