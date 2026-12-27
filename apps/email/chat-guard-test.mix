@@ -105,3 +105,8 @@ selection_completed($changed,{rc:0,body:{ids:["new-mail"],position:0,total:1,que
 equal(last_job(),$changed)
 equal($receipts[2][0],"finish")
 print("chat guard: mail commands, implicit selections and bulk paging pass")
+
+$wire_data.a.select_waiting=true
+$held=selection_folder("email.delete",nil,{},nil)
+if $held.body.error_code!="BUSY" or len(keys($bulk_fetches))>0 then raise("TEST","a list being read again must not be acted on") end
+print("chat guard: select all waits for the list")

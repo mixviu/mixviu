@@ -312,7 +312,12 @@ fn surface_intent($a)
     elif $kind=="selection" then $mail_selection=$p.keys;$mail_focus=if $p.focus!=nil then ($rows[$p.focus] ?? {}).key else nil end
     elif $kind=="everything" then
       if not chat_switch_visible() or ($wire_data[$active] ?? {}).chat_show!="chats" then
-        if chat_switch_visible() then $wire_data[$active].select_state=(($wire_data[$active] ?? {}).mixed ?? {}).queryState end
+        if chat_switch_visible() then
+          $mixed=($wire_data[$active] ?? {}).mixed ?? {}
+          $wire_data[$active].select_state=$mixed.queryState
+          $wire_data[$active].select_waiting=$mixed.stale==true
+          if $mixed.stale==true then wire_refresh_list($active) end
+        end
         $mail_selection=selection_rows($active,$rows);$mail_everything=true
         selection_notice(len($rows)-len($mail_selection))
       end
