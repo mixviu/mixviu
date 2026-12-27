@@ -316,6 +316,9 @@ pub fn command_manifest() -> Vec<::bus::CommandDescriptor> {
     vec![
         CommandDescriptor::new("HELP", &[], "List all commands this service accepts", true),
         CommandDescriptor::new("maild.mesh.deliver", &[], "Lab peer delivery", false),
+        CommandDescriptor::new("maild.mesh.lookup", &[], "Lab domain home lookup", false),
+        CommandDescriptor::new("maild.lab.watch", &[], "Lab account state watch", false),
+        CommandDescriptor::new("maild.lab.seed", &[], "Lab mailbox fixtures", false),
         CommandDescriptor::new(
             "maild.submit",
             &["operation_id", "account", "from", "to", "subject", "text"],
@@ -769,7 +772,8 @@ async fn dispatch_loop(
     max_message_size: usize,
 ) {
     let client = connection.client();
-    let _lanes = mesh_lab::start(&connection, &db);
+    let _lanes = mesh_lab::start(&connection, &db, &mailstore);
+    let mut readers = mesh_lab::Readers::default();
     let mut transfers = crate::blob_lane::Transfers::default();
     let mut maintenance = tokio::task::JoinSet::new();
     while let Some(delivery) = connection.recv_shared().await {
@@ -866,7 +870,12 @@ async fn dispatch_loop(
             discovery: client,
             max_message_size,
         };
-        let (rc, body) = if cmd.command == "maild.mesh.deliver" {
+        let (rc, body) = if matches!(cmd.command.as_str(), "maild.mesh.lookup" | "maild.lab.watch" | "maild.lab.seed") {
+            match readers.command(&connection, &mailstore, cmd, caller).await {
+                Ok(value) => (0, value.to_string()),
+                Err(e) => (10, serde_json::json!({"error":e.to_string()}).to_string()),
+            }
+        } else if cmd.command == "maild.mesh.deliver" {
             match mesh_lab::receive(&db, &mailstore, cmd, caller).await {
                 Ok(value) => (0, value.to_string()),
                 Err(e) => (10, serde_json::json!({"error":e.to_string()}).to_string()),

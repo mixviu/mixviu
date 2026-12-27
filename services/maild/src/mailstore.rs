@@ -1689,6 +1689,10 @@ impl SqliteMailStore {
         }) = Some(sender);
     }
 
+    pub(crate) fn lab_states(&self, account: i32) -> Option<tokio::sync::broadcast::Receiver<crate::jmap::StateChange>> {
+        self.push.read().ok()?.as_ref()?.subscribe(account)
+    }
+
     fn push_states(
         &self,
         account: AccountId,
@@ -1757,6 +1761,7 @@ impl SqliteMailStore {
         set: &SetId,
         f: impl FnOnce(&mut mds::SqliteSetTx<'_>) -> mds::Result<R>,
     ) -> mds::Result<R> {
+        let started = std::time::Instant::now();
         let (result, before, after) = self.mds.with_set_tx(set, |tx| {
             let before = match Self::mail_states(tx) {
                 Err(error) if tx.tx().is_autocommit() => return Err(error),
@@ -1769,6 +1774,9 @@ impl SqliteMailStore {
             };
             Ok((result, before, after))
         })?;
+        if std::env::var_os("LAB_TIMING").is_some() {
+            eprintln!("METRIC store account={account} delivery={delivery} us={}",started.elapsed().as_micros());
+        }
         match (before, after) {
             (Ok(before), Ok(after)) => self.push_states(account, before, after, delivery),
             (before, after) => {

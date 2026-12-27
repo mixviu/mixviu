@@ -250,9 +250,10 @@ async fn create_submission(
     let mut routes = Vec::new();
     for addr in &to_addrs {
         if recipients_seen.insert(addr) {
-            if let Some(node) = crate::bus::mesh_lab::owner(addr)
-                && db::account::get_by_email(&db.conn, addr).await?.is_none()
-            {
+            let home = crate::bus::mesh_lab::domain_home(addr);
+            let direct = db::account::get_by_email(&db.conn, addr).await?.is_some()
+                && crate::bus::mesh_lab::active_here(addr);
+            if let Some(node) = home.or_else(|| crate::bus::mesh_lab::owner(addr)) && !direct {
                 peers.entry(node).or_default().push(addr.clone());
                 continue;
             }

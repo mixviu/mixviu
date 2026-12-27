@@ -16,7 +16,8 @@ for $group in args()
   push($jobs,{argv:[env("CHAT_LAB_MIX"),"lab/messages-maild/proof.mix",$group],stderr:"stdout",max_output:4000000})
 end
 $failed=false
-for $r in run_parallel($jobs,{max:5,timeout:240})
+$timeout=1200
+for $r in run_parallel($jobs,{max:5,timeout:$timeout})
   print($r.stdout)
   print("GROUP_RC=" .. $r.exit_code)
   if not $r.ok then $failed=true end

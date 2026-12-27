@@ -3,10 +3,13 @@ $f=require("fixture.mix")
 $j=require("jmap.mix")
 $root=trim(run_argv_must(["mktemp","-d","/tmp/mail-pair-XXXXXXXX"]))
 print("Evidence " .. $root)
-$nodes=$f.nodes($root,3)
+$group=args()[0]
+$home_node={"home-a":"alpha","home-b":"beta","home-move":"beta","home-down":"gamma"}[$group] ?? ""
+$timing=starts_with($group,"time-") or starts_with($group,"channel-")
+$nodes=$f.nodes($root,3,$home_node=="" ? "alpha" : $home_node)
 $who=trim(run_argv_must(["id","-un"]))
-fn grant($node,$source,$seconds=600,$account=$who)
-  $g=$f.rpc($node,"noded","noded.allow.grant",{node:$source,account:$account,agent:"deny",service:"maild",commands:["maild.mesh.deliver"],transport:"ws-d2",seconds:$seconds})
+fn grant($node,$source,$seconds=1800,$account=$who,$verb="maild.mesh.deliver")
+  $g=$f.rpc($node,"noded","noded.allow.grant",{node:$source,account:$account,agent:"deny",service:"maild",commands:[$verb],transport:"ws-d2",seconds:$seconds})
   print(json_encode($g))
   $f.require_ok($g.rc==0,"grant")
   return $g.body.id
@@ -16,6 +19,12 @@ for $name in ["alpha","beta","gamma"]
   $n=$nodes[$name]
   print(json_encode($f.ready($n,"noded","noded.ping").meta))
   $grants[$name]=grant($n,$name=="alpha" ? "beta" : "alpha")
+  if $home_node!="" then
+    grant($n,$name=="gamma" ? "beta" : "gamma")
+    for $src in ["alpha","beta","gamma"]
+      if $src!=$name then grant($n,$src,1800,$who,"maild.mesh.lookup") end
+    end
+  end
 end
 
 $book={"a@example.test":"alpha","b@example.test":"beta","c@example.test":"gamma","d@example.test":"alpha","missing@example.test":"beta"}
@@ -47,6 +56,14 @@ fn make_node($name,$letter)
   $n.env.LAB_BOOK=json_encode($book)
   $n.env.LAB_ACCOUNT=$who
   $n.env.LAB_ROOT=$n.dir
+  $n.env.LAB_NODE=$name
+  if $home_node!="" then
+    $n.env.LAB_DOMAIN_HOME=$home_node
+    $active={}
+    $active[$n.user]=true
+    write_file($n.dir .. "/active.json",json_encode($active))
+  end
+  if $timing then $n.env.LAB_TIMING="1" end
   $http=socket_at("127.0.0.1")
   $n.base="https://" .. $http
   $n.cert=$n.dir .. "/cert.pem"
@@ -312,10 +329,103 @@ fn mixed($a,$b)
   print("attempts " .. $smtp)
   $f.require_ok(len(keys($row.deliveryStatus))==3 and trim($smtp)=='example.net ["out@example.net"]',"routes")
 end
-$group=args()[0]
+
+fn change_file($n,$file,$data)
+  $path=$n.dir .. "/" .. $file .. ".json"
+  write_file($path .. ".next",json_encode($data))
+  run_argv_must(["mv",$path .. ".next",$path])
+end
+fn add_account($n,$addr)
+  cli($n,["account","add",$addr,"--stdin"],$password .. "\n")
+  return with_account($n,$addr)
+end
+fn with_account($n,$addr)
+  $copy=$n
+  $copy.user=$addr
+  $copy.client=$j.session($n.base,$addr,$password,$n.cert)
+  $copy.inbox=$j.mailbox_id($copy.client,"Inbox")
+  return $copy
+end
+fn home_checks($a,$b)
+  $dir={"a@example.test":{node:"alpha"},"b@example.test":{node:"beta"},"c@example.test":{node:"gamma"}}
+  if $group=="home-a" or $group=="home-b" then
+    $home=$home_node=="alpha" ? $a : $b
+    $dir["*"]={node:$home.name,target:$home.user}
+    change_file($home,"directory",$dir)
+    cli($a,["alias","add","@example.test",$a.user])
+    settled($a,line($a,$b.user,"missing-hint"),$b.user)
+    print(json_encode({home:$home_node,test:"missing hint",a:total_in($a),b:total_in($b)}))
+    $f.require_ok(total_in($a)==0 and total_in($b)==1,"wrong mailbox")
+    $unknown="unlisted@example.test"
+    settled($a,line($a,$unknown,"home-catch"),$unknown)
+    print(json_encode({home:$home_node,test:"home catch",a:total_in($a),b:total_in($b)}))
+    $f.require_ok(total_in($home)==($home_node=="alpha" ? 1 : 2),"home catch-all")
+  else
+    $c=make_node("gamma","c")
+    if $group=="home-down" then
+      change_file($c,"directory",$dir)
+      halt($c)
+      $new=add_account($b,"new@example.test")
+      settled($a,line($a,$a.user,"local-while-home-down"),$a.user)
+      $id=line($a,$new.user,"new-while-home-down")
+      settled($a,$id,$new.user,"queued")
+      print(json_encode({test:"home down",a:total_in($a),b:total_in($b),new:total_in($new)}))
+      $f.require_ok(total_in($a)==1 and total_in($new)==0,"activation")
+      $dir[$new.user]={node:"beta"}
+      change_file($c,"directory",$dir)
+      change_file($b,"active",{"b@example.test":true,"new@example.test":true})
+      $c=boot($c)
+      settled($a,$id,$new.user)
+      print(json_encode({test:"home returns",a:total_in($a),b:total_in($b),new:total_in($new)}))
+      $f.require_ok(total_in($new)==1,"activated")
+    else
+      $addr="move@example.test"
+      $old=add_account($a,$addr)
+      $new=add_account($b,$addr)
+      $dir[$addr]={node:"alpha"}
+      change_file($b,"directory",$dir)
+      change_file($a,"active",{"a@example.test":true,"move@example.test":true})
+      change_file($c,"hints",{"move@example.test":"alpha"})
+      write_file($a.dir .. "/after-file","1")
+      $id=line($c,$addr,"in-flight")
+      $end=monotonic()+8
+      while not exists($a.dir .. "/paused")
+        $f.require_ok(monotonic()<$end,"no in-flight receipt")
+        sleep(0.01)
+      end
+      halt($a)
+      run_argv_must(["rm",$a.dir .. "/paused"])
+      change_file($b,"active",{"b@example.test":true,"move@example.test":true})
+      change_file($a,"active",{"a@example.test":true})
+      $dir[$addr]={node:"beta"}
+      change_file($b,"directory",$dir)
+      $a=boot($a)
+      settled($c,$id,$addr)
+      print(json_encode({test:"in flight",old:total_in($old),new:total_in($new)}))
+      $f.require_ok(total_in($old)==1 and total_in($new)==1,"expected observed duplicate without receipt handover")
+      settled($c,line($c,$addr,"stale-hint"),$addr)
+      print(json_encode({test:"stale hint",old:total_in($old),new:total_in($new)}))
+      $f.require_ok(total_in($old)==1 and total_in($new)==2,"stale hint")
+      dump_log($c)
+    end
+  end
+  for $n in [$a,$b]
+    $f.require_ok(not exists($n.dir .. "/smtp"),"SMTP attempted")
+  end
+end
 print("GROUP " .. $group)
 $a=make_node("alpha","a")
+if $timing then
+  $bench=require("timing.mix")
+  $b=$group=="time-peer" or $group=="time-dead" or starts_with($group,"channel-") ? make_node("beta","b") : nil
+  $bench.measure($group,$a,$b,$f,$j,$password,$maild)
+  exit(0)
+end
 $b=make_node("beta","b")
+if $home_node!="" then
+  home_checks($a,$b)
+  exit(0)
+end
 try
   for $pair in [[$a,$b],[$b,$a]]
     $src=$pair[0]

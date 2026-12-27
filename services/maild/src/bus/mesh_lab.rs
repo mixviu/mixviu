@@ -18,14 +18,52 @@ use std::{
 };
 use tokio::sync::Notify;
 use uuid::Uuid;
+mod readers;
+pub use readers::Readers;
+
+fn local_node() -> String {
+    std::env::var("LAB_NODE").unwrap_or_default()
+}
+
+pub fn domain_home(address: &str) -> Option<String> {
+    if address.rsplit_once('@')?.1.eq_ignore_ascii_case("example.test") {
+        std::env::var("LAB_DOMAIN_HOME").ok().filter(|s| !s.is_empty())
+    } else {
+        None
+    }
+}
+
+fn fixture_list(name: &str) -> Result<Value> {
+    let path = format!("{}/{name}.json", std::env::var("LAB_ROOT")?);
+    Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+}
+
+pub fn active_here(address: &str) -> bool {
+    domain_home(address).is_none()
+        || fixture_list("active").ok().is_some_and(|v| v[address] == true)
+}
+
+fn lookup(address: &str) -> Result<Value> {
+    ensure!(domain_home(address).as_deref() == Some(&local_node()), "home only");
+    let book = fixture_list("directory")?;
+    Ok(book[address].as_object().map(|v|json!(v)).unwrap_or_else(||book["*"].clone()))
+}
+
+fn verified_peer(caller: Caller<'_>) -> Result<&::bus::native_session::DeliveryIdentity> {
+    let Caller::Remote(peer) = caller else { anyhow::bail!("remote only") };
+    ensure!(peer.service.as_deref() == Some("maild") && peer.account.name_resolved
+        && peer.account.name == std::env::var("LAB_ACCOUNT")? && peer.allow.is_some(), "maild identity required");
+    Ok(peer)
+}
 
 static MAP: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
     std::env::var("LAB_BOOK")
         .map(|s| serde_json::from_str(&s).unwrap())
         .unwrap_or_default()
 });
-static LANES: LazyLock<BTreeMap<String, Notify>> =
-    LazyLock::new(|| MAP.values().map(|n| (n.clone(), Notify::new())).collect());
+static LANES: LazyLock<BTreeMap<String, Notify>> = LazyLock::new(|| {
+    MAP.values().cloned().chain(domain_home("a@example.test")).map(|n| (n, Notify::new())).collect()
+});
 pub fn owner(addr: &str) -> Option<String> {
     MAP.get(&addr.to_ascii_lowercase()).cloned()
 }
@@ -33,13 +71,15 @@ pub fn wake(node: &str) {
     LANES[node].notify_one()
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Batch {
     account: i32,
     email: Uuid,
     from: String,
     to: Vec<String>,
     data: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    original: Option<String>,
 }
 fn setup(c: &rusqlite::Connection) -> Result<()> {
     c.execute_batch("CREATE TABLE IF NOT EXISTS peer_jobs(seq INTEGER PRIMARY KEY AUTOINCREMENT,peer TEXT,submission TEXT,payload TEXT,UNIQUE(peer,submission))")?;
@@ -65,6 +105,7 @@ pub fn save(
         from: from.into(),
         to,
         data: STANDARD.encode(data),
+        original: None,
     };
     tx.execute(
         "INSERT INTO peer_jobs(peer,submission,payload) VALUES(?,?,?)",
@@ -73,14 +114,15 @@ pub fn save(
     Ok(())
 }
 
-pub fn start(connection: &Arc<VerifiedConnection>, db: &Db) -> tokio::task::JoinSet<()> {
+pub fn start(connection: &Arc<VerifiedConnection>, db: &Db, store: &Arc<SqliteMailStore>) -> tokio::task::JoinSet<()> {
     let mut tasks = tokio::task::JoinSet::new();
     for (node, signal) in LANES.iter() {
         let conn = connection.clone();
         let db = db.clone();
+        let store = store.clone();
         tasks.spawn(async move {
             loop {
-                match next(&db,&conn,node).await {
+                match next(&db,&store,&conn,node).await {
                     Ok(true)=>continue,
                     Ok(false)=>signal.notified().await,
                     Err(e)=>{
@@ -104,7 +146,7 @@ fn stop(point: &str) {
         }
     }
 }
-async fn next(db: &Db, conn: &VerifiedConnection, node: &str) -> Result<bool> {
+async fn next(db: &Db, store: &Arc<SqliteMailStore>, conn: &VerifiedConnection, node: &str) -> Result<bool> {
     let job = {
         let c = db.conn.lock().unwrap();
         setup(&c)?;
@@ -164,7 +206,9 @@ async fn next(db: &Db, conn: &VerifiedConnection, node: &str) -> Result<bool> {
             }
         }
     }
-    let reply = tokio::time::timeout(
+    let reply = if domain_home(&batch.to[0]).is_some() {
+        resolve_batch(db, store, conn, node, &batch).await?
+    } else { tokio::time::timeout(
         Duration::from_secs(2),
         conn.client().call(
             &destination,
@@ -172,7 +216,7 @@ async fn next(db: &Db, conn: &VerifiedConnection, node: &str) -> Result<bool> {
             serde_json::to_value(&batch)?,
         ),
     )
-    .await??;
+    .await?? };
     eprintln!(
         "LAB call {node} seq={seq} us={} bytes={} result={reply}",
         before.elapsed().as_micros(),
@@ -205,6 +249,49 @@ async fn next(db: &Db, conn: &VerifiedConnection, node: &str) -> Result<bool> {
     tx.execute("DELETE FROM peer_jobs WHERE seq=?", [seq])?;
     tx.commit()?;
     Ok(true)
+}
+
+async fn resolve_batch(db: &Db, store: &Arc<SqliteMailStore>, conn: &VerifiedConnection, home: &str, batch: &Batch) -> Result<Value> {
+    let mut outcomes = json!({});
+    for address in &batch.to {
+        if let Some(hint) = fixture_list("hints").ok().and_then(|v| v[address].as_str().map(str::to_owned)) {
+            let answer = deliver_to(db, store, conn, &hint, address, address, batch).await?;
+            if answer != "550 not local" {
+                outcomes[address] = json!(answer);
+                continue;
+            }
+            eprintln!("LAB stale hint {address} {hint}");
+        }
+        let entry = if home == local_node() {
+            lookup(address)?
+        } else {
+            tokio::time::timeout(Duration::from_secs(2), conn.client().call(
+                &format!("maild.{home}"), "maild.mesh.lookup", json!({"address":address}),
+            )).await??
+        };
+        if entry.is_null() {
+            outcomes[address] = json!("550 no such address");
+            continue;
+        }
+        let node = entry["node"].as_str().ok_or_else(||anyhow::anyhow!("missing owner"))?;
+        let target = entry["target"].as_str().unwrap_or(address);
+        let answer = deliver_to(db, store, conn, node, target, address, batch).await?;
+        outcomes[address] = json!(if answer == "550 not local" { "451 home record changed".into() } else { answer });
+    }
+    Ok(outcomes)
+}
+
+async fn deliver_to(db: &Db, store: &Arc<SqliteMailStore>, conn: &VerifiedConnection, node: &str, target: &str, original: &str, batch: &Batch) -> Result<String> {
+    let mut batch = batch.clone();
+    batch.original = Some(original.into());
+    batch.to = vec![target.into()];
+    if node == local_node() {
+        return file(db, store, node, &batch, target, &STANDARD.decode(&batch.data)?).await;
+    }
+    let value = tokio::time::timeout(Duration::from_secs(2), conn.client().call(
+        &format!("maild.{node}"), "maild.mesh.deliver", serde_json::to_value(&batch)?,
+    )).await??;
+    Ok(value[target].as_str().ok_or_else(||anyhow::anyhow!("missing receipt"))?.into())
 }
 
 pub(crate) struct Receipt {
@@ -265,8 +352,9 @@ pub async fn receive(
     cmd: &IncomingCommand,
     caller: Caller<'_>,
 ) -> Result<Value> {
-    let Caller::Remote(peer) = caller else {
-        anyhow::bail!("remote only")
+    let peer = match caller {
+        Caller::Remote(peer) => peer,
+        _ => anyhow::bail!("remote only"),
     };
     eprintln!(
         "LAB caller {} {} {:?} allow={}",
@@ -275,13 +363,7 @@ pub async fn receive(
         peer.service,
         peer.allow.is_some()
     );
-    ensure!(
-        peer.service.as_deref() == Some("maild")
-            && peer.account.name_resolved
-            && peer.account.name == std::env::var("LAB_ACCOUNT")?
-            && peer.allow.is_some(),
-        "maild identity required"
-    );
+    verified_peer(caller)?;
     let b: Batch =
         serde_json::from_value(super::try_resolve_args(cmd).map_err(anyhow::Error::msg)?)?;
     let data = STANDARD.decode(&b.data)?;
@@ -332,11 +414,14 @@ async fn file(
     addr: &str,
     data: &[u8],
 ) -> Result<String> {
+    if !active_here(addr) {
+        return Ok("550 not local".into());
+    }
     let Some(a) = db::account::get_by_email(&db.conn, addr).await? else {
         return Ok("550 not local".into());
     };
     let mut r = Receipt {
-        key: json!([node, b.account, b.email, addr]).to_string(),
+        key: json!([node, b.account, b.email, b.original.as_deref().unwrap_or(addr)]).to_string(),
         auto: None,
         digest: blake3::hash(&serde_json::to_vec(&(&b.from, &b.data))?)
             .to_hex()
@@ -397,6 +482,7 @@ async fn file(
                     from: addr.into(),
                     to: vec![b.from.clone()],
                     data: STANDARD.encode(bytes),
+                        original: None,
                 })?);
             }
             for f in p.filings {

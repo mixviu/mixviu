@@ -31,7 +31,7 @@ fn launch($argv,$where,$log)
     stdout:{file:$log},stderr:{file:$log .. ".err"}})
 end
 
-fn nodes($root,$count=2)
+fn nodes($root,$count=2,$hub="alpha")
   chmod($root,0o711)
   $mesh="example.test"
   $secrets=$root .. "/keys.db"
@@ -52,7 +52,7 @@ fn nodes($root,$count=2)
   end
   $inventory=$root .. "/inventory.mix"
   write_file($inventory,data_encode({inventory:{unsigned:true,schema_version:1,mesh:$mesh,
-    subnet:"127.0.0.0/24",epoch:1,hub:["alpha"],members:$members}}))
+    subnet:"127.0.0.0/24",epoch:1,hub:[$hub],members:$members}}))
   $signed=$root .. "/inventory.signed"
   run_argv_must(concat($keycmd,["sign",$inventory,"--out",$signed]))
   $db=sqlopen($secrets)
