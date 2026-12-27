@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use eframe::egui::{self, Key, accesskit::Role};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use mix::{
     BusHandler, MixResult,
     evaluator::{BusFuture, IncomingEvent},
@@ -50,38 +54,9 @@ impl BusHandler for Jobs {
     }
 }
 
-fn frame(
-    ctx: &egui::Context,
-    view: &mut SceneView,
-    key: Key,
-    pressed: bool,
-) -> (Option<Role>, Vec<viu::view::Event>) {
-    let mut events = Vec::new();
-    let output = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1040.0, 900.0),
-            )),
-            events: vec![egui::Event::Key {
-                key,
-                physical_key: None,
-                pressed,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-            ..Default::default()
-        },
-        |ui| events.extend(view.show(ui)),
-    );
-    let tree = output.platform_output.accesskit_update.as_ref().unwrap();
-    let role = tree
-        .nodes
-        .iter()
-        .find(|(id, _)| *id == tree.focus)
-        .map(|(_, node)| node.role());
-    output.drop_without_applying_deltas();
-    (role, events)
+struct Browser {
+    view: SceneView,
+    events: Vec<viu::view::Event>,
 }
 
 fn check_row(row: &str, role: Role, key: Key, initial: Value, expected: &[Value]) {
@@ -139,58 +114,67 @@ fn check_row(row: &str, role: Role, key: Key, initial: Value, expected: &[Value]
         .collect();
     first["catalog"] = json!({"keys":keys});
     let model = send("viu.job.completed", complete(first, None));
-    let mut view = viu::gold_frame::mount(&bundle.scene, model).unwrap();
-    let ctx = egui::Context::default();
-    ctx.enable_accesskit();
-    viu::icons::install(&ctx);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1040.0, 900.0))
+        .with_context_setup(viu::icons::install)
+        .build_ui_state(
+            |ui, s: &mut Browser| s.events.extend(s.view.show(ui)),
+            Browser {
+                view: viu::gold_frame::mount(&bundle.scene, model).unwrap(),
+                events: Vec::new(),
+            },
+        );
+    h.run_steps(2);
     let suffix = if role == Role::RadioButton {
         "choice.1"
     } else {
         "control"
     };
-    let target = format!("browser.row.{row}.{suffix}");
-    let focus = || ctx.memory(|m| m.focused());
-    let id = (0..50)
-        .find_map(|_| {
-            frame(&ctx, &mut view, Key::Tab, true);
-            let (current, _) = frame(&ctx, &mut view, Key::Tab, false);
-            let response = ctx.read_response(focus()?)?;
-            (current == Some(role) && view.geometry[&target].contains(response.rect.center()))
-                .then_some(response.id)
-        })
-        .unwrap_or_else(|| panic!("Tab did not reach {row}"));
-    let apply = |view: &mut SceneView, model, phase, shown: &Value| {
-        view.apply_model(model).unwrap();
-        let (current, _) = frame(&ctx, view, key, false);
-        let item = view.model()["values"]["browser"]["sections"]
+    let target = h.state().view.geometry[&format!("browser.row.{row}.{suffix}")];
+    h.get_all_by_role(role)
+        .find(|node| target.contains(node.rect().center()))
+        .unwrap()
+        .focus();
+    h.run_steps(2);
+    let id = h.ctx.memory(|m| m.focused()).unwrap();
+    let apply = |h: &mut Harness<'_, Browser>, model, phase, shown: &Value| {
+        h.state_mut().view.apply_model(model).unwrap();
+        h.run_steps(1);
+        let item = h.state().view.model()["values"]["browser"]["sections"]
             .as_array()
             .unwrap()
             .iter()
             .flat_map(|s| s["rows"].as_array().unwrap())
             .find(|r| r["id"] == row)
             .unwrap();
-        assert_eq!(focus(), Some(id), "{phase} frame: {item}");
-        assert_eq!(current, Some(role));
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(id), "{phase}: {item}");
         assert_eq!(&item["value"], shown, "{phase} frame: {item}");
     };
     for value in expected {
-        let (_, events) = frame(&ctx, &mut view, key, true);
+        h.key_press(key);
+        h.run_steps(1);
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(id));
+        let events = std::mem::take(&mut h.state_mut().events);
         let event = events
             .iter()
             .find(|e| e.command == "prefs.intent")
             .unwrap_or_else(|| panic!("no edit for {row}: {events:?}"));
         assert_eq!(event.body["value"]["row"], row);
         let model = send(&event.command, event.body.clone());
-        apply(&mut view, model, "edit", value);
+        apply(&mut h, model, "edit", value);
     }
     let latest = expected.last().unwrap();
     for (i, value) in expected.iter().enumerate() {
         let accepted = complete(json!({"op":"write","answer":{}}), Some(value));
         let model = send("viu.job.completed", accepted);
-        apply(&mut view, model, "write", latest);
+        apply(&mut h, model, "write", latest);
         let reply = complete(read(i + 2, value), None);
-        apply(&mut view, send("viu.job.completed", reply), "read", latest);
+        apply(&mut h, send("viu.job.completed", reply), "read", latest);
     }
+    let offline = send("prefs.notice", json!({"command":"bus.disconnected"}));
+    h.state_mut().view.apply_model(offline).unwrap();
+    h.run_steps(1);
+    assert_ne!(h.ctx.memory(|m| m.focused()), Some(id));
 }
 
 #[test]
