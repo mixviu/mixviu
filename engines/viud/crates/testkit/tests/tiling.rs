@@ -468,12 +468,13 @@ fn client_split_keeps_its_shape_through_a_fill() {
     refresh_tiles(&mut h, &windows);
     h.roundtrip();
     let target = json!({"id":left.0,"generation":left_generation});
-    for _ in 0..2 {
+    // The second answer is rounded up to a whole video block.
+    for height in [1080, 1088] {
         command(&mut h, &term, "comp.window.minimize", target.clone());
         refresh_tiles(&mut h, &windows);
         h.roundtrip();
         assert_eq!(slot::decided_size(&video), Some((1920, 1080).into()));
-        h.client.attach(&surface, 1920, 1080);
+        h.client.attach(&surface, 1920, height);
         h.roundtrip();
         refresh_tiles(&mut h, &windows);
         command(&mut h, &term, "comp.window.restore", target.clone());

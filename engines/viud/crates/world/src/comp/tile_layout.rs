@@ -362,12 +362,17 @@ pub(super) fn refresh_clients(comp: &mut CompState, space: &Space<Window>, usabl
         old.whole_area_buffer = old.whole_area_buffer.filter(|&(id, size)| {
             source.is_some_and(|(owner, window)| owner == id && window.geometry().size == size)
         });
+        // A client can round its answer to a fill, but an answer of another
+        // shape is its own.
+        let answers_fill = |id, window: &Window| {
+            let whole = decor::window::content_area(window, area).size;
+            spec.fill
+                && slot::decided_size(window) == Some(whole)
+                && !reshaped(whole, window.geometry().size)
+                && can_fill(comp, space, id, &key.0, key.1, None)
+        };
         if let Some((id, window)) = source
-            && (geometry::fullscreen_committed(window)
-                || spec.fill
-                    && slot::decided_size(window) == Some(window.geometry().size)
-                    && window.geometry().size == decor::window::content_area(window, area).size
-                    && can_fill(comp, space, id, &key.0, key.1, None))
+            && (geometry::fullscreen_committed(window) || answers_fill(id, window))
         {
             old.whole_area_buffer = Some((id, window.geometry().size));
         }
