@@ -66,6 +66,8 @@ print("chat view: unread counts use the Inbox mark and omit the Chat mailbox")
 include "chat-owner.mix"
 $active="local";$mode="mail";$wire_sessions={local:$known};$wire_open_targets={local:"old-mail-read"};$wire_data={local:{}}
 $queued=[];$status="";$ctx={pid:1}
+fn selection_cancel($account)
+end
 fn wire_refuse($code,$msg)
   return {rc:10,body:{error_code:$code,message:$msg}}
 end

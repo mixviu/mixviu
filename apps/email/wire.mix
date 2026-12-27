@@ -555,7 +555,13 @@ fn wire_apply_completed($d)
     $status=if $answer.body.opened then "The print page is open in the browser: "..$answer.body.path else "No browser to print with: open "..$answer.body.path.." yourself" end
     if $job.args._left_chats then $status=$status.." Chats were left alone." end
   end
-  if $job.token!=nil then viu_reply("finish",$job.token,{rc:$answer.rc,body:$answer.body}) end
+  if $job.token!=nil then
+    $public=$answer.body
+    if $answer.rc==0 and $public.mixed!=nil then
+      $public=merge(delete($public,"mixed"),{chats:$wire_chat_view.public_rows($job.account,$public.mixed)})
+    end
+    viu_reply("finish",$job.token,{rc:$answer.rc,body:$public})
+  end
   if $answer.rc==0 and contains(["email.mark","email.move","email.junk","email.delete","email.mailbox.create","email.mailbox.rename","email.mailbox.delete"],$job.command) then
     wire_refresh_boxes($job.account)
     $left=false

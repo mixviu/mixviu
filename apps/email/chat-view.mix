@@ -102,6 +102,18 @@ fn selected_chat($mixed,$account,$key)
   if $mixed==nil then return nil end
   return filter(values($mixed.chats),fn($row)=$chat.key($account,$row.id)==$key)[0]
 end
+fn public_rows($account,$mixed)
+  if $mixed==nil then return [] end
+  $rows=[]
+  for $id in $mixed.ids
+    $r=$mixed.chats[$id]
+    if $r!=nil then
+      push($rows,{key:$chat.key($account,$r.id),id:$r.id,topic:$r.topic,peer:$r.peer,
+        newestAt:$r.newestAt,unread:$r.unread,stuck:$r.stuck!=nil,matchSeq:$r.matchSeq})
+    end
+  end
+  return $rows
+end
 fn mail_ids($page)
   return filter($page.ids,fn($id)=$page.chats[$id]==nil)
 end
