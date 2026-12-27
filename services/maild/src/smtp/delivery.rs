@@ -687,8 +687,12 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
                         // `deliver_to_domain` errors below.
                         tracing::error!(queue_id = entry.id, error = %e, "CAS get_blob failed transiently");
                         if entry.attempts >= 9 {
-                            queue::mark_permanent_failure(&state.db.conn, entry.id, queue::IO_REPLY)
-                                .await?;
+                            queue::mark_permanent_failure(
+                                &state.db.conn,
+                                entry.id,
+                                queue::IO_FAILED_REPLY,
+                            )
+                            .await?;
                         } else {
                             queue::mark_failed(&state.db.conn, entry.id, queue::IO_REPLY).await?;
                         }
@@ -697,8 +701,12 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
                     Err(e) => {
                         tracing::error!(queue_id = entry.id, error = %e, "spawn_blocking failed");
                         if entry.attempts >= 9 {
-                            queue::mark_permanent_failure(&state.db.conn, entry.id, queue::IO_REPLY)
-                                .await?;
+                            queue::mark_permanent_failure(
+                                &state.db.conn,
+                                entry.id,
+                                queue::IO_FAILED_REPLY,
+                            )
+                            .await?;
                         } else {
                             queue::mark_failed(&state.db.conn, entry.id, queue::IO_REPLY).await?;
                         }
