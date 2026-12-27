@@ -9,6 +9,7 @@ $entry={id:"a",url:"https://example.com",user:"person@example.com"}
 $entries=[$entry]
 $active="a";$box="inbox";$message={id:"previous-mail"};$total=3;$status="";$fixture=false;$reader_markdown=false
 $mail_selection=[];$mail_sort={column:"date",order:"descending"};$form=nil
+$receipts=[]
 $wire_sessions.a={account:"server",raw:{capabilities:{},accounts:{server:{accountCapabilities:{}}}}}
 $wire_sessions.a.raw.capabilities[$cap]={version:1}
 $wire_sessions.a.raw.accounts.server.accountCapabilities[$cap]={maySend:true}
@@ -20,6 +21,12 @@ fn chat_owner_visible()
   return true
 end
 fn chat_owner_close()
+end
+-- lint: ignore MIX-W2313
+fn viu_reply($step,$token,$answer)
+  global $receipts
+  push($receipts,[$step,$token,$answer])
+  return true
 end
 fn form_open($action,$ids,$account)
   global $form
@@ -75,10 +82,26 @@ equal(selection_act("delete").rc,0)
 $page=last_job()
 equal($page.args.chat_show,"mail")
 equal($page.args.query,"lunch")
-selection_completed($page,{rc:0,body:{ids:["chosen-mail"],total:2,queryState:"old"}})
+selection_completed($page,{rc:0,body:{ids:["chosen-mail"],position:0,total:2,queryState:"old"}})
 $next=last_job()
 equal($next.args.offset,1)
-selection_completed($next,{rc:0,body:{ids:["new-mail"],total:2,queryState:"changed"}})
+selection_completed($next,{rc:0,body:{ids:["new-mail"],position:1,total:2,queryState:"changed"}})
 equal($status,"The list changed. Select the emails again.")
 equal($form.ids,["chosen-mail"])
+$wire_data.a.select_state="selected"
+equal(wire_start("email.mark",{read:false},{headers:{"viu-call":"request-1"}}).rc,0)
+equal(map($receipts,fn($r)=$r[0]),["hold"])
+$ids_job=last_job()
+equal($ids_job.args.chat_show,"mail")
+selection_completed($ids_job,{rc:0,body:{ids:["loaded-line","chosen-mail"],position:0,total:2,queryState:"selected"}})
+equal(last_job().command,"email.mark")
+equal(last_job().args.ids,["chosen-mail"])
+equal(last_job().args.read,false)
+equal(last_job().token,"request-1")
+equal(map($receipts,fn($r)=$r[0]),["hold"])
+equal(wire_start("email.delete",{destroy:false},{headers:{"viu-call":"request-2"}}).rc,0)
+$changed=last_job()
+selection_completed($changed,{rc:0,body:{ids:["new-mail"],position:0,total:1,queryState:"another"}})
+equal(last_job(),$changed)
+equal($receipts[2][0],"finish")
 print("chat guard: mail commands, implicit selections and bulk paging pass")

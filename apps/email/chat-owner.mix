@@ -183,6 +183,11 @@ fn chat_owner_pane()
   if not chat_owner_visible() or $chat_state.form!=nil then return nil end
   return $chat_state.panes[$chat_state.active ?? ""]
 end
+fn chat_owner_read_current($request)
+  $p=chat_owner_pane()
+  $slot=$chat_state.redirects[$request.slot] ?? $request.slot
+  return $p!=nil and $chat_state.active==$slot and $p.bottom and not $p.detached
+end
 fn chat_owner_info()
   $pane=chat_owner_pane()
   if $pane==nil then return nil end

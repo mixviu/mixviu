@@ -99,6 +99,11 @@ $wrong[$cap].chats.ordinary=$row
 equal(run_wire("query",$q,"Email/query",$params,$wrong).body.error_code,"CHAT_REPLY")
 $q[$cap].show="chats"
 equal(run_wire("query",$q,"Email/query",merge($q,{calculateTotal:true}),merge($query,{ids:["email"],total:1})).rc,0)
+$q[$cap].show="mail"
+equal(run_wire("query",$q,"Email/query",merge($q,{calculateTotal:true}),$query).body.error_code,"CHAT_REPLY")
+$only_mail=merge($query,{ids:["ordinary"],total:1})
+$only_mail[$cap]={chats:{}}
+equal(run_wire("query",$q,"Email/query",merge($q,{calculateTotal:true}),$only_mail).body.ids,["ordinary"])
 
 $session.raw.capabilities["urn:ietf:params:jmap:core"]={maxCallsInRequest:2}
 $calls=[]

@@ -114,11 +114,12 @@ fn model($state)
     editor:control("chat-message-"..$generation,"editor","Message",$text,{
       enabled:$p.available==true and $p.capable==true,plain:true,rows:2,max_rows:8,submit_chord:"Shift+Enter",
       placeholder:"Message · Shift+Enter sends"}),
-    send:button("chat-send",$send_text,$send),blocked:heading("chat-blocked",$why),
+    send:button("chat-send-"..$generation,$send_text,$send),blocked:heading("chat-blocked",$why),
     show_blocked:$why!="" and $why!=$notice and $send_text=="Send" and ($waiting or not $trouble) and ($p.loaded or $p.id==nil),
     notice:heading("chat-note",$notice),show_notice:$notice!="",
     trouble:heading("chat-trouble",$waiting_note),show_trouble:$waiting_note!="",
-    retry:button("chat-retry","Retry",$p.available==true and $p.mutation==nil),discard:button("chat-discard","Discard",$p.mutation==nil),trouble_actions:$trouble,
+    retry:button("chat-retry-"..$generation,"Retry",$p.available==true and $p.mutation==nil),
+    discard:button("chat-discard-"..$generation,"Discard",$p.mutation==nil),trouble_actions:$trouble,
     email:button("chat-email","Write an email"),show_email:$email,
     add:button("chat-add-file","Add files",$file_count<10),has_draft_files:len($draft_blocks)>0,
     draft_files:control("chat-draft-files","block-list","Draft files",$draft_blocks,{max_height:144}),
@@ -153,8 +154,10 @@ fn intent($state,$input,$line_id=nil)
   elif $action=="set" and $id=="chat-new-topic" then
     return {kind:"new_input",topic:$value}
   elif $action=="activate" then
-    if $id=="chat-send" then return {kind:"submit",slot:$slot,text:$p.draft,lineId:$line_id} end
-    $events={"chat-older":"older","chat-newer":"newer","chat-retry":"retry","chat-discard":"discard","chat-email":"write_email",
+    if $id=="chat-send-"..$generation then return {kind:"submit",slot:$slot,text:$p.draft,lineId:$line_id} end
+    if $id=="chat-retry-"..$generation then return {kind:"retry",slot:$slot} end
+    if $id=="chat-discard-"..$generation then return {kind:"discard",slot:$slot} end
+    $events={"chat-older":"older","chat-newer":"newer","chat-email":"write_email",
       "chat-new-email":"write_email","chat-start":"new_submit","chat-add":"pick_files"}
     if $events[$id]!=nil and ($id!="chat-add" or $state.files_enabled) then return {kind:$events[$id],slot:$slot} end
   end

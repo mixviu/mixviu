@@ -117,7 +117,7 @@ fn reconcile($page,$list,$emails,$rows,$changes)
       $next=sort_values($old_id,$row,nil,$sort)
       $page.chats[$old_id]=$row
       $changed=true
-      if not deep_eq($prior,$next) then
+      if not deep_eq($prior,$next) or $old.newestSeq!=$row.newestSeq then
         $ties=any(values($keys),fn($key)=$key.id!=$old_id and $key.at==$next.at and ($date or $key.primary==$next.primary))
         $first=$page.ids[0]
         $last=$page.ids[len($page.ids)-1]

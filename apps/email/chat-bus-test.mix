@@ -73,6 +73,10 @@ equal(chat_owner_command("email.chat.new",{to:"person@example.com",topic:"Lunch"
 equal(newest().op,"lookup")
 equal(newest().args,{to:"person@example.com"})
 equal(chat_owner_info(),nil)
+$old_button=$owned_chat_scene.model(merge($chat_state,{form:nil})).send.id
+equal(chat_owner_command("email.chat.open",{id:"other-chat"}).rc,0)
+equal(chat_owner_intent({id:$old_button,action:"activate"}).rc,10)
+equal(newest().op,"get")
 $wire_sessions.local.raw.accounts.server.accountCapabilities[$cap].maySend=false
 equal(chat_owner_command("email.chat.new",{}).body.message,"The selected account can’t send chats.")
 print("chat Bus: six commands, action discovery, validation and text-free info pass")

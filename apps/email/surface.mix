@@ -197,11 +197,13 @@ fn surface_list_position($offset,$query=nil,$search=false)
   return $chat_view.list_position({mailbox:$box,limit:$mail_settings.page_size},$mail_sort,$offset,$text)
 end
 fn surface_list_show($show)
-  global $wire_data
+  global $wire_data,$mail_everything
   if not chat_switch_visible() then return wire_refuse("DISABLED","Chat views are available in a chat-enabled Inbox.") end
   if not contains(["all","mail","chats"],$show) then return wire_refuse("INVALID_ARGUMENT","Choose All, Mail or Chats.") end
   $data=$wire_data[$active]
   if ($data.chat_show ?? "all")==$show then return {rc:0,body:{show:$show}} end
+  selection_cancel($active)
+  $mail_everything=false
   $wire_data[$active].chat_show=$show
   $args=merge($data.list_args ?? {},{account:$active,mailbox:$box,offset:0})
   return wire_start("email.list",$args,nil,"list")
@@ -307,6 +309,7 @@ fn surface_intent($a)
     elif $kind=="selection" then $mail_selection=$p.keys;$mail_focus=if $p.focus!=nil then ($rows[$p.focus] ?? {}).key else nil end
     elif $kind=="everything" then
       if not chat_switch_visible() or ($wire_data[$active] ?? {}).chat_show!="chats" then
+        if chat_switch_visible() then $wire_data[$active].select_state=(($wire_data[$active] ?? {}).mixed ?? {}).queryState end
         $mail_selection=selection_rows($active,$rows);$mail_everything=true
       end
     elif $kind=="cancel" then selection_cancel($active,true)
@@ -334,6 +337,7 @@ fn surface_intent($a)
     if not search_fits($a.value) then return wire_refuse("INVALID_ARGUMENT","Search text can be up to 4,096 bytes") end
     $search_text=$a.value
     if $a.action=="submit" then
+      selection_cancel($active);$mail_everything=false
       $search_args=if chat_switch_visible() then surface_list_position(0,$search_text,true) else {mailbox:$box,query:$search_text,limit:$mail_settings.page_size} end
       wire_start("email.list",$search_args,nil,"list")
     end
