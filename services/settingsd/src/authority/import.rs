@@ -46,7 +46,8 @@ pub(super) fn check_names<'a>(mut names: impl Iterator<Item = &'a String>) -> Re
     if names.any(|name| name.len() > registry::MAX_KEY_BYTES) {
         return Err(json!({
             "status":"validation_failed",
-            "hint":format!("Use settings names of at most {} bytes", registry::MAX_KEY_BYTES)
+            "message":"A name in this batch is too long",
+            "hint":format!("Use settings names, reset selectors and source names of at most {} bytes", registry::MAX_KEY_BYTES)
         }));
     }
     Ok(())
@@ -62,21 +63,27 @@ fn checked_marker(key: &str, marker: Marker) -> Result<Value, Value> {
     if bytes.len() > MAX_MARKER_BYTES {
         return Err(json!({
             "status":"validation_failed",
+            "message":"The import record for this group would be too large",
             "hint":"Import records are limited to 32 KiB. Use shorter names or fewer keys."
         }));
     }
     Ok(value)
 }
 
+/// The bytes `text` takes in the store, where a control character is six.
+fn stored_len(text: &str) -> usize {
+    json!(text).to_string().len() - 2
+}
+
 fn refusal(code: &str, hint: &str) -> ImportRefusal {
     // Some registry diagnostics quote the supplied value or field name.
     // Keep a useful instruction instead of a fragment of that input.
-    let code = if code.len() <= 32 {
+    let code = if stored_len(code) <= 32 {
         code
     } else {
         "validation_failed"
     };
-    let hint = if hint.len() <= 128 {
+    let hint = if stored_len(hint) <= 128 {
         hint
     } else {
         "Check the value against settings.describe for this key"
@@ -373,6 +380,18 @@ mod tests {
         let hint = error["hint"].as_str().unwrap();
         assert!(!hint.is_empty() && hint.len() <= 128);
         assert!(!hint.contains('é'));
+    }
+
+    #[test]
+    fn a_refusal_is_bounded_by_the_bytes_it_stores() {
+        let kept = refusal("bad", &"a".repeat(128));
+        assert_eq!((kept.code.as_str(), kept.hint.len()), ("bad", 128));
+        // Each is short enough as text, and too long once it is escaped.
+        for hint in ["\u{1}".repeat(22), "\"".repeat(65), "\\".repeat(65)] {
+            let refused = refusal(&"\u{1}".repeat(6), &hint);
+            assert_eq!(refused.code, "validation_failed");
+            assert!(refused.hint.starts_with("Check the value"), "{hint:?}");
+        }
     }
 
     #[test]
