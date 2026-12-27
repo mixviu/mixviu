@@ -44,7 +44,7 @@ end
 --     delta and stays in all.
 --   test-blobd-bus (in all and test; in delta when blobd or noded is
 --     selected): blobd's ignored broker test against this tree's noded and
---     blobd. Skips while the tree has no services/blobd/src/bus_v2_tests.rs.
+--     blobd. Red when the tree has no services/blobd/src/bus_v2_tests.rs.
 --   release-mix (not in all): release build of mix, refused if it links the test hooks.
 --   stage-install [--dir DIR] (not in all): copy the built debug engine and
 --   service binaries, by name, into DIR/bin (default target/stage-install,
@@ -228,8 +228,7 @@ end
 fn stage_test_blobd_bus()
   $blobd = require("ci/blobd_bus.mix")
   if not is_file($blobd.test_file) then
-    print("::notice::Skipping test-blobd-bus: this tree has no " .. $blobd.test_file)
-    return
+    raise("BLOBD_BUS_TEST", "this tree has no " .. $blobd.test_file .. "; if the branch is older than the test, merge main. To move the test, first land a tools-only PR whose tools/ci/blobd_bus.mix takes both paths: the gate uses the tools on main")
   end
   -- The exact-revision noded and blobd the test drives, built from this tree.
   run_step($blobd.build)
@@ -401,7 +400,7 @@ fn stage_mix_scripts($mix, $test_env, $bin)
   -- Standalone Mix tests, listed before the PR that adds them lands
   -- (provision before you require): a missing path is skipped.
   $asset_licenses = "libraries/toolkit/tests/asset_licenses_test.mix"
-  for $case in ["apps/monitor/policy-test.mix", "apps/monitor/core-test.mix", "apps/monitor/history-test.mix", "apps/monitor/wire-test.mix", "apps/monitor/fetch-test.mix", "apps/screenshot/policy-test.mix", "share/scenes/panel/status-test.mix", "share/scenes/topbar/bus-activity-test.mix", "engines/viud/scripts/lib/restore-test.mix", "engines/viud/tests/desk_pair_test.mix", "tools/ci/scene_literals_test.mix", "services/webd/vhosts/apps/h_pim_mail-test.mix", "tools/colour_inventory_test.mix", "share/scenes/catalogue-test.mix", "share/scenes/lib/hostd-socket-test.mix", "engines/viud/tests/placement_menu_test.mix", "share/scenes/placement/behaviour-test.mix", "share/scenes/launcher/other-test.mix", "engines/viud/tests/desktop-readiness.mix", "engines/viud/tests/desktop-scenes.mix", "tools/brief_lint_test.mix", "tools/settings_read_selectors_test.mix", "engines/viud/tests/scenes_delta_test.mix", "libraries/viu/mix/session-test.mix", "apps/dopus/viewer/core-test.mix", "tools/scene_bundle_test.mix", "tools/wallpaper_manifest_test.mix", "tools/bus_preflip_test.mix", "tools/bus_ring_test.mix", "tools/bus_operator_test.mix", $asset_licenses]
+  for $case in ["apps/monitor/policy-test.mix", "apps/monitor/core-test.mix", "apps/monitor/history-test.mix", "apps/monitor/wire-test.mix", "apps/monitor/fetch-test.mix", "apps/screenshot/policy-test.mix", "share/scenes/panel/status-test.mix", "share/scenes/topbar/bus-activity-test.mix", "share/scenes/lib/model-delta-test.mix", "engines/viud/scripts/lib/restore-test.mix", "engines/viud/tests/desk_pair_test.mix", "tools/ci/scene_literals_test.mix", "services/webd/vhosts/apps/h_pim_mail-test.mix", "tools/colour_inventory_test.mix", "share/scenes/catalogue-test.mix", "share/scenes/lib/hostd-socket-test.mix", "engines/viud/tests/placement_menu_test.mix", "share/scenes/placement/behaviour-test.mix", "share/scenes/launcher/other-test.mix", "engines/viud/tests/desktop-readiness.mix", "engines/viud/tests/desktop-scenes.mix", "tools/brief_lint_test.mix", "tools/settings_read_selectors_test.mix", "engines/viud/tests/scenes_delta_test.mix", "libraries/viu/mix/session-test.mix", "apps/dopus/viewer/core-test.mix", "tools/scene_bundle_test.mix", "tools/wallpaper_manifest_test.mix", "tools/bus_preflip_test.mix", "tools/bus_ring_test.mix", "tools/bus_operator_test.mix", $asset_licenses]
     if exists($case) then
       run_step([$mix, $case], $test_env)
     end

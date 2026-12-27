@@ -46,7 +46,7 @@ async fn make_db_with_account(
     }
     let mds_dir = tmp.path().join("mds");
     let mds = Arc::new(mds::SqliteCasMds::open(mds_dir)?);
-    let mailstore: Arc<dyn MailStore> = Arc::new(SqliteMailStore::new(mds));
+    let mailstore: Arc<dyn MailStore> = Arc::new(SqliteMailStore::new(mds, "mail.example.org"));
     Ok((tmp, db, mailstore))
 }
 

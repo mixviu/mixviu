@@ -79,6 +79,7 @@ pub fn validate(kind: &str, v: &Value) -> Result<(), String> {
                             && i["name"].is_string()
                             && i["meta"].is_string()
                             && i["dirty"].is_boolean()
+                            && (i["closable"].is_null() || i["closable"].is_boolean())
                     })
             }) && v["selected"].is_string()
                 && (v.get("add").is_none() || v["add"].is_boolean())
@@ -196,9 +197,11 @@ pub fn admit(kind: &str, current: &Value, action: &str, payload: &Value) -> Resu
             })
         } else {
             ["select", "close"].contains(&action)
-                && current["items"]
-                    .as_array()
-                    .is_some_and(|items| items.iter().any(|i| i["id"] == *payload))
+                && current["items"].as_array().is_some_and(|items| {
+                    items.iter().any(|i| {
+                        i["id"] == *payload && (action != "close" || i["closable"] != false)
+                    })
+                })
         }
     } else {
         (action == "edit" && validate(kind, payload).is_ok())
@@ -213,6 +216,14 @@ pub fn admit(kind: &str, current: &Value, action: &str, payload: &Value) -> Resu
         Err("invalid editor control intent".into())
     }
 }
+/// A field reached with the keyboard comes into view in its scroll area.
+fn reveal(response: egui::Response) -> egui::Response {
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+    response
+}
+
 pub fn draw(
     ui: &mut Ui,
     id: &str,
@@ -372,13 +383,27 @@ pub fn draw(
                                 row["read_only"] != true || row["type"] == "label",
                                 |ui| match row["type"].as_str() {
                                     Some("label") => {
-                                        ui.label(&text);
+                                        let shown = ui.label(&text);
+                                        // Each new `reveal` value scrolls the row into view once.
+                                        let seen = ui.scope_id().with("reveal");
+                                        if !row["reveal"].is_null()
+                                            && !ui.is_sizing_pass()
+                                            && ui.ctx().data(|d| d.get_temp::<Value>(seen)).as_ref()
+                                                != Some(&row["reveal"])
+                                        {
+                                            shown.scroll_to_me(None);
+                                            ui.ctx().data_mut(|d| {
+                                                d.insert_temp(seen, row["reveal"].clone())
+                                            });
+                                        }
                                     }
                                     Some("checkbox") => {
                                         let mut checked = text == "true";
-                                        changed |= ui
-                                            .checkbox(&mut checked, row["label"].as_str().unwrap())
-                                            .changed();
+                                        changed |= reveal(ui.checkbox(
+                                            &mut checked,
+                                            row["label"].as_str().unwrap(),
+                                        ))
+                                        .changed();
                                         text = checked.to_string();
                                     }
                                     Some("select") => {
@@ -394,7 +419,7 @@ pub fn draw(
                                                 .unwrap()["label"]
                                                 .as_str()
                                                 .unwrap();
-                                            egui::ComboBox::from_id_salt("select")
+                                            let shown = egui::ComboBox::from_id_salt("select")
                                                 .selected_text(selected)
                                                 .show_ui(ui, |ui| {
                                                     for option in row["options"].as_array().unwrap()
@@ -413,20 +438,21 @@ pub fn draw(
                                                             changed = true;
                                                         }
                                                     }
-                                                })
-                                                .response
+                                                });
+                                            reveal(shown.response)
                                                 .accessible_name(row["label"].as_str().unwrap());
                                         });
                                     }
                                     _ => {
                                         ui.horizontal(|ui| {
                                             ui.label(row["label"].as_str().unwrap());
-                                            changed |= ui
-                                                .add(
+                                            changed |= reveal(
+                                                ui.add(
                                                     egui::TextEdit::singleline(&mut text)
                                                         .desired_width(f32::INFINITY),
-                                                )
-                                                .changed();
+                                                ),
+                                            )
+                                            .changed();
                                         });
                                     }
                                 },
@@ -538,6 +564,7 @@ pub fn draw(
                     dirty: i["dirty"] == true,
                     progress: (i["opening"] == true).then_some(0.0),
                     marker,
+                    fixed: i["closable"] == false,
                 }
             })
             .collect::<Vec<_>>();
@@ -686,6 +713,30 @@ pub fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_tab_marked_not_closable_can_be_selected_but_not_closed() {
+        let tab = |closable: Value| {
+            let mut item = json!({"id":"0","name":"untitled-0","meta":"text","dirty":false});
+            if !closable.is_null() {
+                item["closable"] = closable;
+            }
+            json!({"items":[item],"selected":"0"})
+        };
+        for (closable, close_admitted) in [
+            (Value::Null, true),
+            (json!(true), true),
+            (json!(false), false),
+        ] {
+            let tabs = tab(closable);
+            assert!(validate("document-tabs", &tabs).is_ok());
+            assert!(admit("document-tabs", &tabs, "select", &json!("0")).is_ok());
+            assert_eq!(
+                admit("document-tabs", &tabs, "close", &json!("0")).is_ok(),
+                close_admitted
+            );
+        }
+        assert!(validate("document-tabs", &tab(json!("no"))).is_err());
+    }
     #[test]
     fn command_search_refuses_disabled_forged_and_closed_commands() {
         let open = json!({"open":true,"items":[{"id":"copy","label":"Copy","enabled":true},{"id":"close","label":"Close","enabled":false}]});

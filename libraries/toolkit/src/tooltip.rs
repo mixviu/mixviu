@@ -330,8 +330,10 @@ pub fn attach_lines(
             let anchor = if at_pointer && visibility == Visibility::Visible {
                 *state.pointer_anchor.get_or_insert_with(|| {
                     pointer.map_or(response.rect, |pos| {
-                        let clearance = vec2(0.0, tokens::POINTER_CLEARANCE);
-                        Rect::from_min_max(pos - clearance, pos + clearance)
+                        Rect::from_min_max(
+                            pos - vec2(0.0, tokens::POINTER_CLEARANCE_ABOVE),
+                            pos + vec2(0.0, tokens::POINTER_CLEARANCE_BELOW),
+                        )
                     })
                 })
             } else {
@@ -460,12 +462,13 @@ mod tests {
             assert!(tooltip_frame(&ctx, 0.0, pointer, true).is_none());
             assert!(tooltip_frame(&ctx, 0.1, pointer, true).is_none());
             let (_, card) = tooltip_frame(&ctx, 0.75, pointer, true).unwrap();
-            let clearance = if flips {
-                pointer.y - card.bottom()
+            // The picture is 24 points high, below the hot spot.
+            let (clearance, expected) = if flips {
+                (pointer.y - card.bottom(), 8.0)
             } else {
-                card.top() - pointer.y
+                (card.top() - pointer.y, 24.0)
             };
-            assert_eq!(clearance, tokens::POINTER_CLEARANCE);
+            assert_eq!(clearance, expected);
         }
     }
 

@@ -44,8 +44,13 @@ at the advertised interval and draws the resulting texture in the card.
 `settings/` is Settings/Appearance. It authors the scene `quoin-settings` on
 Quoin's declared page `settings.appearance`, so `{template:"settings"}`
 installs under that name and keeps the page. Its behaviour reads
-`settings.get`, follows settingsd's look and panel notices, and writes
-`appearance.scheme` through fenced `settings.apply`, just like Preferences.
+`settings.get`, follows settingsd's look, panel and display notices, and
+writes through fenced `settings.apply`. Display scale uses the connector's
+stored percentage or viud's live scale when unset. Send
+`shell.settings.scale.up`, `shell.settings.scale.down` or
+`shell.settings.scale.set` to `scene-quoin-settings`. Pass `connector`
+to select an output (defaults to the primary) and an integer `value`
+in percent for `set`, from 100 to 300 in increments of 25.
 Tiles preview their own family accent with measured neutral label ink.
 DCS slide/fade controls are deferred until the carousel. The template mounts on the right edge; edit
 `window.edge` if your configuration declares the page elsewhere.

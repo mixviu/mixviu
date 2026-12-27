@@ -75,15 +75,25 @@ fn set_mode_now(
     let mut renderer = gpus
         .single_renderer(primary)
         .map_err(|e| format!("renderer: {e:?}"))?;
+    let mut trail_row = crate::wire::handover::pipe("ModeChange", &ctx.outputs[idx]);
+    trail_row["mode"] = serde_json::json!(format!(
+        "{}x{}@{}",
+        mode.size().0,
+        mode.size().1,
+        mode.vrefresh()
+    ));
     let output = ctx.outputs[idx]
         .drm_output
         .as_mut()
         .ok_or_else(|| "output not live".to_string())?;
-    kms::scanout::surface::reconfigure::set_output_mode::<
-        _,
-        GlesElementWrapper<SceneElement<GlesRenderer>>,
-    >(output, mode, &mut renderer)?;
+    crate::wire::handover::run(vec![trail_row], || {
+        kms::scanout::surface::reconfigure::set_output_mode::<
+            _,
+            GlesElementWrapper<SceneElement<GlesRenderer>>,
+        >(output, mode, &mut renderer)
+    })?;
     drop(binding);
+    ctx.outputs[idx].submission.cancel("mode replaced");
     let m = smithay::output::Mode::from(mode);
     ctx.outputs[idx].mode = m;
     crate::render::execute::late_latch::cancel(&mut ctx.outputs[idx]);

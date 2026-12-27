@@ -305,6 +305,40 @@ mod tests {
     use super::*;
     use crate::mapping::{map_dmarc, naive_org_domain};
 
+    #[tokio::test]
+    async fn dmarc_record_lookup_distinguishes_transient_from_absent() {
+        use crate::test_dns::OfflineDns;
+        use mail_auth::{DnsError, TxtRecord, hickory_resolver::proto::op::ResponseCode};
+
+        let auth = MessageAuthenticator::new_cloudflare().unwrap();
+        let message = AuthenticatedMessage::parse(b"From: a@example.org\r\n\r\nbody").unwrap();
+        for (error, expected) in [
+            (DnsError::Resolver("SERVFAIL".into()), "temperror"),
+            (DnsError::Resolver("timeout".into()), "temperror"),
+            (DnsError::RecordNotFound(ResponseCode::NXDomain), "none"),
+            (DnsError::RecordNotFound(ResponseCode::NoError), "none"),
+        ] {
+            let dns = OfflineDns {
+                records: Default::default(),
+                fallback: Some(TxtRecord::Error(mail_auth::Error::Dns(error))),
+            };
+            for result in [MaSpfResult::Pass, MaSpfResult::TempError] {
+                let spf = SpfOutput::new("example.org".into()).with_result(result);
+                let params = DmarcParameters::new(&message, &[], "example.org", &spf);
+                let out = auth
+                    .verify_dmarc(Parameters::new(params).with_cache(&dns))
+                    .await;
+                let (mapped, header) = with_dmarc_result(
+                    AuthenticationResults::new("mail.example.org"),
+                    &out,
+                    "192.0.2.1".parse().unwrap(),
+                );
+                assert_eq!(mapped.outcome.result_word(), expected);
+                assert!(header.contains(&format!("\tdmarc={expected} ")), "{header}");
+            }
+        }
+    }
+
     #[test]
     fn extract_domain_from_address() {
         assert_eq!(extract_domain("alice@example.org"), "example.org");

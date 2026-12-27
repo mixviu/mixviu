@@ -90,7 +90,11 @@ pub fn register(
                         // buffer is the one on screen and must not be reused),
                         // the old current is released. Its presentation
                         // feedback is discarded.
-                        if let Err(e) = o.with_compositor(|c| c.frame_submitted()) {
+                        let result = o
+                            .with_compositor(|c| c.frame_submitted())
+                            .map_err(|e| format!("{e:?}"));
+                        pipe.submission.complete(&result, true);
+                        if let Err(e) = result {
                             warn!("native: dropping the lost flip on {key} failed: {e}");
                         }
                     }
@@ -453,7 +457,11 @@ fn process_vblank_inner(
     // 1. Pop presentation feedback for the frame that just hit screen. No output
     //    during a monitor-switch teardown window → nothing to pop.
     let pending_feedback = match ctx.outputs[idx].drm_output.as_mut() {
-        Some(o) => kms::scanout::flip::feedback::pop(o),
+        Some(o) => {
+            let result = kms::scanout::flip::feedback::pop(o);
+            ctx.outputs[idx].submission.complete(&result, false);
+            result.ok().flatten().map(|frame| frame.feedback)
+        }
         None => None,
     };
 

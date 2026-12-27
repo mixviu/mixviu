@@ -325,6 +325,13 @@ mod tests {
             })
             .collect();
         assert_eq!(fds.len(), expected.parse::<usize>().unwrap());
+        // A PTY that some other test has open must not reach this process.
+        let terminals: Vec<_> = std::fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+            .filter(|target| target.to_string_lossy().contains("ptmx"))
+            .collect();
+        assert!(terminals.is_empty(), "inherited {terminals:?}");
         if !fds.is_empty() {
             assert_eq!(
                 fds[0],
@@ -419,6 +426,29 @@ mod tests {
             libc::waitpid(pid, std::ptr::null_mut(), 0);
         }
         String::from_utf8(output).unwrap()
+    }
+
+    #[test]
+    fn a_later_child_does_not_hold_an_open_terminal() {
+        let first = teletypewriter::create_pty_with_spawn(
+            Some("sleep"),
+            vec!["60".into()],
+            &None,
+            None,
+            80,
+            24,
+            800,
+            480,
+        )
+        .unwrap();
+        let second = helper(None);
+        let pid = *first.child.pid;
+        // SAFETY: the child of this test, still unreaped.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+            libc::waitpid(pid, std::ptr::null_mut(), 0);
+        }
+        assert!(second.contains("FD_DISCIPLINE_OK"), "{second}");
     }
 
     #[test]

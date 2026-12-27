@@ -190,6 +190,8 @@ pub fn check(kind: &Kind, path: &str, value: &Value) -> Result<Value, Diagnostic
         Kind::Chords => chords(path, value),
         Kind::Spawn => spawn(path, value),
         Kind::StartupPlacement => startup_placement(path, value),
+        // viud reports invalid entries and still applies the valid rules.
+        Kind::WindowRule => Ok(value.clone()),
         // The domain module checks the whole domain after the write.
         Kind::AppDomain => Ok(value.clone()),
         Kind::Tunable => tunable(path, value),

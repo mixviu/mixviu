@@ -28,6 +28,7 @@ end
 push($pages,{"backend": nil, "drawers": [], "icon": "flask-conical", "id": "appearance_experimental", "kind": "sections", "parent": "appearance", "sections": [{"id": "experimental", "rows": [], "source": nil, "title": nil}], "title": "Experimental"})
 $catalog=require("catalog.mix")
 $look=require("look.mix")
+$displays=require("displays.mix")
 $labels={}
 $last=nil
 for $line in split(read_file(path_join(dirname(script_path()),"strings.ftl")),"\n")
@@ -46,6 +47,9 @@ end
 fn translated($key)
   return $labels[$key] ?? ""
 end
+fn scale_label($value)
+  return replace(text_for("display-scale-percent"),"{ $percent }",to_string($value))
+end
 fn choice_definition($s,$key)
   $meta=$catalog.definition($s,$key)
   if type($key)=="string" and starts_with($key,"shell.panels.") then
@@ -60,6 +64,9 @@ fn pending_values($s)
   return merge(merge($s.values ?? {},$s.inflight_changes ?? {}),$s.queue_changes ?? {})
 end
 fn described_choices($s,$key)
+  if $displays.is_scale($key) then
+    return concat(map($displays.stops,fn($value)={value:$value,label:scale_label($value)}),[{value:nil,label:text_for("display-scale-default")}])
+  end
   if contains(["window.gaps","shell.panels.bottom.gap"],$key) then
     return $look.gap_choices(pending_values($s),$key)
   end
@@ -96,6 +103,19 @@ fn row_sections($p)
   for $d in $p.drawers $all=concat($all,$d.sections) end
   return $all
 end
+fn page_with_rows($s,$p)
+  if $p.id!="displays" then return $look.page($s,$p) end
+  $sections=[]
+  for $output in sort(keys(($s.displays ?? {}).outputs ?? {}))
+    $key=$displays.scale_key($output)
+    push($sections,{id:$output,title:$output,rows:[{id:$key,title:text_for("display-scale"),key:$key,control:{control:"choice",style:"dropdown",key:$key}}]})
+  end
+  if len($sections)==0 then
+    push($sections,{id:"displays",rows:[{id:"displays.empty",title:text_for("display-empty"),control:{control:"info"}}]})
+  end
+  $p.sections=$sections
+  return $p
+end
 fn shown($s,$p,$r)
   if $p.id=="wallpaper" then
     if $r.id=="slideshow" then return $s.values["wallpaper.color"]==nil end
@@ -110,7 +130,7 @@ fn search_view($s,$query)
   if $q=="" then return {query:$query,hits:$hits} end
   if $q=="accessibility" then push($hits,{page:"appearance",section:"advanced",row:"roundness",item:nil,title:text_for("row-appearance-advanced")}) end
   for $template in $pages
-    $p=if len($s.catalog ?? [])==0 then $template else $look.page($s,$template) end
+    $p=if $template.id=="displays" or len($s.catalog ?? [])>0 then page_with_rows($s,$template) else $template end
     $page_hit=contains(lower(translated("page-"..$p.id).."\n"..translated("page-"..$p.id.."-desc")),$q)
     $rows=[]
     for $sec in row_sections($p)

@@ -132,6 +132,42 @@ fn parented_wayland_dialog_keeps_its_initial_origin() {
 }
 
 #[test]
+fn first_map_configures_a_raised_minimum_once() {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::State;
+
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("first-map-minimum");
+    let mut process = process::spawn_size("first-map-minimum", &bus.url, "1280x720");
+    let mut client = TestClient::new(connect(&mut process));
+    roundtrip(&mut client);
+    client.bind_globals();
+    roundtrip(&mut client);
+    let surface = client.create_surface();
+    let (_, top) = client.toplevel(&surface);
+    top.set_app_id("first-map-minimum".into());
+    top.set_min_size(0, 455);
+    client.commit(&surface);
+    pump(&mut client, |c| !c.state.toplevel_configures.is_empty());
+    let before = client.state.toplevel_configures.len();
+    client.attach(&surface, 615, 260);
+    let activated = |event: &testkit::client::ToplevelConfigure| {
+        event.states.contains(&(State::Activated as u32))
+    };
+    pump(&mut client, |c| {
+        c.state.toplevel_configures[before..].iter().any(activated)
+    });
+    roundtrip(&mut client);
+    let placement: Vec<_> = client.state.toplevel_configures[before..]
+        .iter()
+        .filter(|event| !activated(event))
+        .map(|event| event.size)
+        .collect();
+    assert_eq!(placement, [(615, 455)]);
+}
+
+#[test]
 fn window_outlines_follow_recorded_keyboard_focus_in_both_directions() {
     if !process::record_available() {
         return;

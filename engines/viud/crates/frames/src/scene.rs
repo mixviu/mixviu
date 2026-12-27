@@ -751,6 +751,7 @@ where
             visible_window: Vec::new(),
         };
     }
+    let coverage_revision = background_visibility::pending_revision(state);
     // The notification pill, above the pointer and the fades alike. Per OUTPUT
     // (the presenter keeps one per monitor and hands back this pass's), so it is
     // not gated on `draw_screen` like the unbound screen UI.
@@ -910,7 +911,12 @@ where
                     );
                     plan.push(bg_layer, DrawNode::Solid(fill));
                 }
-                let (content, vis) = world::canvas::draw::scene::scene(state, renderer, size);
+                let (content, vis) = world::canvas::draw::scene::scene(
+                    state,
+                    renderer,
+                    size,
+                    coverage_revision.is_some(),
+                );
                 for item in content {
                     // Per-pane clipping is applied inside the window/decoration/
                     // cursor builders (they read `render_target` and crop to the
@@ -918,6 +924,9 @@ where
                     match item {
                         world::canvas::draw::scene::ContentItem::Window { window, elements } => {
                             plan.push(content_layer, DrawNode::Window { window, elements });
+                        }
+                        world::canvas::draw::scene::ContentItem::CulledWindow { window, reach } => {
+                            plan.push(content_layer, DrawNode::CulledWindow { window, reach });
                         }
                         world::canvas::draw::scene::ContentItem::Ghost(elem) => {
                             plan.push(content_layer, DrawNode::Ghost(elem));
@@ -1115,7 +1124,11 @@ where
     );
     let _ = prepared.surfaces; // world UI now drawn per-id in the content band
     // The solid background is pushed per-pane in the region loop above.
-    let (elements, meta) = background_visibility::sample(state, renderer, size, plan);
+    let (elements, meta) = if let Some(revision) = coverage_revision {
+        background_visibility::sample(state, renderer, size, plan, revision)
+    } else {
+        plan.lower(renderer)
+    };
 
     // Per-window fractional scale: each window follows its HIGHEST-zoom viewport
     // across ALL outputs (best resolution wins), emitted only when a surface's scale

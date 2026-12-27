@@ -14,18 +14,17 @@
 //! authserv-id matches our `host_identity` (case-insensitive)
 //! *before* parsing remaining A-R headers (for ARC chain
 //! validation) or composing the new one. This module is the pure
-//! byte-level implementation; it does no DNS, allocates one output
-//! buffer, and is bounded by input size.
+//! byte-level implementation; it does no DNS and is bounded by input size.
+//! Quoted ids use scratch space bounded by the configured hostname length.
 //!
 //! Invariants this implementation upholds:
 //!
 //! * Folded continuation lines (any line whose first byte is SP or
 //!   HTAB) belong to the preceding header and are stripped together
 //!   with it.
-//! * Comparison of authserv-id is ASCII-case-insensitive and
-//!   length-bounded — we look only at the first ~256 bytes after
-//!   the colon to find the id, so a pathologically long forged
-//!   header cannot drive us into quadratic behavior.
+//! * Comparison of authserv-id is ASCII-case-insensitive. Each header is
+//!   scanned linearly, including folded whitespace; a fixed prefix budget
+//!   must not let an attacker hide our id behind whitespace.
 //! * The header / body boundary (the first empty line) is preserved
 //!   exactly. Trimming never crosses into the body.
 //! * Line endings are preserved. We work from one CRLF or LF to the
@@ -33,7 +32,6 @@
 //! * Non-A-R headers and any A-R headers from other authserv-ids
 //!   pass through byte-identical.
 
-const MAX_AR_SCAN: usize = 256;
 const HEADER_NAME: &[u8] = b"Authentication-Results:";
 
 /// Trim every `Authentication-Results:` header in `message` whose
@@ -97,40 +95,78 @@ fn header_name_matches(line: &[u8], name: &[u8]) -> bool {
 }
 
 /// Return whether the authserv-id starting after `Authentication-Results:`
-/// matches `host_identity` (case-insensitive). Only the first
-/// `MAX_AR_SCAN` bytes after the colon are inspected.
+/// matches `host_identity` (case-insensitive). Scan only this header,
+/// including its continuation lines, never a following header or the body.
 fn authserv_id_matches(
     message: &[u8],
     line_start: usize,
     first_line_end: usize,
     host_identity: &str,
 ) -> bool {
-    // Slice from after the colon up to MAX_AR_SCAN bytes, but never
-    // past the message end. The id might run onto a folded
-    // continuation line; we look beyond the first newline up to the
-    // scan budget.
     let after_colon = line_start + HEADER_NAME.len();
-    let scan_end = (after_colon + MAX_AR_SCAN).min(message.len());
+    let scan_end = scan_folded_header_end(message, first_line_end, message.len());
     // We only need bytes; folding whitespace (CRLF + WSP) is
     // harmless to skip past since we trim it before extracting.
-    let _ = first_line_end;
     let scan = &message[after_colon..scan_end];
 
-    // Skip leading FWS (space, tab, CR, LF).
+    // Skip CFWS, including nested comments and quoted pairs.
     let mut start = 0;
-    while start < scan.len()
-        && (scan[start] == b' '
-            || scan[start] == b'\t'
-            || scan[start] == b'\r'
-            || scan[start] == b'\n')
-    {
+    while start < scan.len() {
+        if scan[start].is_ascii_whitespace() {
+            start += 1;
+        } else if scan[start] == b'(' {
+            let mut depth = 1usize;
+            start += 1;
+            while start < scan.len() && depth > 0 {
+                match scan[start] {
+                    b'\\' => start += 1,
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    _ => (),
+                }
+                start += 1;
+            }
+            if depth > 0 {
+                return false;
+            }
+        } else {
+            break;
+        }
+    }
+    if scan.get(start) == Some(&b'"') {
+        // Deliberately stricter than a bare id: require CFWS or ';' after
+        // its closing quote. A quoted id at EOF asserts no result, and an
+        // attached suffix ("id"suffix) is malformed; neither is ours. The
+        // bare scan below can end at EOF, but keeps quote suffixes (id"x)
+        // as part of the id, so they cannot match either. Do not loosen this.
+        let mut id = Vec::new();
         start += 1;
+        while start < scan.len() {
+            if scan[start] == b'"' {
+                let boundary = scan
+                    .get(start + 1)
+                    .is_some_and(|c| c.is_ascii_whitespace() || *c == b';' || *c == b'(');
+                return boundary && id.eq_ignore_ascii_case(host_identity.as_bytes());
+            }
+            if scan[start] == b'\\' {
+                start += 1;
+            }
+            let Some(&c) = scan.get(start) else {
+                return false;
+            };
+            id.push(c);
+            if id.len() > host_identity.len() {
+                return false;
+            }
+            start += 1;
+        }
+        return false;
     }
     // Read id bytes — terminated by SP / HTAB / ';' / CR / LF.
     let mut end = start;
     while end < scan.len() {
         let c = scan[end];
-        if c == b' ' || c == b'\t' || c == b';' || c == b'\r' || c == b'\n' {
+        if c.is_ascii_whitespace() || c == b';' || c == b'(' {
             break;
         }
         end += 1;
@@ -294,8 +330,7 @@ mod tests {
 
     #[test]
     fn pathologically_long_forged_id_does_not_match_ours() {
-        // 4 KiB of garbage in the authserv-id slot. Our scan budget
-        // is 256 bytes, so we must NOT match — the id is not ours.
+        // 4 KiB of garbage in the authserv-id slot is not our id.
         let mut msg = b"Authentication-Results: ".to_vec();
         msg.extend(std::iter::repeat_n(b'x', 4096));
         msg.extend_from_slice(b"; spf=pass\r\nFrom: a@x.org\r\n\r\nbody");
@@ -308,6 +343,50 @@ mod tests {
         let (out, n) = trim_forged_authentication_results(b"", "maild.example.com");
         assert_eq!(out, b"");
         assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn whitespace_cannot_hide_our_identity_or_borrow_a_following_header() {
+        let msg = format!(
+            "Authentication-Results: {}\r\n\tmaild.example.com; auth=pass\r\n\r\nbody",
+            " ".repeat(4096)
+        );
+        let (out, removed) =
+            trim_forged_authentication_results(msg.as_bytes(), "maild.example.com");
+        assert_eq!(removed, 1);
+        assert_eq!(out, b"\r\nbody");
+        let msg = b"Authentication-Results: \r\nmaild.example.com; auth=pass\r\n\r\nbody";
+        assert_eq!(
+            trim_forged_authentication_results(msg, "maild.example.com").0,
+            msg
+        );
+    }
+
+    #[test]
+    fn comments_and_quoted_identity_cannot_hide_our_result() {
+        for id in [
+            "(a (nested) comment) maild.example.com",
+            "\"maild.example.com\"",
+            "\"maild.example.co\\m\"",
+        ] {
+            let msg = format!("Authentication-Results: {id}; auth=pass\r\n\r\nbody");
+            assert_eq!(
+                trim_forged_authentication_results(msg.as_bytes(), "maild.example.com").1,
+                1
+            );
+        }
+        let msg =
+            b"Authentication-Results: (maild.example.com) peer.example.org; auth=pass\r\n\r\nbody";
+        assert_eq!(
+            trim_forged_authentication_results(msg, "maild.example.com").0,
+            msg
+        );
+        let malformed =
+            b"Authentication-Results: \"maild.example.com\"suffix; auth=pass\r\n\r\nbody";
+        assert_eq!(
+            trim_forged_authentication_results(malformed, "maild.example.com").0,
+            malformed
+        );
     }
 
     #[test]

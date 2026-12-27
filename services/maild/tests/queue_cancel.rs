@@ -16,9 +16,10 @@ async fn stale_worker_after_cancel_preserves_terminal_receipts() -> anyhow::Resu
     )
     .await?;
     db.migrate().await?;
-    let store = Arc::new(SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(
-        tmp.path().join("mds"),
-    )?)));
+    let store = Arc::new(SqliteMailStore::new(
+        Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds"))?),
+        "mail.example.org",
+    ));
     let hash = store.mds().put_blob(b"cancel before worker lock")?;
     // No submission id: these are exactly the receipts mark_delivered cleans.
     let id = queue::enqueue(
@@ -79,9 +80,10 @@ async fn corrupt_hash_cancel_is_durable_with_pending_cleanup() -> anyhow::Result
     )
     .await?;
     db.migrate().await?;
-    let store = Arc::new(SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(
-        tmp.path().join("mds"),
-    )?)));
+    let store = Arc::new(SqliteMailStore::new(
+        Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds"))?),
+        "mail.example.org",
+    ));
     let hash = store.mds().put_blob(b"corrupt queue hash")?;
     let id = queue::enqueue(&db.conn, "", &["pending@example.net".into()], hash).await?;
     db.conn.lock().unwrap().execute(
@@ -135,9 +137,10 @@ async fn cancel_preserves_alias(root_alias: bool) -> anyhow::Result<()> {
     use std::os::unix::fs::{MetadataExt, symlink};
 
     let tmp = tempfile::tempdir()?;
-    let store = Arc::new(SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(
-        tmp.path().join("mds"),
-    )?)));
+    let store = Arc::new(SqliteMailStore::new(
+        Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds"))?),
+        "mail.example.org",
+    ));
     let legacy_root = tmp.path().join("legacy");
     // Use a symlinked directory alias: unprivileged worker tests do not
     // require mount privileges. The second case covers aliased file identity
@@ -240,9 +243,10 @@ async fn cancel_is_durable_audited_and_idempotent() -> anyhow::Result<()> {
     )
     .await?;
     db.migrate().await?;
-    let store = Arc::new(SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(
-        tmp.path().join("mds"),
-    )?)));
+    let store = Arc::new(SqliteMailStore::new(
+        Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds"))?),
+        "mail.example.org",
+    ));
     let hash = store.mds().put_blob(b"cancel private content")?;
     // An audit write failure must leave payload and recipients retryable.
     db.conn.lock().unwrap().execute_batch(
@@ -311,9 +315,10 @@ async fn cancel_preserves_queue_and_stored_message_references() -> anyhow::Resul
     )
     .await?;
     db.migrate().await?;
-    let store = Arc::new(SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(
-        tmp.path().join("mds"),
-    )?)));
+    let store = Arc::new(SqliteMailStore::new(
+        Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds"))?),
+        "mail.example.org",
+    ));
     let hash = store.mds().put_blob(b"shared queue content")?;
     let first = queue::enqueue(&db.conn, "", &["one@example.net".into()], hash).await?;
     let second = queue::enqueue(&db.conn, "", &["two@example.net".into()], hash).await?;
@@ -365,9 +370,10 @@ async fn interrupted_cleanup_keeps_audited_retry_intent() -> anyhow::Result<()> 
     )
     .await?;
     db.migrate().await?;
-    let store = Arc::new(SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(
-        tmp.path().join("mds"),
-    )?)));
+    let store = Arc::new(SqliteMailStore::new(
+        Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds"))?),
+        "mail.example.org",
+    ));
     let hash = store.mds().put_blob(b"recover cleanup")?;
     let id = queue::enqueue(&db.conn, "", &["one@example.net".into()], hash).await?;
     db.conn.lock().unwrap().execute_batch("CREATE TRIGGER interrupt_cleanup BEFORE UPDATE OF done ON smtp_cancel_payload BEGIN SELECT RAISE(ABORT,'crash after unlink'); END;")?;
@@ -408,9 +414,10 @@ async fn cancel_removes_legacy_payload_after_its_last_queue_reference() -> anyho
     )
     .await?;
     db.migrate().await?;
-    let store = Arc::new(SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(
-        tmp.path().join("mds"),
-    )?)));
+    let store = Arc::new(SqliteMailStore::new(
+        Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds"))?),
+        "mail.example.org",
+    ));
     db.conn.lock().unwrap().execute(
         "INSERT INTO accounts(id,email,password) VALUES(1,'sender@example.org','unused')",
         [],

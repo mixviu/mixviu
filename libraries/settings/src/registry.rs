@@ -240,6 +240,8 @@ pub enum Kind {
     Spawn,
     /// Optional workspace, placement, tile slot and output for a startup app.
     StartupPlacement,
+    /// A compositor window rule, checked individually by viud.
+    WindowRule,
     /// A leaf of an app domain (terminal, email, ced), checked by its module.
     AppDomain,
     /// A `tune.*` entry, checked against `design::tunables()`.

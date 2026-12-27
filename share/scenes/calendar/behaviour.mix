@@ -5,22 +5,32 @@ $m = require($LIB .. "/models.mix")
 $p = require($LIB .. "/data.mix")
 $ctx = $r.scene_context("calendar")
 $APPS = env("APPS_SERVICE", "apps")
-$state = {offset: 0, clock_armed: false, ready: false, marker_size: 38, clock: $r.CLOCK, gap: false, event_reads: 0, reading: 0, model: $m.calendar(time(), 0)}
+$state = {offset: 0, clock_armed: false, ready: false, marker_size: 38, marker_ask: 0, marker_done: 0, marker_due: false, clock: $r.CLOCK, gap: false, event_reads: 0, reading: 0, model: $m.calendar(time(), 0)}
 
 fn marker_size($width)
   -- Leave room around the circle and cap it at the fixed week-row height.
   return min(48, max(28, round(($width - 20) / 10)))
 end
 
+-- An answer older than one already used changes nothing.
 fn sync_marker($hint = nil)
+  $state.marker_ask = $state.marker_ask + 1
+  $ask = $state.marker_ask
+  $state.marker_due = true
   -- Use the notice only to skip work when the diameter would stay the same.
   $panels = ($hint ?? {}).panels ?? {}
   $width = ($panels.right ?? {}).width_px
-  if type($width) == "number" and marker_size($width) == $state.marker_size then return false end
+  if type($width) == "number" and marker_size($width) == $state.marker_size then
+    $state.marker_done = $ask
+    $state.marker_due = false
+    return false
+  end
   $panel = $r.call($ctx.host, "shell.panel.state", {edge: "right"})
   if not $panel.ok then return false end
   $width = ($panel.value ?? {}).width_px
-  if type($width) != "number" then return false end
+  if type($width) != "number" or $state.marker_done > $ask then return false end
+  $state.marker_done = $ask
+  if $ask == $state.marker_ask then $state.marker_due = false end
   $size = marker_size($width)
   if $size == $state.marker_size then return false end
   $state.marker_size = $size
@@ -28,26 +38,20 @@ fn sync_marker($hint = nil)
 end
 
 fn refresh()
-  $state.ready = $r.ensure_ready($ctx, $state.ready)
-  if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
+  if not $state.ready then
+    $state.ready = $r.ensure_ready($ctx, $state.ready)
+    if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
+    sync_marker()
+  elif $state.marker_due then
+    -- The last width asked for was not answered.
+    sync_marker()
+  end
   $state.model = $m.calendar(time(), $state.offset, $state.clock.h24, $state.clock.first_day)
   $state.model.marker_size = $state.marker_size
   return $r.publish_model($ctx, $state.model)
 end
 
--- The clock setting, read for an event. It settles any gap before it. The minute
--- task does not read while this read is out, and drops its own answer when this
--- one started later, so an older answer never replaces a newer one.
-fn read_setting()
-  $state.gap = false
-  $state.event_reads = $state.event_reads + 1
-  $state.reading = $state.reading + 1
-  try
-    $state.clock = $r.read_clock($state.clock)
-  finally
-    $state.reading = $state.reading - 1
-  end
-end
+fn read_setting() = $r.clock_event($r.read_clock)
 
 fn start_clock()
   if $state.clock_armed then return end
@@ -67,15 +71,7 @@ on clock.deadline async
     while true
       sleep($p.seconds_to_next_minute(time()))
       try
-        if $state.gap and $state.reading == 0 then
-          $state.gap = false
-          $state.clock.owed = max($state.clock.owed, 1)
-        end
-        if $state.clock.owed > 0 and $state.reading == 0 then
-          $before = $state.event_reads
-          $clock = $r.read_clock($state.clock, true)
-          if $state.event_reads == $before then $state.clock = $clock end
-        end
+        $r.clock_minute($r.read_clock)
         refresh()
       catch $message
         eprint("calendar clock: " .. to_string($message))

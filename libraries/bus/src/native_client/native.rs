@@ -85,7 +85,7 @@ enum NativeIncomingSender {
         commands: mpsc::Sender<crate::native_client::unix::VerifiedCommand>,
         refusals: mpsc::Sender<crate::native_client::unix::VerifiedCommand>,
         gap: Arc<AtomicBool>,
-        lost: Arc<AtomicU64>,
+        lost: Arc<crate::native_client::unix::LostState>,
     },
     Unbounded(mpsc::UnboundedSender<IncomingCommand>),
     Bounded(BoundedIncomingSender),
@@ -136,7 +136,7 @@ impl NativeIncomingSender {
                 gap,
                 lost,
             } => {
-                use crate::native_client::unix::{Refusal, RefusalReason};
+                use crate::native_client::unix::{LostCause, Refusal, RefusalReason};
 
                 const LIMIT: usize = 65_536;
                 let bytes = command
@@ -182,21 +182,33 @@ impl NativeIncomingSender {
                 // A full refusal queue means the owner has not drained the ones
                 // already handed over, so writing more cannot help; the caller
                 // still has its own deadline. A refusal whose correlation is
-                // over its cap is counted the same way, so nothing sender-sized
-                // is retained.
-                let Some(refused) = refused.refusal(Refusal {
+                // over its cap is lost the same way, so nothing sender-sized is
+                // retained. Both are counted, each under its own cause.
+                let correlation = refused.command();
+                let id_bytes = correlation.id.as_ref().map_or(0, String::len);
+                let command_bytes = correlation.command.len();
+                let from_bytes = correlation.from.len();
+                let cause = match refused.refusal(Refusal {
                     reason,
                     bytes,
                     limit: LIMIT,
-                }) else {
-                    lost.fetch_add(1, Ordering::Relaxed);
-                    return NativeSend::Accepted;
+                }) {
+                    None => LostCause::OverCap,
+                    Some(refused) => match refusals.try_send(refused) {
+                        Err(mpsc::error::TrySendError::Full(_)) => LostCause::QueueFull,
+                        _ => return NativeSend::Accepted,
+                    },
                 };
-                if matches!(
-                    refusals.try_send(refused),
-                    Err(mpsc::error::TrySendError::Full(_))
-                ) {
-                    lost.fetch_add(1, Ordering::Relaxed);
+                if lost.record(cause) {
+                    // Sizes only: every field here is the sender's own text.
+                    tracing::debug!(
+                        cause = cause.name(),
+                        bytes,
+                        id_bytes,
+                        command_bytes,
+                        from_bytes,
+                        "verified lane lost a request without a reply"
+                    );
                 }
                 NativeSend::Accepted
             }
@@ -792,7 +804,7 @@ impl NodedClient {
                 // from ever having to wait.
                 let (refusal_tx, refusals) = mpsc::channel(capacity.min(8));
                 let gap = Arc::new(AtomicBool::new(false));
-                let lost = Arc::new(AtomicU64::new(0));
+                let lost = Arc::new(crate::native_client::unix::LostState::default());
                 (
                     NativeIncomingSender::VerifiedBounded {
                         commands: tx,
@@ -1954,7 +1966,8 @@ impl NodedClient {
 #[cfg(all(test, unix))]
 mod verified_bound_tests {
     use super::*;
-    use crate::native_client::{Delivery, Refusal, RefusalReason, VerifiedCommand};
+    use crate::native_client::unix::LostState;
+    use crate::native_client::{Delivery, LostRequests, Refusal, RefusalReason, VerifiedCommand};
 
     #[tokio::test]
     async fn eight_max_frame_refusals_drop_the_body_and_retain_under_64_kib() {
@@ -1968,7 +1981,7 @@ mod verified_bound_tests {
             let sink: Arc<Mutex<WsSink>> = Arc::new(Mutex::new(Box::pin(sink)));
             let (commands, mut accepted) = mpsc::channel(8);
             let (refusals, mut refused) = mpsc::channel(8);
-            let lost = Arc::new(AtomicU64::new(0));
+            let lost = Arc::<LostState>::default();
             let sender = NativeIncomingSender::VerifiedBounded {
                 commands,
                 refusals,
@@ -2021,7 +2034,13 @@ mod verified_bound_tests {
             // Leave the refusal queue undrained until the reader is done.
             peer.close(None).await.unwrap();
             reader.await.unwrap();
-            assert_eq!(lost.load(Ordering::Relaxed), 1);
+            assert_eq!(
+                lost.snapshot(),
+                LostRequests {
+                    over_cap: 0,
+                    queue_full: 1
+                }
+            );
             assert_eq!(refused.len(), 8);
             let mut retained = 0;
             for id in 0..8 {
@@ -2069,7 +2088,7 @@ mod verified_bound_tests {
             let (commands, mut accepted) = mpsc::channel(8);
             let (refusals, mut refused) = mpsc::channel(8);
             let gap = Arc::new(AtomicBool::new(false));
-            let lost = Arc::new(AtomicU64::new(0));
+            let lost = Arc::<LostState>::default();
             let sender = NativeIncomingSender::VerifiedBounded {
                 commands,
                 refusals,
@@ -2128,8 +2147,11 @@ mod verified_bound_tests {
             }
             assert!(retained < 65_536, "refusals retain {retained} bytes");
             assert_eq!(
-                lost.load(Ordering::Relaxed),
-                8,
+                lost.snapshot(),
+                LostRequests {
+                    over_cap: 8,
+                    queue_full: 0
+                },
                 "oversized ids count as lost"
             );
             assert!(
@@ -2175,6 +2197,100 @@ mod verified_bound_tests {
                 VerifiedCommand::new(over, None).refusal(refusal).is_none(),
                 "an oversized {field} must not be retained"
             );
+        }
+    }
+
+    /// Every event's fields, as text.
+    #[derive(Clone, Default)]
+    struct Lines(Arc<StdMutex<Vec<String>>>);
+
+    impl tracing::Subscriber for Lines {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            metadata.is_event()
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            struct Line(String);
+            impl tracing::field::Visit for Line {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    self.0.push_str(&format!("{}={value:?} ", field.name()));
+                }
+            }
+            let mut line = Line(String::new());
+            event.record(&mut line);
+            self.0.lock().unwrap().push(line.0);
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    #[tokio::test]
+    async fn a_lost_request_logs_its_cause_and_sizes_once_and_no_field_text() {
+        let lines = Lines::default();
+        let _capture = tracing::subscriber::set_default(lines.clone());
+        let (tx, _commands) = mpsc::channel(1);
+        let (refusal_tx, _refusals) = mpsc::channel(1);
+        let lost = Arc::<LostState>::default();
+        let sender = NativeIncomingSender::VerifiedBounded {
+            commands: tx,
+            refusals: refusal_tx,
+            gap: Arc::new(AtomicBool::new(false)),
+            lost: lost.clone(),
+        };
+        let command = |name: String| IncomingCommand {
+            generation: 0,
+            from: "secret-from".into(),
+            command: name,
+            id: Some("secret-id".into()),
+            args: serde_json::Value::Null,
+            body: "secret-body".into(),
+            headers: BTreeMap::from([("secret-key".into(), "secret-value".into())]),
+        };
+        // One accepted and one refusal queued, so what follows has nowhere to go.
+        for _ in 0..5 {
+            sender.send(command("secret".into()), None, None).await;
+        }
+        // Over the command cap, and over the size cap so a refusal is owed.
+        for _ in 0..3 {
+            let mut over = command("secret".repeat(22));
+            over.body = "secret".repeat(11_000);
+            sender.send(over, None, None).await;
+        }
+        assert_eq!(
+            lost.snapshot(),
+            LostRequests {
+                over_cap: 3,
+                queue_full: 3
+            }
+        );
+        let lines = lines.0.lock().unwrap();
+        let drops: Vec<_> = lines
+            .iter()
+            .filter(|line| line.contains("lost a request"))
+            .collect();
+        assert_eq!(drops.len(), 2, "one line per cause: {drops:?}");
+        for (line, cause, bytes, command_bytes) in [
+            (drops[0], "queue_full", 33, 6),
+            (drops[1], "over_cap", 66_022, 132),
+        ] {
+            for field in [
+                format!("cause={cause:?} "),
+                format!("bytes={bytes} "),
+                "id_bytes=9 ".into(),
+                format!("command_bytes={command_bytes} "),
+                "from_bytes=11 ".into(),
+            ] {
+                assert!(line.contains(&field), "no {field} in {line}");
+            }
+            assert!(!line.contains("secret"), "a field leaked: {line}");
         }
     }
 
@@ -2257,7 +2373,7 @@ mod verified_bound_tests {
             commands: tx,
             refusals: refusal_tx,
             gap: gap.clone(),
-            lost: Arc::new(AtomicU64::new(0)),
+            lost: Arc::default(),
         };
         let command = |id| IncomingCommand {
             generation: 0,

@@ -1,4 +1,5 @@
 $n=require("navigation.mix")
+$displays=require("displays.mix")
 fn inactive($s,$key)
   $parts=split($key,".")
   for $def in $s.catalog_all ?? $s.catalog ?? []
@@ -49,4 +50,29 @@ end
 -- of date or out of reach. A successful prefs.refresh clears all of it.
 fn unsettled($s)
   return $s.uncertain or $s.revision==nil or $s.incarnation==nil or ($s.stale ?? false) or not contains(["authority","mirror"],$s.role)
+end
+fn display_refusal($s,$request,$answer,$rc)
+  if $answer.status=="outcome_unknown" or $rc>=20 then
+    $s.displays.recovery=$request
+  else
+    $s=refused($s,$answer,true)
+    if not all(concat(keys($request.changes),$request.reset),fn($key)=$displays.is_scale($key)) then $s.needs_read=true end
+  end
+  $s.displays=$displays.request_read($s.displays,"scales")
+  return $s
+end
+fn display_recovered($s,$request,$body)
+  $status=$body.status
+  if type($status)!="map" then return $s end
+  $receipt=$status.receipt
+  $read=$body.read
+  $scale_only=all(concat(keys($request.changes),$request.reset),fn($key)=$displays.is_scale($key))
+  if $displays.receipt_matches($receipt,$request) then
+    $s.inflight_changes={};$s.displays.recovery=nil
+  elif $receipt==nil and $status.status=="unknown_operation" and $status.incarnation==$request.expected_incarnation and $status.role=="authority" and ($read==nil or (type($read)=="map" and $read.incarnation==$status.incarnation)) then
+    $s=refused($s,$status,true)
+    $s.displays.recovery=nil
+  end
+  if $s.displays.recovery==nil and not $scale_only then $s.needs_read=true end
+  return $s
 end

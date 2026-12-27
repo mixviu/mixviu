@@ -131,6 +131,8 @@ pub struct ClientState {
     pub pointer_enters: Vec<(u32, f64, f64)>,
     pub pointer_leaves: Vec<u32>,
     pub pointer_motions: usize,
+    /// Focus transitions and frame boundaries by seat, in wire order.
+    pub pointer_events: Vec<(usize, &'static str)>,
     /// Every `wl_pointer.button` received: `(serial, button, pressed, seat)`, with
     /// `seat` an index into the client's bound seats ([`TestClient::seat`]). The
     /// serial and that seat are what `xdg_toplevel.move` / `.resize` must name.
@@ -1052,11 +1054,14 @@ impl Dispatch<WlPointer, usize> for ClientState {
                 state
                     .pointer_enters
                     .push((protocol_id(&surface), surface_x, surface_y));
+                state.pointer_events.push((*seat, "enter"));
             }
             wl_pointer::Event::Leave { surface, .. } => {
                 state.pointer_leaves.push(protocol_id(&surface));
+                state.pointer_events.push((*seat, "leave"));
             }
             wl_pointer::Event::Motion { .. } => state.pointer_motions += 1,
+            wl_pointer::Event::Frame => state.pointer_events.push((*seat, "frame")),
             wl_pointer::Event::Button {
                 serial,
                 button,

@@ -235,6 +235,7 @@ pub async fn build_runtime_with_sockets(
     opts: RuntimeOpts,
     sockets: &mut crate::activation::Sockets,
 ) -> Result<BuiltMaild> {
+    cfg.validate_authserv_id()?;
     let resolved = cfg.clone().resolve_paths()?;
     let cfg = &resolved;
     if cfg
@@ -348,7 +349,7 @@ pub async fn build_runtime_with_sockets(
 
     // MailStore over mds.
     let mds = Arc::new(mds::SqliteCasMds::open(&cfg.mds_dir)?);
-    let mailstore = Arc::new(mailstore::SqliteMailStore::new(mds.clone()));
+    let mailstore = Arc::new(mailstore::SqliteMailStore::new(mds.clone(), &cfg.hostname));
     tracing::info!(mds_dir = %cfg.mds_dir, "MailStore opened");
 
     let _expiry_handle = mailstore::expiry::ExpiryWorker::new(mds.clone()).spawn();

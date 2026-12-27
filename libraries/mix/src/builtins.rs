@@ -336,7 +336,7 @@ builtin_table! {
     ("bus_call", CapabilityClass::Bus,         "bus",     "Call a host-injected Bus command under delegated identity: bus_call(command, args) → reply. The embedder bounds which commands are reachable and injects the delegation envelope; the script names no host/peer/actor", contract!((command_name: string, args?: any_of(map, nil)) -> any; effects[blocking]; failure[raises])),
     ("publish", CapabilityClass::Bus,          "bus",     "One-call topic publish (0.63.0): publish(topic, body[, opts]) builds the SPEC-02 wire frame and sends it via noded topic.publish — no hand-built ---\\n frames, no body=/name= header-route trap. body is the payload STRING (json_encode a map first); opts: {retain: bool, command: string (inner frame header override, defaults to topic), headers: map}. Sets $rc/$result like `send`; returns rc (0 = published)", contract!((topic: string, body?: any_of(string, nil), opts?: any_of(map, nil)) -> number; effects[blocking]; failure[raises]; hints[body: "encode it first (json_encode, data_encode or to_string)"])),
     ("serve_name", CapabilityClass::Pure,      "bus",     "The Bus service name this `mix --serve` citizen registered under — the `--name` value, else the script-stem derivation — or nil in a plain script or the REPL. Read it instead of hard-coding the name: a second instance started with `--name other` must publish `other`, not the first instance's name, in anything that routes replies or clicks back to it. `$me = serve_name() ?? \"quoin-panel\"` keeps a script runnable outside serve mode (v0.91.0)", contract!(() -> any_of(string, nil))),
-    ("is_reload_candidate", CapabilityClass::Pure, "bus", "True only while a `--serve` hot-reload candidate's init body is executing (false during the initial boot, in a plain script, and in every committed generation). A loader branches on it: the candidate must prepare passive state only — no starts, no spawns, no stopping old behaviour, no persisted writes — because a failed candidate reverts to the old evaluator with its managed children intact, and the committed generation reaps the old children before its own `lifecycle.commit` handler starts anything. Commit-time work belongs in an `on lifecycle.commit` handler, which the runtime queues locally exactly once per committed swap", contract!(() -> bool)),
+    ("is_reload_candidate", CapabilityClass::Pure, "bus", "True only while a `--serve` hot-reload candidate's init body is executing (false during the initial boot, in a plain script, and in every committed generation). A loader branches on it: the candidate must prepare passive state only — no starts, no spawns, no stopping old behaviour, no persisted writes — because a failed candidate reverts to the old evaluator with its managed children intact, and the committed swap retires the old child monitors before its own `lifecycle.commit` handler starts anything. Commit-time work belongs in an `on lifecycle.commit` handler, which the runtime queues locally exactly once per committed swap", contract!(() -> bool)),
 
     ("env", CapabilityClass::Env,             "system",  "Get environment variable value (\"\" if unset); env(name, default) returns default when unset or empty", contract!((name: string, default?: any) -> any)),
     ("time", CapabilityClass::Pure,            "system",  "Return current Unix timestamp as float", contract!(() -> number)),
@@ -359,8 +359,10 @@ builtin_table! {
     ("run_argv_must", CapabilityClass::Process,   "system",  "Fail-fast run_argv with the same structured stdio opts: returns captured stdout unchanged when ok and no captured stream truncated (\"\" when stdout is routed), else raises PROCESS_EXIT_NONZERO / PROCESS_TIMEOUT / PROCESS_SIGNAL / PROCESS_INTERRUPTED / PROCESS_OUTPUT_LIMIT or the result's setup/lifecycle error_code (PROCESS_STDIO / PROCESS_SPAWN / PROCESS_IO / PROCESS_INTERNAL) with the complete result map in $err.details.result", contract!((argv: list(string), opts?: any_of(map("run_argv_options", {timeout: number, grace: number, stdin: any_of(string, bytes, buffer, map, nil), stdout: any_of(string, map), stderr: any_of(string, map), cwd: any_of(string, nil), env: map, clear_env: bool, max_output: number, stream: bool}), nil)) -> string; effects[blocking]; failure[raises])),
     ("run_pipeline", CapabilityClass::Process,    "system",  "Run one or more argv stages without a shell, connecting each stdout to the next stdin. Stage maps accept argv/cwd/env/clear_env/stderr, plus stdin on the first stage and stdout on the last, using run_argv's stdio grammar. Every route and pipe is prepared before any stage runs, so PIPELINE_STDIO means no stage ran. Returns a distinct pipeline_result with final stdout/exit fields and per-stage outcomes. One whole-call deadline starts before route opening; captured output abandoned at that deadline is partial with its truncation flag true. Non-final SIGPIPE is NOT accepted by default: any stage killed by a signal makes the pipeline not-ok, matching `set -o pipefail`. Pass allow_signal:true to accept a non-final SIGPIPE when every downstream stage succeeded (the `yes | head -1` idiom). Every stage carries status ok|exit_nonzero|signal|broken_pipe|timeout|interrupted|setup_error and broken_pipe (killed by SIGPIPE: its reader closed); the result carries status ok|exit_nonzero|signal|broken_pipe|timeout|interrupted|setup_error, failed_stage (the RIGHTMOST non-ok stage, pipefail's rule; nil when none) and a one-line human summary — gates branch on status, never on text. Ordinary failure is encoded in the VALUE — never raises", contract!((stages: list, opts?: any_of(map("run_pipeline_options", {timeout: number, max_output: number, allow_signal: bool}), nil)) -> map("pipeline_result", {ok: bool, exit_code: any, stdout: string, stderr: string, timed_out: bool, interrupted: bool, signal: any, duration_ms: number, stdout_truncated: bool, stderr_truncated: bool, utf8_lossy: bool, error_code: any, error: any, stages: list(map("pipeline_stage_result", {index: number, argv: list(string), ok: bool, exit_code: any, signal: any, duration_ms: number, stderr: string, stderr_truncated: bool, utf8_lossy: bool, accepted_signal: bool, status: string, broken_pipe: bool})), status: string, failed_stage: any, summary: string}); effects[must_use, blocking]; failure[returns_result])),
     ("run_pipeline_must", CapabilityClass::Process, "system", "Fail-fast run_pipeline twin: returns final stdout unchanged when the pipeline is ok and no captured output truncated; otherwise raises PIPELINE_* with the complete pipeline_result in $err.details.result", contract!((stages: list, opts?: any_of(map("run_pipeline_options", {timeout: number, max_output: number, allow_signal: bool}), nil)) -> string; effects[blocking]; failure[raises])),
-    ("spawn", CapabilityClass::Process, "system", "Start a child and return its PID. String form uses a shell and optional stdout/stderr paths. Argv form runs directly with options: detach, die_with_parent, exit_event, tag, cwd, env, clear_env, stdout, stderr. exit_event:true (Linux pidfd) registers the sole reaper in this evaluator and emits proc.exited {pid,tag,exit_code,signal}; tag is a string up to 4096 bytes, default empty. Cannot detach a managed child. Managed children are killed and reaped when their evaluator retires, after handler drain; failed reload leaves old managed children intact. die_with_parent additionally arms kernel parent-death SIGKILL. Without exit_event, existing detached/owned/plain spawn semantics apply. Stdio defaults null, capture is refused; journal optionally routes stderr to journald under an identifier (1-255 bytes, no control characters), keeping the original stderr route and warning once per launch if unavailable; cwd/env/clear_env match run_argv. See system manual for lifetime rules", contract!((cmd: any_of(string, list(string)), stdout?: any_of(string, map("spawn_options", {detach: bool, die_with_parent: bool, exit_event: bool, tag: string, cwd: any_of(string, nil), env: map, clear_env: bool, journal: string, stdout: any_of(string, map), stderr: any_of(string, map)})), stderr?: string) -> number; effects[shell]; failure[raises])),
-    ("kill", CapabilityClass::Process,            "system",  "Send signal to process (default SIGTERM); returns false when the signal could not be delivered. Both arguments must be whole NUMBERS and neither is coerced — a bool/string pid raises TYPE_MISMATCH rather than becoming 0 (which signals this process's whole group), and an unrecognised signal raises rather than silently defaulting to SIGTERM (strict since v0.52.0)", contract!((pid: number, signal?: number) -> bool; effects[must_use]; failure[returns_result]; hints[pid: "no coercion — a coerced pid of 0 addresses this process's entire group", signal: "no coercion — pass the signal number, e.g. 9 for SIGKILL; names are not accepted"])),
+    ("spawn", CapabilityClass::Process, "system", "Start a child and return its PID. String form uses a shell and optional stdout/stderr paths. Argv form runs directly with options: detach, die_with_parent, exit_event, keep, tag, cwd, env, clear_env, stdout, stderr. exit_event:true (Linux pidfd) emits proc.exited {pid,tag,exit_code,signal}; tag is a string up to 4096 bytes, default empty. Cannot detach a managed child. On evaluator retirement, managed children are killed and reaped by default. keep:true releases the child and its group without a signal or event. It requires exit_event:true and conflicts with die_with_parent:true. Use proc_start_ticks(pid) and proc_adopt to hand over a kept child. Failed reload leaves old managed children intact. die_with_parent arms kernel parent-death SIGKILL. Without exit_event, existing detached/owned/plain spawn semantics apply. Stdio defaults null, capture is refused; journal optionally routes stderr to journald under an identifier (1-255 bytes, no control characters), keeping the original stderr route and warning once per launch if unavailable; cwd/env/clear_env match run_argv. See system manual for lifetime rules", contract!((cmd: any_of(string, list(string)), stdout?: any_of(string, map("spawn_options", {detach: bool, die_with_parent: bool, exit_event: bool, keep: bool, tag: string, cwd: any_of(string, nil), env: map, clear_env: bool, journal: string, stdout: any_of(string, map), stderr: any_of(string, map)})), stderr?: string) -> number; effects[shell]; failure[raises])),
+    ("proc_start_ticks", CapabilityClass::Process, "system", "Read a Linux process start time in kernel ticks since boot (field 22 of /proc/PID/stat). Call after spawn and store the value with the PID for proc_adopt. Raises PROC_GONE if the process is missing.", contract!((pid: number) -> number; failure[raises])),
+    ("proc_adopt", CapabilityClass::Process, "system", "Watch a Linux process by PID and start_ticks using a pidfd. A missing process or changed start time raises PROC_GONE, one that already has a monitor PROC_OWNED. Emits proc.exited {pid,tag,exit_code,signal,adopted:true}. Only the kernel parent can collect the status. The optional tag defaults to empty and is limited to 4096 bytes. Use on lifecycle.commit after reload. Retirement releases the process without a signal or event.", contract!((pid: number, opts: map("proc_adopt_options", {start_ticks: number, tag: string})) -> nil; failure[raises])),
+    ("kill", CapabilityClass::Process,            "system",  "Send signal to process (default SIGTERM); returns false when the signal could not be delivered. Uses the retained pidfd for a positive PID this evaluator holds through spawn with exit_event:true or proc_adopt. Both arguments must be whole NUMBERS and neither is coerced — a bool/string pid raises TYPE_MISMATCH rather than becoming 0 (which signals this process's whole group), and an unrecognised signal raises rather than silently defaulting to SIGTERM (strict since v0.52.0)", contract!((pid: number, signal?: number) -> bool; effects[must_use]; failure[returns_result]; hints[pid: "no coercion — a coerced pid of 0 addresses this process's entire group", signal: "no coercion — pass the signal number, e.g. 9 for SIGKILL; names are not accepted"])),
     ("argv_split", CapabilityClass::Pure,      "system",  "Split a command line into an argument list, the inverse of shell_quote: argv_split(\"cargo test -p 'a b'\") -> [\"cargo\", \"test\", \"-p\", \"a b\"]. POSIX quoting and backslashes; nothing runs or expands. Raises ARGV_SPLIT, with offset and hint in $err.details, on an open quote, a trailing backslash, a NUL and unquoted shell syntax (| & ; < > ( ) $ ` * ? [, a leading ~ or #, FOO=1 before the command, a line break between words): quote it to pass it as text", contract!((s: string) -> list(string); failure[raises])),
     ("shell_quote", CapabilityClass::Pure,     "system",  "Single-quote-wrap a string for safe interpolation into a POSIX shell command", contract!((s: string) -> string)),
     ("sql_quote", CapabilityClass::Pure,       "system",  "Escape a string for SQL string literals: doubles ' and escapes \\ (MySQL/MariaDB-safe — the documented target; also safe for SQLite, where a literal backslash arrives doubled — use sqlexec binds for exact bytes); NUL bytes stripped", contract!((s: string) -> string)),
@@ -371,7 +373,7 @@ builtin_table! {
     ("ssh_mix_many", CapabilityClass::Network,    "system",  "ssh_mix on many hosts at once: ssh_mix_many(hosts, source[, opts]) -> map host -> ssh_result, keyed in INPUT order. Every host gets the same source, bindings, env and decode, and each result is EXACTLY ssh_mix's ssh_result map, so per-host handling code ports unchanged. opts = every ssh_mix opt plus max (concurrency, default 8, at most 256 live workers — run_parallel's numbers, its own loop). Options are validated once (even for an empty host list) and every host is checked before any ssh spawns; a wrong argument type raises TYPE_MISMATCH. After that nothing raises — one host's failure is DATA in its own map: unreachable, nonzero exit and timeout arrive as ok:false; a local spawn/pipe failure as ok:false with error_code (`PROCESS_SPAWN`, `PROCESS_STDIO`, …) and error; a decode refusal (truncated or unparseable stdout, where ssh_mix raises) as ok:false, decode_error and no value; a host never started because of Ctrl-C as ok:false, interrupted:true. hosts must be unique strings; timeout:0 is refused (one hung host would park the batch); there is no whole-call deadline", contract!((hosts: list(string), source: string, opts?: map("ssh_mix_many_options", {timeout: number, max_output: number, connect_timeout: number, multiplex: bool, batch: bool, strict_host_key: string, env: map, cwd: string, extra_ssh_args: list(string), decode: string, bindings: map, mix_bin: string, max: number})) -> map; effects[must_use, blocking]; failure[returns_result])),
     ("send_mail", CapabilityClass::Process,       "system",  "Send a plain-text email through the local MTA: send_mail({to, from, subject, body[, headers]}[, {host, sendmail, timeout, mix_bin}]) -> run_argv's process_result + message_id (+ host, only with the host opt). Renders an RFC 5322 message (From, To, Subject, Date, Message-ID, MIME-Version, text/plain utf-8) and pipes it to `sendmail -t -i -f <envelope>` on stdin — never a network SMTP client; ok means the MTA accepted it, not that it was delivered. to is a string or list of strings; Cc/Bcc go in headers. from is exactly one mailbox, addr or Name <addr> (a comment, a second mailbox or <> raises); its address is the envelope sender. Long headers are folded within 78 columns (an unbreakable run over 998 raises); a non-ASCII body or one with a line over 998 bytes goes quoted-printable, else 7bit. A non-ASCII subject is RFC 2047-encoded; every other header value must be ASCII, and CR/LF/NUL in any header raises. headers adds headers or replaces the generated Date/Message-ID/MIME-Version; From/To/Subject there raise (set them in msg), and so do Content-Type/Content-Transfer-Encoding (send_mail encodes the body itself, always text/plain utf-8). sendmail is found on PATH, then /usr/sbin/sendmail, /usr/lib/sendmail, unless the sendmail opt names it. host sends from that host via ssh_exec (remote default /usr/sbin/sendmail); mix_bin (host only) names the remote mix binary, as for ssh_mix. An MTA failure or missing sendmail is DATA (ok:false, exit_code, stderr, error_code); bad input raises before anything runs: OPTION_INVALID (msg fields, options), TYPE_MISMATCH (msg not a map, arity), or ssh_exec's own validation errors with host", contract!((msg: map("send_mail_msg", {to: any_of(string, list), from: string, subject: string, body: string, headers: map}), opts?: any_of(map("send_mail_options", {host: string, sendmail: string, timeout: number, mix_bin: string}), nil)) -> map("process_result", {ok: bool, exit_code: any, stdout: string, stderr: string, timed_out: bool, interrupted: bool, signal: any, duration_ms: number, stdout_truncated: bool, stderr_truncated: bool, utf8_lossy: bool, error_code: any, error: any, message_id: string, host: string}); effects[must_use, blocking]; failure[returns_result]; cond_caps[host: Network])),
     ("ssh_exec", CapabilityClass::Network,        "system",  "Run an argv list DIRECTLY on a remote host via a strict-data driver and remote run_argv. Remote stdio allowlist: stdin nil|string|{file}|{null:true} (a stdin STRING is always data, as locally — there is no stdin \"inherit\" route on either side); stdout capture|null|{file}; stderr capture|null|stdout|{file}. File paths resolve remotely. stdout/stderr inherit and stream:true raise OPTION_INVALID locally before ssh because they would corrupt or bypass the result envelope. Binary stdin also raises locally. Transport/protocol failures and remote command failure are returned in the process_result plus host; a remote without run_argv returns SSH_REMOTE_UNSUPPORTED without running the command. The remote mix binary is the mix_bin opt (older name remote_mix), else local env MIX_REMOTE_EXE, else bare mix", contract!((host: string, argv: list(string), opts?: any_of(map, nil)) -> map("process_result", {ok: bool, exit_code: any, stdout: string, stderr: string, timed_out: bool, interrupted: bool, signal: any, duration_ms: number, stdout_truncated: bool, stderr_truncated: bool, utf8_lossy: bool, error_code: any, error: any, host: string}); effects[must_use, blocking]; failure[returns_result])),
-    ("process_alive", CapabilityClass::Process,   "system",  "Test if a process exists (signal 0 check). EPERM counts as alive: existence does not imply permission to signal, including another user's process. pid must be a positive whole NUMBER; no coercion. Nonpositive, bool or string PIDs raise TYPE_MISMATCH. Reaps exited unmanaged children; controller-owned job and registered native-task PIDs use only signal 0 so their sole wait owner retains every status (zombies may briefly report alive).", contract!((pid: number) -> bool)),
+    ("process_alive", CapabilityClass::Process,   "system",  "Test if a process exists (signal 0 check). EPERM counts as alive: existence does not imply permission to signal, including another user's process. Adopted processes use pidfd exit readiness and report false once exited. pid must be a positive whole NUMBER; no coercion. Nonpositive, bool or string PIDs raise TYPE_MISMATCH. Reaps exited unmanaged children; controller-owned job and registered native-task PIDs use only signal 0 so their sole wait owner retains every status (zombies may briefly report alive).", contract!((pid: number) -> bool)),
     ("uevent_watch", CapabilityClass::Env, "system", "Linux evaluator-owned uevent subscription. opts {group:1|2 (default 2), subsystems:[string]} (empty accepts all). uevent.received args {watch, raw:buffer, properties:map, uid:0, overflow:bool}; rejected datagrams deliver {drop:string}, fatal errors {closed:map}. Ordered bounded queue; ENOBUFS/truncation reported. Does not re-encode wire bytes", contract!((opts?: map) -> string; failure[raises])),
     ("uevent_unwatch", CapabilityClass::Env, "system", "Cancel a uevent watch and join its reader", contract!((handle: string) -> nil; failure[raises])),
     ("uevent_sender", CapabilityClass::Env, "system", "Linux evaluator-owned multicast sender created in netns_path by setns on a dedicated thread. Requires root/CAP_SYS_ADMIN and CAP_NET_ADMIN. Maximum 128 handles", contract!((netns_path: string) -> string; failure[raises])),
@@ -625,6 +627,7 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> MixResult<Option<Value>> {
         "run" => builtin_run(args),
         "lastpos" => builtin_lastpos(args),
         "spawn" => builtin_spawn(args),
+        "proc_start_ticks" => proc_start_ticks_native(&args, None).map(Some),
         "kill" => builtin_kill(args),
         "process_alive" => builtin_process_alive(args),
         "panic" => builtin_panic(args),
@@ -1110,6 +1113,7 @@ pub const EVAL_SPECIAL_BUILTINS: &[&str] = &[
     "ws_unwatch",
     "tcp_unwatch",
     "is_reload_candidate",
+    "proc_adopt",
 ];
 
 /// Membership gate the evaluator consults before dispatching to
@@ -4563,6 +4567,7 @@ pub(crate) fn spawn_argv_native(
     let mut journal: Option<String> = None;
     let mut die_with_parent = false;
     let mut exit_event = false;
+    let mut keep = false;
     let mut tag = String::new();
     let mut cwd: Option<String> = None;
     let mut env: Vec<(String, String)> = Vec::new();
@@ -4599,6 +4604,12 @@ pub(crate) fn spawn_argv_native(
                         return Err(opt_invalid(caller, "exit_event must be a bool"));
                     };
                     exit_event = *v;
+                }
+                "keep" => {
+                    let Value::Bool(v) = val else {
+                        return Err(opt_invalid(caller, "keep must be a bool"));
+                    };
+                    keep = *v;
                 }
                 "tag" => {
                     let Value::String(v) = val else {
@@ -4740,7 +4751,7 @@ pub(crate) fn spawn_argv_native(
                     return Err(opt_invalid(
                         caller,
                         format!(
-                            "unknown option '{}' (supported: detach, die_with_parent, exit_event, tag, cwd, env, clear_env, stdout, stderr, journal)",
+                            "unknown option '{}' (supported: detach, die_with_parent, exit_event, keep, tag, cwd, env, clear_env, stdout, stderr, journal)",
                             sanitize_for_diag(other)
                         ),
                     ));
@@ -4749,6 +4760,18 @@ pub(crate) fn spawn_argv_native(
         }
     }
 
+    if keep && !exit_event {
+        return Err(opt_invalid(
+            caller,
+            "keep:true requires exit_event:true; add exit_event:true or omit keep",
+        ));
+    }
+    if keep && die_with_parent {
+        return Err(opt_invalid(
+            caller,
+            "keep:true conflicts with die_with_parent:true; omit die_with_parent to release the child, or omit keep to end it",
+        ));
+    }
     if exit_event {
         if detach {
             return Err(opt_invalid(
@@ -4934,7 +4957,7 @@ pub(crate) fn spawn_argv_native(
         msg: format!("spawn failed: {e}"),
     })?;
     if exit_event {
-        let pid = native.unwrap().own_child(child, tag)?;
+        let pid = native.unwrap().own_child(child, tag, keep)?;
         return Ok(Some(Value::Number(pid as f64)));
     }
     #[cfg(target_os = "linux")]
@@ -5113,6 +5136,10 @@ pub mod owned_spawns {
             owned.swap_remove(index);
         }
         Some(alive)
+    }
+
+    pub(crate) fn owns_pid(pid: libc::pid_t) -> bool {
+        OWNED.lock().unwrap().iter().any(|(p, _)| *p == pid) && leader_state(pid).is_some()
     }
 
     /// Leader state without reaping it: `Some(false)` running, `Some(true)`
@@ -5549,6 +5576,85 @@ pub(crate) fn pid_int_arg(caller: &str, what: &str, v: &Value) -> MixResult<i32>
     })? as i32)
 }
 
+fn positive_pid_arg(caller: &str, value: &Value) -> MixResult<i32> {
+    let pid = pid_int_arg(caller, "pid", value)?;
+    if pid <= 0 {
+        return Err(MixError::structured(
+            "TYPE_MISMATCH",
+            format!("{caller}: pid must be a positive whole number"),
+        ));
+    }
+    Ok(pid)
+}
+
+pub(crate) fn proc_start_ticks_native(
+    args: &[Value],
+    native: Option<&crate::native_events::NativeEvents>,
+) -> MixResult<Value> {
+    let [value] = args else {
+        return Err(opt_invalid(
+            "proc_start_ticks",
+            "expected one argument, pid",
+        ));
+    };
+    let pid = positive_pid_arg("proc_start_ticks", value)?;
+    let ticks = match native {
+        Some(native) => native.child_start_ticks(pid)?,
+        None => crate::child_events::start_ticks(pid)?,
+    };
+    Ok(Value::Number(ticks as f64))
+}
+
+pub(crate) fn proc_adopt_native(
+    args: &[Value],
+    native: &mut crate::native_events::NativeEvents,
+) -> MixResult<()> {
+    let caller = "proc_adopt";
+    let [pid, Value::Map(options)] = args else {
+        return Err(opt_invalid(
+            caller,
+            "expected pid and an options map with start_ticks",
+        ));
+    };
+    let pid = positive_pid_arg(caller, pid)?;
+    let mut tag = String::new();
+    let mut ticks = None;
+    for (key, value) in options.iter() {
+        match (key.as_str(), value) {
+            ("tag", Value::String(value)) if value.len() <= 4096 => tag = value.clone(),
+            ("tag", _) => {
+                return Err(opt_invalid(
+                    caller,
+                    "tag must be a string of at most 4096 bytes",
+                ));
+            }
+            ("start_ticks", Value::Number(value)) => {
+                ticks = Some(as_exact_integer(
+                    "proc_adopt: start_ticks",
+                    *value,
+                    0,
+                    MAX_SAFE_INTEGER as i64,
+                )? as u64);
+            }
+            ("start_ticks", _) => {
+                return Err(opt_invalid(
+                    caller,
+                    "start_ticks must be a number from proc_start_ticks(pid)",
+                ));
+            }
+            _ => {
+                return Err(opt_invalid(
+                    caller,
+                    format!("unknown option {:?}", sanitize_for_diag(key)),
+                ));
+            }
+        }
+    }
+    let ticks =
+        ticks.ok_or_else(|| opt_invalid(caller, "pass start_ticks from proc_start_ticks(pid)"))?;
+    native.adopt_child(pid, ticks, tag)
+}
+
 fn builtin_kill(args: Vec<Value>) -> MixResult<Option<Value>> {
     expect_args("kill", &args, 1)?;
     let pid = pid_int_arg("kill", "pid", &args[0])?;
@@ -5583,6 +5689,18 @@ static MANAGED_PIDS: std::sync::Mutex<std::collections::BTreeMap<i32, usize>> =
 
 pub fn register_managed_pid(pid: i32) {
     *MANAGED_PIDS.lock().unwrap().entry(pid).or_insert(0) += 1;
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn try_register_managed_pid(pid: i32) -> bool {
+    if let std::collections::btree_map::Entry::Vacant(entry) =
+        MANAGED_PIDS.lock().unwrap().entry(pid)
+    {
+        entry.insert(1);
+        true
+    } else {
+        false
+    }
 }
 
 pub fn unregister_managed_pid(pid: i32) {
@@ -5621,13 +5739,7 @@ fn builtin_process_alive(args: Vec<Value>) -> MixResult<Option<Value>> {
     // 0 makes the waitpid() below reap an arbitrary child of this process's
     // group — a side effect, not just a wrong answer — and then kill(0, 0)
     // succeeds, so `process_alive(false)` returned TRUE.
-    let pid = pid_int_arg("process_alive", "pid", &args[0])?;
-    if pid <= 0 {
-        return Err(MixError::structured(
-            "TYPE_MISMATCH",
-            "process_alive: pid must be a positive whole number",
-        ));
-    }
+    let pid = positive_pid_arg("process_alive", &args[0])?;
     #[cfg(unix)]
     {
         let mut status: libc::c_int = 0;

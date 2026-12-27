@@ -7,7 +7,8 @@
 use super::session_fd::{LaunchFd, fresh_key};
 use ::bus::native_client::session::{Deadline, ExpectedScope, GrantResult, Hello, SessionFailure};
 use ::bus::native_client::{
-    NodedClient, UnixConnectOptions, UnixConnectOutcome, VerifiedConnection,
+    LostRequestLog, LostRequests, NodedClient, UnixConnectOptions, UnixConnectOutcome,
+    VerifiedConnection,
 };
 use ::bus::native_session::*;
 use ed25519_dalek::SigningKey;
@@ -45,7 +46,35 @@ struct Dispatch {
     connection: Arc<VerifiedConnection>,
     parent: SessionRecord,
     own: (Hello, Deadline),
+    fence: LeaseFence,
     event: ::bus::native_client::VerifiedCommand,
+}
+
+impl Dispatch {
+    /// `own` is a copy, so it cannot show that the actor has since lost the
+    /// lease it was taken from. The fence can.
+    async fn serve(&self) -> ControlReply {
+        if !self.fence.holds() {
+            return ControlReply::error("FORBIDDEN");
+        }
+        self.control
+            .dispatch(&self.connection, &self.parent, &self.own, &self.event)
+            .await
+    }
+}
+
+/// The lease a queued request was admitted under. It stops holding as soon as
+/// the actor drops that lease, and stays so when a later renewal earns another.
+#[derive(Clone)]
+struct LeaseFence {
+    losses: Arc<AtomicU64>,
+    admitted: u64,
+}
+
+impl LeaseFence {
+    fn holds(&self) -> bool {
+        self.losses.load(Ordering::Acquire) == self.admitted
+    }
 }
 const GRANT_LIFETIME: Duration = Duration::from_secs(30);
 const RETRY_FLOOR: Duration = Duration::from_secs(120);
@@ -75,6 +104,12 @@ fn clock_ms() -> Option<u64> {
 fn present(activity: &AtomicU64, now: u64) -> bool {
     let last = activity.load(Ordering::Acquire);
     last != 0 && now >= last && now - last < PRESENCE_MS
+}
+
+fn report_lost(counts: Option<LostRequests>) {
+    if let Some(counts) = counts {
+        eprintln!("term native session: requests dropped without a reply: {counts}");
+    }
 }
 
 async fn close_connection(connection: &VerifiedConnection) {
@@ -670,8 +705,10 @@ impl Supervisor {
                         url,
                         key,
                         connection: None,
+                        lost: LostRequestLog::default(),
                         parent: None,
                         own_lease: None,
+                        lease_losses: Arc::default(),
                         renew_due: tokio::time::Instant::now(),
                         children: HashMap::new(),
                         shared: actor_shared,
@@ -847,11 +884,15 @@ struct Actor {
     url: String,
     key: SigningKey,
     connection: Option<Arc<VerifiedConnection>>,
+    /// Requests the current connection dropped unanswered.
+    lost: LostRequestLog,
     parent: Option<SessionRecord>,
     /// The recipient's own conservative deadline and the context it is bound
     /// to, refreshed by the renew cadence so no protected request ever
     /// establishes it inside its own resolution (PROP-024).
     own_lease: Option<(Hello, Deadline)>,
+    /// How often the own lease has been dropped; see [`LeaseFence`].
+    lease_losses: Arc<AtomicU64>,
     /// When the own lease is next to be renewed. A lost one waits for the tick.
     renew_due: tokio::time::Instant,
     children: HashMap<u64, Child>,
@@ -953,15 +994,29 @@ impl Actor {
         });
     }
 
+    fn lease_fence(&self) -> LeaseFence {
+        LeaseFence {
+            losses: self.lease_losses.clone(),
+            admitted: self.lease_losses.load(Ordering::Acquire),
+        }
+    }
+    /// Drop the own lease and everything admitted under it: requests still
+    /// queued, and permits already issued. Every site that loses the lease goes
+    /// through here, so none can leave the control lane serving without one.
+    fn drop_lease(&mut self) {
+        self.own_lease = None;
+        self.lease_losses.fetch_add(1, Ordering::AcqRel);
+        if let Some(control) = self.control() {
+            control.invalidate(None);
+        }
+    }
+
     /// Discard cached lifecycle authority and resynchronise. Reached from a
     /// broker-signalled gap and from a local inbox overflow, which are the same
     /// event: either way a lifecycle notice may have been missed, and nothing
     /// may be resolved against the cached authority until it is re-earned.
     async fn session_gap(&mut self) {
-        self.own_lease = None;
-        if let Some(control) = self.control() {
-            control.invalidate(None);
-        }
+        self.drop_lease();
         self.reconcile().await;
         self.provision().await;
     }
@@ -1011,7 +1066,7 @@ impl Actor {
                 true
             }
             None => {
-                self.own_lease = None;
+                self.drop_lease();
                 false
             }
         }
@@ -1423,17 +1478,17 @@ impl Actor {
         self.shared.lock().unwrap().connected = false;
         self.shared.lock().unwrap().connecting = true;
         // No deadline survives a reconnect: it is bound to the old connection.
-        self.own_lease = None;
+        self.drop_lease();
         for child in self.children.values() {
             child.pane.control_ready.store(false, Ordering::Release);
         }
-        if let Some(control) = self.control() {
-            control.invalidate(None);
-        }
         self.withdraw_ready();
         if let Some(old) = self.connection.take() {
+            report_lost(self.lost.flush(old.lost_requests()));
             close_connection(&old).await;
         }
+        // The counts belong to one connection.
+        self.lost = LostRequestLog::default();
         let connection = tokio::time::timeout(
             RPC_BUDGET,
             NodedClient::connect_unix("", &self.url, &self.options, None),
@@ -1922,10 +1977,7 @@ impl Actor {
         let (dispatch_tx, mut dispatch_rx) = tokio::sync::mpsc::channel::<Dispatch>(DISPATCH_QUEUE);
         let server = tokio::spawn(async move {
             while let Some(job) = dispatch_rx.recv().await {
-                let reply = job
-                    .control
-                    .dispatch(&job.connection, &job.parent, &job.own, &job.event)
-                    .await;
+                let reply = job.serve().await;
                 let _ = tokio::time::timeout(
                     RPC_BUDGET,
                     job.connection
@@ -1990,6 +2042,9 @@ impl Actor {
                 event = async { self.connection.as_ref().expect("guarded connection").recv_shared().await }, if self.connection.is_some() => {
                     match event {
                         Some(event) => {
+                            if let Some(connection) = &self.connection {
+                                report_lost(self.lost.due(connection.lost_requests(), std::time::Instant::now()));
+                            }
                             // The lane says what this delivery is before the command
                             // does. A Gap is the absence of a delivery — the
                             // dropped envelope may have been a lifecycle notice,
@@ -2021,6 +2076,7 @@ impl Actor {
                                     connection: connection.clone(),
                                     parent: parent.clone(),
                                     own: own.clone(),
+                                    fence: self.lease_fence(),
                                     event,
                                 };
                                 if let Err(error) = dispatch_tx.try_send(job) {
@@ -2037,6 +2093,11 @@ impl Actor {
                         None => { self.connect().await; }
                     }
                 }
+                // Below the receive arm, so a flood of drops never starves it.
+                // It catches a drop that queued nothing to receive.
+                counts = async { self.connection.as_ref().expect("guarded connection").lost_changed(self.lost.seen()).await }, if self.connection.is_some() => {
+                    report_lost(self.lost.due(counts, std::time::Instant::now()));
+                }
             }
         }
         // Nothing queued may be served after the identity loop stops: shutdown
@@ -2045,10 +2106,7 @@ impl Actor {
     }
 
     async fn shutdown(&mut self) {
-        self.own_lease = None;
-        if let Some(control) = self.control() {
-            control.invalidate(None);
-        }
+        self.drop_lease();
         // No unconsumed launch key or descriptor survives shutdown.
         self.shared.lock().unwrap().ready = None;
         self.pool_key = None;
@@ -2065,6 +2123,9 @@ impl Actor {
             eprintln!(
                 "term abandoned child revoke batch; remaining records rely on parent revoke or 15s lease / 30s window expiry"
             );
+        }
+        if let Some(connection) = &self.connection {
+            report_lost(self.lost.flush(connection.lost_requests()));
         }
         if let (Some(connection), Some(parent)) = (&self.connection, &self.parent) {
             if bounded(connection.session_revoke(parent.reference()))
@@ -2126,7 +2187,7 @@ impl Actor {
             .is_some_and(|p| p.record_id == notice.target.record_id)
             && notice.state != BindingState::Attached
         {
-            self.own_lease = None;
+            self.drop_lease();
         }
         let id = self.children.iter().find_map(|(id, child)| {
             child
@@ -2306,8 +2367,10 @@ pub(crate) mod tests {
             url: broker.url.clone(),
             key: fresh_key().unwrap(),
             connection: None,
+            lost: LostRequestLog::default(),
             parent: None,
             own_lease: None,
+            lease_losses: Arc::default(),
             renew_due: tokio::time::Instant::now(),
             children: HashMap::new(),
             shared: Arc::new(std::sync::Mutex::new(Shared::default())),

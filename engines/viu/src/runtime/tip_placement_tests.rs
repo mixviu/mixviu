@@ -43,6 +43,7 @@ fn a_held_side_panel_counts_the_top_bar_once() {
                     owner: "loader".into(),
                     page: Some("held-page".into()),
                     anchor: None,
+                    opened_at: 1,
                 },
             );
             assert_eq!(

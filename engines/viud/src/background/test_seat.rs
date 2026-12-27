@@ -396,6 +396,10 @@ pub fn install(
                             let deadline =
                                 std::time::Instant::now() + std::time::Duration::from_secs(60);
                             // Region selection consumes scroll before the seat delegate.
+                            // Not `region::begin`: its focus change would itself revoke
+                            // the authority this scroll has to revoke.
+                            state.inner.comp.region.lock_generation =
+                                state.state.session_lock.generation();
                             state.inner.comp.region.run = Some(Run::new(
                                 1,
                                 0,

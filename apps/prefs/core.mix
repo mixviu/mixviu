@@ -11,9 +11,10 @@ $gallery=require("gallery.mix")
 $panel=require("panel.mix")
 $writes=require("write-policy.mix")
 $catalog=require("catalog.mix")
+$displays=require("displays.mix")
 $sections=[{id:"appearance",label:"Appearance",prefixes:["appearance."]},{id:"text_and_fonts",label:"Text & Fonts",prefixes:["appearance.font","appearance.mono"]},{id:"wallpaper",label:"Wallpaper",prefixes:["wallpaper."]},{id:"windows",label:"Windows",prefixes:["window."]},{id:"apps_term",label:"Terminal",prefixes:["terminal."]},{id:"apps_ced",label:"Editor",prefixes:["ced."]},{id:"all",label:"All described settings",prefixes:[""]}]
 fn initial($instance)
-  return {bindings:{},binding:{instance:$instance,profile:"default"},retargeted:false,catalog:[],values:{},incarnation:nil,revision:nil,role:"unknown",stale:true,busy:false,uncertain:false,serial:0,section:"appearance",search:"",key:"appearance.mode",draft:"",draft_kind:"field",status:"Waiting for settingsd",read_at:0,pending:nil,ui:$nav.initial_ui(),nav:$nav.initial_nav(),apps:[],notes:nil,notes_error:nil,notes_owner:nil,releases:"unknown",release_status:"Connecting to the Bus…",release_failed:false,release_busy:false,release_serial:0,release_owner:nil,release_started:false,quitting:false,needs_read:true,subscribed:false,connected:false,queue_changes:{},inflight_changes:{},look:$look.initial(),email:$email.initial(),gallery:$gallery.initial(),live:{outputs:[],options:{}},failed:false}
+  return {bindings:{},binding:{instance:$instance,profile:"default"},retargeted:false,catalog:[],values:{},incarnation:nil,revision:nil,role:"unknown",stale:true,busy:false,uncertain:false,serial:0,section:"appearance",search:"",key:"appearance.mode",draft:"",draft_kind:"field",status:"Waiting for settingsd",read_at:0,pending:nil,ui:$nav.initial_ui(),nav:$nav.initial_nav(),apps:[],notes:nil,notes_error:nil,notes_owner:nil,releases:"unknown",release_status:"Connecting to the Bus…",release_failed:false,release_busy:false,release_serial:0,release_owner:nil,release_started:false,quitting:false,needs_read:true,subscribed:false,connected:false,queue_changes:{},inflight_changes:{},look:$look.initial(),email:$email.initial(),gallery:$gallery.initial(),displays:$displays.initial(),live:{outputs:[],options:{}},failed:false}
 end
 
 fn framed($s)
@@ -40,6 +41,10 @@ end
 fn key_info($s,$key)
   $found=filter($s.catalog,fn($k)=$k.path==$key)
   if len($found)==0 and $panel.supports($key) then return $panel.definition($key) end
+  if $displays.is_scale($key) then
+    $meta=$catalog.definition($s,$key)
+    if $meta.path==$key then return $meta end
+  end
   if len($found)==0 and contains($look.panel_gap_keys,$key) then
     $meta=$catalog.definition($s,$key)
     if $meta.path==$key and $meta.kind=="bool" then return $meta end
@@ -48,6 +53,7 @@ fn key_info($s,$key)
   return $found[0]
 end
 fn value_of($s,$k)
+  if starts_with($k.path,"displays.") then return $pages.stored($s,$k.path) end
   if contains(keys($s.values),$k.path) then return $s.values[$k.path] end
   return $catalog.definition($s,$k.path).default
 end
@@ -60,10 +66,16 @@ fn choose($s,$key)
   return $s
 end
 fn admitted($s,$key,$value,$page=nil)
-  if $s.busy or $writes.unsettled($s) then raise("NOT_WRITABLE","Refresh a reachable non-stale settings authority before writing") end
+  $scale=$displays.is_scale($key)
+  if $scale then
+    $displays.require_output($s.displays,$displays.output_for($key))
+    $displays.validate_scale($key,$value)
+    if not $displays.ready($s) then raise("NOT_WRITABLE",$nav.text_for("display-scale-unread")) end
+  end
+  if $s.busy or (not $scale and $writes.unsettled($s)) then raise("NOT_WRITABLE","Refresh a reachable non-stale settings authority before writing") end
   $inactive=$writes.inactive($s,$key)
   if $inactive!=nil and not $panel.supports($key) then raise("RETIRED_KEY",$inactive) end
-  $k=key_info($s,$key)
+  $k=if $scale then {class:"applied",kind:"int"} else key_info($s,$key) end
   if not contains(["stored","applied"],$k.class) or contains(["email.accounts","email.default_account"],$key) or contains($key,"<") then raise("READ_ONLY","This key needs its owning service workflow") end
   if $value!=nil and $k.kind!="domain" then
     if $k.kind=="bool" and type($value)!="bool" then raise("TYPE","Boolean required") end
@@ -95,9 +107,18 @@ fn admitted($s,$key,$value,$page=nil)
     for $path in keys($writes) if $writes[$path]==nil then push($reset,$path) else $changes[$path]=$writes[$path] end end
   end
   $base=if starts_with($key,"wallpaper.") then $gallery.effective_values($s) else $s.values end
+  $other=($s.displays ?? {}).other ?? {}
+  if len(keys($other))>0 then $base=merge($base,$other) end
   $validation=viu_settings("admit",$base,$changes,$reset)
   if not $validation.ok then raise("FAILED",join(map($validation.diagnostics,fn($d)=$d.path..": "..$d.message),"; ")) end
-  return {bindings:{},binding:$s.binding,expected_incarnation:$s.incarnation,expected_revision:$s.revision,operation_id:viu_token(),changes:$changes,reset:$reset}
+  return apply_request($s,$changes,$reset)
+end
+fn scale_only($keys)
+  return len($keys)>0 and all($keys,fn($key)=$displays.is_scale($key))
+end
+fn apply_request($s,$changes,$reset)
+  $fence=if scale_only(concat(keys($changes),$reset)) then $s.displays else $s end
+  return {binding:$s.binding,expected_incarnation:$fence.incarnation,expected_revision:$fence.revision,operation_id:viu_token(),changes:$changes,reset:$reset}
 end
 fn registry_model($s)
   $section=filter($sections,fn($x)=$x.id==$s.section)[0] ?? {prefixes:[]}

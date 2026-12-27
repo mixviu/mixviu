@@ -396,6 +396,8 @@ fn inline_events<'a>(
     let mut open = Vec::new();
     let mut markdown_depth = 0usize;
     let mut code = None;
+    // As in HTML, white space after a <br> adds nothing, until content shows.
+    let mut after_break = false;
     for (event, range) in original {
         if let Some((name, start, mut depth)) = code {
             if let Event::InlineHtml(raw) = event
@@ -406,7 +408,15 @@ fn inline_events<'a>(
                 if depth != 0 {
                     return None;
                 }
-                events.push(Event::Code(code_text(&source[start..range.start])));
+                let mut text = code_text(&source[start..range.start]);
+                if after_break {
+                    text = text.trim_start_matches(whitespace).to_owned().into();
+                }
+                // Empty code shows nothing, so the line has not started yet.
+                if !text.is_empty() {
+                    events.push(Event::Code(text));
+                    after_break = false;
+                }
                 code = None;
             } else {
                 match event {
@@ -436,6 +446,7 @@ fn inline_events<'a>(
                         return None;
                     }
                     events.push(event.clone());
+                    after_break = false;
                 }
                 Kind::Heading(_) | Kind::Rule => return None,
                 kind if tag.closing => {
@@ -444,7 +455,14 @@ fn inline_events<'a>(
                     }
                     events.extend(kind.end());
                 }
-                kind if kind.is_void() => tag.emit(&mut events)?,
+                kind if kind.is_void() => {
+                    tag.emit(&mut events)?;
+                    if kind == Kind::Break {
+                        after_break = true;
+                    } else if kind != Kind::Source {
+                        after_break = false;
+                    }
+                }
                 _ if tag.self_closing || open.len() >= MAX_DEPTH => return None,
                 Kind::Code => code = Some((tag.name, range.end, 0)),
                 _ => {
@@ -466,21 +484,29 @@ fn inline_events<'a>(
                 }
                 _ => {}
             }
-            // As in HTML, white space after a <br> adds nothing.
-            if matches!(events.last(), Some(Event::HardBreak)) {
+            if after_break {
                 match event {
                     Event::SoftBreak => continue,
                     Event::Text(text) => {
                         let text = text.trim_start_matches(whitespace);
-                        if !text.is_empty() {
-                            events.push(Event::Text(text.to_owned().into()));
+                        if text.is_empty() {
+                            continue;
                         }
+                        events.push(Event::Text(text.to_owned().into()));
+                        after_break = false;
                         continue;
                     }
                     _ => {}
                 }
             }
             events.push(event.clone());
+            after_break = match event {
+                Event::HardBreak => true,
+                Event::End(TagEnd::Image) => false,
+                // Other tags show nothing, so the line has not started yet.
+                Event::Start(_) | Event::End(_) => after_break,
+                _ => false,
+            };
         }
     }
     (open.is_empty() && code.is_none()).then_some(events)
@@ -501,40 +527,42 @@ struct BlockEvents<'a> {
     heading: bool,
     text_seen: bool,
     soft_break: bool,
+    /// As in HTML, white space after a `<br>` adds nothing, until content shows.
+    after_break: bool,
 }
 
 impl BlockEvents<'_> {
-    /// As in HTML, white space after a `<br>` adds nothing.
-    fn after_break(&self) -> bool {
-        matches!(self.events.last(), Some(Event::HardBreak))
-    }
-
     fn inline(&mut self) {
         if !self.paragraph && !self.heading {
             self.events.push(Event::Start(Tag::Paragraph));
             self.paragraph = true;
         }
-        if self.soft_break && self.text_seen && !self.after_break() {
+        if self.soft_break && self.text_seen && !self.after_break {
             self.events.push(Event::SoftBreak);
         }
         self.soft_break = false;
     }
 
-    fn text(&mut self, text: &str) {
+    fn text(&mut self, text: &str) -> Option<()> {
         for (line, text) in text.split('\n').enumerate() {
             if line > 0 {
                 self.soft_break = true;
             }
             let mut text = text.trim_end_matches('\r');
-            if self.soft_break || !self.text_seen || self.after_break() {
+            if self.soft_break || !self.text_seen || self.after_break {
                 text = text.trim_start_matches(whitespace);
             }
             if !text.is_empty() {
+                if self.events.len() >= MAX_NODES {
+                    return None;
+                }
                 self.inline();
                 self.events.push(Event::Text(decoded(text)));
                 self.text_seen = true;
+                self.after_break = false;
             }
         }
+        Some(())
     }
 
     /// Give the events added since the last call their start: `at`, or for one
@@ -556,6 +584,7 @@ impl BlockEvents<'_> {
         }
         self.text_seen = false;
         self.soft_break = false;
+        self.after_break = false;
     }
 }
 
@@ -579,8 +608,9 @@ fn block_events(mut raw: &str) -> Option<Vec<(Event<'static>, usize)>> {
         }
         let text_len = raw.find('<').unwrap_or(raw.len());
         let (text, rest) = raw.split_at(text_len);
-        transparent_only &= text.trim().is_empty();
-        out.text(text);
+        // Only ASCII white space collapses in HTML, so a no-break space shows.
+        transparent_only &= text.trim_matches(whitespace).is_empty();
+        out.text(text)?;
         let blank = text.len() - text.trim_start_matches(whitespace).len();
         out.locate(&mut starts, &mut lead, len - raw.len() + blank);
         if rest.is_empty() {
@@ -590,7 +620,7 @@ fn block_events(mut raw: &str) -> Option<Vec<(Event<'static>, usize)>> {
         if !rest[1..].starts_with(|c: char| c.is_ascii_alphabetic() || "/!?".contains(c)) {
             // No tag starts here, as in `a < b`.
             transparent_only = false;
-            out.text("<");
+            out.text("<")?;
             out.locate(&mut starts, &mut lead, at);
             raw = &rest[1..];
             continue;
@@ -650,14 +680,30 @@ fn block_events(mut raw: &str) -> Option<Vec<(Event<'static>, usize)>> {
             };
             let (text, tail) = raw.split_once(close)?;
             raw = tail;
-            out.inline();
-            out.events.push(Event::Code(code_text(text)));
-            out.text_seen = true;
+            let mut text = code_text(text);
+            if out.after_break {
+                text = text.trim_start_matches(whitespace).to_owned().into();
+            }
+            // Empty code shows nothing, so the line has not started yet.
+            if !text.is_empty() {
+                out.inline();
+                out.events.push(Event::Code(text));
+                out.text_seen = true;
+                out.after_break = false;
+            } else if open.is_empty() || lead.is_some_and(|lead| lead >= at) {
+                // Nor does it lead into the next block, like an empty wrapper.
+                lead = None;
+            }
         } else {
             if !kind.is_transparent() {
                 out.inline();
                 tag.emit(&mut out.events)?;
                 out.text_seen |= kind == Kind::Image;
+                if kind == Kind::Break {
+                    out.after_break = true;
+                } else if kind == Kind::Image {
+                    out.after_break = false;
+                }
             }
             if !kind.is_void() {
                 if tag.self_closing || open.len() >= MAX_DEPTH {
@@ -759,6 +805,26 @@ mod tests {
     }
 
     #[test]
+    fn white_space_after_a_break_waits_for_content() {
+        for (source, markdown) in [
+            ("x<br><b> y</b>", "x  \n**y**"),
+            ("<p>x<br><b> y</b></p>", "x  \n**y**"),
+            ("x<br><code> y</code>", "x  \n`y`"),
+            ("<p>x<br><code> y</code></p>", "x  \n`y`"),
+            ("a<b>b</b>  \n<i> y</i>", "a**b**  \n*y*"),
+            // A comment that opens a line is a block, so it ends the paragraph.
+            ("a<b>b</b>  \n<!-- c --> y", "a**b**\n\ny"),
+            ("<p><code></code> y</p>", "y"),
+            // An image starts the line, even with no words for it.
+            ("x<br>![](u) y", "x  \n![](u) y"),
+            ("x<br><code></code> y", "x  \ny"),
+            ("<p>x<br><code></code> y</p>", "x  \ny"),
+        ] {
+            assert_eq!(readme(source), Document::parse(markdown), "{source}");
+        }
+    }
+
+    #[test]
     fn a_caret_in_readme_html_finds_the_block_it_is_in() {
         let options = ParseOptions { readme_html: true };
         // One HTML block, then Markdown; the second is quoted, so its `> `
@@ -789,6 +855,12 @@ mod tests {
             (
                 "<h1>A</h1>\n<source srcset='a'>\n<h2>B</h2>\n",
                 &[0, 0, 1][..],
+            ),
+            // The same for code with nothing in it, but not for its wrapper.
+            ("<h1>A</h1>\n<code></code>\n<h2>B</h2>\n", &[0, 0, 1][..]),
+            (
+                "<h1>A</h1>\n<div>\n<code></code>\n<h2>B</h2>\n</div>\n",
+                &[0, 1, 1, 1, 1][..],
             ),
         ] {
             let doc = PositionedDocument::parse(source, options);
@@ -905,6 +977,12 @@ mod tests {
     }
 
     #[test]
+    fn a_lone_no_break_space_is_shown() {
+        let source = "<div>\u{a0}</div>";
+        assert_eq!(readme(source), Document::parse("\u{a0}"));
+    }
+
+    #[test]
     fn urls_keep_their_values_and_use_the_existing_open_policy() {
         for url in [
             "javascript:alert(1)",
@@ -954,5 +1032,13 @@ mod tests {
             assert_eq!(text.text(), source);
             assert!(source.len() < MAX_BYTES);
         }
+    }
+
+    #[test]
+    fn an_untagged_block_over_the_node_limit_stays_literal() {
+        // Two events per line, so the limit is passed halfway down the block. The
+        // div is closed, so nothing else refuses it.
+        let source = format!("<div></div>\n{}", "x\n".repeat(MAX_NODES));
+        assert_eq!(readme(&source), Document::parse(&source));
     }
 }

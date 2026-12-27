@@ -103,6 +103,7 @@ fn kind_fields(kind: &Kind, out: &mut Map<String, Value>) {
                 json!({"workspace":{"min":1,"max":16},"placement":["floating","maximized","tiled"],"slot":["left","right","top","bottom","top_left","top_right","bottom_left","bottom_right"],"output":{"max_bytes":256}}),
             );
         }
+        Kind::WindowRule => put("kind", "window_rule".into()),
         Kind::AppDomain => put("kind", "domain".into()),
         Kind::Tunable => {
             put("kind", "tunable".into());

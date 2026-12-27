@@ -112,6 +112,7 @@ fn sample(kind: &Kind, default: Option<&Value>) -> Value {
         Kind::Chords => json!(["Ctrl+Alt+U"]),
         Kind::Spawn => json!({"command": ["term"], "bindings": ["Super+T"]}),
         Kind::StartupPlacement => json!({"workspace":4,"placement":"maximized"}),
+        Kind::WindowRule => json!({"app_id":"mixviu.term","workspace":"last"}),
         Kind::Tunable | Kind::AppDomain | Kind::Catalogue(_) => unreachable!(),
     }
 }
@@ -342,6 +343,7 @@ fn the_counts_match_the_design() {
         ("tune", (2, 0)),
         ("wallpaper", (15, 0)),
         ("window", (25, 0)),
+        ("windows", (1, 0)),
         ("workspaces", (4, 0)),
     ]);
     assert_eq!(counts, expected);
@@ -353,10 +355,10 @@ fn the_counts_match_the_design() {
                 .any(|p| d.path.starts_with(p))
         })
         .collect();
-    assert_eq!(desktop.len(), 174);
+    assert_eq!(desktop.len(), 175);
     assert_eq!(desktop.iter().filter(|d| d.is_live()).count(), 15);
-    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 159);
-    assert_eq!(keys().len(), 213);
+    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 160);
+    assert_eq!(keys().len(), 214);
 }
 
 #[test]
