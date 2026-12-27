@@ -159,8 +159,16 @@ fn composer_close($key,$answer=nil)
   composer_retire($key)
   return {rc:0,body:{}}
 end
+-- Nothing was written: every field is blank and the body holds at most the signature.
+fn composer_blank($c)
+  if len($c.attachments)>0 or any(["to","cc","bcc","subject"],fn($f)=trim($c[$f] ?? "")!="") then return false end
+  $senders=$compose_sending.senders(wire_entry($c.account) ?? {});$sender=filter($senders,fn($s)=$s.id==$c.identity)[0] ?? $senders[0]
+  $body=trim($c.body ?? "")
+  return $body=="" or $body==trim($compose_quoting.signature($sender.signature ?? ""))
+end
 fn composer_keepable($c)
-  return $c.revision>0 or $c.restored==true or len($c.attachments)>0 or len(keys($c.attempt))>0
+  if len(keys($c.attempt))>0 then return true end
+  return not composer_blank($c) and ($c.revision>0 or $c.restored==true or len($c.attachments)>0)
 end
 fn composer_retire($key)
   global $composers,$compose_mru,$compose_focused,$chrome
@@ -174,12 +182,12 @@ fn composer_retire($key)
 end
 fn composer_set_aside($key)
   global $composers,$compose_restore,$chrome
-  $c=$composers[$key]
+  $c=$composers[$key];$path=path_join(viu_app_dirs("email").state,"drafts/"..$c.draft_id..".json")
+  viu_timer("draft:"..$key,nil,{})
   if composer_keepable($c) then
     composer_save($key)
-    $path=path_join(viu_app_dirs("email").state,"drafts/"..$c.draft_id..".json")
     if not any($compose_restore,fn($d)=$d.id==$c.draft_id) then $compose_restore=concat([json_parse(viu_files("read-text",{path:$path,limit:8388608}))],$compose_restore) end
-  end
+  elif exists($path) then viu_files("remove",{path:$path}) end
   if $key==$compose_root then
     $composers[$key].parked=true;$composers[$key].busy=false;$composers[$key].confirm=false
     $composers[$key].notice="Close the other compose windows first. This window owns the Email process and will close when they finish."
