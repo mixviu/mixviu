@@ -1,0 +1,14 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+fn checked($args)
+  $r=run_argv($args,{timeout:1200,stderr:"stdout",max_output:4000000})
+  print($r.stdout)
+  if not $r.ok then exit($r.exit_code ?? 124) end
+end
+checked(["cargo","build","--locked","-p","noded"])
+checked(["cargo","build","--locked","-p","mix"])
+checked(["cargo","build","--locked","-p","mixd","--no-default-features","--features","maild,blobd"])
+$target=realpath(env("CARGO_TARGET_DIR","target") .. "/debug")
+export CHAT_LAB_NODED=$target .. "/noded"
+export CHAT_LAB_MIXD=$target .. "/mixd"
+export CHAT_LAB_MIX=$target .. "/mix"
+checked([env("CHAT_LAB_MIX"),"lab/messages-maild/proof.mix",args()[0]])

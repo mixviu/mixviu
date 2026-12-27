@@ -1,0 +1,18 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$f=require("fixture.mix")
+$j=require("jmap.mix")
+$root=trim(run_argv_must(["mktemp","-d","/tmp/mail-pair-XXXXXXXX"]))
+print("Evidence " .. $root)
+$nodes=$f.nodes($root,3)
+$who=trim(run_argv_must(["id","-un"]))
+fn grant($node,$source,$seconds=600,$account=$who)
+  $g=$f.rpc($node,"noded","noded.allow.grant",{node:$source,account:$account,agent:"deny",service:"maild",commands:["maild.mesh.deliver"],transport:"ws-d2",seconds:$seconds})
+  print(json_encode($g))
+  $f.require_ok($g.rc==0,"grant")
+  return $g.body.id
+end
+for $name in ["alpha","beta","gamma"]
+  $n=$nodes[$name]
+  print(json_encode($f.ready($n,"noded","noded.ping").meta))
+  if $name=="alpha" then grant($n,"beta") else grant($n,"alpha") end
+end

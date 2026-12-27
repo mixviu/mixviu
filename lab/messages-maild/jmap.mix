@@ -1,0 +1,56 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+fn http($client,$method,$path,$body=nil,$mime="application/json")
+  $r=http_request($method,$client.base .. $path,$body,
+    {Authorization:"Basic " .. base64_encode($client.user .. ":" .. $client.password),"Content-Type":$mime},
+    {timeout:4,max_redirects:0,ca_file:$client.ca})
+  if $r.status<200 or $r.status>=300 then
+    raise("LAB_JMAP",$method .. " " .. $path .. ": " .. json_encode({status:$r.status,body:$r.body,error:$r.error}))
+  end
+  return json_parse($r.body)
+end
+
+fn session($base,$user,$password,$certificate)
+  if not re_match($base,"^https://127\\.0\\.0\\.1:[0-9]+$") then raise("LAB_JMAP","Use the isolated loopback maild") end
+  $client={base:$base,user:$user,password:$password,ca:$certificate}
+  $s=http($client,"GET","/.well-known/jmap")
+  $client.account=$s.primaryAccounts["urn:ietf:params:jmap:mail"]
+  return $client
+end
+
+fn method($client,$name,$args={})
+  $payload={using:["urn:ietf:params:jmap:core","urn:ietf:params:jmap:mail","urn:ietf:params:jmap:submission"],
+    methodCalls:[[$name,merge({accountId:$client.account},$args),"lab"]]}
+  $v=http($client,"POST","/jmap",json_encode($payload)).methodResponses[0]
+  if $v[0]!=$name then raise("LAB_JMAP",$name .. ": " .. json_encode($v)) end
+  return $v[1]
+end
+
+fn mailbox_id($client,$name)
+  return filter(method($client,"Mailbox/get").list,fn($row)=$row.name==$name)[0].id
+end
+
+fn create_box($client,$name)
+  $out=method($client,"Mailbox/set",{create:{lab:{name:$name}}})
+  if $out.created.lab==nil then raise("LAB_JMAP",json_encode($out)) end
+  return $out.created.lab.id
+end
+
+fn messages($client,$box)
+  $ids=method($client,"Email/query",{filter:{inMailbox:$box},limit:50}).ids
+  if len($ids)==0 then return [] end
+  return method($client,"Email/get",{ids:$ids,fetchTextBodyValues:true,
+    properties:["id","messageId","inReplyTo","references","from","to","textBody","bodyValues"]}).list
+end
+
+fn submit($client,$box,$raw)
+  $blob=http($client,"POST","/jmap/upload/" .. $client.account,$raw,"message/rfc822")
+  $boxes={}
+  $boxes[$box]=true
+  $import=method($client,"Email/import",{emails:{lab:{blobId:$blob.blobId,mailboxIds:$boxes,keywords:{"$draft":true}}}})
+  $id=$import.created.lab.id
+  if $id==nil then raise("LAB_JMAP","Email/import: " .. json_encode($import)) end
+  $identity=filter(method($client,"Identity/get").list,fn($row)=$row.email==$client.user)[0].id
+  $out=method($client,"EmailSubmission/set",{create:{lab:{emailId:$id,identityId:$identity}}})
+  if $out.created.lab==nil then raise("LAB_JMAP","EmailSubmission/set: " .. json_encode($out)) end
+  return $out.created.lab.id
+end
