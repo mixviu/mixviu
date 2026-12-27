@@ -45,6 +45,7 @@ Substitute your own filenames and adjust the timestamps and sizes for your media
 | Export a numbered PNG sequence at 10 fps | `av frames holiday.webm holiday-frames --fps 10` |
 | Make a GIF excerpt with three repeats after its first play | `av gif holiday.webm preview.gif --from 0 --to 4.5s --width 480 --fps 12 --loop 3` |
 | Turn an animated GIF into MP4 | `av convert preview.gif preview.mp4` |
+| Frost personal areas of a screenshot | `av redact desk.png desk-public.png --regions regions.json` |
 | Render a video timeline as MP4 | `av render episode.json --out episode.mp4 --progress` |
 | Master audio to AAC and keep the PCM master | `av audio narration.json --out narration.m4a --wav narration-master.wav --aac-kbps 128` |
 | Decode AAC to WAV | `av decode narration.m4a --wav narration-decoded.wav` |
@@ -87,6 +88,38 @@ WebM requires one of those outputs. Audio files and MP4 support `--wav` alone.
 See `av --help` for codec options and the
 [audio timeline format](../../libraries/media/audio/README.md#episode-timelines)
 for `av audio`.
+
+## Redact
+
+`av redact IN OUT --regions FILE [--factor N]` covers parts of a still with
+a frosted blur that destroys text rather than softening it. It reads and
+writes PNG, JPEG, AVIF and WebP. The output carries no EXIF, XMP or text
+metadata, is sRGB with no ICC profile, and has any alpha flattened over black.
+
+The regions file is an ordered paint list in physical pixels:
+
+```json
+{"regions":[
+  {"op":"cover","x":0,"y":0,"w":1280,"h":720},
+  {"op":"keep","x":40,"y":40,"w":300,"h":32}
+]}
+```
+
+`cover` replaces the rectangle with its frosted version and `keep` puts the
+original pixels back. Later entries win, and every cover is computed from the
+original picture. Each rectangle must lie inside the image, with whole
+numbers: av refuses fractions and out-of-range rectangles rather than
+clamping them, so round outward before writing the file. The list must hold
+at least one `cover`.
+
+A cover keeps only the rectangle's average colour over a grid of
+`--factor` pixels (24 by default; the floor of 16 cannot be lowered), then
+smooths that grid back to size with a Gaussian blur of about half the factor
+and a slight lift towards the mean colour. Nothing outside the rectangle is
+sampled, and pixels outside every cover are left exactly as decoded. The JSON
+receipt lists the SHA-256 of the input and output files and the regions as
+applied. Lossy outputs (JPEG, AVIF and WebP) use quality 80; write PNG to keep
+the uncovered pixels bit-exact.
 
 ## Scope
 
