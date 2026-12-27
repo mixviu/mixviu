@@ -9,9 +9,12 @@ $n=$f.start($bin)
 print("CHAT_ROOT "..$n.root)
 $help=run_argv_must([$weston,"--help"])
 $renderer=if contains($help,"--renderer") then "--renderer=pixman" else "--use-pixman" end
+$runtime=$n.root.."/wayland"
+mkdir($runtime)
+chmod($runtime,0o700)
 $comp=$f.launch([$weston,"--backend=headless-backend.so",$renderer,"--socket=messages-wayland",
-  "--width=1440","--height=900","--idle-time=0"],$n.env,$n.root.."/weston.log")
-$path=$n.root.."/run/messages-wayland"
+  "--width=1440","--height=900","--idle-time=0"],merge($n.env,{XDG_RUNTIME_DIR:$runtime}),$n.root.."/weston.log")
+$path=$runtime.."/messages-wayland"
 $deadline=monotonic()+8
 while not exists($path)
   $f.check(process_alive($comp) and monotonic()<$deadline,"Weston startup: "..read_file($n.root.."/weston.log.err"))

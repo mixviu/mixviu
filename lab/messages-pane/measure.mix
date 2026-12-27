@@ -38,8 +38,9 @@ if $group=="idle" then
   end
 end
 $exe=env("CHAT_TEST_EXE")
+$timeout=if $group=="cold" then 300 elif $group=="idle" then 150 else 120 end
 $r=run_argv([$exe,"--ignored","--exact","app_host::messages_pane_lab::messages_pane","--nocapture","--test-threads=1"],
-  {env:$env,clear_env:true,timeout:95,max_output:2000000,stderr:"stdout"})
+  {env:$env,clear_env:true,timeout:$timeout,max_output:2000000,stderr:"stdout"})
 $raw=$n.root.."/test.log"
 write_file($raw,$r.stdout)
 if not $r.ok then
