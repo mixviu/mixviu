@@ -479,6 +479,28 @@ async fn mixed_list_paginates_sorts_searches_and_follows_visible_lines() {
     assert!(boxes.iter().any(|b| b[PROPERTY]["chatBox"] == true));
     let plain = marks(json!({"ids":[inbox.0.to_string()]})).await.unwrap();
     assert_eq!(plain["list"][0]["unreadEmails"], 2);
+    let trash = f.mailbox(f.alice, "Trash", Some("\\Trash"));
+    f.store
+        .move_email(f.alice, item(&received["lines"][0]["id"]), trash)
+        .unwrap();
+    f.store
+        .mds()
+        .with_set_tx(&account_id_to_setid(f.alice), |tx| {
+            tx.tx()
+                .execute(
+                    "UPDATE mail_chats SET newest_seq=3,unread=1 WHERE chat_id=?1",
+                    [chat],
+                )
+                .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    let fallback = query(args.clone()).await.unwrap();
+    assert_eq!(fallback["ids"], json!([newest["id"]]));
+    assert_eq!(
+        fallback[PROPERTY]["chats"][newest["id"].as_str().unwrap()]["unread"],
+        0
+    );
     update(json!({"trashTo":3})).await.unwrap();
     assert_eq!(query(args).await.unwrap()["total"], 1);
 }
@@ -1118,8 +1140,11 @@ async fn removed_account_leaves_readable_chat_and_reused_address_gets_new_chat()
 #[tokio::test]
 async fn all_recipient_refusals_have_the_same_response() {
     let f = Fixture::new().await;
+    let lookup = |to| f.chat_call(f.alice, "Chat/lookup", json!({"to":to}));
+    let unavailable = json!({"available":false,"chatId":null});
     let cross = "bob@other.example.com";
     create_account(&f.db, cross);
+    assert_eq!(lookup(cross).await.unwrap(), unavailable);
     let missing_request = start("nobody@other.example.com", "hello");
     let began = tokio::time::Instant::now();
     let expected = f.refuse(f.alice, missing_request).await;
@@ -1153,6 +1178,7 @@ async fn all_recipient_refusals_have_the_same_response() {
             .unwrap();
         assert_eq!(routed[0].id, f.bob);
         assert_eq!(f.refuse(f.alice, start(address, "hello")).await, expected);
+        assert_eq!(lookup(address).await.unwrap(), unavailable);
     }
 
     f.set_group("example.com", "").await.unwrap();
@@ -1169,6 +1195,7 @@ async fn all_recipient_refusals_have_the_same_response() {
         )
         .unwrap();
     assert_eq!(f.refuse(f.alice, start(BOB, "hello")).await, expected);
+    assert_eq!(lookup(BOB).await.unwrap(), unavailable);
     assert!(f.copies(f.alice).is_empty());
     f.db.conn
         .lock()
