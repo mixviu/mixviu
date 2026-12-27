@@ -344,7 +344,9 @@ impl Files {
         let (owner, holder) = (taken.owner.clone(), taken.holder.clone());
         self.blocking(move |files| {
             let until = files.now() + millis(wait + LATE_CALL);
-            Ok(table::hold(&files.mds, &set, &owner, &holder, &hashes, until)?)
+            Ok(table::hold(
+                &files.mds, &set, &owner, &holder, &hashes, until,
+            )?)
         })
         .await?;
         self.point("held");
@@ -406,9 +408,7 @@ impl Files {
         _lane: OwnedRwLockWriteGuard<()>,
     ) -> (bool, Option<i64>) {
         let later = |wait| Some(self.now() + millis(wait));
-        let check = self
-            .blocking(move |files| files.check(set))
-            .await;
+        let check = self.blocking(move |files| files.check(set)).await;
         let check = match check {
             Ok(check) => check,
             Err(err) => {
@@ -425,8 +425,8 @@ impl Files {
                 // was lost or maild stopped. The bytes still wait for a sweep.
                 Ok(_) => {
                     self.point("unpinned");
-                    let forget = self
-                        .blocking(move |files| Ok(table::forget_pin(&files.mds, &set, &hash)?));
+                    let forget =
+                        self.blocking(move |files| Ok(table::forget_pin(&files.mds, &set, &hash)?));
                     forget.await.map(|()| forgot = true)
                 }
                 Err(err) => Err(anyhow::anyhow!("{err}")),
@@ -443,8 +443,12 @@ impl Files {
     /// What this account's pins are still for. Everything stays as it is when
     /// the accounts database doesn't know one of their owners.
     fn check(&self, set: SetId) -> anyhow::Result<table::Check> {
+        let owners = table::owners(&self.mds, &set)?;
+        if owners.is_empty() {
+            return Ok(table::Check::default());
+        }
         let mut removed = true;
-        for owner in table::owners(&self.mds, &set)? {
+        for owner in owners {
             match self.standing(&owner)? {
                 Standing::Here => removed = false,
                 Standing::Removed => {}

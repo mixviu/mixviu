@@ -531,7 +531,14 @@ async fn a_lost_answer_to_an_unpin_brings_back_the_space() {
     let mut b = Bench::new();
     let worker = b.worker.take().unwrap().spawn();
     // The sweep at the start is over.
-    let swept = || b.stand.state.lock().unwrap().calls.contains(&"blob.gc".into());
+    let swept = || {
+        b.stand
+            .state
+            .lock()
+            .unwrap()
+            .calls
+            .contains(&"blob.gc".into())
+    };
     within_ten_seconds(swept).await;
     b.stand.state.lock().unwrap().lose = Some("blob.unpin");
     b.expired().await;

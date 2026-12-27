@@ -814,7 +814,11 @@ async fn the_session_offers_files_only_while_they_work() {
 #[tokio::test(flavor = "multi_thread")]
 async fn pins_are_given_back_also_when_files_are_off() {
     let never = tempfile::tempdir().unwrap();
-    let store = Server::build(never.path(), false).await.app_state.mailstore.clone();
+    let store = Server::build(never.path(), false)
+        .await
+        .app_state
+        .mailstore
+        .clone();
     assert!(store.files().is_none() && store.file_pins().is_none());
 
     let s = Server::new().await;
@@ -828,7 +832,11 @@ async fn pins_are_given_back_also_when_files_are_off() {
     let blob = file["blob"].as_str().unwrap();
     let line = s.send(alice, ALICE, BOB, blob).await;
     // The setting did that much, and the stand-in takes over again.
-    let store = Server::build(s.root.path(), false).await.app_state.mailstore.clone();
+    let store = Server::build(s.root.path(), false)
+        .await
+        .app_state
+        .mailstore
+        .clone();
     assert!(store.files().is_none() && store.file_pins().is_some());
     s.files.switch_off();
     assert_eq!(s.upload(alice, ALICE, "a", b"a").await.status(), 503);

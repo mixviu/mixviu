@@ -292,17 +292,8 @@ pub(crate) fn owners(mds: &SqliteCasMds, set: &SetId) -> Result<Vec<String>> {
 }
 
 /// Forget expired uploads and dead lines, then name the pins nothing needs.
-/// A removed account needs none.
+/// A removed account needs none. The account has pins, and so these tables.
 pub(crate) fn check(mds: &SqliteCasMds, set: &SetId, now: i64, removed: bool) -> Result<Check> {
-    let any = read(mds, set, false, |db| {
-        db.query_row("SELECT EXISTS(SELECT 1 FROM mail_file_pins)", [], |row| {
-            row.get(0)
-        })
-        .map_err(sql)
-    })?;
-    if !any {
-        return Ok(Check::default());
-    }
     mds.with_set_tx(set, |tx| {
         let db = tx.tx();
         if removed {

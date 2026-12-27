@@ -294,8 +294,8 @@ impl Files {
         file: ChatFile,
         staged: Staged,
     ) -> Result<(ChatFile, i64), FileError> {
-        // Two puts, each with a question after it.
-        let wait = 2 * (put_wait(file.size) + CALL_WAIT);
+        // Two puts, each with a question before and after it.
+        let wait = 2 * (OFFER_WAIT + put_wait(file.size) + CALL_WAIT);
         let lane = self.lane(&set).read_owned().await;
         let mut taken = self
             .hold(lane, set, owner, vec![file.hash.clone()], wait)
