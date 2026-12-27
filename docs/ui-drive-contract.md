@@ -14,6 +14,11 @@ case folding or whitespace trimming is performed. Unknown keys produce an
 successive passes, with modifiers held around it. A key event does not itself
 insert printable text; use `ui.type` for text entry.
 
+Exactly `alt` with the space key is refused with `COMPOSITOR_KEY`: Alt+Space
+opens the window menu, which belongs to the compositor. The `hint` names the
+call that opens it, `comp.window.menu {id, generation}`. In a fullscreen window
+the chord is the app's, so there the verb sends it.
+
 This list is exactly what the Bus accepted before this document existed.
 It includes compatibility aliases such as literal space, arrow
 symbols, browser key codes and numpad spellings. Numpad aliases do not identify

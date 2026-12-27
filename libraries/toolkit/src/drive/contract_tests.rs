@@ -125,6 +125,46 @@ fn bus_keys_accept_the_spec_and_name_invalid_arguments() {
 }
 
 #[test]
+fn alt_space_is_refused_with_the_command_that_works() {
+    let ask = |fullscreen: Option<bool>, args: Value| {
+        let ctx = Context::default();
+        install(&ctx, "fixture");
+        let mut input = RawInput::default();
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .fullscreen = fullscreen;
+        ctx.run_ui(input, |_| {}).drop_without_applying_deltas();
+        let answer = request(&ctx, 1, "ui.key", &args);
+        (answer, pending(&ctx))
+    };
+    for key in ["Space", " "] {
+        let (answer, queued) = ask(Some(false), json!({"key":key,"modifiers":["alt"]}));
+        let answer = answer.expect("refused at once");
+        assert_ne!(answer.rc, 0);
+        assert_eq!(answer.body["error_code"], "COMPOSITOR_KEY");
+        let hint = answer.body["hint"].as_str().unwrap();
+        assert!(hint.contains("comp.window.menu {id, generation}"), "{hint}");
+        assert!(!queued, "nothing may reach the app");
+    }
+    // Fullscreen, or a host with no window state: the key is the app's.
+    for fullscreen in [Some(true), None] {
+        let (answer, queued) = ask(fullscreen, json!({"key":"Space","modifiers":["alt"]}));
+        assert!(answer.is_none() && queued, "{fullscreen:?}");
+    }
+    for args in [
+        json!({"key":"Space"}),
+        json!({"key":"Space","modifiers":["ctrl"]}),
+        json!({"key":"Space","modifiers":["alt","shift"]}),
+        json!({"key":"Enter","modifiers":["alt"]}),
+    ] {
+        let (answer, queued) = ask(Some(false), args.clone());
+        assert!(answer.is_none() && queued, "{args}");
+    }
+}
+
+#[test]
 fn fixture_window_pins_tree_schema_and_roles() {
     let ctx = Context::default();
     install(&ctx, "fixture");
