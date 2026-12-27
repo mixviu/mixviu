@@ -247,36 +247,40 @@ fn network_panel_text_fits() {
          "address_lines":[IPV4, "192.0.2.11/24", IPV6, "2001:db8::7/64"], "address_more":"+2 more",
          "editable":false, "has_detail":false, "background":"panel.raised"}
     ]);
+    let cases = ["link", "wg", "wifi"].map(|editor| {
+        let edit = &mut model["edit"];
+        for kind in ["link", "wg", "wifi"] {
+            edit[format!("is_{kind}")] = json!(editor == kind);
+        }
+        edit["title"] = json!(format!("Configure {editor}"));
+        edit["shown"] = json!(true);
+        edit["is_static"] = json!(editor == "link");
+        edit["has_pubkey"] = json!(editor == "wg");
+        edit["wg_pubkey"] = json!("abcdefghijklmnopqrstuvwxyz0123456789ABCDEF=");
+        edit["has_networks"] = json!(editor == "wifi");
+        edit["show_pass"] = json!(editor == "wifi");
+        edit["pass_value"] = json!("");
+        edit["has_undo"] = json!(editor != "wifi");
+        edit["has_note"] = json!(true);
+        edit["note"] = json!("Configuration will be kept once the link has come up.");
+        edit["networks"] = json!([{
+            "id":"ssid_example", "cells":[], "ssid":"Example wireless network",
+            "info":"WPA2 · −70 dBm", "background":"panel.raised"
+        }]);
+        let source = SOURCE.replace(model_line, &format!("model: {model}"));
+        (editor, content(&source, None, false))
+    });
+    let base = crate::appearance::fixture("dark", 1.);
     let mut failures = Vec::new();
     for scale in [1., 1.5, 2., 3.] {
-        let mut look = (*crate::appearance::fixture("dark", 1.)).clone();
+        let mut look = (*base).clone();
         look.text_scale = scale;
         let ctx = egui::Context::default();
-        for editor in ["link", "wg", "wifi"] {
+        let mut scene = SceneUi::with_look(cases[0].1.clone(), Arc::new(look));
+        scene.setup(&ctx);
+        for (editor, content) in &cases {
             let case = format!("{editor} at {scale}");
-            let edit = &mut model["edit"];
-            for kind in ["link", "wg", "wifi"] {
-                edit[format!("is_{kind}")] = json!(editor == kind);
-            }
-            edit["title"] = json!(format!("Configure {editor}"));
-            edit["shown"] = json!(true);
-            edit["is_static"] = json!(editor == "link");
-            edit["has_pubkey"] = json!(editor == "wg");
-            edit["wg_pubkey"] = json!("abcdefghijklmnopqrstuvwxyz0123456789ABCDEF=");
-            edit["has_networks"] = json!(editor == "wifi");
-            edit["show_pass"] = json!(editor == "wifi");
-            edit["pass_value"] = json!("");
-            edit["has_undo"] = json!(editor != "wifi");
-            edit["has_note"] = json!(true);
-            edit["note"] = json!("Configuration will be kept once the link has come up.");
-            edit["networks"] = json!([{
-                "id":"ssid_example", "cells":[], "ssid":"Example wireless network",
-                "info":"WPA2 · −70 dBm", "background":"panel.raised"
-            }]);
-            let source = SOURCE.replace(model_line, &format!("model: {model}"));
-            let mut scene =
-                SceneUi::with_look(content(&source, None, false), Arc::new(look.clone()));
-            scene.setup(&ctx);
+            scene.update(SceneMessage::Replace(content.clone()));
             // Leave room to inspect every row's ink in one pass. The shipped
             // scene's scroll behaviour is covered separately.
             let panel = Rect::from_min_size(egui::Pos2::ZERO, vec2(400., 2600.));
@@ -284,10 +288,11 @@ fn network_panel_text_fits() {
                 screen_rect: Some(panel),
                 ..Default::default()
             };
-            let output = ctx.run_ui(input, |ui| {
+            let mut output = ctx.run_ui(input, |ui| {
                 ui.style_mut().animation_time = 0.0;
                 scene.show(ui, &mut Vec::new());
             });
+            output.textures_delta.clear();
             let placed = &scene.layout().placed;
             let nodes = &scene.layout().nodes;
             assert_eq!(nodes["n_route_v"].left(), nodes["n_dns_v"].left(), "{case}");
