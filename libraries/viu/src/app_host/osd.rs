@@ -1160,8 +1160,15 @@ mod tests {
 
         impl Frame {
             fn new(scene: Value, edge: &str, margin: u32) -> Self {
+                Self::at_text_scale(scene, edge, margin, 1.)
+            }
+
+            fn at_text_scale(scene: Value, edge: &str, margin: u32, scale: f64) -> Self {
                 let mut program = started();
                 let ctx = egui::Context::default();
+                if scale != 1. {
+                    Self::install_text_scale(&mut program, scale);
+                }
                 program.setup(&ctx);
                 accepted(
                     &mut program,
@@ -1177,6 +1184,31 @@ mod tests {
             }
 
             fn draw(&mut self) -> Value {
+                let (item, _) = self.draw_with_shapes();
+                let rect = bounds(&item["rect"]);
+                let drawn = bounds(&item["drawn_bounds"]);
+                assert!(rect.expand(0.5).contains_rect(drawn), "{item}");
+                item
+            }
+
+            fn install_text_scale(program: &mut Program, scale: f64) {
+                let host = program.host.as_mut().unwrap();
+                let snapshot = json!({"state":{"values":{"accessibility.text_scale":scale}}});
+                host.last_ui = crate::appearance::install_session(
+                    &program.logic,
+                    &snapshot,
+                    &host.app,
+                    &host.file_theme,
+                    &host.last_ui,
+                )
+                .unwrap();
+                let theme = crate::appearance::session_theme(&program.logic);
+                for ctx in &program.surfaces {
+                    crate::appearance::install_theme(ctx, &theme).unwrap();
+                }
+            }
+
+            fn draw_with_shapes(&mut self) -> (Value, Vec<egui::epaint::ClippedShape>) {
                 let info = SurfaceInfo {
                     output: Some("HEADLESS-1".into()),
                     width: 1536,
@@ -1211,17 +1243,13 @@ mod tests {
                     .as_mut()
                     .unwrap()
                     .request(request, &self.ctx);
-                self.ctx
-                    .run_ui(input, |ui| self.program.show(ui, &info))
-                    .drop_without_applying_deltas();
+                let mut output = self.ctx.run_ui(input, |ui| self.program.show(ui, &info));
+                let shapes = std::mem::take(&mut output.shapes);
+                output.drop_without_applying_deltas();
                 self.program.presented(&info);
                 let (rc, result) = rx.try_recv().unwrap();
                 assert_eq!(rc, 0, "{result}");
-                let item = &result["items"]["test"];
-                let rect = bounds(&item["rect"]);
-                let drawn = bounds(&item["drawn_bounds"]);
-                assert!(rect.expand(0.5).contains_rect(drawn), "{item}");
-                item.clone()
+                (result["items"]["test"].clone(), shapes)
             }
 
             fn drawn(&mut self) -> Rect {
@@ -1240,6 +1268,72 @@ mod tests {
                 delta.x.abs() <= 0.5 && delta.y.abs() <= 0.5,
                 "{actual:?} expected {expected:?}"
             );
+        }
+
+        #[test]
+        fn captions_fit_when_shown_or_resized_at_each_text_scale() {
+            let mut failures = Vec::new();
+            for words in ["Notifications grow, too", "Notifications grow\nKeep every line"] {
+                for height in [None, Some(80), Some(160)] {
+                    let mut scene = json!({"kind":"caption","text":words});
+                    if let Some(height) = height {
+                        scene["height"] = json!(height);
+                    }
+                    for scale in [1., 1.5, 2.] {
+                        let mut fresh = Frame::at_text_scale(scene.clone(), "bottom", 62, scale);
+                        let mut live = Frame::at_text_scale(
+                            scene.clone(),
+                            "bottom",
+                            62,
+                            if scale == 1. { 2. } else { 1. },
+                        );
+                        live.draw_with_shapes();
+                        Frame::install_text_scale(&mut live.program, scale);
+                        let mut measurements = Vec::new();
+                        for (mode, frame) in [("fresh", &mut fresh), ("live", &mut live)] {
+                            assert_eq!(toolkit::ui_scale::of(&frame.ctx).text_scale, scale);
+                            let (item, shapes) = frame.draw_with_shapes();
+                            let plate = bounds(&item["drawn_bounds"]);
+                            let text = shapes.iter().find_map(|paint| match &paint.shape {
+                                egui::Shape::Text(text) if text.galley.job.text == words => {
+                                    Some((text, paint))
+                                }
+                                _ => None,
+                            });
+                            let ink = text.map(|(_, paint)| paint.shape.visual_bounding_rect());
+                            let case = format!("{words:?}, height {height:?}, scale {scale}, {mode}");
+                            let fits = text.is_some_and(|(text, paint)| {
+                                let ink = paint.shape.visual_bounding_rect();
+                                text.galley.rows.len() == words.lines().count()
+                                    && f64::from(text.galley.job.sections[0].format.font_id.size)
+                                        == 22. * scale
+                                    && ink.is_positive()
+                                    && paint.clip_rect.contains_rect(ink)
+                                    && plate.expand(0.5).contains_rect(ink)
+                            });
+                            if item["text_rect"].is_null() || !fits {
+                                failures.push(format!("{case}: ink {ink:?}, layout {item}"));
+                            }
+                            if let Some(height) = height
+                                && (plate.height() < height as f32 - 0.5
+                                    || (height == 160 && (plate.height() - 160.).abs() > 0.5))
+                            {
+                                failures.push(format!("{case}: backing {plate:?}"));
+                            }
+                            if scale == 1. && words.lines().count() == 1 && mode == "fresh" {
+                                eprintln!("{case}: ink {ink:?}, backing {plate:?}");
+                            }
+                            measurements.push((ink, item["text_rect"].clone()));
+                        }
+                        if measurements[0] != measurements[1] {
+                            failures.push(format!(
+                                "{words:?}, height {height:?}, scale {scale}: {measurements:?}"
+                            ));
+                        }
+                    }
+                }
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
         }
 
         #[test]
