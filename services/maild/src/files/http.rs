@@ -93,11 +93,7 @@ fn refuse(status: StatusCode, kind: &str, description: &str) -> Response {
 
 /// The one answer for a file that isn't there and for one that isn't yours.
 fn not_found() -> Response {
-    refuse(
-        StatusCode::NOT_FOUND,
-        "notFound",
-        "This file is no longer available.",
-    )
+    FileError::Gone.into_response()
 }
 
 impl IntoResponse for FileError {
@@ -109,6 +105,7 @@ impl IntoResponse for FileError {
             Self::Incomplete => (StatusCode::BAD_REQUEST, "invalidArguments"),
             Self::Slow => (StatusCode::REQUEST_TIMEOUT, "requestTimeout"),
             Self::Busy => (StatusCode::TOO_MANY_REQUESTS, "rateLimit"),
+            Self::Gone => (StatusCode::NOT_FOUND, "notFound"),
             Self::Other(error) => {
                 tracing::error!(%error, "a file request failed");
                 return refuse(
@@ -144,6 +141,7 @@ async fn caller(
     Ok((id, owner(&key)))
 }
 
+/// None also for an account that has no key yet.
 pub(super) async fn chat_key(
     conn: Arc<Mutex<rusqlite::Connection>>,
     account: i32,
@@ -154,9 +152,9 @@ pub(super) async fn chat_key(
         let key = db.query_row(
             "SELECT chat_key FROM accounts WHERE id=?1",
             [account],
-            |row| row.get(0),
+            |row| row.get::<_, Option<String>>(0),
         );
-        Ok(key.optional()?)
+        Ok(key.optional()?.flatten())
     })
     .await?
 }
@@ -198,8 +196,9 @@ fn range(headers: &HeaderMap, etag: &str, size: u64) -> Result<Option<(u64, u64)
         return Ok(None);
     }
     let asked = text(header::RANGE)
-        .and_then(|value| value.trim().strip_prefix("bytes="))
-        .and_then(|value| value.split_once('-'));
+        .and_then(|value| value.trim().split_once('='))
+        .filter(|(unit, _)| unit.eq_ignore_ascii_case("bytes"))
+        .and_then(|(_, value)| value.split_once('-'));
     let (start, end) = match asked {
         Some(("", last)) => match number(last) {
             Some(last) => (size.saturating_sub(last), size),
@@ -273,6 +272,7 @@ async fn download(
         headers.insert(name, HeaderValue::try_from(value).expect("ASCII"));
     };
     set(header::ACCEPT_RANGES, "bytes".into());
+    set(header::CACHE_CONTROL, "private, no-store".into());
     set(header::CONTENT_LENGTH, length.to_string());
     set(header::ETAG, etag);
     if part.is_some() {

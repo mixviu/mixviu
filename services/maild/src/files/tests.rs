@@ -16,6 +16,8 @@ pub(crate) struct Testing {
     stop: Mutex<Option<String>>,
     /// The stops that were made.
     pub stopped: Mutex<Vec<String>>,
+    /// How many looks the worker has taken in.
+    pub looked: AtomicI64,
     /// What may wait for a disk or a lock, and the thread it ran on.
     pub slow: Mutex<Vec<(&'static str, std::thread::ThreadId)>>,
     /// Pretend that the disk has this much free space.
@@ -31,6 +33,10 @@ impl Testing {
 
     pub fn pass(&self, time: Duration) {
         self.later.fetch_add(millis(time), Ordering::Relaxed);
+    }
+
+    pub fn looked(&self, more: usize) {
+        self.looked.fetch_add(more as i64, Ordering::Relaxed);
     }
 
     pub fn slow(&self, name: &'static str) {
@@ -861,6 +867,21 @@ async fn nothing_slow_runs_on_the_async_threads() {
     done.send(()).unwrap();
     assert_eq!(key.await.unwrap().unwrap().as_deref(), Some("key"));
     other.join().unwrap();
+}
+
+#[tokio::test]
+async fn a_flood_of_looks_does_not_keep_others_waiting() {
+    let mut b = Bench::new();
+    b.expired().await;
+    let busy = SetId(uuid::Uuid::new_v4());
+    for _ in 0..100_000 {
+        b.files.look(busy);
+    }
+    b.files.testing.stop_at(Some("unpinned"));
+    let stopped = b.worker.take().unwrap().spawn().await;
+    assert!(stopped.unwrap_err().is_panic());
+    let looked = b.files.testing.looked.load(Ordering::Relaxed);
+    assert!(looked < 1000, "{looked}");
 }
 
 #[tokio::test]

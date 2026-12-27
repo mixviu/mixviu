@@ -94,8 +94,19 @@ as before. Before you turn files on:
   blobd's store, so that taking a file over costs no second copy. maild empties
   it when it starts.
 
+Files are off by default because blobd trusts every program on the node's Bus:
+any of them can list these pins, take them away and so have files deleted. Leave
+files off on a node where other people can use the Bus, such as a shared or
+demonstration desk.
+
 maild pins each file for every account that has it in a chat line, and for 24
-hours after an upload. It gives the pin back when the last of these is gone.
+hours after an upload. It gives the pin back when the last of these is gone, also
+after files are turned off again. A deleted account's files go the same way. If
+an account is only missing from the accounts database, its files stay and maild
+logs a warning.
+
+An account can have four uploads in progress, and they count against its share.
+Each may take ten minutes and the time its length needs at 256 KiB a second.
 
 ## Ingress authentication
 

@@ -471,6 +471,7 @@ async fn a_download_has_a_length_its_hash_and_ranges() {
         assert_eq!(header(&answer, "content-length"), "1000000");
         assert_eq!(header(&answer, "etag"), format!("\"{hash}\""));
         assert_eq!(header(&answer, "accept-ranges"), "bytes");
+        assert_eq!(header(&answer, "cache-control"), "private, no-store");
         assert_eq!(header(&answer, "content-type"), "text/html");
         assert_eq!(header(&answer, "x-content-type-options"), "nosniff");
         assert_eq!(
@@ -495,6 +496,7 @@ async fn a_download_has_a_length_its_hash_and_ranges() {
         ("bytes=0-0", 0, 0),
         ("bytes=999990-", 999_990, 999_999),
         ("bytes=-5", 999_995, 999_999),
+        ("Bytes=0-0", 0, 0),
         ("bytes=300000-700000", 300_000, 700_000),
         ("bytes=10-99999999999", 10, 999_999),
         ("bytes=-99999999999", 0, 999_999),
@@ -636,6 +638,42 @@ async fn a_download_never_follows_a_link_or_another_size() {
     assert_eq!(refusal(s.download(alice, ALICE, blob).await).await.0, 503);
     std::fs::write(&path, "bytes").unwrap();
     assert_eq!(s.download(alice, ALICE, blob).await.status(), 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_blobd_lost_is_gone_but_a_silent_blobd_is_not() {
+    let s = Server::new().await;
+    let alice = s.account(ALICE);
+    let file: Value = s
+        .upload(alice, ALICE, "a", b"bytes")
+        .await
+        .json()
+        .await
+        .unwrap();
+    let blob = file["blob"].as_str().unwrap();
+    let absent = whole(s.download(alice, ALICE, &blob_id(&"0".repeat(64))).await).await;
+    std::fs::remove_file(s.stand.path(&blob[3..])).unwrap();
+    assert_eq!(whole(s.download(alice, ALICE, blob).await).await, absent);
+    s.stand.state.lock().unwrap().down = true;
+    assert_eq!(refusal(s.download(alice, ALICE, blob).await).await.0, 503);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_without_a_chat_key_has_no_files() {
+    let s = Server::new().await;
+    let alice = s.account(ALICE);
+    let blob = blob_id(&"0".repeat(64));
+    let absent = whole(s.download(alice, ALICE, &blob).await).await;
+    s.built
+        .app_state
+        .db
+        .conn
+        .lock()
+        .unwrap()
+        .execute("UPDATE accounts SET chat_key=NULL", [])
+        .unwrap();
+    assert_eq!(whole(s.download(alice, ALICE, &blob).await).await, absent);
+    assert_eq!(whole(s.upload(alice, ALICE, "a", b"a").await).await, absent);
 }
 
 fn memory() -> u64 {

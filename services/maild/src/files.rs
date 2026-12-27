@@ -44,6 +44,8 @@ const GC_WAIT: Duration = Duration::from_secs(300);
 const LATE_CALL: Duration = Duration::from_secs(60);
 const RETRY: Duration = Duration::from_secs(60);
 const BUSY_RETRY: Duration = Duration::from_secs(2);
+/// How many looks are taken in before the accounts that are due get theirs.
+const LOOKS: usize = 256;
 /// blobd keeps an unpinned blob for a minute after it was last put.
 const GC_GRACE: Duration = Duration::from_secs(61);
 
@@ -129,6 +131,8 @@ pub(crate) enum FileError {
     Slow,
     /// The account has as many uploads in progress as it may.
     Busy,
+    /// blobd says that it doesn't have the bytes.
+    Gone,
     Other(anyhow::Error),
 }
 
@@ -147,6 +151,7 @@ impl std::fmt::Display for FileError {
                 "You already have {} uploads in progress. Wait until one of them has finished.",
                 upload::MAX_AT_ONCE
             ),
+            Self::Gone => f.write_str("This file is no longer available."),
             Self::Other(err) => write!(f, "{err}"),
         }
     }
@@ -532,24 +537,30 @@ impl Worker {
         // The first is for a stop between a give-back and its sweep.
         let mut sweep = Some((self.files.now(), true));
         self.files.look_everywhere();
+        let mut looks = Vec::new();
         loop {
             let next = due.values().copied().chain(sweep.map(|(at, _)| at)).min();
             let wait = next.map(|at| (at - self.files.now()).max(0) as u64);
             tokio::select! {
                 biased;
-                look = self.looks.recv() => {
-                    let now = self.files.now();
-                    match look {
-                        Some(Look::One(set)) => { due.insert(set, now); }
-                        Some(Look::All) => match self.files.sets().await {
-                            Ok(sets) => due.extend(sets.into_iter().map(|set| (set, now))),
-                            Err(err) => tracing::warn!(%err, "file pins could not be listed"),
-                        },
-                        None => return,
-                    }
-                    continue;
-                }
+                got = self.looks.recv_many(&mut looks, LOOKS) => if got == 0 {
+                    return;
+                },
                 () = tokio::time::sleep(Duration::from_millis(wait.unwrap_or(0))), if wait.is_some() => {}
+            }
+            #[cfg(test)]
+            self.files.testing.looked(looks.len());
+            for look in looks.drain(..) {
+                let now = self.files.now();
+                match look {
+                    Look::One(set) => {
+                        due.insert(set, now);
+                    }
+                    Look::All => match self.files.sets().await {
+                        Ok(sets) => due.extend(sets.into_iter().map(|set| (set, now))),
+                        Err(err) => tracing::warn!(%err, "file pins could not be listed"),
+                    },
+                }
             }
             let now = self.files.now();
             let ready: Vec<_> = due
