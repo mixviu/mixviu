@@ -2723,7 +2723,8 @@ impl SceneView {
         let response = ui.interact(
             grip,
             egui::Id::unique((ui.ctx().viewport_id(), key, "divider")),
-            Sense::click_and_drag(),
+            // For the pointer only: no key moves it, so Tab must not stop here.
+            Sense::CLICK | Sense::DRAG,
         );
         self.geometry.insert(format!("{key}.divider"), grip);
         if response.hovered() || response.dragged() {
@@ -3212,7 +3213,8 @@ impl SceneView {
                 let response = ui.interact(
                     line,
                     egui::Id::unique((ui.ctx().viewport_id(), key, child, "resize")),
-                    Sense::drag(),
+                    // For the pointer only, as the divider of a split.
+                    Sense::DRAG,
                 );
                 self.geometry.insert(format!("{child}.divider"), line);
                 if response.hovered() || response.dragged() {

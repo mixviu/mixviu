@@ -563,7 +563,8 @@ impl WindowFrame {
         let response = ui.interact(
             drag,
             ui.scope_id().with("viu-window-drag"),
-            egui::Sense::click_and_drag(),
+            // For the pointer only: no key works it, so Tab must not stop here.
+            egui::Sense::CLICK | egui::Sense::DRAG,
         );
         let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
         if response.secondary_clicked() {
@@ -702,7 +703,8 @@ impl WindowFrame {
             let response = ui.interact(
                 rect,
                 ui.scope_id().with(("viu-resize", name)),
-                egui::Sense::drag(),
+                // Not `Sense::drag()`, which also takes the keyboard focus.
+                egui::Sense::DRAG,
             );
             // Same cursors as toolkit's resize zones, so an edge is findable.
             let cursor = match direction {
