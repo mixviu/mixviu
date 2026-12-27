@@ -396,7 +396,10 @@ fn removal_then_retarget(rc: u8, answer: Value) -> Option<Value> {
         .into_iter()
         .find(|job| job["id"] == "prefs-work")
         .unwrap();
-    assert_eq!(write["args"]["request"]["changes"]["email.accounts"], json!([]));
+    assert_eq!(
+        write["args"]["request"]["changes"]["email.accounts"],
+        json!([])
+    );
     app.complete(write, rc, json!({"op":"write","answer":answer}));
     if !retargets {
         if rc != 0 {
