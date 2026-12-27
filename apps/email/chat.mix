@@ -669,6 +669,10 @@ fn update_pane($s,$e,$now)
     $p=$s.panes[$slot]
     if $p!=nil then
       if $e.what=="chat" then $p.events.meta=true
+      elif $e.what=="lines" then
+        -- Too many changed to name each one.
+        $p.reload=$p.id!=nil
+        $p.meta_due=$p.id!=nil
       elif contains(["line","state"],$e.what) and $shape.seq_ok($e.seq) and $e.seq>0 then
         $p.events[to_string($e.seq)]=true
       end

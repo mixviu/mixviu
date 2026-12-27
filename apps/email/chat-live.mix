@@ -6,7 +6,7 @@ fn event($raw,$account)
   try
     $r=json_parse($raw)
     if (type($r)=="map" and $r.accountId==$account and $shape.id_ok($r.chatId) and
-        contains(["line","state","chat"],$r.what) and $shape.seq_ok($r.seq) and ($r.what=="chat" or $r.seq>0)) then
+        contains(["line","state","chat","lines"],$r.what) and $shape.seq_ok($r.seq) and (contains(["chat","lines"],$r.what) or $r.seq>0)) then
       return {chatId:$r.chatId,seq:$r.seq,what:$r.what}
     end
   catch $invalid
@@ -15,7 +15,7 @@ fn event($raw,$account)
 end
 fn enqueue($queue,$event)
   $prior=$queue[$event.chatId] ?? {}
-  $queue[$event.chatId]={line:$event.what=="line" or $prior.line==true}
+  $queue[$event.chatId]={line:contains(["line","lines"],$event.what) or $prior.line==true}
   return $queue
 end
 fn clock_key($stamp)
