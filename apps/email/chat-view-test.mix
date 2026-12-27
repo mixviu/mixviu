@@ -93,4 +93,10 @@ chat_owner_answer($queued[1].args.request,{rc:0,body:{chatId:"chat-id",lastSeq:4
 equal(chat_owner_visible(),false)
 chat_owner_open("chat-id")
 equal($owned_chat_scene.model($chat_state).editor.initial,"half a draft")
+-- A handler sees its own $event, read-only; assigning one in a function it
+-- calls faults at the desk and nowhere else.
+for $name in ["app","surface","selection","composer","push","wire","chat-owner"]
+  $source=read_file(path_join(dirname(script_path()),$name..".mix"))
+  equal(re_match($source,"(?m)^\\s*\\$event(\\.\\w+)*\\s*=[^=]"),false)
+end
 print("chat view: the reader hands chat selection and drafts to the pane")

@@ -173,10 +173,11 @@ fn chat_owner_open($id,$match=nil)
 end
 fn chat_owner_intent($input)
   if not chat_owner_visible() then return wire_refuse("DISABLED","Chat is unavailable.") end
-  $event=$owned_chat_scene.intent($chat_state,$input)
-  if $event==nil then return wire_refuse("INVALID_ARGUMENT","Unknown chat action.") end
-  if $event.kind=="submit" then $event.lineId=uuid() end
-  chat_owner_update($event)
+  -- $event belongs to the host inside a handler, and is read-only there.
+  $act=$owned_chat_scene.intent($chat_state,$input)
+  if $act==nil then return wire_refuse("INVALID_ARGUMENT","Unknown chat action.") end
+  if $act.kind=="submit" then $act.lineId=uuid() end
+  chat_owner_update($act)
   return {rc:0,body:{}}
 end
 fn chat_owner_pane()
