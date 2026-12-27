@@ -171,14 +171,30 @@ fn surface_account($id)
   return {rc:0,body:{id:$id}}
 end
 -- Choosing an address shows its inbox, whatever it showed last. An inbox already
--- on screen or kept from before stays, with its selection and open message.
+-- on screen or kept from before stays, with its selection and open message; a
+-- search in it, shown or still on its way, gives way to the whole inbox.
 fn surface_address($id)
+  global $message,$mail_everything,$search_text,$wire_data
   $r=surface_account($id)
   if $r.rc!=0 then return $r end
   surface_mode("mail")
   $inbox=filter($boxes,fn($b)=$b.role=="inbox")[0]
-  $query=(($wire_data[$id] ?? {}).list_args ?? {}).query ?? ""
-  if $inbox!=nil and ($box!=$inbox.id or $query!="") then surface_mailbox($id,$inbox.id) end
+  if $inbox==nil then return $r end
+  if $box!=$inbox.id then
+    $kept=$message
+    surface_mailbox($id,$inbox.id)
+    -- Nothing can replace an open message until the account connects.
+    if $wire_sessions[$id]==nil then $message=$kept;$wire_data[$id].message=$kept end
+    return $r
+  end
+  $job=$wire_pending[$wire_list_targets[$id] ?? ""]
+  $list=if $job!=nil then $job.args else ($wire_data[$id] ?? {}).list_args ?? {} end
+  if $list.mailbox==$inbox.id and ($list.query ?? "")!="" then
+    if wire_start("email.list",{account:$id,mailbox:$inbox.id,limit:$mail_settings.page_size},nil,"refresh-list").rc==0 then
+      -- "Everything" meant the search, never the whole inbox.
+      $search_text="";$mail_everything=false
+    end
+  end
   return $r
 end
 fn surface_mailbox($account,$id)
