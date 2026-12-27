@@ -43,16 +43,12 @@ fn panel_progress($s)
   -- Any writer can retire the last unconfirmed child, including a disable
   -- or filesystem reconciliation. Reconsider the boot task at publication.
   if $s.upgrade_boot and $s.host_live and not $s.upgrade_armed then $s = schedule_upgrade($s) end
-  if not $loader.panel_pending($s) then
-    $s = $loader.panel_retry_quiet($s)
-    if $s.panel_retry_timer != nil then cancel_timer($s.panel_retry_timer) end
-    $s.panel_retry_timer = nil
-    $s.panel_retry_armed = false
-  elif $s.panel_retry_armed != true and ($s.panel_retry_count ?? 0) < 3 then
-    $s.panel_retry_armed = true
+  $s = $loader.panel_retry_plan($s)
+  if $s.panel_retry_armed and $s.panel_retry_timer == nil then
     $s.panel_retry_timer = timer_once(0.25, "panel-read")
-  elif ($s.panel_retry_count ?? 0) >= 3 then
-    $s = $loader.panel_retry_exhaust($s)
+  elif not $s.panel_retry_armed and $s.panel_retry_timer != nil then
+    cancel_timer($s.panel_retry_timer)
+    $s.panel_retry_timer = nil
   end
   return $loader.changed($s)
 end
@@ -63,12 +59,10 @@ on timer.tick
     pending_rescan()
     return
   end
-  if $event.args.tag != "panel-read" or $event.args.id != $state.panel_retry_timer then return end
+  if $event.args.tag != "panel-read" or not $state.panel_retry_armed or $event.args.id != $state.panel_retry_timer then return end
   $state.panel_retry_timer = nil
-  $state.panel_retry_armed = false
   if not $loader.panel_pending($state) then $state = panel_progress($state); return end
-  $state.panel_retry_count = ($state.panel_retry_count ?? 0) + 1
-  $state.panel_retry_reads = ($state.panel_retry_reads ?? 0) + 1
+  $state = $loader.panel_retry_begin($state)
   try
     if $state.sync_needed then
       $state = refresh_services($state, true, false)
@@ -445,8 +439,10 @@ on "shell.panel.changed"
 end
 
 on scenes.edge.mode desc "Store an explicit mode choice from the scene host"
+  $recovering = $state.mode_retry_needed
   $state = $loader.edge_mode_intent($state, $event.headers, $event.args ?? {})
   reply($state.rc, json_encode($state.response))
+  if $recovering and not $state.mode_retry_needed then $state = panel_progress($state) end
 end
 
 on "shell.scene.changed"

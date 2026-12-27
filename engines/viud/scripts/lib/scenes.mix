@@ -2298,7 +2298,17 @@ fn accept_panel_snapshot($s, $snapshot)
   $s.panel_output = $snapshot.output
   if contains(["shell.props.get","shell.panel.state"], (($s.diagnostic ?? {}).context ?? {}).command) then $s.diagnostic = nil end
   $s.panel_retry_needed = false
+  if ($s.mode_diagnostic ?? {}).error_code == "SCENES_HOST_TOO_OLD" then
+    -- Registration has no incarnation token. Its first authoritative read
+    -- identifies the host that refused adoption before the remount.
+    if $s.mode_diagnostic.generation == nil then
+      $s.mode_diagnostic.generation = $snapshot.generation
+    elif $s.mode_diagnostic.generation != $snapshot.generation then
+      $s.mode_diagnostic = nil
+    end
+  end
   if $restarted then
+    if $s.panel_retry_exhausted then $s = panel_retry_quiet($s) end
     $s.sync_needed = true
     -- Service recovery may already have adopted this host.
     if $s.mode_generation != $snapshot.generation then
@@ -2349,12 +2359,36 @@ fn panel_pending($s)
   return any(values($s.desired.recovery), fn($r) = $r.phase != "failed" and $r.name != $s.open)
 end
 
+-- The entry owns the native timer. Keep its budget and arming decision
+-- here so tests can advance the same recovery clock without sleeping.
+fn panel_retry_plan($s)
+  if not panel_pending($s) then
+    $s.panel_retry_armed = false
+    return panel_retry_quiet($s)
+  end
+  $s.panel_retry_armed = ($s.panel_retry_count ?? 0) < 3
+  if not $s.panel_retry_armed then return panel_retry_exhaust($s) end
+  return $s
+end
+
+fn panel_retry_begin($s)
+  $s.panel_retry_armed = false
+  $s.panel_retry_count = ($s.panel_retry_count ?? 0) + 1
+  $s.panel_retry_reads = ($s.panel_retry_reads ?? 0) + 1
+  return $s
+end
+
 fn panel_snapshot($s)
+  -- Popup commands may accept further snapshots during the same read.
+  $standalone = $s.mode_attempted == nil
+  if $standalone then $s.mode_attempted = false end
   $args = $s.panel_output == nil ? {} : {output:$s.panel_output}
   $snapshot = panel_read($s, "shell.props.get", $args)
   $s = accept_panel_snapshot($s, $snapshot)
   $s = editor_observe($s)
-  return drive_popups($s)
+  $s = drive_popups($s)
+  if $standalone then $s.mode_attempted = nil end
+  return $s
 end
 
 fn panel_changed($s, $event)
@@ -2388,11 +2422,14 @@ fn edge_mode_table($s)
 end
 
 fn adopt_edge_modes($s, $returning = false)
-  if not $s.state_ok or not $s.host_live then return $s end
-  if not $returning and ($s.mode_diagnostic ?? {}).error_code == "SCENES_HOST_TOO_OLD" then return $s end
+  if not $s.state_ok or not $s.host_live or $s.mode_attempted then return $s end
+  if ($s.mode_diagnostic ?? {}).error_code == "SCENES_HOST_TOO_OLD" and $s.mode_diagnostic.generation == $s.panel_generation then return $s end
   $modes = edge_mode_table($s)
   if not $returning and $s.mode_generation != nil and $s.mode_diagnostic == nil and deep_eq($modes, $s.adopted_modes) then return $s end
+  if $s.mode_attempted != nil then $s.mode_attempted = true end
   try
+    -- viu's adopt_table checks protected_mode before applying a saved mode
+    -- so retries preserve choices queued or in flight on the host.
     $reply = $s.io.rpc($s.host, "shell.panel.modes.adopt", {modes:$modes})
     if contains(["UNKNOWN_COMMAND", "SCENES_HOST_TOO_OLD"], $reply.error_code) then
       fail("SCENES_HOST_TOO_OLD", "the host cannot adopt edge modes", {})
@@ -2409,8 +2446,12 @@ fn adopt_edge_modes($s, $returning = false)
     if $error.code == "SCENES_HOST_TOO_OLD" or contains(["UNKNOWN_COMMAND", "SCENES_HOST_TOO_OLD"], (($error.details ?? {}).upstream ?? {}).error_code) then
       $s.mode_generation = nil
       $s.mode_retry_needed = false
-      $s.mode_diagnostic = {error_code:"SCENES_HOST_TOO_OLD", message:"the host cannot adopt edge modes", hint:"ship viu with shell.panel.modes.adopt"}
+      -- Service recovery adopts before reading the returning host. The
+      -- previous snapshot may belong to the host that just went away.
+      $generation = $returning and $s.mode_attempted ? nil : $s.panel_generation
+      $s.mode_diagnostic = {error_code:"SCENES_HOST_TOO_OLD", generation:$generation, message:"the host cannot adopt edge modes", hint:"ship viu with shell.panel.modes.adopt"}
     else
+      $s.mode_retry_needed = $s.mode_generation == nil
       $s.mode_diagnostic = {error_code:$error.code, message:$message, context:$error.details}
     end
   end
@@ -2446,6 +2487,7 @@ fn restore_topbar_default($s)
         if $top.mode_owner == "settings" then continue end
         $args = {edge:"top", output:$snapshot.output}
         if $s.mode_diagnostic.error_code == "SCENES_HOST_TOO_OLD" then
+          if $s.mode_diagnostic.generation != $snapshot.generation then continue end
           $reply = $s.io.rpc($s.host, "shell.panel.pin", $args)
         else
           -- The adoption failed, not the choice: a saved mode comes first.
@@ -2556,6 +2598,15 @@ fn scene_notice($s, $notice)
 end
 
 fn services($s, $names, $reconnect, $mode_event = true)
+  -- A remount takes several snapshots. They share one adoption attempt
+  -- with registration, including when a panel-read tick drives the refresh.
+  $s.mode_attempted = false
+  $s = reconcile_services($s, $names, $reconnect, $mode_event)
+  $s.mode_attempted = nil
+  return $s
+end
+
+fn reconcile_services($s, $names, $reconnect, $mode_event)
   if type($names) != "list" then fail("SCENES_SNAPSHOT", "expected full service registration snapshot", {}) end
   for each $name in $names
     if type($name) != "string" then fail("SCENES_SNAPSHOT", "malformed service snapshot", {}) end
@@ -2579,6 +2630,8 @@ fn services($s, $names, $reconnect, $mode_event = true)
     $s.mode_retry_needed = false
   end
   if $returning then
+    -- A timer refresh can be the first observation of host registration.
+    $mode_event = $mode_event or not $was_live
     $s.sync_needed = true
     $s.dialog_capable = nil
     -- Visibility is not replayed: a remounted dialog comes back hidden.

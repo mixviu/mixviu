@@ -478,6 +478,19 @@ fn crash_root($label, $kind, $t, $st, $b, $phase, $to_text, $tpl)
   $x.f6 = {stage:$root .. "/" .. $stage, backup:$root .. "/" .. $backup}
   return $x
 end
+-- Advance one panel-read deadline if the real scheduling policy armed it.
+fn panel_deadline($s)
+  $s = $l.panel_retry_plan($s)
+  if not $s.panel_retry_armed then return $s end
+  $s = $l.panel_retry_begin($s)
+  if $s.sync_needed then
+    $s = $l.services($s, ["test-shell"], true, false)
+  else
+    $s = $l.panel_snapshot($s)
+  end
+  return $l.panel_retry_plan($s)
+end
+
 fn edge_mode_cases()
   -- Exercise the real durable writer and loader restart with a host stand-in.
   $mode_root = $tmp .. "/edge-modes"
@@ -544,6 +557,9 @@ title: "Locally edited bar"
   $host_state.generation = $fresh.generation
   $host_state.rev = $fresh.revision
   $host_state.fail_mode_adopt = true
+  $startup = $l.initial($mode_root, $shipped, "test-shell", "test-scenes", $mode_io)
+  $startup = $l.services($startup, ["test-shell"], false)
+  check(not $startup.sync_needed and $l.panel_pending($startup), "initial adoption failure without a receipt arms recovery")
   $mark = log_mark()
   $retry = $l.accept_panel_snapshot($m, $fresh)
   check($retry.mode_generation == nil and $retry.mode_diagnostic.error_code == "SCENES_TRANSPORT" and len(since($mark,"shell.panel.modes.adopt")) == 1, "restart tries adoption once before recovery")
@@ -554,13 +570,65 @@ title: "Locally edited bar"
   $retry = $l.panel_snapshot($retry)
   check(not $l.panel_pending($retry) and len(since($mark,"shell.panel.modes.adopt")) == 2, "recovery stops after the receipt")
 
+  -- The loss was observed, but the opening snapshot beat registration.
+  $lost = $l.services($m, [], false)
+  $lost = $l.accept_panel_snapshot($lost, $fresh)
+  $mark = log_mark()
+  $host_state.fail_mode_adopt = true
+  $returned = $l.services($lost, ["test-shell"], false)
+  check(not $returned.sync_needed and $returned.mode_generation == nil and $l.panel_pending($returned), "failed registration adoption leaves recovery pending")
+  check(len(since($mark,"shell.panel.modes.adopt")) == 1 and len(since($mark,"shell.panel.mode")) == 0, "registration reads do not repeat a failed adoption or restore over a choice")
+  $host_state.fail_mode_adopt = false
+  $returned = panel_deadline($returned)
+  check($returned.mode_generation == $fresh.generation and not $l.panel_pending($returned) and len(since($mark,"shell.panel.modes.adopt")) == 2, "next read recovers the registration receipt once")
+  $choice = merge($intent, {generation:$fresh.generation, seq:1, mode:"hidden"})
+  $returned = $l.edge_mode_intent($returned, $sender, $choice)
+  check($returned.response.stored and data_parse(read_file($mode_path)).modes.top == "hidden", "new host choice persists after registration retry")
+  $returned = $l.edge_mode_intent($returned, $sender, merge($choice,{seq:2,mode:"pinned"}))
+  $early = panel_deadline($lost)
+  check($early.host_live and $early.mode_generation == $fresh.generation, "a recovery tick can see host return before the registration notice")
+
+  -- One initial attempt, then at most one per tick even during remount.
+  $host_state.fail_mode_adopt = true
+  $stuck = $l.accept_panel_snapshot($m, $fresh)
+  $mark = log_mark()
+  for $tick = 1 to 3
+    $stuck = panel_deadline($stuck)
+    check(len(since($mark,"shell.panel.modes.adopt")) == $tick, "one failed adoption per recovery tick " .. to_string($tick))
+  end
+  check($stuck.panel_retry_exhausted and not $stuck.panel_retry_armed and $stuck.panel_retry_reads == 3, "persistent adoption failure exhausts three panel reads")
+  $idle = log_mark()
+  for $tick = 1 to 3 $stuck = panel_deadline($stuck) end
+  check(log_mark() == $idle, "exhausted recovery produces no further Bus traffic")
+  $host_state.fail_mode_adopt = false
+  $host_state.generation = uuid()
+  $replacement = $l.panel_retry_plan($l.panel_snapshot($stuck))
+  check($replacement.mode_generation == $host_state.generation and $replacement.panel_retry_armed and not $replacement.panel_retry_exhausted, "a different host can remount after the previous budget was spent")
+  $host_state.generation = $fresh.generation
+  $idle = log_mark()
+  $stuck = $l.edge_mode_intent($stuck, $sender, merge($choice,{mode:"pinned"}))
+  check($stuck.response.stored and $stuck.mode_generation == $fresh.generation and len(since($idle,"shell.panel.modes.adopt")) == 1, "new intent retries adoption once after exhaustion")
+
   $host_state.old_mode_host = true
+  $legacy = $l.services($l.services($m, [], false), ["test-shell"], false)
+  check(($legacy.mode_diagnostic ?? {}).generation == $fresh.generation, "pre-remount refusal binds to the returning host")
   $mark = log_mark()
   $old = $l.accept_panel_snapshot($m, $fresh)
   $old = $l.services($old, ["test-shell"], false)
   $old = $l.panel_snapshot($old)
+  $old = $l.services($old, ["test-shell"], true)
   check($old.mode_diagnostic.error_code == "SCENES_HOST_TOO_OLD" and not $l.panel_pending($old) and len(since($mark,"shell.panel.modes.adopt")) == 1, "unsupported host stays terminal across registration and snapshots")
+  check($old.mode_diagnostic.generation == $fresh.generation, "unsupported verdict names the host generation")
   $host_state.old_mode_host = false
+  $host_state.generation = uuid()
+  $mark = log_mark()
+  $upgraded = $l.panel_snapshot($old)
+  $upgraded = $l.panel_snapshot($upgraded)
+  check($upgraded.mode_generation == $host_state.generation and $upgraded.mode_diagnostic == nil and len(since($mark,"shell.panel.modes.adopt")) == 1, "new snapshot generation retires the old host verdict once")
+  $mark = log_mark()
+  $upgraded = $l.services($l.services($old, [], false), ["test-shell"], false)
+  check($upgraded.mode_generation == $host_state.generation and $upgraded.mode_diagnostic == nil and len(since($mark,"shell.panel.modes.adopt")) == 1, "new registration clears the old host verdict once")
+  $host_state.generation = $fresh.generation
 
   $mark = log_mark()
   $m = $l.accept_panel_snapshot($m, $fresh)
@@ -615,6 +683,13 @@ title: "Locally edited bar"
   $host_state.old_mode_host = false
   $host_state.generation = $host_state.generation + 1
   $m.panel_generation = to_string($host_state.generation)
+  -- The direct transient fallback is safe only with a receipt. Model a
+  -- failed table update on a host that has yet to adopt a top mode.
+  $desired = $m.desired
+  $m.desired.enabled = []
+  $m.desired.modes = {}
+  $m = $l.adopt_edge_modes($m, true)
+  $m.desired = $desired
   $host_state.panels.top.mode = "hidden"
   $host_state.panels.top.visible = false
   $host_state.extra_panels.o_test_2.top.mode = "hidden"
@@ -646,8 +721,8 @@ title: "Locally edited bar"
   $host_state.panels.top.mode = "hidden"
   $host_state.extra_panels.o_test_2.top.mode = "hidden"
   $mark = log_mark()
-  $case = $l.restore_topbar_default(merge($m, {mode_fallback_outputs:{}, mode_generation:to_string($host_state.generation)}))
-  check($m.desired.modes.top == "docked" and $m.adopted_modes.top == "docked" and $host_state.panels.top.mode == "hidden" and len(since($mark,"shell.panel.mode")) == 0, "a choice on its way survives a failed adoption")
+  $case = $l.restore_topbar_default(merge($m, {mode_fallback_outputs:{}, adopted_modes:{top:"docked"}}))
+  check($case.desired.modes.top == "docked" and $case.adopted_modes.top == "docked" and $host_state.panels.top.mode == "hidden" and len(since($mark,"shell.panel.mode")) == 0, "a choice on its way survives a failed adoption")
   -- The same host, but its table had no mode for the bar yet, or an older one.
   for each $name, $adopted in {none:{}, older:{top:"hidden"}}
     $host_state.panels.top.mode = "hidden"
@@ -655,7 +730,7 @@ title: "Locally edited bar"
     $case = $l.restore_topbar_default(merge($m, {mode_fallback_outputs:{}, mode_generation:to_string($host_state.generation), adopted_modes:$adopted}))
     check($host_state.panels.top.mode == "docked" and $host_state.extra_panels.o_test_2.top.mode == "docked", "the bar gets its mode when the host holds another: " .. $name)
   end
-  check(not $l.panel_pending(merge($m,{sync_needed:false})), "failed adopt does not arm panel recovery timer")
+  check(not $l.panel_pending(merge($m,{sync_needed:false})), "failed table update with a current receipt does not arm panel recovery")
   $host_state.fail_mode_adopt = false
   $m = $l.retry_edge_modes($m)
   check($m.mode_generation == to_string($host_state.generation) and $m.mode_diagnostic == nil and $host_state.panels.top.mode == "docked" and read_file($mode_path) == $before, "next lifecycle event restores the durable choice")
