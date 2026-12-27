@@ -51,6 +51,8 @@ fn agentd_followers()
   write_file($tmp .. "/ops.json", "{}")
   $notify = citizen($here .. "/../../notifyd/scripts/notifyd.mix", "notify", {MIX_NOTIFYD_STATE: $tmp .. "/notify.json"})
   $ops = citizen($here .. "/fixtures/fake_op.mix", "ops", {FAKE_OPS: $tmp .. "/ops.json"})
+  -- Stands in for the toast, whose physical presses notifyd accepts from a person.
+  citizen($here .. "/fixtures/impostor.mix", "scene-toast")
   $agent = citizen($here .. "/../scripts/agentd.mix", "agent-live", {
     MIX_AGENTD_CONF: $conf, MIX_AGENTD_DB: $tmp .. "/sessions.db", MIX_AGENTD_MCP_EXE: "/bin/true"})
   $up = false
@@ -76,7 +78,9 @@ fn agentd_followers()
   check($notification.source == "agent." .. $sid, "agentd did not open a permission")
   check(kill($agent, 19), "could not pause agentd")
   call("ops", "ops.fill_queue", {})
-  call("notify", "notify.action", {id: $notification.id, action: "allow"})
+  $press = call("scene-toast", "impostor.call", {service: "notify", command: "notify.action",
+    body: {id: $notification.id, action: "allow", viu_input: "physical"}})
+  check($press.rc == 0, "notifyd refused the press: " .. to_string($press.result))
   check(kill($agent, 18), "could not resume agentd")
   $events = []
   for $i = 1 to 55

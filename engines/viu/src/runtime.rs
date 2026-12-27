@@ -820,12 +820,50 @@ enum Outgoing {
     #[cfg(test)]
     Checkpoint(tokio::sync::oneshot::Sender<()>),
     Fire(String, String, Value),
+    SceneInput(String, String, Value, &'static str),
     Register(String, String),
     #[cfg(test)]
     Mode(String, String, String),
     Presented(String, String, u64),
     Frame(String, u32),
 }
+
+// Classify at the event's egui pass, before the Bus task drains the channel.
+fn scene_input(ctx: &egui::Context, to: &str, command: &str, body: Value) -> Outgoing {
+    let input =
+        if toolkit::drive::input_request(ctx).is_some() || toolkit::layer::other_seat_input(ctx) {
+            "bus"
+        } else {
+            "physical"
+        };
+    Outgoing::SceneInput(to.into(), command.into(), body, input)
+}
+
+#[test]
+fn scene_input_follows_the_pass_that_clicked_the_button() {
+    let ctx = egui::Context::default();
+    toolkit::drive::install(&ctx, "shell");
+    let mut clicked = false;
+    for frame in 0..12 {
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            if ui.button("Choose").clicked() {
+                let event = scene_input(ui.ctx(), "scene", "choose", json!({}));
+                assert!(matches!(event, Outgoing::SceneInput(_, _, _, "bus")));
+                clicked = true;
+            }
+        })
+        .drop_without_applying_deltas();
+        let _answers = toolkit::drive::logic(&ctx);
+        if frame == 2 {
+            let args = json!({"label": "Choose"});
+            assert!(toolkit::drive::request(&ctx, 1, "ui.click", &args).is_none());
+        }
+    }
+    assert!(clicked);
+    let event = scene_input(&ctx, "scene", "choose", json!({}));
+    assert!(matches!(event, Outgoing::SceneInput(_, _, _, "physical")));
+}
+
 struct Program {
     edge: String,
     state: Shared,
@@ -1436,11 +1474,9 @@ impl LayerProgram for Program {
                 }
                 continue;
             }
-            if let Some((service, command, mut body)) = view::event_of(&message) {
+            if let Some((to, command, mut body)) = view::event_of(&message) {
                 stamp_output(&mut body, &self.state.lock().unwrap(), &output);
-                let _ = self
-                    .send
-                    .send(Outgoing::Fire(service.into(), command.into(), body));
+                let _ = self.send.send(scene_input(ui.ctx(), to, command, body));
             }
             if matches!(message, SceneMessage::EscapeEdge) {
                 let close = self
@@ -2677,6 +2713,10 @@ async fn worker_connected(
                     #[cfg(test)]
                     Outgoing::Checkpoint(checkpoint)=>{outgoing_checkpoints.push(checkpoint);}
                     Outgoing::Fire(to,command,body)=>{let _=client.send(&to,&command,body).await;}
+                    Outgoing::SceneInput(to,command,body,input)=>{
+                        let headers = BTreeMap::from([("viu_input".into(), input.into())]);
+                        let _ = client.send_with_headers(&to, &command, &headers, &body.to_string()).await;
+                    }
                     Outgoing::Register(output,edge)=>{state.lock().unwrap().panel(&output,&edge);reported.remove(&(output,edge));}
                     #[cfg(test)]
                     Outgoing::Mode(output,edge,mode)=>{if let Some(mode)=PanelMode::parse(&mode) {state.lock().unwrap().input(&output,&edge,PanelInput::SetMode(mode));}}
