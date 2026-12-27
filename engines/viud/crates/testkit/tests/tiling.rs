@@ -950,7 +950,9 @@ fn workspace_send_into_a_held_client_split_floats_the_arrival() {
     .unwrap() else {
         panic!("expected workspace send");
     };
-    let reply = policy_host::control::window(&mut lp, &op).unwrap().wire_json();
+    let reply = policy_host::control::window(&mut lp, &op)
+        .unwrap()
+        .wire_json();
     assert_eq!(lp.inner.comp.registry.get(id).unwrap().workspace(), Some(2));
     assert_eq!(lp.inner.comp.placement(id), Placement::Floating);
     assert_eq!(reply["reason"], "tile_layout_held");
