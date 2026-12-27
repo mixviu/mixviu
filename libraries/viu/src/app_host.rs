@@ -4809,11 +4809,12 @@ end
             refused
         }
 
-        /// One pass: the texts it painted with their places, and what it copied.
+        /// One pass: the texts it painted, each with its place and the area it is
+        /// clipped to, and what it copied.
         fn frame(
             &mut self,
             events: Vec<egui::Event>,
-        ) -> (Vec<(String, egui::Rect)>, Option<String>) {
+        ) -> (Vec<(String, egui::Rect, egui::Rect)>, Option<String>) {
             let mut raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -4828,9 +4829,11 @@ end
                 .shapes
                 .iter()
                 .filter_map(|clipped| match &clipped.shape {
-                    egui::Shape::Text(text) => {
-                        Some((text.galley.text().to_owned(), text.visual_bounding_rect()))
-                    }
+                    egui::Shape::Text(text) => Some((
+                        text.galley.text().to_owned(),
+                        text.visual_bounding_rect(),
+                        clipped.clip_rect,
+                    )),
                     _ => None,
                 })
                 .collect();
@@ -4847,12 +4850,16 @@ end
         }
 
         fn place(&mut self, start: &str) -> egui::Rect {
+            self.place_and_clip(start).0
+        }
+
+        fn place_and_clip(&mut self, start: &str) -> (egui::Rect, egui::Rect) {
             let texts = self.frame(vec![]).0;
-            texts
+            let (_, place, clip) = texts
                 .iter()
-                .find(|(text, _)| text.starts_with(start))
-                .unwrap_or_else(|| panic!("{start} is not painted: {texts:?}"))
-                .1
+                .find(|(text, _, _)| text.starts_with(start))
+                .unwrap_or_else(|| panic!("{start} is not painted: {texts:?}"));
+            (*place, *clip)
         }
 
         fn button(&mut self, pos: egui::Pos2, pressed: bool) -> Option<String> {
@@ -4895,12 +4902,19 @@ end
 
     #[test]
     fn a_long_reason_scrolls_to_its_end_under_the_copy_button() {
-        let reason = "unknown widget option\n".repeat(60);
+        // No line break at the end, so the last line has something to see.
+        let reason = ["unknown widget option"; 60].join("\n");
         let mut refused = Refused::new(&reason);
         let button = refused.place("Copy");
-        assert!(refused.place("unknown widget").bottom() > 320.0);
+        let (text, clip) = refused.place_and_clip("unknown widget");
+        assert!(text.bottom() > clip.bottom(), "{text:?} {clip:?}");
+        // Clear of the window's bottom edge, where the resize strip is.
+        assert!(clip.bottom() < 320.0, "{clip:?}");
         refused.frame(vec![
-            egui::Event::PointerMoved(egui::pos2(240.0, 240.0)),
+            egui::Event::PointerMoved(egui::pos2(
+                button.center().x,
+                (button.bottom() + clip.bottom()) / 2.0,
+            )),
             egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
                 delta: egui::vec2(0.0, -5000.0),
@@ -4913,9 +4927,21 @@ end
         for _ in 0..120 {
             refused.frame(vec![]);
         }
-        let text = refused.place("unknown widget");
-        assert!(text.bottom() <= 320.0, "{text:?}");
+        // The last line is all inside the scroll area, and just above its end.
+        let (text, clip) = refused.place_and_clip("unknown widget");
+        assert!(text.bottom() <= clip.bottom(), "{text:?} {clip:?}");
+        assert!(text.bottom() > clip.bottom() - 20.0, "{text:?} {clip:?}");
         assert_eq!(refused.place("Copy"), button);
+    }
+
+    #[test]
+    fn a_reason_without_a_space_stays_inside_the_window() {
+        // A path or a token can be wider than the window with nowhere to wrap.
+        let mut refused = Refused::new(&format!("cannot open {}", "x".repeat(300)));
+        let (text, clip) = refused.place_and_clip("cannot open");
+        assert!(text.right() <= clip.right(), "{text:?} {clip:?}");
+        assert!(text.right() <= 480.0, "{text:?}");
+        assert!(text.height() > 40.0, "it did not wrap: {text:?}");
     }
 
     #[test]
