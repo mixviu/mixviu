@@ -11,6 +11,7 @@
 //! whenever it changes; before the first one arrives a scene uses the
 //! embedded design (an edge page in dark mode, as Quoin's panel token is).
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -386,6 +387,22 @@ pub fn field_id(id: &str) -> egui::Id {
     egui::Id::unique(("scene-field", id))
 }
 
+/// A text size that comes from the design already has its final size, so layout
+/// does not scale it again (`TextStyle::node_size`). The person's text size
+/// still applies to it, and the line and box it was designed for grow with it.
+fn grow_design_text(node: &mut Node, text_scale: f64) {
+    if text_scale == 1.0 || node.ports.get("__design_size") != Some(&Value::Bool(true)) {
+        return;
+    }
+    for port in ["size", "line_height", "height"] {
+        if let Some(value) = node.ports.get_mut(port)
+            && let Some(number) = value.as_f64()
+        {
+            *value = json!(number * text_scale);
+        }
+    }
+}
+
 /// The embedded design a scene draws with before the session look arrives:
 /// an edge page in dark mode (Quoin's panel token), a dialog as the design
 /// selects.
@@ -406,6 +423,13 @@ fn embedded(dialog: bool) -> Arc<Theme> {
     }
 }
 
+struct CachedLayout {
+    context: egui::Context,
+    pixels_per_point: f32,
+    bounds: egui::Rect,
+    layout: SceneLayout,
+}
+
 /// One scene surface's program.
 pub struct SceneUi {
     motion: toolkit::scene_motion::SceneMotion,
@@ -424,6 +448,12 @@ pub struct SceneUi {
     textures: BTreeMap<(u64, u32, u32, u32), egui::TextureHandle>,
     /// The latest pass's layout, as drawn.
     layout: SceneLayout,
+    // Overlay height probes and painted passes can alternate at different
+    // bounds. Keep one fit result for each.
+    responsive_layouts: RefCell<[Option<CachedLayout>; 2]>,
+    /// The pass in which the look was last installed. egui starts using new
+    /// fonts with the pass after it, so sizes measured in this one are not kept.
+    fonts_pass: Option<u64>,
     /// Each scrolling list's offset (points from its top).
     scroll: BTreeMap<String, f32>,
     /// The look installed on the context: (look identity, dialog).
@@ -452,6 +482,8 @@ impl SceneUi {
             toggles: BTreeMap::new(),
             textures: BTreeMap::new(),
             layout: SceneLayout::default(),
+            responsive_layouts: RefCell::default(),
+            fonts_pass: None,
             scroll: BTreeMap::new(),
             installed: None,
             focused: None,
@@ -523,17 +555,23 @@ impl SceneUi {
     }
 
     fn resolve_lengths(&mut self) {
+        self.responsive_layouts = RefCell::default();
         let style = self
             .look
             .as_ref()
             .map_or_else(|| self.theme().style(), |look| look.length_style);
         let lengths = viu::lengths::Lengths::new(&style);
+        let text_scale = f64::from(self.text_scale());
         let mut content = (*self.authored).clone();
         let result = lengths.scene(&mut content.tree).and_then(|()| {
+            for node in content.tree.nodes.values_mut() {
+                grow_design_text(node, text_scale);
+            }
             for list in content.lists.values_mut() {
                 for nodes in list.instances.values_mut() {
                     for (id, node) in nodes {
                         lengths.node(id, node)?;
+                        grow_design_text(node, text_scale);
                     }
                 }
             }
@@ -649,6 +687,8 @@ impl SceneUi {
             .as_ref()
             .map_or(0, |look| Arc::as_ptr(look) as usize);
         crate::appearance::install(ctx, &self.theme(), self.text_scale(), self.content.dialog);
+        self.responsive_layouts = RefCell::default();
+        self.fonts_pass = Some(ctx.cumulative_pass_nr());
         self.installed = Some((identity, self.content.dialog));
     }
 
@@ -669,6 +709,8 @@ impl SceneUi {
             .map_or(0, |look| Arc::as_ptr(look) as usize);
         if self.installed != Some((identity, self.content.dialog)) {
             crate::appearance::install(&ctx, &self.theme(), self.text_scale(), self.content.dialog);
+            self.responsive_layouts = RefCell::default();
+            self.fonts_pass = Some(ctx.cumulative_pass_nr());
             self.installed = Some((identity, self.content.dialog));
         }
         // Escape: a dialog hides (Quoin's chrome::dialog), an edge reports it.
@@ -699,6 +741,16 @@ impl SceneUi {
     }
 
     fn layout_at(&self, ctx: &egui::Context, bounds: egui::Rect) -> SceneLayout {
+        let mut cache = self.responsive_layouts.borrow_mut();
+        let slot = &mut cache[usize::from(bounds.height().is_finite())];
+        let pixels_per_point = ctx.pixels_per_point();
+        if let Some(cached) = slot
+            && &cached.context == ctx
+            && cached.pixels_per_point == pixels_per_point
+            && cached.bounds == bounds
+        {
+            return cached.layout.clone();
+        }
         let styles = self.text_styles();
         let scroll = toolkit::style::scroll_style(&self.theme().style());
         let measure = |text: &str, size: f32, mono: bool, bold: bool| -> egui::Vec2 {
@@ -709,14 +761,22 @@ impl SceneUi {
                     .size()
             })
         };
-        flex::layout(
+        let layout = flex::layout(
             &self.content,
             bounds,
             styles,
             &self.images,
             scroll.allocated_width(),
             &measure,
-        )
+        );
+        let settled = self.fonts_pass != Some(ctx.cumulative_pass_nr());
+        *slot = (settled && layout.responsive).then(|| CachedLayout {
+            context: ctx.clone(),
+            pixels_per_point,
+            bounds,
+            layout: layout.clone(),
+        });
+        layout
     }
 
     pub fn update(&mut self, message: SceneMessage) {

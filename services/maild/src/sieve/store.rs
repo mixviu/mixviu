@@ -318,7 +318,7 @@ pub(crate) struct ReservedReply {
 
 impl ReservedReply {
     pub(crate) async fn enqueue(self, db: &Db, hash: mds::BlobHash) -> Result<()> {
-        let queue_id = crate::smtp::queue::enqueue(&db.conn, "", &[self.recipient], hash).await?;
+        let queue_id = crate::smtp::queue::enqueue(db, "", &[self.recipient], hash).await?;
         tracing::info!(queue_id, account = self.account, "Automatic reply queued");
         Ok(())
     }

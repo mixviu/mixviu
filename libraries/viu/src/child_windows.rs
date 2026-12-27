@@ -420,11 +420,9 @@ impl Child {
                 if binding["enabled"] == false {
                     continue;
                 }
-                if let (Some(chord), Some(id), Some(command)) = (
-                    binding["chord"].as_str(),
-                    binding["id"].as_str(),
-                    self.model["on_shortcut"].as_str(),
-                ) && crate::input::consume_chord(&ctx, chord)
+                if let (Some(id), Some(command)) =
+                    (binding["id"].as_str(), self.model["on_shortcut"].as_str())
+                    && crate::input::consume_chord(&ctx, &binding)
                 {
                     self.emit(command.into(), json!({"id":id}), &ctx);
                 }

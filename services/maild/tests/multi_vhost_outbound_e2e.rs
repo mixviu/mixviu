@@ -538,7 +538,7 @@ async fn enqueue_outbound_message(
     let hash = tokio::task::spawn_blocking(move || mds.put_blob(&bytes))
         .await
         .map_err(|e| anyhow!("put_blob join: {e}"))??;
-    maild::smtp::queue::enqueue(&built.app_state.db.conn, from, &[to.to_string()], hash)
+    maild::smtp::queue::enqueue(&built.app_state.db, from, &[to.to_string()], hash)
         .await
         .map_err(|e| anyhow!("queue::enqueue: {e}"))?;
     Ok(())
