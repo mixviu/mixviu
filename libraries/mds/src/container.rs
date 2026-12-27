@@ -654,25 +654,15 @@ fn encode_tags_for_membership(tags: &Tags) -> Result<Option<String>> {
     ))
 }
 
-/// Single-membership keyword write — IMAP STORE per-mailbox semantics.
-/// Allocates one `set_change` row of kind `METADATA_CHANGED`.
-///
-/// **Not the JMAP fan-out path.** JMAP `Email/set keywords` must apply
-/// to *all* current memberships in one transaction (spec §3 line 335);
-/// per-membership commits would let pagination interleave a partial
-/// update and silently desync `Email/changes` consumers. The
-/// flags-only JMAP fan-out is [`store_item_flags_in_tx`] (;
-/// rewrites `flags`, leaves `tags` alone); the older flags+tags
-/// fan-out is [`store_item_keywords`] and is retained for callers
-/// that wrote per-membership Tags before split them out.
-/// This function remains for direct IMAP STORE on a single
-/// (item, mailbox) pair.
 /// Flags + tags pair stored on a single membership row.
 pub(crate) struct Keywords<'a> {
     pub flags: Flags,
     pub tags: &'a Tags,
 }
 
+/// IMAP STORE per-mailbox semantics. Allocates one `METADATA_CHANGED` row.
+/// JMAP keyword updates use [`store_item_keywords_in_tx`] to apply flags and
+/// tags to all memberships in the same transaction.
 pub(crate) fn store_membership_keywords_in_tx(
     tx: &Transaction,
     events: &mut BufferedEvents,
@@ -782,7 +772,7 @@ pub(crate) fn store_membership_keywords_in_tx(
 /// with no current memberships returns `Ok(vec![])` and writes nothing
 /// — no transaction, no notifier traffic.
 ///
-/// Use `store_membership_keywords` for IMAP STORE per-mailbox
+/// Use [`store_membership_keywords_in_tx`] for IMAP STORE per-mailbox
 /// semantics, where the caller intentionally diverges keywords across
 /// mailboxes.
 pub(crate) fn store_item_keywords_in_tx(
@@ -900,13 +890,8 @@ pub(crate) fn store_item_keywords_in_tx(
 /// item with no current memberships returns `Ok(vec![])` and writes
 /// nothing.
 ///
-/// **Why flags-only.** `MailStore::set_keywords` (Phase 1) is
-/// the JMAP `Email/set keywords` migration entry point; for the
-/// initial maild surface we only model system flags, leaving
-/// user-defined keyword Tags for a follow-on. The peer
-/// `store_item_keywords` (no `_in_tx`) also rewrites the `tags`
-/// column; this primitive deliberately omits `tags = ?` from the
-/// UPDATE so per-membership Tags are preserved.
+/// The UPDATE preserves each membership's tags. Use
+/// [`store_item_keywords_in_tx`] when the operation replaces flags and tags.
 pub fn store_item_flags_in_tx(
     tx: &Transaction<'_>,
     events: &mut BufferedEvents,

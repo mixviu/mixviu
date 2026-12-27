@@ -668,7 +668,7 @@ async fn random_jmap_and_imap_changes_match_a_full_recount() {
         .unwrap()
         .id;
     let mut wire = logged_in_imap(&f).await;
-    let mut covered = [0; 10];
+    let mut covered = [0; 11];
     for step in 0..320 {
         use crate::mailstore::ListOpts;
         let mut boxes = [(chat, "Chat"), (inbox, "Inbox"), (trash, "Trash")];
@@ -691,7 +691,7 @@ async fn random_jmap_and_imap_changes_match_a_full_recount() {
         let action = if all.is_empty() {
             rng.gen_range(0..2)
         } else {
-            rng.gen_range(0..10)
+            rng.gen_range(0..11)
         };
         match action {
             0 => {
@@ -721,9 +721,10 @@ async fn random_jmap_and_imap_changes_match_a_full_recount() {
             3..=6 => {
                 let eligible: Vec<_> = all
                     .iter()
-                    .filter(|(_, name)| {
-                        (action != 4 && action != 5)
-                            || *name != if action == 4 { "Trash" } else { "Inbox" }
+                    .filter(|(_, name)| match action {
+                        4 => *name != "Trash",
+                        5 => *name == "Trash",
+                        _ => true,
                     })
                     .collect();
                 let Some((row, name)) = eligible.choose(&mut rng).copied() else {
@@ -776,6 +777,22 @@ async fn random_jmap_and_imap_changes_match_a_full_recount() {
                 .await
                 .unwrap();
                 assert_eq!(reply["destroyed"], json!([row.id.0.to_string()]));
+            }
+            10 => {
+                let (row, _) = all.choose(&mut rng).unwrap();
+                let item = row.id.0.to_string();
+                let seen = row.keywords.0 & Flags::SEEN == 0;
+                let reply = email::set(
+                    &f.db,
+                    &f.store,
+                    &f.domains,
+                    f.alice,
+                    json!({"update":{(&item):{"keywords/$seen":seen}}}),
+                    &f.classifier,
+                )
+                .await
+                .unwrap();
+                assert!(reply["updated"].get(&item).is_some(), "{reply}");
             }
             _ => unreachable!(),
         }
