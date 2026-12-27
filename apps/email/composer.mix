@@ -174,6 +174,11 @@ fn composer_keepable($c)
   if len(keys($c.attempt))>0 then return true end
   return not composer_blank($c) and ($c.revision>0 or $c.restored==true or len($c.attachments)>0)
 end
+-- What the autosave leaves on disk is offered at the next start, so a message
+-- that was cleared again leaves nothing.
+fn composer_autosave($key)
+  if composer_keepable($composers[$key]) then composer_save($key) else composer_draft_remove($composers[$key]) end
+end
 fn composer_retire($key)
   global $composers,$compose_mru,$compose_focused,$chrome
   viu_timer("draft:"..$key,nil,{})
