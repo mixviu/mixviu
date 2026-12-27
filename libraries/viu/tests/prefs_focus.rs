@@ -67,10 +67,14 @@ fn check_row(row: &str, role: Role, key: Key, initial: Value, expected: &[Value]
     .unwrap();
     let (tx, wakes) = mpsc::channel();
     let (jobs, pending) = mpsc::channel();
-    let mut runtime = Runtime::new(
+    let mut runtime = Runtime::with_services(
         8,
         Arc::new(move || tx.send(()).unwrap()),
         Some(Box::new(move || Rc::new(Jobs(jobs)))),
+        viu::runtime::Services {
+            timers: Some(Default::default()),
+            ..Default::default()
+        },
     );
     runtime.load(bundle.program).unwrap();
     let done = |runtime: &Runtime| {
