@@ -1223,12 +1223,12 @@ async fn refresh_stream_credential(
     next_check: &mut tokio::time::Instant,
 ) -> bool {
     if let Some(credential) = credential {
-        let now = tokio::time::Instant::now();
-        if now >= *next_check {
-            // Counted from the start: after a slow check the next send asks
-            // again at once.
-            *next_check = now + STREAM_AUTH_INTERVAL;
-            return credential.valid(db, account).await;
+        if tokio::time::Instant::now() >= *next_check {
+            let valid = credential.valid(db, account).await;
+            // Counted from the answer, or slow checks would leave no time to
+            // deliver anything between them.
+            *next_check = tokio::time::Instant::now() + STREAM_AUTH_INTERVAL;
+            return valid;
         }
     }
     true
@@ -1759,7 +1759,7 @@ mod push_tests {
             assert!(check.await);
         }
         busy.join().unwrap();
-        assert!(due < tokio::time::Instant::now());
+        assert!(due > tokio::time::Instant::now());
     }
 
     #[tokio::test]
