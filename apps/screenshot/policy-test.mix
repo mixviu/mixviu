@@ -25,7 +25,11 @@ try
   $p=$cli.plan(["/tmp/a.png"])
   if json_parse($p.args[2]).path!="/tmp/a.png" or not deep_eq(map($p.activation,fn($c)=$c.command),["screenshot.open","screenshot.show"]) then raise("LAUNCH","an image to open was lost") end
   if not deep_eq($cli.plan([]).activation,[{command:"screenshot.show",body:{}}]) then raise("LAUNCH","a plain start must raise the open copy") end
-  for $args in [["comp","/tmp/saved","/tmp/raw"],["--host-options","{}","comp","--launch","{}"]]
+  for $args in [["--headless"],["--debug"],["/tmp/a.png","--capture","screen"]]
+    $refused=false;try $cli.plan($args) catch $m $refused=true end
+    if not $refused then raise("LAUNCH","a command line the app can't follow must be refused") end
+  end
+  for $args in [["comp"],["comp","/tmp/saved","/tmp/raw"],["--host-options","{}","comp","--launch","{}"]]
     if not deep_eq($cli.plan($args),{args:$args}) then raise("LAUNCH","the app's own arguments must pass unchanged") end
   end
   $s=$states.initial("comp",path_join($tmp,"saved"),path_join($tmp,"raw"))

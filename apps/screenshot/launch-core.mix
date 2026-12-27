@@ -58,13 +58,16 @@ fn parse_cli($args)
 end
 -- viu's launch plan for a command line: the app's own arguments, and what a copy
 -- that is already open is asked to do instead. launch.mix and the tests pass the
--- app's own arguments, which start with a compositor name; those go through.
+-- app's own arguments, which start with a compositor name; those go through, so an
+-- image whose name looks like one is given as ./name.
 -- viu takes --comp out before this runs, so "@viu" stands for the name it holds.
 fn plan($args)
   $first=$args[0]
-  if $first=="--host-options" or valid_service($first) and not is_file(path_join(cwd(),$first)) then return {args:$args} end
-  $a=parse_cli($args)
-  if $a.headless then raise("ARGUMENT","start a headless instance with apps/screenshot/launch.mix --headless") end
+  if $first=="--host-options" or valid_service($first) then return {args:$args} end
+  -- A name here keeps MIX_COMP_SERVICE, which viu may be overruling, out of the check.
+  $a=parse_cli(concat(["--comp","comp"],$args))
+  if $a.headless or $a.debug!=nil then raise("ARGUMENT","--headless and --debug go to apps/screenshot/launch.mix") end
+  if $a.path!=nil and $a.capture!=nil then raise("ARGUMENT","open an image or take a picture, not both") end
   $calls=[]
   if $a.path!=nil then push($calls,{command:"screenshot.open",body:{path:$a.path}}) end
   if $a.capture!=nil then

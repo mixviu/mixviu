@@ -66,3 +66,40 @@ fn screenshot_mix_controller_mounts_and_keeps_read_surfaces_available() {
     runtime.event("screenshot.theme".into(), json!({})).unwrap();
     assert_eq!(next(&runtime, &rx).reply.unwrap().body["mode"], "light");
 }
+
+/// The command line viud uses for Print Screen reaches the app through the
+/// contract's launch policy, and the app captures through viud's own service.
+#[test]
+fn screenshot_command_line_reaches_the_app() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/screenshot");
+    let load = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+        viu::launch::load(&root, &args).unwrap()
+    };
+    let print = load(&["--comp", "comp-test", "--capture", "region"]);
+    assert_eq!(print.launch["comp"], "comp-test");
+    assert_eq!(
+        print.launch["activation"],
+        json!([{"command":"screenshot.take","body":{"mode":"region"}}])
+    );
+    let request = print.launch["args"][2].as_str().unwrap();
+    let request: serde_json::Value = serde_json::from_str(request).unwrap();
+    assert_eq!(request["capture"], "region");
+
+    let (tx, rx) = mpsc::channel();
+    let mut runtime = Runtime::new(
+        9,
+        Arc::new(move || {
+            let _ = tx.send(());
+        }),
+        None,
+    );
+    runtime
+        .load(load(&["--comp", "comp-test"]).program)
+        .unwrap();
+    let loaded = next(&runtime, &rx);
+    assert!(loaded.error.is_none(), "{:?}", loaded.error);
+    runtime.event("screenshot.info".into(), json!({})).unwrap();
+    let info = next(&runtime, &rx).reply.unwrap();
+    assert_eq!(info.body["comp"], "comp-test");
+}
