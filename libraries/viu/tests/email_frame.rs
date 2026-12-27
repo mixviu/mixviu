@@ -357,6 +357,73 @@ end
     assert_eq!(reply.body["body"], "Root text");
 }
 
+/// A message whose every field was cleared again closes without a question and
+/// leaves no draft. Anything a person could miss still asks.
+#[test]
+fn a_blank_message_closes_without_a_question_and_leaves_no_draft() {
+    let bundle = Bundle::load(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email"),
+        &["--compose".into()],
+    )
+    .unwrap();
+    let mut program = bundle.program;
+    program.source.push_str(r#"
+fn test_draft($key)=path_join(viu_app_dirs("email").state,"drafts/"..$composers[$key].draft_id..".json")
+fn test_open()
+  $key=composer_open({}).body.window
+  $composers[$key].subject="Hello";$composers[$key].revision=1;composer_save($key)
+  $composers[$key].subject="";$composers[$key].revision=2
+  return $key
+end
+on test.blank
+  $entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true,signature:"Kind regards",identities:[]}];$active="a"
+  $out={}
+  $key=test_open();$path=test_draft($key);$out.signature=$composers[$key].body;$out.saved=exists($path)
+  composer_close($key);$out.cleared={open:$composers[$key]!=nil,draft:exists($path)}
+  $key=test_open();$path=test_draft($key);$composers[$key].body=" \n"
+  composer_close($key);$out.no_signature={open:$composers[$key]!=nil,draft:exists($path)}
+  for $field in ["to","cc","bcc","subject","body"]
+    $key=test_open();$composers[$key][$field]="x"
+    composer_close($key);$out[$field]=$composers[$key].confirm;composer_close($key,"discard")
+  end
+  $key=test_open();$composers[$key].attachments=["/tmp/report.pdf"]
+  composer_close($key);$out.attachment=$composers[$key].confirm;composer_close($key,"discard")
+  $key=test_open();$composers[$key].attempt={submission:"unknown"}
+  composer_close($key);$out.attempt=$composers[$key].confirm;composer_close($key,"discard")
+  $key=test_open();$path=test_draft($key)
+  $entries=[];composer_reconcile();$out.aside_signature=len($compose_restore)
+  $compose_restore=[];$entries=[{id:"a",name:"Fixture",label:"Fixture",user:"user@example.test",email:"user@example.test",enabled:true,signature:"",identities:[]}]
+  $key=test_open();$path=test_draft($key)
+  $entries=[];composer_reconcile();$out.aside={offered:len($compose_restore),draft:exists($path)}
+  publish_email();reply(0,json_encode($out))
+end
+"#);
+    let (_root, mut runtime, rx) = isolated_runtime();
+    runtime.load(program).unwrap();
+    complete(&runtime, &rx);
+    runtime.event("test.blank".into(), json!({})).unwrap();
+    let body = complete(&runtime, &rx).reply.unwrap().body;
+    assert_eq!(body["signature"], "\n\n-- \nKind regards\n");
+    assert_eq!(body["saved"], true, "the typed text was autosaved first");
+    let gone = json!({"open":false,"draft":false});
+    assert_eq!(body["cleared"], gone);
+    assert_eq!(body["no_signature"], gone);
+    for asks in [
+        "to",
+        "cc",
+        "bcc",
+        "subject",
+        "body",
+        "attachment",
+        "attempt",
+    ] {
+        assert_eq!(body[asks], true, "{asks} must still ask");
+    }
+    // The account and its signature are gone, so the text that is left is kept.
+    assert_eq!(body["aside_signature"], 1);
+    assert_eq!(body["aside"], json!({"offered":0,"draft":false}));
+}
+
 #[test]
 fn connected_email_model_mounts_all_panes_and_draws_native_rows() {
     let bundle = Bundle::load(
