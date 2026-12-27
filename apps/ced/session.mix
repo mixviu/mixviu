@@ -20,7 +20,7 @@ fn session_value($s)
     if $m!=nil then $row.mail={disk:$m.disk,headers:$m.headers} end
     push($tabs,$row)
   end
-  return {version:1,active:if len($tabs)>0 then $active ?? 0 else nil end,tabs:$tabs,recent:slice($s.recent,0,20),text_light:$s.text_light}
+  return merge({version:1,active:if len($tabs)>0 then $active ?? 0 else nil end,tabs:$tabs,recent:slice($s.recent,0,20)},$s.rollback ?? {})
 end
 fn session_changed($s)
   if not $s.session_loaded or len(keys($s.restore))>0 then return $s end
@@ -55,7 +55,11 @@ fn restore_session($s,$body)
   $ced_mail=require("mail.mix")
   $s.session_loaded=true;$s.session_path=$body.path
   $value=$body.value ?? empty_session();$s.recent=slice($value.recent,0,20)
-  if $s.text_light==nil and type($value.text_light)=="bool" then $s.text_light=$value.text_light end
+  $s.session_unreadable=$body.unreadable ?? false
+  $s.rollback={}
+  for $field in ["text_light","unscoped_text_light"]
+    if has_key($value,$field) then $s.rollback[$field]=$value[$field] end
+  end
   if $s.restore_selection==nil then $s.restore_active=$value.active end
   for $i=0 to len($value.tabs)-1
     $tab=$value.tabs[$i]
@@ -68,7 +72,7 @@ fn restore_session($s,$body)
     $s=$ced_core.queue_job($s,"open",{document:$key,args:{path:$tab.path,recovery_id:if $tab.path==nil or $s.mail[$key]!=nil then $tab.recovery_id else nil end,mail:$tab.mail}})
   end
   $s.session_seen=$value
-  return $s
+  return require("light.mix").reconcile($s)
 end
 fn request_probe($s)
   $ced_core=require("core.mix")

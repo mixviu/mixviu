@@ -1,0 +1,98 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The frame's scoped follower owns the read, marker and revision fence.
+-- Remove the import and session.json rollback copy at rc.1 at the earliest,
+-- once support for rollback to a session-reading Ced ends.
+$settings=require("../../libraries/settings/mix/scoped.mix")
+$default=require("../../libraries/settings/mix/default-profile.mix")
+$key="ced.editor.light"
+$marker="state.imported.ced_light"
+
+-- Presentation only. Neither the importer nor an edit takes input from cache.
+fn startup($s,$cache)
+  $binding=$settings.binding(env("MIX_INSTANCE",nil))
+  $s.cache_binding=$binding
+  if $cache!=nil then
+    $s.light_cache=path_join($cache,"light-v1."..$binding.instance.."."..$binding.profile)
+    try
+      $value=json_parse(read_file($s.light_cache))
+      if type($value)=="bool" then $s.cached_light=$value end
+    catch $message
+      $s.cached_light=nil
+    end
+  end
+  return $s
+end
+
+fn accepted($s,$snapshot)
+  $s.light_scope=nil
+  if not $snapshot.lost then $s.look.values=$snapshot.values end
+  if not $snapshot.confirmed then
+    $s.import_sent=nil
+    return $s
+  end
+  $s.light_scope={binding:$snapshot.binding,keys:[$key],ticket:$snapshot.read_ticket ?? 0,current:{revision:$snapshot.revision,incarnation:$snapshot.incarnation}}
+  $value=$snapshot.values[$key]
+  if $s.light_cache!=nil and deep_eq($s.cache_binding,$snapshot.binding) and type($value)=="bool" and $value!=$s.cached_light and $snapshot.values[$marker]?.state=="completed" then
+    try
+      mkdir(dirname($s.light_cache),{parents:true})
+      viu_atomic_replace($s.light_cache,json_encode($value),16)
+      $s.cached_light=$value
+    catch $message
+      $s.status="Failed to cache text appearance: "..$message
+    end
+  end
+  return reconcile($s)
+end
+
+fn reconcile($s)
+  if not $s.session_loaded or $s.light_scope==nil then return $s end
+  $binding=$s.light_scope.binding
+  if $s.look.values[$marker]?.state=="completed" then
+    -- A second profile may run first. Keep the unscoped source for the
+    -- default profile, separate from the current profile's rollback value.
+    if $binding.profile!=$default and not has_key($s.rollback,"unscoped_text_light") then
+      $s.rollback.unscoped_text_light=$s.rollback.text_light
+    elif $binding.profile==$default then
+      $s.rollback={}
+    end
+    $s.rollback.text_light=$s.look.values[$key]
+    return $s
+  end
+  if $s.session_unreadable or $s.import_sent==$s.light_scope.ticket then return $s end
+  $request={binding:$binding,group:"ced_light",source:"ced.session",changes:{},seed_ambiguous:[]}
+  if $binding.profile==$default then
+    $legacy=if has_key($s.rollback,"unscoped_text_light") then $s.rollback.unscoped_text_light else $s.rollback.text_light end
+    if type($legacy)=="bool" then
+      $request.changes[$key]=$legacy
+      $request.seed_ambiguous=[$key]
+    end
+  end
+  $s.import_sent=$s.light_scope.ticket
+  return require("core.mix").queue_job($s,"light-import",{request:$request})
+end
+
+fn toggle($s,$call)
+  $request=$settings.edit_request($s.light_scope ?? {current:nil},"ced-"..uuid(),{"ced.editor.light":not $s.look.values[$key]})
+  if $request.status!="ready" then raise("CONFLICT","Light text area was not stored. "..$request.hint) end
+  return require("core.mix").queue_job($s,"light-apply",{request:$request.body,call:$call})
+end
+
+fn submit($job)
+  $import=$job.kind=="light-import"
+  $command=if $import then "settings.import" else "settings.apply" end
+  -- One identical replay for a missing import reply. The marker resolves
+  -- either order of the commit, delta and receipt. Never replay a toggle.
+  for $attempt=1 to (if $import then 2 else 1 end)
+    try
+      send "settingsd" $command body=$job.payload.request timeout=2
+      if $rc==0 and type($reply)=="map" and contains(if $import then ["completed"] else ["changed","unchanged"] end,$reply.status) then
+        return {rc:0,body:$reply}
+      end
+      if type($reply)=="map" and $reply.status!=nil and $reply.status!="outcome_unknown" then break end
+    catch $message
+      continue
+    end
+  end
+  return {rc:10,body:{message:if $import then "Could not confirm light text import. Check settingsd." else "Light text area was not stored. Check settingsd and retry." end}}
+end

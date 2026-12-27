@@ -1972,9 +1972,24 @@ fn action_inventory_and_execute_share_native_editor_semantics() {
         row["checked"].as_bool().unwrap()
     };
     assert!(!text_light(rows));
+    let (rc, failure) = app.answered("ced.execute", json!({"id":"view.text_light"}));
+    assert_eq!(rc, 10);
+    assert!(failure["message"].as_str().unwrap().contains("not stored"));
+    let settings = |revision: &str, light: bool| {
+        json!({"appearance":{"mode":"dark"},"state":{"binding":{"instance":"example","profile":"default"},
+            "confirmed":true,"incarnation":"test","revision":revision,"lost":false,
+            "values":{"ced.editor.light":light,"state.imported.ced_light":{"state":"completed"}}}})
+    };
+    app.event("viu.session", settings("1", false));
     for checked in [true, false] {
-        let (rc, _) = app.answered("ced.execute", json!({"id":"view.text_light"}));
-        assert_eq!(rc, 0);
+        let mut wait = app.command("ced.execute", json!({"id":"view.text_light"}));
+        let job = app.job("light-apply");
+        let change = &job["payload"]["request"]["changes"];
+        assert_eq!(change["ced.editor.light"], checked);
+        app.complete_job(&job, 0, json!({"status":"changed"}));
+        assert_eq!(wait.try_recv().unwrap().0, 0);
+        let revision = if checked { "2" } else { "3" };
+        app.event("viu.session", settings(revision, checked));
         let (rc, actions) = app.answered("ced.actions", json!({}));
         assert_eq!(rc, 0);
         assert_eq!(text_light(actions["actions"].as_array().unwrap()), checked);
