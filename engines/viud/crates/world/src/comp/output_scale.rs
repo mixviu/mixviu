@@ -141,7 +141,9 @@ impl OutputScales {
         if rescue.output == rescue.destination {
             return None;
         }
-        let (_, area) = before.iter().find(|(name, _)| *name == rescue.destination)?;
+        let (_, area) = before
+            .iter()
+            .find(|(name, _)| *name == rescue.destination)?;
         if shift(area.loc, rescue.to, Point::default()) != at {
             self.forget(id);
             return None;

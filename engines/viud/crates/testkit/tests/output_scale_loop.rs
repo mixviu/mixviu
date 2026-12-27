@@ -499,7 +499,9 @@ fn monitor_loss_two_changes_while_dark_use_current_window_positions() {
     desk.display_off(true);
     desk.lp.inner.unmap_output_everywhere(&right);
     let extra = output("extra", 100, Transform::Normal);
-    desk.lp.inner.map_output_everywhere(&extra, (7680, 0).into());
+    desk.lp
+        .inner
+        .map_output_everywhere(&extra, (7680, 0).into());
     policy_host::control::refresh_usable(&mut desk.lp);
     desk.put(&moved, (8180, 240));
     desk.put(&safe, (700, 360));
