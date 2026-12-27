@@ -38,27 +38,25 @@ fn trouble($answer,$words)
   return $words
 end
 
--- One child for each transfer; it ends with its job. Its request holds the sign-in, so it lives in a
--- private folder in memory, and the child removes it before it starts.
+-- One child for each transfer; it ends with its job. Its request holds the
+-- sign-in, so it goes in the child’s environment and never to disk.
 fn move($request)
   $runtime=env("XDG_RUNTIME_DIR") ?? ""
   if $runtime=="" then raise("UNAVAILABLE","No runtime directory for the file") end
   $dir=path_join($runtime,"email-transfer")
   viu_private_directory($dir)
   $id=uuid()
-  $ask=path_join($dir,$id..".ask")
   $told=path_join($dir,$id..".told")
   $mix=path_join(dirname(viu_context().executable),"mix")
   if not is_file($mix) then $mix=which("mix") end
   if $mix==nil then raise("UNAVAILABLE","The mix program is missing") end
   try
-    write_file($ask,json_encode($request))
-    $pid=spawn([$mix,path_join(dirname(script_path()),"transfer.mix"),$ask,$told],{exit_event:true})
+    $pid=spawn([$mix,path_join(dirname(script_path()),"transfer.mix"),$told],{exit_event:true,env:{EMAIL_TRANSFER:json_encode($request)}})
     while process_alive($pid) and not is_file($told) sleep(0.1) end
     if not is_file($told) then return {status:0,error_code:"STOPPED",body:""} end
     return json_parse(read_file($told))
   finally
-    for $path in [$ask,$told,$told..".part"]
+    for $path in [$told,$told..".part"]
       if exists($path) then remove($path) end
     end
   end
