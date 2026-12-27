@@ -598,10 +598,12 @@ impl Parser {
             | Token::Finally => Ok(()),
             // Allow pipe and chain operators (consumed by parse_statement's post-processing)
             Token::Pipe | Token::AndAnd | Token::OrOr => Ok(()),
-            other => Err(MixError::ParseError {
-                msg: format!("expected end of statement, got {:?}", other),
-                span: self.peek_span(),
-            }),
+            other => Err(self.foreign_elif_error(self.pos).unwrap_or_else(|| {
+                MixError::ParseError {
+                    msg: format!("expected end of statement, got {:?}", other),
+                    span: self.peek_span(),
+                }
+            })),
         }
     }
 
@@ -744,7 +746,10 @@ impl Parser {
                 if let Some(error) = self.foreign_assignment_error() {
                     return Err(error);
                 }
-                let expr = self.parse_statement_expression()?;
+                let start = self.pos;
+                let expr = self
+                    .parse_statement_expression()
+                    .map_err(|error| self.foreign_elif_error(start).unwrap_or(error))?;
                 Ok(StmtKind::Expression(expr))
             }
         }?;
@@ -764,6 +769,9 @@ impl Parser {
                     | Token::Comma
             )
         {
+            if let Some(error) = self.foreign_elif_error(self.pos) {
+                return Err(error);
+            }
             let hint = if matches!(&self.tokens[start].token, Token::String(head) if head == "case")
             {
                 "bash `case`? Write `select $x when \"a\" then print(\"one\") \
@@ -783,6 +791,30 @@ impl Parser {
         }
         self.expect_end_of_statement()?;
         Ok(expr)
+    }
+
+    /// `elseif` and `elsif`, as PHP, Lua, Perl and Ruby spell `elif`. Mix
+    /// reads either as a bare word, so the error named the condition after it.
+    /// Ask only once the statement has failed: a function may have the name.
+    fn foreign_elif_error(&self, index: usize) -> Option<MixError> {
+        let found = self.tokens.get(index)?;
+        let Token::String(word) = &found.token else {
+            return None;
+        };
+        if !matches!(word.as_str(), "elseif" | "elsif") || !self.bareword_at(index) {
+            return None;
+        }
+        Some(MixError::ParseError {
+            msg: format!(
+                "Mix has no `{word}`: write `elif`, as in `if $a then … elif $b then … else … end` \
+                 (see: mix man gotchas)"
+            ),
+            span: Span {
+                line: found.line,
+                column: found.column,
+                file: None,
+            },
+        })
     }
 
     /// `let i = 0`, `var i = 0`, `const i = 0`, `let $i = 0` and the bareword
@@ -1365,6 +1397,9 @@ impl Parser {
         }
 
         if !self.at_end_of_statement() {
+            if let Some(error) = self.foreign_elif_error(self.pos) {
+                return Err(error);
+            }
             return Err(MixError::ParseError {
                 msg: format!(
                     "expected end of statement, got {:?} — use `{keyword}(1)` \
