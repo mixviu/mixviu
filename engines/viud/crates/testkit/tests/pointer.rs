@@ -177,8 +177,7 @@ fn agent_release_does_not_disturb_the_human_click() {
     ));
 }
 
-#[test]
-fn popup_release_can_reach_its_own_parent() {
+fn close_pressed_popup() -> Harness {
     use smithay::desktop::PopupManager;
     use smithay::input::pointer::{ButtonEvent, MotionEvent};
     use smithay::utils::SERIAL_COUNTER;
@@ -198,9 +197,9 @@ fn popup_release_can_reach_its_own_parent() {
     let pointer = state.seat.seat.get_pointer().unwrap();
     pointer.motion(
         state,
-        Some((target.wl_surface().clone(), (0.0, 0.0).into())),
+        Some((target.wl_surface().clone(), (159.0, 119.0).into())),
         &MotionEvent {
-            location: (1.0, 1.0).into(),
+            location: (160.0, 120.0).into(),
             serial: SERIAL_COUNTER.next_serial(),
             time: 1,
         },
@@ -217,14 +216,72 @@ fn popup_release_can_reach_its_own_parent() {
     );
     pointer.frame(state);
     h.roundtrip();
+    assert!(matches!(
+        h.client.state.buttons.as_slice(),
+        [(_, BTN_LEFT, true, _)]
+    ));
     popup.destroy();
     xdg.destroy();
     menu.destroy();
     h.roundtrip();
+    h
+}
+
+#[test]
+fn popup_release_can_reach_its_own_parent() {
+    let mut h = close_pressed_popup();
     over_window(&mut h, Human, |lp| button(lp, BTN_LEFT, false, 3));
     assert!(matches!(
         h.client.state.buttons.as_slice(),
         [(_, BTN_LEFT, true, _), (_, BTN_LEFT, false, _)]
+    ));
+}
+
+#[test]
+fn popup_over_another_client_does_not_redirect_the_release() {
+    let mut h = close_pressed_popup();
+    // Keep the parent mapped, away from the pointer. B is under the popup.
+    let space = &mut h.wire.inner.space.state;
+    let parent = space.elements().next().unwrap().clone();
+    space.map_element(parent.clone(), (500, 400), false);
+    let b = map_other_client(&mut h);
+    let space = &mut h.wire.inner.space.state;
+    let other = space.elements().find(|w| **w != parent).unwrap().clone();
+    space.map_element(other, (0, 0), false);
+    route(&mut h, |lp| button(lp, BTN_LEFT, false, 3));
+    h.roundtrip_client(b);
+    let pointer = h.wire.state.seat.seat.get_pointer().unwrap();
+    assert!(pointer.current_pressed().is_empty());
+    assert!(h.extra_clients[b].state.enter_serial.is_some());
+    assert_eq!(h.extra_clients[b].state.buttons, []);
+    assert!(matches!(
+        h.client.state.buttons.as_slice(),
+        [(_, BTN_LEFT, true, _)]
+    ));
+}
+
+#[test]
+fn stationary_right_press_after_left_target_dies() {
+    let mut h = close_while_pressed(Human, &[BTN_LEFT]);
+    let b = map_other_client(&mut h);
+    route(&mut h, |lp| button(lp, BTN_RIGHT, true, 3));
+    h.roundtrip_client(b);
+    let events = &h.extra_clients[b].state.buttons;
+    assert!(matches!(events.as_slice(), [(_, BTN_RIGHT, true, _)]), "{events:?}");
+    route(&mut h, |lp| {
+        let pointer = lp.state.seat.seat.get_pointer().unwrap();
+        let serial = pointer.with_grab(|serial, _| serial).unwrap();
+        button(lp, BTN_LEFT, false, 4);
+        assert!(pointer.has_grab(serial));
+        assert_eq!(pointer.current_pressed(), [BTN_RIGHT]);
+        button(lp, BTN_RIGHT, false, 5);
+        assert!(pointer.current_pressed().is_empty());
+        assert!(!pointer.is_grabbed());
+    });
+    h.roundtrip_client(b);
+    assert!(matches!(
+        h.extra_clients[b].state.buttons.as_slice(),
+        [(_, BTN_RIGHT, true, _), (_, BTN_RIGHT, false, _)]
     ));
 }
 
