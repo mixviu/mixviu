@@ -2335,7 +2335,6 @@ pub(crate) mod tests {
     struct CloseLane {
         entered: tokio::sync::Notify,
         release: tokio::sync::Notify,
-        stream: std::sync::Mutex<Option<UnboundedSender<Request>>>,
         stop: tokio::sync::Notify,
         wake: Arc<tokio::sync::Notify>,
         served_at_flush: AtomicU64,
@@ -2367,17 +2366,15 @@ pub(crate) mod tests {
                 if self.served.fetch_add(1, Ordering::Relaxed) == 0 {
                     self.entered.notify_one();
                     self.release.notified().await;
-                    // Both signals are ready before the next job can start.
-                    self.served_at_flush.store(0, Ordering::Relaxed);
-                    self.stream.lock().unwrap().take();
                     self.stop.notify_one();
-                    self.wake.notify_one();
                 }
                 ControlReply::ok(serde_json::json!({}))
             })
         }
     }
 
+    // Keep the first call blocked throughout. The log test below runs this
+    // scenario in a child process to check its single unanswered outcome.
     #[test]
     fn closing_refuses_only_the_queued_requests() {
         let broker = Broker::start();
@@ -2469,8 +2466,17 @@ pub(crate) mod tests {
         let broker = Broker::start();
         runtime().block_on(async {
             let mut actor = test_actor(&broker);
+            actor.options.incoming_capacity = Some(1);
             actor.connect().await;
             let old = actor.connection.clone().unwrap();
+            // close aborts the reader before waiting on the sink. Force a real
+            // overflow while the reader is still running, without observing
+            // it through the actor's log until shutdown.
+            overflow_lane(&broker, &actor).await;
+            let counts = tokio::time::timeout(RPC_BUDGET, old.lost_changed(LostRequests::default()))
+                .await
+                .unwrap();
+            assert!(counts.queue_full > 0);
             let paused = broker.pause();
             let write = hold_sink(&old).await;
             tokio::select! {
@@ -2481,14 +2487,10 @@ pub(crate) mod tests {
             assert!(!old.client().is_connected());
             drop(paused);
             write.await;
-            assert!(
-                actor
-                    .connection
-                    .as_ref()
-                    .is_some_and(|c| Arc::ptr_eq(c, &old))
-            );
+            assert_eq!(actor.lost.seen(), LostRequests::default());
             actor.shutdown().await;
             assert_eq!(actor.lost.seen(), old.lost_requests());
+            assert_eq!(actor.lost.flush(old.lost_requests()), None);
         });
     }
 
@@ -2498,6 +2500,7 @@ pub(crate) mod tests {
         EndOfStream,
         Writing,
         Notice,
+        Flood,
     }
 
     fn exercise_ready_queue(case: ReadyQueue) {
@@ -2531,29 +2534,26 @@ pub(crate) mod tests {
                 })
             };
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-            let tx = if case == ReadyQueue::EndOfStream {
-                *lane.stream.lock().unwrap() = Some(tx);
-                None
-            } else {
-                Some(tx)
-            };
             let losses = actor.lease_losses.clone();
             let owners = Arc::strong_count(&losses);
             let stopped = tokio::sync::Notify::new();
+            let stop_now = tokio::sync::Notify::new();
             let stop = async {
-                if matches!(case, ReadyQueue::Notice | ReadyQueue::EndOfStream) {
-                    std::future::pending::<()>().await;
+                if case == ReadyQueue::Writing {
+                    lane.stop.notified().await;
+                } else {
+                    stop_now.notified().await;
                 }
-                lane.stop.notified().await;
                 stopped.notify_one();
             };
             let drive = async {
+                let mut tx = Some(tx);
                 let first = call();
                 lane.entered.notified().await;
                 let count = match case {
                     ReadyQueue::Stop | ReadyQueue::EndOfStream => 4,
                     ReadyQueue::Writing => 0,
-                    ReadyQueue::Notice => DISPATCH_QUEUE,
+                    ReadyQueue::Notice | ReadyQueue::Flood => DISPATCH_QUEUE,
                 };
                 let queued: Vec<_> = (0..count).map(|_| call()).collect();
                 while Arc::strong_count(&losses) < owners + 1 + count {
@@ -2566,8 +2566,36 @@ pub(crate) mod tests {
                     stopped.notified().await;
                     drop(paused);
                     write.await;
+                } else if case == ReadyQueue::Flood {
+                    // Replenish the identity stream faster than one poll can
+                    // consume it. Check dispatch progress before the flood ends.
+                    lane.release.notify_one();
+                    for _ in 0..32 {
+                        for _ in 0..256 {
+                            tx.as_ref().unwrap().send(Request::Provision).unwrap();
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                    let served = lane.served.load(Ordering::Relaxed);
+                    assert!(served > 4, "only {served} served during the flood");
                 } else {
                     lane.release.notify_one();
+                    // The first fence drops with the completed write. Drive
+                    // runs immediately after that server poll, before another
+                    // dequeue. Both competitors are ready on the next poll.
+                    while Arc::strong_count(&losses) > owners + count {
+                        tokio::task::yield_now().await;
+                    }
+                    assert_eq!(lane.served.load(Ordering::Relaxed), 1);
+                    match case {
+                        ReadyQueue::Stop => stop_now.notify_one(),
+                        ReadyQueue::EndOfStream => drop(tx.take()),
+                        ReadyQueue::Notice => {
+                            lane.served_at_flush.store(0, Ordering::Relaxed);
+                            lane.wake.notify_one();
+                        }
+                        _ => unreachable!(),
+                    }
                 }
                 assert_eq!(first.await.unwrap().0, 0);
                 for answer in queued {
@@ -2582,18 +2610,23 @@ pub(crate) mod tests {
                 drop(tx);
             };
             tokio::time::timeout(2 * RPC_BUDGET, async {
-                tokio::join!(actor.run_until(rx, stop), drive);
+                tokio::join!(biased; actor.run_until(rx, stop), drive);
             })
             .await
             .expect("all callers must receive their replies");
             if case == ReadyQueue::Notice {
                 assert_eq!(lane.served_at_flush.load(Ordering::Relaxed), 1);
-            } else {
+            } else if case != ReadyQueue::Flood {
                 assert_eq!(lane.served.load(Ordering::Relaxed), 1);
             }
             caller.client().close().await;
             actor.shutdown().await;
         });
+    }
+
+    #[test]
+    fn closing_dispatch_progresses_during_an_identity_flood() {
+        exercise_ready_queue(ReadyQueue::Flood);
     }
 
     #[test]
@@ -2627,31 +2660,33 @@ pub(crate) mod tests {
         // Keep the owner's single-threaded reader parked. Order three requests
         // ahead of the revoke response. At most one delivery and one refusal
         // fit, possibly fewer if a lifecycle notice already occupies the lane.
-        runtime().block_on(async {
-            let UnixConnectOutcome::VerifiedUnix(caller) =
-                NodedClient::connect_unix("", &broker.url, &broker.options(), None)
-                    .await
-                    .unwrap()
-            else {
-                panic!("verified caller required")
-            };
-            for id in ["1", "2", "3"] {
-                let request = ::bus::BusMessage::new()
-                    .with_header("to", &actor.parent.as_ref().unwrap().name)
-                    .with_header("command", "term.session")
-                    .with_header("type", "request")
-                    .with_header("id", id)
-                    .with_body("{}");
-                caller.client().send_raw(&request).await.unwrap();
-            }
-            caller.session_list().await.unwrap();
-            assert_eq!(connection.lost_requests(), LostRequests::default());
-            caller.client().close().await;
-        });
+        runtime().block_on(overflow_lane(&broker, &actor));
+        assert_eq!(connection.lost_requests(), LostRequests::default());
         owner.block_on(actor.shutdown());
         let counts = connection.lost_requests();
         assert!(counts.queue_full > 0);
         assert_eq!(actor.lost.flush(counts), None, "still owed a log line");
+    }
+
+    async fn overflow_lane(broker: &Broker, actor: &Actor) {
+        let UnixConnectOutcome::VerifiedUnix(caller) =
+            NodedClient::connect_unix("", &broker.url, &broker.options(), None)
+                .await
+                .unwrap()
+        else {
+            panic!("verified caller required")
+        };
+        for id in ["1", "2", "3"] {
+            let request = ::bus::BusMessage::new()
+                .with_header("to", &actor.parent.as_ref().unwrap().name)
+                .with_header("command", "term.session")
+                .with_header("type", "request")
+                .with_header("id", id)
+                .with_body("{}");
+            caller.client().send_raw(&request).await.unwrap();
+        }
+        caller.session_list().await.unwrap();
+        caller.client().close().await;
     }
 
     #[test]
