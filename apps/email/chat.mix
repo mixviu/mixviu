@@ -716,6 +716,7 @@ fn update_pane($s,$e,$now)
         -- Too many changed to name each one.
         $p.reload=$p.id!=nil
         $p.meta_due=$p.id!=nil
+        $p.read_tried=0
       elif contains(["line","state"],$e.what) and $shape.seq_ok($e.seq) and $e.seq>0 then
         $p.events[to_string($e.seq)]=true
       end
