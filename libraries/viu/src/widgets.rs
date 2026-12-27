@@ -102,8 +102,11 @@ fn bounded_editor(
         .show_viewport(ui, |ui, viewport| {
             let (output, text) = edit.show_returning_text(ui);
             let response = &output.response.response;
-            let follow = ui.data_mut(|data| data.remove_temp::<bool>(follow_key)).unwrap_or(false);
-            if !ui.is_sizing_pass() && response.has_focus()
+            let follow = ui
+                .data_mut(|data| data.remove_temp::<bool>(follow_key))
+                .unwrap_or(false);
+            if !ui.is_sizing_pass()
+                && response.has_focus()
                 && let Some(caret) = output.cursor_range.map(|range| range.primary)
             {
                 // When typing replaces the hint, the text edit can return the
