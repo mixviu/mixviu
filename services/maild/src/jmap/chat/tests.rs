@@ -1096,7 +1096,7 @@ async fn chat_review_large_updates_emit_one_chat_event() {
         let event = &change.chat[0];
         assert_eq!(
             (event.what, event.seq, event.chat_id.as_str()),
-            ("chat", 40, id)
+            ("lines", 40, id)
         );
         assert!(changes.try_recv().is_err());
     }

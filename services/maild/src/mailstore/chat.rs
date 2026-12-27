@@ -155,7 +155,7 @@ pub(super) fn finish_mutations(
                     SELECT 1 FROM mail_chat_pending other
                     WHERE other.chat_id=p.chat_id AND other.seq=p.seq AND other.kind=2
                 ))
-                UNION ALL SELECT chat_id,0,1,notify FROM bulk
+                UNION ALL SELECT chat_id,0,4,notify FROM bulk
              )
              SELECT e.chat_id,COALESCE(NULLIF(e.seq,0),c.last_seq),e.kind,e.notify AND NOT c.muted
              FROM events e JOIN mail_chats c USING(chat_id)
@@ -171,6 +171,8 @@ pub(super) fn finish_mutations(
                 what: match row.get::<_, i64>(2)? {
                     2 => "line",
                     3 => "state",
+                    // Too many to name each: read the open pane again.
+                    4 => "lines",
                     _ => "chat",
                 },
                 notify: row.get(3)?,
