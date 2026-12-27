@@ -292,6 +292,8 @@ fn apply_page($p,$r,$q)
     end
     $p.scan=nil
     $p.loaded=true
+    -- Read to the end, so this is no longer a part from the middle.
+    if $upper==nil then $p.detached=false end
     if $p.bottom and len($p.lines)<100 and $p.more then $p.window=window($p.id,"tail") end
     return $p
   end
