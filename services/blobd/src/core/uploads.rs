@@ -1800,6 +1800,7 @@ mod tests {
         let (dir, store) = store();
         let session = UploadCreate {
             owner: "file:person".into(),
+            key: None,
             ..create(0)
         };
         let (s, _) = store.upload_create(&session).unwrap();
