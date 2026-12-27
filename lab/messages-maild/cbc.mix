@@ -11,4 +11,14 @@ $target=realpath(env("CARGO_TARGET_DIR","target") .. "/debug")
 export CHAT_LAB_NODED=$target .. "/noded"
 export CHAT_LAB_MIXD=$target .. "/mixd"
 export CHAT_LAB_MIX=$target .. "/mix"
-checked([env("CHAT_LAB_MIX"),"lab/messages-maild/proof.mix",args()[0]])
+$jobs=[]
+for $group in args()
+  push($jobs,{argv:[env("CHAT_LAB_MIX"),"lab/messages-maild/proof.mix",$group],stderr:"stdout",max_output:4000000})
+end
+$failed=false
+for $r in run_parallel($jobs,{max:5,timeout:240})
+  print($r.stdout)
+  print("GROUP_RC=" .. $r.exit_code)
+  if not $r.ok then $failed=true end
+end
+if $failed then exit(1) end

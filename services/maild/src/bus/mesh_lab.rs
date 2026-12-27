@@ -204,7 +204,7 @@ async fn file(db:&Db,ms:&Arc<SqliteMailStore>,node:&str,b:&Batch,addr:&str,data:
                 let dest=match f.mailbox{Some(name)=>ms.mailbox_by_name(a.id,&name)?.ok_or_else(||anyhow::anyhow!("folder"))?,None=>target};
                 if !boxes.contains(&dest){boxes.push(dest)}
             }
-            if boxes.is_empty(){r.result=queue::LOCAL_UNCONFIRMED_REPLY.into()}
+            if boxes.is_empty(){r.result="250 handled without filing".into()}
         }
     }else{boxes.push(target)}
     stop("before-file");
