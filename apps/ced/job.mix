@@ -3,6 +3,7 @@
 -- version: 0.2.0
 $ced_mail=require("mail.mix")
 $ced_session=require("session.mix")
+$ced_light=require("light.mix")
 $action_io=require("action-io.mix")
 $show=require("../../libraries/viu/mix/window-show.mix")
 fn compositor($service,$command,$body)
@@ -61,7 +62,7 @@ on job.run
   $job=$event.args;$a=$job.payload
   if $job.kind=="action-publish" then publish("ced.action.executed",json_encode($a.body));reply(0,"{}");return
   elif contains(["light-apply","light-import"],$job.kind) then
-    $answer=require("light.mix").submit($job)
+    $answer=$ced_light.submit($job)
     reply($answer.rc,json_encode($answer.body));return
   elif contains(["choose","choose-result"],$job.kind) then
     $command=if $job.kind=="choose" then "files.choose" else "files.choose.result" end
