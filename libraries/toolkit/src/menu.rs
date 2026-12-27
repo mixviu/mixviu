@@ -668,9 +668,7 @@ impl AltGate {
                 egui::Event::ModifiersChanged(modifiers) if !modifiers.alt => {
                     self.block = AltBlock::None;
                 }
-                egui::Event::ModifiersChanged(_)
-                    if self.block == AltBlock::UntilFocusModifiers =>
-                {
+                egui::Event::ModifiersChanged(_) if self.block == AltBlock::UntilFocusModifiers => {
                     self.block = AltBlock::UntilRelease;
                 }
                 _ => {}

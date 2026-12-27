@@ -1464,10 +1464,19 @@ fn alt_pressed_after_focus_opens_menus() {
     let none = || Event::ModifiersChanged(Modifiers::NONE);
     // Each inner list is one frame. Alt is down at the end of the last one.
     let cases = [
-        ("modifiers frames later", vec![vec![focus()], vec![], vec![none()], vec![alt()]]),
+        (
+            "modifiers frames later",
+            vec![vec![focus()], vec![], vec![none()], vec![alt()]],
+        ),
         ("all in one frame", vec![vec![focus(), none(), alt()]]),
-        ("held, let go and pressed again", vec![vec![focus(), alt(), none(), alt()]]),
-        ("changed before the focus", vec![vec![none(), focus(), none(), alt()]]),
+        (
+            "held, let go and pressed again",
+            vec![vec![focus(), alt(), none(), alt()]],
+        ),
+        (
+            "changed before the focus",
+            vec![vec![none(), focus(), none(), alt()]],
+        ),
     ];
     for (case, frames) in cases {
         // A second bar on another layer, disabled, shares the window's Alt.
