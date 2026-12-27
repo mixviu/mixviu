@@ -1458,6 +1458,56 @@ fn alt_held_when_focus_returns_does_not_open_menus() {
 }
 
 #[test]
+fn alt_pressed_after_focus_opens_menus() {
+    let focus = || Event::WindowFocused(true);
+    let alt = || Event::ModifiersChanged(Modifiers::ALT);
+    let none = || Event::ModifiersChanged(Modifiers::NONE);
+    // Each inner list is one frame. Alt is down at the end of the last one.
+    let cases = [
+        ("modifiers frames later", vec![vec![focus()], vec![], vec![none()], vec![alt()]]),
+        ("all in one frame", vec![vec![focus(), none(), alt()]]),
+        ("held, let go and pressed again", vec![vec![focus(), alt(), none(), alt()]]),
+        ("changed before the focus", vec![vec![none(), focus(), none(), alt()]]),
+    ];
+    for (case, frames) in cases {
+        // A second bar on another layer, disabled, shares the window's Alt.
+        for second_bar in [false, true] {
+            let menus = [Menu {
+                title: "File".into(),
+                entries: vec![Entry::Row(Row::command("test", "Test", None, true))],
+            }];
+            let mut h = test_harness::configure(Harness::builder())
+                .with_size(egui::vec2(800.0, 600.0))
+                .build_ui(move |ui| {
+                    ui.horizontal(|ui| menu::bar(ui, &menus));
+                    if second_bar {
+                        egui::Area::new(egui::Id::unique("second"))
+                            .fixed_pos(egui::pos2(200.0, 300.0))
+                            .show(ui.ctx(), |ui| {
+                                ui.disable();
+                                menu::bar(ui, &menus)
+                            });
+                    }
+                });
+            toolkit::install(&h.ctx, &toolkit::Theme::embedded());
+            h.run_steps(3);
+            h.input_mut().focused = false;
+            h.event(Event::WindowFocused(false));
+            h.run_steps(2);
+            h.input_mut().focused = true;
+            for events in &frames {
+                h.input_mut().events.extend(events.iter().cloned());
+                h.run_steps(1);
+            }
+            assert!(!menu::is_open(&h.ctx), "{case}, second_bar={second_bar}");
+            h.event(none());
+            h.run_steps(2);
+            assert!(menu::is_open(&h.ctx), "{case}, second_bar={second_bar}");
+        }
+    }
+}
+
+#[test]
 fn f10_stays_available_to_the_user() {
     for style in [design::MenuStyle::Bar, design::MenuStyle::Button] {
         let mut h = window();
