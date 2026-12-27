@@ -2743,6 +2743,20 @@ mod tests {
         assert_eq!(event["origin_used"], Value::Null);
         assert!(event["error"].as_str().is_some());
 
+        // The CAS is untouched and the counters landed on `failed`.
+        assert!(!blob::exists(&store_b.blobs_root(), &hash).unwrap());
+        assert!(tmp_is_empty(&store_b));
+        let gauges = fetcher.gauges();
+        assert_eq!(
+            (
+                gauges.in_flight,
+                gauges.queued,
+                gauges.completed,
+                gauges.failed
+            ),
+            (0, 0, 0, 1)
+        );
+
         // Another node asking for a private file held here gets the same.
         let kept = blob::hash_bytes(b"kept private");
         blob::put(&store_b.blobs_root(), b"kept private").unwrap();
@@ -2770,20 +2784,6 @@ mod tests {
             assert_eq!(hidden[field], event[field], "{field}");
         }
         assert_eq!(store_b.stat(&kept).unwrap().pins, ["file:person"]);
-
-        // The CAS is untouched and the counters landed on `failed`.
-        assert!(!blob::exists(&store_b.blobs_root(), &hash).unwrap());
-        assert!(tmp_is_empty(&store_b));
-        let gauges = fetcher.gauges();
-        assert_eq!(
-            (
-                gauges.in_flight,
-                gauges.queued,
-                gauges.completed,
-                gauges.failed
-            ),
-            (0, 0, 0, 1)
-        );
     }
 
     // ---- Wrong bytes: verify_failed, terminal, no peer retry ----
