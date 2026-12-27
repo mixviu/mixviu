@@ -1,0 +1,20 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The old wire contract ignores unknown send fields and publishes the
+-- action without any information about the press.
+$note = nil
+on notify.send
+  $note = {id: 1, source: $event.args.source, request_id: $event.args.request_id, actions: $event.args.actions}
+  reply(0, json_encode({id: 1, status: "open"}))
+end
+on notify.list
+  reply(0, json_encode(if $note == nil then [] else [$note] end))
+end
+on notify.action
+  $note.outcome = {kind: "action", action: $event.args.action, at: now_iso()}
+  $note.status = "done"
+  publish("notify.changed", json_encode($note), {command: "notification.answered"})
+  reply(0, json_encode($note))
+end
+on notify.close
+  reply(15, "{}")
+end

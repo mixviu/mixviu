@@ -47,7 +47,25 @@ $non_map = $confirmed.state
 $non_map.records[0].actions = [42]
 refuses("restore refuses non-map action", "STATE_INVALID", fn() = $n.restore(json_encode($non_map)))
 for $bad in [nil, 1, "true", [], {}]
+  refuses("non-bool human_only " .. json_encode($bad), "USAGE", fn() = $n.add($s, {summary: "x", human_only: $bad}, 100, $T))
   refuses("non-bool confirm " .. json_encode($bad), "USAGE", fn() = $n.add($s, {summary: "x", actions: [{id: "ok", label: "OK", confirm: $bad}]}, 100, $T))
+end
+for $flag in [true, false]
+  $note = $n.add($s, {summary: "x", actions: $yes_no, human_only: $flag}, 100, $T)
+  $stored = $n.restore(json_encode($note.state))
+  check("human_only survives restore and view", deep_eq($n.view($stored.records[0]).human_only, $flag))
+  if $flag then
+    refuses("no provenance", "HUMAN_ONLY", fn() = $n.settle($stored, 1, "action", "yes", $T))
+    $remote = {from: "scene-toast", broker_origin: "mesh", viu_input: "physical"}
+    refuses("remote toast", "HUMAN_ONLY", fn() = $n.settle($stored, 1, "action", "yes", $T, $remote))
+    for $kind in ["expired", "dismissed", "closed"]
+      check($kind .. " stays a non-answer", $n.settle($stored, 1, $kind, nil, $T).record.outcome.action == nil)
+    end
+  else
+    check("false permits ordinary actions", $n.settle($stored, 1, "action", "yes", $T).record.outcome.action == "yes")
+  end
+  $stored.records[0].human_only = 1
+  refuses("restore refuses non-bool human_only", "STATE_INVALID", fn() = $n.restore(json_encode($stored)))
 end
 refuses("restore refuses non-bool confirm", "STATE_INVALID", fn() = $n.restore(json_encode({schema: 1, seq: 1, records: [{id: 1, summary: "x", actions: [{id: "ok", label: "OK", confirm: "true"}]}]})))
 $a = $n.add($s, {summary: "Job done", source: "claude@vt4"}, 100, $T)

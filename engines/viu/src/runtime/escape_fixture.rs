@@ -100,7 +100,10 @@ impl Bar {
         let mut calls = Vec::new();
         while let Ok(message) = self.receive.try_recv() {
             match message {
-                Outgoing::Fire(service, command, args) => calls.push((service, command, args)),
+                Outgoing::Fire(service, command, args)
+                | Outgoing::SceneInput(service, command, args, "physical") => {
+                    calls.push((service, command, args))
+                }
                 Outgoing::Mode(output, edge, mode) => self.program.state.lock().unwrap().input(
                     &output,
                     &edge,

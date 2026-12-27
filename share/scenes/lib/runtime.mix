@@ -11,6 +11,16 @@ fn scene_context($default_name)
     loader: env("SCENES_SERVICE", "scenes"), host: env("SCENE_HOST", "shell")}
 end
 
+-- Only a directed event from the local scene host can report desk input.
+-- A caller-supplied body or a direct Bus press cannot do so.
+fn scene_input($event)
+  $h = $event.headers ?? {}
+  if $h.broker_origin == "local" and $h.from == "shell" and $h.topic == nil then
+    return $h.viu_input ?? "unknown"
+  end
+  return "bus"
+end
+
 fn failure($code, $message)
   return {ok: false, rc: 10, value: {error_code: $code, message: $message}}
 end
