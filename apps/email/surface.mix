@@ -66,7 +66,8 @@ fn gold_rows($emails)
   return rows_project($emails,fn($m,$i)={key:$m.id,depth:0,branch:false,expanded:false,selected:false,focused:false,cells:[$display[$i].subject,$display[$i].sender,$dates[$i]],strong:($m.keywords ?? {})["$seen"]!=true,weak_cells:[false,false,($m.keywords ?? {})["$seen"]==true],markers:[$m.hasAttachment==true ? ((($m.keywords ?? {})["$flagged"]==true) ? ["paperclip","flag"] : ["paperclip"]) : ((($m.keywords ?? {})["$flagged"]==true) ? ["flag"] : []),[],[]]})
 end
 fn outline_row($key,$depth,$label,$icon,$branch=false,$count=0)
-  return {key:$key,depth:$depth,branch:$branch,expanded:$branch and not contains($tree_closed,$key),selected:false,focused:false,cells:[table_cell($label)],disclosure_label:(if contains($tree_closed,$key) then "Expand " else "Collapse " end)..$label,icon:$icon,count:$count,strong:$depth==0}
+  $label=table_cell($label)
+  return {key:$key,depth:$depth,branch:$branch,expanded:$branch and not contains($tree_closed,$key),selected:false,focused:false,cells:[$label],disclosure_label:(if contains($tree_closed,$key) then "Expand " else "Collapse " end)..$label,icon:$icon,count:$count,strong:$depth==0}
 end
 fn mailbox_icon($role)
   return if $role=="inbox" then "inbox" elif $role=="sent" then "send" elif $role=="drafts" then "file-text" elif $role=="trash" then "trash" elif $role=="junk" then "circle-alert" elif $role=="archive" or $role=="all" then "file-archive" else "folder" end
@@ -172,6 +173,7 @@ fn surface_mailbox($account,$id)
 end
 fn surface_intent($a)
   global $tree_cursor,$mail_everything,$pane,$places_ratio,$list_ratio,$tree_closed,$mail_selection,$mail_focus,$mail_sort,$mail_widths,$mail_hidden_columns,$mail_density,$search_text,$wire_data
+  if contains(["contact-filter","search-mail"],$a.id) and (type($a.value)!="string" or byte_length($a.value)>4096) then return wire_refuse("INVALID_ARGUMENT","Search text can be up to 4,096 bytes") end
   if $a.id=="workspace" then
     if $a.value.focus!=nil then $pane=if $a.value.focus=="left" then "tree" elif $a.value.focus=="right" then "reader" else "list" end
     else $places_ratio=$a.value.left;$list_ratio=1-$a.value.right end

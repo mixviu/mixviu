@@ -611,12 +611,18 @@ on test.long_fields
   $mail_emails=[{id:"e1",subject:$long,from:[{name:$long,email:$long}],receivedAt:"2026-11-07T08:00:00Z",keywords:{}}]
   $rows=gold_rows($mail_emails);$total=1
   $message={id:"e1",subject:$long,from:[{name:$long,email:$long}],to:map(range(1,3000),fn($n)={email:"user"..to_string($n).."@example.test"}),text:"Body",
-    attachments:[{partId:"1",blobId:"b",name:$long,type:$long,size:1}]}
+    attachments:[{partId:"1",blobId:"b",name:$long,type:"image/png",size:1}]}
   $wire_data.a={boxes:$boxes,emails:$mail_emails,box:"inbox",
     calendars:[{id:"c",name:$long}],calendar:"c",open_event:"v",
     events:[{id:"v",title:$long,start:"2026-11-07T08:00:00Z",end:"2026-11-07T09:00:00Z",calendarId:"c",data:{description:$long}}],
     books:[{id:"k",name:$long}],book:"k",open_contact:"p",
     contacts:[{id:"p",name:$long,email:$long,phone:$long,company:$long,addressBookId:"k",data:{emails:{x:{address:$long}}}}]}
+  $reader_transfers.a={e1:{"1":{state:"failed",detail:$long}}}
+  $preview_owner={account:"a",generation:$wire_generations.a ?? 0,email:"e1",ticket:nil};$preview_entries={b:{state:"failed",reason:$long}}
+  -- The two search boxes keep what is typed, so they refuse what they cannot show.
+  for $id in ["contact-filter","search-mail"]
+    if surface_intent({id:$id,action:"change",value:$long}).rc!=10 then raise("TEST",$id.." took a long value") end
+  end
   publish_email();reply(0,"{}")
 end
 "#,
