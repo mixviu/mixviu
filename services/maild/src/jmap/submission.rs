@@ -171,16 +171,15 @@ async fn create_submission(
     // smuggling vector to defend against either; the legacy
     // ownership gate has no analogue in the CAS world.
     let ms_for_get = mailstore.clone();
-    let record =
-        tokio::task::spawn_blocking(move || {
-            let item = ItemId(email_uuid);
-            if ms_for_get.is_chat_item(account_id, item)? {
-                return Err(ChatSubmission.into());
-            }
-            ms_for_get.get_email(account_id, item)
-        })
-            .await
-            .map_err(|e| anyhow::anyhow!("get_email spawn_blocking failed: {e}"))??;
+    let record = tokio::task::spawn_blocking(move || {
+        let item = ItemId(email_uuid);
+        if ms_for_get.is_chat_item(account_id, item)? {
+            return Err(ChatSubmission.into());
+        }
+        ms_for_get.get_email(account_id, item)
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("get_email spawn_blocking failed: {e}"))??;
 
     // Determine envelope
     let (from_addr, to_addrs) = if let Some(env) = sub.envelope {

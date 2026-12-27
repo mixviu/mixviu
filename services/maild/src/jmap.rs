@@ -478,7 +478,9 @@ async fn dispatch(
         "Email/get" => email::get(db, mailstore, account_id, args).await,
         "Email/query" => email::query(db, mailstore, account_id, args).await,
         "Email/queryChanges" => email::query_changes(db, mailstore, account_id, args).await,
-        "Email/set" => email::set(db, mailstore, domains_runtime, account_id, args, classifier).await,
+        "Email/set" => {
+            email::set(db, mailstore, domains_runtime, account_id, args, classifier).await
+        }
         "Email/changes" => email::changes(mailstore, account_id, args).await,
         "Email/import" => email::import(db, mailstore, account_id, args).await,
 

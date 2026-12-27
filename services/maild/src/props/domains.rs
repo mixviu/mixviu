@@ -836,7 +836,9 @@ fn validate_shape(key: &str, value: &PropValue) -> Result<(), HookError> {
         None | Some(PropValue::Null) => {}
         Some(PropValue::String(group))
             if group.len() <= 32
-                && group.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') => {}
+                && group
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') => {}
         _ => {
             return Err(HookError::validation(format!(
                 "{INVALID_FIELD_PREFIX} chat_group must be null, empty or a group name of up to 32 ASCII letters, digits, hyphens or underscores"

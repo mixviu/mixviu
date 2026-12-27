@@ -2650,8 +2650,8 @@ fn has_mail_quota(db: &rusqlite::Connection, quota: u64, size: u64) -> mds::Resu
         [],
         |row| row.get(0),
     ).map_err(|e| mds::Error::Other(e.to_string()))?;
-    let used = u64::try_from(used)
-        .map_err(|_| mds::Error::Other("negative mail storage size".into()))?;
+    let used =
+        u64::try_from(used).map_err(|_| mds::Error::Other("negative mail storage size".into()))?;
     Ok(used.saturating_add(size) <= quota)
 }
 
@@ -2701,10 +2701,9 @@ impl SqliteMailStore {
         let (item_id, placement) = tx
             .add_staging_item(&mailbox, &blob, blob_size, initial_keywords, &initial_tags)
             .map_err(|e| match e {
-                mds::Error::ContainerNotFound(_) => mds::Error::Other(format!(
-                    "mailbox not found: {mailbox}",
-                    mailbox = mailbox.0
-                )),
+                mds::Error::ContainerNotFound(_) => {
+                    mds::Error::Other(format!("mailbox not found: {mailbox}", mailbox = mailbox.0))
+                }
                 other => other,
             })?;
 

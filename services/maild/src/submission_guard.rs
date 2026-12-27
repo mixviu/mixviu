@@ -115,7 +115,9 @@ pub(crate) fn reserve_on(
 }
 
 pub(crate) fn recipients_allowed(allowed: Option<&str>, recipients: &[String]) -> Result<bool> {
-    let Some(allowed) = allowed else { return Ok(true) };
+    let Some(allowed) = allowed else {
+        return Ok(true);
+    };
     let patterns: Vec<String> = serde_json::from_str(allowed)?;
     Ok(recipients
         .iter()

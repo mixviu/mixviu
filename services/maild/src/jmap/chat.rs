@@ -69,16 +69,18 @@ fn member(db: &Connection, lookup: &str, key: impl rusqlite::ToSql) -> Result<Op
     let query = format!(
         "SELECT id,email,chat_key,COALESCE(quota,0),allowed_recipients FROM accounts WHERE {lookup}=?1"
     );
-    Ok(db.query_row(&query, [key], |row| {
-        let quota: i64 = row.get(3)?;
-        Ok(Member {
-            account: row.get(0)?,
-            address: row.get(1)?,
-            key: row.get(2)?,
-            quota: quota.max(0) as u64,
-            allowed: row.get(4)?,
+    Ok(db
+        .query_row(&query, [key], |row| {
+            let quota: i64 = row.get(3)?;
+            Ok(Member {
+                account: row.get(0)?,
+                address: row.get(1)?,
+                key: row.get(2)?,
+                quota: quota.max(0) as u64,
+                allowed: row.get(4)?,
+            })
         })
-    }).optional()?)
+        .optional()?)
 }
 
 fn domain(address: &str) -> &str {
@@ -96,13 +98,19 @@ async fn group(runtime: &::props::Runtime, domain: &str) -> Result<String> {
 }
 
 fn invalid(description: &str) -> SetError {
-    SetError { error_type: "invalidProperties".into(), description: Some(description.into()) }
+    SetError {
+        error_type: "invalidProperties".into(),
+        description: Some(description.into()),
+    }
 }
 
 fn classify(err: anyhow::Error) -> SetError {
     let Some(refusal) = err.downcast_ref::<Refusal>() else {
         tracing::warn!(error = %err, "chat create failed");
-        return SetError { error_type: "serverFail".into(), description: Some("Chat could not be sent.".into()) };
+        return SetError {
+            error_type: "serverFail".into(),
+            description: Some("Chat could not be sent.".into()),
+        };
     };
     let kind = match refusal {
         Refusal::Recipient => "forbiddenToSend",
@@ -110,7 +118,10 @@ fn classify(err: anyhow::Error) -> SetError {
         Refusal::Rate => "tooManyRequests",
         _ => "invalidProperties",
     };
-    SetError { error_type: kind.into(), description: Some(refusal.to_string()) }
+    SetError {
+        error_type: kind.into(),
+        description: Some(refusal.to_string()),
+    }
 }
 
 pub(super) async fn create(
@@ -123,8 +134,9 @@ pub(super) async fn create(
     if !entry.as_object().is_some_and(|object| object.len() == 1) {
         return Err(invalid("Chat create accepts only the chat property."));
     }
-    let request: Request = serde_json::from_value(entry[PROPERTY].clone())
-        .map_err(|_| invalid("Supply a chat id or a recipient and optional topic, a UUID lineId, and text."))?;
+    let request: Request = serde_json::from_value(entry[PROPERTY].clone()).map_err(|_| {
+        invalid("Supply a chat id or a recipient and optional topic, a UUID lineId, and text.")
+    })?;
     let (line_id, text) = match &request {
         Request::Existing(args) => (args.line_id, &args.text),
         Request::Start(args) => {
@@ -165,23 +177,30 @@ async fn send(
             Request::Existing(args) => ms.chat(account, &args.id.to_string())?,
             Request::Start(_) => None,
         };
-        let db = conn.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
+        let db = conn
+            .lock()
+            .map_err(|_| anyhow!("account DB lock poisoned"))?;
         let sender = member(&db, "id", account)?;
         let peer = match &request {
             Request::Start(args) => member(&db, "email", args.to.to_ascii_lowercase())?,
-            Request::Existing(_) => {
-                member(&db, "chat_key", existing.as_ref().map(|chat| &chat.peer_key))?
-            }
+            Request::Existing(_) => member(
+                &db,
+                "chat_key",
+                existing.as_ref().map(|chat| &chat.peer_key),
+            )?,
         };
         Ok::<_, anyhow::Error>((request, existing, sender, peer))
-    }).await??;
+    })
+    .await??;
 
     // On the address path both group lookups and the allowlist check use
     // the requested address even when there was no matching account.
     let sender = sender.ok_or(Refusal::Recipient)?;
     let address = match &request {
         Request::Start(args) => args.to.to_ascii_lowercase(),
-        Request::Existing(_) => peer.as_ref().map_or_else(String::new, |p| p.address.clone()),
+        Request::Existing(_) => peer
+            .as_ref()
+            .map_or_else(String::new, |p| p.address.clone()),
     };
     let (own_group, peer_group) = tokio::join!(
         group(domains, domain(&sender.address)),
@@ -189,9 +208,11 @@ async fn send(
     );
     let own_group = own_group?;
     let peer_group = peer_group?;
-    let allowed = crate::submission_guard::recipients_allowed(sender.allowed.as_deref(), &[address])?;
+    let allowed =
+        crate::submission_guard::recipients_allowed(sender.allowed.as_deref(), &[address])?;
     let peer = peer.ok_or(Refusal::Recipient)?;
-    if sender.account == peer.account || own_group.is_empty() || own_group != peer_group || !allowed {
+    if sender.account == peer.account || own_group.is_empty() || own_group != peer_group || !allowed
+    {
         return Err(Refusal::Recipient.into());
     }
 
@@ -199,25 +220,36 @@ async fn send(
     let store = store.clone();
     tokio::task::spawn_blocking(move || {
         let _lane = SEND_LANES[account as usize % SEND_LANES.len()]
-            .lock().map_err(|_| anyhow!("chat send lock poisoned"))?;
+            .lock()
+            .map_err(|_| anyhow!("chat send lock poisoned"))?;
         let (chat, text) = match request {
             Request::Existing(args) => (existing.ok_or(Refusal::Recipient)?, args.text),
             Request::Start(args) => {
                 let id = if args.topic.is_empty() {
                     standing_id(&sender.key, &peer.key)
                 } else {
-                    store.chat_for_first_line(account, &peer.key, &args.topic, &line_id)?
+                    store
+                        .chat_for_first_line(account, &peer.key, &args.topic, &line_id)?
                         .unwrap_or_else(|| Uuid::new_v4().to_string())
                 };
-                (Chat { id, peer_key: peer.key.clone(), topic: args.topic }, args.text)
+                (
+                    Chat {
+                        id,
+                        peer_key: peer.key.clone(),
+                        topic: args.topic,
+                    },
+                    args.text,
+                )
             }
         };
-        let (mut line, message) = store_sender(&conn, &store, &sender, &peer, &chat, &line_id, &text)?;
+        let (mut line, message) =
+            store_sender(&conn, &store, &sender, &peer, &chat, &line_id, &text)?;
         if let Some(message) = message {
             deliver(&store, &sender, &peer, chat, &mut line, message)?;
         }
         Ok(line)
-    }).await?
+    })
+    .await?
 }
 
 fn standing_id(a: &str, b: &str) -> String {
@@ -227,7 +259,9 @@ fn standing_id(a: &str, b: &str) -> String {
 }
 
 fn reserve(conn: &Mutex<Connection>, account: i32, now: i64) -> Result<i64> {
-    let mut conn = conn.lock().map_err(|_| anyhow!("account DB lock poisoned"))?;
+    let mut conn = conn
+        .lock()
+        .map_err(|_| anyhow!("account DB lock poisoned"))?;
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     tx.execute(
         "DELETE FROM mail_chat_rate WHERE account_id=?1 AND reserved_at<=?2",
@@ -241,21 +275,31 @@ fn reserve(conn: &Mutex<Connection>, account: i32, now: i64) -> Result<i64> {
     if used >= 60 {
         return Err(Refusal::Rate.into());
     }
-    tx.execute("INSERT INTO mail_chat_rate VALUES (?1,?2)", params![account, now])?;
+    tx.execute(
+        "INSERT INTO mail_chat_rate VALUES (?1,?2)",
+        params![account, now],
+    )?;
     let reservation = tx.last_insert_rowid();
     tx.commit()?;
     Ok(reservation)
 }
 
 fn store_sender(
-    conn: &Mutex<Connection>, store: &SqliteMailStore, sender: &Member, peer: &Member,
-    chat: &Chat, line_id: &str, text: &str,
+    conn: &Mutex<Connection>,
+    store: &SqliteMailStore,
+    sender: &Member,
+    peer: &Member,
+    chat: &Chat,
+    line_id: &str,
+    text: &str,
 ) -> Result<(Line, Option<EmailImport>)> {
     let now = datetime::Utc::now();
     if let Some(stored) = store.chat_retry(sender.account, chat, line_id)? {
         let raw = store.mds().get_blob(&stored.blob)?;
         let parsed = parse(&raw)?;
-        let original = parsed.body_text(0).ok_or_else(|| anyhow!("chat copy has no text body"))?;
+        let original = parsed
+            .body_text(0)
+            .ok_or_else(|| anyhow!("chat copy has no text body"))?;
         if original != text {
             return Err(Refusal::DifferentText.into());
         }
@@ -275,7 +319,8 @@ fn store_sender(
         let blob = store.put_blob(&raw)?;
         let mut message = import(blob, &parsed, now.timestamp_millis());
         message.flags = Flags(Flags::SEEN);
-        let line = store.file_chat_copy(sender.account, sender.quota, chat, line_id, &message, true)?
+        let line = store
+            .file_chat_copy(sender.account, sender.quota, chat, line_id, &message, true)?
             .ok_or_else(|| anyhow!("missing sender copy"))?;
         message.flags = Flags(0);
         Ok((line, Some(message)))
@@ -295,11 +340,22 @@ fn store_sender(
 }
 
 fn deliver(
-    store: &SqliteMailStore, sender: &Member, peer: &Member, mut chat: Chat,
-    line: &mut Line, message: EmailImport,
+    store: &SqliteMailStore,
+    sender: &Member,
+    peer: &Member,
+    mut chat: Chat,
+    line: &mut Line,
+    message: EmailImport,
 ) -> Result<()> {
     chat.peer_key.clone_from(&sender.key);
-    let state = match store.file_chat_copy(peer.account, peer.quota, &chat, &line.line_id, &message, false) {
+    let state = match store.file_chat_copy(
+        peer.account,
+        peer.quota,
+        &chat,
+        &line.line_id,
+        &message,
+        false,
+    ) {
         Ok(_) => LineState::Delivered,
         Err(error) => {
             tracing::warn!(account = peer.account, %error, "chat peer copy failed");
@@ -316,7 +372,8 @@ fn compose(sender: &Member, peer: &Member, topic: &str, text: &str) -> Result<Ve
     let body = MimePart::new(
         ContentType::new("text/plain").attribute("charset", "utf-8"),
         String::from_utf8(encoded)?,
-    ).transfer_encoding("base64");
+    )
+    .transfer_encoding("base64");
     for address in [&sender.address, &peer.address] {
         email::header_value(address).map_err(|_| Refusal::Recipient)?;
         if address.contains(['<', '>', ',', ':', ';', '(', ')']) {
@@ -336,7 +393,8 @@ fn compose(sender: &Member, peer: &Member, topic: &str, text: &str) -> Result<Ve
 }
 
 fn parse(raw: &[u8]) -> Result<mail_parser::Message<'_>> {
-    mail_parser::MessageParser::default().parse(raw)
+    mail_parser::MessageParser::default()
+        .parse(raw)
         .ok_or_else(|| anyhow!("invalid stored chat message"))
 }
 

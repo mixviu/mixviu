@@ -1733,8 +1733,12 @@ pub async fn set(
         for (client_id, entry) in create {
             if entry.get(super::chat::PROPERTY).is_some() {
                 match super::chat::create(db, mailstore, domains_runtime, account_id, entry).await {
-                    Ok(line) => { created_map.insert(client_id.clone(), line); }
-                    Err(error) => { not_created.insert(client_id.clone(), error); }
+                    Ok(line) => {
+                        created_map.insert(client_id.clone(), line);
+                    }
+                    Err(error) => {
+                        not_created.insert(client_id.clone(), error);
+                    }
                 }
                 continue;
             }
