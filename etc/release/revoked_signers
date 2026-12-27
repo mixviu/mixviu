@@ -1,4 +1,5 @@
 # Pinned release revocations; maintainer adds revoked public keys here.
-# One bare public key a line, such as "ssh-ed25519 AAAA...": no principal and no
-# namespaces= option, unlike allowed_signers. ssh-keygen refuses every signature,
-# good ones too, when it cannot read a line here. No revocations exist yet.
+# One plain public key per line, as in its .pub file ("ssh-ed25519 AAAA... name"):
+# no principal and no namespaces= option, unlike allowed_signers, and never a
+# certificate. Keep this a text file, not a binary list from ssh-keygen -k.
+# ssh-keygen refuses every signature, good ones too, when it cannot read a line.
