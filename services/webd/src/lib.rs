@@ -3364,7 +3364,12 @@ where
         let Some(left) = left else {
             return Some((Ok(chunk), Some((data, None))));
         };
-        let long = || Error::new(ErrorKind::InvalidData, "the body is longer than its Content-Length");
+        let long = || {
+            Error::new(
+                ErrorKind::InvalidData,
+                "the body is longer than its Content-Length",
+            )
+        };
         let Some(left) = left.checked_sub(chunk.len() as u64) else {
             return Some((Err(long()), None));
         };

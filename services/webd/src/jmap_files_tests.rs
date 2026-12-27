@@ -4,8 +4,8 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Request};
 use axum::http::header;
 use futures_util::stream::{self, Stream};
-use hyper::body::Body as _;
 use http_body_util::BodyExt;
+use hyper::body::Body as _;
 use std::net::SocketAddr;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -29,9 +29,12 @@ async fn upstream(app: Router) -> (String, shutdown::AbortTask<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async move {
-        axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
-            .await
-            .unwrap();
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
     });
     (url, shutdown::AbortTask(task))
 }
@@ -108,7 +111,10 @@ async fn h2_browser(
     server.alpn_protocols = vec![b"h2".to_vec()];
     let (addr, listener) = listen_with_tls(app, Some(Arc::new(server).into())).await;
     let stream = tokio_rustls::TlsConnector::from(Arc::new(client))
-        .connect(HOST.try_into().unwrap(), TcpStream::connect(addr).await.unwrap())
+        .connect(
+            HOST.try_into().unwrap(),
+            TcpStream::connect(addr).await.unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(stream.get_ref().1.alpn_protocol(), Some(b"h2".as_slice()));
@@ -118,7 +124,11 @@ async fn h2_browser(
     )
     .await
     .unwrap();
-    (client, listener, shutdown::AbortTask(tokio::spawn(connection)))
+    (
+        client,
+        listener,
+        shutdown::AbortTask(tokio::spawn(connection)),
+    )
 }
 
 fn browser() -> reqwest::Client {
@@ -203,10 +213,16 @@ async fn h2_upload_streams_64_mib_before_eof() {
         .header(header::CONTENT_LENGTH, SIZE)
         .body(Body::from_stream(paced_data(wait)))
         .unwrap();
-    let response = timeout(DEADLINE, client.send_request(req)).await.unwrap().unwrap();
+    let response = timeout(DEADLINE, client.send_request(req))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(response.version(), axum::http::Version::HTTP_2);
     assert_eq!(response.status(), StatusCode::CREATED);
-    assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), "stored");
+    assert_eq!(
+        response.into_body().collect().await.unwrap().to_bytes(),
+        "stored"
+    );
 }
 
 async fn paced_download(path: String) -> (String, shutdown::AbortTask<()>, oneshot::Sender<()>) {
@@ -267,7 +283,9 @@ async fn h2_download_streams_64_mib_before_eof() {
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()[header::CONTENT_LENGTH], SIZE.to_string());
         receive_file(response.into_body().into_data_stream(), release).await;
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -322,38 +340,60 @@ async fn upload_can_return_413_before_eof_and_411_without_length() {
 
 type UploadHeaders = Arc<std::sync::Mutex<Vec<(SocketAddr, Option<axum::http::HeaderValue>)>>>;
 
-async fn framing_upstream() -> (String, shutdown::AbortTask<()>, UploadHeaders, Arc<tokio::sync::Notify>) {
+async fn framing_upstream() -> (
+    String,
+    shutdown::AbortTask<()>,
+    UploadHeaders,
+    Arc<tokio::sync::Notify>,
+) {
     let uploads = UploadHeaders::default();
     let observed = uploads.clone();
     let first_chunk = Arc::new(tokio::sync::Notify::new());
     let notify = first_chunk.clone();
     let app = Router::new()
-        .route("/jmap/files/{account}/{blob}", axum::routing::get(|ConnectInfo(peer): ConnectInfo<SocketAddr>| async move {
-            ([("x-upstream-peer", peer.to_string())], "ordinary reply")
-        }))
-        .route("/jmap/files/{account}", axum::routing::post(
-            move |ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request| async move {
-                let length = req.headers().get(header::CONTENT_LENGTH).cloned();
-                observed.lock().unwrap().push((peer, length.clone()));
-                let mut data = req.into_body().into_data_stream();
-                while let Some(chunk) = data.next().await {
-                    if chunk.is_err() {
-                        return StatusCode::BAD_REQUEST;
+        .route(
+            "/jmap/files/{account}/{blob}",
+            axum::routing::get(|ConnectInfo(peer): ConnectInfo<SocketAddr>| async move {
+                ([("x-upstream-peer", peer.to_string())], "ordinary reply")
+            }),
+        )
+        .route(
+            "/jmap/files/{account}",
+            axum::routing::post(
+                move |ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request| async move {
+                    let length = req.headers().get(header::CONTENT_LENGTH).cloned();
+                    observed.lock().unwrap().push((peer, length.clone()));
+                    let mut data = req.into_body().into_data_stream();
+                    while let Some(chunk) = data.next().await {
+                        if chunk.is_err() {
+                            return StatusCode::BAD_REQUEST;
+                        }
+                        notify.notify_one();
                     }
-                    notify.notify_one();
-                }
-                if length.is_some() { StatusCode::CREATED } else { StatusCode::LENGTH_REQUIRED }
-            },
-        ));
+                    if length.is_some() {
+                        StatusCode::CREATED
+                    } else {
+                        StatusCode::LENGTH_REQUIRED
+                    }
+                },
+            ),
+        );
     let (base, task) = upstream(app).await;
     (base, task, uploads, first_chunk)
 }
 
 fn assert_upstream_not_reused(headers: &HeaderMap, uploads: &UploadHeaders) {
-    let peer = headers["x-upstream-peer"].to_str().unwrap().parse::<SocketAddr>().unwrap();
+    let peer = headers["x-upstream-peer"]
+        .to_str()
+        .unwrap()
+        .parse::<SocketAddr>()
+        .unwrap();
     let uploads = uploads.lock().unwrap();
     assert!(uploads.iter().all(|&(upload_peer, _)| upload_peer != peer));
-    eprintln!("{} upload(s) reached the upstream; the follow-up had its own reply", uploads.len());
+    eprintln!(
+        "{} upload(s) reached the upstream; the follow-up had its own reply",
+        uploads.len()
+    );
 }
 
 async fn check_h2_upload_length(declared: u64) {
@@ -365,7 +405,9 @@ async fn check_h2_upload_length(declared: u64) {
             .method("POST")
             .uri(format!("https://{HOST}{UPLOAD}"))
             .header(header::CONTENT_LENGTH, declared)
-            .body(Body::from_stream(stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"data"))])))
+            .body(Body::from_stream(stream::iter([Ok::<_, std::io::Error>(
+                Bytes::from_static(b"data"),
+            )])))
             .unwrap();
         let result = client.send_request(upload).await;
         eprintln!("HTTP/2 upload with length {declared} and four data bytes: {result:?}");
@@ -381,8 +423,13 @@ async fn check_h2_upload_length(declared: u64) {
         assert_eq!(response.version(), axum::http::Version::HTTP_2);
         assert_eq!(response.status(), StatusCode::OK);
         assert_upstream_not_reused(response.headers(), &uploads);
-        assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), "ordinary reply");
-    }).await.unwrap();
+        assert_eq!(
+            response.into_body().collect().await.unwrap().to_bytes(),
+            "ordinary reply"
+        );
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -444,14 +491,24 @@ async fn file_upload_checks_for_data_after_the_declared_length() {
         .header(header::CONTENT_LENGTH, 4)
         .body(Body::from_stream(body))
         .unwrap();
-    let response = timeout(DEADLINE, app.clone().oneshot(req)).await.unwrap().unwrap();
+    let response = timeout(DEADLINE, app.clone().oneshot(req))
+        .await
+        .unwrap()
+        .unwrap();
     assert!(!response.status().is_success());
     assert_eq!(uploads.lock().unwrap().len(), 1);
-    let req = Request::builder().uri(download(":")).header(header::HOST, HOST).body(Body::empty()).unwrap();
+    let req = Request::builder()
+        .uri(download(":"))
+        .header(header::HOST, HOST)
+        .body(Body::empty())
+        .unwrap();
     let response = app.oneshot(req).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_upstream_not_reused(response.headers(), &uploads);
-    assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), "ordinary reply");
+    assert_eq!(
+        response.into_body().collect().await.unwrap().to_bytes(),
+        "ordinary reply"
+    );
 }
 
 #[tokio::test]
@@ -502,7 +559,10 @@ async fn file_upload_discards_length_if_both_headers_reach_the_proxy() {
         .header(header::CONTENT_LENGTH, 4)
         .body(Body::from("data"))
         .unwrap();
-    let response = timeout(DEADLINE, app.clone().oneshot(req)).await.unwrap().unwrap();
+    let response = timeout(DEADLINE, app.clone().oneshot(req))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(response.status(), StatusCode::LENGTH_REQUIRED);
     assert!(matches!(uploads.lock().unwrap().as_slice(), [(_, None)]));
 }
@@ -511,21 +571,44 @@ async fn file_upload_discards_length_if_both_headers_reach_the_proxy() {
 async fn file_download_preserves_gzip_representation() {
     // gzip -n of "compressed file\n".
     const GZIP: &[u8] = &[
-        0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x4b, 0xce, 0xcf, 0x2d,
-        0x28, 0x4a, 0x2d, 0x2e, 0x4e, 0x4d, 0x51, 0x48, 0xcb, 0xcc, 0x49, 0xe5, 0x02, 0x00,
-        0xf1, 0x2e, 0x65, 0x5f, 0x10, 0x00, 0x00, 0x00,
+        0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x4b, 0xce, 0xcf, 0x2d, 0x28,
+        0x4a, 0x2d, 0x2e, 0x4e, 0x4d, 0x51, 0x48, 0xcb, 0xcc, 0x49, 0xe5, 0x02, 0x00, 0xf1, 0x2e,
+        0x65, 0x5f, 0x10, 0x00, 0x00, 0x00,
     ];
     let (base, _upstream) = upstream(Router::new().fallback(|| async {
-        ([(header::CONTENT_ENCODING, "gzip"), (header::CONTENT_TYPE, "application/gzip")], GZIP)
-    })).await;
+        (
+            [
+                (header::CONTENT_ENCODING, "gzip"),
+                (header::CONTENT_TYPE, "application/gzip"),
+            ],
+            GZIP,
+        )
+    }))
+    .await;
     let td = TempDir::new().unwrap();
     let app = webd(&td, &base);
-    let req = Request::builder().uri(download(":")).header(header::HOST, HOST).body(Body::empty()).unwrap();
+    let req = Request::builder()
+        .uri(download(":"))
+        .header(header::HOST, HOST)
+        .body(Body::empty())
+        .unwrap();
     let response = app.oneshot(req).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers().get(header::CONTENT_ENCODING).map(|value| value.to_str().unwrap()), Some("gzip"));
-    assert_eq!(response.headers()[header::CONTENT_LENGTH], GZIP.len().to_string());
-    assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), GZIP);
+    assert_eq!(
+        response
+            .headers()
+            .get(header::CONTENT_ENCODING)
+            .map(|value| value.to_str().unwrap()),
+        Some("gzip")
+    );
+    assert_eq!(
+        response.headers()[header::CONTENT_LENGTH],
+        GZIP.len().to_string()
+    );
+    assert_eq!(
+        response.into_body().collect().await.unwrap().to_bytes(),
+        GZIP
+    );
 }
 
 #[tokio::test]
