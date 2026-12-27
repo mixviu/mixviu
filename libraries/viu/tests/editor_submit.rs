@@ -265,7 +265,7 @@ fn lines(count: usize) -> String {
 
 #[test]
 fn editor_grows_to_eight_rows_scrolls_to_the_caret_and_shrinks() {
-    let properties = json!({"rows":2,"max_rows":8,"plain":true});
+    let properties = json!({"rows":2,"max_rows":8,"plain":true,"placeholder":"Write a draft"});
     let mut editor = Editor::new("", properties, 0);
     let two_rows = editor.widgets.geometry["draft"].height();
     let text = lines(30);

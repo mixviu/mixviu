@@ -88,9 +88,10 @@ fn bounded_editor(
         egui::TextStyle::Monospace.resolve(ui.style())
     };
     let line_height = ui.fonts_mut(|f| f.row_height(&font)) + ui.spacing().extra_text_line_spacing;
-    let margin = style.atom_layout.frame.total_margin();
-    let height = |rows: f32| (rows * line_height + margin.sum().y).max(style.atom_layout.min_size.y);
+    let margin = style.atom_layout.frame.total_margin().sum().y;
+    let height = |rows: f32| (rows * line_height + margin).max(style.atom_layout.min_size.y);
     let limit = height(max_rows as f32);
+    let follow_key = id.with("editor-follow-caret");
     let output = egui::ScrollArea::vertical()
         .id_salt((id, "editor-scroll"))
         .content_margin(egui::Margin::ZERO)
@@ -99,29 +100,22 @@ fn bounded_editor(
         .auto_shrink([false, true])
         .animated(false)
         .show_viewport(ui, |ui, viewport| {
-            let previous_caret = egui::TextEdit::load_state(ui.ctx(), id)
-                .and_then(|state| state.cursor.char_range())
-                .map(|range| range.primary);
             let (output, text) = edit.show_returning_text(ui);
-            // Retain the full text extent even when its editor is clipped.
-            let mut content = ui.min_rect();
-            content.max.y = content.max.y.max(
-                output.galley_pos.y + output.galley.size().y + margin.bottom,
-            );
-            ui.expand_to_include_rect(content);
             let response = &output.response.response;
-            if response.has_focus()
+            let follow = ui.data_mut(|data| data.remove_temp::<bool>(follow_key)).unwrap_or(false);
+            if !ui.is_sizing_pass() && response.has_focus()
                 && let Some(caret) = output.cursor_range.map(|range| range.primary)
-                && (response.changed() || response.gained_focus() || Some(caret) != previous_caret)
             {
-                let caret = output
-                    .galley
-                    .pos_from_cursor(caret)
-                    .translate(output.galley_pos.to_vec2());
-                if caret.bottom() > ui.clip_rect().bottom() {
-                    ui.scroll_to_rect(caret, Some(egui::Align::BOTTOM));
-                } else if caret.top() < ui.clip_rect().top() {
-                    ui.scroll_to_rect(caret, Some(egui::Align::TOP));
+                // When typing replaces the hint, the text edit can return the
+                // old empty layout with the new caret. Follow after relayout.
+                if (response.changed() || follow) && caret.index > output.galley.end().index {
+                    ui.data_mut(|data| data.insert_temp(follow_key, true));
+                    ui.ctx().request_repaint();
+                } else if follow {
+                    let rect = output.galley.pos_from_cursor(caret).translate(
+                        output.galley_pos.to_vec2() - egui::vec2(output.galley.rect.left(), 0.0),
+                    );
+                    ui.scroll_to_rect(rect, None);
                 }
             }
             (
