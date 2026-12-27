@@ -728,6 +728,66 @@ mod resize_tests {
     use super::*;
     use egui::{CursorIcon, Event, PointerButton, RawInput, ResizeDirection, ScrollArea};
 
+    /// The resize zones and the title band have no name, no ring and no keys.
+    /// A focus on one of them is a focus the person cannot see or use.
+    #[test]
+    fn tab_and_shift_tab_stay_on_the_controls_of_a_resizable_window() {
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, vec2(480.0, 240.0));
+        for (modifiers, presses) in [(egui::Modifiers::SHIFT, 5), (egui::Modifiers::NONE, 5)] {
+            let ctx = egui::Context::default();
+            let settings = json!({"window.decorations": "client"});
+            let mut frame = WindowFrame::undecorated();
+            let mut names = [egui::Id::NULL; 3];
+            let mut draw = |events: Vec<Event>, first: bool| {
+                ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(rect),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        frame.show(ui, "Preferences", &settings);
+                        frame.content_edges(ui);
+                        for (name, label) in names.iter_mut().zip(["Search", "Size", "Reset"]) {
+                            *name = ui.button(label).id;
+                        }
+                        if first {
+                            ui.memory_mut(|memory| memory.request_focus(names[0]));
+                        }
+                        frame.edges(ui);
+                    },
+                )
+                .drop_without_applying_deltas();
+                (ctx.memory(|memory| memory.focused()), names)
+            };
+            draw(vec![], true);
+            for press in 1..=presses {
+                draw(
+                    vec![Event::Key {
+                        key: egui::Key::Tab,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    }],
+                    false,
+                );
+                // Going back past the first control settles one frame later.
+                let (focused, names) = draw(vec![], false);
+                let at = if modifiers.shift {
+                    (3 * presses - press) % 3
+                } else {
+                    press % 3
+                };
+                assert_eq!(focused, Some(names[at]), "{modifiers:?}, press {press}");
+            }
+            assert!(
+                frame.geometry.contains_key("window.resize.ne"),
+                "the window must have its resize zones in this test"
+            );
+        }
+    }
+
     #[test]
     fn scrollbar_in_east_zone_drags_and_clear_edge_resizes_at_full_content_size() {
         let rect = Rect::from_min_size(egui::Pos2::ZERO, vec2(240.0, 180.0));
