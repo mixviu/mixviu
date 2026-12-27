@@ -87,7 +87,7 @@ try
   $r = run_argv($verify,{stdin:read_file($tmp .. "/list-probe"),timeout:30})
   if $r.ok then raise("TEST","a signer in the revoked list was accepted") end
   -- No answer is not a refusal.
-  if $r.exit_code == nil then raise("TEST","ssh-keygen gave no answer about a revoked signer") end
+  if $r.exit_code == nil then raise("TEST","ssh-keygen gave no answer about a revoked signer: " .. $r.stdout .. $r.stderr) end
   write_file($tmp .. "/sign.mix", "#!" .. $mix .. "\nprint(run_argv_must([\"ssh-keygen\",\"-Y\",\"sign\",\"-f\"," .. json_encode($tmp .. "/key") .. ",\"-n\",\"mixviu-release\",args()[0]]))\n")
   chmod($tmp .. "/sign.mix",0o755)
   mkdir($tmp .. "/bundle/share/mixviu/licenses",{parents:true})
@@ -179,7 +179,8 @@ try
   end
   print("Local release dry run: offline trust-side verification PASS")
   $http = run_argv(concat([$mix],$quickstart),{timeout:30,env:{MIX_TEST_CURL_RC:"22"}})
-  if $http.ok or $http.exit_code == nil or not contains($http.stderr,"Could not fetch verification metadata") or contains($http.stdout,"Using the trust-side list only") then
+  if $http.exit_code == nil then raise("TEST","the published HTTP check gave no answer: " .. $http.stdout .. $http.stderr) end
+  if $http.ok or not contains($http.stderr,"Could not fetch verification metadata") or contains($http.stdout,"Using the trust-side list only") then
     raise("TEST","published HTTP failure was not refused")
   end
   print("Local release dry run: published HTTP error refused PASS")
