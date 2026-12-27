@@ -319,7 +319,9 @@ async fn upload(
     let set = match set.await {
         Ok(Ok(set)) => set,
         Ok(Err(err)) => return refuse_upload(FileError::Other(err).into_response(), body, KNOWN),
-        Err(err) => return refuse_upload(FileError::Other(err.into()).into_response(), body, KNOWN),
+        Err(err) => {
+            return refuse_upload(FileError::Other(err.into()).into_response(), body, KNOWN);
+        }
     };
     match files
         .upload(set, owner, name, kind, length, &mut body)

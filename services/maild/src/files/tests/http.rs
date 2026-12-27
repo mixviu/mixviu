@@ -322,7 +322,10 @@ async fn a_client_that_reads_after_its_last_byte_still_gets_the_reason() {
         }
         let mut answer = String::new();
         socket.read_to_string(&mut answer).await.unwrap();
-        assert!(answer.starts_with(&format!("HTTP/1.1 {status}")), "{answer}");
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {status}")),
+            "{answer}"
+        );
         assert!(answer.contains(reason), "{answer}");
     }
 }
@@ -399,9 +402,16 @@ async fn an_upload_that_breaks_off_leaves_nothing() {
     staged(1).await;
     drop(socket);
     staged(0).await;
+    // The space it had asked for is free again just after the file is gone.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while s.files.coming.load(Ordering::Relaxed) != 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
     assert!(s.needed(alice).is_empty());
     assert!(s.stand.pins(&s.owner(alice)).is_empty());
-    assert_eq!(s.files.coming.load(Ordering::Relaxed), 0);
 }
 
 fn header(answer: &Response, name: &str) -> String {

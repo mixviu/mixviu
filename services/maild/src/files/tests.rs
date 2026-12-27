@@ -236,10 +236,13 @@ impl Blobd for Stand {
 }
 
 impl Files {
-    /// All that the worker would do now.
+    /// All that the worker would do now. Where the worker itself is busy with
+    /// an account this waits for it, and then looks again: its answer may be
+    /// from before the test moved the clock.
     pub(crate) async fn tidy(self: &Arc<Self>) {
         for set in self.mds.list_sets().unwrap() {
-            self.release(set).await;
+            let lane = self.lane(&set).write_owned().await;
+            self.give_back(set, lane).await;
         }
         let _ = self.sweep().await;
     }
@@ -365,6 +368,34 @@ async fn an_upload_keeps_its_pin_until_it_expires() {
     assert!(b.stand.pins(&b.owner).is_empty());
     b.files.sweep().await.unwrap();
     assert!(b.stand.stored().is_empty());
+}
+
+/// The worker has judged an account when the clock moves on. Its pin stays a
+/// little longer, and the next look gives it back.
+#[tokio::test]
+async fn a_busy_account_is_looked_at_again() {
+    let b = Bench::new();
+    let hash = b.stand.plant(b"bytes");
+    let mut taken = b.hold(&hash).await.unwrap();
+    taken.pin(&hash, 5).await.unwrap();
+    b.upload(&hash, b.files.now() + millis(DAY));
+    taken.finish().await;
+
+    let worker = b.files.lane(&b.set).write_owned().await;
+    b.files.testing.pass(DAY);
+    let (dropped, next) = b.files.release(b.set).await;
+    assert!(!dropped);
+    assert!(next.unwrap() <= b.files.now() + millis(BUSY_RETRY));
+    assert_eq!(b.stand.pins(&b.owner), [hash]);
+    let tidy = tokio::spawn({
+        let files = b.files.clone();
+        async move { files.tidy().await }
+    });
+    tokio::task::yield_now().await;
+    assert!(!tidy.is_finished());
+    drop(worker);
+    tidy.await.unwrap();
+    assert!(b.stand.pins(&b.owner).is_empty());
 }
 
 #[tokio::test]

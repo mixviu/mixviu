@@ -18,7 +18,7 @@ use std::time::Duration;
 use mds::{Mds, SetId, SqliteCasMds};
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use tokio::sync::{OwnedRwLockReadGuard, RwLock, mpsc};
+use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, mpsc};
 
 use crate::bus::subscribe_granter::SharedBrokerHandle;
 use crate::mailstore::files as table;
@@ -324,10 +324,18 @@ impl Files {
     /// Give back the pins that nothing in this account needs. Returns
     /// whether blobd dropped any, and when to look again.
     pub(crate) async fn release(self: &Arc<Self>, set: SetId) -> (bool, Option<i64>) {
-        let later = |wait| Some(self.now() + millis(wait));
-        let Ok(_lane) = self.lane(&set).try_write_owned() else {
-            return (false, later(BUSY_RETRY));
+        let Ok(lane) = self.lane(&set).try_write_owned() else {
+            return (false, Some(self.now() + millis(BUSY_RETRY)));
         };
+        self.give_back(set, lane).await
+    }
+
+    async fn give_back(
+        self: &Arc<Self>,
+        set: SetId,
+        _lane: OwnedRwLockWriteGuard<()>,
+    ) -> (bool, Option<i64>) {
+        let later = |wait| Some(self.now() + millis(wait));
         let check = self
             .blocking(move |files| {
                 Ok(table::check(&files.mds, &set, files.now(), |owner| {
