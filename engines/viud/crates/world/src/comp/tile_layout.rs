@@ -125,11 +125,12 @@ const MAX_FIT_CHANGES: u8 = 2;
 
 /// Whether the ratio moved by more than 1/32, such as a rotated phone or
 /// another video. The seam follows the ratio, so a client that only rounds or
-/// overshoots its size stays below this and cannot rearm its budget.
+/// overshoots its size stays below this and cannot rearm its budget. In a tiny
+/// window one pixel is more than 1/32, so a pixel in each dimension is allowed.
 fn reshaped(from: Size<i32, Logical>, to: Size<i32, Logical>) -> bool {
-    let before = i64::from(from.w) * i64::from(to.h);
-    let after = i64::from(to.w) * i64::from(from.h);
-    (before - after).abs() > before.min(after) / 32
+    let [fw, fh, tw, th] = [from.w, from.h, to.w, to.h].map(i64::from);
+    let (before, after) = (fw * th, tw * fh);
+    (before - after).abs() > (before.min(after) / 32).max(fw + fh + tw + th)
 }
 
 /// The first buffer supplies a ratio. Once the client answers the resulting
@@ -826,6 +827,23 @@ fn view(output: &str, workspace: u32, spec: SplitSpec, windows: Vec<Value>) -> V
 mod tests {
     use super::*;
     use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
+
+    #[test]
+    fn rounding_is_no_new_shape_at_any_size() {
+        for (from, to, expected) in [
+            ((31, 40), (32, 40), false),
+            ((32, 16), (31, 15), false),
+            ((814, 1080), (818, 1080), false),
+            ((450, 1000), (486, 1080), false),
+            ((30, 40), (40, 30), true),
+            ((300, 400), (400, 300), true),
+            ((1600, 400), (1600, 600), true),
+            ((1440, 1080), (1920, 1080), true),
+        ] {
+            assert_eq!(reshaped(from.into(), to.into()), expected, "{from:?} {to:?}");
+            assert_eq!(reshaped(to.into(), from.into()), expected, "{to:?} {from:?}");
+        }
+    }
 
     #[test]
     fn pending_client_gets_the_odd_pixel_on_its_own_axis() {
