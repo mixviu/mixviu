@@ -269,6 +269,59 @@ fn monitor_loss_returns_only_untouched_windows() {
     desk.add_right();
     assert_eq!(desk.at(&still), (4040, 120));
     assert_eq!(desk.at(&moved), (500, 400));
+    assert!(!desk.lp.inner.output_scales.remembers(moved.uuid().unwrap()));
+}
+
+#[test]
+fn monitor_loss_keeps_the_original_place_through_zoom() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let right = desk.add_right();
+    let window = desk.window((7240, 120), (340, 200));
+    desk.unplug(&right);
+    desk.scale(&[("left", 200)]);
+    assert_eq!(desk.at(&window), (1580, 120));
+    desk.add_right();
+    assert_eq!(desk.at(&window), (1920 + 3400, 120));
+}
+
+#[test]
+fn monitor_loss_under_lock_moves_hidden_windows_without_revealing_them() {
+    let mut desk = Desk::new(100, Transform::Normal);
+    let right = desk.add_right();
+    let hidden = desk.window((4040, 120), (340, 200));
+    let minimised = desk.window((4140, 240), (340, 200));
+    let away = desk.window((4240, 360), (340, 200));
+    let _lock = desk.h.client.lock_session();
+    desk.h.pump();
+    std::mem::swap(
+        &mut desk.lp.state.session_lock,
+        &mut desk.h.wire.state.session_lock,
+    );
+    std::mem::swap(
+        &mut desk.lp.inner.comp.registry,
+        &mut desk.h.wire.inner.comp.registry,
+    );
+    let comp = &mut desk.lp.inner.comp;
+    let id = |w| {
+        comp.registry
+            .id_for_handle(&SurfaceHandle::of_window(w).unwrap())
+            .unwrap()
+    };
+    let ids = [id(&hidden), id(&minimised), id(&away)];
+    let mut visual = comp.visual(ids[0]);
+    visual.visible = false;
+    let generation = comp.registry.get(ids[0]).unwrap().generation();
+    comp.visuals.insert(ids[0], (generation, visual));
+    comp.registry.set_minimized(ids[1], true).unwrap();
+    comp.registry.set_workspace(ids[2], 2).unwrap();
+    assert!(ids.iter().all(|id| comp.hidden_id(*id)));
+    desk.unplug(&right);
+    assert!(world::comp::session_lock::active(&desk.lp));
+    assert!(desk.lp.inner.comp.focused().is_none());
+    assert!(ids.iter().all(|id| desk.lp.inner.comp.hidden_id(*id)));
+    assert_eq!(desk.at(&hidden), (200, 120));
+    assert_eq!(desk.at(&minimised), (300, 240));
+    assert_eq!(desk.at(&away), (400, 360));
 }
 
 #[test]
@@ -350,10 +403,15 @@ fn monitor_loss_makes_fullscreen_restore_reachable() {
         restore_loc: (4040, 120).into(),
         restore_size: (340, 200).into(),
     }));
+    std::mem::swap(
+        &mut desk.lp.inner.comp.registry,
+        &mut desk.h.wire.inner.comp.registry,
+    );
     desk.unplug(&right);
     let restore = window.fullscreen().unwrap();
     assert_eq!(restore.restore_size, (340, 200).into());
     assert_eq!(restore.restore_loc, (200, 120).into());
+    assert_eq!(desk.at(&window), (0, 0));
 }
 
 #[test]
