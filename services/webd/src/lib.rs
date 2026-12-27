@@ -10822,6 +10822,15 @@ mod session_login_tests {
         stub: Option<&str>,
         mfa_break_glass: bool,
     ) -> Arc<NodeState> {
+        synth_jmap_node_for_host(td, stub, mfa_break_glass, VHOST)
+    }
+
+    pub(super) fn synth_jmap_node_for_host(
+        td: &TempDir,
+        stub: Option<&str>,
+        mfa_break_glass: bool,
+        host: &str,
+    ) -> Arc<NodeState> {
         let www = td.path().join("pim-www");
         std::fs::create_dir_all(&www).unwrap();
         // derive_handler_root(www) == www (not a `public` dir), so the
@@ -10839,7 +10848,7 @@ mod session_login_tests {
         let vhost = Arc::new(VhostState {
             redirect: None,
             headers: Default::default(),
-            fqdn: VHOST.into(),
+            fqdn: host.into(),
             db: Some(Arc::new(tokio::sync::Mutex::new(mem))),
             www_dir: www,
             jmap_upstream: stub.map(str::to_owned),
@@ -10865,7 +10874,7 @@ mod session_login_tests {
 
         let handlers = mix_handler::HandlerTable::from_rows(vec![handlers_namespace::HandlerRow {
             route_id: "pim-probe".into(),
-            vhost_fqdn: VHOST.into(),
+            vhost_fqdn: host.into(),
             method: "GET".into(),
             path_pattern: "/pim/probe".into(),
             handler_kind: "mix".into(),
@@ -11645,6 +11654,9 @@ mod session_login_tests {
 
 #[cfg(test)]
 mod dav_proxy_tests;
+
+#[cfg(test)]
+mod jmap_files_tests;
 
 #[cfg(test)]
 mod jmap_proxy_tests {
