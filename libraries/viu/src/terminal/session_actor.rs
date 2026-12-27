@@ -2312,17 +2312,27 @@ pub(crate) mod tests {
     include!("session_actor_tests.rs");
 
     #[derive(Default)]
-    struct SlowLane {
+    struct CloseLane {
         entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+        stop: tokio::sync::Notify,
+        wake: Arc<tokio::sync::Notify>,
+        served_at_flush: AtomicU64,
         served: AtomicU64,
     }
 
-    impl ControlLane for SlowLane {
+    impl ControlLane for CloseLane {
         fn wake(&self) -> Arc<tokio::sync::Notify> {
-            Arc::default()
+            self.wake.clone()
         }
         fn invalidate(&self, _: Option<&RecordRef>) {}
         fn flush_notices<'a>(&'a self, _: &'a VerifiedConnection) -> LaneFuture<'a, ()> {
+            let _ = self.served_at_flush.compare_exchange(
+                0,
+                self.served.load(Ordering::Relaxed),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
             Box::pin(async {})
         }
         fn dispatch<'a>(
@@ -2332,9 +2342,17 @@ pub(crate) mod tests {
             _: &'a (Hello, Deadline),
             _: &'a ::bus::native_client::VerifiedCommand,
         ) -> LaneFuture<'a, ControlReply> {
-            self.served.fetch_add(1, Ordering::Relaxed);
-            self.entered.notify_one();
-            Box::pin(std::future::pending())
+            Box::pin(async {
+                if self.served.fetch_add(1, Ordering::Relaxed) == 0 {
+                    self.entered.notify_one();
+                    self.release.notified().await;
+                    // Both signals are ready before the next job can start.
+                    self.served_at_flush.store(0, Ordering::Relaxed);
+                    self.stop.notify_one();
+                    self.wake.notify_one();
+                }
+                ControlReply::ok(serde_json::json!({}))
+            })
         }
     }
 
@@ -2345,7 +2363,7 @@ pub(crate) mod tests {
             let mut actor = test_actor(&broker);
             actor.connect().await;
             actor.activity.store(0, Ordering::Release);
-            let lane = Arc::new(SlowLane::default());
+            let lane = Arc::new(CloseLane::default());
             let control: Arc<dyn ControlLane> = lane.clone();
             actor.shared.lock().unwrap().control = Some(Arc::downgrade(&control));
             let UnixConnectOutcome::VerifiedUnix(caller) =
@@ -2394,6 +2412,174 @@ pub(crate) mod tests {
             assert_eq!(lane.served.load(Ordering::Relaxed), 1);
             caller.client().close().await;
         });
+    }
+
+    #[test]
+    fn closing_counts_the_unanswered_active_request() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["closing_refuses_only_the_queued_requests", "--nocapture"])
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{log}");
+        assert_eq!(log.matches("outcome_unknown=1").count(), 1, "{log}");
+    }
+
+    // With the broker paused, park a real write holding the client's sink.
+    async fn hold_sink(connection: &VerifiedConnection) -> impl Future<Output = ()> + '_ {
+        let mut write = Box::pin(async {
+            let message = ::bus::BusMessage::new()
+                .with_header("to", "noded")
+                .with_header("command", "noded.ping")
+                .with_body(&" ".repeat(2 * 1024 * 1024));
+            connection.client().send_raw(&message).await.unwrap();
+        });
+        tokio::select! {
+            biased;
+            _ = &mut write => panic!("expected a blocked write"),
+            _ = std::future::ready(()) => {}
+        }
+        write
+    }
+
+    #[test]
+    fn closing_during_reconnect_keeps_the_old_counts_reachable() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            let old = actor.connection.clone().unwrap();
+            let paused = broker.pause();
+            let write = hold_sink(&old).await;
+            tokio::select! {
+                biased;
+                _ = actor.connect() => panic!("close should be blocked on the sink"),
+                _ = std::future::ready(()) => {}
+            }
+            assert!(!old.client().is_connected());
+            drop(paused);
+            write.await;
+            assert!(
+                actor
+                    .connection
+                    .as_ref()
+                    .is_some_and(|c| Arc::ptr_eq(c, &old))
+            );
+            actor.shutdown().await;
+            assert_eq!(actor.lost.seen(), old.lost_requests());
+        });
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum ReadyQueue {
+        Stop,
+        Writing,
+        Notice,
+    }
+
+    fn exercise_ready_queue(case: ReadyQueue) {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            actor.activity.store(0, Ordering::Release);
+            let connection = actor.connection.clone().unwrap();
+            let lane = Arc::new(CloseLane::default());
+            let control: Arc<dyn ControlLane> = lane.clone();
+            actor.shared.lock().unwrap().control = Some(Arc::downgrade(&control));
+            let UnixConnectOutcome::VerifiedUnix(caller) =
+                NodedClient::connect_unix("", &broker.url, &broker.options(), None)
+                    .await
+                    .unwrap()
+            else {
+                panic!("verified caller required")
+            };
+            let caller = Arc::new(caller);
+            let name = actor.parent.as_ref().unwrap().name.clone();
+            let call = || {
+                let caller = caller.clone();
+                let name = name.clone();
+                tokio::spawn(async move {
+                    caller
+                        .client()
+                        .call_with_headers_raw(&name, "term.session", &Default::default(), "{}")
+                        .await
+                        .unwrap()
+                })
+            };
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let losses = actor.lease_losses.clone();
+            let owners = Arc::strong_count(&losses);
+            let stopped = tokio::sync::Notify::new();
+            let stop = async {
+                if case == ReadyQueue::Notice {
+                    std::future::pending::<()>().await;
+                }
+                lane.stop.notified().await;
+                stopped.notify_one();
+            };
+            let drive = async {
+                let first = call();
+                lane.entered.notified().await;
+                let count = match case {
+                    ReadyQueue::Stop => 4,
+                    ReadyQueue::Writing => 0,
+                    ReadyQueue::Notice => DISPATCH_QUEUE,
+                };
+                let queued: Vec<_> = (0..count).map(|_| call()).collect();
+                while Arc::strong_count(&losses) < owners + 1 + count {
+                    tokio::task::yield_now().await;
+                }
+                if case == ReadyQueue::Writing {
+                    let paused = broker.pause();
+                    let write = hold_sink(&connection).await;
+                    lane.release.notify_one();
+                    stopped.notified().await;
+                    drop(paused);
+                    write.await;
+                } else {
+                    lane.release.notify_one();
+                }
+                assert_eq!(first.await.unwrap().0, 0);
+                for answer in queued {
+                    let (rc, body, _) = answer.await.unwrap();
+                    if case == ReadyQueue::Stop {
+                        assert_eq!(rc, 10);
+                        assert_eq!(body, ControlReply::error("FORBIDDEN").body);
+                    } else {
+                        assert_eq!(rc, 0);
+                    }
+                }
+                drop(tx);
+            };
+            tokio::time::timeout(2 * RPC_BUDGET, async {
+                tokio::join!(actor.run_until(rx, stop), drive);
+            })
+            .await
+            .expect("all callers must receive their replies");
+            if case == ReadyQueue::Notice {
+                assert_eq!(lane.served_at_flush.load(Ordering::Relaxed), 1);
+            } else {
+                assert_eq!(lane.served.load(Ordering::Relaxed), 1);
+            }
+            caller.client().close().await;
+            actor.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn closing_checks_stop_before_ready_jobs() {
+        exercise_ready_queue(ReadyQueue::Stop);
+    }
+
+    #[test]
+    fn closing_finishes_a_pending_reply_write() {
+        exercise_ready_queue(ReadyQueue::Writing);
+    }
+
+    #[test]
+    fn closing_fast_queue_yields_to_revocation() {
+        exercise_ready_queue(ReadyQueue::Notice);
     }
 
     #[test]
