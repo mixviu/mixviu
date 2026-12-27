@@ -94,6 +94,23 @@ for $case in [[401,"SERVER"],[403,"SERVER"],[408,"UNREACHABLE"],[429,"UNREACHABL
   $answers=[{status:$case[0]}];equal(failure(fn()=call($e,$s,"Mailbox/get",{})),[$case[1],"JMAP HTTP "..to_string($case[0])])
   $answers=[{status:$case[0]}];equal(failure(fn()=chained($e,$s,"Email",{})),[$case[1],"JMAP HTTP "..to_string($case[0])])
 end
+for $case in [["notFound","NOT_FOUND"],["serverUnavailable","UNREACHABLE"],["serverFail","SERVER"]]
+  $answers=[{status:200,body:json_encode({methodResponses:[["error",{type:$case[0]},"c0"]]})}]
+  equal(failure(fn()=call($e,$s,"Mailbox/get",{}))[0],$case[1])
+  $answers=[{status:200,body:json_encode({methodResponses:[["error",{type:$case[0]},"q0"],["error",{type:$case[0]},"g0"]]})}]
+  equal(failure(fn()=chained($e,$s,"Email",{}))[0],$case[1])
+end
+-- An expired token, and an exchange that is not answered, busy, or refused.
+$s.token="t"
+for $case in [
+  [[{status:401}],"UNREACHABLE","No answer from https://example.test"],
+  [[{status:401},{status:503}],"UNREACHABLE","Token exchange HTTP 503"],
+  [[{status:401},{status:403}],"SERVER","unauthorized: token expired and the re-exchange was refused"]
+]
+  $email_protocol_transport.tokens={};$answers=$case[0]
+  equal(failure(fn()=call($e,$s,"Email/set",{})),[$case[1],$case[2]])
+  equal($email_protocol_transport.ambiguous,false)
+end
 print("email protocol: unanswered requests pass")
 $calls=[];$mode="confirm";$email_protocol_transport={tokens:{},ambiguous:true}
 fn call($e,$s,$method,$args)

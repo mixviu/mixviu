@@ -88,6 +88,10 @@ end
 fn status_code($status)
   return if contains([408,429],$status) or $status>=500 then "UNREACHABLE" else "SERVER" end
 end
+-- The same for an error inside a JMAP answer (RFC 8620, 3.6.2).
+fn method_code($type)
+  return if $type=="notFound" then "NOT_FOUND" elif $type=="serverUnavailable" then "UNREACHABLE" else "SERVER" end
+end
 fn exchange($e)
   $base=rtrim($e.url,"/")
   $issued=http_read($e,$base.."/auth/tokens/issue","POST",json_encode({label:"mix-email"}))
@@ -120,7 +124,12 @@ fn post($e,$s,$body,$read=false)
   $r=if $read then http_read($e,$s.api,"POST",$body,$s.token) else http($e,$s.api,"POST",$body,$s.token) end
   if $r.status==401 and $s.token!=nil then
     try $token=exchange($e)
-    catch $message $email_protocol_transport.ambiguous=false;raise("SERVER","unauthorized: token expired and the re-exchange was refused") end
+    catch $message,$error
+      -- The 401 settled it: nothing was done. Only a refused exchange is final.
+      $email_protocol_transport.ambiguous=false
+      if $error.code=="UNREACHABLE" then raise("UNREACHABLE",$message) end
+      raise("SERVER","unauthorized: token expired and the re-exchange was refused")
+    end
     $email_protocol_transport.tokens[$s.api]=$token
     $r=if $read then http_read($e,$s.api,"POST",$body,$token) else http($e,$s.api,"POST",$body,$token) end
   end
@@ -136,7 +145,7 @@ fn call($e,$s,$method,$args)
   if type($reply.methodResponses)!="list" or len($reply.methodResponses)!=1 then raise("SERVER","Invalid JMAP response count") end
   $v=$reply.methodResponses[0]
   if len($v)!=3 or $v[2]!="c0" or type($v[1])!="map" then raise("SERVER","Invalid JMAP response identity") end
-  if $v[0]=="error" then $email_protocol_transport.ambiguous=false;raise(if $v[1].type=="notFound" then "NOT_FOUND" else "SERVER" end,redact("JMAP "..to_string($v[1].type)..": "..to_string($v[1].description ?? ""),$e,$s)) end
+  if $v[0]=="error" then $email_protocol_transport.ambiguous=false;raise(method_code($v[1].type),redact("JMAP "..to_string($v[1].type)..": "..to_string($v[1].description ?? ""),$e,$s)) end
   if $v[0]!=$method then raise("SERVER","JMAP method did not match request") end
   return $v[1]
 end
@@ -151,7 +160,7 @@ fn chained($e,$s,$kind,$query)
   for $i=0 to 1
     $reply=$response[$i]
     if len($reply)!=3 or $reply[2]!=$calls[$i][2] or type($reply[1])!="map" then raise("SERVER","Invalid JMAP response identity") end
-    if $reply[0]=="error" then raise(if $reply[1].type=="notFound" then "NOT_FOUND" else "SERVER" end,redact("JMAP "..to_string($reply[1].type),$e,$s)) end
+    if $reply[0]=="error" then raise(method_code($reply[1].type),redact("JMAP "..to_string($reply[1].type),$e,$s)) end
     if $reply[0]!=$calls[$i][0] then raise("SERVER","JMAP method did not match request") end
   end
   return {query:$response[0][1],get:$response[1][1]}
