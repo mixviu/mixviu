@@ -346,8 +346,7 @@ fn input_event<I: InputBackend>(
         // seat nothing has the focus, so no client gets this release. In
         // particular, Alt must not be listed as held on the next enter after
         // it went up here.
-        if key_state == KeyState::Released
-            && keyboard.forwarded_pressed_keys().contains(&key_code)
+        if key_state == KeyState::Released && keyboard.forwarded_pressed_keys().contains(&key_code)
         {
             keyboard.input_forward(
                 &mut _loop.state,

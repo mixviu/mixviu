@@ -1729,7 +1729,11 @@ fn window_menu_key_respects_fullscreen_modal_and_agent_focus() {
     assert_eq!(letters(&f.a), 0, "the shortcut's key is not the client's");
     key(&f, "m", "tap");
     f.pump_for(60);
-    assert_eq!(letters(&f.a), 2, "a plain key gets its press and its release");
+    assert_eq!(
+        letters(&f.a),
+        2,
+        "a plain key gets its press and its release"
+    );
     drop(_observer);
     drop(f);
 
