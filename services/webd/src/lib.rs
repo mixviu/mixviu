@@ -3324,9 +3324,9 @@ fn is_jmap_file_route(method: &axum::http::Method, path: &str) -> bool {
     let Some(path) = path.strip_prefix("/jmap/files/") else {
         return false;
     };
-    match (method, path.split_once('/')) {
-        (&Method::POST, None) => !path.is_empty(),
-        (&(Method::GET | Method::HEAD), Some((account, blob))) if !account.is_empty() => blob
+    match (*method, path.split_once('/')) {
+        (Method::POST, None) => !path.is_empty(),
+        (Method::GET | Method::HEAD, Some((account, blob))) if !account.is_empty() => blob
             .strip_prefix("b3:")
             .or_else(|| blob.strip_prefix("b3%3A"))
             .or_else(|| blob.strip_prefix("b3%3a"))

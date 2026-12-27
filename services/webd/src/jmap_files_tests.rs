@@ -164,7 +164,13 @@ async fn upload_can_return_413_before_eof_and_411_without_length() {
         assert_eq!(req.uri(), UPLOAD);
         if let Some(length) = req.headers().get(header::CONTENT_LENGTH) {
             assert_eq!(length, "1073741824");
-            let first = req.into_body().into_data_stream().next().await.unwrap().unwrap();
+            let first = req
+                .into_body()
+                .into_data_stream()
+                .next()
+                .await
+                .unwrap()
+                .unwrap();
             assert_eq!(first, "started");
             (StatusCode::PAYLOAD_TOO_LARGE, "over quota")
         } else {
@@ -176,10 +182,16 @@ async fn upload_can_return_413_before_eof_and_411_without_length() {
     let (url, _webd) = listen(webd(&td, &base)).await;
     let client = browser();
     for (length, status, message) in [
-        (Some("1073741824"), StatusCode::PAYLOAD_TOO_LARGE, "over quota"),
+        (
+            Some("1073741824"),
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "over quota",
+        ),
         (None, StatusCode::LENGTH_REQUIRED, "length required"),
     ] {
-        let mut request = client.post(format!("{url}{UPLOAD}")).header(header::HOST, HOST);
+        let mut request = client
+            .post(format!("{url}{UPLOAD}"))
+            .header(header::HOST, HOST);
         if let Some(length) = length {
             request = request.header(header::CONTENT_LENGTH, length);
         }
@@ -212,20 +224,29 @@ async fn range_head_and_statuses_keep_upstream_headers() {
             },
             _ => panic!("unexpected range"),
         };
-        let body = match (req.method(), status) {
+        let body = match (*req.method(), status) {
             // Give Hyper an unknown size hint so it writes the representation
             // length header on the bodyless 304.
-            (_, StatusCode::NOT_MODIFIED) => Body::from_stream(stream::empty::<Result<Bytes, std::io::Error>>()),
-            (&axum::http::Method::HEAD, _) => Body::empty(),
+            (_, StatusCode::NOT_MODIFIED) => {
+                Body::from_stream(stream::empty::<Result<Bytes, std::io::Error>>())
+            }
+            (axum::http::Method::HEAD, _) => Body::empty(),
             _ => Body::from(body),
         };
         let mut response = (
             status,
-            [(header::CONTENT_LENGTH, length), (header::ETAG, "\"tag\""), (header::ACCEPT_RANGES, "bytes")],
+            [
+                (header::CONTENT_LENGTH, length),
+                (header::ETAG, "\"tag\""),
+                (header::ACCEPT_RANGES, "bytes"),
+            ],
             body,
-        ).into_response();
+        )
+            .into_response();
         if !content_range.is_empty() {
-            response.headers_mut().insert(header::CONTENT_RANGE, content_range.parse().unwrap());
+            response
+                .headers_mut()
+                .insert(header::CONTENT_RANGE, content_range.parse().unwrap());
         }
         response
     }))
@@ -234,10 +255,34 @@ async fn range_head_and_statuses_keep_upstream_headers() {
     let (url, _webd) = listen(webd(&td, &base)).await;
     let client = browser();
     for (method, range, etag, status, length, content_range, body) in [
-        ("GET", "bytes=2-4", "\"old\"", 206, "3", Some("bytes 2-4/10"), "234"),
-        ("HEAD", "bytes=2-4", "\"old\"", 206, "3", Some("bytes 2-4/10"), ""),
+        (
+            "GET",
+            "bytes=2-4",
+            "\"old\"",
+            206,
+            "3",
+            Some("bytes 2-4/10"),
+            "234",
+        ),
+        (
+            "HEAD",
+            "bytes=2-4",
+            "\"old\"",
+            206,
+            "3",
+            Some("bytes 2-4/10"),
+            "",
+        ),
         ("GET", "bytes=0-", "\"tag\"", 304, "10", None, ""),
-        ("GET", "bytes=20-", "\"old\"", 416, "0", Some("bytes */10"), ""),
+        (
+            "GET",
+            "bytes=20-",
+            "\"old\"",
+            416,
+            "0",
+            Some("bytes */10"),
+            "",
+        ),
         ("GET", "bytes=0-", "\"busy\"", 429, "0", None, ""),
         ("GET", "bytes=0-", "\"offline\"", 503, "0", None, ""),
     ] {
@@ -251,10 +296,23 @@ async fn range_head_and_statuses_keep_upstream_headers() {
             .await
             .unwrap();
         assert_eq!(response.status(), status, "{method} {range}");
-        assert_eq!(response.headers().get(header::CONTENT_LENGTH).map(|h| h.to_str().unwrap()), Some(length), "{method} {status}");
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CONTENT_LENGTH)
+                .map(|h| h.to_str().unwrap()),
+            Some(length),
+            "{method} {status}"
+        );
         assert_eq!(response.headers()[header::ETAG], "\"tag\"");
         assert_eq!(response.headers()[header::ACCEPT_RANGES], "bytes");
-        assert_eq!(response.headers().get(header::CONTENT_RANGE).map(|h| h.to_str().unwrap()), content_range);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CONTENT_RANGE)
+                .map(|h| h.to_str().unwrap()),
+            content_range
+        );
         assert_eq!(response.text().await.unwrap(), body);
     }
 }
@@ -277,19 +335,40 @@ async fn near_misses_remain_buffered_and_unsafe_paths_are_rejected() {
         ("GET", &format!("{blob_path}/extra")),
         ("DELETE", blob_path),
     ] {
-        let req = Request::builder().method(method).uri(path).header(header::HOST, HOST).body(Body::empty()).unwrap();
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, HOST)
+            .body(Body::empty())
+            .unwrap();
         let response = app.clone().oneshot(req).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK, "{method} {path}");
-        assert_eq!(response.body().size_hint().exact(), Some(8), "{method} {path}");
+        assert_eq!(
+            response.body().size_hint().exact(),
+            Some(8),
+            "{method} {path}"
+        );
     }
     for segment in [".", "..", "a%2Eb", "a%2fb", "a%5Cb"] {
         for (method, path) in [
             ("POST", format!("/jmap/files/{segment}")),
             ("GET", format!("/jmap/files/{segment}/b3%3A{DIGEST}")),
         ] {
-            let req = Request::builder().method(method).uri(&path).header(header::HOST, HOST).body(Body::empty()).unwrap();
-            let response = timeout(DEADLINE, app.clone().oneshot(req)).await.unwrap().unwrap();
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{method} {path}");
+            let req = Request::builder()
+                .method(method)
+                .uri(&path)
+                .header(header::HOST, HOST)
+                .body(Body::empty())
+                .unwrap();
+            let response = timeout(DEADLINE, app.clone().oneshot(req))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::BAD_REQUEST,
+                "{method} {path}"
+            );
         }
     }
 }
