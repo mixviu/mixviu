@@ -257,7 +257,7 @@ fn channel($group,$a,$b,$pw,$exe)
   $removed=$readers[0]
   checked($f.rpc($removed.host,$removed.name,"reader.stop"))
   $acl=json_parse(read_file($removed.host.dir .. "/readers.json"))
-  remove($acl,$removed.name)
+  $acl[$removed.name]=nil
   write_file($removed.host.dir .. "/readers.json",json_encode($acl))
   $resume=$f.rpc($removed.host,$removed.name,"reader.resume",{key:$removed.key})
   $f.require_ok($resume.rc!=0,"removed subscribed")
@@ -285,6 +285,7 @@ fn channel($group,$a,$b,$pw,$exe)
   $added=post_channel($a,$archive,$layout,$next,30)
   send_one($a,$added.draft,$added.label)
   received($joined,1,45)
+  if $layout=="b" then received($readers[1],31,45) end
   $after=history_count($new)
   $f.require_ok($after==($layout=="a" ? 31 : 6),"join history")
   $f.require_ok(len(filter(samples($removed.path),fn($row)=$row.line=="post-30@example.test"))==0,"removed still receiving")
@@ -348,6 +349,32 @@ fn concurrent_dm($a,$b)
   end
   stage_summary($a,$a_base)
   stage_summary($b,$b_base)
+end
+
+fn imap_command($socket,$tag,$command)
+  tcp_send($socket,$tag .. " " .. $command .. "\r\n")
+  $result=[]
+  loop
+    $line=tcp_recv_line($socket,{timeout:4})
+    $f.require_ok($line!=nil,"IMAP timeout " .. $tag)
+    if starts_with($line,$tag .. " ") then
+      $f.require_ok(starts_with($line,$tag .. " OK"),$line)
+      return $result
+    end
+    push($result,$line)
+  end
+end
+fn imap_chat($node)
+  $s=tcp_connect("127.0.0.4",$node.imap,{tls:true,insecure:true,timeout:4})
+  $f.require_ok(starts_with(tcp_recv_line($s,{timeout:4}),"* OK"),"IMAP greeting")
+  imap_command($s,"a1","LOGIN " .. $node.user .. " " .. $node.client.password)
+  $select=imap_command($s,"a2","SELECT Chat")
+  $fetch=imap_command($s,"a3","FETCH 1:2 BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES)]")
+  $text=join($fetch,"\n")
+  $f.require_ok(contains(lower($text),"live-0@example.test") and contains(lower($text),"missed@example.test") and contains(lower($text),"in-reply-to:"),"IMAP chat fetch")
+  print(json_encode({case:"imap-chat",select:$select,thread_headers:$fetch}))
+  imap_command($s,"a4","LOGOUT")
+  tcp_close($s)
 end
 fn measure($group,$a,$b,$fixture,$client,$pw,$exe)
   if $group=="time-slow" then
@@ -424,6 +451,7 @@ fn measure($group,$a,$b,$fixture,$client,$pw,$exe)
     $others=len(samples($outsider.path))
     print(json_encode({idle_seconds:monotonic()-$t,before:$before,after:$after,outsider_events:$others,missed_recovered:1}))
     $f.require_ok($after==$before and $others==0,"idle/access")
+    imap_chat($dst)
   end
   stage_summary($a,$a_base)
   if $dst.name!=$a.name then stage_summary($dst,$d_base) end
