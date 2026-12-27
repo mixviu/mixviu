@@ -23,6 +23,8 @@ catch $message,$error
 end
 $entry = if $bootstrap_exe != nil then "try" else "try-mixviu.mix" end
 $trial_command = "sudo ./mixit " .. $entry
+-- Set for `upgrade --dry-run`, so that no upgrade command it prints is a real one.
+$dry_option = ""
 
 -- The guest's own `mix` user. Its home exists only inside the nspawn guest
 -- root; it is never a host or operator path.
@@ -367,7 +369,7 @@ fn finish_trial($s,$flags,$source)
   return $trial_command .. $flags .. trial_options($s.release_version,$old) .. " start"
 end
 fn resume_command($u,$flags,$source)
-  return $trial_command .. $flags .. trial_options($u.to,$u.source ?? $source) .. " upgrade"
+  return $trial_command .. $flags .. trial_options($u.to,$u.source ?? $source) .. $dry_option .. " upgrade"
 end
 fn upgrade_plan($p,$s,$version,$running,$free,$retry,$flags,$source=nil)
   $cmd = $trial_command .. $flags
@@ -391,7 +393,7 @@ fn upgrade_plan($p,$s,$version,$running,$free,$retry,$flags,$source=nil)
   $a = install_semver($from)
   $b = install_semver($version)
   if $a == nil or $b == nil then
-    refuse("VERSION","Check " .. $trial_command .. " status and run " .. $cmd .. trial_options(default_release(),$source) .. " upgrade")
+    refuse("VERSION","Check " .. $trial_command .. " status and run " .. $cmd .. trial_options(default_release(),$source) .. $dry_option .. " upgrade")
   end
   if $u != nil then
     if $u.step == "cleanup" and $from == $u.to then
@@ -1742,14 +1744,16 @@ fn test_upgrade_resume($dir,$new,$cli)
     if not contains($msg,$opts .. " upgrade") then raise("TEST",$msg) end
   end
   $scale = run_argv(concat($cli,["upgrade","--scale","2","--dry-run","--test-root",$dir]),{timeout:5})
-  if $scale.exit_code != 1 or not contains($scale.stderr,"Upgrade keeps the saved scale") then raise("TEST","Accepted upgrade --scale") end
+  if $scale.exit_code != 1 or not contains($scale.stderr,"Upgrade keeps the saved scale") or not ends_with(trim($scale.stderr)," --dry-run upgrade") then raise("TEST","Wrong refusal of upgrade --scale: " .. $scale.stderr) end
+  $word = run_argv(concat($cli,["upgrade","--version","v1","--dry-run","--test-root",$dir]),{timeout:5})
+  if $word.exit_code != 1 or not starts_with($word.stderr,"VERSION: Use ") or not ends_with(trim($word.stderr)," --dry-run upgrade") then raise("TEST","Wrong refusal of upgrade --version v1: " .. $word.stderr) end
   $s.upgrade = $u
   for $step in ["packages","rollback","cleanup"]
     $s.upgrade.step = $step
     save_progress($p,$s)
     $argv = concat($cli,["upgrade","--dry-run","--test-root",$dir,"--headless-host"])
     $bad = run_argv(concat($argv,["--version","0.9.0"]),{timeout:5})
-    if $bad.exit_code != 1 or not contains($bad.stderr,"Requested 0.9.0 differs") or not contains($bad.stderr,$retry) then
+    if $bad.exit_code != 1 or not contains($bad.stderr,"Requested 0.9.0 differs") or not contains($bad.stderr,re_replace($retry," upgrade$"," --dry-run upgrade")) then
       raise("TEST","Wrong resume command at " .. $step .. ": " .. $bad.stderr)
     end
     if $step == "rollback" then
@@ -1762,7 +1766,7 @@ fn test_upgrade_resume($dir,$new,$cli)
   $s.upgrade.to = $s.release_version
   save_progress($p,$s)
   $unsafe = run_argv($argv,{timeout:5})
-  $fix = $cmd .. " --version " .. $s.release_version .. $opts .. " upgrade"
+  $fix = $cmd .. " --version " .. $s.release_version .. $opts .. " --dry-run upgrade"
   if $unsafe.exit_code != 1 or not contains($unsafe.stderr,"sudo unlink -- " .. shell_quote($link)) or not contains($unsafe.stderr,$fix) then
     raise("TEST","Missing cleanup recovery command: " .. $unsafe.stderr)
   end
@@ -2446,12 +2450,13 @@ try
   $headless = $g.opts["headless-host"] ?? false
   $flags = if $headless then " --headless-host" else "" end
   if $upgrade then $upgrade_retry = $trial_command .. " " .. join(map(args(),fn($arg)=shell_quote($arg))," ") end
+  if $upgrade and ($g.opts["dry-run"] ?? false) then $dry_option = " --dry-run" end
   $source = release_source($g.opts,args(),$starting or $g.opts["test-root"] != nil)
   $version = $g.opts.version ?? default_release()
   if not re_match($version, '^[0-9][A-Za-z0-9.+-]*$') then
-    refuse("VERSION","Use " .. $trial_command .. $flags .. trial_options(default_release(),$source) .. " " .. $action)
+    refuse("VERSION","Use " .. $trial_command .. $flags .. trial_options(default_release(),$source) .. $dry_option .. " " .. $action)
   end
-  $options = trial_options($g.opts.version,$source)
+  $options = trial_options($g.opts.version,$source) .. $dry_option
   $command = $trial_command .. $flags .. $options .. " " .. $action
   if $upgrade then $upgrade_retry = $command end
   $requested_scale = nil
@@ -2524,7 +2529,7 @@ try
   $saved = if owned($p) then progress($p,$action) else {} end
   if $upgrade and $saved.upgrade != nil then
     $version = $g.opts.version ?? $saved.upgrade.to
-    $options = trial_options($version,$source)
+    $options = trial_options($version,$source) .. $dry_option
     $command = $trial_command .. $flags .. $options .. " upgrade"
     $upgrade_retry = resume_command($saved.upgrade,$flags,$source)
   end
