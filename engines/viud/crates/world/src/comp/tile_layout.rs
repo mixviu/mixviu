@@ -120,8 +120,17 @@ impl ClientLayout {
 
 // Follow new sizes immediately. A matching reply rearms the two-change budget
 // before the fit pins. A third consecutive mismatch pins the fit until the
-// area, gap, rule, source or minimums change.
+// client's shape, the area, gap, rule, source or minimums change.
 const MAX_FIT_CHANGES: u8 = 2;
+
+/// Whether the ratio moved by more than 1/32, such as a rotated phone or
+/// another video. The seam follows the ratio, so a client that only rounds or
+/// overshoots its size stays below this and cannot rearm its budget.
+fn reshaped(from: Size<i32, Logical>, to: Size<i32, Logical>) -> bool {
+    let before = i64::from(from.w) * i64::from(to.h);
+    let after = i64::from(to.w) * i64::from(from.h);
+    (before - after).abs() > before.min(after) / 32
+}
 
 /// The first buffer supplies a ratio. Once the client answers the resulting
 /// configure, keep its exact content size until the work area changes.
@@ -213,10 +222,11 @@ fn client_fit(
     let cross = axes(side, available).1;
     let mut changes = same_area.map_or(0, |fit| fit.changes);
     if let Some(fit) = same_area {
-        if changes > MAX_FIT_CHANGES {
+        if reshaped(fit.committed, committed) {
+            changes = 0;
+        } else if changes > MAX_FIT_CHANGES {
             return Some(fit);
-        }
-        if !reusing_fullscreen && slot::decided_size(window) == Some(committed) {
+        } else if !reusing_fullscreen && slot::decided_size(window) == Some(committed) {
             changes = 0;
         } else if fit.committed != committed {
             changes += 1;
@@ -230,9 +240,9 @@ fn client_fit(
         let exact = if fit.committed == committed {
             fit.exact
         } else {
-            let rotated = (fit.committed.w > fit.committed.h && committed.w < committed.h)
-                || (fit.committed.w < fit.committed.h && committed.w > committed.h);
-            !rotated && along <= px.saturating_sub(inset).saturating_add(1) && across <= cross
+            !reshaped(fit.committed, committed)
+                && along <= px.saturating_sub(inset).saturating_add(1)
+                && across <= cross
         };
         // A client can ceil to the next pixel. Keep the requested seam for
         // that reply, while still giving an undershoot back to its neighbour.
