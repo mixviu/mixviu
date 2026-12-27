@@ -103,8 +103,16 @@ pub fn place_as(
                 },
             );
             finish_interactive(comp, sid);
-            comp.set_placement(sid, window, Placement::Floating);
             let floating = restore_floating_area(comp, space, window, floating);
+            comp.float_geometries.insert(
+                sid,
+                FloatGeometry {
+                    location: floating.loc,
+                    size: floating.size,
+                    output: to.to_owned(),
+                },
+            );
+            comp.set_placement(sid, window, Placement::Floating);
             apply(space, window, floating, false);
             let mut reply = placement_reply(comp, sid, generation, true).wire_json();
             reply["output"] = json!(comp_model::snapshot::output_key(to));
@@ -129,15 +137,17 @@ pub fn float_held_arrival(
     space: &mut Space<Window>,
     id: SurfaceId,
     window: &Window,
-) {
-    if tile_layout::holds_placement(comp, id, &comp.placement(id)) {
-        finish_interactive(comp, id);
-        set_placement(comp, space, id, window, Placement::Floating);
+) -> bool {
+    if !held_workspace_arrival(comp, id) {
+        return false;
     }
+    finish_interactive(comp, id);
+    set_placement(comp, space, id, window, Placement::Floating);
+    true
 }
 
-pub fn tiled_in_held_layout(comp: &CompState, id: SurfaceId) -> bool {
-    tile_layout::holds_placement(comp, id, &comp.placement(id))
+pub fn held_workspace_arrival(comp: &CompState, id: SurfaceId) -> bool {
+    tile_layout::held_workspace_arrival(comp, id)
 }
 
 fn placement_reply(
@@ -895,11 +905,15 @@ fn remap_float(
 pub(super) fn fullscreen_owns(window: &Window) -> bool {
     window.is_fullscreen()
         || protocols::window::ident::states(window).fullscreen
-        || window.toplevel().is_some_and(|toplevel| {
-            toplevel.with_committed_state(|state| {
-                state.is_some_and(|state| state.states.contains(xdg_toplevel::State::Fullscreen))
-            })
+        || fullscreen_committed(window)
+}
+
+pub(super) fn fullscreen_committed(window: &Window) -> bool {
+    window.toplevel().is_some_and(|toplevel| {
+        toplevel.with_committed_state(|state| {
+            state.is_some_and(|state| state.states.contains(xdg_toplevel::State::Fullscreen))
         })
+    })
 }
 
 pub fn size_hints(window: &Window) -> ((i32, i32), (i32, i32)) {
@@ -1156,7 +1170,17 @@ fn apply_grab_step(
     // Before the move, so a tile zone can suppress snapping. The zone depends
     // on the pointer and the outputs, never on where the window is.
     let candidate = sample
-        .then(|| super::tiling::armed(comp, space, window, grab.id, pointer, shift, (&drag.placement, start)))
+        .then(|| {
+            super::tiling::armed(
+                comp,
+                space,
+                window,
+                grab.id,
+                pointer,
+                shift,
+                (&drag.placement, start),
+            )
+        })
         .flatten();
     let changed = move_window(comp, space, window, grab, candidate.as_ref());
     let before = drag.preview_rectangle;

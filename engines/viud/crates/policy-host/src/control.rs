@@ -257,13 +257,15 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
                 record.all_workspaces()
             };
             let value = on.unwrap_or(!old);
+            let mut relabelled = false;
             if *keep_above {
                 let _ = lp.inner.comp.registry.set_keep_above(sid, value);
             } else {
                 // Turning stickiness off keeps the window on the visible workspace.
                 if old && !value {
                     let current = lp.inner.comp.current_workspace();
-                    let _ = lp.inner.comp.registry.set_workspace(sid, current);
+                    relabelled = record.workspace() != Some(current)
+                        && lp.inner.comp.registry.set_workspace(sid, current).is_ok();
                 }
                 let _ = lp.inner.comp.registry.set_all_workspaces(sid, value);
             }
@@ -271,11 +273,16 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             world::comp::visibility::sync_hidden(lp);
             lp.state
                 .schedule_redraw(dispatcher::state::RedrawReason::WindowState);
-            Some(ControlReply::Body(serde_json::json!({
+            let mut body = serde_json::json!({
                 "id": id,
                 "keep_above": lp.inner.comp.registry.get(sid).unwrap().keep_above(),
                 "all_workspaces": lp.inner.comp.registry.get(sid).unwrap().all_workspaces(),
-            })))
+            });
+            if relabelled && float_held_workspace_arrival(lp, sid) {
+                body["placement"] = serde_json::json!("floating");
+                body["reason"] = serde_json::json!("tile_layout_held");
+            }
+            Some(ControlReply::Body(body))
         }
         WindowOp::PlacementMenu { id } => Some(
             match lp.inner.comp.registry.resolve_window_target(*id, None) {
@@ -1753,8 +1760,10 @@ fn execute_workspace_move(
     reply: ControlReply,
     effects: Vec<Effect>,
 ) -> ControlReply {
-    let held = crate::geometry::tiled_in_held_layout(&lp.inner.comp, id)
-        && effects.iter().any(|effect| matches!(effect, Effect::Relabelled { id: moved, .. } if *moved == id));
+    let held = crate::geometry::held_workspace_arrival(&lp.inner.comp, id)
+        && effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Relabelled { id: moved, .. } if *moved == id));
     execute(lp, effects);
     if held && lp.inner.comp.placement(id) == world::comp::Placement::Floating {
         let mut body = reply.wire_json();
@@ -1763,6 +1772,17 @@ fn execute_workspace_move(
         return ControlReply::Body(body);
     }
     reply
+}
+
+fn float_held_workspace_arrival(lp: &mut Loop, id: SurfaceId) -> bool {
+    let Some(window) = window_of(lp, id) else {
+        return false;
+    };
+    let Some(owner) = lp.inner.world_of_window(&window) else {
+        return false;
+    };
+    let (comp, space) = lp.inner.comp_space_of_mut(owner);
+    crate::geometry::float_held_arrival(comp, space, id, &window)
 }
 
 fn set_workspaces(
@@ -1911,12 +1931,7 @@ pub fn execute_from(lp: &mut Loop, effects: Vec<Effect>, origin: ActivationOrigi
             // The X11 half: an X11 window's HIDDEN and `_NET_WM_DESKTOP`
             // follow its workspace (the relabel).
             Effect::Relabelled { id, .. } => {
-                if let Some(window) = window_of(lp, id)
-                    && let Some(owner) = lp.inner.world_of_window(&window)
-                {
-                    let (comp, space) = lp.inner.comp_space_of_mut(owner);
-                    crate::geometry::float_held_arrival(comp, space, id, &window);
-                }
+                float_held_workspace_arrival(lp, id);
                 moved = true;
                 refit = true;
             }

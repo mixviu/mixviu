@@ -119,8 +119,8 @@ impl ClientLayout {
 }
 
 // Follow new sizes immediately. A matching reply rearms the two-change budget
-// before it is exhausted. A third consecutive mismatch pins the fit until
-// the area, gap, rule, source or minimums change.
+// before the fit pins. A third consecutive mismatch pins the fit until the
+// area, gap, rule, source or minimums change.
 const MAX_FIT_CHANGES: u8 = 2;
 
 /// The first buffer supplies a ratio. Once the client answers the resulting
@@ -230,7 +230,9 @@ fn client_fit(
         let exact = if fit.committed == committed {
             fit.exact
         } else {
-            along <= px.saturating_sub(inset).saturating_add(1) && across <= cross
+            let rotated = (fit.committed.w > fit.committed.h && committed.w < committed.h)
+                || (fit.committed.w < fit.committed.h && committed.w > committed.h);
+            !rotated && along <= px.saturating_sub(inset).saturating_add(1) && across <= cross
         };
         // A client can ceil to the next pixel. Keep the requested seam for
         // that reply, while still giving an undershoot back to its neighbour.
@@ -267,6 +269,7 @@ fn resolved(rule: SplitRule, fit: Option<ClientFit>) -> SplitRule {
 /// Every participant can change its minimum. Only the named side's
 /// committed size drives the seam, even if the fill client rounds too.
 pub(super) struct TileInput {
+    workspace: u32,
     minimum: (i32, i32),
     source_size: Option<Size<i32, Logical>>,
     awaiting_confirmation: bool,
@@ -282,7 +285,8 @@ pub(super) fn on_buffer(comp: &mut CompState, id: SurfaceId) {
     let source_size = input.and_then(|input| input.source_size);
     let current = source_size.map(|_| window.geometry().size);
     let source_changed = source_size != current;
-    let minimum_changed = input.is_some_and(|input| input.minimum != geometry::size_hints(window).0);
+    let minimum_changed =
+        input.is_some_and(|input| input.minimum != geometry::size_hints(window).0);
     let settling = input.is_some_and(|input| input.awaiting_confirmation)
         && current == slot::decided_size(window);
     if (input.is_none() || source_changed) && geometry::fullscreen_owns(window) {
@@ -290,11 +294,14 @@ pub(super) fn on_buffer(comp: &mut CompState, id: SurfaceId) {
         if let Some(spec) = comp.tile_specs.get(&key)
             && let SplitRule::Client { slot } = spec.rule
             && client_window(comp, &key.0, key.1, slot).is_some_and(|(source, _)| source == id)
-            && let Some(area) = comp.usable.get(output)
         {
+            let size = comp
+                .usable
+                .get(output)
+                .map_or_else(Size::default, |area| area.size);
             comp.tile_clients
                 .entry(key)
-                .or_insert_with(|| ClientLayout::pending(area.size))
+                .or_insert_with(|| ClientLayout::pending(size))
                 .fullscreen_buffer = Some((id, window.geometry().size));
             comp.tile_client_revision = None;
         }
@@ -338,10 +345,18 @@ pub(super) fn refresh_clients(comp: &mut CompState, space: &Space<Window>, usabl
         };
         let saved = comp.tile_clients.get(key).copied();
         let mut old = saved.unwrap_or_else(|| ClientLayout::pending(area.size));
+        if old.size.w == 0 || old.size.h == 0 {
+            old.size = area.size;
+        }
         let source = client_window(comp, &key.0, key.1, slot);
         old.fullscreen_buffer = old.fullscreen_buffer.filter(|&(id, size)| {
             source.is_some_and(|(owner, window)| owner == id && window.geometry().size == size)
         });
+        if let Some((id, window)) = source
+            && geometry::fullscreen_committed(window)
+        {
+            old.fullscreen_buffer = Some((id, window.geometry().size));
+        }
         if usable_changed && let Some(fit) = old.fit.as_mut() {
             fit.changes = 0;
         }
@@ -380,6 +395,7 @@ pub(super) fn refresh_clients(comp: &mut CompState, space: &Space<Window>, usabl
                 comp.tile_inputs.insert(
                     id,
                     TileInput {
+                        workspace: key.1,
                         minimum: geometry::size_hints(window).0,
                         source_size: (owner == Some(id)).then(|| window.geometry().size),
                         awaiting_confirmation: next.fit.is_some_and(|fit| {
@@ -545,6 +561,13 @@ pub(super) fn holds_placement(comp: &CompState, id: SurfaceId, placement: &Place
     comp.tile_clients
         .get(&(output.clone(), workspace(comp, id)))
         .is_some_and(|layout| layout.held)
+}
+
+pub(super) fn held_workspace_arrival(comp: &CompState, id: SurfaceId) -> bool {
+    comp.tile_inputs
+        .get(&id)
+        .is_none_or(|input| input.workspace != workspace(comp, id))
+        && holds_placement(comp, id, &comp.placement(id))
 }
 
 pub(super) fn set_spec(

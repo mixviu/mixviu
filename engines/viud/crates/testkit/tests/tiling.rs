@@ -415,6 +415,20 @@ fn check_wider_replies(extra: i32, settle: usize) {
             assert_eq!(h.client.state.toplevel_configures.len(), count);
         }
     }
+    if settle == 0 {
+        assert_eq!(slot::decided_size(&phone), Some((486, 1080).into()));
+    } else {
+        h.wire.inner.comp.reserved.insert(
+            "testkit-0".into(),
+            world::comp::usable::Reserved {
+                top: 540,
+                ..Default::default()
+            },
+        );
+        refresh_tiles(&mut h, &windows);
+        let view = command(&mut h, &phone, "comp.tiles.get", json!({}));
+        assert_ne!(view["split"], resting);
+    }
 }
 
 #[test]
@@ -441,7 +455,12 @@ fn client_split_stops_chasing_alternating_sizes() {
     h.roundtrip();
     let mut resting = Value::Null;
     let mut count = 0;
-    for (reply, (w, hgt)) in [(450, 1000), (486, 1080)].into_iter().cycle().take(10).enumerate() {
+    for (reply, (w, hgt)) in [(450, 1000), (486, 1080)]
+        .into_iter()
+        .cycle()
+        .take(10)
+        .enumerate()
+    {
         h.client.attach(&surface, w, hgt);
         h.roundtrip();
         refresh_tiles(&mut h, &windows);
