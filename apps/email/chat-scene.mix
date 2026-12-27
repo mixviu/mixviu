@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $chat=require("chat.mix")
 $dates=require("dates.mix")
+-- Three files, the most that don't scroll, measured 173 on a desk (2026-12-27).
 $draft_max=200
 $draft_natural=3
 
@@ -25,6 +26,11 @@ fn file_name($name)
   if grapheme_count($clean)<=64 then return $clean end
   return grapheme_substr($clean,0,31).."…"..grapheme_substr($clean,grapheme_count($clean)-32,32)
 end
+-- A server's own words can be long, and a draft row is not the place for them.
+fn brief($text)
+  if grapheme_count($text)<=120 then return $text end
+  return trim(grapheme_substr($text,0,119)).."…"
+end
 fn size_text($bytes)
   if $bytes<1024 then return to_string($bytes).." B" end
   $n=$bytes/1024
@@ -39,9 +45,14 @@ end
 fn file_label($file)
   return file_name($file.name).." · "..size_text($file.size)
 end
+-- "Saving 26%"; when all of it has moved, it still has to be checked and stored.
+fn moving($first,$word,$percent)
+  if $percent==nil then return $first end
+  return if $percent>=100 then "Finishing…" else $word.." "..to_string($percent).."%" end
+end
 fn transfer_text($transfer)
   if $transfer==nil then return "" end
-  $words={saving:"Saving…",opening:"Opening…",opened:"Opened"}
+  $words={saving:moving("Saving…","Saving",$transfer.percent),opening:moving("Opening…","Opening",$transfer.percent),opened:"Opened"}
   if $transfer.state=="saved" then return " · Saved as "..file_name(basename($transfer.path)).." in "..file_name(basename(dirname($transfer.path))) end
   return " · "..($words[$transfer.state] ?? $transfer.error)
 end
@@ -105,8 +116,8 @@ fn draft_rows($files,$enabled)
   $rows=[]
   for $item in $files
     $id="chat-draft-file-"..to_string($item.id)
-    $title=if $item.file!=nil then file_label($item.file) else file_name(basename($item.path)) end
-    $suffix=if $item.state=="adding" then " · Adding file…" elif $item.state=="failed" then " · "..($item.error ?? "Couldn’t add this file.") else "" end
+    $title=if $item.file!=nil then file_label($item.file) elif $item.size!=nil then file_label({name:basename($item.path),size:$item.size}) else file_name(basename($item.path)) end
+    $suffix=if $item.state=="adding" then " · "..moving("Adding file…","Adding",$item.percent) elif $item.state=="failed" then " · "..brief($item.error ?? "Couldn’t add this file.") else "" end
     push($rows,{id:$id,kind:"text",text:$title..$suffix})
     $choices=[choice("remove_file","Remove",{id:$item.id})]
     if $enabled and $item.state=="failed" then push($choices,choice("retry_file","Retry",{id:$item.id})) end

@@ -3,6 +3,18 @@
 -- Files in a chat: the job against a small file server, with the real child
 -- process and real transfers, then the owner's queue. Under five seconds.
 if args()[0]=="serve" then
+  -- The slow account stops half way until the job has said how far it is.
+  fn keep_progress($path)
+    $dir=path_join(env("XDG_RUNTIME_DIR"),"email-transfer")
+    for $wait=1 to 50
+      $seen=filter(ls($dir),fn($name)=ends_with($name,".at"))
+      if len($seen)>0 then
+        write_file($path,read_file(path_join($dir,$seen[0])))
+        return
+      end
+      sleep(0.05)
+    end
+  end
   $listener=tcp_listen("127.0.0.1",0)
   write_atomic(args()[1],to_string(tcp_local_addr($listener).port))
   $held={}
@@ -19,7 +31,12 @@ if args()[0]=="serve" then
       if $header=="Authorization: Bearer example-token" then $signed=true end
     end
     $body=buffer()
+    $slow=contains($line," /files/slow")
     while bytes_len($body)<$length
+      if $slow and bytes_len($body)>=$length/2 then
+        $slow=false
+        keep_progress(args()[1]..".put")
+      end
       buffer_push($body,tcp_recv($c,{timeout:3,max:65536}))
     end
     $status="404 Gone";$answer=string_to_bytes("{\"description\":\"\"}")
@@ -29,11 +46,25 @@ if args()[0]=="serve" then
       $held["b3:"..$hash]=$body
       $status="201 Created"
       $answer=string_to_bytes(json_encode({blob:"b3:"..$hash,name:"theirs.txt",type:"text/plain",size:$length,expires:"2026-12-28T00:00:00Z"}))
+    elif starts_with($line,"POST /files/slow") then
+      $hash=hash_blake3($body)
+      $held["b3:"..$hash]=$body
+      $status="201 Created"
+      $answer=string_to_bytes(json_encode({blob:"b3:"..$hash,name:"slow",type:"text/plain",size:$length}))
     elif starts_with($line,"POST /files/full") then
       $status="413 Full";$answer=string_to_bytes("{\"description\":\"There’s 2 MB left of your\\n share.\"}")
     elif starts_with($line,"POST /files/liar") then
       $status="201 Created"
       $answer=string_to_bytes(json_encode({blob:"b3:"..repeat("c",64),name:"x",type:"text/plain",size:$length}))
+    elif starts_with($line,"GET /files/slow/") then
+      $all=$held[url_decode(split(split($line," ")[1],"/")[3])]
+      tcp_send($c,"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "..to_string(bytes_len($all)).."\r\n\r\n")
+      $half=floor(bytes_len($all)/2)
+      tcp_send($c,slice($all,0,$half))
+      keep_progress(args()[1]..".get")
+      tcp_send($c,slice($all,$half))
+      tcp_close($c)
+      continue
     elif starts_with($line,"GET /files/server/") then
       $blob=url_decode(split(split($line," ")[1],"/")[3])
       if $held[$blob]!=nil then $status="200 OK";$answer=$held[$blob] end
@@ -106,6 +137,28 @@ try
     equal(hash_file($saved.body.path,"blake3"),hash_file($source,"blake3"))
   end
   equal(len(ls(path_join($root,"Downloads"))),2)
+  equal(ls(path_join($root,"email-transfer")),[])
+
+  -- A longer one says how far it is, both ways, and takes that note with it.
+  $long=path_join($root,"long.bin")
+  write_file($long,repeat("0123456789abcdef",1500000))
+  $slow=merge($session,{account:"slow",raw:{accounts:{slow:$session.raw.accounts.server}}})
+  $sent=$files.execute($entry,$slow,"chat.file.add",{path:$long,part:uuid()})
+  equal([$sent.rc,$sent.body.size],[0,24000000])
+  equal($files.execute($entry,$slow,"chat.file.save",{file:$sent.body,dir:$root,part:uuid()}).rc,0)
+  for $way in ["put","get"]
+    $note=json_parse(read_file(path_join($root,"port."..$way)))
+    equal([$note.size,$note.at>6000000,$note.at<24000000],[24000000,true,true])
+  end
+  equal(ls(path_join($root,"email-transfer")),[])
+  $part=uuid()
+  equal($files.progress($part),nil)
+  write_file($files.progress_path($part),json_encode({at:520000001,size:2000000000}))
+  equal($files.progress($part),{percent:26,size:2000000000})
+  write_file($files.progress_path($part),"{")
+  equal($files.progress($part),nil)
+  $files.forget_progress($part)
+  $files.forget_progress($part)
   equal(ls(path_join($root,"email-transfer")),[])
 
   -- Names chosen by the other person stay in the folder and show their type.
@@ -235,6 +288,22 @@ equal(chat_owner_actions().detach,true)
 -- Two at a time, each job told a path and never the content.
 equal(map($started,fn($job)=delete($job.args.args,"part")),[{path:"/tmp/a",file:nil,dir:nil},{path:"/tmp/b",file:nil,dir:nil}])
 equal(states(),["adding","adding","adding"])
+-- How far each is: shown when it changes, looked at only while one runs.
+$far={}
+$owned_chat_files.progress=fn($part)=$far[$part]
+$parts=map($started,fn($job)=$job.args.args.part)
+fn draft_texts()
+  return map(filter($owned_chat_scene.model($chat_state).draft_files.initial,fn($row)=$row.kind=="text"),fn($row)=$row.text)
+end
+equal(contains($timers,"chat-moves"),true)
+equal(chat_moves_look(),false)
+$far[$parts[1]]={percent:26,size:2000000000}
+equal([chat_moves_look(),chat_moves_look()],[true,false])
+equal(draft_texts(),["a · Adding file…","b · 1.9 GB · Adding 26%","c · Adding file…"])
+equal(chat_owner_info().percent.files,[nil,26,nil])
+$far[$parts[1]].percent=100
+equal([chat_moves_look(),draft_texts()[1]],[true,"b · 1.9 GB · Finishing…"])
+$far={}
 equal(chat_owner_info().files,["adding","adding","adding"])
 finish($started[1].id,{rc:0,body:$file})
 finish($started[0].id,{rc:10,body:{message:"There’s no room for this file."}})
@@ -275,6 +344,9 @@ fn row_of($name)
   return filter($owned_chat_scene.model($chat_state).lines.initial,fn($row)=starts_with($row.text ?? "",$name))[0].text
 end
 equal([row_of("mine"),row_of("theirs")],["mine.pdf · 47 KB","theirs.pdf · 47 KB · Saving…"])
+$far[$started[4].args.args.part]={percent:40,size:48213}
+equal([chat_moves_look(),row_of("mine"),row_of("theirs")],[true,"mine.pdf · 47 KB","theirs.pdf · 47 KB · Saving 40%"])
+$far={}
 -- Stop ends it, tidies its folder, and offers Save again.
 $tidied=[]
 $owned_chat_files.tidy=fn($effect)=$effect
@@ -312,6 +384,8 @@ chat_owner_command("email.chat.attach",{paths:["/tmp/later"]})
 chat_owner_forget("local")
 equal($stopped[len($stopped)-1],$started[6].id)
 equal([$chat_moves.running,$chat_moves.waiting],[{},[]])
+$timers=[]
+equal([chat_moves_look(),$timers],[false,[]])
 -- One file opened from two lines: the second waits and finds it in the cache.
 $from=len($started)
 for $n=1 to 2

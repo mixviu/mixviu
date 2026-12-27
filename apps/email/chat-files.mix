@@ -39,6 +39,49 @@ fn trouble($answer,$words)
   return $words
 end
 
+-- How far a running transfer is, for the window: the job writes it here.
+fn progress_path($part)
+  return path_join(env("XDG_RUNTIME_DIR") ?? "","email-transfer/"..$part..".at")
+end
+fn progress($part)
+  try
+    $seen=json_parse(read_file(progress_path($part)))
+    if type($seen.at)=="number" and type($seen.size)=="number" and $seen.size>0 then
+      return {percent:max(0,min(100,floor($seen.at*100/$seen.size))),size:$seen.size}
+    end
+  catch $none
+    -- Not begun, or just ended.
+  end
+  return nil
+end
+fn forget_progress($part)
+  for $path in [progress_path($part),progress_path($part)..".part"]
+    try
+      if exists($path) then remove($path) end
+    catch $gone
+    end
+  end
+end
+-- The child answers only at its end, but the system knows its place in the file:
+-- the one it reads, or the one it writes in our folder. Nil when it has none open.
+fn place($pid,$request)
+  $proc=path_join("/proc",to_string($pid))
+  try
+    $want=if $request.kind=="put" then realpath($request.path) else realpath(dirname($request.path)).."/" end
+    for $fd in ls(path_join($proc,"fd"))
+      try
+        $link=read_link(path_join($proc,"fd/"..$fd))
+        if $link==$want or ($request.kind=="get" and starts_with($link,$want)) then
+          return to_number(trim(split(split(read_file(path_join($proc,"fdinfo/"..$fd)),"\n")[0],":")[1]))
+        end
+      catch $closed
+      end
+    end
+  catch $ended
+  end
+  return nil
+end
+
 -- One child for each transfer; it ends with its job. Its request holds the
 -- sign-in, so it goes in the child’s environment and never to disk.
 fn move($request)
@@ -51,7 +94,7 @@ fn move($request)
     $path=path_join($dir,$old)
     -- Another transfer may drop it first.
     try
-      if re_match($old,"^[0-9a-f-]{36}\\.told(\\.part)?$") and time()-stat($path).mtime>172800 then remove($path) end
+      if re_match($old,"^[0-9a-f-]{36}\\.(told|at)(\\.part)?$") and time()-stat($path).mtime>172800 then remove($path) end
     catch $gone
     end
   end
@@ -63,9 +106,23 @@ fn move($request)
   try
     $pid=spawn([$mix,path_join(dirname(script_path()),"transfer.mix"),$told],{exit_event:true,env:{EMAIL_TRANSFER:json_encode($request)}})
     $turn=0
+    $at=nil
     while process_alive($pid) and not is_file($told)
       sleep(0.1)
       $turn=$turn+1
+      if $request.part!=nil and $turn%10==0 then
+        $now=place($pid,$request)
+        if $now!=nil and $now!=$at then
+          $at=$now
+          -- Only to look at: a transfer never fails for it.
+          try
+            $path=progress_path($request.part)
+            write_file($path..".part",json_encode({at:$at,size:$request.size}))
+            rename($path..".part",$path)
+          catch $unseen
+          end
+        end
+      end
       -- Other downloads and programs use the disk too, so keep looking.
       if $request.kind=="get" and $turn%10==0 and (room(dirname($request.path)) ?? 268435456)<134217728 and process_alive($pid) then
         kill($pid,9)
@@ -79,6 +136,7 @@ fn move($request)
     for $path in [$told,$told..".part"]
       if exists($path) then remove($path) end
     end
+    if $request.part!=nil then forget_progress($request.part) end
   end
 end
 fn request($e,$s,$url,$fields)
@@ -88,7 +146,7 @@ fn request($e,$s,$url,$fields)
   return merge({url:$r.url,headers:$headers,ca_pem:$r.ca_pem},$fields)
 end
 
-fn add($e,$s,$path)
+fn add($e,$s,$path,$part=nil)
   $cap=needed($s)
   if type($path)!="string" or not starts_with($path,"/") then raise("INVALID_ARGUMENT","The path must be absolute.") end
   try $stat=viu_files("stat",{path:$path}) catch $gone raise("NOT_FOUND","This file is no longer there.") end
@@ -98,7 +156,7 @@ fn add($e,$s,$path)
   if $name=="" then $name="File" end
   $url=$protocol.expand_url($cap.uploadUrl,{accountId:$s.account,name:$name})
   -- After the last byte the server still has to store the file.
-  $r=request($e,$s,$url,{kind:"put",path:$path,idle_timeout:60+ceil($seen.size/50000000)})
+  $r=request($e,$s,$url,{kind:"put",path:$path,size:$seen.size,part:$part,idle_timeout:60+ceil($seen.size/50000000)})
   $r.headers["Content-Type"]=$seen.type ?? "application/octet-stream"
   $answer=move($r)
   if $answer.status!=201 and $answer.status!=200 then raise("UNAVAILABLE",trouble($answer,"Couldn’t add this file.")) end
@@ -156,7 +214,7 @@ fn fetch($e,$s,$file,$dir,$name,$id)
   viu_private_directory($own)
   try
     $url=$protocol.expand_url($cap.downloadUrl,{accountId:$s.account,blob:$file.blob,name:$name})
-    $answer=move(request($e,$s,$url,{kind:"get",path:$part,size:$file.size,blake3:$hash,idle_timeout:60}))
+    $answer=move(request($e,$s,$url,{kind:"get",path:$part,part:$id,size:$file.size,blake3:$hash,idle_timeout:60}))
     if $answer.status!=200 or not is_file($part) then raise("UNAVAILABLE",trouble($answer,"Couldn’t get this file.")) end
     if stat($part).size!=$file.size then raise("UNAVAILABLE","The file arrived damaged. Try again.") end
     return $attachments.place($part,$dir,$name)
@@ -204,7 +262,7 @@ end
 
 fn execute($e,$s,$command,$a)
   try
-    if $command=="chat.file.add" then return {rc:0,body:add($e,$s,$a.path)} end
+    if $command=="chat.file.add" then return {rc:0,body:add($e,$s,$a.path,$a.part)} end
     if not $shape.file_ok($a.file) then raise("INVALID_ARGUMENT","This isn’t a file from a chat.") end
     return {rc:0,body:if $command=="chat.file.open" then open($e,$s,$a) else save($e,$s,$a) end}
   catch $message,$error

@@ -139,10 +139,31 @@ fn chat_moves_pump()
       end
     end
     $chat_moves.waiting=filter($chat_moves.waiting,fn($item)=$item.ticket!=$effect.ticket)
-    if $state=="started" then $chat_moves.running[$id]=$effect
+    if $state=="started" then
+      $chat_moves.running[$id]=$effect
+      chat_moves_watch()
     elif $state=="failed" then chat_moves_answer($effect,{rc:10,body:{error_code:"SERVER",message:"Couldn’t start. Try again."}})
     else chat_moves_answer($effect,{rc:10,body:{error_code:"NOT_CONNECTED",message:"Not connected. Try again."}}) end
   end
+end
+-- Once a second, and only while a file moves.
+fn chat_moves_watch()
+  viu_timer("email-chat-moves",1000,{kind:"chat-moves"})
+end
+-- True when there is something new to show.
+fn chat_moves_look()
+  global $chat_moves
+  $new=false
+  for $id in keys($chat_moves.running)
+    $effect=$chat_moves.running[$id]
+    $seen=$owned_chat_files.progress($effect.part)
+    if $seen==nil or $seen.percent==$effect.percent then continue end
+    $chat_moves.running[$id].percent=$seen.percent
+    chat_owner_update({kind:"moved",slot:$effect.slot,id:$effect.id,key:$effect.key,ticket:$effect.ticket,percent:$seen.percent,size:$seen.size})
+    $new=true
+  end
+  if len(keys($chat_moves.running))>0 then chat_moves_watch() end
+  return $new and chat_owner_pane()!=nil
 end
 fn chat_moves_answer($effect,$result)
   if $effect.kind=="attach" then chat_owner_update({kind:"attached",slot:$effect.slot,id:$effect.id,ticket:$effect.ticket,result:$result})
@@ -165,6 +186,7 @@ fn chat_moves_cancel($effect)
   if $chat_moves.running[$id]!=nil then
     $stopped=$chat_moves.running[$id]
     chat_moves_stop($id)
+    $owned_chat_files.forget_progress($stopped.part)
     -- The job has ended, so nothing writes there now.
     if $stopped.kind!="attach" then
       try $owned_chat_files.tidy($stopped) catch $left $status="Part of a stopped file is still in the folder." end
@@ -335,6 +357,7 @@ fn chat_owner_info()
   if $chat_state.files_enabled or len($pane.files)>0 or len(keys($pane.transfers ?? {}))>0 then
     $info.files=map($pane.files,fn($file)=$file.state)
     $info.transfers=map(values($pane.transfers ?? {}),fn($transfer)=$transfer.state)
+    $info.percent={files:map($pane.files,fn($file)=$file.percent),transfers:map(values($pane.transfers ?? {}),fn($transfer)=$transfer.percent)}
   end
   return $info
 end

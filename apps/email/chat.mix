@@ -614,7 +614,7 @@ fn attachment($p,$e,$ticket,$slot,$effects)
     $file={id:$ticket,ticket:$ticket,path:$e.path,state:"adding"}
     $p.files=concat($p.files,[$file])
   elif $e.kind=="retry_file" and $index!=nil and $p.files[$index].state=="failed" then
-    $file=merge($p.files[$index],{ticket:$ticket,state:"adding",error:nil})
+    $file=merge($p.files[$index],{ticket:$ticket,state:"adding",error:nil,percent:nil})
     $p.files[$index]=$file
   elif $e.kind=="remove_file" and $index!=nil then
     if $p.files[$index].state=="adding" then push($effects,{kind:"cancel-file",slot:$slot,ticket:$p.files[$index].ticket}) end
@@ -631,6 +631,18 @@ fn attachment($p,$e,$ticket,$slot,$effects)
     push($effects,{kind:"attach",slot:$slot,account:$p.account,id:$file.id,ticket:$file.ticket,path:$file.path})
   end
   return {pane:$p,effects:$effects}
+end
+-- How far a running transfer is. An older one's news changes nothing.
+fn moved($p,$e)
+  if $e.key!=nil then
+    if (($p.transfers ?? {})[$e.key] ?? {}).ticket==$e.ticket then $p.transfers[$e.key].percent=$e.percent end
+    return $p
+  end
+  $index=file_index($p.files,$e.id)
+  if $index!=nil and $p.files[$index].ticket==$e.ticket and $p.files[$index].state=="adding" then
+    $p.files[$index]=merge($p.files[$index],{percent:$e.percent,size:$e.size})
+  end
+  return $p
 end
 -- Several files at once, from the requester, a drop or the Bus.
 fn add_files($s,$slot,$paths,$effects)
@@ -776,6 +788,8 @@ fn update_pane($s,$e,$now)
         $p.capable=false
       end
       $p.sendable=$e.send==true
+    elif $kind=="moved" then
+      $p=moved($p,$e)
     elif $kind=="transferred" then
       if (($p.transfers ?? {})[$e.key] ?? {}).ticket==$e.ticket then
         $r=$e.result ?? {}

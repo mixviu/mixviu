@@ -197,8 +197,16 @@ for $n in [1,3,4,10]
   $many=$chat_state
   $many.panes[$slot].files=map(range(1,$n),fn($id)={id:$id,path:"/tmp/note.txt",state:"failed"})
   $props=$chat_scene.model($many).draft_files.properties
-  check(if $n<=3 then $props.scroll==false else $props.max_height==200 end,to_string($n).." draft files: "..json_encode($props))
+  check(if $n<=3 then $props.scroll==false else $props.max_height==200 and $props.scroll!=false end,to_string($n).." draft files: "..json_encode($props))
 end
+$one_file=$chat_state
+$chat_state.panes[$slot].files=[{id:1,path:"/tmp/film.mp4",state:"adding"},{id:2,path:"/tmp/film.mp4",state:"adding",percent:26,size:2000000000},
+  {id:3,path:"/tmp/film.mp4",state:"adding",percent:100,size:2000000000},{id:4,path:"/tmp/film.mp4",state:"failed",error:repeat("word ",60)}]
+verify_scene("four files in a draft")
+$texts=map(filter($chat_scene.model($chat_state).draft_files.initial,fn($row)=$row.kind=="text"),fn($row)=$row.text)
+check(deep_eq(slice($texts,0,3),["film.mp4 · Adding file…","film.mp4 · 1.9 GB · Adding 26%","film.mp4 · 1.9 GB · Finishing…"]),"how far each file is: "..json_encode($texts))
+check(ends_with($texts[3],"word…") and grapheme_count($texts[3])<=11+120,"a long refusal is cut: "..$texts[3])
+$chat_state=$one_file
 $closed_requester=$chat_state
 $chat_state=$chat.update_pane($chat_state,{kind:"pick_files"},0).state
 verify_scene("choosing files")

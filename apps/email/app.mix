@@ -350,6 +350,10 @@ on viu.timer
   if $a.kind=="chat-wait" then chat_owner_update(merge($a,{kind:"timer"}));publish_email();return end
   if $a.kind=="chat-events" then chat_live_timer($a);return end
   if $a.kind=="chat-files" then chat_moves_pump();publish_email();return end
+  if $a.kind=="chat-moves" then
+    if chat_moves_look() then publish_email() end
+    return
+  end
   if $a.kind=="config" then
     try config_save() catch $failed $status="Window settings not saved: "..$failed end
     return
