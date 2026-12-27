@@ -115,8 +115,8 @@ fn screenshot_command_line_starts_a_capture() {
         ["comp-test", "/tmp/saved", "/tmp/raw"]
     );
 
-    // The capture's job has no Bus here; its result is never collected.
-    let jobs = viu::jobs::Jobs::new(1, Arc::new(|| {}));
+    // The capture's job has no Bus here, and the app is never given its result.
+    let mut jobs = viu::jobs::Jobs::new(1, Arc::new(|| {}));
     let (tx, rx) = mpsc::channel();
     let mut runtime = Runtime::new(
         9,
@@ -126,7 +126,13 @@ fn screenshot_command_line_starts_a_capture() {
         Some(jobs.backend(None)),
     );
     runtime.load(print.program).unwrap();
-    let loaded = next(&runtime, &rx);
+    // Starting a job waits for its host, for at most five seconds.
+    let loaded = loop {
+        jobs.poll();
+        if rx.recv_timeout(Duration::from_millis(10)).is_ok() {
+            break runtime.try_completion().unwrap();
+        }
+    };
     assert!(loaded.error.is_none(), "{:?}", loaded.error);
     runtime.event("screenshot.info".into(), json!({})).unwrap();
     let info = next(&runtime, &rx).reply.unwrap();
