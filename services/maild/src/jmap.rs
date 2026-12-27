@@ -1790,10 +1790,13 @@ mod push_tests {
             let conn = state.db.conn.lock().unwrap();
             (1..=200)
                 .map(|n| {
-                    conn.query_row(
-                "INSERT INTO accounts(email,password) VALUES(?1,'unused') RETURNING chat_key",
-                [format!("peer{n}@example.com")], |r| r.get::<_,String>(0),
-            ).unwrap()
+                    let key = uuid::Uuid::new_v4().to_string();
+                    conn.execute(
+                        "INSERT INTO accounts(email,password,chat_key) VALUES(?1,'unused',?2)",
+                        rusqlite::params![format!("peer{n}@example.com"), key],
+                    )
+                    .unwrap();
+                    key
                 })
                 .collect()
         };
