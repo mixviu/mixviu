@@ -561,8 +561,12 @@ print(json_encode($highest))'
     if $detail == "" then $detail = $probe.error ?? "guest Mix failed" end
     refuse("SETTINGS","Cannot read guest settings under /etc/mix/settingsd. Nothing has changed.\n" .. $detail)
   end
-  $stored = json_parse($probe.stdout)
-  if $stored == nil then return end
+  $answer = trim($probe.stdout ?? "")
+  if $answer == "null" then return end
+  if not re_match($answer,'^[1-9][0-9]{0,9}$') then
+    refuse("SETTINGS","CT " .. $id .. " gave no usable answer about its settings registry. Nothing has changed. Inspect with sudo pct exec " .. $id .. " -- grep -m 1 registry_version /etc/mix/settingsd/default/desktop.conf.mix")
+  end
+  $stored = to_number($answer)
   $supported = $manifest.settings_registry
   if not has_key($manifest,"settings_registry") then
     $rollback = install_upgrade_rollback($io,$node,$id)

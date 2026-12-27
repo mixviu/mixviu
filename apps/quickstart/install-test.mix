@@ -211,6 +211,7 @@ fn fake_upgrade_run($argv,$timeout)
     $settings = "/etc/mix/settingsd"
     if contains($cmd[3],$settings) then
       expect($fixture.steps[0] == "verify","Guest settings accessed before release verification")
+      if $fixture.settings_answer != nil then return {ok:true,stdout:$fixture.settings_answer,stderr:""} end
       $r = run_argv([realpath("/proc/self/exe"),$cmd[1],$cmd[2],
         replace($cmd[3],$settings,$fixture.settings_root)],{timeout:$timeout})
       $r.stderr = replace($r.stderr,$fixture.settings_root,$settings)
@@ -349,7 +350,9 @@ fn test_upgrade_settings($base,$root,$legacy_args,$io)
     {name:"legacy manifest",versions:[12],legacy:true,dry:true},
     {name:"no store",versions:[],dry:true},
     {name:"malformed store",versions:[],malformed:true,dry:true,blocked:true},
-    {name:"unreadable store",versions:[],unreadable:true,blocked:true}
+    {name:"unreadable store",versions:[],unreadable:true,blocked:true},
+    {name:"empty answer",versions:[12],answer:"",dry:true,blocked:true},
+    {name:"answer that is not a number",versions:[12],answer:"{}",blocked:true}
   ]
     $fixture.settings_root = trim(run_argv_must(["mktemp","-d",$base .. "/profiles.XXXXXX"]))
     for $i,$version in $case.versions
@@ -363,6 +366,7 @@ fn test_upgrade_settings($base,$root,$legacy_args,$io)
       if $case.malformed then write_file($bad_file,"{ broken")
       else symlink("missing.conf.mix",$bad_file) end
     end
+    $fixture.settings_answer = $case.answer
     $fixture.commands = []
     $fixture.steps = []
     $fixture.lines = []
@@ -376,6 +380,8 @@ fn test_upgrade_settings($base,$root,$legacy_args,$io)
       if $case.blocked then
         if $case.malformed or $case.unreadable then
           rejected($call,"SETTINGS","/etc/mix/settingsd/bad/desktop.conf.mix")
+        elif $case.answer != nil then
+          rejected($call,"SETTINGS","no usable answer")
         else
           $message = rejected($call,"SETTINGS",$rollback)
           expect(contains($message,"registry 12") and contains($message,"supports registry 10") and
@@ -404,6 +410,7 @@ fn test_upgrade_settings($base,$root,$legacy_args,$io)
   end
   if len($failures) > 0 then raise("TEST",join($failures,"\n")) end
   $fixture.settings_root = $base .. "/no-settings-root"
+  $fixture.settings_answer = nil
 end
 
 $scratch = env("MIXIT_INSTALL_TEST_SCRATCH","/var/tmp")
