@@ -119,7 +119,14 @@ fn a_cover_destroys_strokes_and_leaves_the_rest() {
     regions(&root, "regions.json", json!([rect("cover", cover)]));
     let receipt = ok(
         &root,
-        &["redact", "card.png", "out.png", "--regions", "regions.json", "--json"],
+        &[
+            "redact",
+            "card.png",
+            "out.png",
+            "--regions",
+            "regions.json",
+            "--json",
+        ],
     );
     let output = read_rgb(&root.path().join("out.png"));
     let before = energy(&original, W, cover);
@@ -184,7 +191,11 @@ fn later_entries_win() {
         } else {
             &covered
         };
-        assert_eq!(cover_keep[i * 3..][..3], expected[i * 3..][..3], "pixel {i}");
+        assert_eq!(
+            cover_keep[i * 3..][..3],
+            expected[i * 3..][..3],
+            "pixel {i}"
+        );
     }
 }
 
@@ -206,7 +217,11 @@ fn output_carries_no_metadata_or_profile() {
         .unwrap()
         .write_image_data(&[200, 40, 90, 128].repeat(64 * 48))
         .unwrap();
-    regions(&root, "regions.json", json!([rect("cover", [0, 0, 32, 48])]));
+    regions(
+        &root,
+        "regions.json",
+        json!([rect("cover", [0, 0, 32, 48])]),
+    );
     for out in ["clean.png", "clean.jpg", "clean.webp"] {
         ok(
             &root,
@@ -266,8 +281,17 @@ fn mistakes_are_refused_with_a_hint() {
         "below the floor of 16",
         "av redact card.png out.png --regions ok.json --factor 16 --json",
     );
-    regions(&root, "outside.json", json!([rect("cover", [400, 0, 81, 10])]));
-    refused(&root, &with("outside.json"), "480x288 image", "av redact card.png");
+    regions(
+        &root,
+        "outside.json",
+        json!([rect("cover", [400, 0, 81, 10])]),
+    );
+    refused(
+        &root,
+        &with("outside.json"),
+        "480x288 image",
+        "av redact card.png",
+    );
     regions(&root, "empty.json", json!([]));
     refused(&root, &with("empty.json"), "empty", "av redact card.png");
     regions(&root, "keeps.json", json!([rect("keep", [0, 0, 10, 10])]));
@@ -283,8 +307,18 @@ fn mistakes_are_refused_with_a_hint() {
         r#"{"regions":[{"op":"cover","x":0,"y":0,"w":10.5,"h":10}]}"#,
     )
     .unwrap();
-    refused(&root, &with("fraction.json"), "w is 10.5", "av redact card.png");
-    refused(&root, &with("missing.json"), "does not exist", "--regions missing.json");
+    refused(
+        &root,
+        &with("fraction.json"),
+        "w is 10.5",
+        "av redact card.png",
+    );
+    refused(
+        &root,
+        &with("missing.json"),
+        "does not exist",
+        "--regions missing.json",
+    );
     refused(
         &root,
         &["absent.png", "out.png", "--regions", "ok.json"],

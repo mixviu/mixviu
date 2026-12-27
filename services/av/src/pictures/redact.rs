@@ -120,7 +120,14 @@ impl Args {
 fn usage<T>(reason: &str) -> Result<T> {
     hint::refuse(
         format!("{reason}. Usage: av redact IN OUT --regions FILE [--factor N] [--json]"),
-        hint::command(["av", "redact", "in.png", "out.png", "--regions", "regions.json"]),
+        hint::command([
+            "av",
+            "redact",
+            "in.png",
+            "out.png",
+            "--regions",
+            "regions.json",
+        ]),
     )
 }
 
@@ -223,7 +230,10 @@ pub fn run(raw: &[OsString]) -> Result<u8> {
     if !source.enabled() {
         return hint::refuse(
             format!("{} support is disabled in this build", source.name()),
-            format!("cargo build --release -p av --features image-{}", source.name()),
+            format!(
+                "cargo build --release -p av --features image-{}",
+                source.name()
+            ),
         );
     }
     if args.output.symlink_metadata().is_ok() {
@@ -259,7 +269,12 @@ pub fn run(raw: &[OsString]) -> Result<u8> {
             "av redact covers stills, and this input is animated. Save one frame first.",
             format!(
                 "{} && {} && {}",
-                hint::command([OsStr::new("av"), OsStr::new("convert"), input.as_os_str(), webm.as_os_str()]),
+                hint::command([
+                    OsStr::new("av"),
+                    OsStr::new("convert"),
+                    input.as_os_str(),
+                    webm.as_os_str()
+                ]),
                 hint::command([
                     OsStr::new("av"),
                     OsStr::new("frame"),
@@ -371,7 +386,8 @@ fn parse_regions(bytes: &[u8]) -> std::result::Result<Vec<Region>, String> {
                 ));
             }
         };
-        let number = |key: &str| match entry.get(key) {
+        let number = |key: &str| {
+            match entry.get(key) {
             Some(Value::Number(n)) => n
                 .as_u64()
                 .and_then(|n| u32::try_from(n).ok())
@@ -384,6 +400,7 @@ fn parse_regions(bytes: &[u8]) -> std::result::Result<Vec<Region>, String> {
                 "regions[{i}].{key} is {}; use a whole number of physical pixels",
                 got.map_or("missing".into(), Value::to_string)
             )),
+        }
         };
         let region = Region {
             op,
@@ -393,7 +410,9 @@ fn parse_regions(bytes: &[u8]) -> std::result::Result<Vec<Region>, String> {
             h: number("h")?,
         };
         if region.w == 0 || region.h == 0 {
-            return Err(format!("regions[{i}] has no area; w and h must be at least 1"));
+            return Err(format!(
+                "regions[{i}] has no area; w and h must be at least 1"
+            ));
         }
         regions.push(region);
     }
@@ -569,7 +588,11 @@ fn box_radii(sigma: f32) -> [usize; 3] {
     let l = lower as f64;
     let narrow = ((twelve - 3.0 * l * l - 12.0 * l - 9.0) / (-4.0 * l - 4.0)).round();
     std::array::from_fn(|i| {
-        let size = if (i as f64) < narrow { lower } else { lower + 2 };
+        let size = if (i as f64) < narrow {
+            lower
+        } else {
+            lower + 2
+        };
         (size - 1) / 2
     })
 }
@@ -669,7 +692,10 @@ mod tests {
     #[test]
     fn a_flat_area_stays_its_colour() {
         let flat = image(40, 30, |_, _| [12, 200, 77]);
-        assert_eq!(frost(&flat, 40, [3, 2, 37, 28], 16), [12, 200, 77].repeat(37 * 28));
+        assert_eq!(
+            frost(&flat, 40, [3, 2, 37, 28], 16),
+            [12, 200, 77].repeat(37 * 28)
+        );
     }
 
     #[test]
@@ -694,15 +720,42 @@ mod tests {
             assert!(reason.contains(needle), "{text}: {reason}");
         };
         refused(r#"{"regions":[]}"#, "empty");
-        refused(r#"{"regions":[{"op":"keep","x":0,"y":0,"w":1,"h":1}]}"#, "no cover");
-        refused(r#"{"regions":[{"op":"blur","x":0,"y":0,"w":1,"h":1}]}"#, "\"blur\"");
-        refused(r#"{"regions":[{"op":"cover","x":0.5,"y":0,"w":1,"h":1}]}"#, "x is 0.5");
-        refused(r#"{"regions":[{"op":"cover","x":0,"y":0,"w":1.0,"h":1}]}"#, "w is 1.0");
-        refused(r#"{"regions":[{"op":"cover","x":-1,"y":0,"w":1,"h":1}]}"#, "x is -1");
-        refused(r#"{"regions":[{"op":"cover","x":0,"y":0,"w":1}]}"#, "h is missing");
-        refused(r#"{"regions":[{"op":"cover","x":0,"y":0,"w":0,"h":1}]}"#, "no area");
-        refused(r#"{"regions":[{"op":"cover","x":0,"y":0,"w":1,"h":1,"z":1}]}"#, "\"z\"");
-        refused(r#"{"regions":[{"op":"cover","x":"1","y":0,"w":1,"h":1}]}"#, "x is \"1\"");
+        refused(
+            r#"{"regions":[{"op":"keep","x":0,"y":0,"w":1,"h":1}]}"#,
+            "no cover",
+        );
+        refused(
+            r#"{"regions":[{"op":"blur","x":0,"y":0,"w":1,"h":1}]}"#,
+            "\"blur\"",
+        );
+        refused(
+            r#"{"regions":[{"op":"cover","x":0.5,"y":0,"w":1,"h":1}]}"#,
+            "x is 0.5",
+        );
+        refused(
+            r#"{"regions":[{"op":"cover","x":0,"y":0,"w":1.0,"h":1}]}"#,
+            "w is 1.0",
+        );
+        refused(
+            r#"{"regions":[{"op":"cover","x":-1,"y":0,"w":1,"h":1}]}"#,
+            "x is -1",
+        );
+        refused(
+            r#"{"regions":[{"op":"cover","x":0,"y":0,"w":1}]}"#,
+            "h is missing",
+        );
+        refused(
+            r#"{"regions":[{"op":"cover","x":0,"y":0,"w":0,"h":1}]}"#,
+            "no area",
+        );
+        refused(
+            r#"{"regions":[{"op":"cover","x":0,"y":0,"w":1,"h":1,"z":1}]}"#,
+            "\"z\"",
+        );
+        refused(
+            r#"{"regions":[{"op":"cover","x":"1","y":0,"w":1,"h":1}]}"#,
+            "x is \"1\"",
+        );
         refused(r#"{"rects":[]}"#, "\"rects\"");
         refused("[", "not valid JSON");
         let ok = parse_regions(
@@ -716,8 +769,9 @@ mod tests {
 
     #[test]
     fn alpha_flattens_over_black() {
-        assert_eq!(flatten(&[200, 100, 50, 255, 200, 100, 50, 0, 255, 255, 255, 128]), [
-            200, 100, 50, 0, 0, 0, 128, 128, 128
-        ]);
+        assert_eq!(
+            flatten(&[200, 100, 50, 255, 200, 100, 50, 0, 255, 255, 255, 128]),
+            [200, 100, 50, 0, 0, 0, 128, 128, 128]
+        );
     }
 }
