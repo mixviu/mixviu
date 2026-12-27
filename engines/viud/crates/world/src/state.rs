@@ -563,6 +563,7 @@ impl Orchestrator {
         output: &smithay::output::Output,
         location: smithay::utils::Point<i32, smithay::utils::Logical>,
     ) {
+        crate::comp::output_scale::before_hotplug(self, false);
         self.output_scales.apply_or_report(output);
         self.for_each_space(|_, space| {
             space.map_output(output, location);
@@ -577,6 +578,7 @@ impl Orchestrator {
     /// from the list, and the retain pass inside `refresh_outputs_with` is what turns
     /// that into `wl_surface.leave`.
     pub fn unmap_output_everywhere(&mut self, output: &smithay::output::Output) {
+        crate::comp::output_scale::before_hotplug(self, true);
         self.for_each_space(|_, space| {
             space.unmap_output(output);
             space.refresh_outputs_with(|_window, _output| Some(unclipped()));
