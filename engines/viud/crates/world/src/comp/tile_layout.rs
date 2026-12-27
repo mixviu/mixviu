@@ -102,7 +102,8 @@ fn gap_share(gap: i32, size: Size<i32, Logical>, trailing: bool) -> i32 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct ClientLayout {
     fit: Option<ClientFit>,
-    fullscreen_buffer: Option<(SurfaceId, Size<i32, Logical>)>,
+    // A buffer made for the whole screen or a fill, not for the tile.
+    whole_area_buffer: Option<(SurfaceId, Size<i32, Logical>)>,
     size: Size<i32, Logical>,
     held: bool,
 }
@@ -111,7 +112,7 @@ impl ClientLayout {
     fn pending(size: Size<i32, Logical>) -> Self {
         Self {
             fit: None,
-            fullscreen_buffer: None,
+            whole_area_buffer: None,
             size,
             held: false,
         }
@@ -211,10 +212,10 @@ fn client_fit(
         .saturating_sub(axes(side, available).0)
         .saturating_add(gap_share(gap(comp, window), area.size, side.trailing()));
     let same_area = previous.filter(|fit| fit.available == available && fit.inset == inset);
-    // An exit ack can reuse the fullscreen buffer. Use the saved tiled
-    // dimensions until the client commits a different size.
-    let reusing_fullscreen = layout.fullscreen_buffer == Some((id, current));
-    let committed = if reusing_fullscreen {
+    // The client may still show the buffer it made for the whole screen or a
+    // fill. Use the saved tiled dimensions until it commits a different size.
+    let reusing_buffer = layout.whole_area_buffer == Some((id, current));
+    let committed = if reusing_buffer {
         previous?.committed
     } else {
         current
@@ -311,7 +312,7 @@ pub(super) fn on_buffer(comp: &mut CompState, id: SurfaceId) {
             comp.tile_clients
                 .entry(key)
                 .or_insert_with(|| ClientLayout::pending(size))
-                .fullscreen_buffer = Some((id, window.geometry().size));
+                .whole_area_buffer = Some((id, window.geometry().size));
             comp.tile_client_revision = None;
         }
     }
@@ -358,13 +359,16 @@ pub(super) fn refresh_clients(comp: &mut CompState, space: &Space<Window>, usabl
             old.size = area.size;
         }
         let source = client_window(comp, &key.0, key.1, slot);
-        old.fullscreen_buffer = old.fullscreen_buffer.filter(|&(id, size)| {
+        old.whole_area_buffer = old.whole_area_buffer.filter(|&(id, size)| {
             source.is_some_and(|(owner, window)| owner == id && window.geometry().size == size)
         });
         if let Some((id, window)) = source
-            && geometry::fullscreen_committed(window)
+            && (geometry::fullscreen_committed(window)
+                || spec.fill
+                    && slot::decided_size(window) == Some(window.geometry().size)
+                    && can_fill(comp, space, id, &key.0, key.1, None))
         {
-            old.fullscreen_buffer = Some((id, window.geometry().size));
+            old.whole_area_buffer = Some((id, window.geometry().size));
         }
         if usable_changed && let Some(fit) = old.fit.as_mut() {
             fit.changes = 0;
@@ -614,7 +618,7 @@ pub(super) fn set_spec(
     let mut layout = ClientLayout::pending(area.size);
     if let Some((slot, window)) = source {
         if let Some(old) = comp.tile_clients.get(&key) {
-            layout.fullscreen_buffer = old.fullscreen_buffer;
+            layout.whole_area_buffer = old.whole_area_buffer;
             layout.fit = old.fit.filter(|_| current.rule == spec.rule);
             if let Some(fit) = layout.fit.as_mut() {
                 fit.changes = 0;
