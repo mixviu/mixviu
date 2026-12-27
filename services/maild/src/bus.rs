@@ -20,6 +20,7 @@ pub mod accounts;
 pub mod attachments;
 pub mod bayesian;
 pub mod blobs;
+mod chat_lab;
 pub mod diagnostics;
 pub mod dkim;
 pub mod props_publisher;
@@ -769,6 +770,7 @@ async fn dispatch_loop(
     let client = connection.client();
     let mut transfers = crate::blob_lane::Transfers::default();
     let mut maintenance = tokio::task::JoinSet::new();
+    let mut chat_readers = chat_lab::Readers::default();
     while let Some(delivery) = connection.recv_shared().await {
         if !client.is_connected() {
             break;
@@ -863,7 +865,9 @@ async fn dispatch_loop(
             discovery: client,
             max_message_size,
         };
-        let (rc, body) = if cmd.command.starts_with("maild.sieve.") {
+        let (rc, body) = if cmd.command == "maild.chat-lab.watch" && crate::chat_lab::root().is_some() {
+            chat_readers.watch(&connection, &db, cmd, caller).await
+        } else if cmd.command.starts_with("maild.sieve.") {
             sieve::dispatch(cmd, &db).await
         } else if cmd.command == "maild.queue.cancel" {
             if let Some(actor) = submission_actor(cmd, caller) {

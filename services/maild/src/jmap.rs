@@ -205,6 +205,9 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
     capabilities.insert(CAPABILITY_CONTACTS.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_PIM.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_MIME_LIMITS.into(), serde_json::json!({}));
+    if crate::chat_lab::root().is_some() {
+        capabilities.insert(crate::chat_lab::VENDOR.into(), serde_json::json!({"version":1}));
+    }
 
     let mut account_caps = HashMap::new();
     account_caps.insert(
@@ -240,6 +243,9 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
         }),
     );
     account_caps.insert(CAPABILITY_MIME_LIMITS.into(), serde_json::json!({}));
+    if crate::chat_lab::root().is_some() {
+        account_caps.insert(crate::chat_lab::VENDOR.into(), serde_json::json!({"version":1}));
+    }
 
     let mut accounts = HashMap::new();
     accounts.insert(
@@ -479,6 +485,7 @@ async fn dispatch(
         "Email/set" => email::set(db, mailstore, account_id, args, classifier).await,
         "Email/changes" => email::changes(mailstore, account_id, args).await,
         "Email/import" => email::import(db, mailstore, account_id, args).await,
+        "Chat/lines" => crate::chat_lab::lines(db, mailstore, account_id, args).await,
 
         "Thread/get" => thread::get(db, mailstore, account_id, args).await,
         "Thread/changes" => thread::changes(db, account_id, args).await,

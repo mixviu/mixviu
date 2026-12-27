@@ -1730,6 +1730,18 @@ pub async fn set(
     // ---- create ----
     if let Some(create) = args.get("create").and_then(|v| v.as_object()) {
         for (client_id, entry) in create {
+            if entry.get(crate::chat_lab::VENDOR).is_some() {
+                match crate::chat_lab::create(db, mailstore, account_id, entry).await {
+                    Ok(line) => { created_map.insert(client_id.clone(), line); }
+                    Err(error) => {
+                        not_created.insert(client_id.clone(), SetError {
+                            error_type: "invalidProperties".into(),
+                            description: Some(error.to_string()),
+                        });
+                    }
+                }
+                continue;
+            }
             // `Email/set create` is non-idempotent: two `create`
             // entries for the same blob produce two distinct emails
             // (matches both RFC 8621 default semantics and the

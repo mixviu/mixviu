@@ -29,6 +29,7 @@ pub mod jmap;
 pub mod keyword;
 pub mod maillog;
 pub mod mailstore;
+mod chat_lab;
 pub mod props;
 pub mod rdns;
 pub mod retention_worker;
