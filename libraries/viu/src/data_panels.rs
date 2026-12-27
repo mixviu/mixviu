@@ -190,7 +190,16 @@ fn block(
             },
             _=>{
                 let content=styled(v,text(v,"text"));
-                let r=if v["error"]==true {ui.colored_label(ui.visuals().error_fg_color,content)}else{ui.add(egui::Label::new(content).wrap())};
+                let label=|ui: &mut Ui| if v["error"]==true {ui.colored_label(ui.visuals().error_fg_color,content)}else{ui.add(egui::Label::new(content).wrap())};
+                let aside=text(v,"aside");
+                let r=if aside.is_empty() {label(ui)} else {
+                    // Not selectable: copied text must not carry it.
+                    let end=egui::Label::new(egui::RichText::new(aside).small().weak()).selectable(false);
+                    let height=ui.text_style_height(&egui::TextStyle::Body);
+                    let (row,end)=egui::Sides::new().height(height).shrink_left().wrap().show(ui,label,|ui| ui.add(end));
+                    geometry.insert(format!("{parent}.{}.aside",text(v,"id")),end.rect);
+                    row
+                };
                 geometry.insert(format!("{parent}.{}",text(v,"id")),r.rect);
             }
         }

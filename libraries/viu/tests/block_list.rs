@@ -16,6 +16,27 @@ fn row(id: &str, lines: usize) -> Value {
     json!({"id":id,"kind":"text","text":format!("{id}{}", "\nline".repeat(lines - 1))})
 }
 
+#[test]
+fn an_aside_sits_at_the_right_of_its_row() {
+    let mut list = List::new(0, json!({}));
+    list.rows = vec![
+        json!({"id":"short","kind":"text","text":"Ann","aside":"21:45"}),
+        json!({"id":"long","kind":"text","text":"word ".repeat(60),"aside":"Sat 21:45"}),
+        json!({"id":"plain","kind":"text","text":"Hello"}),
+    ];
+    for _ in 0..3 {
+        list.frame(vec![]);
+    }
+    let at = |id: &str| list.widgets.geometry[&format!("blocks.{id}")];
+    assert!(!list.widgets.geometry.contains_key("blocks.plain.aside"));
+    assert!((at("short.aside").right() - at("long.aside").right()).abs() <= 1.0);
+    assert!(at("short.aside").left() > at("short").right() + 100.0);
+    assert!(at("long.aside").left() >= at("long").right());
+    assert!(at("long").height() > at("short").height() * 2.0);
+    assert!(at("long").top() >= at("short").bottom());
+    assert!(at("plain").top() >= at("long").bottom());
+}
+
 impl List {
     fn new(count: usize, mut properties: Value) -> Self {
         properties["max_height"] = json!(160);

@@ -182,6 +182,8 @@ is introduced.
 ## Block lists
 
 A `block-list` displays rows with string `id` and `kind` fields.
+A `text` row may carry an `aside`, a short text such as a time, shown small and
+dim at the right end of its first line. It is left out of selected text.
 Set `properties.report_scroll: true` to receive a `scroll` intent with
 `{at_bottom: false, at_top: true}` on the first draw and whenever either edge
 changes. Both may be true when all rows fit.
