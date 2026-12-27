@@ -411,8 +411,10 @@ impl<S> Registry<S> {
 
     /// Every command with a chord, as a grid of its label and its chords,
     /// for a Keyboard Shortcuts dialog: it shows the bindings in force.
-    /// It scrolls past `height`, and then takes `width` with its bar, so the
-    /// wheel works beside short rows.
+    /// It scrolls past `height` (never under egui's least, 64 points), and then
+    /// takes `width` with its bar, so the wheel works beside short rows. `width`
+    /// is the width around it less any scroll bar there, as `available_width`
+    /// leaves room for none.
     pub fn shortcut_grid(&self, ui: &mut egui::Ui, strings: &Strings, height: f32, width: f32) {
         let ctx = ui.ctx().clone();
         let available = ui.available_width();

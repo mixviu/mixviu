@@ -224,19 +224,23 @@ fn a_dialog_without_buttons_gets_no_wider_when_it_scrolls() {
 #[test]
 fn the_bar_of_a_list_stays_clear_of_the_bar_of_the_text_above_it() {
     let lines = (0..60).map(|i| format!("Line {i}\n")).collect::<String>();
-    for layout in ["selectable", "grid"] {
+    for layout in ["selectable", "grid", "shortcuts"] {
         // Wide text makes the dialog wider than its least width.
         for first in ["Short".to_owned(), "Wide text ".repeat(30)] {
             let mut h = fixture("gold", "", Value::Null, json!([]));
             assert!(h.ctx.global_style().spacing.scroll.allocated_width() > 0.0);
             h.state_mut().widget.initial["body"] = json!(format!("{first}\n{lines}"));
-            h.state_mut().widget.initial["row_layout"] = json!(layout);
-            h.state_mut().widget.initial["items"] = (0..60)
-                .map(|i| {
-                    json!({"label":format!("Item {i}"),"choices":[
-                        {"id":format!("open-{i}"),"label":"Open","enabled":true}]})
-                })
-                .collect();
+            if layout == "shortcuts" {
+                h.state_mut().widget.initial["shortcuts"] = sixty_shortcuts();
+            } else {
+                h.state_mut().widget.initial["row_layout"] = json!(layout);
+                h.state_mut().widget.initial["items"] = (0..60)
+                    .map(|i| {
+                        json!({"label":format!("Item {i}"),"choices":[
+                            {"id":format!("open-{i}"),"label":"Open","enabled":true}]})
+                    })
+                    .collect();
+            }
             h.run_steps(6);
             let dialog = h.state().widgets.geometry["dialog"];
             wheel_down(&mut h, dialog.center());
