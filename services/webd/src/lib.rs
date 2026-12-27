@@ -3319,6 +3319,24 @@ fn mail_proxy_path_is_safe(path: &str) -> bool {
     !path.split('/').any(|seg| seg == "." || seg == "..")
 }
 
+fn is_jmap_file_route(method: &axum::http::Method, path: &str) -> bool {
+    use axum::http::Method;
+    let Some(path) = path.strip_prefix("/jmap/files/") else {
+        return false;
+    };
+    match (method, path.split_once('/')) {
+        (&Method::POST, None) => !path.is_empty(),
+        (&(Method::GET | Method::HEAD), Some((account, blob))) if !account.is_empty() => blob
+            .strip_prefix("b3:")
+            .or_else(|| blob.strip_prefix("b3%3A"))
+            .or_else(|| blob.strip_prefix("b3%3a"))
+            .is_some_and(|digest| {
+                digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+            }),
+        _ => false,
+    }
+}
+
 fn is_dav_path(path: &str) -> bool {
     matches!(
         path,
@@ -3370,8 +3388,8 @@ async fn jmap_proxy(
 /// Reverse-proxy a JMAP or DAV request to the vhost's maild upstream.
 ///
 /// DAV requests and JMAP JSON requests are buffered under
-/// [`MAIL_PROXY_BODY_CAP`]. DAV responses always stream. The JMAP blob and
-/// eventsource endpoints also pass through unbuffered:
+/// [`MAIL_PROXY_BODY_CAP`]. DAV responses always stream. These JMAP routes
+/// also pass through unbuffered:
 /// - `POST /jmap/upload/{accountId}` — the REQUEST body STREAMS to maild
 ///   (byte-capped by [`JMAP_BLOB_UPLOAD_CAP`], never fully buffered), so a large
 ///   attachment doesn't sit in webd's heap.
@@ -3382,6 +3400,9 @@ async fn jmap_proxy(
 /// - `GET /jmap/eventsource` — the RESPONSE STREAMS; it never ends, so the old
 ///   `resp.bytes()` buffer-the-whole-body path would hang/OOM (the bug this
 ///   fixes).
+/// - `POST /jmap/files/{accountId}` streams to maild, which owns the upload
+///   limits. File responses stream with their original length, including
+///   `GET` and `HEAD /jmap/files/{accountId}/{blob}`.
 ///
 /// Auth: the client's `Authorization` header is forwarded verbatim; `Host`,
 /// `Cookie` (webd's sealed session cookie must never cross to maild), and
@@ -3415,13 +3436,12 @@ async fn proxy_maild(
     let method = req.method().clone();
     let headers = req.headers().clone();
 
-    // Exact endpoint + method classification (maild's routes). A near-miss
-    // prefix like `/jmap/uploadX` or `/jmap/eventsourceX` must NOT inherit
-    // streamed behaviour — it falls through to the buffered JSON path (and
-    // maild 404s it), as it did before this change.
     use axum::http::{Method, header};
+    let is_file = is_jmap_file_route(&method, &path);
+    let is_file_upload = is_file && method == Method::POST;
     let is_upload = method == Method::POST && path.starts_with("/jmap/upload/");
-    let stream_response = is_dav
+    let stream_response = is_file
+        || is_dav
         || (method == Method::GET
             && (path.starts_with("/jmap/blob/")
                 || path.starts_with("/jmap/download/")
@@ -3473,9 +3493,12 @@ async fn proxy_maild(
     }
     upstream_req = upstream_req.header("x-forwarded-proto", "https");
 
-    // REQUEST body: stream a blob upload (byte-capped); buffer + cap everything
-    // else.
-    if is_upload {
+    if is_file_upload {
+        // Keep the client's length header. The stream has an unknown size hint,
+        // so an absent header stays absent and maild can return 411.
+        let data = req.into_body().into_data_stream();
+        upstream_req = upstream_req.body(reqwest::Body::wrap_stream(data));
+    } else if is_upload {
         let mut total: u64 = 0;
         let capped = req.into_body().into_data_stream().map(move |res| {
             let chunk = res.map_err(|e| std::io::Error::other(format!("jmap upload read: {e}")))?;
@@ -3498,7 +3521,6 @@ async fn proxy_maild(
     let resp_headers = resp.headers().clone();
     let resp_conn_skip = connection_nominated(&resp_headers);
 
-    // RESPONSE body: stream DAV, blob downloads and eventsource; buffer JSON.
     let mut response = if stream_response {
         (status, Body::from_stream(resp.bytes_stream())).into_response()
     } else {
@@ -3509,11 +3531,9 @@ async fn proxy_maild(
         if is_hop_by_hop(name) || resp_conn_skip.contains(name.as_str()) {
             continue;
         }
-        // A streamed body is re-framed by axum/hyper; copying the upstream
-        // `Content-Length` onto an unknown-length stream risks a mismatch (a
-        // mid-stream upstream error would then truncate against a fixed CL,
-        // hanging the client). Let the streamed path frame itself (chunked).
-        if stream_response && name == axum::http::header::CONTENT_LENGTH {
+        // Keep the existing framing for other streams. File responses carry
+        // maild's length, including the representation length on HEAD.
+        if stream_response && !is_file && name == header::CONTENT_LENGTH {
             continue;
         }
         let location = dav_origins
