@@ -401,7 +401,7 @@ fn local_release_source($opts,$hint,$verify=true)
   end
   $revoked = realpath($revoked)
   if $dir == "/" or starts_with($revoked,$dir .. "/") then
-    refuse("TRUST","Keep the revocation list outside the release directory. Run " .. $hint)
+    refuse("TRUST","Keep the revocation list outside the release directory. A release cannot vouch for its own signer, so do not copy its list: save the current one from " .. published_revocations_url() .. " somewhere else, then run " .. $hint)
   end
   return {dir:$dir,trust:realpath($trust),revoked:$revoked}
 end

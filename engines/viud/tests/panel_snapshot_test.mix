@@ -57,6 +57,19 @@ try
   $s = $loader.panel_changed($s, {generation:"A",revision:12,panels:{}})
   check($control.reads == $reads, "notice older than last read must be ignored")
   check($s.panel_generation == "A" and $s.panel_revision == 14, "record the read version, not the notice version")
+  $new = snapshot("A", 15)
+  $new.panels.left.mode_owner = "scenes"
+  $new.panels.bottom.mode_owner = "settings"
+  $new.panels.top.mode_owner = nil
+  $loader.validate_panel_snapshot($s, $new)
+  $new.panels.right.mode_owner = "other"
+  $invalid_owner = false
+  try
+    $loader.validate_panel_snapshot($s, $new)
+  catch $message, $error
+    $invalid_owner = $error.code == "SCENES_SNAPSHOT"
+  end
+  check($invalid_owner, "unknown non-null mode owner is refused")
 
   $control.snapshot = snapshot("A", 20)
   $s = $loader.panel_command($s, "left", "shell.panel.mode", {edge:"left",mode:"pinned"})

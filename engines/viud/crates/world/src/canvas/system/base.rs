@@ -73,7 +73,8 @@ impl System for CanvasSystem {
             && let Some(pointer) = dispatch.seat.seat.get_pointer()
         {
             dispatch.note_window_menu_release(serial, *button);
-            pointer.button(
+            let sent = crate::seat::send_button(
+                &pointer,
                 dispatch,
                 &ButtonEvent {
                     button: *button,
@@ -82,7 +83,7 @@ impl System for CanvasSystem {
                     time,
                 },
             );
-            if let Some(surface) = pointer.current_focus() {
+            if sent && let Some(surface) = pointer.current_focus() {
                 dispatch.push_surface_event(
                     dispatcher::wire::trait_::surface_event::SurfaceEvent::InputDelivered {
                         surface,

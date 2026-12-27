@@ -130,7 +130,7 @@ fn mix_json(value: &impl serde::Serialize) -> String {
         .replace("${", "\\${")
 }
 
-fn policy(bundle: &Bundle, args: &[String]) -> Result<serde_json::Value, String> {
+fn policy(bundle: &Bundle, args: &[String], comp: &str) -> Result<serde_json::Value, String> {
     if !bundle.manifest.launch_model {
         return application_plan(bundle, args);
     }
@@ -146,8 +146,9 @@ fn policy(bundle: &Bundle, args: &[String]) -> Result<serde_json::Value, String>
         return Err("launch policy escapes bundle".into());
     }
     let source = format!(
-        "$app_args=json_parse({})\n{}",
+        "$app_args=json_parse({})\n$app_launch=json_parse({})\n{}",
         mix_json(&args),
+        mix_json(&serde_json::json!({"comp": comp})),
         std::fs::read_to_string(&path).map_err(|e| e.to_string())?
     );
     let (tx, rx) = std::sync::mpsc::channel();
@@ -301,6 +302,9 @@ pub(crate) fn load_with_bundle_read(
     {
         return Err("this launch variant runs alone, without native service overrides".into());
     }
+    let comp = options
+        .comp
+        .unwrap_or_else(|| std::env::var("MIX_COMP_SERVICE").unwrap_or_else(|_| "comp".into()));
     let mut policy_args = options.args.clone();
     if let Some(index) = options.separator {
         policy_args.insert(index, "--".into());
@@ -320,6 +324,7 @@ pub(crate) fn load_with_bundle_read(
             } else {
                 &options.args
             },
+            &comp,
         )?,
     };
     if let Some(args) = plan["args"].as_array() {
@@ -352,9 +357,6 @@ pub(crate) fn load_with_bundle_read(
     if let Some(app_id) = options.app_id {
         bundle.manifest.app_id = Some(app_id);
     }
-    let comp = options
-        .comp
-        .unwrap_or_else(|| std::env::var("MIX_COMP_SERVICE").unwrap_or_else(|_| "comp".into()));
     let mut plan = bundle.launch_plan.clone();
     plan["comp"] = serde_json::json!(comp);
     bundle.launch = plan.clone();
