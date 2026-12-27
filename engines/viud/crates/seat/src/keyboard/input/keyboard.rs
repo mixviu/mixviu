@@ -281,6 +281,9 @@ fn input_event<I: InputBackend>(
             modifiers: 0,
         };
         if crate::input::drive::route(_loop, ev) == slots::input::event::base::InputFlow::Consume {
+            // No system takes a key today. One that takes the release of Alt
+            // must clear `seat.alt_chord_told`, because this return skips the
+            // line below that does.
             return false;
         }
     }
