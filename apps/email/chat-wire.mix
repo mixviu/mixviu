@@ -127,6 +127,7 @@ fn query_answer($r,$args)
     $seen[$chat.id]=true
   end
   if $args[$cap].show=="chats" then $shape.need(len(keys($chats))==len($r.ids)) end
+  if $args[$cap].show=="mail" then $shape.need(len(keys($chats))==0) end
   return {ids:$r.ids,chats:$chats,queryState:$r.queryState,position:$r.position,total:$r.total}
 end
 

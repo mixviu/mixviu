@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+-- lint: globals wire_chat_view wire_sessions active
 -- All composers belong to this interpreter. Native viewports only draw them.
 $composers={};$compose_serial=0;$compose_focused=nil;$compose_quitting=false;$compose_restore=[];$compose_mru=[]
 fn composer_focus($key)
@@ -496,7 +497,7 @@ fn composer_restore_model($m)
 end
 fn composer_begin($command,$args,$event)
   try
-    $argument_policy.required($args,"id")
+    if $args.id!=nil or not $wire_chat_view.availability($wire_sessions[$args.account ?? $active]).read then $argument_policy.required($args,"id") end
     if contains(keys($args),"window") then raise("INVALID_ARGUMENT","compose always creates a new window; window is not accepted") end
     if $command=="email.reply" then $argument_policy.flag($args,"all");$argument_policy.flag($args,"quote")
     else $argument_policy.list($args,"to") end

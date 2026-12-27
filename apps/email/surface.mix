@@ -41,9 +41,12 @@ fn action_context()
   $target=filter($mail_emails,fn($m)=$mail_everything or contains($mail_selection,$m.id))
   if len($target)==0 and $message!=nil and len($mail_selection)==0 and not $chat_open then $target=[$message] end
   if $mode!="mail" then $target=[] end
-  $reading=$mode=="mail" and not $chat_open and $message!=nil and not any(values($wire_pending),fn($p)=$p.account==$active and $p.command=="email.open")
-  $targeted=$mode=="mail" and not $chat_open and (selection_count()>0 or $message!=nil) and $bulk_fetches[$active]==nil
-  return merge($chrome,{connected:$connected,reading:$reading,targeted:$targeted,calendars:len($d.calendars ?? []),books:len($d.books ?? []),form:$mail_form,accounts:len($entries),composable:any($entries,fn($e)=$e.enabled!=false),all_flagged:len($target)>0 and all($target,fn($m)=($m.keywords ?? {})["$flagged"]==true),some_unread:any($target,fn($m)=($m.keywords ?? {})["$seen"]!=true),has_junk:any($boxes,fn($b)=$b.role=="junk"),has_inbox:any($boxes,fn($b)=$b.role=="inbox"),in_junk:(filter($boxes,fn($b)=$b.id==$box)[0] ?? {}).role=="junk",has_text:($message ?? {}).text!=nil,markdown:$reader_markdown,attachments_inline:$attachments_inline,has_attachments:len(($message ?? {}).attachments ?? [])>0,attachments_expanded:$attachments_expanded,save_attachments:any(($message ?? {}).attachments ?? [],fn($p)=not $p.undecodable and $p.blobId!=nil and $p.blobId!="")})
+  $ordinary=if $chat_view.availability($wire_sessions[$active]).read then selection_targets($active) else nil end
+  $open_mail=$message!=nil and not $chat_open and (($d.chat_ids ?? {})[($message ?? {}).id ?? ""]!=true)
+  $reading=$mode=="mail" and ($open_mail or ($ordinary!=nil and len($ordinary.ids)>0)) and not any(values($wire_pending),fn($p)=$p.account==$active and $p.command=="email.open")
+  if $ordinary!=nil and len($ordinary.ids)==0 then $reading=false end
+  $targeted=$mode=="mail" and (if $ordinary!=nil then len($ordinary.ids)>0 or $mail_everything else selection_count()>0 or $message!=nil end) and $bulk_fetches[$active]==nil
+  return merge($chrome,{connected:$connected,reading:$reading,send_as_new:$open_mail and ($ordinary==nil or contains($ordinary.ids,$message.id)),targeted:$targeted,calendars:len($d.calendars ?? []),books:len($d.books ?? []),form:$mail_form,accounts:len($entries),composable:any($entries,fn($e)=$e.enabled!=false),all_flagged:len($target)>0 and all($target,fn($m)=($m.keywords ?? {})["$flagged"]==true),some_unread:any($target,fn($m)=($m.keywords ?? {})["$seen"]!=true),has_junk:any($boxes,fn($b)=$b.role=="junk"),has_inbox:any($boxes,fn($b)=$b.role=="inbox"),in_junk:(filter($boxes,fn($b)=$b.id==$box)[0] ?? {}).role=="junk",has_text:$open_mail and ($message ?? {}).text!=nil,markdown:$reader_markdown,attachments_inline:$attachments_inline,has_attachments:$open_mail and len(($message ?? {}).attachments ?? [])>0,attachments_expanded:$attachments_expanded,save_attachments:$open_mail and any(($message ?? {}).attachments ?? [],fn($p)=not $p.undecodable and $p.blobId!=nil and $p.blobId!="")})
 end
 fn surface_toggle_target($flag)
   $ids=if len($mail_selection)>0 then $mail_selection elif $message!=nil then [$message.id] else [] end
@@ -173,6 +176,8 @@ fn surface_model($m)
   if chat_switch_visible() then
     $m.chat_switch_visible=true
     $m.chat_switch=$chat_view.switch_model($data.chat_show,$data.unread_chats ?? 0)
+    $m.native_table.initial.select_everything=if $data.chat_show=="chats" then nil else "Select all emails in this view" end
+    if $mail_everything then $m.native_table.initial.everything_done="All emails selected" end
   end
   return $chat_view.projection($m,$wire_sessions[$active])
 end
@@ -294,7 +299,10 @@ fn surface_intent($a)
         else wire_start("email.open",{id:$p.key},nil,"open") end
       end
     elif $kind=="selection" then $mail_selection=$p.keys;$mail_focus=if $p.focus!=nil then ($rows[$p.focus] ?? {}).key else nil end
-    elif $kind=="everything" then $mail_selection=map($rows,fn($r)=$r.key);$mail_everything=true
+    elif $kind=="everything" then
+      if not chat_switch_visible() or ($wire_data[$active] ?? {}).chat_show!="chats" then
+        $mail_selection=selection_rows($active,$rows);$mail_everything=true
+      end
     elif $kind=="cancel" then selection_cancel($active,true)
     elif $kind=="sort" then
       $mail_sort=$p.sort

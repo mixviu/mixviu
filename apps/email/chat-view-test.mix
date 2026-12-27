@@ -22,7 +22,7 @@ end
 equal($policy.projection($model,$known).chat_available,true)
 equal($policy.list_args($args,$known,"inbox","all").chat_show,"all")
 equal($policy.list_args($args,$known,"elsewhere","all"),$args)
-equal($policy.list_args($args,$known,"inbox","mail"),$args)
+equal($policy.list_args($args,$known,"inbox","mail").chat_show,"mail")
 print("chat view: unsupported sessions keep the mail model and query")
 $r={id:"chat-id",topic:"",peer:{email:"sam@example.com",name:"Sam"},newestAt:"today",unread:2,stuck:{seq:1}}
 $mixed={ids:["chat-email","mail"],chats:{"chat-email":$r},total:2}
@@ -38,7 +38,7 @@ equal($policy.switch_model("chats",3).initial,"chats")
 equal($policy.switch_model("chats",3).properties.labels.chats,"Chats (3)")
 equal($policy.switch_model("mail",0).properties.choices,["all","mail","chats"])
 equal($policy.list_args($args,$known,"inbox","chats").chat_show,"chats")
-equal($policy.list_args($args,$known,"inbox","mail"),$args)
+equal($policy.list_args($args,$known,"inbox","mail").chat_show,"mail")
 $position=$policy.list_position($args,{column:"subject",order:"ascending"},100,"lunch")
 equal($position,{mailbox:"inbox",limit:100,sort:"subject",query:"lunch",offset:100,ascending:true})
 equal($policy.restart_page({queryState:"before"},$position,$position,{queryState:"after"}),true)
@@ -51,7 +51,7 @@ equal($policy.selected_chat($mixed,"local","chat-email"),nil)
 -- The owner is an app include with injected jobs, as in app.mix.
 -- lint: ignore MIX-W2401
 include "chat-owner.mix"
-$active="local";$mode="mail";$wire_sessions={local:$known};$wire_open_targets={local:"old-mail-read"}
+$active="local";$mode="mail";$wire_sessions={local:$known};$wire_open_targets={local:"old-mail-read"};$wire_data={local:{}}
 $queued=[];$status="";$ctx={pid:1}
 fn wire_refuse($code,$msg)
   return {rc:10,body:{error_code:$code,message:$msg}}

@@ -1,10 +1,11 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- host: viu
--- lint: globals active mode wire_sessions ctx wire_start wire_refuse wire_refresh_list wire_refresh_boxes composer_open
+-- lint: globals active mode wire_sessions wire_data ctx wire_start wire_refuse wire_refresh_list wire_refresh_boxes composer_open
 $owned_chat=require("chat.mix")
 $owned_chat_scene=require("chat-scene.mix")
 $owned_chat_view=require("chat-view.mix")
 $chat_state=$owned_chat.new()
+$wire_chat_owner=true
 
 fn chat_owner_visible()
   $slot=$chat_state.active ?? ""
@@ -13,9 +14,21 @@ fn chat_owner_visible()
 end
 
 fn chat_owner_update($event)
-  global $chat_state,$status
+  global $chat_state,$status,$wire_data
   $out=$owned_chat.update_pane($chat_state,$event,floor(time()*1000))
   $chat_state=$out.state
+  if $event.kind=="answer" and $event.slot!=nil then
+    $slot=$chat_state.redirects[$event.slot] ?? $event.slot
+    $pane=$chat_state.panes[$slot]
+    if $pane!=nil and $wire_data[$pane.account]!=nil then
+      $ids=$wire_data[$pane.account].chat_ids ?? {}
+      for $line in $pane.lines
+        $ids[$line.id]=true
+      end
+      if ($pane.pending ?? {}).id!=nil then $ids[$pane.pending.id]=true end
+      $wire_data[$pane.account].chat_ids=$ids
+    end
+  end
   for $effect in $out.effects
     if $effect.kind=="timer" then
       viu_timer("email-chat-"..$effect.slot,$effect.delay,merge($effect,{kind:"chat-wait"}))
@@ -43,6 +56,18 @@ fn chat_owner_answer($request,$result)
 end
 fn chat_owner_close()
   if $chat_state.active!=nil or $chat_state.form!=nil then chat_owner_update({kind:"close"}) end
+end
+fn chat_owner_forget($account)
+  global $chat_state
+  if (($chat_state.panes[$chat_state.active ?? ""] ?? {}).account==$account or ($chat_state.form ?? {}).account==$account) then
+    chat_owner_close()
+  end
+  for $slot in keys($chat_state.panes)
+    if $chat_state.panes[$slot].account==$account then $chat_state.panes=delete($chat_state.panes,$slot) end
+  end
+  for $key in keys($chat_state.routes)
+    if $chat_state.panes[$chat_state.routes[$key]]==nil then $chat_state.routes=delete($chat_state.routes,$key) end
+  end
 end
 fn chat_owner_open($id,$match=nil)
   global $wire_open_targets

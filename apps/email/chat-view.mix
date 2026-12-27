@@ -17,10 +17,28 @@ fn projection($model,$session)
 end
 
 fn list_args($args,$session,$inbox,$show)
-  if $inbox==nil or $args.mailbox!=$inbox or not availability($session).read or $show=="mail" then
+  if $inbox==nil or $args.mailbox!=$inbox or not availability($session).read then
     return $args
   end
   return merge($args,{chat_show:$show ?? "all"})
+end
+fn remember($known,$account,$mixed)
+  for $id in keys(($mixed ?? {}).chats ?? {})
+    $known[$id]=true
+    $known[$chat.key($account,$mixed.chats[$id].id)]=true
+  end
+  return $known
+end
+fn mail_targets($known,$ids)
+  $mail=filter($ids,fn($id)=$known[$id]!=true)
+  return {ids:$mail,skipped:len($ids)-len($mail)}
+end
+fn guarded($command)
+  return contains(["email.open","email.get","email.attachments","email.attachment.save","email.attachment.open",
+    "email.mark","email.move","email.junk","email.delete","email.reply","email.forward","email.print"],$command)
+end
+fn refusal()
+  return {rc:10,body:{error_code:"CHAT_TARGET",message:"That ID belongs to a chat.",hint:"Use email.chat.open to open the chat."}}
 end
 fn inbox($boxes)
   return (filter($boxes,fn($b)=$b.role=="inbox")[0] ?? {}).id

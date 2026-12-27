@@ -145,6 +145,9 @@ on email.mailbox
   begin_mail("page",{mailbox:$event.args.id,offset:0});$serial=$serial+1;$busy=true;$pending={op:"page",mailbox:$event.args.id};$status="Loading mailbox";publish_email();reply(0,"{}")
 end
 on email.read
+  if wire_chat_denied("email.open",$active,{id:$event.args.id}) then
+    $blocked_read=$wire_chat_view.refusal();reply($blocked_read.rc,json_encode($blocked_read.body));return
+  end
   if not $connected or not any($rows,fn($r)=$r.key==$event.args.id) then raise("MESSAGE","Choose a listed message on a connected account") end
   begin_mail("read",{id:$event.args.id});$serial=$serial+1;$busy=true;$pending={op:"read"};$status="Reading message";publish_email();reply(0,"{}")
 end
@@ -251,7 +254,8 @@ fn apply_email($id,$origin)
   elif contains(["view.mail","view.calendar","view.contacts"],$id) then surface_mode(split($id,".")[1])
   elif contains(["mail.flag","mail.mark_unread"],$id) then selection_act(if $id=="mail.flag" then "flag" else "read" end)
   elif starts_with($id,"mail.reply") or $id=="mail.forward" then
-    $args={id:$message.id,all:contains($id,"reply_all")}
+    $args={all:contains($id,"reply_all")}
+    if not $chat_view.availability($wire_sessions[$active]).read then $args.id=$message.id end
     if ends_with($id,"_unquoted") then $args.quote=false elif ends_with($id,"_quoted") then $args.quote=true end
     wire_start(if $id=="mail.forward" then "email.forward" else "email.reply" end,$args,nil,"compose-open")
   elif $id=="view.reader.markdown" then $reader_markdown=not $reader_markdown;$reader_auto=false
@@ -385,6 +389,7 @@ on chat.intent
   $chat_intent_receipt=chat_owner_intent($event.args);publish_email();reply($chat_intent_receipt.rc,json_encode($chat_intent_receipt.body))
 end
 on viu.files.dropped
+  if $event.args.window==nil and chat_owner_visible() then return end
   mail_drop($event.args);publish_email()
 end
 on viu.window.close
