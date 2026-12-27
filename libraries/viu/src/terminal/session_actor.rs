@@ -2275,6 +2275,128 @@ pub(crate) mod tests {
 
     include!("session_actor_tests.rs");
 
+    #[derive(Default)]
+    struct SlowLane {
+        entered: tokio::sync::Notify,
+        served: AtomicU64,
+    }
+
+    impl ControlLane for SlowLane {
+        fn wake(&self) -> Arc<tokio::sync::Notify> {
+            Arc::default()
+        }
+        fn invalidate(&self, _: Option<&RecordRef>) {}
+        fn flush_notices<'a>(&'a self, _: &'a VerifiedConnection) -> LaneFuture<'a, ()> {
+            Box::pin(async {})
+        }
+        fn dispatch<'a>(
+            &'a self,
+            _: &'a VerifiedConnection,
+            _: &'a SessionRecord,
+            _: &'a (Hello, Deadline),
+            _: &'a ::bus::native_client::VerifiedCommand,
+        ) -> LaneFuture<'a, ControlReply> {
+            self.served.fetch_add(1, Ordering::Relaxed);
+            self.entered.notify_one();
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[test]
+    fn closing_refuses_only_the_queued_requests() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            actor.activity.store(0, Ordering::Release);
+            let lane = Arc::new(SlowLane::default());
+            let control: Arc<dyn ControlLane> = lane.clone();
+            actor.shared.lock().unwrap().control = Some(Arc::downgrade(&control));
+            let UnixConnectOutcome::VerifiedUnix(caller) =
+                NodedClient::connect_unix("", &broker.url, &broker.options(), None)
+                    .await
+                    .unwrap()
+            else {
+                panic!("verified caller required")
+            };
+            let name = actor.parent.as_ref().unwrap().name.clone();
+            let headers = Default::default();
+            let call = || {
+                caller
+                    .client()
+                    .call_with_headers_raw(&name, "term.session", &headers, "{}")
+            };
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let losses = actor.lease_losses.clone();
+            let owners = Arc::strong_count(&losses);
+            let stop = async {
+                // Each admitted job owns one fence. Wait for all three.
+                while Arc::strong_count(&losses) < owners + 3 {
+                    tokio::task::yield_now().await;
+                }
+                drop(tx);
+            };
+            let queued = async {
+                lane.entered.notified().await;
+                let (a, b, ()) = tokio::join!(call(), call(), stop);
+                for answer in [a, b] {
+                    let (rc, body, _) = answer.unwrap();
+                    assert_eq!(rc, 10);
+                    assert_eq!(body, ControlReply::error("FORBIDDEN").body);
+                }
+            };
+            let session = async {
+                actor.run(rx).await;
+                actor.shutdown().await;
+            };
+            let ((), (), slow) = tokio::time::timeout(2 * RPC_BUDGET, async {
+                tokio::join!(session, queued, tokio::time::timeout(RPC_BUDGET, call()))
+            })
+            .await
+            .expect("queued callers must get answers before their own timeout");
+            assert!(slow.is_err(), "an in-flight call has an unknown outcome");
+            assert_eq!(lane.served.load(Ordering::Relaxed), 1);
+            caller.client().close().await;
+        });
+    }
+
+    #[test]
+    fn closing_reports_a_reader_loss_once() {
+        let broker = Broker::start();
+        let mut actor = test_actor(&broker);
+        actor.options.incoming_capacity = Some(1);
+        let owner = runtime();
+        owner.block_on(actor.connect());
+        let connection = actor.connection.clone().unwrap();
+        // Keep the owner's single-threaded reader parked. Order three requests
+        // ahead of the revoke response: one delivery, one refusal, one loss.
+        runtime().block_on(async {
+            let UnixConnectOutcome::VerifiedUnix(caller) =
+                NodedClient::connect_unix("", &broker.url, &broker.options(), None)
+                    .await
+                    .unwrap()
+            else {
+                panic!("verified caller required")
+            };
+            for id in ["1", "2", "3"] {
+                let request = ::bus::BusMessage::new()
+                    .with_header("to", &actor.parent.as_ref().unwrap().name)
+                    .with_header("command", "term.session")
+                    .with_header("type", "request")
+                    .with_header("id", id)
+                    .with_body("{}");
+                caller.client().send_raw(&request).await.unwrap();
+            }
+            caller.session_list().await.unwrap();
+            assert_eq!(connection.lost_requests(), LostRequests::default());
+            caller.client().close().await;
+        });
+        owner.block_on(actor.shutdown());
+        let counts = connection.lost_requests();
+        assert_eq!(counts.queue_full, 1);
+        assert_eq!(actor.lost.flush(counts), None, "still owed a log line");
+    }
+
     #[test]
     fn issued_descriptor_and_lease_use_the_native_terminal_seam() {
         let broker = Broker::start();
