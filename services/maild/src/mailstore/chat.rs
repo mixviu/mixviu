@@ -460,48 +460,56 @@ fn blocked(db: &rusqlite::Connection, chat_id: &str) -> mds::Result<bool> {
 impl SqliteMailStore {
     /// Run once before serving. A store filed by a maild without
     /// `started_at` gets the column, and each chat without a date gets that
-    /// of its first line.
+    /// of its first line. A store that fails is left for its own account to
+    /// meet; everyone else's mail goes on.
     pub(crate) fn upgrade_chats(&self) -> Result<()> {
         for set in self.mds.list_sets()? {
-            let current = self.mds.with_set_read(&set, |db| {
-                if !has_schema(db)? {
-                    return Ok(Some(true));
-                }
-                if !has_start_date(db)? {
-                    return Ok(None);
-                }
-                db.query_row(
-                    "SELECT NOT EXISTS(SELECT 1 FROM mail_chats WHERE started_at=0)",
-                    [],
-                    |row| row.get(0),
-                )
-                .map(Some)
-                .map_err(sql)
-            })?;
-            if current == Some(true) {
-                continue;
+            if let Err(err) = self.upgrade_chats_of(&set) {
+                tracing::error!(%err, set = %set.0, "the chats of a mail store were not upgraded");
             }
-            self.mds.with_set_tx(&set, |tx| {
-                if !has_start_date(tx.tx())? {
-                    tx.tx()
-                        .execute(
-                            "ALTER TABLE mail_chats ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0",
-                            [],
-                        )
-                        .map_err(sql)?;
-                }
-                tx.tx()
-                    .execute(
-                        "UPDATE mail_chats SET started_at=COALESCE((
-                             SELECT i.received_at FROM mail_chat_lines l JOIN item i ON i.id=l.item_id
-                             WHERE l.chat_id=mail_chats.chat_id ORDER BY l.seq LIMIT 1
-                         ),?1) WHERE started_at=0",
-                        [datetime::Utc::now().timestamp_millis()],
-                    )
-                    .map_err(sql)
-            })?;
         }
         Ok(())
+    }
+
+    fn upgrade_chats_of(&self, set: &SetId) -> mds::Result<()> {
+        let current = self.mds.with_set_read(set, |db| {
+            if !has_schema(db)? {
+                return Ok(Some(true));
+            }
+            if !has_start_date(db)? {
+                return Ok(None);
+            }
+            db.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM mail_chats WHERE started_at=0)",
+                [],
+                |row| row.get(0),
+            )
+            .map(Some)
+            .map_err(sql)
+        })?;
+        if current == Some(true) {
+            return Ok(());
+        }
+        self.mds.with_set_tx(set, |tx| {
+            if !has_start_date(tx.tx())? {
+                tx.tx()
+                    .execute(
+                        "ALTER TABLE mail_chats ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0",
+                        [],
+                    )
+                    .map_err(sql)?;
+            }
+            tx.tx()
+                .execute(
+                    "UPDATE mail_chats SET started_at=COALESCE((
+                         SELECT i.received_at FROM mail_chat_lines l JOIN item i ON i.id=l.item_id
+                         WHERE l.chat_id=mail_chats.chat_id ORDER BY l.seq LIMIT 1
+                     ),?1) WHERE started_at=0",
+                    [datetime::Utc::now().timestamp_millis()],
+                )
+                .map_err(sql)?;
+            Ok(())
+        })
     }
 
     /// The account's set, also when another request makes it just now.

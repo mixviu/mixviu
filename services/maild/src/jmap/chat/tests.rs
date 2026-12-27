@@ -1037,6 +1037,34 @@ async fn started_at_stays_when_lines_come_and_go_and_an_older_store_gets_one() {
 }
 
 #[tokio::test]
+async fn one_unreadable_store_does_not_stop_the_others_upgrade() {
+    let f = Fixture::new().await;
+    create_account(&f.db, "carol@example.com");
+    f.send(f.alice, start(BOB, "one")).await;
+    f.send(f.alice, start("carol@example.com", "two")).await;
+    // In the order of the upgrade, so the first one is broken.
+    let sets = f.store.mds().list_sets().unwrap();
+    assert_eq!(sets.len(), 3);
+    let run = |set, statement: &str| {
+        f.store.mds().with_set_tx(set, |tx| {
+            tx.tx()
+                .execute_batch(statement)
+                .map_err(|err| mds::Error::Other(err.to_string()))
+        })
+    };
+    for set in &sets {
+        run(set, "ALTER TABLE mail_chats DROP COLUMN started_at;").unwrap();
+    }
+    run(&sets[0], "DROP TABLE mail_chat_lines;").unwrap();
+    f.store.upgrade_chats().unwrap();
+    let read = "UPDATE mail_chats SET started_at=started_at;";
+    assert!(run(&sets[0], read).is_err());
+    for set in &sets[1..] {
+        run(set, read).unwrap();
+    }
+}
+
+#[tokio::test]
 async fn mixed_list_uses_projections_without_loading_message_payloads() {
     let f = Fixture::new().await;
     f.mailbox(f.alice, "Inbox", Some("\\Inbox"));
