@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $chat=require("chat.mix")
 $dates=require("dates.mix")
+$draft_max=144
 
 fn control($id,$kind,$label,$value,$properties={})
   return {id:$id,kind:$kind,label:$label,initial:$value,properties:$properties}
@@ -136,6 +137,8 @@ fn model($state)
   $newer=$n>0 or ($p.detached==true and (($p.meta ?? {}).newestSeq ?? 0)>$chat.last($p))
   $generation=pane_context($state)
   $draft_blocks=if $enabled then draft_rows($p.files ?? []) else [] end
+  -- A few files take the room they need; more than that scroll.
+  $draft_view=if len($draft_blocks)>4 then {max_height:$draft_max} else {scroll:false} end
   $email=$notice=="This line is too long for chat." or ($reason!="" and $p.sendable!=false) or $f.note=="You can’t reach this person by chat."
   $scroll={document:$generation..":"..to_string($p.document ?? 0),report_scroll:true,anchor:true,
     stick_to_bottom:not ($p.detached==true)}
@@ -156,7 +159,7 @@ fn model($state)
     discard:button("chat-discard","Discard",$p.mutation==nil),trouble_actions:$trouble,
     email:button("chat-email","Write an email"),show_email:$email,show_actions:$trouble or $email,
     add:icon_button("chat-add","Add files","paperclip",$file_count<10),has_draft_files:len($draft_blocks)>0,
-    draft_files:control("chat-draft-files","block-list","Draft files",$draft_blocks,{max_height:144}),
+    draft_files:control("chat-draft-files","block-list","Draft files",$draft_blocks,$draft_view),
     address:control("chat-address","field","Address",$f.to ?? "",{placeholder:"Address"}),
     new_topic:control("chat-new-topic","field","Topic (optional)",$f.topic ?? "",{placeholder:"Topic (optional)"}),
     start:button("chat-start","Start chat",$f.ticket==nil and trim($f.to ?? "")!=""),
@@ -228,13 +231,13 @@ fn nodes()
   return {
     "chat-pane":{widget:"dock",hidden:"= !$model.chat.pane",children:["chat-head","chat-foot","chat-lines"],
       placements:{"chat-head":{edge:"top",size:"content",native_spacing:true},"chat-foot":{edge:"bottom",size:"content",measure:true,max_fraction:0.6,separator:false},"chat-lines":{edge:"fill"}}},
-    "chat-head":{widget:"row",gap:12,children:["chat-title","chat-tools"]},
-    "chat-title":{widget:"column",grow:1,gap:4,children:["chat-route","chat-topic"]},
-    "chat-tools":{widget:"row",gap:6,children:["chat-add","chat-send"]},
-    "chat-foot":{widget:"column",gap:4,children:["chat-newer","chat-note","chat-trouble","chat-actions","chat-draft-files","chat-blocked","chat-editor"]},
-    "chat-new":{widget:"column",gap:4,hidden:"= !$model.chat.form",
+    "chat-head":{widget:"row",gap:"design.spacing_xs",children:["chat-title","chat-tools"]},
+    "chat-title":{widget:"column",grow:1,gap:"design.spacing_xxxs",children:["chat-route","chat-topic"]},
+    "chat-tools":{widget:"row",gap:"design.panel_inline_gap",children:["chat-add","chat-send"]},
+    "chat-foot":{widget:"column",gap:"design.spacing_xxxs",children:["chat-newer","chat-note","chat-trouble","chat-actions","chat-draft-files","chat-blocked","chat-editor"]},
+    "chat-new":{widget:"column",gap:"design.spacing_xxxs",hidden:"= !$model.chat.form",
       children:["chat-address","chat-new-topic","chat-start","chat-new-note","chat-new-email"]},
-    "chat-actions":{widget:"row",gap:6,hidden:"= !$model.chat.show_actions",children:["chat-retry","chat-discard","chat-email"]},
+    "chat-actions":{widget:"row",gap:"design.panel_inline_gap",hidden:"= !$model.chat.show_actions",children:["chat-retry","chat-discard","chat-email"]},
     "chat-topic":node("topic",false,"has_topic"),
     "chat-lines":node("lines",true),"chat-newer":node("newer",true,"has_newer"),
     "chat-route":node("route"),"chat-note":node("notice",false,"show_notice"),"chat-trouble":node("trouble",false,"show_trouble"),
