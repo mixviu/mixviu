@@ -1,5 +1,6 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
 -- lint: globals app_args
 $ctx=viu_context()
 $config=json_parse(read_file($app_args[0]))
@@ -39,8 +40,9 @@ fn publish_chat($append_hint=nil)
     error:chat_label("error",$error),has_error:$error!="",
     older:button("older","Older lines",$more and not $reading),
     lines:{kind:"block-list",id:"lines",label:"Chat lines",initial:$rows,
-      properties:{stick_to_bottom:true,report_scroll:true,jump_bottom:$jump,reserve_height:155}},
-    newer:button("newer",if $new>0 then "New lines ("..$new..")" else "New lines" end,not $at_bottom),
+      properties:{stick_to_bottom:true,report_scroll:true,jump_bottom:$jump,reserve_height:118}},
+    newer:button("newer","New lines ("..$new..")",$new>0),
+    new_visible:$new>0,
     composer:{kind:"editor",id:"composer",label:"Message",initial:$draft,
       properties:{rows:2,plain:true,submit_chord:"Enter",placeholder:"Message · Shift+Enter for a new line"}},
     send:button("send","Send",$pending==nil and $chat!=nil),
@@ -52,7 +54,7 @@ fn publish_chat($append_hint=nil)
   $revision=$revision+1
   if $append_hint!=nil and $config.append==true and $applied==$revision-1 and $projected!=nil and $pending==nil then
     $ops=[{op:"splice",path:["lines","initial"],index:len($projected.lines.initial),remove:0,items:[$append_hint]}]
-    for $key in ["newer","older","probe"] if not deep_eq($m[$key],$projected[$key]) then
+    for $key in ["newer","new_visible","older","probe"] if not deep_eq($m[$key],$projected[$key]) then
       push($ops,{op:"set",path:[$key],value:$m[$key]})
     end end
     $body={generation:$ctx.generation,base:$applied,revision:$revision,operations:$ops}
@@ -172,7 +174,7 @@ on maild.chat-lab.changed
   if $event.headers.from!="maild" or $event.args.account!=to_number($config.account) then return end
   $events=$events+1
   if $event.args.gap==true then fetch("delta");return end
-  if $event.args.chat!=$chat or $event.args.seq<=$last then return end
+  if ($chat!=nil and $event.args.chat!=$chat) or $event.args.seq<=$last then return end
   $wake=merge($event.args,{event:monotonic()})
   $wanted=max($wanted,$event.args.seq)
   fetch("delta")

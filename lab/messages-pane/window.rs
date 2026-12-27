@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Vec2};
+use egui_kittest::{LazyRenderer, TestRenderer};
 use std::{path::Path, thread::sleep};
 
 struct Window {
     context: egui::Context,
     host: Host,
+    capture: Option<LazyRenderer>,
+    last_frame_ms: f64,
 }
 
 fn timestamp() -> f64 {
@@ -22,7 +25,9 @@ impl Window {
         crate::appearance::install(&context);
         toolkit::drive::install(&context, bundle.manifest.app());
         let host = create(bundle, Arc::new(|| {}));
-        Self { context, host }
+        let capture = (std::env::var("CHAT_GROUP").as_deref() == Ok("states"))
+            .then(LazyRenderer::default);
+        Self { context, host, capture, last_frame_ms: 0.0 }
     }
 
     fn probe(&self) -> &Value {
@@ -30,6 +35,16 @@ impl Window {
     }
 
     fn frame(&mut self, events: Vec<Event>) -> String {
+        self.draw(events, None)
+    }
+
+    fn screenshot(&mut self, path: &Path) {
+        self.draw(vec![], Some(path));
+        println!("CHAT_SCREENSHOT {}", path.display());
+    }
+
+    fn draw(&mut self, events: Vec<Event>, screenshot: Option<&Path>) -> String {
+        let started = timestamp();
         self.host.pump(&self.context);
         let modifiers = events.iter().find_map(|event| match event {
             Event::Key { modifiers, .. } => Some(*modifiers),
@@ -43,7 +58,8 @@ impl Window {
             ..Default::default()
         };
         eframe::App::raw_input_hook(&mut self.host, &self.context, &mut raw);
-        let output = self.context.run_ui(raw, |ui| self.host.frame(ui));
+        let mut output = self.context.run_ui(raw, |ui| self.host.frame(ui));
+        self.last_frame_ms = (timestamp() - started)*1000.0;
         fn text(shape: &egui::Shape, clip: Rect, painted: &mut String) {
             match shape {
                 egui::Shape::Text(label) if clip.intersects(shape.visual_bounding_rect()) => {
@@ -61,6 +77,13 @@ impl Window {
         let mut painted = String::new();
         for shape in &output.shapes {
             text(&shape.shape, shape.clip_rect, &mut painted);
+        }
+        if let Some(renderer) = &mut self.capture {
+            renderer.handle_delta(&mut output.textures_delta);
+            if let Some(path) = screenshot {
+                renderer.render(&self.context, &output).expect("offscreen screenshot")
+                    .save(path).expect("save screenshot");
+            }
         }
         output.drop_without_applying_deltas();
         painted
@@ -144,6 +167,7 @@ impl Pair {
     fn sample(&mut self, text: &str) -> Value {
         let key = self.start(text);
         let mut seen = None;
+        let mut draw_ms = 0.0;
         let mut waiting = None;
         let mut delivered = None;
         self.wait(|pair, a, b| {
@@ -153,8 +177,9 @@ impl Pair {
             if a.contains(text) && a.contains(&format!("Delivered\n{text}")) {
                 delivered.get_or_insert_with(timestamp);
             }
-            if b.contains(text) {
-                seen.get_or_insert_with(timestamp);
+            if b.contains(text) && seen.is_none() {
+                seen = Some(timestamp());
+                draw_ms = pair.sam.last_frame_ms;
             }
             seen.is_some() && delivered.is_some() && pair.alex.probe()["pending"].is_null()
         });
@@ -167,7 +192,7 @@ impl Pair {
             "fetch_request":to_ms(&live["request"]),"fetched":to_ms(&live["fetched"]),
             "drawn":(seen.unwrap()-key)*1000.0,"ack":to_ms(&send["ack"]),
             "waiting":waiting.map(|t|(t-key)*1000.0),"delivered":(delivered.unwrap()-key)*1000.0,
-            "rows":self.sam.probe()["count"]})
+            "rows":self.sam.probe()["count"],"draw_ms":draw_ms})
     }
 }
 
@@ -200,10 +225,12 @@ fn messages_pane() {
             assert_eq!(a["reads"], b["reads"]);
             assert_eq!(a["events"], b["events"]);
         }
-        println!("CHAT_IDLE {}", json!({"seconds":timestamp()-t,"before":before,"after":after}));
+        let end = timestamp();
+        println!("CHAT_IDLE {}", json!({"seconds":end-t,"start":t,"end":end,"before":before,"after":after}));
         return;
     }
     if group == "states" {
+        let root = Path::new(&root);
         pair.alex.frame(vec![Event::Text("First verse".into())]);
         pair.alex.frame(vec![enter(Modifiers::SHIFT, true)]);
         pair.alex.frame(vec![enter(Modifiers::SHIFT, false), Event::Text("Second verse".into())]);
@@ -216,24 +243,59 @@ fn messages_pane() {
         pair.alex.frame(vec![enter(Modifiers::NONE, true)]);
         pair.alex.frame(vec![enter(Modifiers::NONE, false)]);
         pair.wait(|_, _, b| b.contains("First verse\nSecond verse"));
+        pair.sam.screenshot(&root.join("normal.png"));
 
         pair.sam.wheel(300.0);
         pair.wait(|p, _, _| p.sam.probe()["at_bottom"] == false);
         let pinned = pair.sam.frame(vec![]);
         pair.start("Incoming while reading back");
         pair.wait(|p, _, b| p.sam.probe()["new"] == 1 && !b.contains("Incoming while reading back"));
+        pair.sam.screenshot(&root.join("new-lines.png"));
         assert!(pinned.lines().filter(|s| s.contains("Fixture history"))
             .any(|s| pair.sam.frame(vec![]).contains(s)));
         pair.sam.click("newer");
         pair.wait(|p, _, b| p.sam.probe()["at_bottom"] == true && b.contains("Incoming while reading back"));
 
-        std::fs::write(Path::new(&root).join("fail-peer"), "").unwrap();
+        std::fs::write(root.join("fail-peer"), "").unwrap();
         pair.start("A failed fixture line");
         pair.wait(|p, a, _| p.alex.probe()["pending"]["state"] == "Failed" && a.contains("A failed fixture line"));
+        pair.alex.screenshot(&root.join("failed.png"));
         pair.alex.click("retry");
         pair.wait(|p, _, b| p.alex.probe()["pending"].is_null() && b.contains("A failed fixture line"));
         println!("CHAT_STATES {}", json!({"multiline":true,"draft_round_trip":true,
             "focus_after_enter":true,"scroll_and_jump":true,"failed_and_retry":true}));
+        return;
+    }
+    if group == "faults" {
+        let root = Path::new(&root);
+        let before = pair.sam.probe()["last"].as_i64().unwrap();
+
+        std::fs::write(root.join("drop-answer"), "").unwrap();
+        pair.start("Committed but the answer was lost");
+        pair.wait(|p, a, b| p.alex.probe()["pending"]["state"] == "Outcome unknown"
+            && a.contains("Committed but the answer was lost")
+            && b.contains("Committed but the answer was lost"));
+        assert_eq!(pair.sam.probe()["last"], before + 1);
+        let waiting_id = pair.alex.probe()["pending"]["lineId"].clone();
+        pair.alex.click("retry");
+        pair.wait(|p, a, _| p.alex.probe()["pending"].is_null()
+            && a.contains("Delivered\nCommitted but the answer was lost"));
+        assert_eq!(pair.alex.probe()["last_send"]["line"], waiting_id);
+        assert_eq!(pair.sam.probe()["last"], before + 1);
+
+        std::fs::write(root.join("drop-event"), "").unwrap();
+        pair.alex.click("composer");
+        pair.start("Committed but the event was lost");
+        pair.wait(|p, a, b| p.alex.probe()["pending"].is_null()
+            && a.contains("Delivered\nCommitted but the event was lost")
+            && !b.contains("Committed but the event was lost"));
+        assert_eq!(pair.sam.probe()["last"], before + 1);
+        pair.sam.click("switch");
+        pair.wait(|p, _, b| p.sam.probe()["email"] == true && b.contains("booking is confirmed"));
+        pair.sam.click("switch");
+        pair.wait(|p, _, b| p.sam.probe()["last"] == before + 2 && b.contains("Committed but the event was lost"));
+        println!("CHAT_FAULTS {}", json!({"lost_answer":"same lineId, one peer copy after Retry",
+            "lost_event":"one peer copy on reopening","peer_before":before,"peer_after":before+2}));
         return;
     }
     let count = match group.as_str() {

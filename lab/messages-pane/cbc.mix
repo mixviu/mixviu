@@ -13,6 +13,11 @@ end
 if contains(args(),"windows") then
   checked(["cargo","build","--locked","-p","viu","--bin","viu"])
 end
+if deep_eq(args(),["crash"]) then
+  $target=realpath(env("CARGO_TARGET_DIR","target"))
+  checked([$target.."/debug/mix","lab/messages-pane/crash.mix"])
+  exit(0)
+end
 $r=run_argv(["cargo","test","--locked","-p","lib-viu","--lib","--features","test-support","--no-run","--message-format=json"],
   {timeout:1200,stderr:"inherit",max_output:20000000})
 if not $r.ok then exit($r.exit_code ?? 124) end
@@ -28,6 +33,7 @@ export CHAT_TEST_EXE=$test
 $target=realpath(env("CARGO_TARGET_DIR","target"))
 for $arg in args()
   if contains(["reuse","windows"],$arg) then continue end
+  if $arg=="crash" then checked([$target.."/debug/mix","lab/messages-pane/crash.mix"]);continue end
   $pair=split($arg,":")
   checked(concat([$target.."/debug/mix","lab/messages-pane/measure.mix"],$pair))
 end

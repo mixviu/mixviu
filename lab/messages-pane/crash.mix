@@ -1,0 +1,38 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+$f=require("fixture.mix")
+$target=realpath(env("CARGO_TARGET_DIR","target"))
+$bin=$target.."/debug"
+$n=$f.start($bin)
+print("CHAT_ROOT "..$n.root)
+$chat=$f.jmap_call($n.alex,"Chat/lines").id
+$id=uuid()
+$text="Crash between commits\nExact text survives"
+write_file($n.root.."/kill-between","")
+$send=$f.launch([$bin.."/mix",path_join(dirname(script_path()),"in-flight.mix"),$f.profile($n,$n.alex),
+  $chat,$text,$id],$n.env,$n.root.."/send.log")
+$deadline=monotonic()+8
+while not exists($n.root.."/between")
+  $f.check(process_alive($send) and monotonic()<$deadline,"sender did not reach the crash boundary")
+  sleep(0.01)
+end
+$f.check(read_file($n.root.."/between")==$id,"wrong crash boundary")
+$f.check(kill($n.pid,9),"could not SIGKILL fixture maild")
+$n=$f.boot($n)
+$a=$f.jmap_call($n.alex,"Chat/lines",{id:$chat,after:0}).lines
+$b=$f.jmap_call($n.sam,"Chat/lines",{id:$chat,after:0}).lines
+$f.check(len($a)==1 and len($b)==0 and $a[0].state=="waiting" and $a[0].text==$text,"wrong copies after kill")
+$first=$f.line($n.alex,$chat,$text,$id)
+$repeat=$f.line($n.alex,$chat,$text,$id)
+$a2=$f.jmap_call($n.alex,"Chat/lines",{id:$chat,after:0}).lines
+$b2=$f.jmap_call($n.sam,"Chat/lines",{id:$chat,after:0}).lines
+$f.check(len($a2)==1 and len($b2)==1 and $a2[0].state=="delivered" and $b2[0].text==$text
+  and $first.id==$repeat.id and $a[0].id==$first.id,"wrong copies after Retry")
+$email=$f.jmap_call($n.alex,"Email/get",{ids:[$first.id],properties:["id","threadId","mailboxIds","keywords","from","to","headers"]}).list[0]
+$f.check($email.threadId==nil and $email.keywords["$seen"]==true
+  and $email.from[0].email==$n.alex.user and $email.to[0].email==$n.sam.user
+  and not any($email.headers ?? [],fn($h)=starts_with(lower($h.name),"chat-")),"wrong Email projection")
+$different=$f.jmap_call($n.alex,"Email/set",{create:{line:{"https://mixviu.ai/jmap/chat":{id:$chat,lineId:$id,text:"Different text"}}}})
+$f.check($different.notCreated.line!=nil,"used lineId accepted different text")
+print("CHAT_CRASH "..json_encode({signal:9,after_kill:[len($a),len($b)],sender_state:$a[0].state,
+  after_retry:[len($a2),len($b2)],retry_state:$a2[0].state,repeat_id:$first.id,cross_checked_email:true,different_text_refused:true}))

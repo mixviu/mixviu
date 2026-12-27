@@ -25,6 +25,18 @@ end
 $long=contains(["full","append"],$group)
 $options={trace:true,direct:$group=="direct",unbounded:$long,hold:if $long then $size else 100 end,append:$group=="append"}
 $env=merge($n.env,{CHAT_APP:$app,CHAT_GROUP:$group,CHAT_ALEX:$f.profile($n,$n.alex,$options),CHAT_SAM:$f.profile($n,$n.sam,$options)})
+if $group=="idle" then
+  $observer=$f.launch([$bin.."/mix","--serve",path_join(dirname(script_path()),"observer.mix"),"--name","chat-observer"],
+    $env,$n.root.."/observe.log")
+  $deadline=monotonic()+8
+  loop
+    $ready=run_argv([$bin.."/mix","-c",'send chat-observer observer.start timeout=1; print($rc)'],
+      {env:$env,clear_env:true,timeout:2})
+    if $ready.ok and trim($ready.stdout)=="0" then break end
+    $f.check(process_alive($observer) and monotonic()<$deadline,"Bus observer did not start: "..read_file($n.root.."/observe.log.err"))
+    sleep(0.03)
+  end
+end
 $exe=env("CHAT_TEST_EXE")
 $r=run_argv([$exe,"--ignored","--exact","app_host::messages_pane_lab::messages_pane","--nocapture","--test-threads=1"],
   {env:$env,clear_env:true,timeout:95,max_output:2000000,stderr:"stdout"})
@@ -43,10 +55,20 @@ fn summary($samples,$value)
     p99:$values[ceil($count*0.99)-1],max:$values[$count-1]}
 end
 $samples=[]
+$idle=nil
 for $line in lines($r.stdout)
   $start=index_of($line,"CHAT_SAMPLE ")
   if $start>=0 then push($samples,json_parse(substr($line,$start+12))) end
-  if contains($line,"CHAT_IDLE") or contains($line,"CHAT_STATES") then print($line) end
+  if contains($line,"CHAT_IDLE") or contains($line,"CHAT_STATES") or contains($line,"CHAT_FAULTS") or contains($line,"CHAT_SCREENSHOT") then print($line) end
+  $marker=index_of($line,"CHAT_IDLE ")
+  if $marker>=0 then $idle=json_parse(substr($line,$marker+10)) end
+end
+if $idle!=nil then
+  $observed=map(lines(read_file($n.root.."/observe.jsonl")),fn($line)=json_parse($line))
+  $during=filter($observed,fn($e)=$e.at>=$idle.start and $e.at<=$idle.end)
+  $f.check(len($observed)>0,"no records at all from the Bus observer")
+  print("CHAT_IDLE_BUS "..json_encode({observer_records:len($observed),during:$during}))
+  $f.check(len($during)==0,"chat windows sent or received Bus traffic in the idle interval")
 end
 if len($samples)>0 then
   $stats={
@@ -56,6 +78,7 @@ if len($samples)>0 then
     fetch_draw:summary($samples,fn($v)=$v.drawn-$v.fetched),total:summary($samples,fn($v)=$v.drawn),
     key_intent:summary($samples,fn($v)=$v.intent),filed_bus_send:summary($samples,fn($v)=$v.sent-$v.filed),
     event_fetch_request:summary($samples,fn($v)=$v.fetch_request-$v.event),
+    frame_cpu_path:summary($samples,fn($v)=$v.draw_ms),
     own_delivered:summary($samples,fn($v)=$v.delivered),own_ack:summary($samples,fn($v)=$v.ack)
   }
   $waiting=filter($samples,fn($v)=$v.waiting!=nil)

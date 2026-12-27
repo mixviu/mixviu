@@ -1,0 +1,10 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+$path=env("MESSAGES_PANE_FIXTURE").."/observe.jsonl"
+on observer.start
+  send "noded" "noded.observe.start" body={filter:{services:["chat-alex","chat-sam"]},body:"none",capacity:1024}
+  reply($rc,json_encode($result))
+end
+on noded.observe.event
+  append_file($path,json_encode({at:monotonic(),command:$event.args.command,dropped:$event.args.dropped_count}).."\n")
+end

@@ -70,7 +70,7 @@ fn start($bin)
   for $sub in ["etc/noded","var/noded","run","home","cache","data"]
     mkdir($root.."/"..$sub,{parents:true})
   end
-  $names=["maild","chat-alex","chat-sam"]
+  $names=["maild","chat-alex","chat-sam","chat-observer"]
   $owner=trim(run_argv_must(["id","-un"]))
   $owners={}
   for $name in $names $owners[$name]=$owner end
