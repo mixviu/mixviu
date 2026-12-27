@@ -1516,6 +1516,41 @@ fn alt_pressed_after_focus_opens_menus() {
     }
 }
 
+/// A window reports the key as well as the modifier state.
+#[test]
+fn a_tap_of_alt_as_a_window_reports_it_opens_menus() {
+    for key in [Key::AltLeft, Key::AltRight] {
+        // With `other`, a second key goes down while Alt is held.
+        for other in [None, Some(Key::A)] {
+            let mut h = window();
+            let send = |h: &mut Harness<'_, Fixture>, key, pressed, modifiers| {
+                h.event(Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                });
+            };
+            send(&mut h, key, true, Modifiers::NONE);
+            h.event(Event::ModifiersChanged(Modifiers::ALT));
+            h.run_steps(1);
+            // The key repeats while it is held.
+            send(&mut h, key, true, Modifiers::ALT);
+            h.run_steps(1);
+            if let Some(other) = other {
+                send(&mut h, other, true, Modifiers::ALT);
+                send(&mut h, other, false, Modifiers::ALT);
+                h.run_steps(1);
+            }
+            send(&mut h, key, false, Modifiers::ALT);
+            h.event(Event::ModifiersChanged(Modifiers::NONE));
+            h.run();
+            assert_eq!(menu::is_open(&h.ctx), other.is_none(), "{key:?}, {other:?}");
+        }
+    }
+}
+
 #[test]
 fn f10_stays_available_to_the_user() {
     for style in [design::MenuStyle::Bar, design::MenuStyle::Button] {
