@@ -63,7 +63,15 @@ pub fn button_on<I: InputBackend>(
         {
             let location = pointer.current_location();
             super::native_motion::dispatch::dispatch_on(
-                _loop, event.time_msec(), None, pointer, location, None, false, seat, None,
+                _loop,
+                event.time_msec(),
+                None,
+                pointer,
+                location,
+                None,
+                false,
+                seat,
+                None,
             );
         }
     }
