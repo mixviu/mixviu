@@ -2022,10 +2022,13 @@ mod push_tests {
             );
         }
         let mut mixed = Vec::new();
+        let mut mail = Vec::new();
         let mut search = Vec::new();
         let mut lines = Vec::new();
         let mut event = Vec::new();
         let args = json!({"filter":{"inMailbox":inbox.0.to_string()},"limit":100,"calculateTotal":true,(chat::PROPERTY):{"show":"all"}});
+        let mut mail_args = args.clone();
+        mail_args[chat::PROPERTY]["show"] = json!("mail");
         let mut search_args = args.clone();
         search_args["filter"]["text"] = json!("common");
         for n in 0..210 {
@@ -2035,6 +2038,12 @@ mod push_tests {
                 .unwrap();
             sample(&mut mixed, start, n);
             assert_eq!(value["total"], 20_200);
+            let start = Instant::now();
+            let value = email::query(&state.db, store, account, mail_args.clone())
+                .await
+                .unwrap();
+            sample(&mut mail, start, n);
+            assert_eq!(value["total"], 20_000);
             let start = Instant::now();
             let value = email::query(&state.db, store, account, search_args.clone())
                 .await
@@ -2095,6 +2104,7 @@ mod push_tests {
             assert_eq!(event_json(&wire)["chatId"], chat.id);
         }
         report("mixed Inbox", mixed);
+        report("mail-only Inbox", mail);
         report("common-word search", search);
         report("Chat/lines single line", lines);
         report("commit to chat SSE", event);

@@ -638,6 +638,72 @@ async fn chat_updates_stop_at_the_displayed_sequence_and_hide_foreign_ids() {
 }
 
 #[tokio::test]
+async fn mixed_query_state_is_shared_across_views_and_tracks_peer_changes() {
+    async fn shared_state(f: &Fixture, inbox: ContainerId) -> Value {
+        let mut state = None;
+        for show in ["all", "chats", "mail"] {
+            for property in ["receivedAt", "subject", "from"] {
+                for text in [None, Some("lunch"), Some("unmatched")] {
+                    let mut filter = json!({"inMailbox":inbox.0.to_string()});
+                    if let Some(text) = text {
+                        filter["text"] = json!(text);
+                    }
+                    let page = email::query(
+                        &f.db,
+                        &f.store,
+                        f.alice,
+                        json!({
+                            "filter":filter,
+                            "sort":[{"property":property,"isAscending":true}],
+                            (PROPERTY):{"show":show}
+                        }),
+                    )
+                    .await
+                    .unwrap();
+                    let current = &page["queryState"];
+                    assert!(current.is_string());
+                    if let Some(expected) = &state {
+                        assert_eq!(current, expected, "{show}, {property}, {text:?}");
+                    } else {
+                        state = Some(current.clone());
+                    }
+                }
+            }
+        }
+        state.unwrap()
+    }
+
+    let f = Fixture::new().await;
+    let inbox = f.mailbox(f.alice, "Inbox", Some("\\Inbox"));
+    let empty = shared_state(&f, inbox).await;
+    f.send(f.alice, start(BOB, "lunch")).await;
+    let with_chat = shared_state(&f, inbox).await;
+    assert_ne!(with_chat, empty);
+
+    let plain = || email::query(&f.db, &f.store, f.alice, json!({}));
+    let plain_state = plain().await.unwrap()["queryState"].clone();
+    f.db.conn
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE accounts SET email='new-address@example.com' WHERE id=?1",
+            [f.bob],
+        )
+        .unwrap();
+    let renamed = shared_state(&f, inbox).await;
+    assert_ne!(renamed, with_chat);
+    assert_eq!(plain().await.unwrap()["queryState"], plain_state);
+
+    f.db.conn
+        .lock()
+        .unwrap()
+        .execute("DELETE FROM accounts WHERE id=?1", [f.bob])
+        .unwrap();
+    assert_ne!(shared_state(&f, inbox).await, renamed);
+    assert_eq!(plain().await.unwrap()["queryState"], plain_state);
+}
+
+#[tokio::test]
 async fn mixed_list_paginates_sorts_searches_and_follows_visible_lines() {
     let f = Fixture::new().await;
     let inbox = f.mailbox(f.alice, "Inbox", Some("\\Inbox"));
