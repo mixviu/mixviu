@@ -1,0 +1,40 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Headless shell and loader for the two shipped behaviours, private Bus only.
+$panel = false
+on shell.scene.describe
+  reply(0, json_encode([{path: "flow", enum: ["horizontal"]}, {path: "hidden", type: "bool"}]))
+end
+on scenes.ready
+  reply(0, "{}")
+end
+on scenes.model
+  reply(0, "{}")
+end
+on shell.toast.show
+  reply(0, "{}")
+end
+on shell.toast.hide
+  reply(0, "{}")
+end
+on shell.panel.state
+  reply(0, json_encode({visible: $panel, page: "scene-notes", target_fraction: 1}))
+end
+on fixture.panel
+  $panel = true
+  reply(0, "{}")
+end
+
+fn activate($args, $input)
+  $scene = $args.scene
+  $command = $scene .. ".press" .. to_string($args.index)
+  $target = "scene-" .. $scene
+  $body = {item: {id: to_string($args.id)}}
+  send $target $command body=$body viu_input=$input timeout=3
+  reply(0, json_encode({rc: $rc, result: $result}))
+end
+on ui.click async
+  activate($event.args, "bus")
+end
+on fixture.physical async
+  activate($event.args, "physical")
+end
