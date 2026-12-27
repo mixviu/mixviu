@@ -549,3 +549,39 @@ fn authored_padding_has_a_hand_computed_surface_origin() {
     assert_eq!(row[0]["rect"]["y"], json!(12.));
     assert_eq!(row[0]["rect"]["h"], json!(20.));
 }
+
+/// `wrap` gives the right side its room first; the left side wraps in the rest.
+#[test]
+fn wrapping_sides_never_overlap() {
+    let source = format!(
+        "---\nscene: 1\nname: test\ncitizen: test\n---\n```mix\n{}\n```\n",
+        json!({
+            "root":{"widget":"column","children":["head","after"]},
+            "head":{"widget":"sides","wrap":true,"children":["title","tools"]},
+            "title":{"widget":"text","text":"A long title that needs more than one line beside the tools"},
+            "tools":{"widget":"row","gap":6,"align":"end","children":["one","two"]},
+            "one":{"widget":"button","label":"One"},
+            "two":{"widget":"button","label":"Two"},
+            "after":{"widget":"text","text":"After"}
+        })
+    );
+    let mut view = SceneView::new(&source).unwrap();
+    let ctx = egui::Context::default();
+    let mut heights = Vec::new();
+    for width in [900., 260.] {
+        for _ in 0..3 {
+            draw(&mut view, &ctx, width, 300.);
+        }
+        let (title, one, two) = (
+            view.geometry["title"],
+            view.geometry["one"],
+            view.geometry["two"],
+        );
+        assert!(title.right() <= one.left(), "{width}: {title:?} {one:?}");
+        assert!(one.right() <= two.left(), "{width}: {one:?} {two:?}");
+        assert!(two.right() <= width, "{width}: {two:?}");
+        assert!(view.geometry["after"].top() >= title.bottom());
+        heights.push(title.height());
+    }
+    assert!(heights[1] > heights[0], "the title wraps: {heights:?}");
+}

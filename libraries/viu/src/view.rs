@@ -1262,7 +1262,7 @@ impl SceneView {
                     "sides"=>{
                         let children=children(node).collect::<Vec<_>>();
                         let draw=std::cell::RefCell::new((&mut *self,&mut *events));
-                        let sides=if node.ports.get("wrap")==Some(&Value::Bool(true)){egui::Sides::new().wrap()}else{egui::Sides::new()};
+                        let sides=if node.ports.get("wrap")==Some(&Value::Bool(true)){egui::Sides::new().shrink_left().wrap()}else{egui::Sides::new()};
                         sides.show(ui,|ui|{let mut draw=draw.borrow_mut();let (view,events)=&mut *draw;view.node(ui,children[0],nodes,route,depth+1,events);},|ui|{let mut draw=draw.borrow_mut();let (view,events)=&mut *draw;view.node(ui,children[1],nodes,route,depth+1,events);});
                     },
                     "panes"=>self.panes(ui,&key,node,nodes,route,depth,events),
