@@ -77,7 +77,8 @@ async fn a_bare_return_ends_before_a_closing_keyword() {
 
 #[tokio::test]
 async fn a_return_with_a_value_still_ends_there_too() {
-    let source = "fn f($a)\n  if $a then return 1 else return 2 end\nend\nprint(f(true) .. f(false))\n";
+    let source =
+        "fn f($a)\n  if $a then return 1 else return 2 end\nend\nprint(f(true) .. f(false))\n";
     assert_eq!(run(source).await.as_deref(), Ok("12"));
 }
 
