@@ -112,6 +112,30 @@ tab opened. Cold Firefox remains managed under its id and can be stopped.
 Exited transient handles free their slots. Only an activation token may
 request focus; there is no special Firefox focus call.
 
+## Registry lifetime
+
+During a desktop session, apps keep running across a registry RELOAD, restart
+or crash. `apps.running` lists adopted apps with their original handles.
+`apps.stop` accepts those handles and still signals the app's process group.
+Stopping just the registry leaves its apps running until the registry returns
+or the session ends.
+
+The registry keeps a private live table in the compositor's session runtime
+directory. Each row records the PID and its kernel start time so the registry
+can identify survivors even if a PID has been reused. Adoption publishes no
+start event. A stale row publishes `apps.exited` with `reason: "lost"` and nil
+`exit_code`, `signal` and `ran_ms`. An adopted process that exits after a
+registry restart has nil `exit_code` and `signal` because the registry is no
+longer its parent. After a RELOAD in the same process, the exit status is
+still available.
+
+If an adopted app's leader exits on its own, helpers can remain running
+until session shutdown sweeps the app service's cgroup. At normal session
+stop, the registry saves window places before the compositor sweeps; the
+compositor also sweeps after a crash and clears the live table.
+
+## Window activation
+
 `<app>.show` asks an application's Mix worker to activate its own native
 window through the compositor. Callers must check both the return code and
 the reply's `shown` field.

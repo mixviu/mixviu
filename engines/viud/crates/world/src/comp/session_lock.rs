@@ -111,7 +111,7 @@ fn enter(lp: &mut Loop) {
     lp.inner.comp.panels.corner_focus.clear();
     super::region::finish(lp, super::region::Outcome::Locked);
     if let Some(grab) = lp.inner.comp.interactive.take() {
-        lp.inner.close_interactive_resize(grab);
+        lp.inner.finish_dropped_grab(grab);
     }
     lp.inner.comp.drag = None;
     // A Super/Alt drag ends with the lock (Cancel, before the generic grab

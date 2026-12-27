@@ -44,6 +44,7 @@ const USAGE: &str = concat!(
        av frames VIDEO DIR [--fps N]
        av gif VIDEO OUT.gif [--from TIME --to TIME] [--fps 12] [--width 480] [--loop N]
        av slideshow DIR|FILES... OUT.webm|OUT.mp4 [--each 3s] [--size WxH]
+       av redact IN OUT.png|OUT.jpg|OUT.avif|OUT.webp --regions FILE.json [--factor N]
        av probe IMAGE [--json]
        av help | av --help
        av --version
@@ -56,6 +57,10 @@ SVG text is limited to 7 text elements, 4,096 input characters and 4,096 shaped 
 Image commands, probe, decode, render and audio accept --json for refusal receipts.
 WebP supports lossy and lossless writes. GIF and video conversions use the image track.
 --strip drops EXIF and XMP, and --srgb converts colours to sRGB and drops the ICC profile.
+Redact paints an ordered list of cover and keep rectangles from
+{\"regions\":[{\"op\":\"cover\",\"x\":0,\"y\":0,\"w\":100,\"h\":50}]} in physical pixels; later entries win.
+A cover keeps only a grid averaged over --factor pixels (24; at least 16), then frosts it.
+Redact strips metadata, writes sRGB with no profile and flattens alpha over black.
 
 MP4 options (defaults in parentheses):
   --h264-crf N               0–51 (18)
@@ -130,7 +135,7 @@ fn main() -> ExitCode {
     let json = args.iter().skip(1).any(|arg| arg == "--json");
     if matches!(
         command,
-        "convert" | "frame" | "frames" | "thumbs" | "gif" | "slideshow"
+        "convert" | "frame" | "frames" | "thumbs" | "gif" | "slideshow" | "redact"
     ) {
         #[cfg(feature = "image-png")]
         return finish(pictures::run(command, &args), json);
