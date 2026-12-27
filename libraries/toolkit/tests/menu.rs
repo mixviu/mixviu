@@ -1535,7 +1535,7 @@ fn a_tap_of_alt_as_a_window_reports_it_opens_menus() {
             send(&mut h, key, true, Modifiers::NONE);
             h.event(Event::ModifiersChanged(Modifiers::ALT));
             h.run_steps(1);
-            // The key repeats while it is held.
+            // egui marks a second press of a held key as a repeat.
             send(&mut h, key, true, Modifiers::ALT);
             h.run_steps(1);
             if let Some(other) = other {
@@ -1549,6 +1549,102 @@ fn a_tap_of_alt_as_a_window_reports_it_opens_menus() {
             assert_eq!(menu::is_open(&h.ctx), other.is_none(), "{key:?}, {other:?}");
         }
     }
+}
+
+fn key_event(key: Key, pressed: bool, modifiers: Modifiers) -> Event {
+    Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed,
+        repeat: false,
+        modifiers,
+    }
+}
+
+/// Linux reports Super as a key and in no modifier.
+#[test]
+fn alt_with_another_held_key_opens_menus_only_when_that_is_alt() {
+    for (other, opens) in [
+        (Key::SuperLeft, false),
+        (Key::SuperRight, false),
+        (Key::AltRight, true),
+    ] {
+        for other_first in [true, false] {
+            let mut h = window();
+            let order = if other_first {
+                [other, Key::AltLeft]
+            } else {
+                [Key::AltLeft, other]
+            };
+            for key in order {
+                h.event(key_event(key, true, Modifiers::NONE));
+                if key == Key::AltLeft {
+                    h.event(Event::ModifiersChanged(Modifiers::ALT));
+                }
+                h.run_steps(1);
+            }
+            h.event(key_event(Key::AltLeft, false, Modifiers::ALT));
+            h.event(Event::ModifiersChanged(Modifiers::NONE));
+            h.run_steps(1);
+            h.event(key_event(other, false, Modifiers::NONE));
+            h.run();
+            assert_eq!(
+                menu::is_open(&h.ctx),
+                opens,
+                "{other:?}, first={other_first}"
+            );
+        }
+    }
+}
+
+/// The compositor sends leave and enter when it takes a chord while Alt is down.
+#[test]
+fn a_chord_the_compositor_takes_does_not_open_menus() {
+    for split_frames in [false, true] {
+        let mut h = window();
+        h.event(key_event(Key::AltLeft, true, Modifiers::NONE));
+        h.event(Event::ModifiersChanged(Modifiers::ALT));
+        h.run_steps(1);
+        for (event, focused) in [
+            (Event::ModifiersChanged(Modifiers::NONE), true),
+            (Event::WindowFocused(false), false),
+            (Event::WindowFocused(true), true),
+            (Event::ModifiersChanged(Modifiers::ALT), true),
+        ] {
+            h.input_mut().focused = focused;
+            h.input_mut().events.push(event);
+            if split_frames {
+                h.run_steps(1);
+            }
+        }
+        h.run_steps(1);
+        h.event(key_event(Key::AltLeft, false, Modifiers::ALT));
+        h.event(Event::ModifiersChanged(Modifiers::NONE));
+        h.run();
+        assert!(!menu::is_open(&h.ctx), "split_frames={split_frames}");
+
+        h.event(key_event(Key::AltLeft, true, Modifiers::NONE));
+        h.event(Event::ModifiersChanged(Modifiers::ALT));
+        h.run_steps(1);
+        h.event(key_event(Key::AltLeft, false, Modifiers::ALT));
+        h.event(Event::ModifiersChanged(Modifiers::NONE));
+        h.run();
+        assert!(
+            menu::is_open(&h.ctx),
+            "a fresh tap, split_frames={split_frames}"
+        );
+    }
+}
+
+/// As AltGr the key sets no Alt modifier.
+#[test]
+fn a_tap_of_altgr_does_not_open_menus() {
+    let mut h = window();
+    h.event(key_event(Key::AltRight, true, Modifiers::NONE));
+    h.run_steps(1);
+    h.event(key_event(Key::AltRight, false, Modifiers::NONE));
+    h.run();
+    assert!(!menu::is_open(&h.ctx));
 }
 
 #[test]
