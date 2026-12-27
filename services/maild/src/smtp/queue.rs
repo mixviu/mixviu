@@ -302,7 +302,8 @@ async fn enqueue_message(
     let (id, from_addr) = enqueue_transaction(db, move |tx| {
         let id = enqueue_entry(tx, &from_addr, &to_addrs, blob_hash, submission, None, None)?;
         Ok(((id, from_addr), true))
-    }).await?;
+    })
+    .await?;
     // Key values inline: the journald sink emits structured fields
     // as journal FIELDS, invisible in default journalctl output.
     tracing::info!(
@@ -323,7 +324,9 @@ pub(crate) async fn enqueue_transaction<T: Send + 'static>(
     let conn = db.conn.clone();
     let wake = db.queue_wake.clone();
     tokio::task::spawn_blocking(move || {
-        let mut conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
+        let mut conn = conn
+            .lock()
+            .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         let tx = conn.transaction()?;
         let (result, queued) = insert(&tx)?;
         tx.commit()?;
@@ -331,7 +334,8 @@ pub(crate) async fn enqueue_transaction<T: Send + 'static>(
             wake.notify_one();
         }
         Ok(result)
-    }).await?
+    })
+    .await?
 }
 
 pub(crate) fn enqueue_entry(
@@ -345,24 +349,30 @@ pub(crate) fn enqueue_entry(
 ) -> Result<i64> {
     let to_addrs_json = serde_json::to_string(to_addrs)?;
     let blob_hash_hex = mds::blob::hex(&blob_hash);
-        let retired_path: Option<String> = tx.query_row(
+    let retired_path: Option<String> = tx.query_row(
             "SELECT cas_path FROM smtp_cancel_payload WHERE blob_hash=?1 AND cas_path IS NOT NULL ORDER BY audit_id DESC LIMIT 1",
             [&blob_hash_hex], |r| r.get(0)).optional()?;
-        anyhow::ensure!(retired_path.is_none_or(|p| std::path::Path::new(&p).is_file()), "payload cancelled before enqueue; store it again");
-        tx.execute(
+    anyhow::ensure!(
+        retired_path.is_none_or(|p| std::path::Path::new(&p).is_file()),
+        "payload cancelled before enqueue; store it again"
+    );
+    tx.execute(
             "INSERT INTO smtp_queue (from_addr,to_addrs,blob_hash,local_account_id,next_retry,last_error,attempts) VALUES (?1,?2,?3,?4,CASE WHEN ?5 IS NULL THEN datetime('now') ELSE datetime('now','+1 minute') END,?5,CASE WHEN ?5 IS NULL THEN 0 ELSE 1 END)",
             params![from_addr, to_addrs_json, blob_hash_hex,local.as_ref().map(|l| l.0),error],
         )?;
-        let id = tx.last_insert_rowid();
-        for recipient in to_addrs {
-            tx.execute(
+    let id = tx.last_insert_rowid();
+    for recipient in to_addrs {
+        tx.execute(
                 "INSERT INTO smtp_delivery(queue_id,submission_id,recipient,target,status,last_reply) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(queue_id,recipient,target) DO NOTHING",
                 params![id,submission.map(|s| s.to_string()),recipient,local.map(|l| l.1).unwrap_or(""),if error.is_some() {"deferred"} else {"queued"},error],
             )?;
-            let domain = recipient_domain(recipient);
-            tx.execute("UPDATE smtp_delivery SET recipient_domain=?3 WHERE queue_id=?1 AND recipient=?2", params![id,recipient,domain])?;
-        }
-        Ok(id)
+        let domain = recipient_domain(recipient);
+        tx.execute(
+            "UPDATE smtp_delivery SET recipient_domain=?3 WHERE queue_id=?1 AND recipient=?2",
+            params![id, recipient, domain],
+        )?;
+    }
+    Ok(id)
 }
 
 /// Recipients still owed this message. Terminal results are never retried.
@@ -445,15 +455,21 @@ pub(crate) async fn next_retry_delay(
 ) -> Result<Option<Duration>> {
     let conn = conn.clone();
     tokio::task::spawn_blocking(move || {
-        let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
-        let domains = local_domains.as_ref().map(serde_json::to_string).transpose()?;
+        let conn = conn
+            .lock()
+            .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
+        let domains = local_domains
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
         let sql = format!(
             "SELECT unixepoch(MIN(next_retry)) - unixepoch('now','subsec') \
              FROM smtp_queue WHERE next_retry IS NOT NULL AND {DELIVERY_ELIGIBLE}"
         );
         let seconds: Option<f64> = conn.query_row(&sql, [domains], |row| row.get(0))?;
         Ok(seconds.map(|seconds| Duration::from_secs_f64(seconds.max(0.0))))
-    }).await?
+    })
+    .await?
 }
 
 /// Mark a queue entry as successfully delivered (delete it).
@@ -603,12 +619,13 @@ pub(crate) fn record_local(
     status: &str,
     reply: &str,
 ) -> Result<()> {
-        tx.execute("INSERT INTO smtp_delivery(queue_id,submission_id,recipient,target,status,last_reply) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(submission_id,recipient,target) DO NOTHING",
+    tx.execute("INSERT INTO smtp_delivery(queue_id,submission_id,recipient,target,status,last_reply) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(submission_id,recipient,target) DO NOTHING",
             params![queue_id,submission.to_string(),recipient,target,status,reply])?;
-        Ok(())
+    Ok(())
 }
 
-pub(crate) const LOCAL_UNCONFIRMED_REPLY: &str = "250 2.0.0 Local processing completed without filing";
+pub(crate) const LOCAL_UNCONFIRMED_REPLY: &str =
+    "250 2.0.0 Local processing completed without filing";
 
 /// The same local delivery operation serves initial submission and queue retries.
 pub(crate) async fn deliver_local(

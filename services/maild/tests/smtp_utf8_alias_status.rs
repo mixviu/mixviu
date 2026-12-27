@@ -141,7 +141,10 @@ async fn queue_wake_during_delivery_pass() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let (built, _) = fixture(&tmp, Some(listener.local_addr()?)).await?;
     let db = &built.app_state.db;
-    let hash = built.app_state.mailstore.put_blob(b"From: sender@example.org\r\n\r\nbody")?;
+    let hash = built
+        .app_state
+        .mailstore
+        .put_blob(b"From: sender@example.org\r\n\r\nbody")?;
     let to = ["recipient@remote.example.net".into()];
     queue::enqueue(db, "", &to, hash).await?;
     let (first, _) = timeout(Duration::from_secs(40), listener.accept()).await??;
@@ -175,11 +178,36 @@ async fn jmap_submission_delivery_status() -> Result<()> {
         let conn = db.conn.lock().unwrap();
         for (recipient, target, status, reply) in [
             ("queued@example.org", "", "queued", None),
-            ("deferred@example.org", "", "deferred", Some("451 4.2.0 Try later")),
-            ("local@example.org", "mailbox@example.org", "delivered", Some("250 2.0.0 Local delivery completed")),
-            ("remote@example.net", "", "delivered", Some("250 2.1.5 Accepted")),
-            ("alias@example.org", "mailbox@example.org", "delivered", Some("250 2.0.0 Local delivery completed")),
-            ("alias@example.org", "absent@example.org", "bounced", Some("550-5.1.1 Unknown\r\n550 5.1.1 user")),
+            (
+                "deferred@example.org",
+                "",
+                "deferred",
+                Some("451 4.2.0 Try later"),
+            ),
+            (
+                "local@example.org",
+                "mailbox@example.org",
+                "delivered",
+                Some("250 2.0.0 Local delivery completed"),
+            ),
+            (
+                "remote@example.net",
+                "",
+                "delivered",
+                Some("250 2.1.5 Accepted"),
+            ),
+            (
+                "alias@example.org",
+                "mailbox@example.org",
+                "delivered",
+                Some("250 2.0.0 Local delivery completed"),
+            ),
+            (
+                "alias@example.org",
+                "absent@example.org",
+                "bounced",
+                Some("550-5.1.1 Unknown\r\n550 5.1.1 user"),
+            ),
             ("alias@example.org", "pending@example.org", "queued", None),
         ] {
             conn.execute(
@@ -224,7 +252,10 @@ async fn jmap_submission_settled_changes() -> Result<()> {
     let db = &built.app_state.db;
     let start = changelog::record(&db.conn, owner, "EmailSubmission", id, "created").await?;
     let to = ["first@example.net".into(), "second@example.net".into()];
-    let hash = built.app_state.mailstore.put_blob(b"From: sender@example.org\r\n\r\nbody")?;
+    let hash = built
+        .app_state
+        .mailstore
+        .put_blob(b"From: sender@example.org\r\n\r\nbody")?;
     let queued = queue::enqueue_submission(db, "", &to, hash, id).await?;
     queue::recipient_result(&db.conn, queued, &to[0], "delivered", "250 Accepted").await?;
     let response = submission::changes(db, owner, json!({"sinceState":start.to_string()})).await?;

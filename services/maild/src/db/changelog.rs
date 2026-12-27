@@ -165,7 +165,9 @@ pub async fn changes_since(
         for row in &rows {
             if object_type == "EmailSubmission"
                 && row.change_type == "updated"
-                && seen.get(&row.object_id).is_some_and(|change| change == "created")
+                && seen
+                    .get(&row.object_id)
+                    .is_some_and(|change| change == "created")
             {
                 continue;
             }

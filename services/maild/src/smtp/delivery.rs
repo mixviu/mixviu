@@ -386,6 +386,8 @@ async fn wait_for_queue(db: &db::Db, delay: Duration) {
 
 #[cfg(test)]
 mod queue_wait_tests {
+    use std::task::Poll;
+
     use super::*;
 
     async fn queue_db() -> Result<db::Db> {
@@ -407,7 +409,11 @@ mod queue_wait_tests {
         let start = tokio::time::Instant::now();
         let wait = wait_for_queue(&db, delay);
         tokio::pin!(wait);
-        assert!(tokio::time::timeout(Duration::from_secs(42), &mut wait).await.is_err());
+        assert!(
+            tokio::time::timeout(Duration::from_secs(42), &mut wait)
+                .await
+                .is_err()
+        );
         wait.await;
         assert!(start.elapsed() >= delay);
         assert!(start.elapsed() < delay + Duration::from_secs(1));
@@ -422,20 +428,52 @@ mod queue_wait_tests {
             "",
             &["remote@example.net".into()],
             mds::BlobHash([1; 32]),
-        ).await?;
+        )
+        .await?;
         db.queue_wake.notified().await;
         db.conn.lock().unwrap().execute(
-            "UPDATE smtp_queue SET next_retry='2000-01-01' WHERE id=?1", [id],
+            "UPDATE smtp_queue SET next_retry='2000-01-01' WHERE id=?1",
+            [id],
         )?;
         let domains = Some(Vec::new());
-        assert!(queue::fetch_ready_for_delivery(&db.conn, 50, domains.clone()).await?.is_empty());
+        assert!(
+            queue::fetch_ready_for_delivery(&db.conn, 50, domains.clone())
+                .await?
+                .is_empty()
+        );
         let delay = queue::next_retry_delay(&db.conn, domains).await?;
         assert_eq!(delay, None);
         let wait = wait_for_queue(&db, delay.unwrap_or(MAINTENANCE_INTERVAL));
         tokio::pin!(wait);
-        assert!(tokio::time::timeout(MAINTENANCE_INTERVAL - Duration::from_secs(1), &mut wait).await.is_err());
+        assert!(
+            tokio::time::timeout(MAINTENANCE_INTERVAL - Duration::from_secs(1), &mut wait)
+                .await
+                .is_err()
+        );
         wait.await;
         assert_eq!(queue::list(&db.conn, 1).await?[0].attempts, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn idle_queue_wakes_after_enqueue() -> Result<()> {
+        let db = queue_db().await?;
+        let wait = wait_for_queue(&db, MAINTENANCE_INTERVAL);
+        tokio::pin!(wait);
+        std::future::poll_fn(|cx| {
+            assert!(wait.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+
+        queue::enqueue(
+            &db,
+            "",
+            &["remote@example.net".into()],
+            mds::BlobHash([1; 32]),
+        )
+        .await?;
+        tokio::time::timeout(Duration::from_secs(1), wait).await?;
         Ok(())
     }
 }
@@ -483,7 +521,8 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
         Some(domains)
     };
     let entries =
-        queue::fetch_ready_for_delivery(&state.db.conn, DELIVERY_BATCH, local_domains.clone()).await?;
+        queue::fetch_ready_for_delivery(&state.db.conn, DELIVERY_BATCH, local_domains.clone())
+            .await?;
     let full_batch = entries.len() as i64 == DELIVERY_BATCH;
     let mut delivered = 0;
 
@@ -518,13 +557,7 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<(u
             };
             match result {
                 Ok(reply) => {
-                    queue::local_result(
-                        &state.db.conn,
-                        entry.id,
-                        "delivered",
-                        reply,
-                    )
-                    .await?;
+                    queue::local_result(&state.db.conn, entry.id, "delivered", reply).await?;
                     if queue::pending(&state.db.conn, entry.id).await?.is_empty() {
                         queue::mark_delivered(&state.db.conn, entry.id).await?;
                     }

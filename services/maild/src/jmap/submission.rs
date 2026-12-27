@@ -267,10 +267,9 @@ async fn create_submission(
             if let std::collections::btree_map::Entry::Vacant(entry) =
                 local_outcomes.entry(account.id)
             {
-                let result = queue::deliver_local(
-                    db, mailstore, account.id, blob_hash, &from_addr, &addr,
-                )
-                .await;
+                let result =
+                    queue::deliver_local(db, mailstore, account.id, blob_hash, &from_addr, &addr)
+                        .await;
                 entry.insert((result, None));
             }
             local_receipts.push((addr.clone(), account));
@@ -382,7 +381,15 @@ pub async fn get(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
                 row.get::<_, String>(5)?,
             ))
         };
-        let mut append = |(id, email_id, from, to_json, send_at, undo_status): (String, _, _, String, _, _)| -> Result<()> {
+        let mut append = |(id, email_id, from, to_json, send_at, undo_status): (
+            String,
+            _,
+            _,
+            String,
+            _,
+            _,
+        )|
+         -> Result<()> {
             let to_addrs: Vec<String> = serde_json::from_str(&to_json).unwrap_or_default();
             let rcpt_to: Vec<_> = to_addrs
                 .iter()
@@ -409,7 +416,10 @@ pub async fn get(db: &Db, account_id: i32, args: serde_json::Value) -> Result<se
                  FROM email_submissions WHERE id = ?1 AND account_id = ?2",
             )?;
             for id in ids {
-                if let Some(row) = stmt.query_row(rusqlite::params![id, account_id], read_row).optional()? {
+                if let Some(row) = stmt
+                    .query_row(rusqlite::params![id, account_id], read_row)
+                    .optional()?
+                {
                     append(row)?;
                 } else {
                     not_found.push(id);
@@ -454,24 +464,32 @@ fn delivery_status(
                                  WHEN 'unknown' THEN 2 ELSE 3 END,
                   updated_at DESC, rowid DESC",
     )?;
-    let mut rows = stmt.query(rusqlite::params![submission_id, queue::LOCAL_UNCONFIRMED_REPLY])?;
+    let mut rows = stmt.query(rusqlite::params![
+        submission_id,
+        queue::LOCAL_UNCONFIRMED_REPLY
+    ])?;
     let mut statuses = serde_json::Map::new();
     while let Some(row) = rows.next()? {
         let recipient: String = row.get(0)?;
         let reply: Option<String> = row.get(1)?;
         let delivered: String = row.get(2)?;
-        statuses.entry(recipient).or_insert_with(|| serde_json::json!({
-            "smtpReply": smtp_reply(reply.as_deref().unwrap_or_default()),
-            "delivered": delivered,
-            "displayed": "unknown",
-        }));
+        statuses.entry(recipient).or_insert_with(|| {
+            serde_json::json!({
+                "smtpReply": smtp_reply(reply.as_deref().unwrap_or_default()),
+                "delivered": delivered,
+                "displayed": "unknown",
+            })
+        });
     }
     Ok((!statuses.is_empty()).then_some(statuses))
 }
 
 fn smtp_reply(stored: &str) -> String {
     fn has_code(text: &str) -> bool {
-        matches!(text.as_bytes(), [b'2'..=b'5', b'0'..=b'9', b'0'..=b'9', b' ' | b'-', ..])
+        matches!(
+            text.as_bytes(),
+            [b'2'..=b'5', b'0'..=b'9', b'0'..=b'9', b' ' | b'-', ..]
+        )
     }
 
     // Older receipts can contain transport context ahead of the actual reply.
@@ -484,22 +502,26 @@ fn smtp_reply(stored: &str) -> String {
     };
     let mut lines = reply.lines();
     let first = lines.next().unwrap_or_default();
-    let (code, body) = first.split_at(4);
-    let mut result = format!("{} {body}", &code[..3]);
-    let enhanced = body.split_whitespace().next().filter(|word| {
-        let (class, rest) = word.split_once('.').unwrap_or_default();
-        let (subject, detail) = rest.split_once('.').unwrap_or_default();
-        [class, subject, detail].iter().all(|part| {
-            !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())
-        })
-    });
+    let (code, first_body) = first.split_at(4);
+    let code = &code[..3];
+    let mut result = format!("{code} {first_body}");
     for line in lines {
-        let body = if has_code(line) && line[..3] == code[..3] { &line[4..] } else { line };
-        let body = enhanced
-            .and_then(|prefix| body.strip_prefix(prefix)?.strip_prefix(' '))
-            .unwrap_or(body);
-        result.push(' ');
-        result.push_str(body);
+        let mut body = if has_code(line) && &line[..3] == code {
+            &line[4..]
+        } else {
+            line
+        };
+        for word in first_body.split_whitespace() {
+            let end = body.find(char::is_whitespace).unwrap_or(body.len());
+            if &body[..end] != word {
+                break;
+            }
+            body = body[end..].trim_start();
+        }
+        if !body.is_empty() {
+            result.push(' ');
+            result.push_str(body);
+        }
     }
     result
 }
