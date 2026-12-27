@@ -245,10 +245,17 @@ async fn create_submission(
 
     // Separate local vs remote recipients
     let mut remote_addrs = Vec::new();
+    let mut peers = std::collections::BTreeMap::<String, Vec<String>>::new();
     let mut recipients_seen = std::collections::BTreeSet::new();
     let mut routes = Vec::new();
     for addr in &to_addrs {
         if recipients_seen.insert(addr) {
+            if let Some(node) = crate::bus::mesh_lab::owner(addr)
+                && db::account::get_by_email(&db.conn, addr).await?.is_none()
+            {
+                peers.entry(node).or_default().push(addr.clone());
+                continue;
+            }
             let accounts =
                 crate::props::aliases::recipient_accounts(aliases_runtime, &db.conn, addr).await?;
             routes.push((addr.clone(), accounts));
@@ -276,6 +283,8 @@ async fn create_submission(
         }
     }
     let to_json = serde_json::to_string(&to_addrs)?;
+    let payload = if peers.is_empty() { vec![] } else { mailstore.read_blob(blob_hash)? };
+    let wakes: Vec<_> = peers.keys().cloned().collect();
     // Publish the submission, its initial receipts and queued work together.
     // A worker can settle a recipient immediately after this commit.
     let (remote_id, from_addr, remote_addrs) = queue::enqueue_transaction(db, move |tx| {
@@ -285,6 +294,10 @@ async fn create_submission(
             rusqlite::params![submission_id.to_string(), account_id, email_uuid.to_string(), from_addr, to_json],
         )?;
         db::changelog::record_tx(tx, account_id, "EmailSubmission", submission_id, "created")?;
+        for (peer, recipients) in peers {
+            crate::bus::mesh_lab::save(tx, &peer, submission_id, account_id, email_uuid,
+                &from_addr, recipients, &payload)?;
+        }
         let mut queued = false;
         for (addr, account) in local_receipts {
             let (result, queue_id) = local_outcomes.get_mut(&account.id).unwrap();
@@ -315,6 +328,7 @@ async fn create_submission(
         };
         Ok(((remote_id, from_addr, remote_addrs), queued))
     }).await?;
+    for peer in wakes { crate::bus::mesh_lab::wake(&peer); }
     if let Some(queue_id) = remote_id {
         tracing::info!(queue_id,from=%from_addr,to=?remote_addrs,"EmailSubmission queued for remote delivery");
     }

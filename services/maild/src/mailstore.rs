@@ -6172,6 +6172,15 @@ fn lookup_special_use_container(
 
 impl SqliteMailStore {
     pub fn create_with_memberships(
+        &self, account: AccountId, mailboxes: &[ContainerId], blob: BlobHash,
+        envelope: EmailEnvelope, in_reply_to: &[String], initial_keywords: Flags,
+        initial_tags: Tags, received_at: i64, reject_duplicate: bool, quota: u64,
+    ) -> Result<(ItemId, Vec<MembershipUid>)> {
+        self.create_receipted(account, mailboxes, blob, envelope, in_reply_to,
+            initial_keywords, initial_tags, received_at, reject_duplicate, quota, None)
+    }
+
+    pub(crate) fn create_receipted(
         &self,
         account: AccountId,
         mailboxes: &[ContainerId],
@@ -6183,6 +6192,7 @@ impl SqliteMailStore {
         received_at: i64,
         reject_duplicate: bool,
         quota: u64,
+        receipt: Option<&crate::bus::mesh_lab::Receipt>,
     ) -> Result<(ItemId, Vec<MembershipUid>)> {
         // Uniform initial user keywords for every membership of the
         // fresh item (the v1.1 §3 "all memberships agree" invariant),
@@ -6240,6 +6250,7 @@ impl SqliteMailStore {
 
         let mds = &self.mds;
         let result = self.with_mail_tx(account, true, &set, |tx| {
+            if let Some(r) = receipt { r.insert(tx.tx())?; }
             if reject_duplicate {
                 let existing: Option<String> = tx.tx().query_row(
                     "SELECT i.id FROM item i JOIN mail_envelopes e ON e.item_id = i.id WHERE i.blob_hash = ?1 AND EXISTS (SELECT 1 FROM membership m WHERE m.item_id = i.id) LIMIT 1",

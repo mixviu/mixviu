@@ -21,6 +21,7 @@ pub mod attachments;
 pub mod bayesian;
 pub mod blobs;
 pub mod diagnostics;
+pub(crate) mod mesh_lab;
 pub mod dkim;
 pub mod props_publisher;
 pub mod retention;
@@ -314,6 +315,7 @@ pub fn command_manifest() -> Vec<::bus::CommandDescriptor> {
     use ::bus::CommandDescriptor;
     vec![
         CommandDescriptor::new("HELP", &[], "List all commands this service accepts", true),
+        CommandDescriptor::new("maild.mesh.deliver", &[], "Lab peer delivery", false),
         CommandDescriptor::new(
             "maild.submit",
             &["operation_id", "account", "from", "to", "subject", "text"],
@@ -767,6 +769,7 @@ async fn dispatch_loop(
     max_message_size: usize,
 ) {
     let client = connection.client();
+    let _lanes = mesh_lab::start(&connection, &db);
     let mut transfers = crate::blob_lane::Transfers::default();
     let mut maintenance = tokio::task::JoinSet::new();
     while let Some(delivery) = connection.recv_shared().await {
@@ -863,7 +866,12 @@ async fn dispatch_loop(
             discovery: client,
             max_message_size,
         };
-        let (rc, body) = if cmd.command.starts_with("maild.sieve.") {
+        let (rc, body) = if cmd.command == "maild.mesh.deliver" {
+            match mesh_lab::receive(&db, &mailstore, cmd, caller).await {
+                Ok(value) => (0, value.to_string()),
+                Err(e) => (10, serde_json::json!({"error":e.to_string()}).to_string()),
+            }
+        } else if cmd.command.starts_with("maild.sieve.") {
             sieve::dispatch(cmd, &db).await
         } else if cmd.command == "maild.queue.cancel" {
             if let Some(actor) = submission_actor(cmd, caller) {

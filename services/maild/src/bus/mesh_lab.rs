@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Disposable loopback experiment. Only enabled with a fixture address book.
+use super::{Caller,IncomingCommand,VerifiedConnection};
+use crate::{db::{self,Db},mailstore::{account_id_to_setid,MailStore,SqliteMailStore},smtp::queue,sieve::delivery};
+use anyhow::{Result,ensure};
+use base64::{Engine,engine::general_purpose::STANDARD};
+use rusqlite::{params,OptionalExtension};
+use serde_json::{json,Value};
+use std::{collections::BTreeMap,sync::{Arc,LazyLock},time::{Instant,Duration}};
+use tokio::sync::Notify;
+use uuid::Uuid;
+
+static MAP: LazyLock<BTreeMap<String,String>> = LazyLock::new(|| {
+    std::env::var("LAB_BOOK").map(|s|serde_json::from_str(&s).unwrap()).unwrap_or_default()
+});
+static LANES: LazyLock<BTreeMap<String,Notify>> = LazyLock::new(||
+    MAP.values().map(|n|(n.clone(),Notify::new())).collect());
+pub fn owner(addr:&str)->Option<String>{MAP.get(&addr.to_ascii_lowercase()).cloned()}
+pub fn wake(node:&str){LANES[node].notify_one()}
+
+#[derive(serde::Serialize,serde::Deserialize)]
+struct Batch {account:i32,email:Uuid,from:String,to:Vec<String>,data:String}
+fn setup(c:&rusqlite::Connection)->Result<()> {
+    c.execute_batch("CREATE TABLE IF NOT EXISTS peer_jobs(seq INTEGER PRIMARY KEY AUTOINCREMENT,peer TEXT,submission TEXT,payload TEXT,UNIQUE(peer,submission))")?;
+    Ok(())
+}
+pub fn save(tx:&rusqlite::Transaction,peer:&str,id:Uuid,account:i32,email:Uuid,from:&str,to:Vec<String>,data:&[u8])->Result<()> {
+    setup(tx)?;
+    for addr in &to {queue::record_local(tx,id,addr,peer,None,"queued","451 peer pending")?;}
+    let batch=Batch{account,email,from:from.into(),to,data:STANDARD.encode(data)};
+    tx.execute("INSERT INTO peer_jobs(peer,submission,payload) VALUES(?,?,?)",params![peer,id.to_string(),serde_json::to_string(&batch)?])?;
+    Ok(())
+}
+
+pub fn start(connection:&Arc<VerifiedConnection>,db:&Db)->tokio::task::JoinSet<()> {
+    let mut tasks=tokio::task::JoinSet::new();
+    for (node,signal) in LANES.iter(){
+        let conn=connection.clone();
+        let db=db.clone();
+        tasks.spawn(async move {
+            loop {
+                match next(&db,&conn,node).await {
+                    Ok(true)=>continue,
+                    Ok(false)=>signal.notified().await,
+                    Err(e)=>{
+                        eprintln!("LAB retry {node} {e}");
+                        tokio::select!{_=signal.notified()=>{},_=tokio::time::sleep(Duration::from_millis(500))=>{}}
+                    }
+                }
+            }
+        });
+    }
+    tasks
+}
+fn stop(point:&str){
+    if let Ok(root)=std::env::var("LAB_ROOT"){
+        if std::fs::remove_file(format!("{root}/{point}")).is_ok(){
+            eprintln!("LAB stop {point}");
+            std::process::abort()
+        }
+    }
+}
+async fn next(db:&Db,conn:&VerifiedConnection,node:&str)->Result<bool>{
+    let job={
+        let c=db.conn.lock().unwrap();
+        setup(&c)?;
+        c.query_row("SELECT seq,submission,payload FROM peer_jobs WHERE peer=? ORDER BY seq LIMIT 1",[node],
+            |r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?))).optional()?
+    };
+    let Some((seq,id,payload))=job else{return Ok(false)};
+    let batch:Batch=serde_json::from_str(&payload)?;
+    let before=Instant::now();
+    let destination=format!("maild.{node}");
+    let reply=conn.client().call(&destination,"maild.mesh.deliver",serde_json::to_value(&batch)?).await?;
+    eprintln!("LAB call {node} seq={seq} us={} bytes={} result={reply}",before.elapsed().as_micros(),payload.len());
+    stop("before-status");
+    let mut c=db.conn.lock().unwrap();
+    let tx=c.transaction()?;
+    for addr in batch.to{
+        let result=reply[&addr].as_str().ok_or_else(||anyhow::anyhow!("no receipt"))?;
+        ensure!(!result.starts_with('4'),"pending {result}");
+        let status=if result.starts_with('2'){"delivered"}else{"bounced"};
+        tx.execute("UPDATE smtp_delivery SET status=?,last_reply=?,updated_at=datetime('now') WHERE submission_id=? AND recipient=? AND target=?",params![status,result,id,addr,node])?;
+    }
+    db::changelog::record_tx(&tx,batch.account,"EmailSubmission",id.parse()?,"updated")?;
+    tx.execute("DELETE FROM peer_jobs WHERE seq=?",[seq])?;
+    tx.commit()?;
+    Ok(true)
+}
+
+pub(crate) struct Receipt{key:String,digest:String,result:String}
+fn sql(e:rusqlite::Error)->mds::Error{mds::Error::Other(e.to_string())}
+impl Receipt{
+    pub fn insert(&self,c:&rusqlite::Connection)->mds::Result<()>{
+        c.execute_batch("CREATE TABLE IF NOT EXISTS lab_receipts(k TEXT PRIMARY KEY,digest TEXT,result TEXT)").map_err(sql)?;
+        c.execute("INSERT INTO lab_receipts VALUES(?,?,?)",params![self.key,self.digest,self.result]).map_err(sql)?;
+        Ok(())
+    }
+    fn prior(&self,ms:&SqliteMailStore,account:i32)->Result<Option<String>>{
+        Ok(ms.mds().with_set_read(&account_id_to_setid(account),|c|{
+            if !c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='lab_receipts')",[],|r|r.get::<_,bool>(0)).map_err(sql)? {return Ok(None)}
+            c.query_row("SELECT CASE WHEN digest=? THEN result ELSE '550 content differs' END FROM lab_receipts WHERE k=?",
+                params![self.digest,self.key],|r|r.get(0)).optional().map_err(sql)
+        })?)
+    }
+}
+
+pub async fn receive(db:&Db,ms:&Arc<SqliteMailStore>,cmd:&IncomingCommand,caller:Caller<'_>)->Result<Value>{
+    let Caller::Remote(peer)=caller else{anyhow::bail!("remote only")};
+    eprintln!("LAB caller {} {} {:?} allow={}",peer.node,peer.account.name,peer.service,peer.allow.is_some());
+    ensure!(peer.service.as_deref()==Some("maild") && peer.account.name_resolved &&
+        peer.account.name==std::env::var("LAB_ACCOUNT")? && peer.allow.is_some(),"maild identity required");
+    let b:Batch=serde_json::from_value(super::try_resolve_args(cmd).map_err(anyhow::Error::msg)?)?;
+    let data=STANDARD.decode(&b.data)?;
+    let reason=if owner(&b.from).as_ref()!=Some(&peer.node){Some("550 owner")}
+        else if data.len()>256*1024 {Some("552 size")}
+        else if !matches_from(&b.from,&data){Some("550 From")}
+        else {None};
+    let mut result=json!({});
+    for addr in &b.to{
+        let start=Instant::now();
+        let answer=if let Some(reason)=reason{reason.into()}else{
+            file(db,ms,&peer.node,&b,addr,&data).await.unwrap_or_else(|e|format!("451 {e}"))
+        };
+        eprintln!("LAB receive {addr} us={} {answer}",start.elapsed().as_micros());
+        result[addr]=answer.into();
+    }
+    stop("after-file");
+    Ok(result)
+}
+fn matches_from(from:&str,data:&[u8])->bool{
+    let Some(m)=mail_parser::MessageParser::default().parse(data) else{return false};
+    m.headers().iter().filter(|h|h.name.as_str().eq_ignore_ascii_case("From")).count()==1 &&
+    matches!(m.from(),Some(mail_parser::Address::List(a)) if a.len()==1 && a[0].address.as_deref()==Some(from))
+}
+async fn file(db:&Db,ms:&Arc<SqliteMailStore>,node:&str,b:&Batch,addr:&str,data:&[u8])->Result<String>{
+    let Some(a)=db::account::get_by_email(&db.conn,addr).await? else{return Ok("550 not local".into())};
+    let mut r=Receipt{key:json!([node,b.account,b.email,addr]).to_string(),
+        digest:blake3::hash(&serde_json::to_vec(&(&b.from,&b.data))?).to_hex().to_string(),result:"250 filed".into()};
+    if let Some(previous)=r.prior(ms,a.id)? {return Ok(previous)}
+    let data=delivery::stamp_spam(data,"UNKNOWN",0.0);
+    let target=crate::smtp::inbound::local_filter_target(db,ms,a.id,&b.from,addr,&data).await?;
+    let plan=delivery::plan(db,ms,&delivery::Delivery{account:&a,from:&b.from,to:addr,data:&data,default_mailbox:target,
+        default_tags:mds::Tags::new(),external_domains:&db.sieve_external_domains,sender_verified:true,spam:false,smtp_reject:false,routing:None}).await?;
+    let mut boxes=vec![];
+    if let Some(p)=plan{
+        if !p.redirects.is_empty(){r.result="550 redirect refused".into()}
+        else if p.reject.is_some(){r.result="550 filter refused".into()}
+        else {
+            for f in p.filings{
+                let dest=match f.mailbox{Some(name)=>ms.mailbox_by_name(a.id,&name)?.ok_or_else(||anyhow::anyhow!("folder"))?,None=>target};
+                if !boxes.contains(&dest){boxes.push(dest)}
+            }
+            if boxes.is_empty(){r.result=queue::LOCAL_UNCONFIRMED_REPLY.into()}
+        }
+    }else{boxes.push(target)}
+    stop("before-file");
+    if boxes.is_empty(){
+        ms.mds().with_set_tx(&account_id_to_setid(a.id),|tx|r.insert(tx.tx()))?;
+    }else{
+        let message=mail_parser::MessageParser::default().parse(&data).unwrap();
+        ms.create_receipted(a.id,&boxes,ms.put_blob(&data)?,crate::jmap::email::build_envelope(&message),
+            &crate::jmap::email::extract_in_reply_to(&message),mds::Flags(0),mds::Tags::new(),
+            datetime::Utc::now().timestamp_millis(),false,a.quota.max(0) as u64,Some(&r))?;
+    }
+    Ok(r.result)
+}
