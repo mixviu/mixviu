@@ -55,15 +55,16 @@ fn progress($part)
   return nil
 end
 fn forget_progress($part)
-  for $path in [progress_path($part),progress_path($part)..".part"]
+  for $end in ["",".part"]
     try
+      $path=progress_path($part)..$end
       if exists($path) then remove($path) end
     catch $gone
     end
   end
 end
 -- The child answers only at its end, but the system knows its place in the file:
--- the one it reads, or the one it writes in our folder. Nil when it has none open.
+-- the one it reads, or the only one it writes in our folder. Nil when it has none open.
 fn place($pid,$request)
   $proc=path_join("/proc",to_string($pid))
   try
@@ -85,6 +86,8 @@ end
 -- One child for each transfer; it ends with its job. Its request holds the
 -- sign-in, so it goes in the child’s environment and never to disk.
 fn move($request)
+  -- The part names a file: without a proper one there is no note.
+  if type($request.part)!="string" or not re_match($request.part,"^[0-9a-f-]{36}$") then $request.part=nil end
   $runtime=env("XDG_RUNTIME_DIR") ?? ""
   if $runtime=="" then raise("UNAVAILABLE","No runtime directory for the file") end
   $dir=path_join($runtime,"email-transfer")
@@ -106,13 +109,13 @@ fn move($request)
   try
     $pid=spawn([$mix,path_join(dirname(script_path()),"transfer.mix"),$told],{exit_event:true,env:{EMAIL_TRANSFER:json_encode($request)}})
     $turn=0
-    $at=nil
+    $at=-1
     while process_alive($pid) and not is_file($told)
       sleep(0.1)
       $turn=$turn+1
       if $request.part!=nil and $turn%10==0 then
         $now=place($pid,$request)
-        if $now!=nil and $now!=$at then
+        if $now!=nil and $now>$at then
           $at=$now
           -- Only to look at: a transfer never fails for it.
           try

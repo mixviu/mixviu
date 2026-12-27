@@ -9,7 +9,7 @@ if args()[0]=="serve" then
     for $wait=1 to 50
       $seen=filter(ls($dir),fn($name)=ends_with($name,".at"))
       if len($seen)>0 then
-        write_file($path,read_file(path_join($dir,$seen[0])))
+        write_file($path,$seen[0].."\n"..read_file(path_join($dir,$seen[0])))
         return
       end
       sleep(0.05)
@@ -143,14 +143,22 @@ try
   $long=path_join($root,"long.bin")
   write_file($long,repeat("0123456789abcdef",1500000))
   $slow=merge($session,{account:"slow",raw:{accounts:{slow:$session.raw.accounts.server}}})
-  $sent=$files.execute($entry,$slow,"chat.file.add",{path:$long,part:uuid()})
+  $sent=$files.execute($entry,$slow,"chat.file.add",{path:$long,part:"11111111-1111-4111-8111-111111111111"})
   equal([$sent.rc,$sent.body.size],[0,24000000])
-  equal($files.execute($entry,$slow,"chat.file.save",{file:$sent.body,dir:$root,part:uuid()}).rc,0)
-  for $way in ["put","get"]
-    $note=json_parse(read_file(path_join($root,"port."..$way)))
+  equal($files.execute($entry,$slow,"chat.file.save",{file:$sent.body,dir:$root,part:"22222222-2222-4222-8222-222222222222"}).rc,0)
+  for $case in [["put","11111111-1111-4111-8111-111111111111.at"],["get","22222222-2222-4222-8222-222222222222.at"]]
+    $kept=split(read_file(path_join($root,"port."..$case[0])),"\n")
+    equal($kept[0],$case[1])
+    $note=json_parse($kept[1])
     equal([$note.size,$note.at>6000000,$note.at<24000000],[24000000,true,true])
   end
   equal(ls(path_join($root,"email-transfer")),[])
+  -- A part that is no name for a file: no note, and the file goes all the same.
+  for $odd_part in [7,"../../out"]
+    equal($files.execute($entry,$session,"chat.file.add",{path:$source,part:$odd_part}).rc,0)
+  end
+  $files.forget_progress(7)
+  equal(exists(path_join($root,"../out.at")),false)
   $part=uuid()
   equal($files.progress($part),nil)
   write_file($files.progress_path($part),json_encode({at:520000001,size:2000000000}))
@@ -289,20 +297,28 @@ equal(chat_owner_actions().detach,true)
 equal(map($started,fn($job)=delete($job.args.args,"part")),[{path:"/tmp/a",file:nil,dir:nil},{path:"/tmp/b",file:nil,dir:nil}])
 equal(states(),["adding","adding","adding"])
 -- How far each is: shown when it changes, looked at only while one runs.
-$far={}
+$far={};$forgotten=[]
+$owned_chat_files.forget_progress=fn($part)=push($forgotten,$part)
 $owned_chat_files.progress=fn($part)=$far[$part]
 $parts=map($started,fn($job)=$job.args.args.part)
 fn draft_texts()
   return map(filter($owned_chat_scene.model($chat_state).draft_files.initial,fn($row)=$row.kind=="text"),fn($row)=$row.text)
 end
 equal(contains($timers,"chat-moves"),true)
-equal(chat_moves_look(),false)
+$timers=[]
+equal([chat_moves_look(),$timers],[false,["chat-moves"]])
 $far[$parts[1]]={percent:26,size:2000000000}
 equal([chat_moves_look(),chat_moves_look()],[true,false])
 equal(draft_texts(),["a · Adding file…","b · 1.9 GB · Adding 26%","c · Adding file…"])
 equal(chat_owner_info().percent.files,[nil,26,nil])
 $far[$parts[1]].percent=100
 equal([chat_moves_look(),draft_texts()[1]],[true,"b · 1.9 GB · Finishing…"])
+-- Another chat is on screen: kept for later, nothing to publish.
+chat_owner_command("email.chat.open",{id:"chat-2"})
+$far[$parts[0]]={percent:7,size:1024}
+equal(chat_moves_look(),false)
+chat_owner_command("email.chat.open",{id:"chat-1"})
+equal(draft_texts()[0],"a · 1.0 KB · Adding 7%")
 $far={}
 equal(chat_owner_info().files,["adding","adding","adding"])
 finish($started[1].id,{rc:0,body:$file})
@@ -312,7 +328,7 @@ equal(states(),["failed","ready","adding"])
 equal(any($owned_chat_scene.model($chat_state).draft_files.initial,fn($row)=$row.text=="a · There’s no room for this file."),true)
 -- Remove stops a running one, and its late answer changes nothing.
 equal(chat_owner_command("email.chat.detach",{index:2}).rc,0)
-equal($stopped,[$started[2].id])
+equal([$stopped,$forgotten],[[$started[2].id],[$started[2].args.args.part]])
 finish($started[2].id,{rc:0,body:$file})
 equal(states(),["failed","ready"])
 equal(chat_owner_command("email.chat.detach",{index:5}).rc,10)

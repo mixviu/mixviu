@@ -265,8 +265,10 @@ fn wire_leave_missing($id,$before)
   if $shown=="" or any($wire_data[$id].boxes,fn($b)=$b.id==$shown) then return false end
   $was=filter($before,fn($b)=$b.id==$shown)[0]
   if not wire_leave_mailbox($id,$shown) then return false end
+  -- Made again under another ID between two lists: it is there, so nothing to say.
+  if $was!=nil and any($wire_data[$id].boxes,fn($b)=$b.name==$was.name) then return true end
   $status=(if $was!=nil then "The folder "..$was.name else "That folder" end).." is no longer on the server"
-  $wire_gone={account:$id,name:($was ?? {}).name,said:$status}
+  $wire_gone=if $was!=nil then {account:$id,name:$was.name,said:$status} else nil end
   return true
 end
 -- A live-update catch-up waits for two requests. One that is refused, or not

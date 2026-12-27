@@ -150,7 +150,7 @@ end
 fn chat_moves_watch()
   viu_timer("email-chat-moves",1000,{kind:"chat-moves"})
 end
--- True when there is something new to show.
+-- True when the chat on screen has something new to show.
 fn chat_moves_look()
   global $chat_moves
   $new=false
@@ -160,7 +160,7 @@ fn chat_moves_look()
     if $seen==nil or $seen.percent==$effect.percent then continue end
     $chat_moves.running[$id].percent=$seen.percent
     chat_owner_update({kind:"moved",slot:$effect.slot,id:$effect.id,key:$effect.key,ticket:$effect.ticket,percent:$seen.percent,size:$seen.size})
-    $new=true
+    if ($chat_state.redirects[$effect.slot] ?? $effect.slot)==$chat_state.active then $new=true end
   end
   if len(keys($chat_moves.running))>0 then chat_moves_watch() end
   return $new and chat_owner_pane()!=nil

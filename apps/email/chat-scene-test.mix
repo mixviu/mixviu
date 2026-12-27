@@ -193,6 +193,7 @@ verify_scene("chat in trouble")
 $chat_state.files_enabled=true
 $chat_state.panes[$slot].files=[{id:1,path:"/tmp/note.txt",state:"failed"}]
 verify_scene("open chat, files on")
+-- A block list scrolls unless it says not to.
 for $n in [1,3,4,10]
   $many=$chat_state
   $many.panes[$slot].files=map(range(1,$n),fn($id)={id:$id,path:"/tmp/note.txt",state:"failed"})

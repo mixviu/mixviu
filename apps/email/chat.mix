@@ -614,7 +614,7 @@ fn attachment($p,$e,$ticket,$slot,$effects)
     $file={id:$ticket,ticket:$ticket,path:$e.path,state:"adding"}
     $p.files=concat($p.files,[$file])
   elif $e.kind=="retry_file" and $index!=nil and $p.files[$index].state=="failed" then
-    $file=merge($p.files[$index],{ticket:$ticket,state:"adding",error:nil,percent:nil})
+    $file=merge($p.files[$index],{ticket:$ticket,state:"adding",error:nil,percent:nil,size:nil})
     $p.files[$index]=$file
   elif $e.kind=="remove_file" and $index!=nil then
     if $p.files[$index].state=="adding" then push($effects,{kind:"cancel-file",slot:$slot,ticket:$p.files[$index].ticket}) end

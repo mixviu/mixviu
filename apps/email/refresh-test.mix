@@ -176,6 +176,9 @@ $active="local";$box=$box_kept;$rows=$rows_kept;$message=$message_kept;$wire_dat
 fn with_new_work()
   return {mailboxes:map($answer_boxes.mailboxes,fn($b)=if $b.id=="work" then merge($b,{id:"work-2"}) else $b end)}
 end
+show_work();$box="work";$status=""
+wire_refresh_boxes("local");finish_boxes(0,with_new_work())
+equal([$status,$box,wanted().args.mailbox],["","","in"],"made again between two lists: the inbox opens and nothing is said to be gone")
 for $line in [nil,"Message sent"]
   show_work();$box="work"
   wire_refresh_boxes("local");finish_boxes(0,without_work())
