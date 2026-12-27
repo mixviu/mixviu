@@ -545,7 +545,7 @@ enum QueueAction {
     Cancel { id: i64 },
     /// List queued messages
     List,
-    /// Flush queue (retry all now)
+    /// Make queued entries due for the delivery worker's next pass
     Flush,
 }
 
