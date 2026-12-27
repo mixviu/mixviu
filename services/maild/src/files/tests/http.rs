@@ -715,7 +715,10 @@ async fn a_malformed_name_or_path_has_the_usual_answers() {
     let mut bad = Vec::new();
     for (method, path) in [
         (Method::POST, format!("/jmap/files/{alice}?name=a&name=b")),
-        (Method::GET, format!("/jmap/files/{alice}/{file}?name=a&name=b")),
+        (
+            Method::GET,
+            format!("/jmap/files/{alice}/{file}?name=a&name=b"),
+        ),
     ] {
         let (status, kind, text) = refusal(ask(method, path).await).await;
         assert_eq!((status, kind.as_str()), (400, "invalidArguments"));
@@ -728,14 +731,21 @@ async fn a_malformed_name_or_path_has_the_usual_answers() {
         (Method::GET, format!("/jmap/files/{alice}/%ff?name=a")),
         (Method::GET, format!("/jmap/files/{alice}/%zz?name=a")),
     ] {
-        assert_eq!(whole(ask(method, path.clone()).await).await, absent, "{path}");
+        assert_eq!(
+            whole(ask(method, path.clone()).await).await,
+            absent,
+            "{path}"
+        );
     }
     // This is odd but it is a name.
     let odd = ask(Method::POST, format!("/jmap/files/{alice}?name=%zz")).await;
     assert_eq!(odd.status(), 201);
     assert_eq!(odd.json::<Value>().await.unwrap()["name"], "%zz");
     // Someone who isn't signed in learns nothing about the path.
-    let stranger = s.http.get(format!("http://{}/jmap/files/%ff/x", s.at)).send();
+    let stranger = s
+        .http
+        .get(format!("http://{}/jmap/files/%ff/x", s.at))
+        .send();
     assert_eq!(refusal(stranger.await.unwrap()).await.0, 401);
 }
 
