@@ -2011,11 +2011,19 @@ impl Actor {
                 tokio::task::yield_now().await;
             }
         };
-        tokio::select! {
-            biased;
-            _ = stopped => {},
-            _ = self.identity_loop(requests, dispatch_tx) => {},
-            _ = server => {},
+        {
+            // Always check both stop paths before polling the server. Each
+            // loop yields between jobs so they can share one task's budget.
+            let identity = self.identity_loop(requests, dispatch_tx);
+            tokio::pin!(stopped, identity, server);
+            std::future::poll_fn(|cx| {
+                if stopped.as_mut().poll(cx).is_ready() || identity.as_mut().poll(cx).is_ready() {
+                    std::task::Poll::Ready(())
+                } else {
+                    server.as_mut().poll(cx)
+                }
+            })
+            .await;
         }
         // Nothing queued may be served after the identity loop stops: shutdown
         // is about to revoke the records those jobs would be answered against.
@@ -2110,16 +2118,12 @@ impl Actor {
                             // gap. A Refuse carries correlation and nothing
                             // admissible; the OWNER answers it, because the reader
                             // task must never write.
+                            let command = event.command();
                             if event.delivery() == ::bus::native_client::Delivery::Gap {
                                 self.session_gap().await;
-                                continue;
-                            }
-                            if event.delivery() == ::bus::native_client::Delivery::Refuse {
+                            } else if event.delivery() == ::bus::native_client::Delivery::Refuse {
                                 self.refuse(event, "RESOURCE_LIMIT");
-                                continue;
-                            }
-                            let command = event.command();
-                            if command.command == "noded.session.lifecycle.gap" {
+                            } else if command.command == "noded.session.lifecycle.gap" {
                                 self.session_gap().await;
                             } else if command.command == "noded.session.lifecycle" {
                                 self.notice(&command.body).await;
@@ -2157,6 +2161,12 @@ impl Actor {
                     report_lost(self.lost.due(counts, std::time::Instant::now()));
                 }
             }
+            // A higher priority wake may have won over end-of-stream. Do
+            // not give the server another turn once the stream is drained.
+            if requests.is_closed() && requests.is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
         }
     }
 
@@ -2473,9 +2483,8 @@ pub(crate) mod tests {
             // overflow while the reader is still running, without observing
             // it through the actor's log until shutdown.
             overflow_lane(&broker, &actor).await;
-            let counts = tokio::time::timeout(RPC_BUDGET, old.lost_changed(LostRequests::default()))
-                .await
-                .unwrap();
+            let changed = old.lost_changed(LostRequests::default());
+            let counts = tokio::time::timeout(RPC_BUDGET, changed).await.unwrap();
             assert!(counts.queue_full > 0);
             let paused = broker.pause();
             let write = hold_sink(&old).await;
