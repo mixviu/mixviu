@@ -118,10 +118,10 @@ impl ClientLayout {
     }
 }
 
-// Follow new sizes immediately. A matching reply rearms the two-change budget
-// before the fit pins: it ends the exchange, since no configure follows it, so
-// the next new size is the client's own doing. A third consecutive mismatch
-// pins the fit until the client's shape, the area, gap, rule, source or
+// Follow new sizes immediately, up to two changes for one shape. A commit of
+// the size last decided is free, but gives nothing back: a client can repeat a
+// frame at that size, then ask for the other one again without end. A third
+// change pins the fit until the client's shape, the area, gap, rule, source or
 // minimums change.
 const MAX_FIT_CHANGES: u8 = 2;
 
@@ -230,9 +230,7 @@ fn client_fit(
             changes = 0;
         } else if changes > MAX_FIT_CHANGES {
             return Some(fit);
-        } else if !reusing_fullscreen && slot::decided_size(window) == Some(committed) {
-            changes = 0;
-        } else if fit.committed != committed {
+        } else if fit.committed != committed && slot::decided_size(window) != Some(committed) {
             changes += 1;
             if changes > MAX_FIT_CHANGES {
                 return Some(ClientFit { changes, ..fit });
@@ -286,11 +284,10 @@ pub(super) struct TileInput {
     workspace: u32,
     minimum: (i32, i32),
     source_size: Option<Size<i32, Logical>>,
-    awaiting_confirmation: bool,
 }
 
-/// Buffer events follow Window::on_commit. A repaint is quiet once the
-/// source has confirmed its fit or used up its budget.
+/// Buffer events follow Window::on_commit. A repaint at the same size is
+/// always quiet.
 pub(super) fn on_buffer(comp: &mut CompState, id: SurfaceId) {
     let Some((Placement::Tiled { output, .. }, window)) = comp.placements.get(&id) else {
         return;
@@ -301,8 +298,6 @@ pub(super) fn on_buffer(comp: &mut CompState, id: SurfaceId) {
     let source_changed = source_size != current;
     let minimum_changed =
         input.is_some_and(|input| input.minimum != geometry::size_hints(window).0);
-    let settling = input.is_some_and(|input| input.awaiting_confirmation)
-        && current == slot::decided_size(window);
     if (input.is_none() || source_changed) && geometry::fullscreen_owns(window) {
         let key = (output.clone(), workspace(comp, id));
         if let Some(spec) = comp.tile_specs.get(&key)
@@ -328,7 +323,7 @@ pub(super) fn on_buffer(comp: &mut CompState, id: SurfaceId) {
     {
         fit.changes = 0;
     }
-    if source_changed || minimum_changed || settling {
+    if source_changed || minimum_changed {
         comp.tile_client_revision = None;
     }
 }
@@ -412,9 +407,6 @@ pub(super) fn refresh_clients(comp: &mut CompState, space: &Space<Window>, usabl
                         workspace: key.1,
                         minimum: geometry::size_hints(window).0,
                         source_size: (owner == Some(id)).then(|| window.geometry().size),
-                        awaiting_confirmation: next.fit.is_some_and(|fit| {
-                            fit.id == id && (1..=MAX_FIT_CHANGES).contains(&fit.changes)
-                        }),
                     },
                 );
             }
@@ -837,6 +829,7 @@ mod tests {
             ((31, 40), (32, 40), false),
             ((32, 16), (31, 15), false),
             ((62, 40), (64, 40), false),
+            ((60, 40), (64, 40), true),
             ((30, 40), (30, 36), true),
             ((814, 1080), (818, 1080), false),
             ((450, 1000), (486, 1080), false),
