@@ -117,12 +117,12 @@ fn check_row(row: &str, role: Role, key: Key, initial: Value, expected: &[Value]
         done(&runtime)
     };
     send("prefs.notice", json!({"command":"bus.connected"}));
-    let complete = |body: Value, expected_change: &Value| {
+    let complete = |body: Value, expected_change: Option<&Value>| {
         let job = pending.try_recv().unwrap();
         assert_eq!(job["id"], "prefs-work");
         assert_eq!(job["args"]["op"], body["op"]);
-        if body["op"] == "write" {
-            assert_eq!(job["args"]["request"]["changes"][row], *expected_change);
+        if let Some(change) = expected_change {
+            assert_eq!(&job["args"]["request"]["changes"][row], change);
         }
         json!({"tag":{"id":job["id"],"owner":job["owner"]},"rc":0,"body":body})
     };
@@ -131,8 +131,14 @@ fn check_row(row: &str, role: Role, key: Key, initial: Value, expected: &[Value]
             "read":{"incarnation":"test","revision":revision.to_string(),"values":{(row):value}}})
     };
     let mut first = read(1, &initial);
-    first["catalog"] = settings::registry::describe(None);
-    let model = send("viu.job.completed", complete(first, &Value::Null));
+    // Keep the catalogue small. The frame also reads the density default.
+    let keys: Vec<_> = settings::registry::keys()
+        .iter()
+        .filter(|k| k.path == "appearance.density" || k.path.starts_with("email.mail."))
+        .map(settings::registry::describe_key)
+        .collect();
+    first["catalog"] = json!({"keys":keys});
+    let model = send("viu.job.completed", complete(first, None));
     let mut view = viu::gold_frame::mount(&bundle.scene, model).unwrap();
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
@@ -153,7 +159,7 @@ fn check_row(row: &str, role: Role, key: Key, initial: Value, expected: &[Value]
                 .then_some(response.id)
         })
         .unwrap_or_else(|| panic!("Tab did not reach {row}"));
-    let apply = |view: &mut SceneView, model, phase| {
+    let apply = |view: &mut SceneView, model, phase, shown: &Value| {
         view.apply_model(model).unwrap();
         let (current, _) = frame(&ctx, view, key, false);
         let item = view.model()["values"]["browser"]["sections"]
@@ -165,6 +171,7 @@ fn check_row(row: &str, role: Role, key: Key, initial: Value, expected: &[Value]
             .unwrap();
         assert_eq!(focus(), Some(id), "{phase} frame: {item}");
         assert_eq!(current, Some(role));
+        assert_eq!(&item["value"], shown, "{phase} frame: {item}");
     };
     for value in expected {
         let (_, events) = frame(&ctx, &mut view, key, true);
@@ -173,15 +180,16 @@ fn check_row(row: &str, role: Role, key: Key, initial: Value, expected: &[Value]
             .find(|e| e.command == "prefs.intent")
             .unwrap_or_else(|| panic!("no edit for {row}: {events:?}"));
         assert_eq!(event.body["value"]["row"], row);
-        assert_eq!(event.body["value"]["value"], *value);
         let model = send(&event.command, event.body.clone());
-        apply(&mut view, model, "edit");
+        apply(&mut view, model, "edit", value);
     }
+    let latest = expected.last().unwrap();
     for (i, value) in expected.iter().enumerate() {
-        let accepted = complete(json!({"op":"write","answer":{}}), value);
-        apply(&mut view, send("viu.job.completed", accepted), "write");
-        let reply = complete(read(i + 2, value), &Value::Null);
-        apply(&mut view, send("viu.job.completed", reply), "read");
+        let accepted = complete(json!({"op":"write","answer":{}}), Some(value));
+        let model = send("viu.job.completed", accepted);
+        apply(&mut view, model, "write", latest);
+        let reply = complete(read(i + 2, value), None);
+        apply(&mut view, send("viu.job.completed", reply), "read", latest);
     }
 }
 
@@ -203,7 +211,7 @@ fn slider_keeps_focus() {
         Role::Slider,
         Key::ArrowRight,
         json!(100),
-        &[json!(105.0), json!(110.0)],
+        &[json!(105), json!(110)],
     );
 }
 
