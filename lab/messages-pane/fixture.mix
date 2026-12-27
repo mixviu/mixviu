@@ -166,4 +166,3 @@ fn windows($bin,$app,$n,$wayland,$options={})
     "--title","Messages · Sam",profile($n,$n.sam,$options)],$e,$n.root.."/sam.log")
   return [$a,$b]
 end
-
